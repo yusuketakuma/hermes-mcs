@@ -33,29 +33,101 @@ from mcs_queries import (CHANGE_ACTIONS, DAY_S, EXTRACT_FEEDBACK_KIND,
                          med_is_patient_current, med_period_artifacts,
                          transition_cooccurrences, thread_reply_pairs)
 from project_metadata_view import get_project_metadata
-import drug_map
-import extraction_audit
-import stats_contract
-import clinical_urgency
-from clinical_values import patient_item_scope
-import mcs_queries
-from signal_feedback_stats import (
-    SIGNAL_FEEDBACK_MIN_N as SIGNAL_FEEDBACK_MIN_N,
-    _FeedbackSegment as _FeedbackSegment,
-    _FeedbackEpisode as _FeedbackEpisode,
-    _FeedbackLatest as _FeedbackLatest,
-    _feedback_ratio as _feedback_ratio,
-    _feedback_episodes as _feedback_episodes,
-    _feedback_evidence as _feedback_evidence,
-    _feedback_suppression as _feedback_suppression,
-    _feedback_by_type as _feedback_by_type,
-    st_signal_feedback as st_signal_feedback,
-)
+from drug_map import current_refs, _progress as drug_map_progress
+import structured_view
+DEFINITION_VERSION = "2026-10-06"
 
 # engineering caps (A-8): detail 20 default / 100 max, top categories
 # 100 max, time buckets 120 — row-count caps bound the response size
+DETAIL_LIMIT = 100
 CATEGORY_LIMIT = 100
 BUCKET_LIMIT = 120
+
+
+def _ratio(num: int, den: int, unit: str) -> dict:
+    """Ratio with explicit denominator — 0 denominator is null, not 0%."""
+    return {"numerator": num, "denominator": den, "unit": unit,
+            "value": (num / den) if den else None,
+            "reason": None if den else "denominator_zero"}
+
+
+def _parse_when(text: str) -> int:
+    """YYYY-MM-DD -> JST midnight; datetime requires an explicit offset.
+    A bare `until` date is that day's 0:00 — to include a whole day the
+    caller passes the next date (A-6: since <= t < until)."""
+    if not isinstance(text, str):
+        raise ValueError("bad_time_arg")
+    try:
+        if "T" not in text and " " not in text:
+            d = datetime.strptime(text, "%Y-%m-%d")
+            return int(d.replace(tzinfo=JST).timestamp())
+        dt = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        if dt.tzinfo is None:
+            raise ValueError("bad_time_arg")
+        return int(dt.timestamp())
+    except (ValueError, OverflowError):
+        raise ValueError("bad_time_arg") from None
+
+
+def _scope(args: dict, snapshot_ts: int) -> dict:
+    """Resolve since/until/as_of once. Half-open [since, until) —
+    including a whole day needs the next date as `until`. as_of defaults
+    to the snapshot's generated_at and may not exceed it (A-6)."""
+    since = _parse_when(args["since"]) if args.get("since") else None
+    until = _parse_when(args["until"]) if args.get("until") else None
+    if since is not None and until is not None and until <= since:
+        raise ValueError("bad_period")
+    as_of = _parse_when(args["as_of"]) if args.get("as_of") else snapshot_ts
+    if as_of > snapshot_ts:
+        raise ValueError("as_of_after_snapshot")
+    if until is not None and until > as_of:
+        until = as_of
+        # clamping may invert the range — surface it, don't silently
+        # return an empty success
+        if since is not None and until <= since:
+            raise ValueError("bad_period")
+    try:
+        limit = min(max(int(args.get("limit") or 20), 1), DETAIL_LIMIT)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("bad_limit") from None
+    return {"since": since, "until": until, "as_of": as_of,
+            "project_id": args.get("project"), "limit": limit}
+
+
+def _where(scope: dict, col: str = "m.posted_at_ts") -> tuple[str, list]:
+    sql, params = "", []
+    if scope["since"] is not None:
+        sql += f" AND {col} >= ?"
+        params.append(scope["since"])
+    if scope["until"] is not None:
+        sql += f" AND {col} < ?"
+        params.append(scope["until"])
+    elif scope.get("as_of") is not None:
+        # as_of freezes the window even without --until (refstats pins
+        # it): nothing posted after it counts; undated rows keep their
+        # pre-existing treatment
+        sql += f" AND ({col} IS NULL OR {col} <= ?)"
+        params.append(scope["as_of"])
+    if scope["project_id"] is not None:
+        sql += " AND m.project_id = ?"
+        params.append(scope["project_id"])
+    return sql, params
+
+
+def _items(rows: list, limit: int) -> dict:
+    return {"total": len(rows), "returned": min(len(rows), limit),
+            "truncated": len(rows) > limit, "items": rows[:limit]}
+
+
+def _result(status: str, scope: dict, data: dict, reason=None) -> dict:
+    out = {"status": status, "definition_version": DEFINITION_VERSION,
+           "scope": {"since": scope["since"], "until": scope["until"],
+                     "as_of": scope["as_of"],
+                     "project_id": scope["project_id"]}}
+    if reason:
+        out["reason"] = reason
+    out.update(data)
+    return out
 
 
 def _as_of_day(scope):
@@ -70,13 +142,15 @@ def _as_of_day(scope):
 
 def st_data_quality(db, scope):
     """ST-002: three-stage coverage — fetched / parsed / stat-ready."""
-    w, p = stats_contract.message_scope_sql(scope)
+    w, p = _where(scope)
+    total = db.execute(
+        f"SELECT COUNT(*) FROM messages m WHERE 1=1{w}", p).fetchone()[0]
+    fetched = db.execute(
+        f"SELECT COUNT(*) FROM messages m WHERE body_state='full'{w}",
+        p).fetchone()[0]
     body_states = db.execute(
         f"SELECT COALESCE(body_state,'null'), COUNT(*) FROM messages m"
         f" WHERE 1=1{w} GROUP BY 1", p).fetchall()
-    # the per-state counts partition the scope, so they also give both totals
-    total = sum(n for _, n in body_states)
-    fetched = sum(n for state, n in body_states if state == "full")
     # parsed = the message has a current extraction of any fact
     # generation — the same current_fact_pred rule the fact stats read,
     # so a v4-current message (no current extract_llm row by design)
@@ -116,12 +190,12 @@ def st_data_quality(db, scope):
             WHERE a.kind='extract_llm' AND json_valid(a.meta)
               AND json_extract(a.meta,'$.prefilter') IS NOT NULL{w}""",
         p).fetchone()[0]
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "urgency_rule_outcomes": _urgency_rule_outcomes(db, w, p),
         "stages": {
-            "fetched": stats_contract.ratio(fetched, total, "messages"),
-            "parsed_current_revision": stats_contract.ratio(parsed, total, "messages"),
-            "stat_ready_timestamped": stats_contract.ratio(timed, total, "messages")},
+            "fetched": _ratio(fetched, total, "messages"),
+            "parsed_current_revision": _ratio(parsed, total, "messages"),
+            "stat_ready_timestamped": _ratio(timed, total, "messages")},
         "body_states": dict(body_states),
         "stale_parsed": stale,
         "extract_meta_unparseable": meta_bad,
@@ -159,15 +233,15 @@ def _urgency_rule_outcomes(db, w, p) -> dict:
                      AND json_extract({json_or_null('h.content')},'$.field')
                          ='urgency'{w}""", p).fetchone()[0]}
     for mid in mids:
-        if (mcs_queries.current_message_extract(db, "extract_v1", mid) or {}).get(
+        if (structured_view.latest_artifact(db, "extract_v1", mid) or {}).get(
                 "urgency") != "high":
             continue                     # only the current rule generation
         out["rule_high"] += 1
-        details = clinical_urgency.message_urgency_details(db, mid)
+        details = structured_view.message_urgency_details(db, mid)
         shown = details["source"]
         if shown == "llm":
             out["llm_high"] += 1
-            if clinical_urgency.urgency_qc_disagreement(db, mid):
+            if structured_view.urgency_qc_disagreement(db, mid):
                 out["llm_high_qc_disagreed"] += 1
         elif shown == "rule":
             out["rule_only"] += 1
@@ -184,16 +258,13 @@ def _urgency_rule_outcomes(db, w, p) -> dict:
 
 def st_overview(db, scope):
     """ST-001: rooms / patients / posts / senders / orgs / period."""
-    w, p = stats_contract.message_scope_sql(scope)
-    # a project-scoped caller sees only its own room, never deployment totals
-    pw, pp = ((" WHERE project_id = ?", [scope["project_id"]])
-              if scope["project_id"] is not None else ("", []))
+    w, p = _where(scope)
+    rooms = db.execute("SELECT COUNT(*) FROM patients").fetchone()[0]
     state_rows = db.execute(
         "SELECT CASE WHEN is_archived=1 THEN 'archived' "
         "       WHEN fetch_state IS NULL THEN 'unknown' "
-        f"       ELSE fetch_state END s, COUNT(*) FROM patients{pw} "
-        "GROUP BY s", pp).fetchall()
-    rooms = sum(n for _, n in state_rows)
+        "       ELSE fetch_state END s, COUNT(*) FROM patients "
+        "GROUP BY s").fetchall()
     posts = db.execute(
         f"SELECT COUNT(*) FROM messages m WHERE 1=1{w}", p).fetchone()[0]
     active_rooms = db.execute(
@@ -207,9 +278,9 @@ def st_overview(db, scope):
         f" WHERE organization NOT NULL AND organization!=''{w}",
         p).fetchone()[0]
     rng = db.execute(
-        f"SELECT MIN(posted_at_ts), MAX(posted_at_ts) FROM messages{pw}", pp
+        "SELECT MIN(posted_at_ts), MAX(posted_at_ts) FROM messages"
     ).fetchone()
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "rooms_total": rooms,
         "rooms_by_state": dict(state_rows),
         # rooms ≠ confirmed patients — never reported as patient count
@@ -241,11 +312,11 @@ def st_patient_activity(db, scope):
                 FROM messages m WHERE 1=1{w}
                 GROUP BY m.project_id ORDER BY posts DESC""",
             params).fetchall()
-        out[f"last_{days}d"] = stats_contract.limited_items(
+        out[f"last_{days}d"] = _items(
             [{"project_id": r[0], "posts": r[1], "active_days": r[2],
               "senders": r[3], "professions": r[4], "orgs": r[5]}
              for r in rows], scope["limit"])
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "windows": out,
         "notes": ["post volume is not severity",
                   "active_days = days with at least one post, JST",
@@ -255,15 +326,15 @@ def st_patient_activity(db, scope):
 
 def st_professions(db, scope):
     """ST-004: posts / senders / rooms by recorded profession."""
-    w, p = stats_contract.message_scope_sql(scope)
+    w, p = _where(scope)
     rows = db.execute(
         f"""SELECT COALESCE(NULLIF(m.profession,''),'unknown') prof,
                    COUNT(*) posts, COUNT(DISTINCT m.sender_id) senders,
                    COUNT(DISTINCT m.project_id) rooms
             FROM messages m WHERE 1=1{w}
             GROUP BY prof ORDER BY posts DESC""", p).fetchall()
-    return stats_contract.stat_result("ok", scope, {
-        "by_profession": stats_contract.limited_items(
+    return _result("ok", scope, {
+        "by_profession": _items(
             [{"profession": r[0], "posts": r[1], "senders": r[2],
               "rooms": r[3]} for r in rows], CATEGORY_LIMIT),
         "notes": ["raw recorded profession values — no profession_map "
@@ -271,31 +342,9 @@ def st_professions(db, scope):
                   "non-posting staff never appear; not a roster"]})
 
 
-def st_poster_gaps(db, scope):
-    """ST-021: per room and posting organization, days since its last post as of as_of —
-    a candidate for a quiet link, never proof that anyone stopped caring (no post ≠ no care)."""
-    w, params = "", [scope["as_of"]]
-    if scope["project_id"] is not None:
-        w, params = " AND m.project_id = ?", params + [scope["project_id"]]
-    rows = db.execute(
-        f"""SELECT m.project_id, m.organization, MAX(m.posted_at_ts) last_ts, COUNT(*) posts,
-                   COUNT(DISTINCT COALESCE(m.sender_id, m.sender_name)) senders
-            FROM messages m WHERE m.posted_at_ts <= ? AND NULLIF(m.organization,'') IS NOT NULL
-                  AND m.body_state IS NOT 'deleted'{w}
-            GROUP BY m.project_id, m.organization ORDER BY last_ts ASC, m.project_id""", params).fetchall()
-    return stats_contract.stat_result("ok", scope, {
-        "by_organization": stats_contract.limited_items(
-            [{"project_id": r[0], "organization": r[1], "last_posted_at_ts": r[2],
-              "days_since_last": int((scope["as_of"] - r[2]) // DAY_S), "posts": r[3], "senders": r[4]}
-             for r in rows], scope["limit"]),
-        "notes": ["no post is not no involvement — a candidate only",
-                  "organizations as written on posts; deleted posts excluded; not normalized",
-                  "--since/--until do not apply; as_of only"]})
-
-
 def st_workload(db, scope):
     """ST-005: JST weekday x time-band distribution."""
-    w, p = stats_contract.message_scope_sql(scope)
+    w, p = _where(scope)
     rows = db.execute(
         f"SELECT m.posted_at_ts, m.project_id FROM messages m"
         f" WHERE m.posted_at_ts NOT NULL{w}", p).fetchall()
@@ -308,7 +357,7 @@ def st_workload(db, scope):
         try:
             dt = datetime.fromtimestamp(ts, JST)
         except (ValueError, OverflowError, OSError) as error:
-            return stats_contract.stat_result("unavailable", scope, {},
+            return _result("unavailable", scope, {},
                            reason=f"data_error:{type(error).__name__}")
         weekend = dt.weekday() >= 5
         day = 8 <= dt.hour < 18
@@ -320,8 +369,8 @@ def st_workload(db, scope):
     by_day_band = [{"weekday": k[1], "band": k[2], "posts": n,
                     "rooms": len(room_seen[k])}
                    for k, n in sorted(bands.items())]
-    return stats_contract.stat_result("ok", scope, {
-        "by_weekday_band": stats_contract.limited_items(by_day_band, BUCKET_LIMIT),
+    return _result("ok", scope, {
+        "by_weekday_band": _items(by_day_band, BUCKET_LIMIT),
         "untimed_posts_excluded": untimed,
         "band_definition": "weekday_day=Mon-Fri 08:00-18:00 JST; "
                            "weekday_night=other weekday hours; "
@@ -333,7 +382,7 @@ def st_workload(db, scope):
 
 def st_doc_burden(db, scope):
     """ST-006: sender concentration — top1/5/10 share + HHI."""
-    w, p = stats_contract.message_scope_sql(scope)
+    w, p = _where(scope)
     # group by sender_id — same display name ≠ same sender
     rows = db.execute(
         f"""SELECT COALESCE(m.sender_id,-1) sid, COUNT(*) n,
@@ -342,9 +391,9 @@ def st_doc_burden(db, scope):
             GROUP BY sid ORDER BY n DESC""", p).fetchall()
     total = sum(n for _, n, _ in rows)
     def share(k):
-        return stats_contract.ratio(sum(n for _, n, _ in rows[:k]), total, "posts")
+        return _ratio(sum(n for _, n, _ in rows[:k]), total, "posts")
     hhi = sum((n / total) ** 2 for _, n, _ in rows) if total else None
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "top1_share": share(1), "top5_share": share(5),
         "top10_share": share(10),
         "hhi": round(hhi, 4) if hhi is not None else None,
@@ -370,34 +419,21 @@ def _med_messages(db, scope, extra_sql="", extra_params=()):
     no UNIQUE(kind, message_id), so duplicate current-hash rows are
     deduplicated per message_id here rather than double-counted — the
     NEWEST row wins, as in every display reader (structured_view)."""
-    w, p = stats_contract.message_scope_sql(scope)
+    w, p = _where(scope)
     rows = db.execute(
-        f"""SELECT m.project_id, m.message_id, m.posted_at_ts, a.content,
-                   m.body_text, pt.patient_name
+        f"""SELECT m.project_id, m.message_id, m.posted_at_ts, a.content
             FROM artifacts a JOIN messages m ON m.message_id=a.message_id
-            LEFT JOIN patients pt ON pt.project_id=m.project_id
             WHERE a.kind IN ({FACT_KINDS_SQL})
               {current_fact_pred()}
               {extra_sql}{w}
             ORDER BY a.artifact_id DESC""",
         [*extra_params, *p])
     seen = set()
-    for pid, mid, ts, content, body, name in rows:
+    for pid, mid, ts, content in rows:
         if mid in seen:
             continue
-        # a corrupt newest row still claims the message: an older row is not its current reading
         seen.add(mid)
-        try:
-            doc = json.loads(content)
-        except (json.JSONDecodeError, TypeError, RecursionError):
-            continue
-        meds = doc.get("meds") if isinstance(doc, dict) else None
-        if not isinstance(meds, list):
-            continue
-        # the same source-span patient scope the signal detectors apply (_patient_fact_keys)
-        # Dictionary refs use source positions, including excluded mentions.
-        meds = [(i, x) for i, x in enumerate(meds) if isinstance(x, dict)
-                and patient_item_scope(x, body, patient_name=name, surface=x.get("name")) == "patient"]
+        meds = json.loads(content).get("meds") or []
         if meds:
             yield pid, mid, ts, meds
 
@@ -408,7 +444,7 @@ def _med_rows(db, scope, msgs=None):
     ``msgs`` reuses an already-materialized _med_messages list."""
     for pid, mid, ts, meds in (_med_messages(db, scope) if msgs is None
                                else msgs):
-        for _i, med in meds:
+        for med in meds:
             # negated / other-person / historical-report mentions are
             # not the patient's current medication activity — the same
             # predicate the prospective signal applies
@@ -436,10 +472,10 @@ def st_meds(db, scope):
         key = (name, month)
         per_month[key] = per_month.get(key, 0) + 1
     top = sorted(per_month.items(), key=lambda kv: -kv[1])
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "action_totals": action_counts,
         "distinct_names": len(names),
-        "by_name_month": stats_contract.limited_items(
+        "by_name_month": _items(
             [{"name": k[0], "month": k[1], "mentions": n}
              for k, n in top], CATEGORY_LIMIT),
         **_med_candidate_breakdown(db, msgs),
@@ -483,11 +519,10 @@ def _med_candidate_breakdown(db, msgs):
     kinds = {"ingredient": {}, "general_name": {}, "product": {}}
     review = {}
     total = 0
-    progress = drug_map.read_annotation_progress(db)
+    progress = drug_map_progress(db)
     for _pid, mid, _ts, meds in msgs:
-        rows = drug_map.current_refs_with_progress(db, mid, progress)
-        refs = {ref["i"]: ref for ref in rows}
-        for i, med in meds:
+        refs = {ref["i"]: ref for ref in current_refs(db, mid)}
+        for i, med in enumerate(meds):
             if not med_is_patient_current(med):
                 continue
             total += 1
@@ -510,7 +545,7 @@ def _med_candidate_breakdown(db, msgs):
                 target = kinds[cand["kind"]]
                 target[key] = target.get(key, 0) + 1
     status = "ok" if total > counts["unavailable"] else "unavailable"
-    resolution = {key: stats_contract.ratio(value, total, "mention_share")
+    resolution = {key: _ratio(value, total, "mention_share")
                   for key, value in counts.items()}
     output = {}
     for kind, identities in kinds.items():
@@ -518,10 +553,10 @@ def _med_candidate_breakdown(db, msgs):
             {"dict_id": key[0], "dict_sha256": key[1], "resolver_version": key[2],
              "system": key[3], "code": key[4], "display": key[5],
              "candidate": True, "mentions": n,
-             "share": stats_contract.ratio(n, total, "mention_share")}
+             "share": _ratio(n, total, "mention_share")}
             for key, n in sorted(identities.items(), key=lambda kv: (-kv[1], kv[0]))]
         block: DrugCandidateBreakdown = {"status": status, "mentions": total,
-            "by_resolution": resolution, "items": stats_contract.limited_items(items, CATEGORY_LIMIT)}
+            "by_resolution": resolution, "items": _items(items, CATEGORY_LIMIT)}
         output["by_" + kind + "_candidate"] = block
     reason = None
     review_status = "ok"
@@ -538,13 +573,13 @@ def _med_candidate_breakdown(db, msgs):
     review_items: list[DrugReviewItem] = [
         {"name": key[0], "status": key[1], "reason":
          "no_exact_dictionary_match" if key[1] == "unresolved" else "multiple_identity_candidates",
-         "mentions": n, "share": stats_contract.ratio(n, total, "mention_share")}
+         "mentions": n, "share": _ratio(n, total, "mention_share")}
         for key, n in sorted(review.items(), key=lambda kv: (-kv[1], kv[0]))]
     output["drug_map_review"] = {"status": review_status, "reason": reason,
         "mentions": total,
         "review_mentions": counts["unresolved"] + counts["ambiguous"],
         "unavailable_mentions": counts["unavailable"],
-        "items": stats_contract.limited_items(review_items, CATEGORY_LIMIT),
+        "items": _items(review_items, CATEGORY_LIMIT),
         "notes": ["raw names are not merged; candidate review is not clinical approval",
                   "missing current annotations are excluded from the curation queue"]}
     return output
@@ -560,9 +595,9 @@ def st_med_mentions(db, scope):
     rows = sorted(({"project_id": pid, "distinct_med_names": len(s)}
                    for pid, s in per_room.items()),
                   key=lambda r: -r["distinct_med_names"])
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "rooms_with_mentions": len(rows),
-        "by_room": stats_contract.limited_items(rows, scope["limit"]),
+        "by_room": _items(rows, scope["limit"]),
         "notes": ["distinct names in period ≠ currently used drugs",
                   "negated / other-person / historical mentions are "
                   "excluded by med_is_patient_current"]})
@@ -595,16 +630,16 @@ def st_med_change_burden(db, scope):
                     and (scope["project_id"] is None
                          or pid == scope["project_id"])):
                 per_room[pid] = per_room.get(pid, 0) + n
-        out[f"last_{days}d"] = stats_contract.limited_items(
+        out[f"last_{days}d"] = _items(
             [{"project_id": pid, "change_mentions": n}
              for pid, n in sorted(per_room.items(), key=lambda x: -x[1])],
             scope["limit"])
     busiest = sorted((({"project_id": pid, "day": day, "changes": n}
                        for (pid, day), n in changes.items())),
                      key=lambda r: -r["changes"])
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "windows": out,
-        "busiest_days": stats_contract.limited_items(busiest, scope["limit"]),
+        "busiest_days": _items(busiest, scope["limit"]),
         "notes": ["mention-level dedup only — the same change reported "
                   "by three professions counts three times",
                   "change count is not clinical instability",
@@ -616,7 +651,7 @@ def st_med_change_burden(db, scope):
 def st_adherence_events(db, scope):
     """ST-010: adherence problem mentions (残薬/飲み忘れ etc.) need
     valid_facts polarity; extract_llm events don't carry them."""
-    return stats_contract.stat_result("unavailable", scope, {},
+    return _result("unavailable", scope, {},
                    reason="needs valid_facts (fact-level polarity); "
                           "extract_llm events cannot distinguish "
                           "present/absent/improved adherence problems")
@@ -629,11 +664,11 @@ def st_rx_expiry(db, scope):
     drug names."""
     today = _as_of_day(scope)
     if today is None:
-        return stats_contract.stat_result("unavailable", scope, {}, reason="data_error:timestamp_unrepresentable")
+        return _result("unavailable", scope, {}, reason="data_error:timestamp_unrepresentable")
     try:
         horizon = today + timedelta(days=14)
     except OverflowError:
-        return stats_contract.stat_result("unavailable", scope, {}, reason="data_error:timestamp_unrepresentable")
+        return _result("unavailable", scope, {}, reason="data_error:timestamp_unrepresentable")
     per_room = {}
     items = []
     seen = set()
@@ -651,7 +686,7 @@ def st_rx_expiry(db, scope):
                 continue
             if mid not in posted_ok:
                 # as_of freeze: a period posted after as_of did not
-                # exist yet; undated rows keep their treatment (stats_contract.message_scope_sql)
+                # exist yet; undated rows keep their treatment (_where)
                 posted_ok[mid] = db.execute(
                     "SELECT 1 FROM messages WHERE message_id=? AND "
                     "(posted_at_ts IS NULL OR posted_at_ts <= ?)",
@@ -664,8 +699,8 @@ def st_rx_expiry(db, scope):
                           "end": p["end"],
                           "days_left": (end_d - today).days})
     items.sort(key=lambda r: r["days_left"])
-    return stats_contract.stat_result("ok", scope, {
-        "expiring_periods": stats_contract.limited_items(items, scope["limit"]),
+    return _result("ok", scope, {
+        "expiring_periods": _items(items, scope["limit"]),
         "rooms_with_expiring": len(per_room),
         "horizon_days": 14,
         "notes": ["surface-form period expressions from extract_v1 — "
@@ -675,27 +710,22 @@ def st_rx_expiry(db, scope):
 
 
 def st_med_change_followup(db, scope):
-    """ST-T2: count med change mentions aged at least the approved follow-up window.
-
-    Use the same window (default 7 days) for subsequent room posts. 'No follow-up
+    """ST-T2: retrospective count of med change mentions (>=7d old at
+    as_of) with no subsequent room post within 7d. 'No follow-up
     record found' — never 'no follow-up happened'. A request row
     referencing the message counts as a visible follow-up."""
-    from signal_policy import resolved_thresholds
-    window_days = resolved_thresholds(db)["followup_days"]
-    window = window_days * DAY_S
-    cutoff = scope["as_of"] - window
+    cutoff = scope["as_of"] - 7 * DAY_S
     total, no_follow = 0, []
-    # archived rooms are excluded as in the med_change_no_followup signal
     for pid, mid, ts, meds in _med_messages(
             db, scope, "AND m.posted_at_ts IS NOT NULL"
-            " AND m.posted_at_ts <= ? AND COALESCE(pt.is_archived,0)=0", (cutoff,)):
+            " AND m.posted_at_ts <= ?", (cutoff,)):
         # CHANGE_ACTIONS only — a "none" (no-change) mention is not a
         # change; negated/other-person/historical mentions are filtered
         # by the same predicate the signal detector uses
         if not any(med_is_patient_current(x)
                    and x.get("action") in CHANGE_ACTIONS
                    and not med_capability_evidence(x.get("evidence"))
-                   for _i, x in meds):
+                   for x in meds):
             continue
         total += 1
         tracked = db.execute(
@@ -705,30 +735,20 @@ def st_med_change_followup(db, scope):
             continue
         follow = db.execute(
             "SELECT 1 FROM messages WHERE project_id=? "
-            "AND posted_at_ts > ? AND posted_at_ts <= ? "
-            "AND body_state IS NOT 'deleted' LIMIT 1",
-            (pid, ts, ts + window)).fetchone()
+            "AND posted_at_ts > ? AND posted_at_ts <= ? LIMIT 1",
+            (pid, ts, ts + 7 * DAY_S)).fetchone()
         if not follow:
             no_follow.append({"project_id": pid, "message_id": mid})
-    return stats_contract.stat_result("ok", scope, {
-        # a count kept in the export's ratio shape (value is 1.0 whenever
-        # counted); never derive a no-follow-up rate from it
-        "window_days": window_days,
-        "change_mentions_7d_plus": stats_contract.ratio(total, total, "messages"),
-        "no_followup_record": stats_contract.limited_items(
+    return _result("ok", scope, {
+        "change_mentions_7d_plus": _ratio(total, total, "messages"),
+        "no_followup_record": _items(
             sorted(no_follow, key=lambda r: r["message_id"]),
             scope["limit"]),
-        "notes": [f"approved follow-up window: {window_days} days; "
-                  "change_mentions_7d_plus is a legacy key and uses window_days "
-                  "for both minimum mention age and subsequent room posts",
-                  "'follow-up record' = any later room post OR a "
+        "notes": ["'follow-up record' = any later room post OR a "
                   "request registered against the message — neither "
                   "proves a clinical response occurred",
                   "absence is reported as 'not confirmable in records', "
-                  "not as missed work",
-                  "change_mentions_7d_plus counts mentions in its numerator; "
-                  "its value is 1.0 when mentions are counted and is not a follow-up or "
-                  "missed-work rate"]})
+                  "not as missed work"]})
 
 
 def st_transition_reconciliation(db, scope):
@@ -736,12 +756,11 @@ def st_transition_reconciliation(db, scope):
     co-occurring with med change-action mentions within ±14 days in
     the same room. Co-occurrence count only — reconciliation need is
     a human decision."""
-    w, p = stats_contract.message_scope_sql(scope, "d.posted_at_ts")
+    w, p = _where(scope, "d.posted_at_ts")
     # the ±14d window must not reach past the frozen window end either:
     # a med change posted after until/as_of did not exist yet
     if scope["until"] is not None:
-        op = "<=" if scope.get("until_clamped") else "<"
-        w, p = w + f" AND m.posted_at_ts {op} ?", [*p, scope["until"]]
+        w, p = w + " AND m.posted_at_ts < ?", [*p, scope["until"]]
     elif scope.get("as_of") is not None:
         w, p = w + " AND m.posted_at_ts <= ?", [*p, scope["as_of"]]
     grouped = transition_cooccurrences(
@@ -749,8 +768,8 @@ def st_transition_reconciliation(db, scope):
     items = [{"project_id": pid, "discharge_message_id": dmid,
               "med_change_message_ids": sorted(mids)}
              for dmid, (pid, mids) in grouped.items()]
-    return stats_contract.stat_result("ok", scope, {
-        "cooccurrences": stats_contract.limited_items(items, scope["limit"]),
+    return _result("ok", scope, {
+        "cooccurrences": _items(items, scope["limit"]),
         "notes": ["co-occurrence of typed LLM events + med mentions — "
                   "not proof that reconciliation is needed or missing",
                   "discharge/transfer detected via extract_llm events; "
@@ -777,7 +796,7 @@ def st_open_loop_aging(db, scope):
                "over_90d": 0, "no_due": 0}
     as_of_day = _as_of_day(scope)
     if as_of_day is None:
-        return stats_contract.stat_result("unavailable", scope, {}, reason="data_error:timestamp_unrepresentable")
+        return _result("unavailable", scope, {}, reason="data_error:timestamp_unrepresentable")
     items = []
     for rid, pid, status, due in rows:
         age_d = None
@@ -787,7 +806,7 @@ def st_open_loop_aging(db, scope):
                 # whole JST calendar days past the due date — a request
                 # is not overdue on its own due day
                 due_day = datetime.fromtimestamp(
-                    stats_contract.parse_timestamp(str(due)), JST).date()
+                    _parse_when(str(due)), JST).date()
                 age_d = (as_of_day - due_day).days
             except (ValueError, TypeError, OverflowError, OSError):
                 unparseable = True
@@ -807,8 +826,8 @@ def st_open_loop_aging(db, scope):
                       "days_since_due": age_d})
     items.sort(key=lambda r: (r["days_since_due"] is None,
                               -(r["days_since_due"] or 0)))
-    return stats_contract.stat_result("partial", scope, {
-        "formal_open_requests": stats_contract.limited_items(items, scope["limit"]),
+    return _result("partial", scope, {
+        "formal_open_requests": _items(items, scope["limit"]),
         "age_buckets": buckets,
         "oldest_open_due": min((i["due_date"] for i in items
                                 if i["due_date"] is not None
@@ -828,7 +847,7 @@ def st_canonical_facts(db, scope):
     read. Counting never re-derives claims: facts are enumerated once
     per fact_id on the newest current projection; a stale projection
     (hash drift / invalidated) contributes nothing."""
-    w, p = stats_contract.message_scope_sql(scope)
+    w, p = _where(scope)
     rows = db.execute(
         f"""SELECT a.content FROM artifacts a
             JOIN messages m ON m.message_id=a.message_id
@@ -854,7 +873,7 @@ def st_canonical_facts(db, scope):
             by_kind[kind] = by_kind.get(kind, 0) + 1
             if f.get("evidence_quote"):
                 evidenced += 1
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "total": total, "evidenced": evidenced, "by_kind": by_kind,
         "notes": ["facts counted once per fact_id on the newest "
                   "current projection — stale/invalidated generations "
@@ -878,17 +897,334 @@ def st_card_parts(db, scope):
         "GROUP BY parts_state").fetchall()
     by_render = {r["parts_state"]: r["c"] for r in renders}
     incomplete = by_render.get("pending", 0) + by_render.get("incomplete", 0)
-    return stats_contract.stat_result("ok", scope, {
+    return _result("ok", scope, {
         "total_parts": sum(by_state.values()),
         "by_state": by_state,
         "renders_complete": by_render.get("complete", 0),
         "renders_incomplete": incomplete,
         "notes": ["complete requires every planned part delivered — "
                   "a settled card alone never counts",
-                  "--as-of/--since/--until/--project do not apply: counts "
-                  "are every render's current part state in the snapshot",
                   "unavailable attachments are pre-settled not_sent "
                   "parts: visible in by_state, never silently omitted"]})
+
+
+SIGNAL_FEEDBACK_MIN_N = 20  # #19 statistical floor, NOT a privacy k threshold
+
+
+class _FeedbackSegment(TypedDict):
+    start: float
+    end: float
+    mids: list[int]
+
+
+class _FeedbackEpisode(TypedDict):
+    key: str
+    type: str
+    pid: int
+    start: float
+    end: float
+    state: str
+    segments: list[_FeedbackSegment]
+    dismissed: bool
+    resolved: bool
+    reopened: bool
+    reopened_after_close: bool
+    cause: str | None
+    action_times: list[float]
+    shown_times: list[float]
+    ack_times: list[float]
+    adoption_times: list[float]
+
+
+class _FeedbackLatest(TypedDict):
+    state: str
+    episode: _FeedbackEpisode
+
+
+def _feedback_ratio(num, den, unit):
+    """Small samples expose counts, not a rate or confidence interval."""
+    from semantic_evaluation import wilson_interval
+    ratio = _ratio(num, den, unit)
+    ratio["wilson95"] = {"low": None, "high": None}
+    if den < SIGNAL_FEEDBACK_MIN_N:
+        ratio.update(value=None, reason="insufficient_n")
+    else:
+        ratio["wilson95"] = wilson_interval(num, den)
+    return ratio
+
+
+def _feedback_episodes(db, scope, types):
+    """Signal-artifact scan -> (episodes, invalid_rows, legacy_rows).
+
+    An invalid/terminal row without an observed opening has no
+    denominator and voids any open episode under the same key."""
+    from mcs_signals import (ARTIFACT_KIND, _signal_content,
+                             signal_message_ids)
+    episodes: list[_FeedbackEpisode] = []
+    latest: dict[str, _FeedbackLatest] = {}
+    ep: _FeedbackEpisode
+    invalid = legacy = 0
+    for pid, content_s, meta_s, created in db.execute(
+            "SELECT project_id,content,meta,created_at FROM artifacts "
+            "WHERE kind=? ORDER BY artifact_id", (ARTIFACT_KIND,)):
+        if scope["project_id"] is not None and pid != scope["project_id"]:
+            continue
+        try:
+            meta = json.loads(meta_s)
+        except (ValueError, TypeError, RecursionError):
+            invalid += 1
+            continue
+        key = meta.get("key") if isinstance(meta, dict) else None
+        if not isinstance(key, str) or not key:
+            invalid += 1
+            continue
+        c = _signal_content(content_s, pid)
+        if c is None or c["type"] not in types:
+            invalid += 1
+            previous = latest.pop(key, None)
+            if previous is not None:
+                previous["episode"]["state"] = "unknown"
+            continue
+        life = c.get("lifecycle")
+        at = life.get("at") if isinstance(life, dict) else None
+        if at is None:
+            at = c.get({"resolved": "resolved_at", "dismissed": "dismissed_at",
+                        "open": "detected_at"}[c["state"]], created)
+            legacy += 1
+        if (not isinstance(at, (int, float)) or isinstance(at, bool)
+                or not 0 <= at < 1e12):
+            invalid += 1
+            previous = latest.pop(key, None)
+            if previous is not None:
+                previous["episode"]["state"] = "unknown"
+            continue
+        if at > scope["as_of"]:
+            continue
+        prev = latest.get(key)
+        if c["state"] == "open":
+            if prev is None or prev["state"] != "open":
+                if prev is not None:
+                    prev["episode"]["reopened_after_close"] = True
+                ep = {"key": key, "type": c["type"], "pid": pid, "start": at,
+                      "end": scope["as_of"], "state": "open", "segments": [],
+                      "dismissed": False, "resolved": False,
+                      "reopened": prev is not None, "reopened_after_close": False,
+                      "cause": None, "action_times": [], "shown_times": [],
+                      "ack_times": [], "adoption_times": []}
+                episodes.append(ep)
+            else:
+                ep = prev["episode"]
+                ep["segments"][-1]["end"] = at
+            ep["segments"].append({"start": at, "end": scope["as_of"],
+                                   "mids": signal_message_ids(c)})
+        elif prev is not None:
+            ep = prev["episode"]
+            ep["end"] = at
+            ep["segments"][-1]["end"] = at
+            ep["state"] = c["state"]
+            if c["state"] == "dismissed":
+                ep["dismissed"] = True
+                ep["action_times"].append(at)
+            else:
+                ep["resolved"] = True
+                resolution = c.get("resolution")
+                cause = resolution.get("cause") if isinstance(resolution, dict) else None
+                ep["cause"] = cause if isinstance(cause, str) else None
+        else:
+            # A terminal row without an observed opening has no denominator.
+            invalid += 1
+            continue
+        latest[key] = {"state": c["state"], "episode": ep}
+    return episodes, invalid, legacy
+
+
+def _feedback_evidence(db, scope, selected) -> None:
+    """Fold delivery/ack/request evidence into each selected episode."""
+    # Bucketed by patient / shown key so each episode only scans its own
+    # candidates instead of every request and manifest (was O(episodes x rows)).
+    requests: dict = {}
+    for pid, source, created in db.execute(
+            "SELECT project_id,source_message_id,created_at FROM requests "
+            "WHERE created_at<=?", (scope["as_of"],)):
+        requests.setdefault(pid, []).append((source, created))
+    # Delivered renders prove exactly which digest page/signal keys were shown.
+    # An accepted outbox or card anchor alone is not proof of page delivery.
+    manifests = db.execute(
+        """SELECT m.manifest_id,m.shown,r.updated_at
+           FROM notification_view_manifests m
+           JOIN notification_renders r ON r.manifest_id=m.manifest_id
+           JOIN notification_cards c ON c.card_id=m.card_id
+           WHERE c.kind IN ('signal','digest') AND r.state='delivered'
+             AND r.updated_at<=?""", (scope["as_of"],)).fetchall()
+    acks = {}
+    for mid, at in db.execute(
+            "SELECT manifest_id,created_at FROM notification_acknowledgements "
+            "WHERE created_at<=? AND (withdrawn_at IS NULL OR withdrawn_at>?)",
+            (scope["as_of"], scope["as_of"])):
+        acks.setdefault(mid, []).append(at)
+    shown: dict = {}
+    for mid, shown_s, delivered in manifests:
+        try:
+            keys = json.loads(shown_s)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if isinstance(keys, list):
+            for k in {k for k in keys if isinstance(k, str)}:
+                shown.setdefault(k, []).append((mid, delivered))
+    for ep in selected:
+        for source, created in requests.get(ep["pid"], ()):
+            if any(source in segment["mids"]
+                   and segment["start"] <= created <= segment["end"]
+                   for segment in ep["segments"]):
+                ep["adoption_times"].append(created)
+        for mid, delivered in shown.get(ep["key"], ()):
+            if ep["start"] <= delivered <= ep["end"]:
+                ep["shown_times"].append(delivered)
+                ep["ack_times"].extend(
+                    at for at in acks.get(mid, [])
+                    if delivered <= at <= ep["end"])
+        ep["action_times"].extend(ep["ack_times"] + ep["adoption_times"])
+
+
+def _feedback_suppression(db, scope, types):
+    """Daily suppression rows -> (suppression, suppression_since, straddled)."""
+    from mcs_signals import FEEDBACK_KIND
+    suppression = {name: [0, 0] for name in types}
+    suppression_since = {}
+    straddled = {}
+    for pid, content_s in db.execute(
+            "SELECT project_id,content FROM artifacts WHERE kind=?",
+            (FEEDBACK_KIND,)):
+        try:
+            c = json.loads(content_s)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if (not isinstance(c, dict) or not isinstance(c.get("type"), str)
+                or c["type"] not in types):
+            continue
+        at, den, num = (c.get("at"), c.get("dismissed_candidates"),
+                        c.get("same_evidence_suppressed"))
+        if (not isinstance(at, (int, float)) or isinstance(at, bool)
+                or not 0 <= at <= scope["as_of"]
+                or type(den) is not int or type(num) is not int or not 0 <= num <= den
+                or (scope["project_id"] is not None and pid != scope["project_id"])
+                or (scope["until"] is not None and at >= scope["until"])):
+            continue
+        # a day row accumulates [at,last_at]; one crossing a boundary mixes
+        # in- and out-of-window evaluations — unknown split, not zero
+        last = c.get("last_at", at)
+        if (scope["since"] is not None and isinstance(last, (int, float))
+                and last < scope["since"]):
+            continue
+        if (not isinstance(last, (int, float)) or isinstance(last, bool)
+                or last < at or last > scope["as_of"]
+                or (scope["since"] is not None and at < scope["since"] <= last)
+                or (scope["until"] is not None and last >= scope["until"])):
+            straddled[c["type"]] = straddled.get(c["type"], 0) + 1
+            continue
+        suppression[c["type"]][0] += den
+        suppression[c["type"]][1] += num
+        suppression_since[c["type"]] = min(at, suppression_since.get(c["type"], at))
+    return suppression, suppression_since, straddled
+
+
+def _feedback_by_type(scope, types, selected, dismissals,
+                      suppression, suppression_since, straddled):
+    """Aggregate selected episodes and suppression counts per detector."""
+    # Enum allowlist: corrupt/legacy cause strings must not leak free text.
+    causes = {"request_missing", "request_status_changed", "request_due_changed",
+              "request_age_changed", "project_missing", "project_archived",
+              "evidence_missing", "evidence_deleted", "evidence_aged_out",
+              "request_registered", "responder_post", "self_reaction_observed",
+              "followup_record", "volume_below_threshold", "multiple_exclusions"}
+    by_type = {}
+    for name in sorted(types):
+        eps = [ep for ep in selected if ep["type"] == name]
+        opened = len(eps)
+        shown_n = sum(bool(ep["shown_times"]) for ep in eps)
+        acked = sum(bool(ep["ack_times"]) for ep in eps)
+        adopted = sum(bool(ep["adoption_times"]) for ep in eps)
+        dismissed = sum(ep["dismissed"] for ep in eps)
+        resolved = sum(ep["resolved"] for ep in eps)
+        closed = sum(ep["state"] in ("resolved", "dismissed") for ep in eps)
+        returned = sum(ep["reopened_after_close"] for ep in eps
+                       if ep["state"] in ("resolved", "dismissed"))
+        open_eps = [ep for ep in eps if ep["state"] == "open"]
+        old_open = sum(scope["as_of"] - ep["start"] > 30 * DAY_S for ep in open_eps)
+        unactioned = sum(bool(ep["shown_times"]) and not ep["action_times"]
+                        and scope["as_of"] - ep["start"] > 30 * DAY_S for ep in open_eps)
+        durations = sorted(min(ep["action_times"]) - ep["start"]
+                           for ep in eps if ep["action_times"])
+        cause_counts = {}
+        for ep in eps:
+            if ep["resolved"]:
+                cause = (ep["cause"] if isinstance(ep["cause"], str)
+                         and ep["cause"] in causes else "unclassified")
+                cause_counts[cause] = cause_counts.get(cause, 0) + 1
+        den, num = suppression[name]
+        by_type[name] = {
+            "opened": opened, "shown": shown_n, "acked": acked, "adopted": adopted,
+            "dismissed_episodes": dismissed, "auto_resolved": resolved,
+            "resolution_causes": cause_counts,
+            "dismissal_reason_counts": dismissals.get(name, {}),
+            "reopened": sum(ep["reopened"] for ep in eps),
+            "closed_episodes": closed, "reopened_closed_episodes": returned,
+            "open": len(open_eps), "open_over_30d": old_open,
+            "shown_open_unactioned_over_30d": unactioned,
+            "same_evidence_suppressed": num, "dismissed_candidate_evaluations": den,
+            "suppression_first_observed_at": suppression_since.get(name),
+            "suppression_rows_straddling_window": straddled.get(name, 0),
+            "rates": {
+                "shown": _feedback_ratio(shown_n, opened, "opened_episodes"),
+                "acked": _feedback_ratio(acked, shown_n, "shown_episodes"),
+                "adopted": _feedback_ratio(adopted, opened, "opened_episodes"),
+                "dismissed": _feedback_ratio(dismissed, opened, "opened_episodes"),
+                "reopened": _feedback_ratio(returned, closed, "closed_episodes"),
+                "open_over_30d": _feedback_ratio(old_open, len(open_eps), "open_episodes"),
+                "same_evidence_suppression": _feedback_ratio(
+                    num, den, "dismissed_candidate_evaluations")},
+            "time_to_first_action_s": {
+                "samples": len(durations), "denominator": opened,
+                "median": statistics.median(durations) if len(durations) >= SIGNAL_FEEDBACK_MIN_N else None,
+                "p90": durations[math.ceil(len(durations) * .9) - 1] if len(durations) >= SIGNAL_FEEDBACK_MIN_N else None,
+                "reason": None if len(durations) >= SIGNAL_FEEDBACK_MIN_N else "insufficient_n"}}
+    return by_type
+
+
+def st_signal_feedback(db, scope):
+    """ST-T2: local signal lifecycle measurement, never clinical completion."""
+    from mcs_signals import DETECTORS, dismiss_reason_counts
+    types = {name for name, _ in DETECTORS}
+    episodes, invalid, legacy = _feedback_episodes(db, scope, types)
+    selected = [ep for ep in episodes
+                if (scope["since"] is None or ep["start"] >= scope["since"])
+                and (scope["until"] is None or ep["start"] < scope["until"])]
+    _feedback_evidence(db, scope, selected)
+    dismissals = dismiss_reason_counts(
+        db, scope["project_id"], since=scope["since"], until=scope["until"],
+        as_of=scope["as_of"])
+    suppression, suppression_since, straddled = \
+        _feedback_suppression(db, scope, types)
+    by_type = _feedback_by_type(scope, types, selected, dismissals,
+                                suppression, suppression_since, straddled)
+    return _result("partial" if invalid or straddled else "ok", scope, {
+        "by_type": by_type, "invalid_or_orphan_rows": invalid, "legacy_rows": legacy,
+        "minimum_rate_samples": SIGNAL_FEEDBACK_MIN_N,
+        "privacy_minimum": {"status": "owner_decision_required",
+                            "reason": "no_existing_signal_group_minimum"},
+        "definitions": {
+            "cohort": "episodes opened in [since,until), observed through as_of",
+            "dismissal_reason_counts": "dismissal events in [since,until), through as_of",
+            "suppression": "observed dismissed candidate evaluations in [since,until)",
+            "adopted": "source-linked request registered during an evidence segment; proxy, not causation",
+            "acked": "non-withdrawn page acknowledgement; not adoption or clinical completion",
+            "reopened": "closed cohort episodes observed returning by as_of; right-censored",
+            "time_to_first_action": "ack, source-linked request or dismissal; acted episodes only",
+            "resolution": "observed exclusion of stored evidence; unclassified when not grounded",
+            "intervals": "Wilson95; repeated episodes/evaluations are not independent trials",
+            "history": "legacy suppression and missing lifecycle history are not reconstructed"}},
+        reason=("lifecycle_history_incomplete" if invalid else
+                "suppression_day_straddles_window" if straddled else None))
 
 
 def _validate_interaction_options(profession_map, privacy_policy):
@@ -1028,9 +1364,9 @@ def st_interaction_latency(db, scope, *, profession_map=None, privacy_policy=Non
             or min(len(residual_roots), len(residual_replies)) < privacy_policy["min_actors"]
             or len(residual_projects) < privacy_policy["min_projects"]):
         cells = []
-    result = stats_contract.stat_result("partial", scope, {
+    result = _result("partial", scope, {
         "coverage": counts, "role_sources": sources,
-        "valid_time_share": stats_contract.ratio(counts["valid_time_pairs"], counts["roots"], "roots"),
+        "valid_time_share": _ratio(counts["valid_time_pairs"], counts["roots"], "roots"),
         "role_cells": cells,
         "role_cells_reason": ("owner_policy_required" if privacy_policy is None else
                               "small_cell" if suppressed else None),
@@ -1051,13 +1387,6 @@ def st_interaction_latency(db, scope, *, profession_map=None, privacy_policy=Non
 
 
 REGISTRY = {
-    "validation_drops": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
-    "prefilter_cue_conflict": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
-    "thin_residual": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
-    "feedback_by_field": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
-    "omission_proxy": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
-    "attachment_share": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
-    "request_loop_state": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
     # name -> {tier, needs, fn}
     "overview": {"tier": "T1", "needs": ["metadata"], "fn": st_overview},
     "data_quality": {"tier": "T0", "needs": ["metadata"],
@@ -1066,7 +1395,6 @@ REGISTRY = {
                          "fn": st_patient_activity},
     "professions": {"tier": "T1", "needs": ["metadata", "profession_map"],
                     "fn": st_professions},
-    "poster_gaps": {"tier": "T1", "needs": ["metadata"], "fn": st_poster_gaps},
     "workload": {"tier": "T1", "needs": ["metadata"], "fn": st_workload},
     "doc_burden": {"tier": "T1", "needs": ["metadata"], "fn": st_doc_burden},
     "meds": {"tier": "T1", "needs": ["med_events", "drug_map"],
@@ -1103,7 +1431,6 @@ REGISTRY = {
 }
 
 PRESETS = {
-    "extraction_audit": list(extraction_audit.STAT_NAMES),
     "operational": ["data_quality", "patient_activity",
                     "med_change_burden", "open_loop_aging",
                     "med_change_followup", "rx_expiry",
@@ -1129,28 +1456,21 @@ def run_stats(db, snapshot_ts: int, args: dict) -> dict:
         names = PRESETS[args["preset"]]
     else:
         raise ValueError("stat_or_preset_required")
-    scope = stats_contract.resolve_scope(args, snapshot_ts)
+    scope = _scope(args, snapshot_ts)
     stats = {}
-    audit_results = None
     for name in names:
         if name == "interaction_latency":
             _validate_interaction_options(args.get("profession_map"),
                                           args.get("interaction_privacy_policy"))
         try:
-            if name in extraction_audit.STAT_NAMES:
-                if audit_results is None:
-                    audit_results = extraction_audit.collect(db, scope)
-                stats[name] = audit_results[name]
-            elif name == "interaction_latency":
+            if name == "interaction_latency":
                 stats[name] = st_interaction_latency(
                     db, scope, profession_map=args.get("profession_map"),
                     privacy_policy=args.get("interaction_privacy_policy"))
             else:
                 stats[name] = REGISTRY[name]["fn"](db, scope)
         except (ValueError, RecursionError, TypeError, KeyError,
-                AttributeError, OverflowError, OSError, sqlite3.Error) as e:
-            stats[name] = stats_contract.stat_result("unavailable", scope, {},
+                AttributeError, OverflowError, sqlite3.Error) as e:
+            stats[name] = _result("unavailable", scope, {},
                                   reason=f"data_error:{type(e).__name__}")
-            if name in extraction_audit.STAT_NAMES:
-                audit_results = {key: stats[name] for key in extraction_audit.STAT_NAMES}
     return {"stats": stats}

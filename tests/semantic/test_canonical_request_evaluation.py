@@ -7,11 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from inference_version import CURRENT_VERSION, VERSION_KEY
-
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
-    "canonical_request_eval", ROOT / "scripts" / "evaluation" / "canonical_request_eval.py")
+    "canonical_request_eval", ROOT / "evaluation" / "canonical_request_eval.py")
 assert SPEC is not None and SPEC.loader is not None
 support = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(support)
@@ -139,38 +137,6 @@ def test_synthetic_capacity_boundaries_and_missing_observations_are_not_acceptan
     assert support.capacity_report([])["daily_mean_llm_s"] is None
 
 
-def test_capacity_fractional_rounding_preserves_complete_telemetry():
-    days = _days()
-    for day in days:
-        day["llm_s"] = 0.3
-        day["job_llm_s"] = [0.1, 0.2]
-
-    report = support.capacity_report(days)
-
-    assert report["job_telemetry_complete"] is True
-    assert report["job_llm_s_p90"] == 0.2
-    assert report["thresholds_met"] is True
-    assert report["eligible"] is False
-
-
-@pytest.mark.parametrize("total,jobs", [
-    (0.30000001, [0.1, 0.2]),
-    (1_000_000_000.5, [1_000_000_000]),
-    (1e308, [1e308, 1e308]),
-])
-def test_capacity_real_deficits_remain_incomplete_without_relative_tolerance(total, jobs):
-    days = _days()
-    days[0]["llm_s"] = total
-    days[0]["job_llm_s"] = jobs
-
-    report = support.capacity_report(days)
-
-    assert report["job_telemetry_complete"] is False
-    assert report["job_llm_s_p90"] is None
-    assert report["thresholds_met"] is None
-    assert report["eligible"] is False
-
-
 @pytest.mark.parametrize("invalid", [float("inf"), float("nan"), True, -1])
 def test_capacity_invalid_measurements_cannot_become_zero(invalid):
     days = _days()
@@ -203,7 +169,7 @@ def test_real_offline_cli_reports_only_local_fixture_runtime(capsys):
     assert report["capacity"]["eligible"] is False
 
 
-def test_cli_rejects_deep_synthetic_json_without_traceback(tmp_path, capsys, recursion_limited_json):
+def test_cli_rejects_deep_synthetic_json_without_traceback(tmp_path, capsys):
     source = tmp_path / 'deep.json'
     source.write_text('[' * 20000 + '0' + ']' * 20000)
     assert support.main(['--input', str(source)]) == 1
@@ -239,7 +205,7 @@ def test_shadow_corrupt_evidence_does_not_block_other_candidate(bad_field, bad_v
                         json.dumps({'stage': 'request_following_candidate'})))
             db.execute('INSERT INTO artifacts(kind,project_id,message_id,content,meta) VALUES(?,?,?,?,?)',
                        ('extract_llm', 1, mid, json.dumps({'requests': [{'action': text, 'evidence': text}]}),
-                        json.dumps({'hash': 'synthetic', VERSION_KEY: CURRENT_VERSION})))
+                        json.dumps({'hash': 'synthetic'})))
         before = db.total_changes
         result = support.shadow_compare(db)
         assert db.total_changes == before
@@ -292,7 +258,7 @@ def test_shadow_unreadable_legacy_stays_unknown_and_other_candidate_is_compared(
                        ('v4_stage', 1, mid, json.dumps({'candidate': candidate}),
                         json.dumps({'stage': 'request_following_candidate'})))
             db.execute('INSERT INTO artifacts(kind,project_id,message_id,content,meta) VALUES(?,?,?,?,?)',
-                       ('extract_llm', 1, mid, legacy, json.dumps({'hash': 'synthetic', VERSION_KEY: CURRENT_VERSION})))
+                       ('extract_llm', 1, mid, legacy, json.dumps({'hash': 'synthetic'})))
         before = tuple(db.iterdump())
         changes = db.total_changes
         result = support.shadow_compare(db)

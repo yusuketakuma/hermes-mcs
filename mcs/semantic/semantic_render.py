@@ -1,21 +1,19 @@
-"""Render semantic notices and borrowed-connection summary sections.
+"""Semantic notice rendering (spec §20, §19.3): the human-readable
+summary text, the code-only degraded notice, outbox delivery dedupe,
+and origin-event eligibility.
 
-Text formatting never publishes intents or owns a database connection.
-"""
+_emit_degraded resolves pipeline names through the semantic module so
+facade monkeypatch points (thread_bundle/_current/policy_fingerprint)
+keep working."""
 from __future__ import annotations
-import semantic_policy
-import semantic_store
 
 from collections import Counter
-from datetime import datetime
-import re
+from datetime import datetime, timedelta, timezone
+import time
 
-from mcs_queries import JST
+from mcs_requests import payload_hash, positive
+from mcs_util import loads_dict
 import semantic_facts as sf
-import semantic_send_gate
-import semantic_transport
-from semantic_send_gate import enforce_block_reason
-from semantic_llm import OVERSIZE_LIMITATION
 
 _SECTION_LABEL = {"medication": "薬剤・処方に関する情報",
                   "status": "現在の状況（対象投稿時点）",
@@ -32,32 +30,12 @@ _CATEGORY_LABEL = {
 }
 
 
-_LIMITATION_NOTICE = "要約対象外の情報があります。MCS原文を確認してください。"
-
-
-def summary_limitations(summary: dict) -> list[str]:
-    """Render only fixed code vocabulary from the mixed limitations channel."""
-    allowed = {f"{label}の判定が未確定のため要約対象外（原文確認）"
-               for label in _CATEGORY_LABEL.values()}
-    allowed.add(OVERSIZE_LIMITATION)
-    lines = []
-    for item in summary.get("code_limitations") or []:
-        if isinstance(item, str) and (item in allowed or re.fullmatch(
-                r"対象投稿・文脈に添付[0-9]+件があります。添付内容は解析していません。", item)):
-            if item not in lines:
-                lines.append(item)
-    # Matching a template does not establish provenance for model/old mixed text.
-    if any(item not in lines for item in summary.get("limitations") or []):
-        lines.insert(0, _LIMITATION_NOTICE)
-    return lines
-
-
 MANDATORY_PAGE_BUDGET = 1900    # chars/page — the send-path chunk bound
 
 # Stored contract attributes a reader needs to interpret a line (dose,
 # negation, certainty, workflow state). Rendered verbatim — codes, not
 # paraphrase — and only when stated; "unknown" adds nothing.
-FACT_ATTRIBUTE_LABELS = (("quantity", "量"), ("polarity", "極性"),
+_LINE_ATTRS = (("quantity", "量"), ("polarity", "極性"),
                ("epistemic", "確度"), ("workflow_status", "状態"),
                ("action", "行為"), ("valid_time", "有効時点"),
                ("actor", "記録者"))
@@ -69,7 +47,7 @@ def fact_binding(fid: str) -> str:
 
 
 def _attr_desc(fact: dict) -> str:
-    return "".join(f"、{label}:{fact[key]}" for key, label in FACT_ATTRIBUTE_LABELS
+    return "".join(f"、{label}:{fact[key]}" for key, label in _LINE_ATTRS
                    if isinstance(fact.get(key), str)
                    and fact[key] not in ("", "unknown"))
 
@@ -161,7 +139,6 @@ def mandatory_render(doc: dict,
                 f"、時点:{fact.get('event_time') or '不明'}"
                 f"{_attr_desc(fact)}"
                 f"{fact_binding(fid)}{_evidence_desc(fact)}）")
-        line = semantic_text_line(line)
         lines.append(line)
         fact_ids.append(fid)
         entries.append((line, fid))
@@ -189,7 +166,7 @@ def mandatory_render(doc: dict,
     return out
 
 
-def render_notice(db, project_id: int, root_id: int,
+def render_notice(ledger, project_id: int, root_id: int,
                   summary: dict, audit_status: str,
                   targets: list | None = None,
                   quality: str | None = None,
@@ -209,10 +186,10 @@ def render_notice(db, project_id: int, root_id: int,
             return None
 
     def stamp(value):
-        return value.astimezone(JST).strftime(
+        return value.astimezone(timezone(timedelta(hours=9))).strftime(
             "%Y/%m/%d %H:%M JST") if value else "時刻不明"
 
-    pat = db.execute(
+    pat = ledger.db.execute(
         "SELECT patient_name,url FROM patients WHERE project_id=?",
         (project_id,)).fetchone()
     name = (pat["patient_name"] if pat else None) or str(project_id)
@@ -220,7 +197,7 @@ def render_notice(db, project_id: int, root_id: int,
     ids = [t for t in (targets or [root_id]) if type(t) is int] \
         or [root_id]
     marks = ",".join("?" * len(ids))
-    members = db.execute(
+    members = ledger.db.execute(
         f"SELECT message_id,posted_at FROM messages "
         f"WHERE project_id=? AND message_id IN ({marks})",
         (project_id, *ids)).fetchall()
@@ -231,9 +208,9 @@ def render_notice(db, project_id: int, root_id: int,
              f"対象新着：{len(members)}投稿"
              f"｜対象投稿の最終時刻：{latest}",
              f"取得：{'完全' if quality == 'full' else '一部未取得'}",
-             f"要約：{'自動検査完了' if audit_status == 'PASS' else '生成済み' if audit_status == 'SKIPPED' else '要確認'}"]
+             f"要約：{'自動検査完了' if audit_status == 'PASS' else '要確認'}"]
     if focus_mid is not None and len(ids) > 1:
-        trow = db.execute(
+        trow = ledger.db.execute(
             "SELECT posted_at FROM messages WHERE project_id=? "
             "AND message_id=?", (project_id, focus_mid)).fetchone()
         focus_stamp = stamp(instant(trow["posted_at"])) if trow else "時刻不明"
@@ -245,22 +222,21 @@ def render_notice(db, project_id: int, root_id: int,
         lines.append("\n■ 今回の重要情報")
         for c in by_sec.get("medication", []) + by_sec.get("status", []):
             prefix = "【提案】" if c["claim_kind"] == "inference" else ""
-            lines.append(f"・{prefix}{semantic_text_line(c['text'])}")
+            lines.append(f"・{prefix}{c['text']}")
     for sec in ("pharmacy", "followup", "progress", "flow", "other"):
         if by_sec.get(sec):
             lines.append(f"\n■ {_SECTION_LABEL[sec]}")
             for c in by_sec[sec]:
                 prefix = "【提案】" if c["claim_kind"] == "inference" else ""
-                lines.append(f"・{prefix}{semantic_text_line(c['text'])}")
+                lines.append(f"・{prefix}{c['text']}")
     mfacts = summary.get("mandatory_facts") or []
     if mfacts:
-        title = "抽出済み事実（監査済み）" if audit_status == "PASS" else "抽出済み事実"
-        lines.append(f"\n■ {title}")
+        lines.append("\n■ 抽出済み事実（監査済み）")
         m_overview = summary.get("mandatory_overview")
         if m_overview:
-            lines.append(f"・{semantic_text_line(m_overview)}")
-        lines.extend(f"・{semantic_text_line(x)}" for x in mfacts)
-    lims = summary_limitations(summary)
+            lines.append(f"・{m_overview}")
+        lines.extend(f"・{x}" for x in mfacts)
+    lims = summary.get("limitations") or []
     if lims:
         lines.append("\n■ 原文・制約")
         lines.extend(f"・{x}" for x in lims)
@@ -269,10 +245,10 @@ def render_notice(db, project_id: int, root_id: int,
     return "\n".join(lines)
 
 
-def render_degraded(db, project_id: int) -> str:
+def render_degraded(ledger, project_id: int) -> str:
     """Minimal code-generated notice for enforce-mode overruns — carries
     no unverified clinical claims (§19.3)."""
-    pat = db.execute(
+    pat = ledger.db.execute(
         "SELECT patient_name,url FROM patients WHERE project_id=?",
         (project_id,)).fetchone()
     name = (pat["patient_name"] if pat else None) or str(project_id)
@@ -286,171 +262,139 @@ def render_degraded(db, project_id: int) -> str:
     return text
 
 
+def _outbox_has_delivery(ledger, delivery_key: str) -> bool:
+    for r in ledger.db.execute(
+            "SELECT payload FROM notify_outbox WHERE kind=? AND state IN "
+            "('pending','failed','accepted','suppressed')",
+            ("semantic_notice",)):
+        payload = loads_dict(r["payload"])
+        if payload is not None and payload.get("delivery_key") == delivery_key:
+            return True
+    return False
 
 
+def _arrival_ids(raw) -> list[int]:
+    payload = loads_dict(raw)
+    if not isinstance(payload, dict):
+        return []
+    ids = payload.get("message_ids")
+    if not isinstance(ids, list) or any(not positive(mid) for mid in ids):
+        return []
+    return ids
 
 
+def _notify_src_event(ledger, project_id: int,
+                      message_ids: list) -> int | None:
+    """The newest new_messages outbox intent covering any of these
+    message ids — the stored origin event this evaluation descends
+    from. Notification eligibility is decided by the recorded origin
+    event, never by the semantic pipeline (INV-20, §20.3): a history
+    import, archive-suppressed path, replay, or after-the-fact seed
+    whose targets were never in a real arrival intent returns None and
+    can produce artifacts only — no notice is generated (AT-055).
+    A suppressed origin (archived/retracted arrival) counts as no
+    origin — the send-time gate in semantic_send_gate re-checks the same
+    condition in case suppression lands after enqueue. Replay of a
+    genuinely notified thread re-derives the same eligibility, which
+    is what lets a crash-lost intent heal."""
+    if not message_ids:
+        return None
+    want = set(message_ids)
+    # A delivery attempt consumes its arrival event, not every future arrival
+    # for the same message. A correction can have a separately recorded origin.
+    attempted = set()
+    for row in ledger.db.execute(
+            "SELECT payload,state,attempts,progress FROM notify_outbox "
+            "WHERE kind='semantic_notice' AND project_id=?", (project_id,)):
+        payload = loads_dict(row["payload"])
+        progress = loads_dict(row["progress"] or "{}")
+        if not isinstance(payload, dict) or not isinstance(progress, dict):
+            return None
+        if payload.get("degraded"):
+            continue
+        if (row["state"] in ("accepted", "in_flight")
+                or row["attempts"] > 0 or progress.get("sent")):
+            identity = (payload.get("src_event_id"), payload.get("target_message_id"))
+            if any(type(value) is not int or value <= 0 for value in identity):
+                return None
+            attempted.add(identity)
+    for r in ledger.db.execute(
+            "SELECT event_id,payload FROM notify_outbox "
+            "WHERE kind='new_messages' AND project_id=? "
+            "AND state != 'suppressed' "
+            "ORDER BY event_id DESC", (project_id,)):
+        ids = _arrival_ids(r["payload"])
+        if ids:
+            covered = want.intersection(ids)
+            if any((r["event_id"], mid) not in attempted for mid in covered):
+                return r["event_id"]
+            want.difference_update(covered)
+            if not want:
+                return None
+    return None
 
 
-
-
-def apply_mandatory_render(summary: dict, findings: list, status: str,
-                            v2_doc: dict) -> str:
-    """Merge the adjudicated mandatory render layer into ``summary`` and
-    ``findings`` in place; returns the (possibly downgraded) status."""
-    mandatory = mandatory_render(v2_doc)
-    if mandatory["facts"]:
-        summary["mandatory_facts"] = mandatory["facts"]
-        summary["mandatory_fact_ids"] = mandatory["fact_ids"]
-        summary["mandatory_pages"] = mandatory["pages"]
-        summary["mandatory_overview"] = mandatory["overview"]
-    if mandatory["limitations"]:
-        code_lims = summary.setdefault("code_limitations", [])
-        code_lims.extend(x for x in mandatory["limitations"] if x not in code_lims)
-        existing_lims = summary.get("limitations") or []
-        summary["limitations"] = existing_lims + [
-            x for x in mandatory["limitations"]
-            if x not in existing_lims]
-    # A verified fact that cannot reach any page (oversized
-    # single line, or a packing gap) is publication-incomplete —
-    # flag it instead of letting a partial list pass as done.
-    if not mandatory["complete"]:
-        findings.append({"code": "mandatory_render_incomplete"})
-        status = "NEEDS_REVIEW"
-    return status
-
-
-def semantic_text_line(text: str) -> str:
-    """Keep summary values on one content line, without structural markers."""
-    return " ".join(text.split()).replace("■", "□").replace(
-        "▶", "▷").replace("─────", "—")
-
-
-def semantic_chunks(content: str, max_len: int) -> list[str]:
-    """Split a frozen semantic notice while repeating its provenance."""
-    return semantic_chunk_parts(content, max_len)[0]
-
-
-def semantic_chunk_parts(content: str,
-                         max_len: int) -> tuple[list[str], list[str]]:
-    """``(parts, bodies)``: the sent parts plus the body slice each part
-    carries between its repeated header/marker and footer — the bodies
-    concatenate back to the notice body, so readers attribute lines to
-    parts without re-parsing the rendered text.
-
-    ``semantic_render.render_notice`` already puts the patient, coverage/audit
-    labels, and stored MCS URL in the frozen payload. A raw character slice
-    would leave those lines only in part 1, so each part gets the same frozen
-    header and link. The payload is never rebuilt from the ledger here.
-    """
-    lines = content.splitlines()
-    while lines and not lines[-1].strip():
-        lines.pop()
-    # Only the renderer's terminal footer is structural. An evidence quote
-    # or model claim may contain the same marker/link inside the body.
-    if len(lines) < 2 or lines[-2] != "▶ MCSで確認":
-        raise ValueError("semantic_provenance_missing")
-    footer_index = len(lines) - 2
-    link = lines[-1].strip()
-    if not link.startswith("https://"):
-        raise ValueError("semantic_provenance_missing")
-
-    # The renderer's leading block is stable and ends at the first blank line
-    # or section. Keep every line in that block so target time and any
-    # degraded-notice explanation remain visible on every part.
-    header_end = len(lines)
-    for index, line in enumerate(lines[:footer_index]):
-        if not line.strip() or line.startswith("■"):
-            header_end = index
-            break
-    header = [line for line in lines[:header_end] if line.strip()]
-    if not any(line.startswith("取得：") for line in header):
-        raise ValueError("semantic_coverage_missing")
-    if not any(line.startswith("要約：") for line in header):
-        raise ValueError("semantic_audit_missing")
-
-    # Remove the original header/footer before reattaching them to every
-    # chunk. This keeps the frozen claims intact without duplicating the
-    # first block inside part 1.
-    body_start = header_end
-    while body_start < footer_index and not lines[body_start].strip():
-        body_start += 1
-    body_lines = lines[body_start:footer_index]
-    body = "\n".join(body_lines).strip()
-
-    footer = ["▶ MCSで確認", link]
-    static = "\n".join(header + footer)
-    count = 1
-    chunks = []
-    for _ in range(20):
-        marker = f"part {count}/{count}"
-        overhead = len(static) + len(marker) + 3
-        capacity = max_len - overhead
-        if capacity < 1:
-            raise ValueError("semantic_provenance_too_long")
-        chunks = [body[i:i + capacity] for i in range(0, len(body), capacity)]
-        if not chunks:
-            chunks = [""]
-        next_count = len(chunks)
-        if next_count == count:
-            break
-        count = next_count
-    else:
-        raise ValueError("semantic_chunking_failed")
-
-    out = []
-    for index, chunk in enumerate(chunks, 1):
-        marker = f"part {index}/{count}"
-        part = "\n".join(header + [marker, chunk, *footer])
-        if len(part) > max_len:
-            raise ValueError("semantic_chunk_limit")
-        out.append(part)
-    return out, chunks
-
-
-def semantic_summary_block(db, r, cfg: dict) -> str:
-    """Enforce-mode: eligible summary section appended to this post.
-    Only the newest semantic_summary with a verified PASS or SKIPPED
-    outcome on the CURRENT generation qualifies — stale/failed/unverified ones are
-    silently absent, and in shadow/assist/off the notification stays
-    byte-identical to pre-Phase-J (INV-16, spec §20.2)."""
-    try:
-        scfg, _ = semantic_policy.runtime_config(cfg)
-        if enforce_block_reason(db, scfg, r["project_id"]) is not None:
-            return ""
-        root = r["parent_id"] or r["message_id"]
-        if semantic_send_gate.intake_root_held(db, r["project_id"], root):
-            return ""
-        # The audited summary must describe the current whole-thread
-        # generation, not only the target's body revision (INV-15).
-        with semantic_transport.config_model_scope(cfg):
-            cur = semantic_send_gate.current_summary(
-                db, r["project_id"], r["message_id"],
-                lambda: semantic_store.thread_bundle(db, r["project_id"], root,
-                                           [r["message_id"]]),
-                semantic_policy.policy_fingerprint(scfg))
-        if cur is None:
-            return ""
-        summ = cur["content"]
-        # Keep every audited claim; the send path's chunker is the one
-        # place that splits a notification.
-        lines = [semantic_text_line(str(c.get("text", "")))
-                 for c in summ.get("claims", [])
-                 if isinstance(c, dict) and c.get("text")]
-        mfacts = [semantic_text_line(x) for x in (summ.get("mandatory_facts") or [])
-                  if isinstance(x, str) and x]
-        if not lines and not mfacts:
-            return ""
-        body = "\n".join(f"・{x}" for x in lines)
-        if mfacts:
-            if body:
-                body += "\n"
-            title = "抽出済み事実（監査済み）" if cur["meta"].get("audit_status") == "PASS" else "抽出済み事実"
-            body += f"■ {title}\n" + "\n".join(f"・{x}" for x in mfacts)
-        lims = summary_limitations(summ)
-        if lims:
-            body += "\n・（原文確認）" + "；".join(lims)
-        heading = "要約（自動検査済）" if cur["meta"].get("audit_status") == "PASS" else "要約"
-        return f"\n───── {heading} ─────\n{body}"
-    except Exception:
-        return ""
+def _emit_degraded(ledger, scfg: dict) -> int:
+    """Enforce-only fallback: a new-messages intent whose thread still
+    lacks a PASS-audited summary past delayed_notice_seconds gets ONE
+    code-generated degraded notice through the existing outbox — no
+    clinical claims, original-check instruction only (spec §19.3).
+    Each (root, fingerprint) pair dedupes via delivery_key."""
+    import semantic
+    cutoff = time.time() - scfg["delayed_notice_seconds"]
+    sent = 0
+    # Only events still undelivered qualify — a base notification that
+    # already reached Discord (accepted) or was dropped (suppressed)
+    # must never get an extra "新着取得" degraded notice (§19.3). A
+    # pending/failed event this old means delivery is genuinely stuck,
+    # so the minimal code-generated notice covers the silence.
+    events = ledger.db.execute(
+        "SELECT event_id,project_id,payload,progress FROM notify_outbox "
+        "WHERE kind='new_messages' AND state IN ('pending','failed') AND attempts=0 "
+        "AND created_at<?", (cutoff,))
+    for ev in events:
+        progress = loads_dict(ev["progress"] or "{}")
+        if not isinstance(progress, dict) or progress.get("sent"):
+            continue
+        ids = _arrival_ids(ev["payload"])
+        if not ids:
+            continue
+        ids = ids[:500]      # a malformed fat payload must not wedge the scan
+        pid = ev["project_id"]
+        from mcs_operations import paused
+        if paused(ledger.db, pid):
+            continue
+        if scfg["project_ids"] is not None and pid not in \
+                scfg["project_ids"]:
+            continue
+        marks = ",".join("?" * len(ids)) or "NULL"
+        roots = {r["r"] for r in ledger.db.execute(
+            f"SELECT COALESCE(parent_id,message_id) r FROM messages "
+            f"WHERE project_id=? AND message_id IN ({marks})", (pid, *ids))}
+        for root in roots:
+            bundle = semantic.thread_bundle(ledger, pid, root)
+            if bundle is None:
+                continue
+            fp = bundle["source_fingerprint"]
+            arrivals = [m["message_id"] for m in bundle["members"]
+                        if m["message_id"] in ids]
+            audits = [semantic._current(ledger, semantic.KIND_AUDIT, mid,
+                                        fp, semantic.policy_fingerprint(scfg))
+                      for mid in arrivals]
+            if arrivals and all(a and a["meta"].get("audit_status") == "PASS"
+                                for a in audits):
+                continue
+            dkey = payload_hash({"kind": "semantic_notice", "root": root,
+                                 "fp": fp, "degraded": 1})
+            if _outbox_has_delivery(ledger, dkey):
+                continue
+            ledger.outbox_add("semantic_notice", pid, {
+                "delivery_key": dkey, "root_id": root,
+                "degraded": True, "src_event_id": ev["event_id"],
+                "fingerprint": fp,
+                "policy_fingerprint": semantic.policy_fingerprint(scfg),
+                "target_message_ids": arrivals,
+                "text": render_degraded(ledger, pid),
+                "policy_version": semantic.POLICY_VERSION})
+            sent += 1
+    return sent

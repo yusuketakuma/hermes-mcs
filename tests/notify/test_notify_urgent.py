@@ -1,5 +1,4 @@
 """E1/E2 and real sender regressions using only a synthetic ledger and send stubs."""
-import notify_spool
 import json
 import sqlite3
 
@@ -7,18 +6,60 @@ import pytest
 
 import notify_flush
 import notify_urgent
-from inference_version import CURRENT_VERSION, LEGACY_VERSION, LLM_EXTRACT_VERSION, VERSION_KEY
+import structured_view
 from ledger import Ledger
-from self_identity import record_station_staff
+from mcs_signals import record_station_staff
+from semantic_projection import PROJECTION_VERSION
 from notify_testkit import (
-    NOW, _add_request, _click, _deliver, _dispatch, _intent,
+    CFG, NOW, _add_request, _click, _deliver, _dispatch, _extract, _intent,
     _msg, _patient, _signal_row, _spec, led,
 )
-from notify_urgent_testkit import _base, _events, _fact, world
-from test_artifact_json_guards import MALFORMED, PLANNERS, _skew
-import clinical_urgency
 
-__all__ = ["led", "world"]
+__all__ = ["led"]
+
+
+@pytest.fixture
+def world(led, monkeypatch):
+    clock = [NOW]
+    monkeypatch.setattr(notify_flush.time, "time", lambda: clock[0])
+    monkeypatch.setattr(notify_flush.time, "monotonic", lambda: clock[0])
+    cfg = {**CFG, "notify_target": "discord:1", "urgency_escalation": {
+        "mode": "on", "source": "llm", "room_cooldown_min": 1}}
+    monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
+    calls = []
+    monkeypatch.setattr(notify_flush, "_send",
+                        lambda *args, **kwargs: calls.append((args, kwargs)))
+    _patient(led)
+    _msg(led, 100, ts=int(NOW - 7200), body="本人が急変し至急確認が必要です。PRIVATE-BODY-CANARY")
+    with led.db:
+        led.db.execute("UPDATE messages SET sender_id=8 WHERE message_id=100")
+        record_station_staff(led.db, [{"staff_id": 7, "is_self": True}])
+    return led, cfg, clock, calls
+
+
+def _base(store, *, mid=100, at=NOW - 1800, state="accepted", interactive=True):
+    with store.db:
+        event = store.outbox_add_tx("new_messages", 1, {"message_ids": [mid]},
+                                   route="interactive" if interactive else "text")
+    row = store.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event,)).fetchone()
+    with store.db:
+        notify_urgent.capture_initial(
+            store, {"urgency_escalation": {"mode": "shadow", "room_cooldown_min": 1}}, row, now=at)
+    if interactive:
+        assert _dispatch(store, row, now=at)["dispatched"]
+        from notify_testkit import _latest_render, _begin, _receipt, _settle_bodies
+        from test_notify_parts import _part_receipt
+        cid = store.db.execute("SELECT card_id FROM notification_intent_cards WHERE event_id=?", (event,)).fetchone()[0]
+        render = _latest_render(store, cid)
+        serial = 90000 + event * 3
+        assert _begin(store, render, n=serial)["granted"]
+        assert _receipt(store, render, f"{serial:016x}", message_id="m-9", n=serial + 1)["applied"]
+        _settle_bodies(store, render)
+        assert _part_receipt(store, render, "thread", remote_id="synthetic-thread-" + str(cid), n=serial + 2)["applied"]
+    with store.db:
+        store.db.execute("UPDATE notify_outbox SET state=?,created_at=?,updated_at=? "
+                         "WHERE event_id=?", (state, at - 1, at, event))
+    return event
 
 
 _NATIVE_SEQ = iter(range(500000, 600000, 2))
@@ -26,7 +67,7 @@ _NATIVE_SEQ = iter(range(500000, 600000, 2))
 
 def _flush_native(store, cfg, calls, *, outcome="delivered", **kwargs):
     """Flush then simulate one native wire attempt through real grants/receipts."""
-    import notify_scope
+    import notify_cards
     import notify_render
     import notify_transport
     from notify_testkit import _begin, _uuid
@@ -41,7 +82,7 @@ def _flush_native(store, cfg, calls, *, outcome="delivered", **kwargs):
                    "attempt_id": f"{serial:016x}", "delivery_id": render["delivery_id"],
                    "render_rev": render["render_rev"], "payload_hash": render["payload_hash"],
                    "route_epoch": 1, "correlation": render["correlation"],
-                   **notify_scope.delivery_scope(cfg), "result": outcome}
+                   **notify_cards.delivery_scope(cfg), "result": outcome}
         if outcome == "delivered":
             receipt["message_id"] = "alert-reply-" + str(serial)
         assert notify_transport.apply_transport_receipt(store, receipt, cfg)["applied"]
@@ -93,6 +134,30 @@ def test_interactive_seal_records_only_covered_initial_messages_and_allows_late_
         "SELECT count(*) FROM artifacts WHERE kind='urgency_initial_v1'").fetchone()[0] == 1
 
 
+def _fact(store, *, mid=100, urgency="high", at=NOW - 600, kind="extract_llm", **meta):
+    body = store.db.execute("SELECT body_text FROM messages WHERE message_id=?", (mid,)).fetchone()[0]
+    content = {"urgency": urgency}
+    if urgency == "high" and body:
+        content["urgency_evidence"] = [body.split("。", 1)[0]]
+    if kind in ("canonical_projection", "semantic_facts_v4"):
+        content_hash = store.db.execute("SELECT content_hash FROM messages WHERE message_id=?",
+                                        (mid,)).fetchone()[0]
+        store.artifact_add(kind, json.dumps(content), project_id=1, message_id=mid,
+                           meta={"hash": content_hash, "engine_version": 4,
+                                 "projection_version": PROJECTION_VERSION, **meta})
+    else:
+        _extract(store, mid, content, kind=kind, **meta)
+    aid = store.db.execute("SELECT max(artifact_id) FROM artifacts").fetchone()[0]
+    with store.db:
+        store.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?", (at, aid))
+    return aid
+
+
+def _events(store):
+    return store.db.execute("SELECT * FROM notify_outbox WHERE kind='urgent_notice' "
+                            "ORDER BY event_id").fetchall()
+
+
 @pytest.mark.parametrize("policy", [
     {}, {"mode": "off"}, {"mode": "on"}, {"mode": "on", "room_cooldown_min": 0},
     {"mode": "on", "room_cooldown_min": True},
@@ -111,13 +176,13 @@ def test_unapproved_or_incomplete_policy_never_enqueues(world, policy):
 @pytest.mark.parametrize("value", [10 ** 400, -(10 ** 400)], ids=["huge", "negative_huge"])
 def test_unrepresentable_policy_numbers_are_rejected_without_stopping_notifications(
         led, key, value):
-    import mcs_config
+    import mcs_setup
 
     policy = {"mode": "on", "room_cooldown_min": 1, key: value}
     cfg = {"urgency_escalation": policy}
     before = led.db.total_changes
     assert notify_urgent.settings(cfg) is None
-    assert mcs_config._urgency_escalation(policy) is not None
+    assert mcs_setup._urgency_escalation(policy) is not None
     assert notify_urgent.maybe_enqueue(led, cfg)["queued"] == 0
     assert led.db.total_changes == before
 
@@ -207,7 +272,7 @@ def test_projection_urgency_selection_matches_display_and_real_send(
     expected_id = projection_id if isinstance(projection, str) else llm_id
     assert row["artifact_id"] == expected_id
     assert row["created_at"] == (NOW - 60 if expected_id == projection_id else NOW - 600)
-    assert clinical_urgency.message_urgency(store.db, 100) == ("llm" if verdict == "high" else None)
+    assert structured_view.message_urgency(store.db, 100) == ("llm" if verdict == "high" else None)
     assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == queued
     if queued:
         event = _events(store)[0]
@@ -263,6 +328,7 @@ def test_fallback_high_is_revalidated_before_send(world, fault):
 @pytest.mark.parametrize("artifact_project", [None, 1])
 def test_legacy_llm_project_scope_matches_the_current_urgency_display(
         world, artifact_project):
+    import structured_view
 
     store, cfg, _, calls = world
     _base(store)
@@ -272,7 +338,7 @@ def test_legacy_llm_project_scope_matches_the_current_urgency_display(
                          (artifact_project, aid))
     # Both legacy and scoped LLM artifacts stay bound by the unique
     # message and its current hash, just like the urgency display.
-    assert clinical_urgency.message_urgency(store.db, 100) == "llm"
+    assert structured_view.message_urgency(store.db, 100) == "llm"
     assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 1
     assert notify_urgent.check_delivery(store, cfg, _events(store)[0])["ok"]
     assert _flush_native(store, cfg, calls)["sent"] == 1 and len(calls) == 1
@@ -440,10 +506,10 @@ def test_tick_reads_history_and_restore_marker_once(world, monkeypatch, tmp_path
     _fact(store, mid=101)
     assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 1  # 101 is room_cooldown
     loads, marker_reads = [], []
-    real_history, real_restore = notify_urgent._history, notify_spool.restore_pending
+    real_history, real_restore = notify_urgent._history, notify_urgent.notify_cards.restore_pending
     monkeypatch.setattr(notify_urgent, "_history",
                         lambda *a: loads.append(1) or real_history(*a))
-    monkeypatch.setattr(notify_spool, "restore_pending",
+    monkeypatch.setattr(notify_urgent.notify_cards, "restore_pending",
                         lambda root: marker_reads.append(1) or real_restore(root))
     result = notify_urgent.maybe_enqueue(store, cfg)
     assert result["queued"] == 0 and sum(result["deferred"].values()) == 2
@@ -655,7 +721,7 @@ def test_triage_assigned_or_live_deferral_stops_e2_and_queued_send(
     _fact(store)
     _dispatch(store, _intent(store, payload={"message_ids": [100]}))
     _deliver(store)
-    from notify_testkit import _part_receipt
+    from test_notify_parts import _part_receipt
     from notify_testkit import _latest_render
     assert _part_receipt(store, _latest_render(store), "thread", remote_id="synthetic-thread", n=98000)["applied"]
     clock[0] += 1800
@@ -676,7 +742,7 @@ def test_triage_assigned_or_live_deferral_stops_e2_and_queued_send(
         assert result["sent"] == 1 and len(calls) == 1
 
 
-def _qc_urgency(store, mid, aid, jev, *, inference_version=CURRENT_VERSION):
+def _qc_urgency(store, mid, aid, jev):
     """A done QC verdict on urgency, pinned to artifact `aid`."""
     h = store.db.execute("SELECT content_hash FROM messages WHERE message_id=?",
                          (mid,)).fetchone()[0]
@@ -687,9 +753,7 @@ def _qc_urgency(store, mid, aid, jev, *, inference_version=CURRENT_VERSION):
             (mid, json.dumps({"qc": "done", "items": [],
                               "urgency": {"extracted": "high", "jev": jev,
                                           "confidence": 0.9}}),
-             json.dumps({"hash": h, "source_artifact_id": aid,
-                         "extract_version": LLM_EXTRACT_VERSION,
-                         VERSION_KEY: inference_version}), NOW))
+             json.dumps({"hash": h, "source_artifact_id": aid}), NOW))
 
 
 @pytest.mark.parametrize("jev", ["routine", "unclear"])
@@ -712,46 +776,3 @@ def test_qc_agreement_does_not_veto_escalation(world):
     aid = _fact(store)
     _qc_urgency(store, 100, aid, "high")
     assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 1
-
-
-def test_legacy_qc_disagreement_does_not_veto_current_escalation(world):
-    store, cfg, _, _ = world
-    _base(store, interactive=True)
-    aid = _fact(store)
-    _qc_urgency(store, 100, aid, "routine", inference_version=LEGACY_VERSION)
-    assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 1
-
-
-# One malformed fact row must not abort urgency follow-ups under any join order.
-@pytest.mark.parametrize("planner", PLANNERS)
-@pytest.mark.parametrize("raw", MALFORMED)
-def test_malformed_extract_content_does_not_block_e1(world, raw, planner):
-    store, cfg, _, _ = world
-    _base(store)
-    _fact(store)
-    _msg(store, 200, ts=int(NOW - 7200))
-    with store.db:
-        store.db.execute(
-            "INSERT INTO artifacts(kind,project_id,message_id,content,meta) "
-            "VALUES ('extract_llm',1,200,?,?)", (raw, json.dumps({"hash": "h200"})))
-    if planner == "skewed":
-        _skew(store.db)
-    assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 1
-    assert json.loads(_events(store)[0]["payload"])["stage"] == "E1"
-
-
-# Urgency escalation resolves 'our' organizations from signals.self_organizations.
-def test_documented_self_organizations_count_as_own_post(world):
-    store, cfg, _, _ = world
-    cfg = {**cfg, "signals": {**cfg["signals"], "self_organizations": ["SYNTH薬局"]}}
-    _base(store)
-    _fact(store)
-    with store.db:
-        store.db.execute("DELETE FROM artifacts WHERE kind='station_staff_v1'")
-        _msg(store, 101, ts=int(store.db.execute(
-            "SELECT posted_at_ts FROM messages WHERE message_id=100").fetchone()[0]) + 60,
-            org="SYNTH薬局")
-        store.db.execute("UPDATE messages SET sender_id=99 WHERE message_id=101")
-    result = notify_urgent.maybe_enqueue(store, cfg)
-    assert result["queued"] == 0
-    assert result["deferred"].get("own_post_observed") == 1, result
