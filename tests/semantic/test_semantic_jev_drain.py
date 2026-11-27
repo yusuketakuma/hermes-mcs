@@ -359,17 +359,22 @@ def test_a_tick_holding_the_lock_past_the_start_window_defers_the_job(threads, m
 
 @pytest.mark.parametrize("error", [None, semantic_jev.JevError(
     "contract_error", "http_400", retryable=False, status=400)], ids=["answer", "http_400"])
-def test_a_tick_holding_the_lock_past_the_job_deadline_keeps_the_attempt(threads, monkeypatch, error):
-    """A retake that lands after the job's run deadline keeps the pass going:
-    neither the late answer nor a late non-retryable error is kept, no
-    assessment is written and the job keeps its attempts."""
+def test_a_tick_holding_the_lock_past_the_job_deadline_still_settles_the_jev_outcome(threads, monkeypatch, error):
+    """A response that arrived before the job deadline is not lost only because
+    the run-lock retake finished late: the assessment outcome is written, while
+    later deadline-bounded work still defers without spending a job attempt."""
     out = _tick_holds_lock(monkeypatch, threads, 50, jev=_HookedJev(error=error))
-    assert "run_lock_lost" not in out and out["done"] == 0 and out["failed"] == 0
     rows = threads.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind=?",
                               (semantic_drain.JOB_KIND,)).fetchall()
-    assert {tuple(r) for r in rows} == {("pending", 0)}
-    assert not threads.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
-                                  (semantic_policy.KIND_ASSESS,)).fetchall()
+    assessments = threads.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
+                                     (semantic_policy.KIND_ASSESS,)).fetchall()
+    assert "run_lock_lost" not in out and assessments
+    if error is None:
+        assert out["done"] == out["failed"] == 0 and out["deferred"] == 1
+        assert {tuple(r) for r in rows} == {("pending", 0)}
+    else:
+        assert out["failed"] == 1
+        assert any(row["attempts"] == 1 for row in rows)
 
 
 class _HookedJev(_FakeJev):

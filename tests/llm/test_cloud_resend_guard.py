@@ -778,9 +778,9 @@ def test_settled_failure_resends_stop_after_five_retries(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('status,error', [
     ('transport', 'transport'), ('timeout', 'timeout'),
-    ('http_529', 'transport'), ('http_429', 'rate_limited')])
+    ('http_529', 'transport')])
 def test_cloud_send_failures_share_the_first_plus_five_retry_cap(tmp_path, monkeypatch, status, error):
-    """Transport loss, provider 5xx and rate limiting all consume the same bounded sends."""
+    """Transport loss and provider 5xx consume the same bounded sends."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         for _ in range(5):
@@ -792,6 +792,22 @@ def test_cloud_send_failures_share_the_first_plus_five_retry_cap(tmp_path, monke
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
+
+
+def test_confirmed_rate_limited_rejections_never_consume_the_paid_failure_cap(tmp_path, monkeypatch):
+    """A usage-less 429 is the provider's refusal, not a billed failed answer:
+    it stays accounted at its reservation but does not spend one of the six
+    paid failure sends or leave the unit held after the sixth row."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    import semantic_runtime
+    monkeypatch.setattr(semantic_runtime, 'circuit_open', lambda *args, **kwargs: False)
+    with closing(_db(tmp_path)) as ledger:
+        for _ in range(6):
+            reservation = _reserve(ledger, 'synthetic prompt')
+            cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_429', 'rate_limited'))
+        _reserve(ledger, 'synthetic prompt')
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 7
+        assert len(ledger.artifacts('cloud_usage_result')) == 6
 
 
 def test_guarded_transport_retries_reserve_and_record_every_send(tmp_path, monkeypatch):

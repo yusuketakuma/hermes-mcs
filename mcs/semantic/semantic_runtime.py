@@ -948,7 +948,7 @@ def guard(ledger, token: JobToken, *, deadline: float,
           source_fingerprint: str | None = None,
           current_source=None, stage: str = "", expected_execution_generation=None):
     """Re-read all mutable execution identity immediately before a side effect."""
-    if time.monotonic() >= deadline:
+    if stage != "jev_result" and time.monotonic() >= deadline:
         raise RuntimeBudget(stage)
     from mcs_queries import paused
     if paused(ledger.db, token.project_id):

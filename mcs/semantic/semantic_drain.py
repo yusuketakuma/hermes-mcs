@@ -249,11 +249,12 @@ _JEV_WAIT_SKIPS = ("daily_budget", "backlog_reserved", "circuit_open")
 class _LateLockRetake(BaseException):
     """A served job's transport ended in time but the run lock came back after its deadline.
 
-    Raised in place of the call's return value or exception, so no stale
-    answer or error reaches job processing; the drain leaves the job due
-    with its attempts untouched. BaseException for the same reason as
-    writer_lock.RunLockLost: generic ``except Exception`` paths must not
-    record it as the job's failure."""
+    Raised in place of an unpaid local call's return value or exception, so no
+    stale answer or error reaches job processing; the drain leaves the job due
+    with its attempts untouched. Paid cloud/Jev transports instead return the
+    response so their own result accounting can settle it. BaseException for
+    the same reason as writer_lock.RunLockLost: generic ``except Exception``
+    paths must not record it as the job's failure."""
 # Per-pass cap for the inference reprocess keyset walk: it is resumable by
 # cursor, so a short slice each drain still advances it without letting one
 # pass consume the window the model jobs and the snapshot tail need.
@@ -471,7 +472,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     # Outside a job (selection) there is no job deadline to miss.
     job_run_deadline = None
 
-    def _unlocked(kind, call, *args, **kwargs):
+    def _unlocked(kind, call, *args, settle_first=False, **kwargs):
         nonlocal held_since
         started, ended, lost = time.monotonic(), None, False
         if lock_hold is not None:
@@ -503,7 +504,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 transport[f"{kind}_transport_s"] += ended - started
                 transport[f"{kind}_reacquire_s"] += time.monotonic() - ended
             held_since = time.monotonic()
-            if not lost and ended is not None and job_run_deadline is not None \
+            if not settle_first and not lost and ended is not None and job_run_deadline is not None \
                     and ended <= job_run_deadline < held_since:
                 # the call ended in time; only waiting for the lock made it
                 # late: its result (answer or error) is not the job's to keep
@@ -535,7 +536,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
 
     llm_fn = unlocked_llm
     def unlocked_jev_request(call, *args, **kwargs):
-        return _unlocked("jev", call, *args, **kwargs)
+        return _unlocked("jev", call, *args, settle_first=True, **kwargs)
 
     jev_transport = unlocked_jev_request if run_lock_fd is not None else None
     if not cloud_only and scfg["mode"] != "off" and scfg["extract_qc"] == "annotate":
@@ -1012,7 +1013,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                         reserve_fn=reserve_fn, lane=lane, diagnostics=diagnostics, shadow_stats=shadow_stats,
                         jev_skip=job_skip,
                         jev_transport=jev_transport, jev_timing=jev_timing,
-                        cloud_transport=(lambda call, *a, **kw: _unlocked("llm", call, *a, **kw))
+                        cloud_transport=(lambda call, *a, **kw: _unlocked(
+                            "llm", call, *a, settle_first=True, **kw))
                         if cloud_backlog else None, llm_timing=llm_acc, cloud_only=cloud_only)
             except writer_lock.RunLockLost as e:
                 # An updater won the lock in a transport window (or the
