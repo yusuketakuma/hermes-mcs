@@ -49,3 +49,25 @@ def test_blood_test_comments_and_dosage_forms_after_a_comma():
             lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
             assert lab["normalized"]["confirmation"] == expected, body
             assert lab["value"] == "4.5"
+
+
+def test_unit_bearing_panel_results_keep_later_explanations_and_punctuation():
+    cases = (
+        ("採血 Cr 1.2mg/dL、BUN 20mg/dL、本人に説明しました。", "Cr", "1.2", "mg/dL"),
+        ("カリウム 4.5mEq/L．", "カリウム", "4.5", "mEq/L"),
+        ("カリウム 4.5mEq/L.", "カリウム", "4.5", "mEq/L"),
+        ("カリウム 4.5mEq/L-", "カリウム", "4.5", "mEq/L"),
+        ("前行の終わりは酸\n採血 カリウム 4.5mEq/L", "カリウム", "4.5", "mEq/L"),
+    )
+    for body, name, value, unit in cases:
+        raw = {"name": name, "value": value, "unit": unit, "evidence": body}
+        lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+        assert lab["normalized"]["confirmation"] == "quote_supported", body
+        assert lab["value"] == value
+
+
+def test_decimal_points_in_later_panel_results_do_not_close_conditional_tail():
+    body = "カリウム 4.5、補正カルシウム 8.5未満なら連絡"
+    raw = {"name": "カリウム", "value": "4.5", "evidence": "カリウム 4.5"}
+    lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+    assert lab["normalized"]["confirmation"] == "unverified"

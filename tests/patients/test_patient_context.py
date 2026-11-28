@@ -102,3 +102,30 @@ def test_category_order_and_display_headings_are_fixed():
         ("adverse_events", "薬物有害事象"), ("observations", "検査・観測値"),
         ("plan_goals", "計画・目標"), ("orders_documents", "指示・連携文書"), ("followup", "変更後の経過")]
     assert "副作用歴" in LABELS["adverse_events"] and "副作用歴" not in LABELS["allergies"]
+
+
+def test_storage_detail_current_past_and_transition_visibility():
+    from patient_context import noncurrent_detail
+    visible = (
+        ("薬の保管状況：良好", "良好", "storage_status"),
+        ("冷蔵庫に保管されています", "冷蔵庫", "storage_place"),
+        ("冷蔵庫に入れて保管しています", "冷蔵庫", "storage_place"),
+    )
+    hidden = (
+        ("2週間前の訪問時、冷蔵庫で保管しています", "冷蔵庫", "storage_place"),
+        ("11/1の訪問時に冷蔵庫で保管しています", "冷蔵庫", "storage_place"),
+        ("訪問時、冷蔵庫で保管しています", "冷蔵庫", "storage_place"),
+        ("冷蔵庫で保管しています。本日から常温保管に変更", "冷蔵庫", "storage_place"),
+    )
+    for body, value, key in visible:
+        assert not noncurrent_detail(body, body, value, key=key, subject="patient"), body
+    for body, value, key in hidden:
+        assert noncurrent_detail(body, body, value, key=key, subject="patient"), body
+
+
+def test_medication_manager_detail_distinguishes_former_stopped_and_continuing_management():
+    from patient_context import noncurrent_detail
+    for body in ("先月まで家族が管理していました", "家族による管理は中止し"):
+        assert noncurrent_detail(body, body, "家族", key="medication_manager", subject="patient"), body
+    body = "以前から娘さんが行っています"
+    assert not noncurrent_detail(body, body, "娘さん", key="medication_manager", subject="patient")

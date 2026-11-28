@@ -396,7 +396,7 @@ _UNIT_LESS_BANDS = {
     "magnesium": None,
 }
 # Capture explicit dose/count symbols too; an omitted output unit cannot hide them.
-_LAB_QUOTED_UNIT = r"(?:[a-zμ%/0-9.^²‰‱°×万秒錠包袋滴枚本個回単位]|カプセル)*"
+_LAB_QUOTED_UNIT = r"(?:[a-zμ%/0-9^²‰‱°×万秒錠包袋滴枚本個回単位]|カプセル|\.(?=[0-9]))*"
 _QUOTED_UNIT = re.compile(_LAB_QUOTED_UNIT)
 _QUOTED_RESULT = re.compile(rf"([+-]?[0-9]+(?:\.[0-9]+)?)(?![0-9.])({_LAB_QUOTED_UNIT})")
 _COMPLETE_RESULT = re.compile(r"(?:デス|デシタ)?(?:[。、,;；]|$)")
@@ -432,7 +432,7 @@ _LAB_NUMBER_CLOSED_TAIL = re.compile(
 _LAB_NEXT_NUMBER = re.compile(
     r"(" + "|".join(re.escape(n) for names in _LAB_NAMES.values() for n in names)
     + r")(?:値|ハ|:|=)*[+-]?[0-9]")
-_LAB_RESULT_END = re.compile(r"[。、,;；]")
+_LAB_RESULT_END = re.compile(r"[。、,;；]|\.(?![0-9])|-(?![0-9])")
 _LAB_SOURCE_REST = re.compile(r"[^。!?！？;；\r\n\v\f\x1c-\x1e\x85\u2028\u2029]*")
 _DATE = re.compile(r"(?<!\d)(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?!\d)")
 
@@ -493,7 +493,8 @@ def _in_a_lab_layout(quote: str, at: int, value_end: int, lines: list[int]) -> b
     # A salt stem ending the sentence or the line just before still names the item
     # (塩化。カリウム 4, 塩化\nカリウム 4).
     end_before = start - 1 if start > first else first
-    if end_before and _SALT_STEM.search(quote, max(0, end_before - _LAYOUT_REACH), end_before):
+    if (end_before and _SALT_STEM.search(quote, max(0, end_before - _LAYOUT_REACH), end_before)
+            and not (end_before == first and first and not _LINE_BULLETS.fullmatch(quote, first, at))):
         return False
     return bool(_LAB_PREFIX.fullmatch(quote, start, at)) and _closed_lab_tail(quote, value_end, last)
 
@@ -763,9 +764,10 @@ _LAB_TAIL = re.compile(fold_surface(
     r"|報告(?:します|しました|あり|済み)?|採血|検査|測定)"
     r"|[、,](?:検査)?結果を(?:(?:主治医|医師|担当医)に)?(?:共有|報告)(?:しました|済み)$"
     r"|[、,]?(?:主治医|医師|担当医)に報告(?:しました|済み)?"
+    r"|[、,]?(?:本人|患者|家族)に説明(?:しました|済み)?"
     rf"|{_LAB_COPULA})*+"))
 _LAB_TAIL_END = re.compile(fold_surface(
-    rf"[。;]|の?ため|により|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
+    rf"[。;]|\.(?![0-9])|の?ため|により|-(?![0-9])|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
 _LAYOUT_REACH = 256   # characters read on each side of a reading; longer lines are no layout
 _BP_DATE_LABEL = re.compile(r"(?:BP|血圧)", re.I)
 _BP_DATE_LETTER = re.compile(r"[A-Za-z]", re.I)

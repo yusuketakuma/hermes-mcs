@@ -287,7 +287,7 @@ _DETAIL_NEGATIVE = re.compile(r"して(?:いない|いません|おりません|
 _DETAIL_UNCERTAIN = re.compile(r"未確認|未確定|不明|疑い|可能性|かもしれ|予定|検討")
 _DETAIL_CLAUSE_BREAK = re.compile(r"[、，,]")
 _STORAGE_OBSERVATION = re.compile(
-    rf"(?:(?P<past>(?:{clinical_scope.HISTORICAL_MARK}|{clinical_scope.PAST_MARK}|前は)(?!から|より))"
+    rf"(?:(?P<past>(?:{clinical_scope.HISTORICAL_MARK}|{clinical_scope.PAST_MARK}|前は|[0-9０-９]+(?:日|週間|か月|ヶ月|年)前|[0-9０-９]{{1,2}}/[0-9０-９]{{1,2}}日?)(?!から|より))"
     rf"|(?P<planned>明日|翌日|来週|来月|予定|計画)|今(?=[はも])|{clinical_scope.NOW_MARK}|今の)"
     r"(?P<occasion>(?:の[一-龥々]*)?(?:時点|時|際))?"
     r"(?:(?P<topic>(?:に|で)?[はも])|に)?")
@@ -295,7 +295,7 @@ _STORAGE_ONSET = r"(?:以前|昨[日年]|先[日週月])(?:から|より)"
 _STORAGE_ARGUMENT = re.compile(
     rf"(?:{_STORAGE_ONSET})?(?:(?:{'|'.join(_PATIENT_OWNERS)})[がは])?(?:(?:{_DRUG_OWNER.pattern}|{_DRUG_NOUN})[はをがも])?")
 _ATTRIBUTIVE_ARGUMENT = re.compile(r"[^、，,。！？!?]*た[一-龥々ァ-ヶーA-Za-z0-9]+[はをがも]")
-_STORAGE_LABEL = re.compile(r"(?:保管|保存)(?:場所|先|状況)は\s*$")
+_STORAGE_LABEL = re.compile(r"(?:保管|保存)(?:場所|先|状況)(?:は|[:：])\s*$")
 _PLACE_NOUN = r"[一-龥々ァ-ヶーA-Za-z0-9]{0,20}(?:庫|棚|箱|室|台所|居間|引き出し|ボックス|カレンダー)"
 _HEADING_PLACE = re.compile(rf"{_PLACE_NOUN}(?:の{_PLACE_NOUN})*")
 _ADVERSE_SYMPTOM = (r"眠気|ふらつき|めまい|発疹|薬疹|蕁麻疹|湿疹|かゆみ|嘔気|吐き気|嘔吐|下痢|便秘|頭痛|胃痛"
@@ -303,10 +303,12 @@ _ADVERSE_SYMPTOM = (r"眠気|ふらつき|めまい|発疹|薬疹|蕁麻疹|湿�
                     r"|せん妄|不眠|振戦|発熱")
 _NEXT_REPORT = re.compile(r"\s*(?:(?:が|けれど(?:も)?|ものの)\s*[、，,;；]?|[、，,;；])\s*")
 _STORAGE_ACTION = re.compile(
-    r"(?:(?:内|の中)?[でに](?:の)?)?(?:冷蔵|冷凍|常温)?(?:保管|保存)"
+    r"(?:(?:内|の中)?[でに](?:の)?)?(?:入れて|置いて)?(?:冷蔵|冷凍|常温)?(?:保管|保存)"
     rf"(?:(?P<former>して(?:いました|おりました|いた))(?=$|{_NEXT_REPORT.pattern})"
     rf"|(?P<stopped>[はをも]?(?:中止|終了)(?:しました|した(?!い|ら)|済み|して?(?=$|[一-龥々]|{_NEXT_REPORT.pattern})))"
-    rf"|(?P<negative>{_DETAIL_NEGATIVE.pattern})|(?P<active>して(?:います|おります|いる|いて|おり)|です)?)")
+    rf"|(?P<negative>{_DETAIL_NEGATIVE.pattern})|(?P<active>(?:(?:して|されて)(?:います|おります|いる|いて|おり)|です))?)")
+_STORAGE_MODE_CHANGE = re.compile(
+    r"(?:本日|今日|現在|今)(?:から|より)[^。！？!?]*?(?P<mode>常温|冷蔵|冷凍)(?:保管|保存)(?:に|へ)?(?:変更|移行|切り替え)")
 _STORAGE_RESTART = re.compile(
     r"(?:が|後に?)?[、，, ]*(?:その後|(?P<now>現在は|今は))?[、，, ]*(?:(?:保管|保存)を)?再開(?:しました|しています|した|済み)(?:です)?")
 _OTHER_PHARMACY_REPORT = re.compile(
@@ -357,7 +359,7 @@ def _storage_observation_period(before: str) -> str:
                     if not other or (other.end() != len(preceding) and not _NEXT_REPORT.fullmatch(preceding, other.end())):
                         ambiguous = True
                 break
-    if ambiguous:
+    if ambiguous or (frame is None and re.search(r"(?:訪問|確認|観察|来院|受診)(?:の)?(?:時点|時|際)", before)):
         return 'unknown'
     if frame and frame['planned']:
         return 'planned'
@@ -449,6 +451,10 @@ def _current_storage_in_quote(body: str, span, value: str, subject, key) -> bool
         drug = _storage_drug_argument(before)
         if state == 'current' and at + len(value) <= span[1]:
             active.add((who, drug))
+            change = _STORAGE_MODE_CHANGE.search(body, end, span[1])
+            if change and change['mode'] not in value:
+                active = {(holder, name) for holder, name in active
+                          if holder != who or (drug is not None and name is not None and drug != name)}
         elif state != 'current':
             active = {(holder, name) for holder, name in active
                       if holder != who or (drug is not None and name is not None and drug != name)}
@@ -468,9 +474,13 @@ def noncurrent_detail(body: str, evidence: str, value: str, *, key=None, subject
     for start, at, end in _quoted_value_positions(body, span, value):
         before, tail = body[start:at], body[at + len(value):end]
         clause = _DETAIL_CLAUSE_BREAK.split(tail, maxsplit=1)[0]
-        past_only = (re.search(r"以前|過去|前は", before) is not None
+        sentence = before + value + tail
+        past_only = (re.search(r"以前(?!から|より)|過去(?!から|より)|前は|(?:先月|先週|昨日|去年)まで", before) is not None
                      and not any(mark in before for mark in ("現在", "今は", "今の")))
-        verdicts.append(bool(_DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause) or past_only))
+        former = re.search(r"(?:管理|行っ?)ていました", sentence) is not None
+        stopped = re.search(r"(?:管理|支援)?(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence) is not None
+        verdicts.append(bool(_DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause)
+                             or past_only or former or stopped))
     return bool(verdicts) and all(verdicts)
 
 
