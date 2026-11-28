@@ -519,36 +519,3 @@ def test_malformed_options_fail_closed(capacity, value):
     capacity[1]["extract"]["patient_context"] = value
     assert run(capacity)["status"] == "off"
     assert not capacity[2]
-
-
-def test_lane_stores_the_status_counts_doctor_reads_once_per_interval(capacity, monkeypatch):
-    import json
-    import patient_context_refresh_state
-    ledger, cfg, calls = capacity
-    ledger.db.executemany("INSERT INTO patients(project_id,patient_name,is_archived) VALUES (?,?,?)",
-                          [(1, "synthetic-private-name", 0), (2, "synthetic-private-name", 1)])
-    ledger.db.commit()
-    stub = sys.modules["patient_context_refresh"]
-    monkeypatch.setitem(sys.modules, "patient_context_refresh", SimpleNamespace(
-        **vars(stub), record_status=patient_context_refresh.record_status))
-
-    def stored():
-        return [json.loads(row[0]) for row in ledger.db.execute(
-            "SELECT content FROM artifacts WHERE kind=? AND project_id=0",
-            (patient_context_refresh_state.WORK_COUNTS,))]
-
-    assert lane(capacity) == {"status": "done", "done": 1}
-    [first] = stored()
-    assert first["patients"] == 1 and first["archived"]["patients"] == 1
-    assert "private" not in json.dumps(first)
-    # the next unit keeps the stored count: one count per interval, not one per unit
-    assert lane(capacity) == {"status": "done", "done": 1}
-    assert stored() == [first] and len(calls) == 2
-
-
-def test_a_failing_status_count_never_changes_the_unit_result(capacity, monkeypatch):
-    def broken(*args, **kwargs):
-        raise RuntimeError("synthetic-private-text")
-    stub = sys.modules["patient_context_refresh"]
-    monkeypatch.setitem(sys.modules, "patient_context_refresh", SimpleNamespace(**vars(stub), record_status=broken))
-    assert lane(capacity) == {"status": "done", "done": 1}

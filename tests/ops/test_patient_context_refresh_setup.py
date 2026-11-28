@@ -13,6 +13,7 @@ import pytest
 import extract_llm_source_contract
 import mcs_setup
 import patient_context_refresh
+import patient_context_refresh_readiness
 import patient_context_refresh_state
 import patient_context_status
 import writer_lock
@@ -427,11 +428,31 @@ def _patients(ledger, active, archived=0):
     ledger.db.commit()
 
 
+class _Clock:
+    """The only stub of the worker count: a monotonic clock that moves ``step`` per reading."""
+
+    def __init__(self, wall=None):
+        self.mono, self.step, self.wall = 1000.0, 0.0, wall
+
+    def monotonic(self):
+        self.mono += self.step
+        return self.mono
+
+    def time(self):
+        return _time.time() if self.wall is None else self.wall
+
+
+def _past_startup(ledger, monkeypatch, clock):
+    """Install ``clock`` and let this worker run one interval, after which it may count."""
+    monkeypatch.setattr(patient_context_refresh_state, 'time', clock)
+    assert patient_context_refresh.record_status(ledger, {}, deadline=clock.mono + 600) == 'waiting'
+    clock.mono += patient_context_refresh.STATUS_RECORD_INTERVAL_S
+
+
 def _record(ledger, monkeypatch, *, wall=None):
-    if wall is not None:
-        monkeypatch.setattr(patient_context_refresh_state, 'time', SimpleNamespace(
-            time=lambda: wall, monotonic=_time.monotonic))
-    code = patient_context_refresh.record_status(ledger, {}, deadline=_time.monotonic() + 600)
+    clock = _Clock(wall)
+    _past_startup(ledger, monkeypatch, clock)
+    code = patient_context_refresh.record_status(ledger, {}, deadline=clock.mono + 600)
     monkeypatch.setattr(patient_context_refresh_state, 'time', _time)
     return code
 
@@ -526,21 +547,68 @@ def test_malformed_stored_count_is_unknown_not_zero(stored_ledger, monkeypatch, 
     assert '作成の処理が保存した値も読めません' in mcs_setup._context_refresh_lines(report)[0]
 
 
-def test_incomplete_count_is_not_stored_and_not_retried_every_unit(stored_ledger, monkeypatch):
-    _patients(stored_ledger, 2)
-    # a unit deadline inside the commit margin leaves the count no time for any patient
-    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=_time.monotonic()) == 'incomplete'
+def test_a_count_too_long_for_one_unit_finishes_over_later_units(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 24, archived=3)
+    whole = patient_context_refresh_readiness.status(stored_ledger.db, {})
+    clock = _Clock()
+    _past_startup(stored_ledger, monkeypatch, clock)
+    clock.step = 1.0   # every clock reading costs a second: one slice covers a few patients
+    codes = []
+    for _ in range(60):
+        # each unit leaves the count only a few seconds before its commit margin
+        deadline = clock.mono + patient_context_refresh_state.COMMIT_MARGIN + 8
+        codes.append(patient_context_refresh.record_status(stored_ledger, {}, deadline=deadline))
+        if codes[-1] == 'recorded':
+            break
+    # without slices the first short unit's count is dropped and none is stored for an interval
+    assert codes[0] == 'counting' and codes[-1] == 'recorded' and set(codes[:-1]) == {'counting'}
+    [stored] = _stored_rows(stored_ledger)
+    # resumed slices count every patient exactly once, like one unbounded pass
+    assert stored['counts'] == {key: whole[key] for key in mcs_setup._CONTEXT_REFRESH_COUNTS}
+    assert stored['archived'] == whole['archived'] and stored['patients'] == 24
+    # the age is that of the count's start, its oldest reading
+    assert stored['computed_at'] <= _time.time()
+
+
+def test_a_finished_count_whose_write_is_busy_is_stored_by_the_next_unit(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 3)
+    clock = _Clock()
+    _past_startup(stored_ledger, monkeypatch, clock)
+    [path] = [row[2] for row in stored_ledger.db.execute('PRAGMA database_list') if row[1] == 'main']
+    other = sqlite3.connect(path)
+    try:
+        other.execute('BEGIN IMMEDIATE')   # another writer holds the database
+        deadline = clock.mono + patient_context_refresh_state.COMMIT_MARGIN + 0.2
+        assert patient_context_refresh.record_status(stored_ledger, {}, deadline=deadline) == 'busy'
+        other.rollback()
+    finally:
+        other.close()
     assert _stored_rows(stored_ledger) == []
-    # the same process waits an interval before it spends a unit's time on another count
-    later = _time.monotonic() + 600
-    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=later) == 'fresh'
-    assert _stored_rows(stored_ledger) == []
+    # the finished count is written as it is, without counting again
+    monkeypatch.setattr(patient_context_refresh_readiness, 'count_status',
+                        lambda *a, **k: pytest.fail('recounted'))
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'recorded'
+    [stored] = _stored_rows(stored_ledger)
+    assert stored['patients'] == 3
 
 
 def test_a_fresh_stored_count_is_not_recounted(stored_ledger, monkeypatch):
     _patients(stored_ledger, 1)
     assert _record(stored_ledger, monkeypatch) == 'recorded'
-    stored_ledger.__dict__.pop(patient_context_refresh._STATUS_TRIED)   # another worker process
-    monkeypatch.setattr(patient_context_refresh, 'status', lambda *a, **k: pytest.fail('recounted'))
-    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=_time.monotonic() + 600) == 'fresh'
+    stored_ledger.__dict__.pop(patient_context_refresh._STATUS_COUNT)   # another worker process
+    clock = _Clock()
+    _past_startup(stored_ledger, monkeypatch, clock)
+    monkeypatch.setattr(patient_context_refresh_readiness, 'count_status', lambda *a, **k: pytest.fail('recounted'))
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'fresh'
     assert len(_stored_rows(stored_ledger)) == 1
+
+
+def test_a_new_worker_does_not_count_before_it_has_run_an_interval(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 1)
+    clock = _Clock()
+    monkeypatch.setattr(patient_context_refresh_state, 'time', clock)
+    monkeypatch.setattr(patient_context_refresh_readiness, 'count_status', lambda *a, **k: pytest.fail('counted'))
+    for _ in range(3):
+        assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'waiting'
+        clock.mono += patient_context_refresh.STATUS_RECORD_INTERVAL_S / 4
+    assert _stored_rows(stored_ledger) == []
