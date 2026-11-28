@@ -1320,14 +1320,15 @@ def test_an_unencodable_source_value_raises_unbindable_source(store, column, une
     """#416 review: callers that set an unbindable row aside catch only
     UnbindableSource, so any other failure of a binding read keeps reaching
     their error path. A BLOB body or an infinite timestamp raises it from
-    both the live read and the selected-row form, still as a TypeError and a
-    ValueError for callers that already catch those."""
+    the live read, the grouped read and the selected-row form, still as a
+    TypeError and a ValueError for callers that already catch those."""
     save(store, 1, '合成本文')
     with store.db:
         store.db.execute(f'UPDATE messages SET {column}={unencodable} WHERE message_id=1')
     selected = dict(store.db.execute('SELECT m.message_id,m.project_id,' + loss.SOURCE_BINDING_COLUMNS
                                      + ' FROM messages m WHERE m.message_id=1').fetchone())
-    for read in (lambda: loss.source_binding(store.db, 1, 1), lambda: loss.source_binding_from_row(selected)):
+    for read in (lambda: loss.source_binding(store.db, 1, 1), lambda: loss.source_bindings(store.db, [(1, 1)]),
+                 lambda: loss.source_binding_from_row(selected)):
         with pytest.raises(loss.UnbindableSource) as raised:
             read()
         assert isinstance(raised.value, TypeError) and isinstance(raised.value, ValueError)

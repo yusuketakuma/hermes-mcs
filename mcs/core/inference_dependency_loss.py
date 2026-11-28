@@ -159,7 +159,7 @@ def _source_bindings_page(db, pairs):
     with closing(db.execute('SELECT m.project_id,m.message_id,' + SOURCE_BINDING_COLUMNS
                             + ' FROM messages m WHERE ' + where, params)) as selected:
         rows = {(row[0], row[1]): list(row[2:]) for row in selected}
-    return [_digest([rows[pair][:-1], rows[pair][-1]]) if pair in rows else None for pair in pairs]
+    return [_source_digest(rows[pair][:-1], rows[pair][-1]) if pair in rows else None for pair in pairs]
 
 
 def support_binding(db, pid, mid):
