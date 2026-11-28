@@ -825,8 +825,10 @@ def test_a_deadline_stopping_the_next_assessment_chunk_keeps_the_answer_already_
                 llm_fn=_llm, lane="backlog", max_jobs=8)
 
         out = run()
+        # a pass that kept an answer progressed: a send cutoff charges no attempt
         assert [m["status"] for m in out["job_metrics"]] == [
             "deferred_short" if stop == "send_cutoff" else "retry"]
+        assert _job_row(db) == ("pending", 0 if stop == "send_cutoff" else 1)
         assert len(posts) == 1 and set(posts[0]) <= propositions
         assert _primary_assessments(db) == [(posts[0], "pending")]
 
