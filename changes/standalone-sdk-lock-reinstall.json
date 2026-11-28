@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "独立接続の SDK 一覧（ハッシュ付き）が変わった版では、SDK を一覧から入れ直す",
+  "summary": "`runtime_mode=standalone` で install.sh を再実行したとき、`deployment/requirements-standalone.lock`（ハッシュ付きの一覧）が前回の導入時と異なれば、版の指定が同じでも SDK をその一覧から入れ直します。これまでは版の指定（`requirements-standalone.txt`）と導入済みの版だけを見ていたため、ハッシュだけが変わった一覧は導入に使われませんでした。",
+  "upgrade": "standalone の環境では、この版の後に初めて install.sh が走るとき（更新の再導入を含む）、導入に使った一覧の記録がまだないため、SDK の導入コマンドを1回実行します。版の指定は変わらないため、導入済みの SDK の版は変わりません。Hermes 経路の環境と、固定依存の記録（locked dependencies）で導入する経路は変わりません。ほかの操作は不要です。",
+  "details": [
+    "導入に使ったハッシュ付き一覧を `~/.mcs/venv/.mcs-connector-requirements.lock` に記録し、版の指定の記録と並べて照合する。",
+    "記録は SDK の版の確認が済んだ後にだけ書く。導入が途中で止まった場合は従来どおり作業中の印を残し、次回に導入をやり直す。"
+  ],
+  "refs": ["deployment/install/runtime.sh"]
+}

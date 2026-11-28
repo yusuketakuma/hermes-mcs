@@ -126,7 +126,10 @@ raise SystemExit(1 if _sdk_problem() else 0)
     if [ "$LOCKED_DEPENDENCIES" -eq 1 ]; then
         locked_dependencies "$VENV_PY" || die "固定依存の導入が未完了です。記録を削除せず確認してください"
         rm -f "$PIP_MARK"
-    elif [ -f "$PIP_MARK" ] || ! cmp -s "$REQUIREMENTS" "$VENV/.mcs-connector-requirements" || ! standalone_sdk_ok; then
+    # Both the pins and the hashed list they were installed from are recorded:
+    # a release that changes only the lock is installed from it again.
+    elif [ -f "$PIP_MARK" ] || ! cmp -s "$REQUIREMENTS" "$VENV/.mcs-connector-requirements" \
+            || ! cmp -s "$REQUIREMENTS_LOCK" "$VENV/.mcs-connector-requirements.lock" || ! standalone_sdk_ok; then
         : > "$PIP_MARK"
         if command -v uv >/dev/null 2>&1; then
             uv pip install --python "$VENV_PY" -r "$REQUIREMENTS_LOCK" --require-hashes
@@ -136,6 +139,8 @@ raise SystemExit(1 if _sdk_problem() else 0)
         standalone_sdk_ok || die "独立接続 SDK の固定版を確認できません。導入途中の記録を保持して停止しました"
         cp "$REQUIREMENTS" "$VENV/.mcs-connector-requirements.tmp"
         mv -f "$VENV/.mcs-connector-requirements.tmp" "$VENV/.mcs-connector-requirements"
+        cp "$REQUIREMENTS_LOCK" "$VENV/.mcs-connector-requirements.lock.tmp"
+        mv -f "$VENV/.mcs-connector-requirements.lock.tmp" "$VENV/.mcs-connector-requirements.lock"
         rm -f "$PIP_MARK"
     fi
     py_ok "$VENV_PY" 14 15 || die "導入後の独立接続用 Python を実行できません。上のエラーを確認してください"
