@@ -617,8 +617,6 @@ def cmd_fact_source(args) -> int:
     approval_attempted = False
     publication_started = False
     try:
-        # Match the former writer's ability to create a missing parent directory.
-        os.makedirs(os.path.dirname(CONF_PATH) or ".", exist_ok=True)
         with config_edit._edit_lock(CONF_PATH) as lock_fd:
             current_state = _locked_current_state(split_initial, base)
             current_state()

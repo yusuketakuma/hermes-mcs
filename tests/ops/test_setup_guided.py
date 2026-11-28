@@ -377,3 +377,46 @@ def test_undecodable_input_is_asked_again_instead_of_failing(monkeypatch, capsys
     monkeypatch.setattr('builtins.input', answer)
     assert setup_wizard.ask('mcs_login_id', 'req', None, 'ログインID', None) == 'synthetic-login'
     assert '読み取れない文字' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('key,kind,cfg,bad,good,expected', [
+    ('semantic.daily_request_budget', 'int', {}, '-3', '100', 100),
+    ('semantic.project_ids', 'intlist', {}, '0', '5', [5]),
+    ('notify.slack.project_ids', 'intlist', {'runtime_mode': 'standalone'}, '0', '7', [7]),
+    ('notify.discord.project_ids', 'intlist', {'runtime_mode': 'standalone'}, '-1', '7', [7]),
+])
+def test_items_checked_only_by_a_section_validator_are_reasked(monkeypatch, capsys, key, kind, cfg, bad, good, expected):
+    """Fails without the fix: the semantic and scope checks never ran on the probe, so the bad value was stored
+    and only the final save validation rejected it, dropping every answer."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [(key, kind, None, '確認', None)])])
+    answers = iter(['detailed', bad, good])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = dict(cfg)
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', key, key]
+    assert setup_wizard.get_key(cfg, key) == expected
+
+
+def test_empty_project_list_is_accepted_while_projects_resolve_automatically(monkeypatch):
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [
+        ('notify.slack.project_ids_auto', 'bool', False, '自動解決', None),
+        ('notify.slack.project_ids', 'intlist', [], '対象', None),
+    ])])
+    answers = iter(['detailed', 'y', ''])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'runtime_mode': 'standalone'}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify.slack.project_ids_auto', 'notify.slack.project_ids']
+    assert cfg['notify']['slack'] == {'project_ids_auto': True, 'project_ids': []}

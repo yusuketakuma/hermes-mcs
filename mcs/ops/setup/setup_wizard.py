@@ -285,6 +285,14 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     probe = {}
     if "runtime_mode" in cfg:
         probe["runtime_mode"] = cfg["runtime_mode"]
+    group, _, leaf = key.partition(".")
+    if group == "notify" and leaf.split(".")[0] in ("slack", "discord"):
+        # The scope checks run only for the active transport, and an empty
+        # project list is valid while the scope resolves projects automatically.
+        transport = leaf.split(".")[0]
+        probe["notify"] = {"interactive": transport}
+        if get_key(cfg, f"notify.{transport}.project_ids_auto") is True:
+            probe["notify"][transport] = {"project_ids_auto": True}
     if not unanswered:
         set_key(probe, key, value)
     for error in validate_config(probe)[0]:
@@ -292,6 +300,9 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
             return "必須項目です。値を入力してください。"
         if error.startswith(key + ":"):
             return error[len(key) + 1:].strip()
+        # The semantic validator reports every item as "semantic: ...（詳細: config: semantic_<item>_invalid）".
+        if group == "semantic" and error.startswith("semantic:") and f"semantic_{leaf}_invalid" in error:
+            return error[len("semantic:"):].strip()
     return None
 
 
