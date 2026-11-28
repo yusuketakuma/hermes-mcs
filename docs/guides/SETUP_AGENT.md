@@ -15,7 +15,7 @@ URLだけを渡されても、新規か導入途中か既存更新かを確認�
 **LINE WORKS が指定された場合:** [LINEWORKS.md](LINEWORKS.md)を併読し、
 本体の依存導入後に MCS の `notify.interactive=lineworks` と明示した操作範囲を
 設定します。`lineworks_adapter init` は秘密値をユーザー自身の端末で入力し、
-`check`（ローカル診断）→`run`（独自プロセス）の順に進めます。
+`check`（ローカル診断）の後、Hermes連携では`run`（独自プロセス）へ進みます。
 公開 HTTPS Callback の配備・テナントへの試験送信は、その範囲の承認を使います。
 Hermes の plugin 設定・gateway を LINE WORKS 用に追加しません。
 Hermes連携（Path A）でカード・操作を使い、常駐させる場合は
@@ -499,7 +499,7 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 
 ### 7-2. 外部AI送信の施設確認
 
-新規導入で Jev・Anthropic・OpenAI を使う場合に行う。新しく導入した環境は確認待ちで始まり、キーを登録しても、この確認を記録するまで外部AIへ送信しない。外部AIを使わない場合や、確認記録の目印を作る前に導入した既存環境では不要。`status` の `state` が `pending` なら確認待ちで、`not_required` なら不要:
+新規導入で Jev・Anthropic・OpenAI を使う場合に行う。新しく導入した環境は確認待ちで始まり、キーを登録しても、この確認を記録するまで外部AIへ送信しない。外部AIを使わない場合や、確認記録の目印を作る前に導入した既存環境では不要。`status` の `external_transfer.state` が `pending` なら確認待ち、`acknowledged` なら記録済み、`not_required` なら不要、`unreadable` なら確認記録が読めない状態:
 
 ```bash
 "$PY" mcs/ops/mcs_compliance.py status   # PY は導入形態の Python（Path A は Hermes の venv、Path B は ~/.mcs/venv/bin/python3）
@@ -521,7 +521,7 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 "$PY" mcs/ops/mcs_compliance.py status
 ```
 
-【検証】`acknowledge` が終了コード0で、`outcome` が `applied`、`file_check` が `matched` の1行JSONを返す。記録に含めたサービスにだけ送信が始まる。終了コード1・3や `outcome: unknown`・`busy` のときは、表示された `command_id` を `--command-id` に指定して同じ内容で再実行する。詳細は[COMPLIANCE.md](COMPLIANCE.md#4-外部ai送信の施設確認新規導入)。責任者の回答が得られない間は記録せず、完了報告に未実施と書く。
+【検証】`acknowledge` が終了コード0で、`outcome` が `applied`、`file_check` が `matched` の1行JSONを返す。記録に含めたサービスにだけ送信が始まる。`outcome` が `unknown`（終了コード1）か `busy`（終了コード3）のときは、表示された `command_id` を `--command-id` に指定して同じ内容で再実行する。それ以外（`rejected`、`file_check` が `matched` 以外など）は、同じ内容の再実行では解消しないことがあるため、表示を確かめて次の文書の条件に従う。詳細は[COMPLIANCE.md](COMPLIANCE.md#4-外部ai送信の施設確認新規導入)。責任者の回答が得られない間は記録せず、完了報告に未実施と書く。
 
 ### 7-3. 完了報告
 
