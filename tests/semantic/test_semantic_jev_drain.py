@@ -1043,6 +1043,68 @@ def test_a_medication_detail_answer_arriving_past_the_stage_deadline_is_kept(tmp
         db.close()
 
 
+def test_a_deadline_stopping_the_canonical_fact_audit_keeps_the_fact_verdicts(tmp_path, monkeypatch):
+    """Canonical facts, real run_due and JevClient, one question per request.
+    In each run the first fact-support answer arrives at 30 s of the 45 s job,
+    so the next send no longer fits. The received verdicts are stored on an
+    unevaluated audit row of the same document, and each next run asks only
+    what is still unanswered (the other fact, then the coverage)."""
+    from semantic_testkit import _PassJev, _llm_v2
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _ledger(tmp_path)
+    try:
+        p = _patient(db, 1)
+        p.messages = [_message(10, pid=1, body="アムロジピン5mgを継続します。")]
+        db.save_patient(p, notify={"source": "unread"}, semantic=True)
+        cfg = _cfg("enforce", loop_mode="off", fact_source="canonical",
+                   fact_source_gate="g6-v1:test", max_questions_per_request=1)
+        posts, answered = [], []
+        judge = _PassJev()
+
+        def post(body, timeout):
+            target = body["state"]["target"]["id"]
+            posts.append((target, sorted(body["questions"])))
+            answers = judge.evaluate(body["state"], body["questions"], None)["answers"]
+            if target == "facts" and not answered:
+                answered.append(True)
+                clock[0] += 30   # 30 s + a 20 s attempt overrun the 45 s job budget
+            return 200, {}, json.dumps({"model": body["model"], "answers": answers,
+                                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+        def run():
+            answered.clear()
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm_v2, lane="backlog", max_jobs=8)
+
+        def fact_audits():
+            return [json.loads(row[0]) for row in db.db.execute(
+                "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id",
+                (semantic_policy.KIND_FACT_AUDIT,))]
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["deferred_short"], out["job_metrics"]
+        facts_asked = [q for target, q in posts if target == "facts"]
+        assert len(facts_asked) == 1
+        # Fails without the stopped audit's record: the stop dropped the verdict.
+        audit, = fact_audits()
+        assert audit["evaluated"] is False and sorted(audit["fact_verdicts"]) == facts_asked[0]
+        for _ in range(3):   # each run asks one more fact, then the coverage
+            if fact_audits()[-1]["evaluated"]:
+                break
+            run()
+        asked = [qid for target, q in posts if target == "facts" for qid in q]
+        assert len(asked) == len(set(asked)) >= 2   # no fact verdict is asked twice
+        assert [q for target, q in posts if target == "source"] == [["source_fact_coverage"]]
+        final = fact_audits()[-1]
+        assert final["evaluated"] is True and sorted(final["fact_verdicts"]) == sorted(asked)
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""

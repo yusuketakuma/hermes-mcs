@@ -440,14 +440,17 @@ def published_quantity_findings(doc: dict) -> list:
 def audit_facts_v2(jev_client, doc: dict, source_text: str,
                    deadline: float, *,
                    match_threshold: float = jev.MATCH_THRESHOLD,
-                   per_request: int = 12) -> dict:
+                   per_request: int = 12, prior_verdicts=None) -> dict:
     """Bidirectional post-generation audit of a semantic-facts/v2 doc.
 
     fact -> evidence: every verified fact must be supported by its own
     evidence quote in source context (negation/subject/time together).
     source -> facts: the shared coverage Choice checks nothing
     important was missed.  Unverifiable work returns INCOMPLETE —
-    never a silent PASS.
+    never a silent PASS. ``prior_verdicts`` are this document's answers
+    a stopped audit already received: they stay as observed and are not
+    asked again. A runtime stop carries the verdicts received so far (and
+    their findings) on ``error.fact_verdicts`` / ``error.fact_findings``.
     """
     findings = []
     if (not isinstance(doc, dict) or not isinstance(source_text, str)
@@ -501,6 +504,26 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
         findings.append({"code": "fact_audit_unevaluated"})
         return {"status": "INCOMPLETE", "evaluated": False,
                 "findings": findings, "fact_verdicts": {}}
+
+    def judge(fid, answer):
+        choice = answer.get("choice") if isinstance(answer, dict) else None
+        confidence = answer.get("confidence") \
+            if isinstance(answer, dict) else None
+        if (not isinstance(choice, str) or choice not in FACT_SUPPORT_OPTIONS
+                or not _probability(confidence)):
+            return False
+        verdicts[fid] = {"choice": choice, "confidence": confidence}
+        if confidence < match_threshold:
+            findings.append({"code": "fact_low_confidence", "fact": fid})
+        if choice in ("contradicts", "not_supported"):
+            findings.append({"code": f"fact_{choice}", "fact": fid})
+        elif choice == "ambiguous":
+            findings.append({"code": "fact_ambiguous", "fact": fid})
+        return True
+
+    prior = prior_verdicts if isinstance(prior_verdicts, dict) else {}
+    pending = [(fact, quotes) for fact, quotes in pending
+               if not (fact["fact_id"] in prior and judge(fact["fact_id"], prior[fact["fact_id"]]))]
     # Facts share one source: up to per_request facts ride in one request and
     # the source text is sent once, instead of one request (and one full
     # source copy) per fact.
@@ -527,7 +550,8 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
         partial = False
         try:
             out = jev.evaluate_once_more(jev_client, state, questions, deadline)
-        except RuntimeGuardError:
+        except RuntimeGuardError as error:
+            error.fact_verdicts, error.fact_findings = dict(verdicts), list(findings)
             raise
         except Exception as error:
             with suppress(Exception):
@@ -540,22 +564,11 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
             answer = answers.get(fid) if isinstance(answers, dict) else None
             if partial and answer is None:
                 continue
-            choice = answer.get("choice") if isinstance(answer, dict) else None
-            confidence = answer.get("confidence") \
-                if isinstance(answer, dict) else None
-            if (not isinstance(choice, str) or choice not in FACT_SUPPORT_OPTIONS
-                    or not _probability(confidence)):
+            if not judge(fid, answer):
                 findings.append({"code": "fact_audit_unevaluated",
                                  "fact": fid})
                 return {"status": "INCOMPLETE", "evaluated": False,
                         "findings": findings, "fact_verdicts": verdicts}
-            verdicts[fid] = {"choice": choice, "confidence": confidence}
-            if confidence < match_threshold:
-                findings.append({"code": "fact_low_confidence", "fact": fid})
-            if choice in ("contradicts", "not_supported"):
-                findings.append({"code": f"fact_{choice}", "fact": fid})
-            elif choice == "ambiguous":
-                findings.append({"code": "fact_ambiguous", "fact": fid})
         if partial:
             findings.append({"code": "fact_audit_unevaluated", "fact": chunk[0][0]["fact_id"]})
             return {"status": "INCOMPLETE", "evaluated": False,
@@ -563,11 +576,15 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
 
     # source -> facts coverage (shared Choice, identical semantics to
     # the legacy audit path).
-    coverage = evaluate_source_fact_coverage(
-        jev_client, source_text,
-        [{"fact_id": f["fact_id"], "statement": f["statement"]}
-         for f in facts], deadline, target_id="source",
-        match_threshold=match_threshold)
+    try:
+        coverage = evaluate_source_fact_coverage(
+            jev_client, source_text,
+            [{"fact_id": f["fact_id"], "statement": f["statement"]}
+             for f in facts], deadline, target_id="source",
+            match_threshold=match_threshold)
+    except RuntimeGuardError as error:
+        error.fact_verdicts, error.fact_findings = dict(verdicts), list(findings)
+        raise
     findings.extend(coverage["findings"])
     if not coverage["evaluated"]:
         return {"status": "INCOMPLETE", "evaluated": False,

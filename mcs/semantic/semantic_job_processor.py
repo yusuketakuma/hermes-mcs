@@ -634,7 +634,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
         try:
             stage = _fact_stage(ledger, scfg, member, pid, mid, fp, policy,
                                 jev_client, llm_fn, deadline, shadow_stats=shadow_stats, jev_skip=jev_skip,
-                                activate_skip=activate_skip, skip_state=skip_state)
+                                activate_skip=activate_skip, skip_state=skip_state, guard=guard)
         except runtime.LLMNotSent as error:
             if error.stage not in semantic_transport.MEMBER_HOLD_STAGES:
                 raise
