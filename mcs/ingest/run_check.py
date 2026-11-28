@@ -925,11 +925,19 @@ def _notify_max_age_s(cfg, result):
 
 
 def _flush_notifications(ledger, result, deadline, *, arrivals_after=None):
-    """Retain delivery outcomes across the arrival, normal and failure flushes."""
+    """Retain delivery outcomes across the arrival, normal and failure flushes.
+
+    An arrival flush is an early, budget-bounded chance: what it leaves due
+    stays queued for the tick's full flush, which accounts for it itself.
+    Its skips stay provisional until _finish_run, unless a full flush ran."""
     outcome = notify_flush.flush(ledger, deadline=deadline, arrivals_after=arrivals_after)
     counts = result.setdefault("notify", {})
     for key, value in outcome.items():
+        if key == "skipped" and arrivals_after is not None:
+            key = "arrival_skipped"
         counts[key] = counts.get(key, 0) + value
+    if arrivals_after is None:
+        counts.pop("arrival_skipped", None)
     return outcome
 
 
@@ -1336,6 +1344,10 @@ def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
                 db_baseline=None) -> str:
     """Tail drain, run record and snapshot publish — returns the final
     run status for the health write."""
+    arrival_skipped = result.get("notify", {}).pop("arrival_skipped", 0)
+    if arrival_skipped:
+        # No full flush revisited what the arrival window left unsent.
+        result["notify"]["skipped"] = result["notify"].get("skipped", 0) + arrival_skipped
     if result.get("notify", {}).get("failed") \
             or result.get("notify", {}).get("skipped"):
         result["errors"].append("notify_incomplete")

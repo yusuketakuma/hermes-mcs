@@ -207,3 +207,45 @@ def test_unavailable_text_window_cannot_hide_a_slack_arrival(tmp_path, monkeypat
         assert old_rows() == initial
         assert store.db.execute("SELECT state FROM notify_outbox WHERE route='interactive'").fetchone()[0] == "accepted"
         assert [r["event_id"] for r in store.outbox_due(10)] == list(range(1, 11))
+
+
+@pytest.mark.parametrize("tail", ["delivered", "deadline", "absent"])
+def test_spent_arrival_window_is_settled_by_the_tick_full_flush(tmp_path, monkeypatch, tail):
+    """An arrival-window skip is provisional: only the full flush's own account
+    (or its absence) decides whether the tick's notifications are incomplete."""
+    import maintenance
+    import notify_cards
+    import notify_cmds
+    import notify_spool
+
+    _point_run_check_at(tmp_path, monkeypatch)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: "/synthetic/missing")
+    monkeypatch.setattr(notify_flush, "_config", lambda: SLACK)
+    monkeypatch.setattr(run_check.time, "sleep", lambda _: None)
+    # The window was spent by an earlier slow send before this arrival's turn.
+    monkeypatch.setattr(run_check, "ARRIVAL_NOTIFY_BUDGET_S", 1e-6)
+    with closing(Ledger(run_check.DB)) as store:
+        store.ensure_patient(1)
+        store.save_messages([_message(11, body="SYNTHETIC_ARRIVAL", unread=True)],
+                            project_id=1, notify={"source": "unread"})
+        run_id = store.begin_run(None)
+        result = {"errors": [], "incomplete": []}
+        run_check._deliver_arrivals(store, SLACK, result, time.monotonic() + 100)
+        assert result["notify"].get("skipped", 0) + result["notify"].get("arrival_skipped", 0) == 1
+        if tail != "absent":
+            tail_deadline = time.monotonic() + (100 if tail == "delivered" else -1)
+            run_check._flush_notifications(store, result, tail_deadline)
+        # The run epilogue's command drain and snapshot publish are out of scope here.
+        monkeypatch.setattr(run_check, "_hard_deadline", lambda: None)
+        monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
+        monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda _l: False)
+        monkeypatch.setattr(maintenance, "refresh_snapshot", lambda *a, **k: "unchanged")
+        run_check._finish_run(store, SLACK, result, run_id, time.monotonic() + 60)
+        # Without the provisional count the spent window alone reads as incomplete.
+        assert result["notify"].get("skipped", 0) == (0 if tail == "delivered" else 1)
+        assert ("notify_incomplete" in result["errors"]) is (tail != "delivered")
+        assert "arrival_skipped" not in result["notify"]
+        if tail == "delivered":
+            assert result["notify"]["dispatched"] == 1
