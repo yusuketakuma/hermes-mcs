@@ -152,8 +152,8 @@ def test_process_job_after_a_cloud_length_stop_completes_facts_locally(cloud, mo
     the closed production route, sends nothing and extracts the facts on this Mac.
 
     Without the fix the second pass holds the member as cloud_unit_unresolved: the
-    job defers and the local model is never asked."""
-    from semantic_drain import _job_diagnostics, _process_job, runtime_config
+    job defers (the status assertion fails) and the local model is never asked."""
+    from semantic_drain import KIND_FACTS, _job_diagnostics, _process_job, runtime_config
     from semantic_testkit import _PassJev, _llm_v2
     led, cfg, job, _ = cloud
     calls = _length_stops(monkeypatch)
@@ -162,19 +162,28 @@ def test_process_job_after_a_cloud_length_stop_completes_facts_locally(cloud, mo
 
     def local(prompt, **kwargs):
         local_prompts.append(prompt)
+        transport._record_inference("local")   # the same trace llm_chat leaves
         return _llm_v2(prompt)
 
+    first = _job_diagnostics()
     with legacy_cloud_routes():
-        _process_job(led, scfg, job, _PassJev(), local, time.monotonic() + 900, lane="backlog",
-                     diagnostics=_job_diagnostics(), cloud_transport=direct, cloud_only=True)
+        first_status = _process_job(led, scfg, job, _PassJev(), local, time.monotonic() + 900,
+                                    lane="backlog", diagnostics=first, cloud_transport=direct,
+                                    cloud_only=True)
     sent = len(calls)
     assert sent >= 1 and not local_prompts and not rows(led, "cloud_usage_disposition")
     assert "length_stop" in [json.loads(row["meta"]).get("failure_reason")
                              for row in rows(led, "cloud_usage_validation_failure")]
     reserved, before = _reservation_ids(led), _costs(led)
+    second = _job_diagnostics()
     status = _process_job(led, scfg, job, _PassJev(), local, time.monotonic() + 900, lane="backlog",
-                          diagnostics=_job_diagnostics(), cloud_transport=direct)
-    assert status != "deferred"
-    assert len(calls) == sent and local_prompts
+                          diagnostics=second, cloud_transport=direct)
+    observed = {"first_status": first_status, "first": first, "second": second, "sent": sent,
+                "superseded": len(_superseded(led)), "local_prompts": len(local_prompts)}
+    assert status != "deferred", observed
+    assert len(calls) == sent and local_prompts, observed
     assert _reservation_ids(led) == reserved and _costs(led) == before
     assert set(_superseded(led)) <= set(reserved) and _superseded(led)
+    facts = [json.loads(row["meta"])["provider_provenance"] for row in rows(led, KIND_FACTS)
+             if row["message_id"] == job["message_id"]]
+    assert facts and facts[-1]["providers"] == ["local"] and facts[-1]["complete"] is True, facts
