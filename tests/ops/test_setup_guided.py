@@ -295,3 +295,85 @@ def test_back_recounts_sections_when_answer_disables_one(monkeypatch, capsys):
     assert setup_wizard.wizard(cfg) == 3
     assert cfg == {"enable": False, "last": "done"}
     assert "【手順 2】終了（現在の選択では全2段階）" in capsys.readouterr().out
+
+
+def test_back_from_a_new_block_leaves_no_empty_block_behind(monkeypatch):
+    """Fails without the fix: going back left notify.slack = {}, which the save rejects."""
+    import copy
+    group = next(group for group in setup_wizard.WIZARD if group[0] == 'Slackの接続先と操作できる人')
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [group])
+    cfg = {'mcs_login_id': 'synthetic', 'notify_target': 'slack:new', 'notify': {'interactive': 'slack'}}
+    answers = iter(['recommended', 'ops', 'b', 'ops', 'A1234567890', 'T1234567890', 'U1234567890'])
+    seen = []
+
+    def answer(prompt):
+        seen.append((prompt, copy.deepcopy(cfg)))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    setup_wizard.wizard(cfg)
+    prompt, at_reask = seen[3]
+    assert 'notify.slack.profile' in prompt
+    assert at_reask == {'mcs_login_id': 'synthetic', 'notify_target': 'slack:new', 'notify': {'interactive': 'slack'}}
+    assert cfg['notify']['slack']['profile'] == 'ops'
+
+
+def test_invalid_answer_reasks_only_that_item_and_keeps_earlier_answers(monkeypatch, capsys):
+    """Fails without the fix: 99 was stored and only the final save validation rejected it."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [
+        ('self_posts', 'bool', False, '自分の投稿', None),
+        ('trickle_pages', 'int', 3, '遡るページ数', None),
+        ('daily_digest.hour_jst', 'int', 8, '送信時刻', None),
+        ('notify_target', 'opt', None, '送り先', None),
+    ])])
+    answers = iter(['detailed', '1', '99', '0', '5', '24', '9', '', 'local'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'self_posts', 'trickle_pages', 'trickle_pages', 'trickle_pages',
+                    'daily_digest.hour_jst', 'daily_digest.hour_jst', 'notify_target', 'notify_target']
+    assert cfg == {'self_posts': True, 'trickle_pages': 5, 'daily_digest': {'hour_jst': 9},
+                   'notify_target': 'local'}
+    output = capsys.readouterr().out
+    assert '1から40までの整数' in output and '0から23までの整数' in output and '必須項目です' in output
+
+
+@pytest.mark.parametrize('interactive,target,accepted', [
+    ('slack', '', True), ('slack', 'slack:new', True), ('off', 'slack:new', True),
+    ('off', '', False), ('discord', '', False)])
+def test_blank_patient_target_is_accepted_only_for_slack_channel_creation(monkeypatch, interactive, target, accepted):
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('送り先', [('notify_target', 'opt', None, '送り先', None)])])
+    answers = iter(['detailed', target, 'local'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'notify': {'interactive': interactive}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify_target'] + ([] if accepted else ['notify_target'])
+    assert cfg.get('notify_target') == ((target or None) if accepted else 'local')
+
+
+@pytest.mark.parametrize('bad', [UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte'), '\udcff'])
+def test_undecodable_input_is_asked_again_instead_of_failing(monkeypatch, capsys, bad):
+    """Fails without the fix: the decode error escaped as a traceback and a lone surrogate reached the config."""
+    answers = iter([bad, 'synthetic-login'])
+
+    def answer(prompt):
+        value = next(answers)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr('builtins.input', answer)
+    assert setup_wizard.ask('mcs_login_id', 'req', None, 'ログインID', None) == 'synthetic-login'
+    assert '読み取れない文字' in capsys.readouterr().out

@@ -342,28 +342,15 @@ def test_fact_source_config_fsync_failure_reports_unknown_after_publish(tmp_path
     assert '設定は保存していません' not in out
 
 
-def test_fact_source_absent_config_concurrent_creation_is_never_overwritten(tmp_path, monkeypatch, capsys):
-    import config_edit
+def test_fact_source_without_config_refuses_and_points_to_setup(tmp_path, monkeypatch, capsys):
+    """Fails without the fix: the command created config.json holding only
+    semantic.fact_source, skipping the pending facility review that init records."""
     conf = tmp_path / 'config.json'
     monkeypatch.setattr(mcs_setup, 'CONF_PATH', str(conf))
     monkeypatch.setattr(setup_config_snapshot, 'CONF_PATH', str(conf))
-    snapshot = config_edit._snapshot
-    def concurrent(path=None):
-        conf.write_text('{"unknown":"kept"}')
-        return snapshot(path)
-    monkeypatch.setattr(config_edit, '_snapshot', concurrent)
     assert mcs_setup.cmd_fact_source(_Args('shadow')) == 1
-    assert json.loads(conf.read_text()) == {'unknown': 'kept'}
-    assert '設定は保存していません' in capsys.readouterr().out
-
-
-def test_fact_source_missing_config_is_exclusively_created(tmp_path, monkeypatch):
-    conf = tmp_path / 'config.json'
-    monkeypatch.setattr(mcs_setup, 'CONF_PATH', str(conf))
-    monkeypatch.setattr(setup_config_snapshot, 'CONF_PATH', str(conf))
-    assert mcs_setup.cmd_fact_source(_Args('shadow')) == 0
-    assert json.loads(conf.read_text()) == {'semantic': {'fact_source': 'shadow'}}
-    assert conf.stat().st_mode & 0o777 == 0o600
+    assert not conf.exists() and list(tmp_path.iterdir()) == []
+    assert 'mcs setup で初期設定（導入）を完了' in capsys.readouterr().out
 
 
 def test_fact_source_symlink_is_never_followed(tmp_path, monkeypatch):
