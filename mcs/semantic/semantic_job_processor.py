@@ -1095,7 +1095,6 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                     status = "PENDING"
                     resource_wait = True
             if status == "REPAIR_REQUIRED" and not repaired:
-                guard("repair_reservation")
                 # Preserve the rejected original and its exact audit before
                 # dispatch: a crash or empty repair must not erase a finding.
                 repair_pending = {"summary": {**summary, "audit_status": "PENDING"},
@@ -1103,18 +1102,30 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                                   "producer": producer, "jev_outcome": jev_outcome,
                                   "claim_input_binding": claim_input_binding,
                                   "jev_requests": (audit_client.requests_made - req0) if audit_client else 0}
-                with ledger.db:
-                    if not ledger.db.in_transaction:
-                        ledger.db.execute('BEGIN IMMEDIATE')
-                    guard("repair_reservation_tx")
+                try:
+                    guard("repair_reservation")
+                    with ledger.db:
+                        if not ledger.db.in_transaction:
+                            ledger.db.execute('BEGIN IMMEDIATE')
+                        guard("repair_reservation_tx")
+                        if not empty_repair:
+                            _write_result(ledger, pid, mid, repair_pending, fp, members,
+                                          "PENDING", policy, scfg["summary_mode"], model=jev.model_in_use(scfg))
+                        repair_id = ledger.artifact_add_tx(
+                            KIND_REPAIR, json.dumps({"target_message_id": mid}),
+                            project_id=pid, message_id=mid, model=semantic_transport.llm_model(),
+                            meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "repair_count": 1,
+                                  **({'empty_repair': True} if empty_repair else {})})
+                except runtime.RuntimeBudget as error:
+                    # The deadline stops the repair before it is reserved, never
+                    # the audit just received: it is kept as a PENDING result
+                    # (no repair spent) and the next pass resumes from its
+                    # answers. An empty repair recorded its audit above.
                     if not empty_repair:
-                        _write_result(ledger, pid, mid, repair_pending, fp, members,
-                                      "PENDING", policy, scfg["summary_mode"], model=jev.model_in_use(scfg))
-                    repair_id = ledger.artifact_add_tx(
-                        KIND_REPAIR, json.dumps({"target_message_id": mid}),
-                        project_id=pid, message_id=mid, model=semantic_transport.llm_model(),
-                        meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "repair_count": 1,
-                              **({'empty_repair': True} if empty_repair else {})})
+                        results[mid] = {**repair_pending, "repaired": False, "fresh": True}
+                    not_sent = error
+                    incomplete = True
+                    break
                 repaired = True
                 if empty_repair:
                     empty_repair_id = repair_id

@@ -1149,6 +1149,68 @@ def test_a_deadline_stopping_the_re_ask_keeps_the_valid_half_of_a_defective_answ
         db.close()
 
 
+def test_a_deadline_stopping_the_repair_reservation_keeps_the_received_audit(tmp_path, monkeypatch):
+    """Real run_due and JevClient. The one claim's answer (not_supported) arrives
+    past the job deadline, so the audit needs a repair whose reservation the
+    deadline now refuses. The received audit is kept as a PENDING result with
+    its negative finding and no repair spent; the next run reserves the repair
+    from it without asking the original claim again."""
+    from semantic_testkit import _PassJev
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        posts, late = [], []
+        judge = _PassJev()
+
+        def post(body, timeout):
+            posts.append(sorted(body["questions"]))
+            answers = judge.evaluate(body["state"], body["questions"], None)["answers"]
+            if "claim_10_0" in answers and not late:
+                late.append(True)
+                clock[0] += 50   # the answer is in; the job deadline has passed
+                answers["claim_10_0"]["choice"] = "not_supported"
+            return 200, {}, json.dumps({"model": body["model"], "answers": answers,
+                                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+        def one_claim_llm(prompt):
+            if "要約器" in prompt:
+                return json.dumps({"claims": [{
+                    "section": "medication", "text": "合成の用量変更の記載がある",
+                    "claim_kind": "reported_fact", "fact_refs": [0],
+                    "status": "planned", "polarity": "affirmed"}], "limitations": []},
+                    ensure_ascii=False)
+            return _llm(prompt)
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=one_claim_llm, lane="backlog", max_jobs=8)
+
+        def claims_sent():
+            return [q for sent in posts for q in sent if q.startswith("claim_")]
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["retry"]
+        assert claims_sent() == ["claim_10_0"]
+        assert not db.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
+                                 (semantic_policy.KIND_REPAIR,)).fetchone()
+        # Fails while the repair reservation's deadline stop dropped the audit.
+        (audit_status, answered, findings), = _claim_audits(db)
+        assert (audit_status, answered) == ("PENDING", ["claim_10_0"])
+        assert any(f.get("code") == "claim_not_supported" for f in findings)
+        run()
+        # the repair is reserved from the kept answer; only the repaired text is audited
+        assert db.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
+                             (semantic_policy.KIND_REPAIR,)).fetchone()
+        assert claims_sent() == ["claim_10_0", "claim_10_0"]
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""
