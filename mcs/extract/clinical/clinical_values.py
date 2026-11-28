@@ -439,7 +439,9 @@ _LAB_NUMBER_CLOSED_TAIL = re.compile(
 _LAB_NEXT_NUMBER = re.compile(
     r"(" + "|".join(re.escape(n) for names in _LAB_NAMES.values() for n in names)
     + r")(?:値|ハ|:|=)*[+-]?[0-9]")
-_LAB_RESULT_END = re.compile(r"[。、,;；]|\.(?![0-9])|-(?![0-9])")
+# A period that starts no decimal ends a result (4.5mEq/L.); a hyphen ends it only at the end
+# of its line (4.5mEq/L-): words after a hyphen leave the statement open (138 - 安定).
+_LAB_RESULT_END = re.compile(r"[。、,;；]|\.(?![0-9])|-$")
 _LAB_SOURCE_REST = re.compile(r"[^。!?！？;；\r\n\v\f\x1c-\x1e\x85\u2028\u2029]*")
 _DATE = re.compile(r"(?<!\d)(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?!\d)")
 
@@ -773,8 +775,10 @@ _LAB_TAIL = re.compile(fold_surface(
     r"|[、,]?(?:主治医|医師|担当医)に報告(?:しました|済み)?"
     r"|[、,]?(?:本人|患者|家族)に説明(?:しました|済み)?"
     rf"|{_LAB_COPULA})*+"))
+# No hyphen ends the tail of a unit-less reading: _LAB_TAIL reads it, and a trailing one
+# leaves the reading open (128-, the first end of a range).
 _LAB_TAIL_END = re.compile(fold_surface(
-    rf"[。;]|\.(?![0-9])|の?ため|により|-(?![0-9])|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
+    rf"[。;]|\.(?![0-9])|の?ため|により|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
 _LAYOUT_REACH = 256   # characters read on each side of a reading; longer lines are no layout
 _BP_DATE_LABEL = re.compile(r"(?:BP|血圧)", re.I)
 _BP_DATE_LETTER = re.compile(r"[A-Za-z]", re.I)

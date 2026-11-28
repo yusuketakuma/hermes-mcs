@@ -141,3 +141,17 @@ def test_a_sentence_period_after_a_unitless_reading_is_no_decimal():
             ("採血 塩化カリウム 4.5.", "採血 塩化カリウム 4.5.", "カリウム", "4.5", "unverified"),
             ("採血 Mg 2.0.", "採血 Mg 2.0.", "Mg", "2.0", "unverified")):
         assert _confirmation(body, evidence, name, value) == expected, body
+
+
+def test_a_hyphen_closes_a_result_only_at_the_end_of_its_line():
+    # A trailing hyphen after a unit ends the result; after a bare number it may open
+    # a range (128-), and words after a hyphen leave the statement open (- 安定).
+    for body, evidence, name, value, unit, expected in (
+            ("カリウム 4.5mEq/L-", "カリウム 4.5mEq/L-", "カリウム", "4.5", "mEq/L", "quote_supported"),
+            ("カリウム 4.5mEq/L-\nCr 0.9mg/dL", "カリウム 4.5mEq/L-\nCr 0.9mg/dL", "カリウム", "4.5", "mEq/L",
+             "quote_supported"),
+            ("ナトリウム 128。 - 安定", "ナトリウム 128。 - 安定", "ナトリウム", "128", None, "quote_supported"),
+            ("カリウム 4.5-", "カリウム 4.5-", "カリウム", "4.5", None, "unverified"),
+            ("ナトリウム 128 - 安定", "ナトリウム 128 - 安定", "ナトリウム", "128", None, "unverified"),
+            ("カリウム 4.5mEq/L - 安定", "カリウム 4.5mEq/L - 安定", "カリウム", "4.5", "mEq/L", "unverified")):
+        assert _confirmation(body, evidence, name, value, unit) == expected, body
