@@ -313,15 +313,17 @@ _STORAGE_ACTION = re.compile(
 _STORAGE_MODE_CHANGE = re.compile(
     rf"(?P<mode>常温|冷蔵|冷凍)(?:で|の|での)?(?:保管|保存)(?:に|へ)"
     rf"(?:(?:変更|移行){_DONE}|切り?替え(?:ました|た(?!い|ら))|(?:変更|移行|切り?替え)(?=[。！!\n]|$))")
-# Medication management is named by its object (服薬管理, 薬の管理), by the manager
-# (家族の管理) or by none (管理を中止); 血糖管理 or 金銭の管理 is another topic.
+# Medication management is named by its object (服薬管理, 薬の管理); within the manager's
+# own sentence also by the manager (家族の管理, 家族による管理) or by none (、管理を中止).
+# 血糖管理 or 食事についての管理 is another topic.
 _MEDICATION_OBJECT = re.compile(r"(?:服薬|内服|与薬|配薬|お?薬剤?)")
 _MANAGEMENT_END = re.compile(
     r"(?:(?P<object>[一-龥々ァ-ヶーA-Za-z0-9]+?)の?)?管理(?:者)?[はをも]?(?:[^。！？!?\n、，,]*?[にへ])?"
     rf"(?:中止|終了|交代|変更|移行){_DONE}")
+_MANAGER = r"[一-龥々ァ-ヶーA-Za-z0-9]+(?:さん|様)?"
 _MANAGER_ASSERTION = re.compile(
-    rf"(?P<who>[一-龥々ァ-ヶーA-Za-z0-9]+(?:さん|様)?)[がは](?:{_MEDICATION_OBJECT.pattern}[をの])?管理"
-    r"(?:して(?:います|いる|おります|おり)|中)")
+    rf"(?:(?P<who>{_MANAGER})[がは]{_MEDICATION_OBJECT.pattern}[をの]|{_MEDICATION_OBJECT.pattern}[はを](?P<holder>{_MANAGER})[がは])"
+    r"管理(?:して(?:います|いる|おります|おり)|中)")
 _STORAGE_RESTART = re.compile(
     r"(?:が|後に?)?[、，, ]*(?:その後|(?P<now>現在は|今は))?[、，, ]*(?:(?:保管|保存)を)?再開(?:しました|しています|した|済み)(?:です)?")
 _OTHER_PHARMACY_REPORT = re.compile(
@@ -487,15 +489,20 @@ def _storage_change_applies(body: str, change, who, drug) -> bool:
     return True
 
 
-def _medication_management_ended(body: str, start: int, at: int, manager: str) -> bool:
+def _medication_management_ended(body: str, start: int, at: int, sentence_end: int, manager: str) -> bool:
     """Whether, from the manager's sentence on, the same medication management is stated to end or change hands."""
     for end in _MANAGEMENT_END.finditer(body, start):
         target = end["object"]
-        if (end.end() > at and (target is None or _MEDICATION_OBJECT.fullmatch(target) or manager in target)
-                and _stated_as_fact(body, end.start(), end.end())):
+        if end.start() < sentence_end:   # the manager's own sentence names it implicitly
+            lead = re.split(r"[、，,]", body[start:end.start()])[-1]
+            same = (_MEDICATION_OBJECT.fullmatch(target) or manager in target if target
+                    else not lead or lead.endswith(manager + "による"))
+        else:
+            same = bool(target and _MEDICATION_OBJECT.fullmatch(target))
+        if end.end() > at and same and _stated_as_fact(body, end.start(), end.end()):
             return True
     for other in _MANAGER_ASSERTION.finditer(body, start):
-        who = other["who"]
+        who = other["who"] or other["holder"]
         if (other.start() > at and who not in manager and manager not in who
                 and _stated_as_fact(body, other.start(), other.end(), past=False)):
             return True
@@ -558,7 +565,7 @@ def noncurrent_detail(body: str, evidence: str, value: str, *, key=None, subject
         past_only = (re.search(r"以前(?!から|より)|過去(?!から|より)|前は|(?:先月|先週|昨日|去年)まで", before) is not None
                      and not any(mark in before for mark in ("現在", "今は", "今の")))
         former = re.search(r"(?:管理し|行っ)て(?:いました|おりました)", clause) is not None
-        stopped = (_medication_management_ended(body, start, at, value) if key == "medication_manager"
+        stopped = (_medication_management_ended(body, start, at, end, value) if key == "medication_manager"
                    else re.search(r"(?:管理|支援)?(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence) is not None)
         verdicts.append(bool(_DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause)
                              or past_only or former or stopped))

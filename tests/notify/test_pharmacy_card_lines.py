@@ -271,6 +271,8 @@ def test_storage_conditional_or_questioned_change_does_not_withdraw_current_plac
     ("現在は家族が服薬を管理しており、訪問支援を終了しました。", True),
     ("現在は家族が服薬を管理しており、合成薬Bの内服を中止しました。", True),
     ("現在は家族が服薬を管理しており、血糖管理を終了しました。", True),
+    ("現在は家族が服薬を管理しており、食事についての管理を終了しました。", True),
+    ("現在は家族が服薬を管理しており、管理を終了しました。", False),
     ("現在は家族が服薬を管理しており、服薬管理を終了しました。", False),
     ("現在は家族が服薬を管理しており、薬の管理を中止しました。", False),
     ("家族が管理していました。", False),
@@ -292,6 +294,12 @@ def test_medication_manager_change_is_bound_to_medication_management(led, body, 
     ("服薬管理を終了したら連絡します。", True),
     ("血糖管理を終了しました。", True),
     ("本人が血糖を管理しています。", True),
+    ("服薬は本人が管理しています。", False),
+    # a later sentence must name medication management itself
+    ("管理を終了しました。", True),
+    ("食事についての管理を終了しました。", True),
+    ("金銭面での管理を終了しました。", True),
+    ("体重は管理しています。", True),
 ])
 @pytest.mark.parametrize("cropped", [True, False], ids=["short-evidence", "whole-evidence"])
 def test_a_later_handover_or_end_of_medication_management_withdraws_the_manager(led, tail, shown, cropped):
