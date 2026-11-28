@@ -604,6 +604,38 @@ def test_fresh_cron_state_distinguishes_conflict_from_unknown(tmp_path, monkeypa
     assert install_options._fresh_cron_absent() is (state == 'clear')
 
 
+@pytest.mark.parametrize('entries,expected', [
+    (['.hermes-agent.install-in-progress'], 'clear'),
+    (['.hermes-agent.install-in-progress', 'hermes-agent'], 'clear'),
+    ([], 'clear'),
+    (['.hermes-agent.install-in-progress', 'hermes-agent', 'stray.txt'], 'unknown'),
+    (['profiles'], 'unknown'),
+    (['hermes-agent'], 'unknown'),
+])
+def test_fresh_cron_state_standalone_installer_created_only(tmp_path, monkeypatch, entries, expected, capsys):
+    """claude1-20261128-432: standalone never inventories hermes cron here.
+    With no executable anywhere, only evidence the installer itself created
+    (the in-progress clone mark and its bracketed clone) or an empty home
+    proves clear; anything else stays unknown and prints the reason."""
+    home = tmp_path / 'synthetic-home'
+    home.mkdir()
+    hermes_home = home / '.hermes'
+    hermes_home.mkdir()
+    for name in entries:
+        target = hermes_home / name
+        if name in ('hermes-agent', 'profiles'):
+            target.mkdir()
+        else:
+            target.touch()
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    monkeypatch.setenv('MCS_FRESH_RUNTIME_MODE', 'standalone')
+    monkeypatch.setenv('MCS_FRESH_HERMES_HOME', str(hermes_home))
+    monkeypatch.setenv('MCS_FRESH_HERMES_EXE', '')
+    assert install_options._fresh_cron_state() == expected
+    if expected == 'unknown':
+        assert '退避' in capsys.readouterr().err or 'フォルダー' in capsys.readouterr().err
+
+
 def test_fresh_cron_state_nonempty_profiles_is_unknown_not_conflict(tmp_path, monkeypatch):
     home = tmp_path / 'synthetic-home'
     home.mkdir()

@@ -54,6 +54,176 @@ def test_fresh_install_reaches_bootstrap_without_python(tmp_path, prior_state):
             line for line in calls if line.startswith('brew ')]
 
 
+def _claim_marker_text(root, data):
+    root_stat, data_stat = root.stat(), data.stat()
+    return ('{"version":1,"root":[%d,%d,%d,%d],"data":[%d,%d,%d,%d],"config":null}\n'
+            % (root_stat.st_dev, root_stat.st_ino, root_stat.st_uid, root_stat.st_mode & 0o7777,
+               data_stat.st_dev, data_stat.st_ino, data_stat.st_uid, data_stat.st_mode & 0o7777))
+
+
+@pytest.mark.parametrize('claim_state', ['empty', 'lock_only', 'partial_tmp', 'complete'])
+def test_interrupted_claim_resumes_as_same_fresh_install(tmp_path, claim_state):
+    """A crash inside the claim phase leaves only the staging artifact; the
+    next run completes the same first install instead of refusing."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    root = home / '.mcs'
+    claim = root / '.data-claim'
+    claim.mkdir(mode=0o700, parents=True)
+    lock = claim / 'update.lock'
+    if claim_state in ('lock_only', 'partial_tmp', 'complete'):
+        lock.touch(mode=0o600)
+    if claim_state == 'partial_tmp':
+        (claim / '.provider-bootstrap-fresh.json.tmp').write_text('{"version":1,partial')
+    if claim_state == 'complete':
+        (claim / '.provider-bootstrap-fresh.json').write_text(_claim_marker_text(root, claim))
+    result = _run(env, hermes_home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = root / 'data'
+    assert (data / 'update.lock').is_file()
+    assert (root / 'config.json').is_file()
+    # a completed install consumes the bootstrap marker by design; the trio
+    # only needs to survive until bootstrap validation finishes
+    assert not claim.exists()
+    assert not (root / '.data-claim').exists()
+
+
+def test_claim_marker_survives_until_bootstrap(tmp_path):
+    """Interrupt software preparation after the claim; the strict trio stays
+    in place and a rerun resumes the same first install."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    root = home / '.mcs'
+    first = _run({**env, 'STUB_FAIL_CLONE': '1'}, hermes_home)
+    assert first.returncode != 0
+    data = root / 'data'
+    assert (data / 'update.lock').is_file()
+    marker = data / '.provider-bootstrap-fresh.json'
+    assert marker.read_text() == _claim_marker_text(root, data)
+    assert not (root / '.data-claim').exists()
+    second = _run(env, hermes_home)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert '再開します' in second.stdout
+
+
+def test_claim_with_foreign_content_refuses_before_writes(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    root = home / '.mcs'
+    claim = root / '.data-claim'
+    claim.mkdir(mode=0o700, parents=True)
+    (claim / 'foreign.txt').write_text('x')
+    result = _run(env, hermes_home)
+    assert result.returncode != 0
+    assert '不明なファイル' in result.stderr
+    assert not (root / 'data').exists()
+    assert not any(c.startswith(('brew', 'git clone', 'uv ')) for c in _calls(stub_root))
+
+
+def test_data_and_claim_coexisting_refuses(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    root = home / '.mcs'
+    (root / 'data').mkdir(mode=0o700, parents=True)
+    (root / '.data-claim').mkdir(mode=0o700)
+    result = _run(env, hermes_home)
+    assert result.returncode != 0
+    assert '両方あります' in result.stderr
+    assert not (root / 'config.json').exists()
+
+
+def test_old_config_without_marker_is_not_fresh(tmp_path):
+    """A config.json without the strict claim marker is never a fresh install:
+    the trio is not created anew and the fresh marker never appears."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    root = home / '.mcs'
+    root.mkdir(mode=0o700)
+    (root / 'config.json').write_text(json.dumps({'runtime_mode': 'hermes'}))
+    _run(env, hermes_home, '--no-llm', '--no-recovery')
+    assert not (root / '.data-claim').exists()
+    assert not (root / 'data/.provider-bootstrap-fresh.json').exists()
+
+
+def test_claim_rename_never_merges_into_foreign_data(tmp_path):
+    """If a foreign data/ appears despite the held lock, mv must not merge the
+    claim below it: the artifact is taken back out and nothing is left inside."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    mv_stub = stub_root / 'bin/mv'
+    mv_stub.write_text("""#!/bin/sh
+# foreign actor: create data/ just before the claim rename, once
+if [ ! -f "$STUB_STATE/mv-race-done" ] && [ -d "$HOME/.mcs/.data-claim" ]; then
+    case "$2" in */.mcs/data)
+        touch "$STUB_STATE/mv-race-done"
+        mkdir -p "$HOME/.mcs/data"
+        echo foreign > "$HOME/.mcs/data/foreign.txt" ;;
+    esac
+fi
+exec /bin/mv "$@"
+""")
+    mv_stub.chmod(0o755)
+    result = _run(env, hermes_home)
+    assert result.returncode != 0
+    data = home / '.mcs/data'
+    assert not (data / '.data-claim').exists()
+    assert (data / 'foreign.txt').read_text() == 'foreign\n'
+
+
+def test_python_format_marker_resumes_without_byte_identity(tmp_path):
+    """A valid first-install record written by the Python writer (sorted keys)
+    passes the structural fresh-resume validation and is not rejected for key
+    order or whitespace differences."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    root = home / '.mcs'
+    data = root / 'data'
+    data.mkdir(mode=0o700, parents=True)
+    import os as _os
+    _os.chmod(root, 0o700)
+    _os.chmod(data, 0o700)
+    (data / 'update.lock').touch()
+    _os.chmod(data / 'update.lock', 0o600)
+    root_stat, data_stat = root.stat(), data.stat()
+    marker = {
+        'version': 1,
+        'root': [root_stat.st_dev, root_stat.st_ino, root_stat.st_uid, root_stat.st_mode & 0o7777],
+        'data': [data_stat.st_dev, data_stat.st_ino, data_stat.st_uid, data_stat.st_mode & 0o7777],
+        'config': None,
+    }
+    (data / '.provider-bootstrap-fresh.json').write_text(
+        json.dumps(marker, sort_keys=True) + '\n')
+    _os.chmod(data / '.provider-bootstrap-fresh.json', 0o600)
+    result = _run(env, hermes_home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '再開します' in result.stdout
+
+
+def test_fresh_prior_env_refusal_writes_nothing(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    root = home / ".mcs"
+    root.mkdir(mode=0o700)
+    (root / ".env").write_text("SYNTHETIC=1\n")
+    result = _run(env, hermes_home, "--no-llm", "--no-recovery")
+    assert result.returncode != 0
+    assert "以前の設定" in result.stderr
+    assert sorted(p.name for p in root.iterdir()) == [".env"]
+    assert not (root / "data").exists()
+    assert not any(c.startswith(("brew", "git clone", "uv ")) for c in _calls(stub_root))
+
+
+def test_install_preflight_blocker_writes_nothing(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    result = _run({**env, "STUB_DF_KB": "1000"}, hermes_home, "--no-llm", "--no-recovery")
+    assert result.returncode != 0
+    assert "空き" in result.stdout + result.stderr
+    assert list(home.iterdir()) == []
+    assert not any(c.startswith(("brew", "git clone", "uv ")) for c in _calls(stub_root))
+
+
+@pytest.mark.parametrize("empty_path", ["home", "agent"])
+def test_empty_hermes_directory_does_not_block_fresh_install(tmp_path, empty_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    target = hermes_home if empty_path == "home" else hermes_home / "hermes-agent"
+    target.mkdir(parents=True)
+    result = _run(env, hermes_home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (hermes_home / "hermes-agent" / ".git").is_dir()
+
+
 @pytest.mark.parametrize("root_value", ["empty", "different"])
 def test_install_refuses_unsupported_data_root_before_writes(tmp_path, root_value):
     home, hermes_home, stub_root, env = _world(tmp_path)
@@ -191,7 +361,7 @@ def test_skip_flags_bypass_stages(tmp_path):
     assert not (agents / "ai.mcs.llamaserver.plist").exists()
     assert not (agents / "org.mcs.recovery.plist").exists()
     # no model download was attempted; hermes stage still ran
-    assert not any(c.startswith("curl") and "-o" in c
+    assert not any(c.startswith("curl") and " -o " in c and " -o /dev/null" not in c
                    for c in _calls(stub_root))
     assert any(c.startswith("git clone") for c in _calls(stub_root))
     # the updater's plan repeats these opt-outs on a reinstall
@@ -487,7 +657,10 @@ def test_fresh_mac_without_python_explains_instead_of_silent_exit(tmp_path):
     assert not (home / ".mcs").exists()
     r = _run(env, hermes_home, "--no-brew", "--no-llm", "--no-plugin", "--no-services")
     assert "復旧用 Python は段階6で確認します" in r.stderr
-    assert "【1/6】基本ソフトの準備（Homebrew）" in r.stdout
+    assert r.returncode != 0
+    assert "Python 3.14" in r.stdout
+    assert "【1/6】基本ソフトの準備（Homebrew）" not in r.stdout
+    assert not (home / ".mcs").exists()
 
 
 def test_lineworks_guide_path_b_uses_standalone_venv_python():

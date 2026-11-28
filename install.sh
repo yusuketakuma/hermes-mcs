@@ -173,7 +173,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="067f8f58a6f47fe13895a6d98d4259592fcc5b6f97e600dadfa6898fe6181288"
+INSTALL_RUNTIME_SHA256="0afe3522341f0363203d0025160976b0a3426c097e88229a728d703337b96087"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -316,6 +316,33 @@ EOF
     _lock_file="$_lock_data/update.lock"
     _install_lock_held=0
     _fresh_data_info=""
+    # Build the strict first-install marker text for the data directory in $1.
+    # The same text is written in the staging claim and verified after the
+    # atomic rename, so a crash never leaves a partial marker at the final path.
+    _fresh_marker_text_for() {
+        _fmt_root_info="$(_lock_info "$MCS_ROOT")" || die "初回導入の保存先を確認できません"
+        _fmt_data_info="$(_lock_info "$1")" || die "初回導入の保存先を確認できません"
+        IFS=' ' read -r _fr_dev _fr_ino _fr_uid _fr_mode _fr_links <<EOF
+$_fmt_root_info
+EOF
+        IFS=' ' read -r _fd_dev _fd_ino _fd_uid _fd_mode _fd_links <<EOF
+$_fmt_data_info
+EOF
+        if ! { [ "$_fmt_root_info" = "$_fr_dev $_fr_ino $_fr_uid $_fr_mode $_fr_links" ] \
+            && [ "$_fmt_data_info" = "$_fd_dev $_fd_ino $_fd_uid $_fd_mode $_fd_links" ]; }; then
+            die "初回導入の保存先を確認できません"
+        fi
+        for _number in "$_fr_dev" "$_fr_ino" "$_fr_uid" "$_fr_mode" "$_fr_links" "$_fd_dev" "$_fd_ino" "$_fd_uid" "$_fd_mode" "$_fd_links"; do
+            case "$_number" in ''|*[!0-9]*) die "初回導入の保存先を確認できません" ;; esac
+        done
+        if ! { [ "$_fr_uid" = "$_lock_uid" ] && [ "$_fd_uid" = "$_lock_uid" ] && [ "$_fd_mode" = 700 ]; }; then
+            die "初回導入の保存先を確認できません"
+        fi
+        _fresh_data_info="$_fmt_data_info"
+        _fresh_marker_text="$(printf '{"version":1,"root":[%s,%s,%s,%s],"data":[%s,%s,%s,%s],"config":null}' \
+            "$_fr_dev" "$_fr_ino" "$_fr_uid" "$((0$_fr_mode))" \
+            "$_fd_dev" "$_fd_ino" "$_fd_uid" "$((0$_fd_mode))")"
+    }
     acquire_install_lock() {
     [ "$_install_lock_held" -eq 0 ] || return 0
     _check_install_dirs
@@ -325,12 +352,62 @@ EOF
         mkdir -m 700 "$MCS_ROOT" || die "設定フォルダーを作成できません"
     fi
     _safe_dir "$MCS_ROOT" || _unsafe_dir "設定フォルダー"
-    if [ ! -e "$_lock_data" ] && [ ! -L "$_lock_data" ]; then
+    _claiming=0
+    if [ ! -e "$_lock_data" ] && [ ! -L "$_lock_data" ] && [ "${CONFIG_ABSENT:-0}" -ne 1 ]; then
         [ -z "${MCS_UPDATE_REINSTALL:-}" ] || die "更新のデータフォルダーを確認できません"
         mkdir -m 700 "$_lock_data" || die "データフォルダーを作成できません"
-        _fresh_data_info="$(_lock_info "$_lock_data")" || die "新規データフォルダーを確認できません"
+    elif [ ! -e "$_lock_data" ] && [ ! -L "$_lock_data" ]; then
+        [ -z "${MCS_UPDATE_REINSTALL:-}" ] || die "更新のデータフォルダーを確認できません"
+        # The first-install claim is built in a private staging directory and
+        # renamed into place as one crash-safe boundary. A crash before the
+        # rename leaves only the staging artifact, which a rerun can safely
+        # complete; a crash after it leaves the complete lock+marker trio that
+        # fresh-resume validates. No partial state is ever visible at data/.
+        _claim_data="$MCS_ROOT/.data-claim"
+        _claim_marker=".provider-bootstrap-fresh.json"
+        if [ -e "$_claim_data" ] || [ -L "$_claim_data" ]; then
+            if [ -L "$_claim_data" ] || [ ! -d "$_claim_data" ]; then
+                die "初回導入の作業フォルダーを確認できません。記録を保持して担当者に確認してください"
+            fi
+            _safe_dir "$_claim_data" || _unsafe_dir "初回導入の作業フォルダー"
+            for _entry in "$_claim_data"/* "$_claim_data"/.[!.]* "$_claim_data"/..?*; do
+                [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+                case "${_entry##*/}" in
+                    update.lock|"$_claim_marker"|"$_claim_marker".tmp) ;;
+                    *) die "初回導入の作業フォルダーに不明なファイルがあります。保持したまま中止しました。担当者に確認してください" ;;
+                esac
+            done
+        else
+            mkdir -m 700 "$_claim_data" || die "初回導入の作業フォルダーを作成できません"
+        fi
+        _claim_lock="$_claim_data/update.lock"
+        if [ -e "$_claim_lock" ] || [ -L "$_claim_lock" ]; then
+            if [ ! -f "$_claim_lock" ] || [ -L "$_claim_lock" ]; then
+                die "初回導入の排他制御ファイルを確認できません"
+            fi
+        else
+            (set -C; : > "$_claim_lock") || die "初回導入の排他制御ファイルを作成できません"
+        fi
+        _claim_lock_info="$(_lock_info "$_claim_lock")" || die "初回導入の排他制御ファイルを確認できません"
+        IFS=' ' read -r _cl_dev _cl_ino _cl_uid _cl_mode _cl_links <<EOF
+$_claim_lock_info
+EOF
+        if ! { [ "$_claim_lock_info" = "$_cl_dev $_cl_ino $_cl_uid $_cl_mode $_cl_links" ] \
+            && [ "$_cl_uid" = "$_lock_uid" ] && [ "$_cl_mode" = 600 ] && [ "$_cl_links" = 1 ]; }; then
+            die "初回導入の排他制御ファイルの所有者または権限を確認できません"
+        fi
+        # The marker write and the rename happen only after this same lock is
+        # held, so the crash-safe boundary is protected by the exclusion itself.
+        _lock_file="$_claim_lock"
+        _claiming=1
+    elif [ -e "$MCS_ROOT/.data-claim" ] || [ -L "$MCS_ROOT/.data-claim" ]; then
+        die "初回導入の作業フォルダーとデータフォルダーが両方あります。記録を保持して担当者に確認してください"
     fi
-    _safe_dir "$_lock_data" || _unsafe_dir "データフォルダー"
+    if [ "$_claiming" -eq 1 ]; then
+        _safe_dir "$_claim_data" || _unsafe_dir "初回導入の作業フォルダー"
+    else
+        _safe_dir "$_lock_data" || _unsafe_dir "データフォルダー"
+    fi
     if [ -n "${MCS_UPDATE_REINSTALL:-}" ]; then
         _lock_py="$(runnable_py "$MCS_ROOT/venv/bin/python3")" \
             || die "更新の排他制御を確認する Python を実行できません（venv の Python と python3 のどちらも起動しません）"
@@ -412,6 +489,38 @@ except (OSError, ValueError, OverflowError): raise SystemExit(1) from None
         fi
         [ "$(_lock_info "$_lock_file")" = "$(_held_info "$_install_lock_fd")" ] \
             || die "排他制御ファイルが変更されました。担当者に確認してください"
+    fi
+    if [ "$_claiming" -eq 1 ]; then
+        _fresh_marker_text_for "$_claim_data"
+        # A crashed earlier attempt can leave its tmp behind; it stays inside
+        # the private staging directory and is replaced atomically.
+        rm -f "$_claim_data/$_claim_marker.tmp" \
+            || die "初回導入の記録を保存できません。データを保持してください"
+        (set -C; printf '%s\n' "$_fresh_marker_text" > "$_claim_data/$_claim_marker.tmp") \
+            || die "初回導入の記録を保存できません。データを保持してください"
+        mv -f "$_claim_data/$_claim_marker.tmp" "$_claim_data/$_claim_marker" \
+            || die "初回導入の記録を保存できません。データを保持してください"
+        # APFS counts entries in a directory's link count, so the identity
+        # comparison token is captured only after every claim file exists.
+        # The marker itself anchors only dev/inode/uid/mode and stays valid.
+        _fresh_data_info="$(_lock_info "$_claim_data")" || die "初回導入の保存先を確認できません"
+        mv "$_claim_data" "$_lock_data" 2>/dev/null || :
+        if [ -e "$_lock_data/.data-claim" ] || [ -L "$_lock_data/.data-claim" ]; then
+            # A foreign data/ appeared despite the held lock and mv merged the
+            # claim below it. Take our own artifact back out (the foreign
+            # contents are never touched) and stop without leaving residue.
+            mv "$_lock_data/.data-claim" "$_claim_data" 2>/dev/null || :
+            die "導入の確保中にデータフォルダーが作成されました。保持したまま中止しました。担当者に確認してください"
+        fi
+        if [ ! -e "$_lock_data" ] || [ -L "$_lock_data" ]; then
+            die "初回導入の保存先を確定できません。記録を保持して担当者に確認してください"
+        fi
+        [ "$(_lock_info "$_lock_data")" = "$_fresh_data_info" ] \
+            || die "初回導入の保存先が変更されました。記録を保持して担当者に確認してください"
+        _lock_file="$_lock_data/update.lock"
+        [ "$(_lock_info "$_lock_file")" = "$(_held_info "$_install_lock_fd")" ] \
+            || die "排他制御ファイルが変更されました。担当者に確認してください"
+        _fresh_claimed=1
     fi
     _verify_root_alias || die "設定フォルダーのリンクが変更されました。記録を保持してください"
     MCS_INSTALL_UPDATE_LOCK_FD="$_install_lock_fd"
@@ -594,6 +703,7 @@ VENV_PY="$VENV/bin/python"
 if [ "$RUNTIME_MODE" = standalone ]; then VENV_PY="$VENV/bin/python3"; fi
 VENV_HERMES="$VENV/bin/hermes"
 PIP_MARK="$VENV/.mcs-pip-incomplete"
+VENV_INSTALL_MARK="$HERMES_HOME/.hermes-agent.venv-install-in-progress"
 HERMES_BIN_DIR="$HOME/.local/bin"
 SHIM="$HERMES_BIN_DIR/hermes"
 MCS_SHIM="$HERMES_BIN_DIR/mcs"
@@ -1159,13 +1269,24 @@ preflight() {
 
     _venv_established=0
     if [ -e "$MCS_DATA/ledger.db" ] || [ -e "$MCS_DATA/service_manifest.json" ]; then _venv_established=1; fi
+    _updater_migration=0
+    if [ -n "${MCS_UPDATE_RUN_LOCK_FD:-}" ] || [ -n "${MCS_UPDATE_RUNTIME_BACKUP:-}" ] || [ -n "${MCS_UPDATE_REINSTALL:-}" ]; then
+        # The updater's approved Python migration rebuilds the environment in
+        # stage 2 under its own strict checks; blocking it here would wedge it.
+        _updater_migration=1
+        _venv_established=0
+    fi
     if [ "$RUNTIME_MODE" = standalone ]; then
         pf_info "MCS 単独接続の実行環境: ${VENV}（Hermes は不要です）"
         if { [ -e "$VENV" ] || [ -L "$VENV" ]; } && ! py_ok "$VENV_PY" 14 15 && [ "$_venv_established" -eq 1 ]; then
             pf_ng "導入済みの実行環境で Python 3.14 を使用できません（段階2では作り直しません）" \
                 "動作する旧版の Python はリリースの更新手順で移行してください。$(venv_unusable_hint)"
         fi
-        pf_net pypi.org https://pypi.org 1
+        _need_pypi=1
+        if py_ok "$VENV_PY" 14 15 && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null; then
+            _need_pypi=0
+        fi
+        pf_net pypi.org https://pypi.org "$_need_pypi"
     else
     if command -v hermes >/dev/null 2>&1; then pf_info "Hermes コマンド: $(command -v hermes)"
     else pf_info "Hermes コマンドは未導入です。段階2で $SHIM を作成します"; fi
@@ -1177,7 +1298,11 @@ preflight() {
         elif [ "$_h" = "$HERMES_PIN" ]; then pf_ok "Hermes は検証済みの固定版です"
         else pf_warn "Hermes は $_h です。検証済み固定版 $HERMES_PIN と異なります（現状を保持します）" "版の変更はリリースの更新手順（更新ツール）で行ってください。手作業で checkout すると依存関係が更新されません"; fi
     elif [ -e "$HERMES_DIR" ]; then
-        pf_ng "$HERMES_DIR は存在しますが Git で取得したフォルダではありません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
+        if [ -d "$HERMES_DIR" ] && [ ! -L "$HERMES_DIR" ] && [ -z "$(ls -A "$HERMES_DIR" 2>/dev/null)" ]; then
+            pf_info "$HERMES_DIR は空です。段階2で固定版を取得します"
+        else
+            pf_ng "$HERMES_DIR は存在しますが Git で取得したフォルダではありません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
+        fi
     else pf_info "Hermes は未取得です。段階2で $HERMES_PIN を取得します"; fi
     if py_ok "$VENV_PY" 14 15; then pf_ok "Hermes 用 Python: $VENV_PY"
     elif { [ -e "$VENV" ] || [ -L "$VENV" ]; } && [ "$_venv_established" -eq 1 ]; then
@@ -1341,6 +1466,12 @@ if recovery_wanted; then
     fi
 fi
 
+preflight
+if [ "$PF_NG" -ne 0 ]; then
+    printf 'エラー: 事前確認で導入を妨げる問題が %s 件見つかりました。上の対処を解消してから再実行してください。設定やファイルは変更していません。\n' "$PF_NG" >&2
+    exit 1
+fi
+
 if [ -t 0 ] && [ -t 1 ]; then
     printf '\nこれから行うこと\n'
     printf '  必要なソフト、通知連携、この Mac で動く AI、自動実行、復旧ツールを準備します。\n'
@@ -1355,8 +1486,28 @@ if [ -t 0 ] && [ -t 1 ]; then
     [ "$_answer" = 1 ] || { printf '導入を中止しました。\n'; exit 130; }
 fi
 
-# All read-only guards have passed. Hold the lock before any software or
-# settings change; creating the lock alone is not an existing opt-out record.
+_refuse_prior_fresh_state() {
+    # Refuse known prior state before writing the hold. The clone itself is
+    # permitted; these paths indicate prior runtime credentials or data.
+    for _prior in .env chrome-profile token_cache.json backups exports mcs-exports .install-options-migration.pending; do
+        if [ -e "$MCS_ROOT/$_prior" ] || [ -L "$MCS_ROOT/$_prior" ]; then
+            die "以前の設定またはデータがあるため初回導入できません。更新・復旧の手順を確認してください"
+        fi
+    done
+    for _prior in "$MCS_ROOT"/.env.* "$MCS_ROOT"/.env-*; do
+        case "$_prior" in "$MCS_ROOT/.env.example"|"$MCS_ROOT/.env.template") continue ;; esac
+        if [ -e "$_prior" ] || [ -L "$_prior" ]; then
+            die "以前の設定があるため初回導入できません。更新・復旧の手順を確認してください"
+        fi
+    done
+}
+
+# All read-only guards have passed. A fresh install first proves that no
+# prior credentials/data are visible, then holds the lock and repeats the same
+# check before any software or settings change.
+if [ "$CONFIG_ABSENT" -eq 1 ] && { { [ ! -e "$MCS_DATA" ] && [ ! -L "$MCS_DATA" ]; } || _data_is_fresh_hold; }; then
+    _refuse_prior_fresh_state
+fi
 _prechecks_locked="$_install_lock_held"
 acquire_install_lock
 if [ "$_prechecks_locked" -eq 0 ]; then
@@ -1375,18 +1526,29 @@ _fresh_marker="$MCS_DATA/.provider-bootstrap-fresh.json"
 _fresh_authorized=0
 _legacy_uninitialized=0
 _fresh_resumed=0
+[ -n "${_fresh_claimed:-}" ] || _fresh_claimed=0
 if [ -e "$_fresh_marker" ] || [ -L "$_fresh_marker" ]; then
     # A first install stopped before it saved any settings (network, Homebrew
     # or Ctrl-C during software preparation) resumes as the same fresh install.
     _resume_py="${MODE_PY:-}"
     [ -n "$_resume_py" ] || _resume_py="$(find_py || command -v python3 || true)"
-    [ -n "$_resume_py" ] || die "初回導入の続きを確かめる Python がありません。brew install python@3.14 を実行してから、同じコマンドを再実行してください"
-    if [ "$CONFIG_ABSENT" -eq 1 ] && [ -z "$_fresh_data_info" ] && [ -n "$_resume_py" ] \
+    if [ "$_fresh_claimed" -eq 1 ]; then
+        # The claim in this run wrote and verified the marker after the atomic
+        # rename while holding no dependency on Python; the strict content check
+        # below re-verifies it before any mutation.
+        _fresh_resumed=0
+    elif [ -z "$_resume_py" ]; then
+        die "初回導入の続きを確かめる Python がありません。brew install python@3.14 を実行してから、同じコマンドを再実行してください"
+    elif [ -z "$_fresh_data_info" ] \
             && "$_resume_py" -B "$REPO/mcs/ops/install_options.py" fresh-resume "$MCS_ROOT/config.json" \
                 "$MCS_DATA/install_options.json" - "$MCS_INSTALL_UPDATE_LOCK_FD"; then
         _fresh_data_info="$(_lock_info "$MCS_DATA")" || die "初回導入の保存先を確認できません"
         _fresh_resumed=1
-        printf '前回の初回導入は設定の保存前に止まっていました。同じ初回導入として再開します。\n'
+        if [ "$CONFIG_ABSENT" -eq 1 ]; then
+            printf '前回の初回導入は設定の保存前に止まっていました。同じ初回導入として再開します。\n'
+        else
+            printf '前回の初回導入は設定の保存後に止まっていました。同じ初回導入として再開します。\n'
+        fi
     else
         die "初回導入が中断された記録があります。設定と記録を保持し、担当者に確認してください"
     fi
@@ -1431,39 +1593,19 @@ verify_split_runtime() {
         || die "提供元設定が変更されたため停止しました。設定と記録を保持して確認してください"
 }
 _verify_root_alias || die "設定フォルダーのリンクが変更されました。記録を保持してください"
-if [ -n "$_fresh_data_info" ] && [ "$CONFIG_ABSENT" -eq 1 ]; then
-    # Refuse known prior state before writing the hold. The clone itself is
-    # permitted; these paths indicate prior runtime credentials or data.
-    for _prior in .env chrome-profile token_cache.json backups exports mcs-exports .install-options-migration.pending; do
-        if [ -e "$MCS_ROOT/$_prior" ] || [ -L "$MCS_ROOT/$_prior" ]; then
-            die "以前の設定またはデータがあるため初回導入できません。更新・復旧の手順を確認してください"
+if [ -n "$_fresh_data_info" ] && { [ "$CONFIG_ABSENT" -eq 1 ] || [ "$_fresh_resumed" -eq 1 ]; }; then
+    _refuse_prior_fresh_state
+    # A marker written by this run's claim is byte-compared against the live
+    # anchors. A resumed marker instead keeps the structural validation that
+    # fresh-resume already applied, since older writers may order keys or use
+    # whitespace differently while carrying the same meaning.
+    if [ "$_fresh_claimed" -eq 1 ]; then
+        _fresh_marker_text_for "$MCS_DATA"
+        if [ -L "$_fresh_marker" ] || [ ! -f "$_fresh_marker" ] \
+                || ! printf '%s\n' "$_fresh_marker_text" | cmp -s - "$_fresh_marker"; then
+            die "初回導入の記録を確認できません。データを保持してください"
         fi
-    done
-    for _prior in "$MCS_ROOT"/.env.* "$MCS_ROOT"/.env-*; do
-        case "$_prior" in "$MCS_ROOT/.env.example"|"$MCS_ROOT/.env.template") continue ;; esac
-        if [ -e "$_prior" ] || [ -L "$_prior" ]; then
-            die "以前の設定があるため初回導入できません。更新・復旧の手順を確認してください"
-        fi
-    done
-    _fresh_root_info="$(_lock_info "$MCS_ROOT")" || die "初回導入の保存先を確認できません"
-    IFS=' ' read -r _fr_dev _fr_ino _fr_uid _fr_mode _fr_links <<EOF
-$_fresh_root_info
-EOF
-    IFS=' ' read -r _fd_dev _fd_ino _fd_uid _fd_mode _fd_links <<EOF
-$_fresh_data_info
-EOF
-    for _number in "$_fr_dev" "$_fr_ino" "$_fr_uid" "$_fr_mode" "$_fr_links" "$_fd_dev" "$_fd_ino" "$_fd_uid" "$_fd_mode" "$_fd_links"; do
-        case "$_number" in ''|*[!0-9]*) die "初回導入の保存先を確認できません" ;; esac
-    done
-    if ! { [ "$_fr_uid" = "$_lock_uid" ] && [ "$_fd_uid" = "$_lock_uid" ] && [ "$_fd_mode" = 700 ]; }; then
-        die "初回導入の保存先を確認できません"
     fi
-    # A resumed install keeps the marker fresh-resume has just verified.
-    [ "$_fresh_resumed" -eq 1 ] \
-        || (set -C; printf '{"version":1,"root":[%s,%s,%s,%s],"data":[%s,%s,%s,%s],"config":null}\n' \
-        "$_fr_dev" "$_fr_ino" "$_fr_uid" "$((0$_fr_mode))" \
-        "$_fd_dev" "$_fd_ino" "$_fd_uid" "$((0$_fd_mode))" > "$_fresh_marker") \
-        || die "初回導入の記録を保存できません。データを保持してください"
     _fresh_authorized=1
 elif [ "$CONFIG_ABSENT" -eq 1 ]; then
     _legacy_py="${MODE_PY:-}"

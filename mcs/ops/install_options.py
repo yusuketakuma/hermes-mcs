@@ -281,8 +281,25 @@ def _fresh_cron_state():
         candidates.insert(0, Path(executable))
     present = list(dict.fromkeys(path for path in candidates if os.path.lexists(path)))
     if not present:
-        if mode == 'standalone' and not os.path.lexists(home):
-            return 'clear'
+        if mode == 'standalone':
+            if not os.path.lexists(home):
+                return 'clear'
+            if home.is_symlink() or not home.is_dir():
+                print('Hermes のフォルダーが通常のフォルダーではありません。内容を確認し、退避してから再実行してください', file=sys.stderr)
+                return 'unknown'
+            entries = sorted(entry.name for entry in os.scandir(home))
+            if not entries:
+                return 'clear'
+            # Only evidence the installer itself created may clear the check:
+            # the in-progress clone mark and the bracketed incomplete clone.
+            # Anything else (profiles, foreign files) stays unknown; guessing
+            # from names or emptiness is not proof of ownership.
+            if entries == ['.hermes-agent.install-in-progress'] \
+                    or entries == ['.hermes-agent.install-in-progress', 'hermes-agent']:
+                return 'clear'
+            print('Hermes のフォルダーに導入処理が作ったもの以外があります。'
+                  '内容を確認して ~/.hermes を退避するか、--mode hermes で導入し直してください', file=sys.stderr)
+            return 'unknown'
         return 'unknown'
     scripts = service_management._known_cron_scripts()
     names = {name for name, _, _ in scheduled_jobs.CRON_JOBS} | {'MCS offsite backup'}
@@ -526,12 +543,14 @@ def fresh_marker_init(root, data_token, update_fd):
 
 
 def fresh_resume(root, update_fd):
-    """Accept only an interrupted first install that has saved no settings yet."""
+    """Accept an interrupted first install, before or after its first config save.
+
+    The strict inventory and marker proof are identical in both cases; a config
+    written by the interrupted run is verified later against its creation proof."""
     root = Path(os.path.abspath(root))
     _fresh_update_lock(root, int(update_fd))
     _fresh_root_clean(root)
-    if (os.path.lexists(root / 'config.json')
-            or set(os.listdir(root / 'data')) != {'update.lock', _FRESH_MARKER}):
+    if set(os.listdir(root / 'data')) != {'update.lock', _FRESH_MARKER}:
         raise ValueError('fresh_resume_unverified')
     _fresh_marker_read(root)
     _fresh_update_lock(root, int(update_fd))

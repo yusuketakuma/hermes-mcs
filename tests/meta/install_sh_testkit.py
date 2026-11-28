@@ -32,6 +32,7 @@ if [ "$1" = "clone" ]; then
         echo "fatal: destination path '$last' already exists" >&2; exit 128
     fi
     mkdir -p "$last/.git"; echo "$STUB_CLONE_HEAD" > "$last/.git/HEAD"
+    printf '[project]\nrequires-python = ">=3.14"\n' > "$last/pyproject.toml"
     [ -z "$STUB_FAIL_CLONE" ] || exit 128        # partial clone left behind
     exit 0
 fi
@@ -107,7 +108,7 @@ for a in "$@"; do
 done
 case "$*" in
   *v1/models*)
-    if [ -n "$STUB_LLM_SERVING" ]; then
+    if [ -n "$STUB_LLM_SERVING" ] || [ -f "$STUB_STATE/llm-serving" ]; then
         if [ -n "$STUB_MODEL_RESPONSE" ]; then printf '%s' "$STUB_MODEL_RESPONSE"
         else printf '%s' '{"data":[{"id":"synthetic-model"}]}' ; fi
         exit 0
@@ -155,10 +156,14 @@ case "$1" in
     if [ -n "$STUB_WATCHDOG_NOLOAD" ] && [ "$label" = org.mcs.recovery ]; then
         exit 0                   # exit 0, yet the label never loads
     fi
-    touch "$STUB_STATE/loaded/$label"; exit 0 ;;
+    touch "$STUB_STATE/loaded/$label"
+    [ "$label" = ai.mcs.llamaserver ] && touch "$STUB_STATE/llm-serving"
+    exit 0 ;;
   bootout)
     label="${2##*/}"
-    rm -f "$STUB_STATE/loaded/$label"; exit 0 ;;
+    rm -f "$STUB_STATE/loaded/$label"
+    [ "$label" = ai.mcs.llamaserver ] && rm -f "$STUB_STATE/llm-serving"
+    exit 0 ;;
 esac
 exit 0
 """,
@@ -371,6 +376,13 @@ def synthetic_run(command, *args, **kwargs):
     if key in responses:
         with open(os.environ['STUB_LOG'], 'a') as log:
             log.write('synthetic-inventory ' + command[0] + '\\n')
+        once = Path(os.environ['STUB_STATE']) / 'bootstrap-inventory-failed'
+        if (os.environ.get('STUB_FAIL_BOOTSTRAP_INVENTORY_ONCE') and 'bootstrap-fresh' in sys.argv
+                and not once.exists()):
+            once.touch()
+            return subprocess.CompletedProcess(command, 1, '', '')
+        if command[0] == '/bin/ps' and os.environ.get('STUB_PS_RESPONSE') is not None:
+            return subprocess.CompletedProcess(command, 0, os.environ['STUB_PS_RESPONSE'], '')
         return subprocess.CompletedProcess(command, 0, responses[key], '')
     if len(command) == 4 and command[1:] == ['cron', 'list', '--all']:
         home = Path(os.environ['HOME']).resolve()

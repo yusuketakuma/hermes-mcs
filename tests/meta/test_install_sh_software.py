@@ -67,6 +67,7 @@ def test_checkout_with_venv_missing_python_is_rebuilt(tmp_path):
     venv = hermes_home / "hermes-agent" / "venv"
     (venv / "bin").mkdir(parents=True)
     (hermes_home / "hermes-agent" / ".git").mkdir()
+    (hermes_home / "hermes-agent" / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.14"\n')
     shutil.copy(stub_root / "venv-hermes", venv / "bin" / "hermes")
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
@@ -87,6 +88,71 @@ def test_fresh_pip_failure_resumes_first_install_on_rerun(tmp_path):
     assert "同じ初回導入として再開します" in retried.stdout
     assert (home / ".mcs/config.json").exists() and not marker.exists()
     assert sum(c.startswith("uv venv") for c in _calls(stub_root)) == 1
+
+
+def test_worker_conflict_stops_before_replacing_existing_broken_venv(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    agent = hermes_home / "hermes-agent"
+    venv_bin = agent / "venv/bin"
+    venv_bin.mkdir(parents=True)
+    (agent / ".git").mkdir()
+    (agent / ".git/HEAD").write_text(_pin())
+    broken = venv_bin / "python"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    before = broken.read_bytes()
+    conflicted = {**env, "STUB_PS_RESPONSE": "123 python /synthetic/mcs_adapter.py\n"}
+
+    result = _run(conflicted, hermes_home)
+    assert result.returncode != 0
+    assert "既存の MCS の処理または登録" in result.stderr
+    assert broken.read_bytes() == before
+    assert not any(c.startswith("uv venv") for c in _calls(stub_root))
+
+
+def test_venv_rebuild_retry_still_inventories_conflicts(tmp_path):
+    """A leftover venv-install resume mark must not skip the conflict
+    inventory: workers or registrations can appear between runs, and the
+    replacement of even an installer-owned venv re-checks every time."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    agent = hermes_home / "hermes-agent"
+    venv_bin = agent / "venv/bin"
+    venv_bin.mkdir(parents=True)
+    (agent / ".git").mkdir()
+    (agent / ".git/HEAD").write_text(_pin())
+    broken = venv_bin / "python"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    before = broken.read_bytes()
+    (hermes_home / ".hermes-agent.venv-install-in-progress").touch()
+    conflicted = {**env, "STUB_PS_RESPONSE": "123 python /synthetic/mcs_adapter.py\n"}
+
+    result = _run(conflicted, hermes_home)
+    assert result.returncode != 0
+    assert "既存の MCS の処理または登録" in result.stderr
+    assert broken.read_bytes() == before
+    assert not any(c.startswith("uv venv") for c in _calls(stub_root))
+
+
+def test_bootstrap_inventory_failure_after_config_resumes_and_writes_hold(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    failing = {**env, "STUB_FAIL_BOOTSTRAP_INVENTORY_ONCE": "1"}
+    first = _run(failing, hermes_home)
+    assert first.returncode != 0
+    assert "安全性を確認できません" in first.stderr
+    root = home / ".mcs"
+    marker = root / "data/.provider-bootstrap-fresh.json"
+    assert (root / "config.json").is_file() and marker.is_file()
+
+    retried = _run(env, hermes_home)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert "同じ初回導入として再開します" in retried.stdout
+    assert not marker.exists()
+    import sys
+    sys.path.insert(0, str(ROOT / "mcs"))
+    import _mcs_path  # noqa: F401
+    import external_transfer
+    assert external_transfer.status(root)["state"] == "pending"
 
 
 def test_fresh_hold_with_other_data_is_not_resumed(tmp_path):
@@ -209,7 +275,10 @@ def test_unreadable_head_is_fatal(tmp_path):
     (hermes_home / "hermes-agent" / ".git").mkdir(parents=True)
     r = _run({**env, "STUB_FAIL_REVPARSE": "1"}, hermes_home)
     assert r.returncode == 1
-    assert "現在の版（HEAD）を読み取れません" in r.stderr
+    assert "現在の版（HEAD）を読み取れません" in r.stdout
+    assert "事前確認で導入を妨げる問題" in r.stderr
+    assert not (home / ".mcs").exists()
+    assert not any(c.startswith(("git clone", "uv ", "brew")) for c in _calls(stub_root))
 
 
 def test_shim_symlink_is_replaced_not_written_through(tmp_path):

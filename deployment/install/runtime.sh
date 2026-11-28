@@ -146,6 +146,12 @@ say "【2/6】Hermes の実行環境"
 command -v uv >/dev/null 2>&1 \
     || die "Hermes の安全な依存設定を使うため uv が必要です。brew install uv を実行し、install.sh を再実行してください"
 mkdir -p "$HERMES_HOME"
+# An empty target directory carries no user content; remove only that exact
+# empty directory so the pinned clone can use it. Anything inside makes the
+# existing-owner check below stop the install instead.
+if [ -d "$HERMES_DIR" ] && [ ! -L "$HERMES_DIR" ] && [ -z "$(ls -A "$HERMES_DIR" 2>/dev/null)" ]; then
+    rmdir "$HERMES_DIR" || die "$HERMES_DIR を空のフォルダーとして確認できません。内容を確認してから install.sh を再実行してください"
+fi
 # checkout: a fresh clone is bracketed by CLONE_MARK, so an interrupted
 # clone/checkout is redone on re-run instead of being accepted unpinned.
 # An existing checkout without the marker is someone's — never rewritten.
@@ -248,10 +254,41 @@ fi
 
 # venv: converge on re-run — a venv without a usable python is rebuilt,
 # and PIP_MARK brackets the package install so a failed one is retried
+# On a first install, never replace a pre-existing broken venv before the
+# read-only worker/registration inventory has answered. A venv we started
+# ourselves carries VENV_INSTALL_MARK and may be rebuilt without that check.
+if [ "$_fresh_authorized" -eq 1 ] && { [ -e "$VENV" ] || [ -L "$VENV" ]; } \
+        && ! py_ok "$VENV_PY" 14 15; then
+    _venv_check_py="$(find_py || command -v python3 || true)"
+    [ -n "$_venv_check_py" ] \
+        || die "既存の Hermes 実行環境を確認する Python がありません。環境は保持しました。brew install python@3.14 を実行して再実行してください"
+    if _venv_precheck_outcome="$(MCS_FRESH_RUNTIME_MODE="$RUNTIME_MODE" \
+            MCS_FRESH_HERMES_HOME="$HERMES_HOME" MCS_FRESH_HERMES_EXE="$VENV_HERMES" \
+            "$_venv_check_py" -B "$REPO/mcs/ops/install_options.py" fresh-precheck)"; then
+        :
+    else
+        _venv_precheck_outcome="unknown"
+    fi
+    case "$_venv_precheck_outcome" in
+        clear) ;;
+        conflict)
+            die "既存の MCS の処理または登録を検出しました。既存の Hermes 実行環境は保持しています。競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+        *)
+            die "既存の Hermes 実行環境を確認できないため、処理や登録との競合の有無を確認できません。環境は保持しています。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+    esac
+fi
 if { [ -n "$_runtime_backup" ] && [ ! -e "$_runtime_backup" ] && [ ! -L "$_runtime_backup" ] \
         && { [ -e "$VENV" ] || [ -L "$VENV" ]; }; } || ! py_ok "$VENV_PY" 14 15; then
+    if [ -e "$VENV" ] || [ -L "$VENV" ]; then
+        # Moving or replacing an existing environment is only allowed for a
+        # checkout whose requires-python admits 3.14; a first-time creation
+        # destroys nothing and uses the pinned clone as is.
+        hermes_admits_314 \
+            || die "$HERMES_DIR は Python 3.14 対応を宣言していません。既存の実行環境は保持しました。Hermes を更新してから install.sh を再実行してください"
+    fi
     PYBIN="$(find_py)" \
         || die "Hermes には Python 3.14 が必要です（3.15以降は対象外）。brew install python@3.14 を実行して install.sh を再実行してください"
+    : > "$VENV_INSTALL_MARK" || die "Hermes 実行環境の再開記録を作成できません。既存環境は保持しました"
     if [ -e "$VENV" ]; then
         if py_ok "$VENV_PY" 14 15; then
             warn "$VENV の実行環境を退避して再作成します"
@@ -283,6 +320,7 @@ py_ok "$VENV_PY" 14 15 \
     || die "$VENV_PY がないか Python 3.14 ではありません。$VENV の内容を確認・退避してから install.sh を再実行してください"
 [ -x "$VENV_HERMES" ] \
     || die "導入後も $VENV_HERMES がありません。$VENV の内容を確認・退避してから install.sh を再実行してください"
+rm -f "$VENV_INSTALL_MARK"
 ok "Hermes 用 Python 環境: $VENV_PY"
 MCS_PY="$VENV_PY"
 hermes_cli() { (unset PYTHONPATH PYTHONHOME; exec "$VENV_HERMES" "$@"); }
@@ -343,7 +381,7 @@ if [ "$_fresh_authorized" -eq 1 ]; then
     printf '  既存の処理や登録との競合を確認しています\n'
     if _fresh_precheck_outcome="$(MCS_FRESH_RUNTIME_MODE="$RUNTIME_MODE" \
             MCS_FRESH_HERMES_HOME="$HERMES_HOME" MCS_FRESH_HERMES_EXE="$VENV_HERMES" \
-            "$MCS_PY" -B "$REPO/mcs/ops/install_options.py" fresh-precheck 2>/dev/null)"; then
+            "$MCS_PY" -B "$REPO/mcs/ops/install_options.py" fresh-precheck)"; then
         :
     else
         _fresh_precheck_outcome="unknown"
@@ -352,9 +390,9 @@ if [ "$_fresh_authorized" -eq 1 ]; then
         clear)
             ok "既存の処理や登録との競合はありません" ;;
         conflict)
-            die "既存の MCS の処理または登録を検出しました。設定は作成していません。競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+            die "既存の MCS の処理または登録を検出しました。新たな設定は作成していません。競合を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
         *)
-            die "既存の処理や登録との競合の有無を確認できません。設定は作成していません。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
+            die "既存の処理や登録との競合の有無を確認できません。新たな設定は作成していません。原因を解消してから、同じ引数（--mode を含む）で install.sh を再実行してください" ;;
     esac
 fi
 
@@ -398,8 +436,10 @@ fi
 CONFIG_CREATION_PROOF=""
 if [ -n "$_split_runtime_token" ]; then
     verify_split_runtime
-elif [ "$CONFIG_ABSENT" -eq 1 ] || [ "$RUNTIME_EXPLICIT" -eq 1 ] || [ -n "$RECOVERY_OPTION" ]; then
-    CONFIG_CREATION_PROOF=$(MCS_INSTALL_LOCAL_MODEL="$INSTALL_LOCAL_MODEL" MCS_INSTALL_LEGACY_UNINITIALIZED="$_legacy_uninitialized" MCS_INSTALL_RESUME_UNCONFIGURED="$RESUME_UNCONFIGURED" MCS_INSTALL_CONFIG_BASE="$CONFIG_BASE" "$MCS_PY" - "$REPO" "$RUNTIME_MODE" "$RECOVERY_OPTION" "$CONFIG_ABSENT" "$RUNTIME_EXPLICIT" "$RECOVERY_PYTHON" <<'PYMODE'
+elif [ "$CONFIG_ABSENT" -eq 1 ] || [ "$_fresh_resumed" -eq 1 ] || [ "$RUNTIME_EXPLICIT" -eq 1 ] || [ -n "$RECOVERY_OPTION" ]; then
+    _initial_config_write="$CONFIG_ABSENT"
+    if [ "$_fresh_resumed" -eq 1 ]; then _initial_config_write=1; fi
+    CONFIG_CREATION_PROOF=$(MCS_INSTALL_LOCAL_MODEL="$INSTALL_LOCAL_MODEL" MCS_INSTALL_LEGACY_UNINITIALIZED="$_legacy_uninitialized" MCS_INSTALL_RESUME_UNCONFIGURED="$RESUME_UNCONFIGURED" MCS_INSTALL_CONFIG_BASE="$CONFIG_BASE" "$MCS_PY" - "$REPO" "$RUNTIME_MODE" "$RECOVERY_OPTION" "$_initial_config_write" "$RUNTIME_EXPLICIT" "$RECOVERY_PYTHON" <<'PYMODE'
 import hashlib, json, os, secrets, stat, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]) / "mcs"))
@@ -494,12 +534,7 @@ if sys.argv[4] == "1":
                                 or identity(closed) != identity(current)):
                             raise ValueError
                         winner = parse_config(raw)
-                        winner_local = winner.get("local_llm") if isinstance(winner, dict) else None
-                        winner_model = winner_local.get("model") if isinstance(winner_local, dict) else None
-                        if (not isinstance(winner, dict) or winner.get("runtime_mode", "hermes") != sys.argv[2]
-                                or sys.argv[3] and winner.get("recovery_python") != sys.argv[3]
-                                or sys.argv[6] and runtime_inspection.recovery_python(winner) != sys.argv[6]
-                                or local_model and winner_model != local_model):
+                        if not isinstance(winner, dict) or winner != cfg:
                             raise ValueError
                         from mcs_config import validate_config
                         errors, _ = validate_config(winner)
@@ -641,6 +676,21 @@ mkdir -p "$MCS_DATA"
 RUN_LOG_HELPER="$("$MCS_PY" -I "$REPO/mcs/ops/run_log_install.py" --helper-path \
     "$MCS_ROOT" "$REPO" "$RECOVERY_DIR" --require-installed)" \
     || die "ログ処理の配置を確認できません。常駐サービスの登録前に停止しました"
+
+# Wait until the freshly bootstrapped AI server answers /v1/models. A bounded
+# loop only observes; the first response proves the process is serving, and a
+# timeout is reported as a failed start instead of a false "started" message.
+wait_llama_models() {
+    _wl_attempt=0
+    while [ "$_wl_attempt" -lt 150 ]; do
+        if curl -sf --noproxy '*' --max-filesize 1048576 -m 3 http://127.0.0.1:8080/v1/models >/dev/null 2>&1; then
+            return 0
+        fi
+        _wl_attempt=$((_wl_attempt + 1))
+        sleep 2
+    done
+    return 1
+}
 
 # -------------------------------------------------- 4. local LLM server
 say "【4/6】この Mac で動かす AI（llama-server、ポート8080）"
@@ -837,6 +887,8 @@ EOF_MODEL_SPECS
             bootstrap_agent ai.mcs.llamaserver "$LLAMA_PLIST" \
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
+            wait_llama_models \
+                || die "AI サーバーは登録されましたが /v1/models に応答しません。ログを確認し、原因を解消してから install.sh を再実行してください"
             ok "AI サーバーの常駐サービスを起動しました"
             sum "4/6 ローカルAI:      AI サーバーを起動"
         elif [ "$_changed" -eq 0 ]; then
@@ -858,6 +910,8 @@ EOF_MODEL_SPECS
             bootstrap_agent ai.mcs.llamaserver "$LLAMA_PLIST" \
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
+            wait_llama_models \
+                || die "AI サーバーは登録されましたが /v1/models に応答しません。ログを確認し、原因を解消してから install.sh を再実行してください"
             ok "更新した設定で AI サーバーを再起動しました"
             sum "4/6 ローカルAI:      設定変更に合わせて AI サーバーを再起動"
         fi

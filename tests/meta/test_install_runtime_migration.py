@@ -25,6 +25,10 @@ def _established(tmp_path, head):
     old = venv / "bin/python"
     old.write_text("#!/bin/sh\nexit 1\n")   # answers no to the 3.14 probe
     old.chmod(0o700)
+    # the synthetic checkout stands in for the migration target (the current
+    # pin), whose real pyproject declares Python 3.14 support; tests covering
+    # a non-declaring checkout overwrite this file explicitly
+    (checkout / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.0"\n')
     data = home / ".mcs/data"
     data.mkdir(parents=True)
     (data / "ledger.db").write_text("synthetic established installation")
