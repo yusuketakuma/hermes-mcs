@@ -274,8 +274,10 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     """Return why this answer alone is invalid, or None when it can be accepted.
 
     Only the answered item is judged, on an otherwise empty config that keeps the
-    runtime mode, so nothing that depends on items asked later is rejected here.
-    The full validation before saving still covers those combinations."""
+    runtime mode and the notification format chosen earlier (items such as
+    signals.notify are valid only together with it), so nothing that depends on
+    items asked later is rejected here. The full validation before saving still
+    covers those combinations."""
     from mcs_config import validate_config
     unanswered = value is UNSET or value is None
     if key == "notify_target" and (
@@ -285,6 +287,8 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     probe = {}
     if "runtime_mode" in cfg:
         probe["runtime_mode"] = cfg["runtime_mode"]
+    if has_key(cfg, "notify.interactive"):
+        probe["notify"] = {"interactive": get_key(cfg, "notify.interactive")}
     group, _, leaf = key.partition(".")
     if group == "notify" and leaf.split(".")[0] in ("slack", "discord"):
         # The scope checks run only for the active transport, and an empty

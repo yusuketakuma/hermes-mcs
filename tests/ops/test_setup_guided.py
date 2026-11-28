@@ -420,3 +420,28 @@ def test_empty_project_list_is_accepted_while_projects_resolve_automatically(mon
     setup_wizard.wizard(cfg)
     assert keys == ['setup_detail', 'notify.slack.project_ids_auto', 'notify.slack.project_ids']
     assert cfg['notify']['slack'] == {'project_ids_auto': True, 'project_ids': []}
+
+
+@pytest.mark.parametrize('interactive', ['slack', 'discord', 'lineworks'])
+def test_answer_depending_on_the_chosen_notification_format_is_accepted(monkeypatch, interactive):
+    """Fails without the fix: the item was judged on an empty config (notify.interactive off), so a valid
+    'y' for signals.notify was rejected and the item was asked again."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [
+        ('signals.notify', 'bool', False, '通知カードに表示', None)])])
+    answers = iter(['detailed', 'y', 'n'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'notify': {'interactive': interactive}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'signals.notify']
+    assert cfg['signals'] == {'notify': True}
+
+
+def test_signals_notify_is_still_rejected_when_cards_are_off():
+    assert setup_wizard.item_problem({'notify': {'interactive': 'off'}}, 'signals.notify', True)
+    assert setup_wizard.item_problem({'notify': {'interactive': 'slack'}}, 'signals.notify', True) is None
