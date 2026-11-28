@@ -1100,6 +1100,57 @@ def test_a_medication_detail_answer_arriving_past_the_stage_deadline_is_kept(tmp
         db.close()
 
 
+def test_a_deadline_stopping_the_detail_re_ask_keeps_the_valid_dimensions(tmp_path, monkeypatch):
+    """Real run_due and JevClient, every detail dimension in one request. The
+    response answers one dimension malformed, at 30 s of the 45 s job, so its
+    re-ask no longer fits. The valid dimensions are still stored (after the
+    received-result guard), and the next run asks only the malformed one."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        dimensions = set(semantic_jev.MED_DETAIL_QUESTIONS)
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off",
+                   max_questions_per_request=len(dimensions))
+        posts, defective = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            status, headers, raw = answer(body, timeout)
+            asked = sorted(body["questions"])
+            if set(asked) == dimensions and not defective:
+                defective.append(asked[1])
+                data = json.loads(raw)
+                data["answers"][asked[1]]["confidence"] = "malformed"
+                raw = json.dumps(data).encode()
+                clock[0] += 30   # 30 s + a 20 s re-ask overrun the 45 s job budget
+            return status, headers, raw
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm, lane="backlog", max_jobs=8)
+
+        def stored():
+            return sorted(json.loads(row[0])["dimension"] for row in db.db.execute(
+                "SELECT meta FROM artifacts WHERE kind=? AND json_extract(meta,'$.dimension') IS NOT NULL",
+                (semantic_policy.KIND_ASSESS,)))
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["deferred_short"], out["job_metrics"]
+        assert len(defective) == 1
+        # Fails while the request's valid dimensions lived only inside
+        # evaluate_once_more: the re-ask's stop dropped them and none was stored.
+        assert stored() == sorted(dimensions - set(defective))
+        sent = len(posts)
+        run()
+        assert [sorted(q) for q in posts[sent:] if set(q) & dimensions] == [defective]
+    finally:
+        db.close()
+
+
 def test_a_deadline_stopping_the_canonical_fact_audit_keeps_the_fact_verdicts(tmp_path, monkeypatch):
     """Canonical facts, real run_due and JevClient, one question per request.
     In each run the first fact-support answer arrives at 30 s of the 45 s job,

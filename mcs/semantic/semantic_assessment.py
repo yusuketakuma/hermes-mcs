@@ -206,7 +206,7 @@ def _append_finding(findings: list, code: str, fact_id=None,
 
 def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
                                jev_client, scfg: dict,
-                               deadline: float | None, *, skip_unavailable=False) -> dict:
+                               deadline: float | None, *, skip_unavailable=False, guard=None) -> dict:
     """Evaluate every extracted medication event independently.
 
     A complete detail result is durable at ``(source fingerprint, policy
@@ -214,10 +214,12 @@ def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
     proposition is intentionally not consulted: an extracted medication fact
     remains eligible even when a broad primary result was ``NO_MATCH``.
     Runtime guard errors are control-flow signals and are re-raised for the
-    worker; Jev/model failures return an incomplete result.
+    worker; Jev/model failures return an incomplete result. With ``guard``
+    (the received-result check), the valid answers of a request whose re-ask
+    only the deadline stops are stored before that stop goes on.
     """
     import semantic_jev as jev
-    from semantic_runtime import RuntimeGuardError
+    from semantic_runtime import RuntimeBudget, RuntimeGuardError
 
     details = {}
     findings = []
@@ -301,13 +303,41 @@ def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
         keys = list(missing)
         if keys and jev_client is None:
             skipped = True
+        def keep_detail(dimension, answer):
+            options = jev.MED_DETAIL_QUESTIONS[dimension][1]
+            choice = answer.get("choice") if isinstance(answer, dict) else None
+            confidence = _finite_confidence(answer.get("confidence")) if isinstance(answer, dict) else None
+            if not isinstance(choice, str) or choice not in options or confidence is None:
+                return False
+            _persist_detail(ledger, project_id, target_id, source_fp, policy_fp,
+                            fact_id, dimension, choice, confidence, model=jev.model_in_use(scfg))
+            answers[dimension] = {"choice": choice, "confidence": confidence}
+            details[fact_id][dimension] = choice
+            return True
+
         for start in range(0, len(keys) if jev_client is not None else 0, limit):
             part = {dimension: missing[dimension] for dimension in keys[start:start + limit]}
             if deadline is not None and time.monotonic() > deadline:
                 _append_finding(findings, "medication_detail_deadline", fact_id, next(iter(part)))
                 return _result(details, findings, False, "deadline")
+            # A request's valid answers arrive before its malformed rest is
+            # asked again; only the deadline stopping that re-ask lets them be
+            # stored here, once the received-result guard still holds.
+            checkpoint = {}
+
+            def keep(valid, part=part, checkpoint=checkpoint):
+                checkpoint.update((d, a) for d, a in valid.items() if d in part)
+
             try:
-                response = jev.evaluate_once_more(jev_client, state, part, deadline)
+                response = jev.evaluate_once_more(jev_client, state, part, deadline,
+                                                  on_valid_answers=keep)
+            except RuntimeBudget:
+                if guard is not None and checkpoint:
+                    guard("medication_detail_result")
+                    for dimension in part:
+                        if dimension in checkpoint:
+                            keep_detail(dimension, checkpoint[dimension])
+                raise
             except RuntimeGuardError:
                 raise
             except Exception as error:
@@ -322,18 +352,10 @@ def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
             received = response.get("answers") if isinstance(response, dict) else None
             received = received if isinstance(received, dict) else {}
             for dimension in part:
-                answer = received.get(dimension)
-                options = jev.MED_DETAIL_QUESTIONS[dimension][1]
-                choice = answer.get("choice") if isinstance(answer, dict) else None
-                confidence = _finite_confidence(answer.get("confidence")) if isinstance(answer, dict) else None
-                if not isinstance(choice, str) or choice not in options or confidence is None:
+                if not keep_detail(dimension, received.get(dimension)):
                     _append_finding(findings, "medication_detail_technical_error", fact_id, dimension,
                                     kind="protocol_error")
                     return _result(details, findings, False, "technical")
-                _persist_detail(ledger, project_id, target_id, source_fp, policy_fp,
-                                fact_id, dimension, choice, confidence, model=jev.model_in_use(scfg))
-                answers[dimension] = {"choice": choice, "confidence": confidence}
-                details[fact_id][dimension] = choice
         for dimension in jev.MED_DETAIL_QUESTIONS:
             answer = cache.get((fact_id, dimension)) or answers.get(dimension)
             if answer is None:

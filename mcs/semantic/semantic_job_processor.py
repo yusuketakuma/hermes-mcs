@@ -669,7 +669,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
         from semantic_assessment import evaluate_medication_events
         event_details = evaluate_medication_events(
             ledger, bundle, mid, facts, jev_client, scfg, deadline - 5,
-            skip_unavailable=jev_skip is not None)
+            skip_unavailable=jev_skip is not None, guard=guard)
         if not event_details["complete"] and event_details["failure_reason"] == "technical" and jev_skip is None:
             reason = semantic_audit.jev_skip_reason(getattr(jev_client, "last_error", None))
             if reason is not None:
