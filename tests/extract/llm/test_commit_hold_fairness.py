@@ -190,12 +190,21 @@ def test_input_stable_prepare_rejection_holds_head_and_yields_tail(routed, monke
     assert sorted(mid for mid in prepare_calls if mid in (2, 3)) == [2, 2, 3]
     assert third['deferred'] == 1
 
-def test_cloud_fallback_row_completes_in_local_lane(routed, monkeypatch):
+@pytest.mark.parametrize('outcome', ['validation_failed', 'send_blocked'])
+def test_cloud_fallback_row_completes_in_local_lane(routed, monkeypatch, outcome):
     """#416: a row whose cloud attempt fails with a known outcome falls back
-    and must complete in the local lane instead of returning to deferral."""
+    and must complete in the local lane instead of returning to deferral.
+    A send the budget policy blocks before any request (no partial chunks)
+    is such an outcome: nothing was sent, so the row switches to local."""
     led, _, calls, *_ = routed
     old(led)
     local = []
+    if outcome == 'send_blocked':
+        import cloud_policy
+        # The budget policy is the outermost boundary: its block reason makes
+        # the real provider raise cloud_send_blocked before any transport call.
+        monkeypatch.setattr(cloud_policy, 'request_send_block_reason',
+                            lambda *args, **kwargs: 'synthetic_budget_window')
 
     def infer(_body, **kwargs):
         provider = kwargs.get('provider')
@@ -210,8 +219,9 @@ def test_cloud_fallback_row_completes_in_local_lane(routed, monkeypatch):
     from test_cloud_response_recovery import legacy_cloud_routes
     with legacy_cloud_routes():
         report = worker.run_pending(led, budget_s=180)
+    # Without the local switch for this outcome the row defers: done=0, deferred=1.
     assert report['done'] == 1 and report['deferred'] == report['failed'] == 0
-    assert len(calls) == 1 and len(local) == 1
+    assert len(calls) == (0 if outcome == 'send_blocked' else 1) and len(local) == 1
     assert not claim_rows(led)
 
 
@@ -348,3 +358,24 @@ def test_only_an_input_bound_wait_yields_to_a_changed_source(tmp_path, kind, cha
             assert claim_rows(ledger) == [before]
     finally:
         ledger.close()
+
+
+def test_unencodable_source_value_never_aborts_the_selection(routed):
+    """#416: a source value the binding digest cannot encode (an infinite
+    timestamp) under a source-bound hold yields no binding for that row
+    instead of failing the whole selection statement for every row."""
+    import inference_dependency_loss
+    ledger, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    row = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
+    assert worker._claim(ledger, row, 3600, input_bound=True) is not None
+    assert 'binding' in json.loads(claim_rows(ledger)[0]['payload'])
+    with ledger.db:
+        ledger.db.execute('UPDATE messages SET posted_at_ts=9e999 WHERE message_id=1')
+    inference_dependency_loss.register_source_binding_sql(ledger.db)
+    # Before the guard both statements raised "user-defined function raised exception".
+    assert ledger.db.execute(f'SELECT {inference_dependency_loss.SOURCE_BINDING_SQL} FROM messages m '
+                             'WHERE m.message_id=1').fetchone()[0] is None
+    rows, _fresh = worker._select_pending(ledger, 5, None, None, False)
+    assert 2 in {selected['message_id'] for selected in rows}

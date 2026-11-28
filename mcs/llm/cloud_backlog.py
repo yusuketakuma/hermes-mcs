@@ -650,7 +650,15 @@ _HOLD_DEFER_REASONS = frozenset(
 # re-selecting the head without a wait only starves the rows behind it. The
 # bounded commit hold records the row's source binding, so an input that did
 # change (body, sender, revision or another source field) is re-selected
-# without waiting.
+# without waiting. The hold binds nothing else, so a reason belongs here only
+# when its raise site reads the message and its own stored frames alone:
+#   prepare_context_medication_input_invalid   the body's type (extraction_medications.build)
+#   prepare_context_prepare_snapshot_invalid   this message's stored frames under the code's
+#                                              contracts (extraction_context.prepare)
+# Prepare refusals that also read other state keep the short prepare hold:
+#   prepare_context_medication_snapshot_invalid  the active drug dictionary and cfg['drug_map']
+#   prepare_context_prepare_medication_invalid   hints just built from that dictionary
+#   prepare_context_prepare_options_invalid      the configured model and caller options
 #
 # No CloudFallback code is input-stable by itself; each can clear while the
 # input stays the same, so a cloud_fallback defer holds long only when the
@@ -668,9 +676,6 @@ _HOLD_DEFER_REASONS = frozenset(
 #                                 refusal (e.g. its QC audit was cleaned): cause unknown
 _INPUT_STABLE_DEFER_REASONS = frozenset({
     "prepare_context_medication_input_invalid",
-    "prepare_context_medication_snapshot_invalid",
-    "prepare_context_prepare_options_invalid",
-    "prepare_context_prepare_medication_invalid",
     "prepare_context_prepare_snapshot_invalid",
 })
 

@@ -55,7 +55,13 @@ SOURCE_BINDING_SQL = ('mcs_source_binding(' + ','.join('m.' + field for field in
 
 
 def _sql_source_binding(*values):
-    return source_binding_from_row(dict(zip((*_SOURCE_FIELDS, '_source_revision'), values)))
+    # A value the digest cannot encode (an infinite timestamp, a BLOB body)
+    # yields no binding instead of aborting the caller's whole statement; a
+    # recorded binding then never equals it, so that one row is not fenced.
+    try:
+        return source_binding_from_row(dict(zip((*_SOURCE_FIELDS, '_source_revision'), values)))
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def register_source_binding_sql(db):

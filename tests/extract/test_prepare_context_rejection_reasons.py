@@ -23,6 +23,9 @@ CASES = [
     ('prepare', 'context_source_changed', 'prepare_context_prepare_source_changed'),
     ('prepare', 'context_snapshot_invalid', 'prepare_context_prepare_snapshot_invalid'),
 ]
+# The refusals whose raise site reads only the message and its own stored
+# frames: the only ones a source-bound long hold may keep off the queue.
+MESSAGE_BOUND = {'prepare_context_medication_input_invalid', 'prepare_context_prepare_snapshot_invalid'}
 
 
 def reject_stage(monkeypatch, stage, error, *, only_mid=None):
@@ -124,10 +127,46 @@ def test_new_fixed_reasons_keep_finite_hold_and_advance_to_healthy_local_source(
     claim = ledger.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='extract_claim' AND message_id=2").fetchone()
     # Input-stable rejections wait the long revive interval so they cannot
     # re-head the queue every pass; every other refusal keeps the short hold.
-    hold_s = (extract_llm_runner.REVIVE_COOLDOWN_S if expected in cloud_backlog._INPUT_STABLE_DEFER_REASONS
-              else worker._PREPARE_HOLD_S)
+    hold_s = extract_llm_runner.REVIVE_COOLDOWN_S if expected in MESSAGE_BOUND else worker._PREPARE_HOLD_S
     assert claim is not None and worker.time.time() < claim[0] <= worker.time.time() + hold_s
     assert not ledger.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND message_id=1").fetchone()
     assert not calls
     captured = capsys.readouterr()
     assert 'synthetic-private-detail' not in captured.out + captured.err + json.dumps(result)
+
+
+@pytest.mark.parametrize('stage,code,expected', [CASES[3], CASES[4], CASES[6], CASES[8], CASES[10]])
+def test_only_message_bound_refusals_hold_long_and_state_bound_ones_retry_after_the_short_hold(
+        routed, monkeypatch, stage, code, expected):
+    """#416: a refusal that also reads the drug dictionary, its configuration
+    or the configured model keeps the short prepare hold, so the pass after a
+    fix of that state completes the row; only a refusal bound to the message
+    alone waits the long hold, recorded with the claim-time source binding."""
+    ledger, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    monkeypatch.setattr(worker, 'llm_extract', lambda *args, **kwargs: {})
+    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
+    with monkeypatch.context() as refusing:
+        reached = reject_stage(refusing, stage, ValueError(code), only_mid=2)
+        first = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert reached == [2]
+    assert first['done'] == 1 and first['failed'] == 0 and first['defer_reasons'] == {expected: 1}
+    next_try, payload = ledger.db.execute(
+        "SELECT next_try,payload FROM fetch_jobs WHERE kind='extract_claim' AND message_id=2").fetchone()
+    now = worker.time.time()
+    stable = expected in MESSAGE_BOUND
+    if stable:
+        assert next_try > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
+    else:
+        # Before the narrowed list a dictionary-, configuration- or model-bound
+        # refusal also waited the six-hour hold here.
+        assert next_try <= now + worker._PREPARE_HOLD_S
+    assert ('binding' in json.loads(payload)) is stable
+    # The refusing state is fixed (the patches above are undone) and the short
+    # hold has passed: only a message-bound refusal still keeps the row waiting.
+    real_time = worker.time.time
+    monkeypatch.setattr(worker.time, 'time', lambda: real_time() + worker._PREPARE_HOLD_S + 5)
+    second = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert second['failed'] == 0 and second['done'] == (0 if stable else 1)
+    assert reached == [2]
