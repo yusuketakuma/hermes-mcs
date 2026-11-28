@@ -308,11 +308,6 @@ def test_legacy_entry_migrates_before_services_with_real_inherited_locks(legacy_
     assert (runtime / 'data/.provider-settings-authority.json').is_file()
 
 
-@pytest.mark.parametrize('case', ['missing_fd', 'wrong_fd', 'same_fd', 'unlocked',
-                                  'missing_marker', 'marker_swap', 'stop_unverified',
-                                  'old_reader', 'unrelated_reader', 'wrong_target', 'wrong_stage',
-                                  'dirty_source', 'journal_swap', 'stage_regression',
-                                  'stage_unknown', 'active_owner', 'missing_required', 'invalid_required'])
 def _assert_head_and_journal_kept(fixture):
     # An entry refusal proved nothing about this child's hold on the update:
     # it must not reset the tree or rewrite the journal on its way out.
@@ -321,6 +316,11 @@ def _assert_head_and_journal_kept(fixture):
     assert 'provider_settings_migration_rewound' not in applying, applying
 
 
+@pytest.mark.parametrize('case', ['missing_fd', 'wrong_fd', 'same_fd', 'unlocked',
+                                  'missing_marker', 'marker_swap', 'stop_unverified',
+                                  'old_reader', 'unrelated_reader', 'wrong_target', 'wrong_stage',
+                                  'dirty_source', 'journal_swap', 'stage_regression',
+                                  'stage_unknown', 'active_owner', 'missing_required', 'invalid_required'])
 def test_legacy_entry_refuses_before_initial_publication(legacy_entry, case):
     before = (legacy_entry['runtime'] / 'config.json').read_bytes()
     outcome = _run_child(legacy_entry, case, locked=case != 'unlocked')
@@ -398,11 +398,16 @@ def test_legacy_entry_reinstall_journals_then_migrates_before_services(legacy_en
 
 
 def test_legacy_entry_failed_second_stop_keeps_settings_unpublished(legacy_entry):
+    # The stop right before the consolidation start fails, so nothing is
+    # journaled as started and settings stay unpublished. That is a failure
+    # before any settings write: the child confirms the stop once more (the
+    # third quiesce, which succeeds here) and returns the tree for the
+    # parent's rollback, as for any other never-started failure.
     before = (legacy_entry['runtime'] / 'config.json').read_bytes()
     outcome = _run_child(legacy_entry, 'reinstall_second_stop_failure')
     assert outcome['result'] != 0
     assert outcome['events'] == ['quiesce:hermes', 'verify-install', 'runtime-plan', 'reinstall',
-                                 'use-migrated-runtime', 'quiesce:hermes']
+                                 'use-migrated-runtime', 'quiesce:hermes', 'quiesce:hermes']
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
     assert not (legacy_entry['data'] / 'provider_settings').exists()
@@ -410,25 +415,35 @@ def test_legacy_entry_failed_second_stop_keeps_settings_unpublished(legacy_entry
     journal = update_journal.load_state(legacy_entry['data'] / 'update_state.json')
     assert journal['applying']['reinstall_done'] is True
     assert [item['stage'] for item in journal['stages']] == ['post_merge', 'runtime_migration', 'reinstall']
+    assert 'provider_settings_migration_started' not in journal['applying']
+    assert _git(legacy_entry['repo'], 'rev-parse', 'HEAD') == legacy_entry['previous']
+    assert 'provider_settings_migration_required' not in journal['applying']
+    assert journal['applying']['provider_settings_migration_rewound'] is True
 
 
 def _pad_past_combined_limit(fixture):
-    """Grow config.json so it fits the limit alone but not with the providers merged in."""
+    """Grow config.json to the read limit so it stays readable but cannot take the providers merged in."""
     import semantic_jev
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
     conf = fixture['runtime'] / 'config.json'
     config = json.loads(conf.read_text())
     config['synthetic_unknown'] = {**config['synthetic_unknown'], 'padding': ''}
     limit = provider_settings.CONFIG_MAX_BYTES
-    common, _ = provider_settings.split_legacy(config, owners, jev_model=semantic_jev.JEV_MODEL)
-    config['synthetic_unknown']['padding'] = 'x' * (limit - len(provider_settings._json_bytes(common)))
+    # The installed file still embeds the provider values; it, not the
+    # indented common part, is what every reader measures against the limit.
+    config['synthetic_unknown']['padding'] = 'x' * (limit - len(json.dumps(config).encode()))
+    raw = json.dumps(config).encode()
+    assert len(raw) == limit
     common, providers = provider_settings.split_legacy(config, owners, jev_model=semantic_jev.JEV_MODEL)
-    assert len(provider_settings._json_bytes(common)) == limit
+    provider_settings._json_bytes(common)       # the common part alone fits
     with pytest.raises(ValueError, match='provider_file_too_large'):
         provider_settings._json_bytes({**common, 'provider_settings': providers})
-    conf.write_text(json.dumps(config))
+    conf.write_bytes(raw)
     conf.chmod(0o600)
-    return conf.read_bytes()
+    # readable as installed, so the update reaches the commit's own size check
+    assert provider_settings.read(fixture['runtime'], model_owners=owners,
+                                  jev_model=semantic_jev.JEV_MODEL).get('layout') != 'single'
+    return raw
 
 
 def test_consolidation_refused_by_combined_size_records_no_start(legacy_entry):
