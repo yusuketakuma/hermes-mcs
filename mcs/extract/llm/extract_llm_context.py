@@ -211,9 +211,14 @@ _PREPARE_CONTEXT_SOURCE = "08a818e1843d577cca760be8db70ccb385803c3624bc6d92b70dc
 _PRE_RETIREMENT_CONTEXT_SOURCE = "a955b8fee2701834d7ddccd3f2db991088fdb9cef4216379eadfc5d305cb7820"
 
 
+# v1.3.1, before the v1.1.x retired values; the frame payload and current-request contract are identical.
+_V131_CONTEXT_SOURCE = "2fca462f52232effb33cd993397af193870976efb205f44f522fa5e483269534"
+
+
 def _context_contracts():
     return {_context_contract(), *(_context_contract(source_digest=source) for source in
-            (_PRIOR_CONTEXT_SOURCE, _PREPARE_CONTEXT_SOURCE, _PRE_RETIREMENT_CONTEXT_SOURCE))}
+            (_PRIOR_CONTEXT_SOURCE, _PREPARE_CONTEXT_SOURCE, _PRE_RETIREMENT_CONTEXT_SOURCE,
+             _V131_CONTEXT_SOURCE))}
 
 
 def _match_pending_record(db, r, record, witness, content_hash, plain_plan, frames, context_hash):

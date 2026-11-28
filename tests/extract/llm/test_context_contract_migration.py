@@ -121,3 +121,62 @@ def test_pre_fix_frame_keeps_paid_recovery_or_unknown_hold_at_next_cap(routed, m
     assert replay == ([False, True] if outcome == 'paid' else [])
     assert [dict(r) for r in ledger.db.execute("SELECT * FROM artifacts WHERE kind IN "
         "('extract_llm_context_v1','cloud_usage_reserve','cloud_usage_result') ORDER BY artifact_id")] == before
+
+
+# _context_contract() of each writer, computed from that version's own source
+# (git archive <tag> mcs resources; import extract_llm; _context_contract()).
+# When this tree's value changes, add the new value and keep every earlier one:
+# the test below then fails until the earlier value is compatible or retired.
+WRITTEN_CONTRACTS = {
+    'v1.1.0': '26ea6f15e4dbeb764ecab49679f5eb64d7aafd8f84cdeca1d83edcff057118fd',
+    'v1.1.1': '7744b4344f53415cd51461db79f57a9c44284ac565b6a20898bf842a647043f5',
+    'v1.1.2': 'c1cd5098eca786d07480f74f4404004003f2926dd95f0a793aec04fdf37cbb65',
+    'v1.2.0': '5659ec26c1dbf34d07cbd876c04ae77ea67826aa9b38e862b9a1184ef38c6e46',
+    'v1.2.1': '5659ec26c1dbf34d07cbd876c04ae77ea67826aa9b38e862b9a1184ef38c6e46',
+    'v1.3.0': '5e0fbf99023ecc18e1d005c0d591ab1e6435aa82907da1885c011d263ee862c2',
+    'v1.3.1': '88b7f0dd6ac7a73e1f8185ec19108889592e60f805d41758be3ccb3476653f92',
+    # The deployed 710b1356 build (PRE_FIX_SOURCE under the v1.1.x constants).
+    '710b1356': '6afdee22b5b80a2aa7ef3a3ba5b510614db663d828743e5106bf29fe3878cd55',
+    'this tree': 'bb86766608c619e2190557f85ae7219bfef1304be4036aafdeef1695532dab07',
+}
+
+
+def test_the_current_contract_is_registered_before_it_changes():
+    assert worker._context_contract() in WRITTEN_CONTRACTS.values()
+
+
+@pytest.mark.parametrize('writer', sorted(WRITTEN_CONTRACTS))
+def test_every_written_contract_stays_compatible_or_retired(writer):
+    """#416: a frame of any shipped writer must still be recognised, or an
+    edited post's prior frame raises context_snapshot_invalid forever."""
+    assert WRITTEN_CONTRACTS[writer] in worker._context_contracts() | set(frames._RETIRED_FRAME_CONTRACTS)
+
+
+@pytest.mark.parametrize('auto_retry', [0, 1])
+def test_a_v1_1_1_frame_of_an_edited_post_is_its_prior_attempt(routed, auto_retry):
+    """#416: a structurally valid frame written under the v1.1.1 contract is
+    recognised as the prior attempt of a post whose sender changed, so a fresh
+    frame is prepared instead of raising context_snapshot_invalid."""
+    ledger, *_ = routed
+    old(ledger)
+    row = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
+    row.update(_source_binding=source_binding(ledger.db, 1, 1), _target=('', 'fictional-model'))
+    hints = extraction_medications.build(ledger.db, {}, row['body_text'], private=True,
+                                         deadline=time.monotonic() + 10)
+    written = {'qc_src': None, 'thin_src': None, 'human_src': None, 'auto_retry': 0}
+    first = frames.prepare(ledger, row, model='fictional-model', contract=WRITTEN_CONTRACTS['v1.1.1'],
+        attempt=written, enabled=False, base_context=None, version=worker.EXTRACT_VERSION, medication_hints=hints)
+    # Only a frame with medication hints reaches the context_snapshot_invalid check.
+    assert 'medication_hints' in first
+    before = dict(ledger.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (first['artifact_id'],)).fetchone())
+    ledger.save_messages([replace(_message(body=row['body_text']), sender_name='合成の別の投稿者')])
+    row = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
+    row.update(_source_binding=source_binding(ledger.db, 1, 1), _target=('', 'fictional-model'))
+    current = worker._context_contract()
+    # A bounded retry still recognises the frames of its earlier retry counts.
+    after = frames.prepare(ledger, row, model='fictional-model', contract=current,
+        compatible_contracts=tuple(worker._context_contracts() - {current}),
+        attempt={**written, 'auto_retry': auto_retry}, enabled=False, base_context=None,
+        version=worker.EXTRACT_VERSION, medication_hints=hints)
+    assert after['artifact_id'] != first['artifact_id']
+    assert dict(ledger.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (first['artifact_id'],)).fetchone()) == before
