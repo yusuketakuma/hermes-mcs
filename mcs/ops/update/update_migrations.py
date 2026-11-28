@@ -92,13 +92,13 @@ def migrate_provider_settings(root, *, before_publication=None, allow_legacy_ret
             if recorded is not None and recorded != central:
                 # The pre-merge receipt must prove the old choice made it to config first.
                 raise MigrationError("settings_migration_unverified")
-            # The start record is durable only once every verification toward
-            # the first settings write has passed: a failure above mutated
-            # nothing and must recover as never-started.
-            if before_publication is not None:
-                before_publication()
+            # The commit runs before_publication only after its own checks
+            # (the combined config size, the re-read snapshots) and right
+            # before its first write: a refusal up to there mutated nothing
+            # and must recover as never-started.
             saved = provider_settings.consolidate_locked(root, before["snapshot"],
-                selected_provider=settings["provider"], lock_fd=lock_fd, **options)
+                selected_provider=settings["provider"], lock_fd=lock_fd,
+                before_write=before_publication, **options)
             # Retire the legacy records only after the consolidation readback
             # verifies inside the lock: they are the receipt that the old
             # choice reached config, and losing them to an unverified commit

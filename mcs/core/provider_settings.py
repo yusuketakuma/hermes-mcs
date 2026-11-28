@@ -1173,8 +1173,13 @@ def bootstrap_single_locked(root, expected_snapshot, common, *, model_owners, lo
                             jev_model=jev_model, single=True)
 
 
-def consolidate_locked(root, expected_snapshot, *, model_owners, selected_provider, lock_fd, jev_model=None):
-    """Move all providers into the installation config using the updater's reviewed snapshot."""
+def consolidate_locked(root, expected_snapshot, *, model_owners, selected_provider, lock_fd, jev_model=None,
+                       before_write=None):
+    """Move all providers into the installation config using the updater's reviewed snapshot.
+
+    ``before_write`` runs once every check of the commit has passed, right
+    before its first write; a refusal before that point leaves no trace.
+    """
     root = Path(root)
     _verify_lock(root, lock_fd)
     before = read(root, model_owners=model_owners, jev_model=jev_model)
@@ -1189,7 +1194,8 @@ def consolidate_locked(root, expected_snapshot, *, model_owners, selected_provid
     return _commit(root, expected_snapshot, common, providers, selected_provider=selected_provider,
                    model_owners=model_owners, jev_model=jev_model, lock_fd=lock_fd, single=True,
                    config_limit=CONFIG_MAX_BYTES, validate=_validate_bootstrap if bootstrap else _validate_standard,
-                   configuration_state=before.get("configuration_state"), origin="update_migration")
+                   configuration_state=before.get("configuration_state"), origin="update_migration",
+                   before_write=before_write)
 
 
 def bootstrap_locked(root, expected_snapshot, common, *, model_owners, lock_fd, jev_model=None, single=False):
@@ -1232,7 +1238,7 @@ def bootstrap_runtime_locked(root, expected_snapshot, changes, *, model_owners, 
 
 def _commit(root, expected_snapshot, common, providers, *, selected_provider, model_owners, jev_model, lock_fd,
             config_limit, validate, configuration_state=None, require_completed_bootstrap=False,
-            origin="unattributed", command_id=None, single=False):
+            origin="unattributed", command_id=None, single=False, before_write=None):
     """Commit private settings with durable pending evidence and independent backups.
 
     Initial migration requires the updater's verified quiescence before new
@@ -1429,6 +1435,11 @@ def _commit(root, expected_snapshot, common, providers, *, selected_provider, mo
                           "以降の処理は保留されます。担当者に確認してください"
                           f"（provider_settings_rollback_failed: {type(failure).__name__}）", file=sys.stderr)
 
+            if before_write is not None:
+                # Every check above (sizes, snapshots, the re-read files) has
+                # passed and nothing is written yet: the caller's last proof
+                # and durable start record belong exactly here.
+                before_write()
             undo = rollback
 
             pending_snapshot = _write_new(data_fd, ".provider-settings-pending.json", _json_bytes(pending))

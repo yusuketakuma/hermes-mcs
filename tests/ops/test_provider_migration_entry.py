@@ -354,6 +354,48 @@ def test_legacy_entry_failed_second_stop_keeps_settings_unpublished(legacy_entry
     assert [item['stage'] for item in journal['stages']] == ['post_merge', 'runtime_migration', 'reinstall']
 
 
+def _pad_past_combined_limit(fixture):
+    """Grow config.json so it fits the limit alone but not with the providers merged in."""
+    import semantic_jev
+    owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
+    conf = fixture['runtime'] / 'config.json'
+    config = json.loads(conf.read_text())
+    config['synthetic_unknown'] = {**config['synthetic_unknown'], 'padding': ''}
+    limit = provider_settings.CONFIG_MAX_BYTES
+    common, _ = provider_settings.split_legacy(config, owners, jev_model=semantic_jev.JEV_MODEL)
+    config['synthetic_unknown']['padding'] = 'x' * (limit - len(provider_settings._json_bytes(common)))
+    common, providers = provider_settings.split_legacy(config, owners, jev_model=semantic_jev.JEV_MODEL)
+    assert len(provider_settings._json_bytes(common)) == limit
+    with pytest.raises(ValueError, match='provider_file_too_large'):
+        provider_settings._json_bytes({**common, 'provider_settings': providers})
+    conf.write_text(json.dumps(config))
+    conf.chmod(0o600)
+    return conf.read_bytes()
+
+
+def test_consolidation_refused_by_combined_size_records_no_start(legacy_entry):
+    # The one-file commit refuses on its combined size before any write. That
+    # refusal must not journal the consolidation start (which would hold the
+    # update for recovery); it is a never-started failure the old tree can
+    # take back. Without the fix the start is journaled before the commit's
+    # own checks, so 'provider_settings_migration_started' is present and the
+    # child leaves HEAD on the target.
+    before = _pad_past_combined_limit(legacy_entry)
+    outcome = _run_child(legacy_entry, 'success')
+    assert outcome['result'] != 0, outcome
+    assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
+    applying = update_journal.load_state(legacy_entry['data'] / 'update_state.json')['applying']
+    assert 'provider_settings_migration_started' not in applying, applying
+    assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
+    assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
+    assert not (legacy_entry['data'] / '.provider-settings-pending.json').exists()
+    assert not list(legacy_entry['data'].glob('.provider-settings-stage-*'))
+    # nothing touched settings, so the child returns the tree for the parent's rollback
+    assert _git(legacy_entry['repo'], 'rev-parse', 'HEAD') == legacy_entry['previous']
+    assert applying['provider_settings_migration_rewound'] is True
+    assert legacy_entry['marker'].is_file()     # released by the parent, not the child
+
+
 @pytest.mark.parametrize('phase', ['selected', 'quiesced', 'before_publication', 'after_publication'])
 @pytest.mark.parametrize('value', ['changed', 'unknown'])
 def test_legacy_entry_mode_change_keeps_services_stopped(legacy_entry, phase, value):
@@ -715,12 +757,13 @@ def test_forward_recovery_interrupted_commit_retries_safely(legacy_entry, point)
     assert outcome['result'] != 0 and 'commit-interrupted' in outcome['events']
     assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
     assert legacy_entry['marker'].is_file()
-    # R4: the consolidation start is journaled before the mutation, so an
-    # interrupted commit leaves exactly that record behind — nothing else.
+    # R4: the consolidation start is journaled at the commit's first write, so
+    # a commit interrupted after it leaves exactly that record behind, and one
+    # interrupted before it (no write yet) leaves the journal as it was.
     before_state = json.loads(before)
     after_state = update_journal.load_state(legacy_entry['data'] / 'update_state.json')
     started = after_state['applying'].pop('provider_settings_migration_started', None)
-    assert started is True and after_state == before_state
+    assert started is (True if point == 'after' else None) and after_state == before_state
     assert 'provider_migration_blocked' in outcome['notices']
     authority = legacy_entry['data'] / '.provider-settings-authority.json'
     assert authority.exists() == (point == 'after')
@@ -856,7 +899,8 @@ def test_forward_recovery_rejects_active_release_owner(legacy_entry):
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
 
 
-@pytest.mark.parametrize('child_case', ['success', 'v2_options', 'mode_selected_changed', 'mode_selected_unknown', 'service_failure'])
+@pytest.mark.parametrize('child_case', ['success', 'v2_options', 'mode_selected_changed', 'mode_selected_unknown',
+                                        'service_failure', 'combined_limit'])
 def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_entry, tmp_path, monkeypatch, child_case):
     """Keep the parent/child FD path real; redirect only child argv to stub effects."""
     import importlib.util
@@ -892,6 +936,10 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
     _git(repo, 'checkout', '--detach', '-q', previous)
     update_journal.save_state(data / 'update_state.json', update_journal.default_state())
     legacy_entry['marker'].unlink()
+    original_config = (runtime / 'config.json').read_bytes()
+    if child_case == 'combined_limit':
+        _pad_past_combined_limit(legacy_entry)
+    cases = [child_case]
 
     # Use the exact candidate extraction routine that launches the target updater.
     spec = importlib.util.spec_from_file_location('synthetic_mcs_upgrade', _SOURCE / 'scripts/mcs_upgrade.py')
@@ -953,7 +1001,7 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
                        MCS_TEST_SANDBOX='1', PYTHONDONTWRITEBYTECODE='1')
             kwargs['env'] = env
             argv = [sys.executable, '-c', textwrap.dedent(child_script), str(repo), str(repo), str(runtime),
-                    child_case, previous, target]
+                    cases[-1], previous, target]
         return real_popen(argv, **kwargs)
     monkeypatch.setattr(subprocess, 'Popen', run_driver)
 
@@ -972,6 +1020,31 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
         assert final['applying']['provider_settings_migration_started'] is True
         assert reports[-1] == ('provider_migration_recovery_blocked', {'writers_stopped': False})
         assert (data / '.provider-settings-authority.json').is_file()
+        return
+    if child_case == 'combined_limit':
+        # The one-file commit refused on its combined size before any write:
+        # no start record, so the parent rolls back instead of holding, the
+        # child already returned the tree, and the marker is released. Without
+        # the fix the start is journaled first and the parent holds.
+        assert result == 1
+        assert parent_effects == ['rollback', 'restart']
+        assert final['applying'] is None and final['stages'] == []
+        assert 'provider_settings_migration_started' not in json.dumps(final)
+        assert not any(report[0] == 'provider_migration_recovery_blocked' for report in reports)
+        assert _git(repo, 'rev-parse', 'HEAD') == previous
+        assert not legacy_entry['marker'].exists()
+        assert not (data / '.provider-settings-authority.json').exists()
+        # Once the operator shrinks the settings, the same update starts again.
+        (runtime / 'config.json').write_bytes(original_config)
+        cases.append('success')
+        result = updater.apply(None, None, None, candidate_sha=target, base_sha=previous,
+                               confirm_human=True, reason='synthetic local validation')
+        final = update_journal.load_state(data / 'update_state.json')
+        assert result == 0, final
+        assert len(spawned) == 2
+        assert _git(repo, 'rev-parse', 'HEAD') == target
+        assert final['applying'] is None and final['applied'][-1]['sha'] == target
+        assert json.loads((data / '.provider-settings-authority.json').read_text())['version'] == 3
         return
     if child_case not in ('success', 'v2_options'):
         # R4(a): the child failed before the journaled consolidation start, so
