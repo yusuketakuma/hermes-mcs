@@ -1,5 +1,7 @@
 """Recover interrupted update stages from retained journals and explicit readiness."""
 from __future__ import annotations
+import hashlib
+import json
 import os
 import re
 import time
@@ -263,24 +265,40 @@ def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None)
         return mode
     _report("provider_migration_recovery_blocked", "provider migration is not verified",
             writers_stopped=stopped)
-    # R4(b): the hold must be visible and recoverable — writers stay down, so the
-    # operator is told on the terminal and by a notice (notice_id keeps repeated
-    # recovery passes idempotent; a lost enqueue retries on the next pass).
-    print("[MCS] 設定の統合が完了したか確認できないため、更新を保留し書込みを止めています。"
+    # The hold must be visible and recoverable: the terminal and a notice say
+    # whether the writers were confirmed stopped. The notice id names this
+    # update attempt, so a repeated recovery pass of it stays one notice (a
+    # lost enqueue retries on the next pass) while another attempt at the
+    # same target is announced again.
+    state_text = "書込みを止めています" if stopped else "書込みを止められたかは確認できていません"
+    print(f"[MCS] 設定の統合が完了したか確認できないため、更新を保留しています。{state_text}。"
           "mcs recover で復旧できます。状態は status と recovery_report.json を確認してください。")
-    hold_update = None
-    try:
-        hold_applying = journal_store.load_state(STATE_PATH).get("applying")
-        if isinstance(hold_applying, dict) and isinstance(hold_applying.get("sha"), str):
-            hold_update = hold_applying["sha"][:12]
-    except (OSError, ValueError, TypeError, KeyError):
-        hold_update = None
+    code = "provider_migration_blocked" if stopped else "provider_migration_unstopped"
+    attempt = _hold_attempt_id()
     _enqueue_notice(
-        "[MCS] 設定の統合が完了したか確認できないため、更新を保留し書込みを止めています。"
+        f"[MCS] 設定の統合が完了したか確認できないため、更新を保留しています。{state_text}。"
         "mcs recover で復旧してください（要手動対応）",
-        notice_code="provider_migration_blocked",
-        notice_id="provider-migration-blocked" + ("-" + hold_update if hold_update else ""))
+        notice_code=code,
+        notice_id=code.replace("_", "-") + "-" + attempt if attempt else None)
     return 1
+
+
+def _hold_attempt_id() -> str | None:
+    """Identify the held update attempt from the journal fields its apply wrote once."""
+    try:
+        applying = journal_store.load_state(STATE_PATH).get("applying")
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None
+    if not isinstance(applying, dict) or not isinstance(applying.get("sha"), str):
+        return None
+    # The apply journals sha, prev_sha, command_id and its start time "at"
+    # together; a new attempt at the same target gets a new "at".
+    attempt = [applying.get(key) for key in ("sha", "prev_sha", "command_id", "at")]
+    try:
+        raw = json.dumps(attempt, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(raw.encode("ascii")).hexdigest()[:16]
 
 
 @_legacy_entry

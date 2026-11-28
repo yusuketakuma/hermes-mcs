@@ -761,25 +761,34 @@ def test_forward_recovery_unpublished_provider_settings_remains_held(legacy_entr
     assert not (legacy_entry['data'] / 'provider_settings').exists()
 
 
-def test_provider_migration_hold_notice_is_deduplicated_per_update_only(legacy_entry):
-    # A repeated recovery pass of the same held update reuses its notice id, so
-    # the outbox keeps one notice; another held update gets its own notice.
+def test_provider_migration_hold_notice_names_the_stop_and_the_attempt(legacy_entry):
+    # The stop is unverified here, so the notice must not claim the writers
+    # are stopped, and its id names this attempt: a repeated recovery pass of
+    # it is one notice, another attempt at the same target is a new notice.
+    # Without the fix the code is provider_migration_blocked ("書込みを止めて
+    # います") and the id is the target sha alone, the same for every attempt.
     _set_recovery_required(legacy_entry, True)
+    path = legacy_entry['data'] / 'update_state.json'
+    state = update_journal.load_state(path)
+    state['applying'].update(command_id='synthetic-approval', at=1.5)
+    update_journal.save_state(path, state)
     first = _run_recovery(legacy_entry, 'stop_unknown')
     again = _run_recovery(legacy_entry, 'stop_unknown')
-    held = 'provider-migration-blocked-' + legacy_entry['target'][:12]
     for outcome in (first, again):
         assert outcome['result'] == 1, outcome
         assert outcome['reports'][-1]['result'] == 'provider_migration_recovery_blocked', outcome
-        assert outcome['notices'] == ['provider_migration_blocked'], outcome
-        assert outcome['notice_ids'] == [held], outcome
-    path = legacy_entry['data'] / 'update_state.json'
+        assert outcome['reports'][-1]['writers_stopped'] is False, outcome
+        assert outcome['notices'] == ['provider_migration_unstopped'], outcome
+    (held,) = first['notice_ids']
+    assert again['notice_ids'] == [held]
+    assert held.startswith('provider-migration-unstopped-') and legacy_entry['target'][:12] not in held
     state = update_journal.load_state(path)
-    state['applying']['sha'] = 'e' * 40       # another update, held as unverifiable
+    state['applying']['at'] = 2.5          # a new apply of the same target journals a new start
     update_journal.save_state(path, state)
-    other = _run_recovery(legacy_entry, 'stop_unknown')
-    assert other['result'] == 1 and other['notices'] == ['provider_migration_blocked'], other
-    assert other['notice_ids'] == ['provider-migration-blocked-' + 'e' * 12], other
+    retry = _run_recovery(legacy_entry, 'stop_unknown')
+    assert retry['result'] == 1 and retry['notices'] == ['provider_migration_unstopped'], retry
+    (other,) = retry['notice_ids']
+    assert other.startswith('provider-migration-unstopped-') and other != held
     assert legacy_entry['marker'].is_file()
 
 

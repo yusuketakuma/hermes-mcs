@@ -18,7 +18,7 @@ _CODES = (
     'gateway_restart_failed', 'lineworks_restart_failed',
     'standalone_restart_failed', 'delivery_reconcile_held',
     'drug_master_changed', 'drug_insert_changed', 'provider_migration_blocked',
-    'unknown',
+    'provider_migration_unstopped', 'unknown',
 )
 _HEADERS = {
     'available': 'ℹ️ 新しいバージョンがあります',
@@ -36,6 +36,7 @@ _HEADERS = {
     'drug_master_changed': 'ℹ️ 医薬品マスターの確認が必要です',
     'drug_insert_changed': 'ℹ️ 添付文書の改訂を検出しました',
     'provider_migration_blocked': '🔴 設定の統合を確認できないため更新を保留しています',
+    'provider_migration_unstopped': '🔴 設定の統合を確認できず、書込みの停止も確認できません',
     'unknown': '🟠 更新通知の結果を判定できません',
 }
 _PRIVATE = 'SYNTHETIC_PRIVATE_TOKEN_DO_NOT_TRANSMIT'
@@ -122,6 +123,16 @@ def test_queued_typed_payload_uses_same_safe_formatter_independent_of_ledger_con
     text, files = notify_flush._format_event(led, event)
     assert (text, files) == (_render(payload), [])
     assert event == before
+
+
+def test_provider_migration_hold_claims_stopped_writers_only_when_confirmed():
+    stopped = _render({'notice_code': 'provider_migration_blocked'})
+    unconfirmed = _render({'notice_code': 'provider_migration_unstopped'})
+    assert '書込みを止めています' in stopped
+    assert '書込みを止めています' not in unconfirmed
+    assert '書込みを止められたかも確認できていません' in unconfirmed
+    _assert_code(unconfirmed, 'provider_migration_unstopped')
+    assert 'mcs_update.py recover' in unconfirmed
 
 
 def test_applied_is_actionable_without_status_command_or_service_health_claim():
