@@ -27,7 +27,8 @@ def _private(path, value):
 
 
 def _report(now=NOW, *, status="degraded", reasons=None, mode="standalone"):
-    return {"status": status, "watched_at": now, "runtime_mode": mode,
+    # last_ok_at: the install was observed fully healthy once (a restart can restore it).
+    return {"status": status, "watched_at": now, "runtime_mode": mode, "last_ok_at": NOW - 3600,
             "state_reasons": ["standalone_child_failing"] if reasons is None else reasons}
 
 
@@ -82,6 +83,37 @@ def test_request_requires_durable_reservation_and_shared_update_lock(world):
     fd = writer_lock.acquire_run_lock(str(home / "data/update.lock"))
     assert fd is not None
     os.close(fd)
+
+
+def test_new_install_whose_check_never_succeeded_is_not_restarted(world):
+    home, live, calls = world
+    # A first run: the check job keeps failing and no fully healthy observation exists yet.
+    live["exits"] = {"mcs_check": {"failures": health_watch.STANDALONE_CHILD_FAILURES,
+                                   "last_ok_at": None}}
+    live["started_at"] = NOW - 7200     # past the check deadline: stalled as well
+    report = {**_report(reasons=["standalone_check_stalled", "standalone_child_failing"]),
+              "last_ok_at": None}
+    out = _run(world, report=report)
+    assert out["reason"] == "no_success_observed" and out["actions"] == []
+    assert calls == [] and not (home / recovery.STATE_REL).exists()   # no attempt consumed
+
+
+@pytest.mark.parametrize("evidence", ["this_process", "health_record"])
+def test_host_that_once_worked_is_still_restarted(world, evidence):
+    home, live, calls = world
+    live["started_at"] = NOW - 7200
+    report = {**_report(reasons=["standalone_check_stalled"]), "last_ok_at": None}
+    if evidence == "this_process":
+        # The check succeeded once in this process and has since stopped.
+        live["exits"] = {"mcs_check": {"failures": 0, "last_ok_at": NOW - 5000}}
+    else:
+        # A restart lost the process evidence; health.json kept a healthy observation.
+        live["exits"] = {}
+        report["last_ok_at"] = NOW - 86400
+    out = _run(world, report=report)
+    assert out["actions"] and out["actions"][0]["reasons"] == ["standalone_check_stalled"]
+    assert calls == [(str(home), GENERATION)]
+    assert recovery._load_state(str(home))["attempts"] == 1
 
 
 @pytest.mark.parametrize("section", [None, "yes", {"enabled": 1}, {"max_attempts": True},
