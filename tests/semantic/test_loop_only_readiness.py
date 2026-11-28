@@ -269,7 +269,7 @@ def test_completed_relations_are_bound_to_actual_candidates(runtime):
 def test_partial_relation_pass_never_publishes_completion(runtime, monkeypatch):
     led = _seed(runtime)
     cfg = _config()
-    monkeypatch.setattr(drain, "_promote_loops", lambda *args, **kw: (False, False, False, True, False))
+    monkeypatch.setattr(drain, "_promote_loops", lambda *args, **kw: (False, False, False, True, False, None))
     monkeypatch.setattr(semantic_job_processor, '_promote_loops', drain._promote_loops)
     assert _run(led, cfg, client=_FakeJev())["done"] == 0
     assert not _receipts(led)
@@ -579,7 +579,7 @@ def test_current_scope_unresolved_rejection_cannot_get_completion(runtime, monke
                    and event["trigger_message_id"] == item["trigger_message_id"] for event in events)
     # Even a falsely completed loop call cannot turn this unresolved receipt
     # into a completion proof; the real manifest must inspect the history.
-    monkeypatch.setattr(drain, "_promote_loops", lambda *args, **kwargs: (True, False, False, False, False))
+    monkeypatch.setattr(drain, "_promote_loops", lambda *args, **kwargs: (True, False, False, False, False, None))
     monkeypatch.setattr(semantic_job_processor, '_promote_loops', drain._promote_loops)
     with led.db:
         led.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
