@@ -35,6 +35,19 @@ def _active(db):
 
 
 
+class UnbindableSource(TypeError, ValueError):
+    """A stored source value the occurrence digest cannot encode, such as a BLOB body or an infinite timestamp."""
+
+
+def _source_digest(values, revision):
+    # Only the encoding of stored values is reclassified: callers that set an
+    # unbindable row aside catch this type, and any other failure still raises.
+    try:
+        return _digest([values, revision])
+    except (TypeError, ValueError) as error:
+        raise UnbindableSource('source_binding_unencodable') from error
+
+
 def source_binding_from_row(row):
     """Bind selected message fields and revision read in the same snapshot."""
     try:
@@ -44,7 +57,34 @@ def source_binding_from_row(row):
         return None
     if type(revision) is not int:
         return None
-    return _digest([values, revision])
+    return _source_digest(values, revision)
+
+
+# The same occurrence fence computed in SQL over an outer ``messages m``, for
+# filters that must compare it before a LIMIT (register_source_binding_sql).
+SOURCE_BINDING_SQL = ('mcs_source_binding(' + ','.join('m.' + field for field in _SOURCE_FIELDS)
+                      + ',(SELECT COALESCE(MAX(seq),1) FROM message_revisions '
+                        'WHERE message_id=m.message_id))')
+
+
+def _sql_source_binding(*values):
+    # A value the digest cannot encode (an infinite timestamp, a BLOB body)
+    # yields no binding instead of aborting the caller's whole statement; a
+    # recorded binding then never equals it, so that one row is not fenced.
+    try:
+        return source_binding_from_row(dict(zip((*_SOURCE_FIELDS, '_source_revision'), values)))
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def register_source_binding_sql(db):
+    """Register SOURCE_BINDING_SQL's function once on a borrowed connection without changing its transaction."""
+    try:
+        db.execute('SELECT mcs_source_binding(' + ','.join(['NULL'] * (len(_SOURCE_FIELDS) + 1)) + ')').fetchone()
+    except sqlite3.OperationalError as error:
+        if 'no such function: mcs_source_binding' not in str(error):
+            raise
+        db.create_function('mcs_source_binding', len(_SOURCE_FIELDS) + 1, _sql_source_binding, deterministic=True)
 
 
 def source_binding(db, pid, mid, *, source_key=None):
@@ -56,7 +96,7 @@ def source_binding(db, pid, mid, *, source_key=None):
     if row is None:
         return None
     revision = db.execute('SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?', (mid,)).fetchone()[0]
-    return _digest([list(row), revision])
+    return _source_digest(list(row), revision)
 
 
 def fatal_read_error(error):
@@ -119,7 +159,7 @@ def _source_bindings_page(db, pairs):
     with closing(db.execute('SELECT m.project_id,m.message_id,' + SOURCE_BINDING_COLUMNS
                             + ' FROM messages m WHERE ' + where, params)) as selected:
         rows = {(row[0], row[1]): list(row[2:]) for row in selected}
-    return [_digest([rows[pair][:-1], rows[pair][-1]]) if pair in rows else None for pair in pairs]
+    return [_source_digest(rows[pair][:-1], rows[pair][-1]) if pair in rows else None for pair in pairs]
 
 
 def support_binding(db, pid, mid):

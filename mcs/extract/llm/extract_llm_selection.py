@@ -264,6 +264,11 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    f"SELECT 1 FROM artifacts a WHERE a.kind='{KIND}' AND a.message_id=m.message_id "
                    + current_extract_pred() + f" AND json_extract({json_or_null('a.meta')},'$.extract_version')={EXTRACT_VERSION})))")
         pending = f"({pending}) AND NOT EXISTS ({_hold_sql()})"
+    # A wait hold that recorded its source binding (an input-stable refusal)
+    # lasts only while that binding is current: a changed sender, revision or
+    # other source field re-selects the row even when the body hash is equal.
+    # Live leases and paid-unknown holds carry no binding and keep the hash rule.
+    inference_dependency_loss.register_source_binding_sql(db)
     return f"""
       SELECT m.message_id, m.project_id, {inference_dependency_loss.SOURCE_BINDING_COLUMNS},
              ({_qc_flagged_sql()}) AS qc_src,
@@ -284,6 +289,11 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                                    AND json_extract(claim.payload,'$.hash') IS NOT NULL
                                    AND m.content_hash IS NOT NULL
                               THEN json_extract(claim.payload,'$.hash') IS m.content_hash
+                              ELSE 1 END
+                          AND CASE WHEN json_valid(claim.payload)
+                                   AND json_extract(claim.payload,'$.binding') IS NOT NULL
+                              THEN json_extract(claim.payload,'$.binding')
+                                   IS {inference_dependency_loss.SOURCE_BINDING_SQL}
                               ELSE 1 END)
         AND ({_retry_budget_sql()})
         AND ({pending})
@@ -452,9 +462,15 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                                "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))")
                     if ledger.db.execute('SELECT 1 FROM artifacts WHERE ' + witness, args).fetchone() is None:
                         continue
-                    ledger.db.execute('SAVEPOINT stale_gc_candidate')
                     pid = row['source_project_id']
-                    binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
+                    try:
+                        binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
+                    except dependency_loss.UnbindableSource:
+                        # A source value the occurrence digest cannot encode (a BLOB
+                        # body, an infinite timestamp) has no binding to record a loss
+                        # against: keep this result and continue with the page.
+                        continue
+                    ledger.db.execute('SAVEPOINT stale_gc_candidate')
                     footprint = dependency_loss.capture_tx(ledger.db, pid, row['message_id'],
                                                           artifact_ids=[row['artifact_id']])
                     added = dependency_loss.record_tx(ledger.db, footprint)
@@ -591,6 +607,11 @@ def _cloud_priority_discard(ledger, mid):
     state = getattr(ledger, '_cloud_priority_progress', None)
     if isinstance(state, dict):
         state['ready'] = [item for item in state['ready'] if item[0] != mid]
+
+
+def _orderable_time(posted) -> bool:
+    """Whether a stored post time is absent or a finite number the priority walk can order."""
+    return posted is None or type(posted) in (int, float) and math.isfinite(posted)
 
 
 def _select_pending(ledger, limit: int, admitted_ids: set | None,
@@ -842,13 +863,14 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             for mid, pid, posted in page:
                 if time.monotonic() >= deadline:
                     raise _CloudSelectionIncomplete('deadline')
-                if type(mid) is not int or (pid is not None and type(pid) is not int) \
-                        or (posted is not None and (type(posted) not in (int, float) or not math.isfinite(posted))):
+                if type(mid) is not int or (pid is not None and type(pid) is not int):
                     raise _CloudSelectionIncomplete('ordering_unverified')
                 state['after'] = mid
                 if pid is None:
                     continue  # history_target_ready cannot authorize NULL project IDs
                 previous = state['maxima'].setdefault(pid, None)
+                if not _orderable_time(posted):
+                    continue  # a time that cannot be ordered never ranks its patient
                 if posted is not None and (previous is None or posted > previous):
                     state['maxima'][pid] = posted
             if len(page) < _CLOUD_PRIORITY_PAGE:
@@ -907,8 +929,11 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             for mid, posted in page:
                 if selected and deadline - time.monotonic() <= 1.0:
                     break
-                if posted is not None and (type(posted) not in (int, float) or not math.isfinite(posted)):
-                    raise _CloudSelectionIncomplete('ordering_unverified')
+                if not _orderable_time(posted):
+                    # Set aside, never selected: the receipt check refuses its thread
+                    # anyway, and the cursor still moves past it to the rows behind.
+                    state['message_after'] = (posted, mid)
+                    continue
                 found = _select(None, 1, archived, rehold, scope=' AND m.message_id=?', scope_params=(mid,))
                 state['message_after'] = (posted, mid)
                 if found:
