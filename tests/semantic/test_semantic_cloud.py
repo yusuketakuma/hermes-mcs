@@ -745,6 +745,79 @@ def test_a_late_paid_cloud_answer_still_needs_every_other_job_check(cloud, monke
     assert rows(led, "cloud_usage_disposition")
 
 
+def test_run_due_records_a_paid_cloud_answer_when_the_lock_retake_passes_the_job_deadline(
+        cloud, tmp_path, monkeypatch):
+    """Through run_due and its real run-lock window: the first paid cloud answer
+    arrives in time, but a tick holds run.lock until past the job deadline. The
+    answer is still recorded (the late retake no longer discards it before its
+    result is written) and the next drain reuses it instead of sending it again."""
+    from candidate_testkit import approved_config
+    from semantic_testkit import _canonical_cfg, _llm_v2, _PassJev
+    led, cfg, _, calls = cloud
+    clock = [time.monotonic()]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def request(self, method, body, timeout, **kw):
+        calls.append(body)
+        return 200, {}, json.dumps({
+            "model": anthropic_client.MODEL, "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": _llm_v2(body["messages"][0]["content"])}],
+            "usage": {"input_tokens": 10, "output_tokens": 10}}).encode()
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, "request", request)
+    monkeypatch.setattr(transport, "llm_chat", lambda *a, **kw: pytest.fail("local GPU used"))
+    real_window = writer_lock.unlocked_transport
+    late = []
+
+    @contextmanager
+    def tick_holds_lock(db, lock_fd, wait_s=None, deadline=None):
+        before = len(calls)
+        with real_window(db, lock_fd, wait_s=wait_s, deadline=deadline):
+            try:
+                yield
+            finally:
+                if len(calls) > before and not late:
+                    # the first cloud answer is in; a tick keeps run.lock past the job budget
+                    clock[0] += budget + 60
+                    late.append(clock[0])
+
+    monkeypatch.setattr(writer_lock, "unlocked_transport", tick_holds_lock)
+    lock_fd = writer_lock.acquire_run_lock(str(tmp_path / "synthetic-run.lock"))
+    assert lock_fd is not None
+    try:
+        with legacy_cloud_routes():
+            cfg.clear()
+            cfg.update(approved_config({**_canonical_cfg(), "cloud_llm": {"mode": "on", "project_ids": [1]}}))
+            led.save_messages([_message(body="アムロジピン5mgを継続します。")])
+            led.semantic_seed(1, [1], {"source": "history_import"})
+            snapshot(led)
+            budget = float(semantic_drain.runtime_config(cfg)[0]["job_budget_seconds"])
+            # the pass outlives the job budget, so only the job's own deadline is missed
+            first = semantic_drain.run_due(led, cfg, {"errors": []}, clock[0] + 2 * budget + 1200,
+                                           jev_client=_PassJev(), lane="backlog", max_jobs=1,
+                                           cloud_only=True, run_lock_fd=lock_fd)
+            assert len(late) == 1 and len(calls) == 1, first
+            assert "run_lock_lost" not in first, first
+            # Fails without settle_first on the cloud transport: _LateLockRetake
+            # skipped record_result, leaving the paid reservation without a result.
+            assert len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
+            assert "disposition" not in json.loads(rows(led, "cloud_usage_result")[0]["meta"])
+            assert not rows(led, "cloud_usage_disposition")
+            first_body = json.dumps(calls[0], sort_keys=True)
+            with led.db:
+                led.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+            result = {"errors": []}
+            out = semantic_drain.run_due(led, cfg, result, clock[0] + 1200,
+                                         jev_client=_PassJev(), lane="backlog", max_jobs=1,
+                                         cloud_only=True, run_lock_fd=lock_fd)
+        assert out["done"] == 1 and not result["errors"], (out, result)
+        assert [json.dumps(body, sort_keys=True) for body in calls].count(first_body) == 1
+        assert len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == len(calls)
+        assert not rows(led, "cloud_usage_disposition")
+    finally:
+        os.close(lock_fd)
+
+
 def test_real_process_wrapper_selects_cloud_and_resets_model(cloud, monkeypatch):
     led, cfg, job, calls = cloud
 
