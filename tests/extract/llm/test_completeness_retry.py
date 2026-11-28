@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import mcs_util
+import semantic_store
 
 import cloud_inference
 import extract_llm
@@ -70,7 +70,7 @@ def _stub_model(monkeypatch, answer=OBSERVATIONS):
 
 def _fix_clock(monkeypatch):
     """Pin the cap's clock to JST noon of the current day; return that day's JST midnight."""
-    day = mcs_util.jst_day_start(time.time())
+    day = semantic_store._jst_day_start(time.time())
     monkeypatch.setattr(extract_llm_qc, "time", SimpleNamespace(time=lambda: day + 12 * 3600))
     return day
 
@@ -196,6 +196,39 @@ def test_failed_completeness_retry_keeps_prior_with_mark_once(tmp_path, monkeypa
         spent = list(calls)
         assert extract_llm.run_pending(db, limit=1, budget_s=300)["selected"] == 0 and calls == spent
         assert not _pending(db)
+    finally:
+        db.close()
+
+
+def test_held_completeness_retry_is_not_queued_again_after_the_hold_is_released(tmp_path, monkeypatch):
+    db = _ledger(tmp_path)
+    try:
+        negation = "本人に息切れはありません。"
+        db.ensure_patient(1)
+        db.save_messages([_message(body=_BODY + negation)])
+        # A grounded negation the model answer below drops: the retry is held, not stored.
+        protected = {"symptoms": [*_PRIOR["symptoms"], {"text": "息切れ", "status": "ongoing", "subject": "patient",
+                                                        "negated": True, "evidence": negation}]}
+        prior = db.artifact_add("extract_llm", json.dumps(protected, ensure_ascii=False), project_id=1,
+                                message_id=1, meta={VERSION_KEY: CURRENT_VERSION, "hash": _hash(db),
+                                                    "extract_version": extract_llm.EXTRACT_VERSION,
+                                                    "integrity": _completeness("unresolved")})
+        calls = _stub_model(monkeypatch)
+        extract_llm.run_pending(db, limit=1, budget_s=300)
+        assert calls
+        receipts = [json.loads(row["content"]) for row in db.artifacts(extract_llm_qc.UPGRADE_KIND, message_id=1)]
+        # The held branch really ran: a receipt pins the prior and no row carries the retry mark.
+        assert [(r["state"], r["reason"], r["prior_artifact_id"]) for r in receipts] == [
+            ("held_prior", "protected_loss", prior)], receipts
+        assert not any(json.loads(row["meta"]).get("thin_retried")
+                       for row in db.artifacts("extract_llm", message_id=1))
+        assert not _pending(db)
+        # A later release changes the hold contract, which releases the receipt.
+        monkeypatch.setattr(extract_llm_qc, "HOLD_EPOCH", extract_llm_qc.HOLD_EPOCH + 1)
+        # Fails without the receipt test in the completeness arm: the prior re-pends for a second retry.
+        assert not _pending(db)
+        spent = list(calls)
+        assert extract_llm.run_pending(db, limit=1, budget_s=300)["selected"] == 0 and calls == spent
     finally:
         db.close()
 

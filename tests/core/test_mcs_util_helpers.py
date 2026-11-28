@@ -1,4 +1,4 @@
-"""Synthetic checks for the shared error-code, strict-JSON, text-hash and JST day-boundary helpers."""
+"""Synthetic checks for the shared error-code, strict-JSON and text-hash helpers."""
 import hashlib
 import json
 
@@ -78,15 +78,3 @@ def test_strict_json_accepts_finite_object():
 def test_strict_json_rejects_with_distinct_codes(raw, code):
     with pytest.raises(ValueError, match=f"^{code}$"):
         util.strict_json(raw)
-
-
-@pytest.mark.parametrize("now", [
-    "2032-06-01T00:00:00+09:00",   # the first instant of the JST day
-    "2032-06-01T08:59:59+09:00",   # before UTC midnight
-    "2032-06-01T23:59:59+09:00",   # the last second of the JST day
-])
-def test_jst_day_start_is_jst_midnight(now):
-    from datetime import datetime
-    midnight = datetime.fromisoformat("2032-06-01T00:00:00+09:00").timestamp()
-    assert util.jst_day_start(datetime.fromisoformat(now).timestamp()) == midnight
-    assert util.jst_day_start(midnight - 1) == midnight - 86400

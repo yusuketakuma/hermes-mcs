@@ -234,21 +234,31 @@ def _register_thin_fact_count(db):
 _COMPLETENESS_RETRY_DAILY_MAX = 100
 
 
-def _completeness_retry_sql(meta: str) -> str:
+def _completeness_retry_sql(meta: str, artifact_id: str) -> str:
     """A locally produced artifact's ``meta`` records an unresolved completeness check while today's cap is open.
 
     Only an explicit per-leaf ``unresolved`` entry qualifies (dispatch_unknown
     and skipped_budget are not verification gaps). A cloud-produced result
-    (meta.backend) is never replaced by a local retry. The daily count is
-    uncorrelated and comes last: SQLite evaluates it at most once per
-    statement, and only in a statement that reaches such an unresolved row.
-    It walks today's rows of this kind through idx_artifacts_kind_created
+    (meta.backend) is never replaced by a local retry. A held-prior receipt
+    pinned to this artifact (``artifact_id``), under any code contract, means
+    a re-extraction of it already ran and was held: the hold writes no new
+    artifact, so without this test a released hold would queue it again.
+    The daily count is uncorrelated and comes last: SQLite evaluates it at
+    most once per statement, and only in a statement that reaches such an
+    unresolved row. It walks today's rows of this kind through
+    idx_artifacts_kind_created
     (tests/extract/llm/test_completeness_retry.py pins the once-per-statement cost)."""
-    day = int(mcs_util.jst_day_start(time.time()))
+    day = int(semantic_store._jst_day_start(time.time()))
     done = json_or_null("d.meta")
     return f"""json_extract({meta},'$.backend') IS NULL
               AND EXISTS (SELECT 1 FROM json_each({meta},'$.integrity.completeness') qe
                           WHERE json_extract(CASE WHEN qe.type='object' THEN qe.value END,'$.state')='unresolved')
+              AND NOT EXISTS (SELECT 1 FROM artifacts u WHERE u.kind='{UPGRADE_KIND}'
+                       AND u.message_id=m.message_id AND u.project_id=m.project_id
+                       AND CASE WHEN json_valid(u.content) THEN
+                           json_extract(u.content,'$.state')='held_prior'
+                           AND json_type(u.content,'$.prior_artifact_id')='integer'
+                           AND json_extract(u.content,'$.prior_artifact_id')={artifact_id} ELSE 0 END)
               AND (SELECT COUNT(*) FROM (SELECT 1 FROM artifacts d
                        WHERE d.kind='{KIND}' AND d.created_at >= {day}
                          AND json_extract({done},'$.thin_retried') IS NOT NULL
@@ -266,7 +276,9 @@ def _thin_pending_sql(db, *, version: int | None = None) -> str:
     existed qualify without a backfill. Prefilter markers are excluded: a
     no-signal row is honest, not thin. The new row carries
     meta.thin_retried so a retry that is still thin or unresolved settles
-    permanently; the same extraction is never returned twice."""
+    permanently. A retry that ends held writes no new row; the completeness
+    arm also treats the hold receipt as its spent retry, while the thin arm
+    keeps re-running a held row once a code update releases the hold."""
     version = _generation(version)
     _register_thin_fact_count(db)
     meta = json_or_null("t.meta")
@@ -279,7 +291,7 @@ def _thin_pending_sql(db, *, version: int | None = None) -> str:
           AND json_extract({meta},'$.human_fix') IS NULL
           AND ((length(m.body_text) >= {extract_quality._THIN_BODY_MIN}
                 AND mcs_thin_fact_count(t.content) < {extract_quality._THIN_FACTS_MIN})
-               OR ({_completeness_retry_sql(meta)}))
+               OR ({_completeness_retry_sql(meta, 't.artifact_id')}))
           ORDER BY t.artifact_id DESC LIMIT 1"""
 
 
