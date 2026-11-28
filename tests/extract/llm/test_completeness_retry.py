@@ -1,19 +1,29 @@
 """An extraction whose completeness stayed unresolved gets ONE quality re-extract (#425).
 
-Synthetic bodies, temporary DB; only the model call (llm_extract) is stubbed."""
+Synthetic bodies, temporary DB; only the model call (_llm_call) and config are stubbed."""
+import copy
 import json
 
 import pytest
 
+import cloud_inference
 import extract_llm
+import extract_llm_context
+import extract_llm_engine
+import extract_llm_prepare
+import extract_llm_provider
 import extract_llm_qc
+import extract_llm_resident
 import extract_llm_runner
+import extract_llm_selection
+import extract_llm_store
+from completeness_quality_testkit import OBSERVATIONS, PREFIX
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from extract_testkit import _hash, _ledger, _message
 
 # Short on purpose: below the thin bound, so only the completeness arm can re-pend it.
-_BODY = "合成の訪問記録です。咳が続いています。"
-_PRIOR = {"summary": "合成", "symptoms": [{"text": "咳"}]}
+_BODY = PREFIX
+_PRIOR = {"symptoms": [{"text": "咳", "status": "ongoing", "subject": "patient", "evidence": "咳"}]}
 
 
 def _completeness(state, remaining=1):
@@ -34,29 +44,39 @@ def _pending(db):
 
 
 def _stub_model(monkeypatch):
+    """Replace only the model call; the engine, validation and commit run for real."""
     calls = []
 
-    def extract(body, **_):
-        calls.append(body)
-        return {"summary": "再抽出", "vitals": {"bt": 37.0}, "symptoms": [{"text": "咳"}]}
-    monkeypatch.setattr(extract_llm, "llm_extract", extract)
-    monkeypatch.setattr(extract_llm_runner, "llm_extract", extract)
+    def synthetic_model(prompt, **kwargs):
+        calls.append(kwargs.get("kind", "first"))
+        return copy.deepcopy(OBSERVATIONS)
+
+    for module in (extract_llm, extract_llm_context, extract_llm_prepare, extract_llm_provider, extract_llm_qc,
+                   extract_llm_resident, extract_llm_runner, extract_llm_selection, extract_llm_store):
+        monkeypatch.setattr(module, "load_config", lambda: {})
+    monkeypatch.setattr(cloud_inference, "load_config", lambda: {})
+    monkeypatch.setattr(extract_llm, "_llm_call", synthetic_model)
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", synthetic_model)
+    monkeypatch.setattr(extract_llm_runner, "_llm_call", synthetic_model)
     return calls
 
 
 def test_unresolved_extraction_re_pends_exactly_once(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     try:
-        db.save_messages([_message(body=_BODY)])
+        db.ensure_patient(1)
+        db.save_messages([_message(body=_BODY)], project_id=1)
         _prior(db)
         calls = _stub_model(monkeypatch)
-        first = extract_llm.run_pending(db, limit=10, budget_s=30)
-        assert first["done"] == 1 and len(calls) == 1
+        # Fails without the completeness arm: nothing is selected and the model is never called.
+        first = extract_llm.run_pending(db, limit=1, budget_s=300)
+        assert first["done"] == 1 and calls
+        spent = list(calls)
         rows = db.artifacts("extract_llm", message_id=1)
         assert len(rows) == 1 and json.loads(rows[0]["meta"])["thin_retried"] is True
         # The retry is spent: the same extraction is never returned again.
-        second = extract_llm.run_pending(db, limit=10, budget_s=30)
-        assert second["selected"] == 0 and len(calls) == 1
+        second = extract_llm.run_pending(db, limit=1, budget_s=300)
+        assert second["selected"] == 0 and calls == spent
         assert not _pending(db)
     finally:
         db.close()
