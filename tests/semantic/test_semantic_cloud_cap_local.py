@@ -154,16 +154,21 @@ def test_process_job_after_a_cloud_length_stop_completes_facts_locally(cloud, mo
     Without the fix the second pass holds the member as cloud_unit_unresolved: the
     job defers (the status assertion fails) and the local model is never asked."""
     from semantic_drain import KIND_FACTS, _job_diagnostics, _process_job, runtime_config
-    from semantic_testkit import _PassJev, _llm_v2
+    from semantic_testkit import NO_FACTS, _PassJev, _med_fact, _summary_from_facts
     led, cfg, job, _ = cloud
     calls = _length_stops(monkeypatch)
     scfg = runtime_config(cfg)[0]
     local_prompts = []
 
     def local(prompt, **kwargs):
+        """The local model answers the fixture body: one quoted fact and a summary of it."""
         local_prompts.append(prompt)
         transport._record_inference("local")   # the same trace llm_chat leaves
-        return _llm_v2(prompt)
+        if "要約器" in prompt:
+            return _summary_from_facts(prompt)
+        fact = _med_fact("カロナール", "カロナール300mgを1日3回に変更", "change")
+        return json.dumps({"facts": [fact], "category_presence": dict(NO_FACTS, medication="one")},
+                          ensure_ascii=False)
 
     first = _job_diagnostics()
     with legacy_cloud_routes():
@@ -180,7 +185,7 @@ def test_process_job_after_a_cloud_length_stop_completes_facts_locally(cloud, mo
                           diagnostics=second, cloud_transport=direct)
     observed = {"first_status": first_status, "first": first, "second": second, "sent": sent,
                 "superseded": len(_superseded(led)), "local_prompts": len(local_prompts)}
-    assert status != "deferred", observed
+    assert status == "done", observed
     assert len(calls) == sent and local_prompts, observed
     assert _reservation_ids(led) == reserved and _costs(led) == before
     assert set(_superseded(led)) <= set(reserved) and _superseded(led)
