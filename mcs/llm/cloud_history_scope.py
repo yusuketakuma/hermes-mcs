@@ -149,7 +149,7 @@ def history_thread_allowed(db, project_id, message_id):
 
 
 def _history_thread_allowed(db, project_id, message_id, sources, bindings=None):
-    from inference_dependency_loss import source_binding
+    from inference_dependency_loss import UnbindableSource, source_binding
     target = db.execute("SELECT COALESCE(parent_id,message_id) FROM messages "
                         "WHERE project_id=? AND message_id=?", (project_id, message_id)).fetchone()
     if target is None:
@@ -159,7 +159,7 @@ def _history_thread_allowed(db, project_id, message_id, sources, bindings=None):
     for row in members:
         try:
             binding = source_binding(db, project_id, row[0])
-        except (TypeError, ValueError):
+        except UnbindableSource:
             # A stored value the occurrence digest cannot encode (a BLOB body,
             # an infinite timestamp) has no binding: the thread is not admitted.
             binding = None

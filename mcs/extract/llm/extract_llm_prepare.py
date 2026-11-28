@@ -313,7 +313,7 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             changed = (not isinstance(binding, str) or not binding
                        or r.get('_source_binding', binding) != binding
                        or inference_dependency_loss.source_binding(ledger.db, r['project_id'], r['message_id']) != binding)
-        except (TypeError, ValueError):
+        except inference_dependency_loss.UnbindableSource:
             # A stored source value the occurrence digest cannot encode (a BLOB
             # body, an infinite timestamp) has no binding, and none is made up:
             # only this row is set aside for the pass, with no claim written or

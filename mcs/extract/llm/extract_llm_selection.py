@@ -458,7 +458,7 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                     pid = row['source_project_id']
                     try:
                         binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
-                    except (TypeError, ValueError):
+                    except dependency_loss.UnbindableSource:
                         # A source value the occurrence digest cannot encode (a BLOB
                         # body, an infinite timestamp) has no binding to record a loss
                         # against: keep this result and continue with the page.
