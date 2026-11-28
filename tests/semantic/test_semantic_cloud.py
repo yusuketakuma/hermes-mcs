@@ -627,6 +627,50 @@ def test_lost_run_lock_does_not_write_results_or_disposition(cloud):
     assert not rows(led, "cloud_usage_disposition")
 
 
+def test_paid_cloud_answer_arriving_before_a_late_result_guard_is_kept(cloud, monkeypatch):
+    led, cfg, job, calls = cloud
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+
+    def delayed_transport(call, *args, **kwargs):
+        value = call(*args, **kwargs)
+        clock["now"] += 50
+        return value
+
+    prompt = "Synthetic facts JSON:"
+    answers = []
+
+    def stages(ledger, scfg, selected, jev, llm, deadline, **kw):
+        transport.set_inference_target(1, "summary")
+        answers.append(llm(prompt))
+        return "deferred"
+
+    monkeypatch.setattr(semantic_job_processor, "_process_job_inner", stages)
+    monkeypatch.setattr(semantic_drain.semantic_store, "refresh_cards_allowed", lambda *a: False)
+    with legacy_cloud_routes():
+        assert semantic_job_processor._process_job(
+            led, semantic_drain.runtime_config(cfg)[0], job, None,
+            lambda *a, **kw: pytest.fail("local GPU used"), clock["now"] + 10,
+            lane="backlog", diagnostics={}, cloud_transport=delayed_transport, cloud_only=True) == "deferred"
+    assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
+    meta = json.loads(rows(led, "cloud_usage_result")[0]["meta"])
+    assert "disposition" not in meta
+    assert not rows(led, "cloud_usage_disposition")
+
+    def repeat(ledger, scfg, selected, jev, llm, deadline, **kw):
+        transport.set_inference_target(1, "summary")
+        assert llm(prompt) == answers[0]
+        return "done"
+
+    monkeypatch.setattr(semantic_job_processor, "_process_job_inner", repeat)
+    with legacy_cloud_routes():
+        assert semantic_job_processor._process_job(
+            led, semantic_drain.runtime_config(cfg)[0], job, None,
+            lambda *a, **kw: pytest.fail("local GPU used"), clock["now"] + 10,
+            lane="backlog", diagnostics={}, cloud_transport=direct, cloud_only=True) == "done"
+    assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
+
+
 def test_real_process_wrapper_selects_cloud_and_resets_model(cloud, monkeypatch):
     led, cfg, job, calls = cloud
 

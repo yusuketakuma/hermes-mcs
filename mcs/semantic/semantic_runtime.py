@@ -941,6 +941,15 @@ def execution_marker_state(payload_pl, expected_generation):
     return 'unverifiable'
 
 
+# Stages that persist an answer or a derivation after the provider response was
+# received. The deadline decides whether a new request may be sent; it never
+# decides whether an already received answer may be kept for reuse.
+RECEIVED_RESULT_STAGES = frozenset({
+    "jev_result", "llm_result", "qc:wait", "qc:write",
+    "medication_detail_result", "coverage_result", "summary_repair_evidence",
+})
+
+
 def guard(ledger, token: JobToken, *, deadline: float,
           expected_config_generation: str | None,
           expected_mode: str, cfg_path: str | None = None,
@@ -948,7 +957,7 @@ def guard(ledger, token: JobToken, *, deadline: float,
           source_fingerprint: str | None = None,
           current_source=None, stage: str = "", expected_execution_generation=None):
     """Re-read all mutable execution identity immediately before a side effect."""
-    if stage != "jev_result" and time.monotonic() >= deadline:
+    if stage not in RECEIVED_RESULT_STAGES and time.monotonic() >= deadline:
         raise RuntimeBudget(stage)
     from mcs_queries import paused
     if paused(ledger.db, token.project_id):

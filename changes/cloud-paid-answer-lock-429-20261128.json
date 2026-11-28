@@ -5,8 +5,16 @@
   "upgrade": "追加操作は不要です。429応答の予約上限額の計上方法は従来どおりです。",
   "details": [
     "送信前の再送判定ではこれまでどおり期限と停止条件を確認します。",
+    "クラウド応答やJev応答の受領後は、期限だけを理由に結果を破棄せず、所有者・世代・設定・入力の一致を再確認して保存します。",
+    "抽出QC・出典fact coverage・服薬詳細・要約修復証跡など、受領済み応答を保存する段階でも同じ境界を使います。",
     "usageがない429応答は、ガードと回復処理の両方で回答を持たない確定拒否として扱います。",
     "429応答を未課金として会計処理するかは所有者判断が必要なため変更していません。"
   ],
-  "refs": ["mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_runtime.py", "mcs/llm/cloud_policy.py"]
+  "refs": [
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_runtime.py",
+    "mcs/semantic/semantic_job_processor.py",
+    "mcs/semantic/semantic_qc.py",
+    "mcs/llm/cloud_policy.py"
+  ]
 }

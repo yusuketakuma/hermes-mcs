@@ -96,6 +96,23 @@ def test_guard_rechecks_config_generation_and_off(tmp_path):
     db.close()
 
 
+@pytest.mark.parametrize("stage", sorted(runtime.RECEIVED_RESULT_STAGES))
+def test_received_result_stages_outlive_the_send_deadline_but_not_staleness(tmp_path, stage):
+    db, row = _job(tmp_path)
+    token = runtime.JobToken.from_row(row)
+    common = {"ledger": db, "token": token, "deadline": time.monotonic() - 1,
+              "expected_config_generation": None, "expected_mode": "shadow"}
+    runtime.guard(**common, stage=stage)
+    with pytest.raises(runtime.RuntimeBudget):
+        runtime.guard(**common, stage="jev_attempt")
+
+    db.db.execute("UPDATE fetch_jobs SET state='done' WHERE job_id=?", (token.job_id,))
+    db.db.commit()
+    with pytest.raises(runtime.RuntimeStale):
+        runtime.guard(**common, stage=stage)
+    db.close()
+
+
 def test_usage_reservation_survives_unknown_post_failure(tmp_path):
     db, row = _job(tmp_path)
     db.save_messages([_message(1, body="synthetic reservation")], project_id=1)

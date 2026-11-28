@@ -628,6 +628,43 @@ def test_backlog_qc_waits_for_quota_with_local_model_stages_on(tmp_path, monkeyp
         db.close()
 
 
+def test_qc_answer_arriving_before_a_late_result_write_is_reused(tmp_path, monkeypatch):
+    """A QC answer already received is kept when only the result write crosses the deadline."""
+    db = _ledger(tmp_path)
+    try:
+        _qc_source(db)
+        source = db.db.execute(
+            "SELECT artifact_id,json_extract(meta,'$.hash') AS hash FROM artifacts "
+            "WHERE kind='extract_llm' AND message_id=1").fetchone()
+        db.job_add(semantic_drain.QC_JOB_KIND, 1, message_id=1,
+                   payload={VERSION_KEY: CURRENT_VERSION,
+                            "source_artifact_id": source["artifact_id"],
+                            "hash": source["hash"],
+                            "ver": extract_llm.EXTRACT_VERSION})
+        clock = _clock(monkeypatch, start=time.monotonic())
+
+        class LateAnswer(_FakeJev):
+            def evaluate(self, state, questions, deadline):
+                out = super().evaluate(state, questions, deadline)
+                clock[0] += 50
+                return out
+
+        jev = LateAnswer()
+        cfg = _cfg("shadow", budget=10, extract_qc="annotate", **JEV_ONLY)
+        scfg = semantic_policy.semantic_config(cfg)[0]
+        job = dict(db.db.execute("SELECT * FROM fetch_jobs WHERE kind=?",
+                                 (semantic_drain.QC_JOB_KIND,)).fetchone())
+        assert semantic_qc._process_qc_job(
+            db, scfg, job, jev, clock[0] + 10, lane="backlog", diagnostics={}) == "done"
+        assert jev.requests_made == 1
+        assert db.db.execute("SELECT 1 FROM artifacts WHERE kind='extract_qc'").fetchone()
+        job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind=?",
+                            (semantic_drain.QC_JOB_KIND,)).fetchone()
+        assert tuple(job) == ("done", 0)
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""
