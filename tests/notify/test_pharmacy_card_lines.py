@@ -233,6 +233,30 @@ def test_storage_card_uses_the_storage_predicate_in_the_source(led, body, eviden
     assert _shows_fridge(led, body, evidence) is shown
 
 
+@pytest.mark.parametrize("tail,shown", [
+    ("本日から常温保管に変更しました。", False),
+    ("本日から合成薬Bは常温保管に変更しました。", True),
+    ("本日から常温保管に変更する予定はありません。", True),
+    ("本日から母の薬は常温保管に変更しました。", True),
+])
+@pytest.mark.parametrize("cropped", [True, False], ids=["short-evidence", "whole-evidence"])
+def test_storage_change_is_bound_to_the_same_patient_and_medicine(led, tail, shown, cropped):
+    first = "合成薬Aは冷蔵庫で保管しています。"
+    body = first + tail
+    assert _shows_fridge(led, body, first if cropped else body) is shown
+
+
+@pytest.mark.parametrize("body,shown", [
+    ("現在は家族が服薬を管理しており、訪問支援を終了しました。", True),
+    ("現在は家族が服薬を管理しており、服薬管理を終了しました。", False),
+    ("現在は家族が服薬を管理しており、薬の管理を中止しました。", False),
+])
+def test_medication_manager_change_is_bound_to_medication_management(led, body, shown):
+    detail = {"key": "medication_manager", "value": "家族", "evidence": body}
+    _seed(led, [_item("medication_management", body, [detail])], body=body)
+    assert ("服薬管理（管理者）: 「家族」" in _card_text(led, SLACK)) is shown
+
+
 @pytest.mark.parametrize("observation,shown", [("", True), ("先月の訪問時には、", False)])
 @pytest.mark.parametrize("onset", ["", "以前から"])
 @pytest.mark.parametrize("ending", ["保管しています。", "保管しており残薬は未確認です。", "保管しており副作用はありません。"])

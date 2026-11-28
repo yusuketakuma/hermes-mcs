@@ -66,6 +66,30 @@ def test_unit_bearing_panel_results_keep_later_explanations_and_punctuation():
         assert lab["value"] == value
 
 
+def test_short_unit_bearing_quotes_allow_sentence_punctuation_and_line_breaks():
+    cases = (
+        ("カリウム 4.5mEq/L．", "カリウム 4.5mEq/L"),
+        ("カリウム 4.5mEq/L.", "カリウム 4.5mEq/L"),
+        ("カリウム 4.5mEq/L-", "カリウム 4.5mEq/L"),
+        ("前行の終わりは酸\n採血 カリウム 4.5mEq/L", "採血 カリウム 4.5mEq/L"),
+    )
+    for body, evidence in cases:
+        raw = {"name": "カリウム", "value": "4.5", "unit": "mEq/L", "evidence": evidence}
+        lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+        assert lab["normalized"]["confirmation"] == "quote_supported", body
+
+
+def test_short_unit_bearing_quotes_still_reject_ranges_and_salts():
+    cases = (
+        ("カリウム 4.5mEq/L-5.0", "カリウム 4.5mEq/L"),
+        ("塩化カリウム 4.5mEq/L", "カリウム 4.5mEq/L"),
+    )
+    for body, evidence in cases:
+        raw = {"name": "カリウム", "value": "4.5", "unit": "mEq/L", "evidence": evidence}
+        lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+        assert lab["normalized"]["confirmation"] == "unverified", body
+
+
 def test_decimal_points_in_later_panel_results_do_not_close_conditional_tail():
     body = "カリウム 4.5、補正カルシウム 8.5未満なら連絡"
     raw = {"name": "カリウム", "value": "4.5", "evidence": "カリウム 4.5"}

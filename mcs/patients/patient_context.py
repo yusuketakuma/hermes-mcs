@@ -359,7 +359,11 @@ def _storage_observation_period(before: str) -> str:
                     if not other or (other.end() != len(preceding) and not _NEXT_REPORT.fullmatch(preceding, other.end())):
                         ambiguous = True
                 break
-    if ambiguous or (frame is None and re.search(r"(?:訪問|確認|観察|来院|受診)(?:の)?(?:時点|時|際)", before)):
+    attributive_frame = any(
+        (mark['past'] or mark['planned']) and _ATTRIBUTIVE_ARGUMENT.fullmatch(local, mark.end())
+        for mark in _STORAGE_OBSERVATION.finditer(local))
+    if ambiguous or (frame is None and not attributive_frame
+                     and re.search(r"(?:訪問|確認|観察|来院|受診)(?:の)?(?:時点|時|際)", before)):
         return 'unknown'
     if frame and frame['planned']:
         return 'planned'
@@ -425,6 +429,49 @@ def _storage_heading_key(body: str, at: int):
     return None
 
 
+def _written_medication_names(text: str) -> set[str]:
+    """Specific medication names in one clause, folded like withdrawal arguments."""
+    names = set()
+    for match in clinical_values.written_medication_mentions(text):
+        name = match[0]
+        if (re.fullmatch(_THING, name)
+                and not clinical_values.GENERIC_MEDICATION_FORM.fullmatch(name)):
+            names.add(clinical_values.medication_surface(name)["base"])
+    return names
+
+
+def _storage_change_applies(body: str, change, who, drug) -> bool:
+    """Whether a mode-change sentence withdraws this holder's current storage."""
+    start = max(body.rfind(mark, 0, change.start()) for mark in "。！？!?\n") + 1
+    end = min((i for i in (body.find(mark, change.end()) for mark in "。！？!?\n") if i >= 0),
+              default=len(body))
+    sentence = body[start:end]
+    clause = _DETAIL_CLAUSE_BREAK.split(sentence[change.start() - start:], maxsplit=1)[0]
+    if _DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause):
+        return False
+    owner = _DRUG_OWNER.search(sentence)
+    if owner is not None:
+        holder = owner["who"]
+        if holder in _PATIENT_OWNERS:
+            holder = "patient"
+        if holder != who:
+            return False
+    names = _written_medication_names(sentence)
+    if names:
+        return drug is not None and names == {drug}
+    return True
+
+
+def _medication_management_stopped(sentence: str) -> bool:
+    """A stop/termination bears on medication management only when its target does."""
+    for action in re.finditer(r"(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence):
+        target = sentence[max(0, action.start() - 30):action.start()]
+        target = re.split(r"[。！？!?、，,]", target)[-1]
+        if re.search(r"服薬|内服|薬", target) or ("管理" in target and "支援" not in target):
+            return True
+    return False
+
+
 def _current_storage_in_quote(body: str, span, value: str, subject, key) -> bool:
     """Only quoted evidence establishes storage; a later assertion about the same subject can withdraw it."""
     if not isinstance(value, str) or not value or value not in body[span[0]:span[1]]:
@@ -436,6 +483,9 @@ def _current_storage_in_quote(body: str, span, value: str, subject, key) -> bool
     for start, at, end in _quoted_value_positions(body, (span[0], len(body)), value):
         before = body[start:at]
         heading_key = _storage_heading_key(body, at)
+        value_mark = _STORAGE_OBSERVATION.search(value)
+        if (value_mark and (value_mark['past'] or value_mark['planned'])) or re.search(r"(?:中止|終了)", value):
+            continue
         state = _storage_assertion(before, value, body[at + len(value):end],
                                    heading_key if heading_key == key else None)
         if state in ('unrelated', 'historical', 'planned'):
@@ -451,10 +501,10 @@ def _current_storage_in_quote(body: str, span, value: str, subject, key) -> bool
         drug = _storage_drug_argument(before)
         if state == 'current' and at + len(value) <= span[1]:
             active.add((who, drug))
-            change = _STORAGE_MODE_CHANGE.search(body, end, span[1])
-            if change and change['mode'] not in value:
-                active = {(holder, name) for holder, name in active
-                          if holder != who or (drug is not None and name is not None and drug != name)}
+            changes = _STORAGE_MODE_CHANGE.finditer(body, end)
+            if any(change['mode'] not in value
+                   and _storage_change_applies(body, change, who, drug) for change in changes):
+                active.discard((who, drug))
         elif state != 'current':
             active = {(holder, name) for holder, name in active
                       if holder != who or (drug is not None and name is not None and drug != name)}
@@ -478,7 +528,8 @@ def noncurrent_detail(body: str, evidence: str, value: str, *, key=None, subject
         past_only = (re.search(r"以前(?!から|より)|過去(?!から|より)|前は|(?:先月|先週|昨日|去年)まで", before) is not None
                      and not any(mark in before for mark in ("現在", "今は", "今の")))
         former = re.search(r"(?:管理|行っ?)ていました", sentence) is not None
-        stopped = re.search(r"(?:管理|支援)?(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence) is not None
+        stopped = (_medication_management_stopped(sentence) if key == "medication_manager"
+                   else re.search(r"(?:管理|支援)?(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence) is not None)
         verdicts.append(bool(_DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause)
                              or past_only or former or stopped))
     return bool(verdicts) and all(verdicts)

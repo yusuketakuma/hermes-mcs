@@ -903,12 +903,23 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
             panel_quote += fold_surface(source_tail).replace("µ", "μ")
         # A quote may end before a unit or a later condition, but not in the
         # middle of the result token itself (12.7 -> 1, 1+ -> 1).
-        if span is not None and re.match(r"[0-9０-９.．+＋−－-]", source_tail):
-            unverified = True
+        if span is not None:
+            folded_unit = fold_surface(normalized_unit) if normalized_unit else None
+            unit_in_quote = bool(folded_unit and folded_unit in quote)
+            numeric_continuation = (
+                re.match(r"[0-9０-９]", source_tail)
+                or re.match(r"[.．][0-9０-９]", source_tail)
+                or re.match(r"[+＋−－-][0-9０-９.．]", source_tail)
+                or (not unit_in_quote and re.match(r"[+＋−－-]", source_tail)))
+            if numeric_continuation:
+                unverified = True
         # A quote that starts after a salt stem can turn a prescription
-        # (塩化カリウム) into a blood reading. Read the missing left context.
-        if span is not None and _SALT_STEM.search(fold_surface(source_body[max(0, span[0] - 12):span[0]])):
-            unverified = True
+        # (塩化カリウム) into a blood reading. Read the missing left context;
+        # a space or line break sets an acid-ending lab word apart.
+        if span is not None:
+            left = source_body[max(0, span[0] - 12):span[0]]
+            if left and not left[-1].isspace() and _SALT_STEM.search(fold_surface(left)):
+                unverified = True
     names = _LAB_NAMES[analyte] if analyte else (label,)
     pattern = (r"(?P<name>" + _lab_name_pattern(names)
                + r")(?![a-z])(?:値|ハ|:|=)*")
