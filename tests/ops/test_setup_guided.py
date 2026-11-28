@@ -470,3 +470,26 @@ def test_lineworks_room_must_match_the_target_answered_earlier(monkeypatch, caps
     # Changing the target on a re-run is not blocked by the older room: the later item is asked next.
     stale = {'notify': {'interactive': 'lineworks', 'lineworks': {'channel_id': 'room1'}}}
     assert setup_wizard.item_problem(stale, 'notify_target', 'lineworks:room9') is None
+
+
+def test_discord_role_must_not_be_the_server_id_answered_earlier(monkeypatch, capsys):
+    """Fails without the fix: allowed_role_ids was judged without guild_id, so the @everyone role (equal to the
+    server id) was stored and the save validation rejected the whole config, dropping every answer."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('Discord', [
+        ('notify.discord.guild_id', 'req', None, 'サーバー', None),
+        ('notify.discord.allowed_role_ids', 'csv', None, 'ロール', None)])])
+    answers = iter(['detailed', '111', '111', '222'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'runtime_mode': 'standalone', 'notify': {'interactive': 'discord'}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify.discord.guild_id',
+                    'notify.discord.allowed_role_ids', 'notify.discord.allowed_role_ids']
+    assert cfg['notify']['discord']['guild_id'] == '111'
+    assert cfg['notify']['discord']['allowed_role_ids'] == ['222']
+    assert '@everyone' in capsys.readouterr().out

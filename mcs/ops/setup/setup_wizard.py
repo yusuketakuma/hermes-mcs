@@ -275,6 +275,8 @@ def set_key(cfg: dict, dotted: str, val):
 # validator reports under their key is shown for the later answer.
 _CHECKED_WITH_EARLIER = {
     "notify.lineworks.channel_id": ("notify_target", "notify_system_target"),
+    # The @everyone role id equals the server id, so a role is judged against it.
+    "notify.discord.allowed_role_ids": ("notify.discord.guild_id",),
 }
 
 
