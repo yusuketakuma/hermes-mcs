@@ -48,10 +48,15 @@ def test_real_parent_harness_runs_only_when_explicitly_requested():
     for environ, wanted in (({}, False), ({opt_in: ""}, False), ({opt_in: "0"}, False),
                             ({opt_in: "true"}, False), ({opt_in: "1"}, True)):
         assert update_child_guard_testkit.harness_requested(environ) is wanted, environ
-    mark = harness.pytestmark
-    assert mark.name == "skipif"
-    assert mark.args == (not update_child_guard_testkit.harness_requested(os.environ),)
-    assert opt_in + "=1" in mark.kwargs["reason"]
+    requested, platform = harness.pytestmark
+    assert requested.name == platform.name == "skipif"
+    assert requested.args == (not update_child_guard_testkit.harness_requested(os.environ),)
+    assert opt_in + "=1" in requested.kwargs["reason"]
+    # the opt-in alone is not enough off macOS, where the update cannot succeed
+    for name, wanted in (("darwin", True), ("linux", False), ("win32", False)):
+        assert update_child_guard_testkit.harness_platform_supported(name) is wanted, name
+    assert platform.args == (not update_child_guard_testkit.harness_platform_supported(sys.platform),)
+    assert "macOS" in platform.kwargs["reason"]
 
 
 def test_isolated_and_nested_children_load_the_guard(guard):

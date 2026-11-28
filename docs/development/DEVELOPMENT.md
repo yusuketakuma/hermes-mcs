@@ -1070,7 +1070,9 @@ setup/teardownの失敗時に領域が残る保証はなく、runner終了時に
 テストは matrix job の`pytest-linux`（`tests/`・`integration/`）と`pytest-macos`（`tests/meta`・`tests/ops`）が実行し、
 `lint-test`と`macos`はそれらの結果を判定するだけの gate job です。
 `update-parent-harness`は、v1.3.0 の実際の更新処理を親プロセスとして動かしてこの head へ更新する試験
-（`tests/ops/test_update_parent_v130.py`）だけを、full mode のときに Linux と macOS の runner で実行します。
+（`tests/ops/test_update_parent_v130.py`）だけを、full mode のときに macOS の runner で実行します。
+Hermes 方式の常駐処理は launchd の常駐設定で、これを置くのは macOS だけです。更新後の確認は常駐処理がすべて動いていることを求めるので、
+Linux では更新が毎回ロールバックで終わり、親の更新処理について何も確かめられません。そのため試験は、変数を設定しても macOS 以外では skip します。
 旧版のタグが要るので、この job は履歴とタグをすべて取得します。この試験は`MCS_RUN_UPDATE_PARENT_HARNESS=1`のときだけ動き、
 この変数を設定するのはこの job だけです。`ci_local.sh`もこの job を GitHub 専用として扱って実行しないため、稼働中の Mac では動きません。
 この job は6 lane にも merge-gate の判定にも含めていません。ただし ci.yml の run 全体の結果には入るので、

@@ -486,15 +486,16 @@ jobs:
     # set nowhere else (ci_local.sh lists this job as GitHub-only), and inside
     # the run the conftest guard and the harness's child guard let signals
     # reach only the test's own synthetic processes. The parent is the tagged
-    # code itself, so the checkout keeps the full history and tags.
+    # code itself, so the checkout keeps the full history and tags. macOS
+    # only: a Hermes-mode install runs its resident drainers as launchd
+    # agents, which services sets up on macOS alone, and the post-merge check
+    # requires each of them running. On Linux every update would end in a
+    # rollback that says nothing about the parent bridge, so the harness skips
+    # there even with the opt-in set.
     needs: scope
     if: needs.scope.outputs.mode == 'full'
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, macos-latest]
     env:
       MCS_RUN_UPDATE_PARENT_HARNESS: "1"
     steps:

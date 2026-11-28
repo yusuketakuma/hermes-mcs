@@ -1,8 +1,10 @@
 """Real v1.3.0 parent update harness using the repository's actual tagged source.
 
 It runs only with MCS_RUN_UPDATE_PARENT_HARNESS=1, which only the ci.yml
-update-parent-harness job sets (full history and tags, hosted Linux and
-macOS runners); every other run skips the whole module before any test body.
+update-parent-harness job sets (full history and tags, a hosted macOS
+runner); every other run skips the whole module before any test body. It
+also skips off macOS: the Hermes-mode resident drainers are launchd agents,
+so elsewhere the post-merge check fails and every update rolls back.
 
 Only the search and signal boundary is isolated; the old updater's quiesce,
 stray sweep and verification code run unmodified. Launch paths of one run:
@@ -83,13 +85,21 @@ import semantic_jev
 import update_child_guard_testkit
 
 
-# Opt-in only (see update_child_guard_testkit.HARNESS_OPT_IN): decided before
-# any test body, so a plain run never starts the old updater or a sleeper.
-pytestmark = pytest.mark.skipif(
-    not update_child_guard_testkit.harness_requested(os.environ),
-    reason=(f"runs the real v1.3.0 updater as a process; set "
-            f"{update_child_guard_testkit.HARNESS_OPT_IN}=1 only on a disposable runner "
-            f"(the ci.yml update-parent-harness job), never on an operator machine"))
+# Opt-in only (see update_child_guard_testkit.HARNESS_OPT_IN) and macOS only:
+# decided before any test body, so a plain run never starts the old updater or
+# a sleeper, and a Linux run reports neither a misleading pass nor a failure.
+pytestmark = [
+    pytest.mark.skipif(
+        not update_child_guard_testkit.harness_requested(os.environ),
+        reason=(f"runs the real v1.3.0 updater as a process; set "
+                f"{update_child_guard_testkit.HARNESS_OPT_IN}=1 only on a disposable runner "
+                f"(the ci.yml update-parent-harness job), never on an operator machine")),
+    pytest.mark.skipif(
+        not update_child_guard_testkit.harness_platform_supported(sys.platform),
+        reason=("needs macOS: Hermes-mode resident drainers are launchd agents, which "
+                "services sets up on macOS only, so the post-merge check fails on "
+                "drainer_not_running and every update rolls back elsewhere")),
+]
 
 SOURCE = Path(__file__).resolve().parents[2]
 # git grep -E has no portable \b; the evaluation benches never run in an update

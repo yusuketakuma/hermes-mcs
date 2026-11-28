@@ -36,6 +36,15 @@ def harness_requested(environ) -> bool:
     """Return True only when `environ` explicitly asks for the real-parent harness."""
     return environ.get(HARNESS_OPT_IN) == "1"
 
+
+def harness_platform_supported(platform: str) -> bool:
+    """Return True only on macOS, the one host where the harnessed update can succeed."""
+    # Hermes-mode resident drainers are launchd agents that services sets up on
+    # macOS alone, and the post-merge check requires each of them running, so
+    # elsewhere every update rolls back and neither a pass nor a failure there
+    # says anything about the parent bridge.
+    return platform == "darwin"
+
 _GUARD_SOURCE = r'''
 """Harness boundary: signals reach only synthetic targets this test run owns."""
 import errno

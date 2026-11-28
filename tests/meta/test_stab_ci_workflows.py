@@ -196,13 +196,16 @@ def test_test_matrices_finish_every_slice_with_their_own_artifacts():
 
 def test_real_parent_update_harness_runs_only_in_its_own_full_history_job():
     # The harness runs an old updater as a process: only this job opts in, on
-    # hosted Linux and macOS runners, from a checkout that has the v1.3.0 tag.
+    # a hosted macOS runner, from a checkout that has the v1.3.0 tag. Linux is
+    # left out: Hermes-mode resident drainers are launchd agents, so every
+    # update there rolls back at the post-merge check (the harness skips).
     text = (ROOT / ".github/workflows/ci.yml").read_text()
     jobs = _jobs(text)
     block = jobs["update-parent-harness"]
     assert "MCS_RUN_UPDATE_PARENT_HARNESS" not in text.replace(block, "")
     assert '    env:\n      MCS_RUN_UPDATE_PARENT_HARNESS: "1"\n' in block
-    assert "runner: [ubuntu-latest, macos-latest]" in block and "fail-fast: false" in block
+    assert "    runs-on: macos-latest\n" in block
+    assert "ubuntu-latest" not in block and "matrix" not in block
     assert "fetch-depth: 0" in block and "fetch-tags: true" in block
     assert "persist-credentials: false" in block
     assert "needs: scope" in block and "if: needs.scope.outputs.mode == 'full'" in block
