@@ -1211,6 +1211,48 @@ def test_a_deadline_stopping_the_repair_reservation_keeps_the_received_audit(tmp
         db.close()
 
 
+def test_a_jev_skip_recorded_past_the_deadline_keeps_the_claims_already_answered(tmp_path, monkeypatch):
+    """Real run_due and JevClient. The first claim's answer arrives past the job
+    deadline, then the daily Jev cap skips the rest of the audit. The skip is
+    recorded with the answer already received (only the deadline is lifted for
+    it), so a later run with budget left never asks that claim again."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        posts, late = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            reply = answer(body, timeout)
+            if [q for q in body["questions"] if q.startswith("claim_")] and not late:
+                late.append(True)
+                clock[0] += 50   # the answer is in; the job deadline has passed
+            return reply
+
+        def run(budget):
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off",
+                       max_questions_per_request=1, budget=budget)
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_three_claim_llm, lane="backlog", max_jobs=8)
+
+        def claims_sent():
+            return [q for sent in posts for q in sent if q.startswith("claim_")]
+
+        run(20)   # the backlog share of 20 requests ends right after the first claim
+        assert claims_sent() == ["claim_10_0"]
+        # Fails while claim_audit_skip refused for the deadline alone: the
+        # pass's results were dropped and no audit row kept the answer.
+        assert [answered for _, answered, _ in _claim_audits(db)] == [["claim_10_0"]]
+        run(50)
+        assert claims_sent().count("claim_10_0") == 1
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""
