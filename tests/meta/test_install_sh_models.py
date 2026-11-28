@@ -173,6 +173,23 @@ def test_unset_or_own_server_model_name_is_kept(tmp_path, local_llm):
     assert json.loads(config.read_text()).get("local_llm") == local_llm
 
 
+@pytest.mark.parametrize("semantic", [{"fact_source": "shadow"},
+                                      {"fact_source": "legacy", "fact_source_gate": "synthetic-gate"}],
+                         ids=["shadow", "gate_kept"])
+def test_model_name_bound_to_semantic_evaluation_is_kept(tmp_path, semantic):
+    """The name feeds the semantic candidate fingerprint, so a switch never drops an approval."""
+    home, hermes_home, env, config = _configured_world(tmp_path, {"model": "Qwen3.5-9B"})
+    config.write_text(json.dumps({**json.loads(config.read_text()), "semantic": semantic}))
+    r = _run({**env, "MCS_LOCAL_MODEL": "qwen3.8-27b"}, hermes_home)
+    assert r.returncode == 0, r.stderr
+    plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
+    assert "Qwen3.8-27B-UD-Q4_K_M.gguf" in plist.read_text()
+    saved = json.loads(config.read_text())
+    assert saved["local_llm"] == {"model": "Qwen3.5-9B"}
+    assert saved["semantic"] == semantic
+    assert "評価をやり直して承認を受けてください" in r.stderr
+
+
 def test_llama_plist_change_reloads_only_when_not_serving(tmp_path):
     """F9/F13: a changed plist is applied when the agent is loaded but
     not serving; a serving one is kept with an exact reload hint."""

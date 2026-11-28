@@ -880,6 +880,8 @@ verify_split_runtime
 # A saved local_llm.model names the model that produced local results. Once the
 # installer's server runs another model, the saved name follows it; an unset
 # name or a server of the operator's own (local_llm.url) is left as it is.
+# The name is part of the semantic candidate fingerprint, so a semantic block
+# past legacy or carrying promotion evidence keeps it until the owner re-approves.
 if [ -n "$LLAMA_MODEL_LIVE" ]; then
     _model_sync=0
     "$MCS_PY" - "$REPO" "$LLAMA_MODEL_LIVE" <<'PYMODEL' || _model_sync=$?
@@ -896,13 +898,26 @@ def stale(cfg):
     return (isinstance(local, dict) and local.get("url") is None
             and isinstance(local.get("model"), str) and local["model"] != model)
 
+def approval_bound(cfg):
+    sem = cfg.get("semantic")
+    if sem is None:
+        return False
+    return (not isinstance(sem, dict) or sem.get("fact_source", "legacy") != "legacy"
+            or any(key in sem for key in ("fact_source_gate", "fact_source_evidence",
+                                           "fact_source_approval")))
+
 try:
     # The plain file decides the usual no-op; the verified view decides the edit.
-    if not stale(config_edit._parse(config_edit._snapshot()[0])):
+    plain = config_edit._parse(config_edit._snapshot()[0])
+    if not stale(plain):
         raise SystemExit(0)
+    if approval_bound(plain):
+        raise SystemExit(3)
     cfg = config_edit.read_strict()
     if not stale(cfg):
         raise SystemExit(0)
+    if approval_bound(cfg):
+        raise SystemExit(3)
     _, errors = config_edit.apply({"local_llm.model": model}, expected=cfg, origin="install_runtime")
 except (OSError, ValueError, TypeError, RecursionError):
     raise SystemExit(1) from None
@@ -911,6 +926,7 @@ PYMODEL
     case "$_model_sync" in
         0) ;;
         2) ok "設定の AI モデル名（local_llm.model）を、起動中の $LLAMA_MODEL_LIVE に合わせました" ;;
+        3) warn "設定の AI モデル名（local_llm.model）は、起動中の $LLAMA_MODEL_LIVE と異なりますが変えていません。意味解析の候補の評価・承認（semantic.fact_source）がこのモデル名に結び付いており、変えると承認が外れて意味解析が止まります。モデル名を変えるときは、新しいモデルで評価をやり直して承認を受けてください" ;;
         *) warn "設定の AI モデル名（local_llm.model）を、起動中の $LLAMA_MODEL_LIVE に合わせられませんでした。設定を確認し、mcs_setup.py init の「AIモデル名」に $LLAMA_MODEL_LIVE を指定してください" ;;
     esac
 fi
