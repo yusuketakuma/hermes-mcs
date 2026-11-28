@@ -731,7 +731,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         _note(code)
         return False
 
-    def authorized(reader, live):
+    def authorized(reader, live, until):
         live_key = semantic_jev.api_key()
         live_semantic, problems = semantic_policy.semantic_config(live, key_present=bool(live_key))
         if no_send is not None:
@@ -761,7 +761,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             except (semantic_jev.JevError, ValueError, sqlite3.Error):
                 return refused("skip_condition_unread")
         # Checked in this order, each only after every earlier one held.
-        if patient_context_refresh_state.time.monotonic() >= deadline:
+        if patient_context_refresh_state.time.monotonic() >= until:
             return refused("deadline")
         if not admit():
             return refused("admission")
@@ -791,8 +791,8 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             return refused("assessment_changed")
         return True
 
-    def inputs_current(reader, live):
-        if not authorized(reader, live):
+    def inputs_current(reader, live, until):
+        if not authorized(reader, live, until):
             return False
         if source is None:
             latest, latest_meta = patient_context_refresh_state._latest(reader.db, patient_context_refresh_state.KIND, pid)
@@ -814,21 +814,26 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             return refused("scope_excluded")
         return True
 
-    def current(own_writes=0):
+    def current(own_writes=0, *, received=False):
+        # The deadline stops a new send. A Jev answer already received is
+        # stored within a bounded window after it (the read keeps its own
+        # commit margin before the store's), and only after every other check
+        # below (pause, config, keys, scope, ownership, inputs) still holds.
         nonlocal denied, fence, observed_config
         if denied:
             return False
+        until = deadline + (2 * patient_context_refresh_state.COMMIT_MARGIN if received else 0)
         try:
             live = extract_llm.load_config()
             if not ledger.db.in_transaction:
                 allowed, fence = patient_context_quality_receipts._quality_read(
-                    ledger, deadline, lambda reader: inputs_current(reader, live))
+                    ledger, until, lambda reader: inputs_current(reader, live, until))
                 observed_config = copy.deepcopy(live)
             else:
                 same = fence is not None and extract_llm._same_but_operating_limits(live, observed_config)
                 if fence is not None and not same:
                     _note("config_changed")
-                allowed = same and authorized(ledger, live)
+                allowed = same and authorized(ledger, live, until)
             denied = not (allowed and fence(own_writes))
         except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
             _note(safe_error_code(exc))
@@ -836,8 +841,11 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         return not denied
 
     claim = None
+    def stored_current(own_writes=0):
+        return current(own_writes, received=True)
+
     def guard(stage):
-        if not current(1 if stage == "jev_reserved" else 0):
+        if not current(1 if stage == "jev_reserved" else 0, received=stage == "jev_result"):
             raise semantic_runtime.RuntimeStale(stage)
         if claim is None:
             _note("claim_lost")
@@ -959,7 +967,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             def persist(answers, invalid_ids):
                 if reservation[0] is None:
                     raise ValueError("patient_summary_request_missing")
-                patient_context_quality_receipts._quality_store_answers(ledger, pid, identity, claim, answers, current,
+                patient_context_quality_receipts._quality_store_answers(ledger, pid, identity, claim, answers, stored_current,
                                        scfg["match_threshold"], selected,
                                        reservation=reservation[0], invalid_ids=invalid_ids)
                 return True

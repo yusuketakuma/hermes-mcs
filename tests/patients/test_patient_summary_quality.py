@@ -473,6 +473,8 @@ def quality_owner(runtime, monkeypatch):
                 choice = 'invalid'
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                 'probabilities': {option: float(option == choice) for option in criteria}}
+        if behavior.get('answered'):
+            behavior.pop('answered')()   # runs once, as the answer is on its way back
         return 200, {}, json.dumps({'model': semantic_jev.JEV_MODEL, 'answers': answers,
                                     'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     def make_client(**kwargs):
@@ -498,6 +500,45 @@ def test_cloud_stop_defers_quality_step_and_resume_reevaluates(quality_owner, mo
         led, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
         cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
     assert status == 'pending' and len(sends) == 1
+
+
+@pytest.mark.parametrize('change', ['deadline', 'paused'])
+def test_a_quality_answer_received_as_the_deadline_passes_is_kept_unless_another_check_fails(
+        quality_owner, change):
+    """The Jev quality answer arrives, then the step's deadline passes before it
+    is stored. Only the deadline is lifted for storing it (within the commit
+    margin): the answers are kept and the next step passes without asking
+    again. A pause at the same moment still refuses the store (control)."""
+    import mcs_queries
+    led, clock, cfg, doc, sends, behavior = quality_owner
+    deadline = clock.mono + 600
+
+    def answered():
+        if change == 'deadline':
+            clock.mono = deadline + 1   # the answer is in; the clock passed the deadline
+        else:
+            led.artifact_add(mcs_queries.SEMANTIC_CONTROL_KIND, 'paused', 1)
+
+    behavior['answered'] = answered
+    try:
+        status, _ = patient_context_quality_controller._quality_step(
+            led, 1, cfg, '2026-10-17', doc, deadline, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
+    except semantic_runtime.RuntimeGuardError as error:
+        status = type(error).__name__
+    stored = led.artifacts(patient_context_refresh_state.QUALITY)
+    assert len(sends) == 1
+    if change == 'paused':
+        assert status != 'pending' and not stored
+        return
+    # Fails without the received-answer window: the result guard refused the
+    # answer for the deadline alone and nothing was stored.
+    assert status == 'pending' and len(stored) == 2
+    status, identity = patient_context_quality_controller._quality_step(
+        led, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
+        cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
+    assert status == 'passed' and len(sends) == 1
+    assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
 
 
 def test_every_recorded_quality_gate_is_a_fixed_reportable_code():
