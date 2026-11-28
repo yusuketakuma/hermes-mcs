@@ -54,41 +54,12 @@ def _reservation_ids(led):
     return [json.loads(row["meta"])["reservation_id"] for row in rows(led, "cloud_usage_reserve")]
 
 
-def test_two_length_stops_are_not_sent_a_third_time_and_complete_locally(cloud, monkeypatch):
-    """A v1.3.1 history with two length stops of the same prompt and limit goes local.
-
-    Without the fix the third call sends again (three POSTs) and, at the cap, holds
-    as cloud_unit_unresolved instead of returning the local answer."""
-    led, cfg, job, _ = cloud
-    calls = _length_stops(monkeypatch)
-    with legacy_cloud_routes(), transport.inference_targets("synthetic-generation"):
-        with monkeypatch.context() as old_release:
-            # The history v1.3.1 wrote: it resent a length stop unchanged.
-            old_release.setattr(cloud_policy, "_repeated_length_stop", lambda *args: False)
-            for _ in range(2):
-                with _pass(led, cfg, job) as chat:
-                    transport.set_inference_target(1)
-                    assert chat(PROMPT) is None and transport.last_llm_failure() == "length_stop"
-        assert len(calls) == 2 and calls[0] == calls[1]
-        assert [json.loads(row["meta"])["failure_reason"]
-                for row in rows(led, "cloud_usage_validation_failure")] == ["length_stop"] * 2
-        before, reserved = _costs(led), _reservation_ids(led)
-        local = []
-        with _pass(led, cfg, job, lambda prompt, **kw: local.append(prompt) or LOCAL) as chat:
-            transport.set_inference_target(1)
-            assert chat(PROMPT) == LOCAL
-            assert transport.inference_provider() == "local"
-    assert len(calls) == 2 and local == [PROMPT]
-    assert _reservation_ids(led) == reserved and len(rows(led, "cloud_usage_result")) == 2
-    assert sorted(_superseded(led)) == sorted(reserved)
-    assert _costs(led) == before
-
-
 def test_one_length_stop_is_not_resent_and_a_deferred_switch_stays_local(cloud, monkeypatch):
     """The same prompt and limit are not resent after one length stop, even in the same pass.
 
     A local call that cannot run yet keeps the replacement: the next pass reaches local
-    work again without a send and adopts no paid answer."""
+    work again without a send and adopts no paid answer. Without the fix the second
+    call sends the same prompt again (two POSTs) and returns None."""
     led, cfg, job, _ = cloud
     calls = _length_stops(monkeypatch)
     with legacy_cloud_routes(), transport.inference_targets("synthetic-generation"):
@@ -96,10 +67,13 @@ def test_one_length_stop_is_not_resent_and_a_deferred_switch_stays_local(cloud, 
         with _pass(led, cfg, job, lambda prompt, **kw: local.append(prompt) or LOCAL) as chat:
             transport.set_inference_target(1)
             assert chat(PROMPT) is None and transport.last_llm_failure() == "length_stop"
+            before = _costs(led)
             assert chat(PROMPT) == LOCAL
+            assert transport.inference_provider() == "local"
         assert len(calls) == 1 and local == [PROMPT]
         reserved = _reservation_ids(led)
-        assert _superseded(led) == reserved
+        assert _superseded(led) == reserved and len(rows(led, "cloud_usage_result")) == 1
+        assert _costs(led) == before
 
         def unavailable(prompt, **kw):
             raise semantic_runtime.LLMNotSent("llm_unavailable")
@@ -137,7 +111,10 @@ def test_request_held_at_the_cap_goes_local_after_upgrade(cloud, monkeypatch):
         with _pass(led, cfg, job) as chat:
             transport.set_inference_target(1)
             assert chat(PROMPT) == LOCAL
+            assert transport.inference_provider() == "local"
     assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
+    assert _reservation_ids(led) == reserved
+    assert len(rows(led, "cloud_usage_result")) == cloud_policy.FAILED_SEND_BILLED_LIMIT
     assert sorted(_superseded(led)) == sorted(reserved) and _costs(led) == before
 
 
@@ -168,3 +145,36 @@ def test_capped_request_with_a_usable_paid_answer_of_the_member_is_not_replaced(
                 chat(PROMPT)
     assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
     assert not rows(led, "cloud_usage_disposition")
+
+
+def test_process_job_after_a_cloud_length_stop_completes_facts_locally(cloud, monkeypatch):
+    """The real job: a cloud-only pass ends at a length stop; the next backlog pass, on
+    the closed production route, sends nothing and extracts the facts on this Mac.
+
+    Without the fix the second pass holds the member as cloud_unit_unresolved: the
+    job defers and the local model is never asked."""
+    from semantic_drain import _job_diagnostics, _process_job, runtime_config
+    from semantic_testkit import _PassJev, _llm_v2
+    led, cfg, job, _ = cloud
+    calls = _length_stops(monkeypatch)
+    scfg = runtime_config(cfg)[0]
+    local_prompts = []
+
+    def local(prompt, **kwargs):
+        local_prompts.append(prompt)
+        return _llm_v2(prompt)
+
+    with legacy_cloud_routes():
+        _process_job(led, scfg, job, _PassJev(), local, time.monotonic() + 900, lane="backlog",
+                     diagnostics=_job_diagnostics(), cloud_transport=direct, cloud_only=True)
+    sent = len(calls)
+    assert sent >= 1 and not local_prompts and not rows(led, "cloud_usage_disposition")
+    assert "length_stop" in [json.loads(row["meta"]).get("failure_reason")
+                             for row in rows(led, "cloud_usage_validation_failure")]
+    reserved, before = _reservation_ids(led), _costs(led)
+    status = _process_job(led, scfg, job, _PassJev(), local, time.monotonic() + 900, lane="backlog",
+                          diagnostics=_job_diagnostics(), cloud_transport=direct)
+    assert status != "deferred"
+    assert len(calls) == sent and local_prompts
+    assert _reservation_ids(led) == reserved and _costs(led) == before
+    assert set(_superseded(led)) <= set(reserved) and _superseded(led)

@@ -1249,7 +1249,7 @@ def _validation_failures(ledger, reservation_id, reservation=None):
     return rows
 
 
-def _repeated_length_stop(candidate, previous, result, validation_failures, guard_match):
+def _repeated_length_stop(candidate, previous, validation_failures, guard_match):
     """Whether a semantic answer cut at its output limit would only be asked again unchanged.
 
     The same prompt (proven by its logical fingerprint) under the same output limit
@@ -1258,9 +1258,8 @@ def _repeated_length_stop(candidate, previous, result, validation_failures, guar
     if (candidate.get('route') != 'semantic_backlog' or guard_match != 'logical_equal'
             or previous.get('max_tokens') != candidate.get('max_tokens')):
         return False
-    return (result.get('answer_finish_reason_v1') == 'length'
-            or any(_receipt_meta(row['meta']).get('failure_reason') == 'length_stop'
-                   for row in validation_failures))
+    return any(_receipt_meta(row['meta']).get('failure_reason') == 'length_stop'
+               for row in validation_failures)
 
 
 def _fixed_failure_code(value):
@@ -1476,7 +1475,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             if failed_send and not local_fallback and prompt_verified:
                 failed_sends += 1
                 if (failed_sends < FAILED_SEND_BILLED_LIMIT and not _repeated_length_stop(
-                        candidate, previous, result, validation_failures, guard_match)):
+                        candidate, previous, validation_failures, guard_match)):
                     continue
                 # The resend allowance of this request is used up: further sends
                 # are refused, and a caller with local work may replace it.
