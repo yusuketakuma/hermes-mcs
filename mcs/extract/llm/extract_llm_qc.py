@@ -330,8 +330,8 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None) -
     an artifact of the probed kind for the message, so a missing guard row
     already decides it. The quality-retry subquery has no body-length
     guard: its completeness arm applies to short bodies too, so a short
-    settled message reads its current artifact once more, as the
-    missing-extraction and qc_fix clauses already do.
+    settled message reads its current artifact twice (the missing-extraction
+    clause and this subquery) where it used to read it once.
     The qc_fix test runs after the settle test, which is false for most
     of a mature corpus. Boolean results are identical to the unguarded
     composition (tests/extract/llm/test_stab_pending_pred.py).

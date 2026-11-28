@@ -186,8 +186,9 @@ def test_failed_completeness_retry_keeps_prior_with_mark_once(tmp_path, monkeypa
         _prior(db)
         # An unusable answer: the retry fails and must still settle.
         calls = _stub_model(monkeypatch, answer={})
-        extract_llm.run_pending(db, limit=1, budget_s=300)
-        assert calls
+        first = extract_llm.run_pending(db, limit=1, budget_s=300)
+        # The failed-extraction branch, not the keep-the-better-prior one.
+        assert calls and first["failed"] == 1, first
         retried = [row for row in db.artifacts("extract_llm", message_id=1)
                    if json.loads(row["meta"]).get("thin_retried") is True]
         # Fails without the completeness arm: no retry runs, so no row carries the mark.
