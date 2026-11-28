@@ -745,6 +745,35 @@ def _alert_reasons(obs: dict) -> list:
     return [r for r in obs.get("state_reasons") or [] if r.split(":")[0] != "code_changed"]
 
 
+def _first_write_wait(state: dict, obs: dict, now: float, deadline: int, *,
+                      unreadable: bool) -> str | None:
+    """Whether a never-written health.json is held ("hold"), now due ("due"), or neither (None).
+
+    A new install has no producer output until its first run ends, so its
+    absence waits one freshness deadline from the first observation, as
+    health_report's watcher_health does for this watcher's own status. A file
+    once seen (health_seen, or a pre-marker state with a recorded verdict), an
+    unreadable state, or a current cause other than the unverified delivery
+    probe (itself only missing evidence) alerts at once."""
+    if obs["status"] != "missing":
+        state["health_seen"] = True
+        state.pop("health_absent_since", None)
+        return None
+    since = state.pop("health_absent_since", None)
+    started = finite_number(since) and 0 <= since <= now
+    last = state.get("last")
+    if (unreadable or state.get("health_seen") is True
+            or any(r != _DELIVERY_UNVERIFIED for r in obs.get("state_reasons") or [])
+            or not started and isinstance(last, dict) and last):
+        return None
+    if not started:
+        since = now
+    if now - since >= deadline:
+        return "due"            # the wait ends once: later ticks follow the normal dedup
+    state["health_absent_since"] = since
+    return "hold"
+
+
 def _streak(state: dict, obs: dict, *, fresh=()) -> tuple[dict | None, bool]:
     """(streak block to persist, whether it can be trusted for holding an alert back).
 
@@ -969,7 +998,8 @@ def evaluate(home: str = HOME, now: float | None = None,
         (transition and not reflap) or realert or new_reason)
     streak, trusted = _streak(state, obs,
                                fresh=_DELIVERY_UNRESOLVED if delivery_scope_changed else ())
-    trusted = trusted and not _state_unreadable(state_path)
+    unreadable = _state_unreadable(state_path)
+    trusted = trusted and not unreadable
     bases = {r.split(":")[0] for r in reasons}
     transient_only = (obs["status"] == "degraded" and bool(bases)
                       and bases <= TRANSIENT_REASONS
@@ -982,6 +1012,11 @@ def evaluate(home: str = HOME, now: float | None = None,
         elif state.get("held_episode") is True:
             alert = True                    # the held episode reaches the threshold
     state["held_episode"] = held
+    first_write = _first_write_wait(state, obs, now, deadline, unreadable=unreadable)
+    if first_write == "hold":
+        held, alert = True, False
+    elif first_write == "due":
+        alert = True                        # the held absence reaches its deadline
     if streak is not None:
         state["streak"] = streak
     else:
