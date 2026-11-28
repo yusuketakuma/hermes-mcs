@@ -366,14 +366,19 @@ class LedgerCaptureMixin:
 
     def _filter_notify_age(self, ids: list, now: float,
                            max_age_s: float | None) -> list:
-        """Drop ids posted more than max_age_s ago from the candidate
-        set — bulk-added patients surface as 'unread' carrying
-        months-old history; those are imported and consumed, never
-        announced. NULL/unparseable posted_at cannot be proven old, so
-        it is kept. Stale ids are marked notified in the SAME commit so
-        a later fetch reporting them unread cannot resurrect them.
-        Shared by every notify path (unread, backfill, reply_job) —
-        an old post is equally stale no matter which fetch saw it.
+        """Drop candidates posted more than max_age_s ago and mark them notified.
+
+        A bulk-added patient can surface as 'unread' carrying months-old
+        history; those posts are stored and analysed, never announced.
+        A newly recognised group's pre-join and undated posts were
+        already removed as initial history (initial_import_state) before
+        this runs, so an undated post here (posted_at_ts NULL or 0)
+        belongs to an established group and cannot be proven old: it is
+        kept. Stale ids are marked notified (notify_age_excluded) in the
+        SAME commit so a later fetch reporting them unread cannot
+        resurrect them. The save transaction applies it to every notify
+        path (unread, backfill, reply_job, late arrivals) — an old post
+        is equally stale no matter which fetch saw it.
         Caller holds `with self.db`."""
         if not ids or max_age_s is None:
             return ids
