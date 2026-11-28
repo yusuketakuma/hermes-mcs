@@ -18,6 +18,7 @@ import semantic_due_selection
 import semantic_jev
 import semantic_policy
 import semantic_qc
+import semantic_runtime
 import writer_lock
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_testkit import _FakeJev, _cfg, _ledger, _llm, _message, _patient
@@ -772,6 +773,71 @@ def test_a_guard_refusing_the_next_qc_chunk_keeps_the_answer_already_received(tm
         assert len(posts) == len(set(asked)) == len(asked) == 4
         job, kinds = _qc_state(db)
         assert job[0] == "done" and kinds == {"extract_qc"}
+    finally:
+        db.close()
+
+
+def _primary_assessments(db):
+    rows = db.db.execute("SELECT content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id",
+                         (semantic_policy.KIND_ASSESS,)).fetchall()
+    return [(sorted(json.loads(row[0])["verdicts"]), json.loads(row[1])["technical_status"])
+            for row in rows if json.loads(row[1]).get("fact_id") is None]
+
+
+@pytest.mark.parametrize("stop", ["send_cutoff", "reservation_wait"])
+def test_a_deadline_stopping_the_next_assessment_chunk_keeps_the_answer_already_received(
+        tmp_path, monkeypatch, stop):
+    """One proposition per request: the first answer arrives, then only the job's
+    time stops the second send (the next 20 s attempt no longer fits the 45 s job,
+    or its reservation waited past the deadline). That answer is kept on a pending
+    assessment row and the next run asks only the other propositions."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        propositions = set(semantic_jev.active_propositions(semantic_policy.semantic_config(cfg)[0]))
+        posts, waited = [], []
+
+        def answered():
+            clock[0] += 30   # 30 s + a 20 s attempt overrun the 45 s job budget
+
+        post = _jev_post(posts, after_first=answered if stop == "send_cutoff" else None)
+        if stop == "reservation_wait":
+            reserver = semantic_runtime.usage_reserver
+
+            def slow_reserver(*args, **kwargs):
+                reserve = reserver(*args, **kwargs)
+
+                def waiting(body, timeout):
+                    reservation = reserve(body, timeout)
+                    if posts and not waited:
+                        waited.append(True)
+                        clock[0] += 50   # the write lock came back past the job deadline
+                    return reservation
+                return waiting
+
+            monkeypatch.setattr(semantic_runtime, "usage_reserver", slow_reserver)
+
+        def run():
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm, lane="backlog", max_jobs=8)
+
+        out = run()
+        # a pass that kept an answer progressed: a send cutoff charges no attempt
+        assert [m["status"] for m in out["job_metrics"]] == [
+            "deferred_short" if stop == "send_cutoff" else "retry"]
+        assert _job_row(db) == ("pending", 0 if stop == "send_cutoff" else 1)
+        assert len(posts) == 1 and set(posts[0]) <= propositions
+        assert _primary_assessments(db) == [(posts[0], "pending")]
+
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET next_try=0")
+        run()
+        asked = [q for sent in posts for q in sent if q in propositions]
+        assert sorted(asked) == sorted(propositions)   # the first one is not sent again
+        assert _primary_assessments(db)[1] == (sorted(propositions), "complete")
     finally:
         db.close()
 

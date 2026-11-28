@@ -99,12 +99,14 @@ def _carry_assessment(ledger, scfg, bundle, pid, mid, fp, policy, rows, guard):
 
 
 def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
-                   prev, deadline, *, diagnostics: dict):
+                   prev, deadline, *, diagnostics: dict, guard=None):
     """Primary Jev proposition assessment of one target, durably recorded.
 
     Returns (verdicts, flag): verdicts is None when no answer arrived (the
     wait/error row is recorded once per status change); flag is the
-    _jev_fail_flag of a raised JevError, else None."""
+    _jev_fail_flag of a raised JevError, else None. A deadline stop of the
+    next chunk keeps the answers already received once ``guard`` passes
+    (without a guard nothing is kept) and is re-raised."""
     flag = None
     state = jev_state(bundle, mid)
     meta_base = _assessment_meta(scfg, bundle, mid, fp, policy)
@@ -138,28 +140,40 @@ def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
         if not qs:
             _why(diagnostics, "assess_partial_invalid")
             return None, "hard"
+        stopped = deadline_stop = None
         try:
             out = jev.evaluate_chunked(
                 jev_client, state, qs, deadline,
                 scfg["max_questions_per_request"])
             answers = out["answers"]
+        except runtime.RuntimeBudget as e:
+            # Only the deadline stopped the next send (a pause, config, owner
+            # or source stop is another error): the answers earlier chunks
+            # received are kept below, so the next pass asks only the rest.
+            meta_base["error_kind"] = "budget_short"
+            stopped = deadline_stop = e
         except jev.JevError as e:
             meta_base["technical_status"] = (
                 "retry_wait" if e.retryable else "error")
             meta_base["error_kind"] = e.kind
             flag = _jev_fail_flag(e)
+            stopped = e
+        if stopped is not None:
             try:
-                if hasattr(e, "partial_answers"):
-                    new = semantic_store._partial_assessment(e.partial_answers, scfg)
+                if hasattr(stopped, "partial_answers"):
+                    new = semantic_store._partial_assessment(stopped.partial_answers, scfg)
                     if set(new) - set(qs) or set(new) & set(old):
                         raise ValueError("semantic_partial_assessment_conflict")
                     partial = {**old, **new}
-                    e.partial_verdicts = partial
+                    stopped.partial_verdicts = partial
             except (ValueError, TypeError):
-                e.partial_invalid = True
+                stopped.partial_invalid = True
                 _why(diagnostics, "assess_partial_invalid")
                 return None, "hard"
-            _why(diagnostics, f"assess_jev_{flag}")
+            if deadline_stop is None:
+                _why(diagnostics, f"assess_jev_{flag}")
+            elif partial == old or guard is None:
+                raise deadline_stop   # nothing new (or checkable) to keep: defer as before
     meta_base["jev_requests"] = (
         jev_client.requests_made - req0) if jev_client else 0
     if answers is None:
@@ -174,13 +188,20 @@ def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
                 prev["meta"].get("error_kind"), prev["content"].get("verdicts")) != (
                 meta_base["technical_status"],
                 meta_base.get("error_kind"), partial):
-            ledger.artifact_add(
-                KIND_ASSESS,
-                json.dumps({"target_message_id": mid,
-                            "verdicts": partial},
-                           ensure_ascii=False),
-                project_id=pid, message_id=mid,
-                model=jev.model_in_use(scfg), meta=meta_base)
+            with ledger.db:
+                if deadline_stop is not None:
+                    # received answers outlive the deadline, never a pause,
+                    # config, owner or source change: those raise here
+                    guard("jev_result")
+                ledger.artifact_add_tx(
+                    KIND_ASSESS,
+                    json.dumps({"target_message_id": mid,
+                                "verdicts": partial},
+                               ensure_ascii=False),
+                    project_id=pid, message_id=mid,
+                    model=jev.model_in_use(scfg), meta=meta_base)
+        if deadline_stop is not None:
+            raise deadline_stop
         return None, flag
     target_verdicts = {k: {"noul": a["noul"],
                            "verdict": jev.verdict_for(
@@ -573,7 +594,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                 break
             target_verdicts, flag = _assess_target(
                 ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
-                prev, deadline, diagnostics=diagnostics)
+                prev, deadline, diagnostics=diagnostics, guard=guard)
             if target_verdicts is None:
                 error = getattr(jev_client, "last_error", None)
                 reason = semantic_audit.jev_skip_reason(error)
