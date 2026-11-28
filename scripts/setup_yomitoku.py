@@ -38,7 +38,8 @@ def setup(root: Path, repo: Path, *, packages_only=False):
         env.pop(name, None)
     env["HF_HOME"] = str(hf_home(Path(mcs_util.HOME) / "data"))
     if not python.exists():
-        if venv.exists() and not creating.is_file():
+        # An empty directory holds nothing to preserve (e.g. killed between mkdir and touch).
+        if venv.exists() and not creating.is_file() and (not venv.is_dir() or any(venv.iterdir())):
             raise ValueError(f'{venv} exists without a Python and was not created by this installer; '
                              'move it aside (keep it until its contents are checked) and retry')
         uv = shutil.which('uv')

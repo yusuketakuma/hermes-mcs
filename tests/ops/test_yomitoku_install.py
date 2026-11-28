@@ -173,6 +173,17 @@ def test_interrupted_environment_creation_is_resumed(monkeypatch, tmp_path):
     assert not (venv / '.mcs-ocr-creating').exists()
 
 
+def test_empty_environment_left_before_marker_is_resumed(monkeypatch, tmp_path):
+    calls = fake_runtime(monkeypatch, tmp_path)
+    venv = tmp_path / 'ocr-venv'
+    # Interrupted between creating the directory and writing the creation marker.
+    venv.mkdir()
+    # Without the empty-directory rule this raised ValueError and stopped every later install.
+    setup_yomitoku.setup(tmp_path, REPO)
+    assert calls[0][1] == 'venv'
+    assert (venv / '.mcs-ocr-requirements').is_file()
+
+
 @pytest.mark.parametrize('changed', ['deployment/requirements-ocr.txt', 'deployment/requirements-ocr.lock',
                                      'mcs/extract/ocr_model_contract.py'])
 @pytest.mark.parametrize('opted_in', [False, True])
