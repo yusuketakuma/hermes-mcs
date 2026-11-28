@@ -997,6 +997,52 @@ def test_a_relation_reservation_waiting_past_the_deadline_keeps_the_audited_resu
         db.close()
 
 
+def test_a_medication_detail_answer_arriving_past_the_stage_deadline_is_kept(tmp_path, monkeypatch):
+    """Real run_due and JevClient, one detail question per request. The first
+    medication detail answer arrives after the detail stage's deadline (42 s of
+    the 45 s job): it is stored, the next send stops, and the next run never
+    asks that dimension again."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        posts, late = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            reply = answer(body, timeout)
+            if set(body["questions"]) <= set(semantic_jev.MED_DETAIL_QUESTIONS) and not late:
+                late.append(True)
+                clock[0] += 42   # past the detail stage's deadline (job deadline - 5)
+            return reply
+
+        def run():
+            late.clear()
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm, lane="backlog", max_jobs=8)
+
+        def details_sent():
+            return [q for sent in posts for q in sent if q in semantic_jev.MED_DETAIL_QUESTIONS]
+
+        run()
+        first = details_sent()
+        assert len(first) == 1
+        stored = [json.loads(row[0])["dimension"] for row in db.db.execute(
+            "SELECT meta FROM artifacts WHERE kind=? AND json_extract(meta,'$.dimension') IS NOT NULL",
+            (semantic_policy.KIND_ASSESS,))]
+        # Fails while the answer was dropped as medication_detail_deadline after it arrived.
+        assert stored == first
+        run()
+        asked = details_sent()
+        assert len(asked) == 2 and len(set(asked)) == 2   # the first dimension is not sent again
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""

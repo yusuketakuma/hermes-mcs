@@ -317,9 +317,8 @@ def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
                     finding["kind"] = error.kind
                 findings.append(finding)
                 return _result(details, findings, False, "technical")
-            if deadline is not None and time.monotonic() > deadline:
-                _append_finding(findings, "medication_detail_deadline", fact_id, next(iter(part)))
-                return _result(details, findings, False, "deadline")
+            # The deadline stops the next send above, never an answer already
+            # received: the client's result guard has checked everything else.
             received = response.get("answers") if isinstance(response, dict) else None
             received = received if isinstance(received, dict) else {}
             for dimension in part:
