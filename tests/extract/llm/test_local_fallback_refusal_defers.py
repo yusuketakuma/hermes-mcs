@@ -2,11 +2,14 @@
 from contextlib import nullcontext
 import json
 
+import pytest
+
 import cloud_backlog
 import cloud_inference
 import extract_llm as worker
 import extract_llm_prepare
 import extract_llm_runner
+import inference_dependency_loss as dependency_loss
 from anthropic_client import AnthropicClient
 from test_anthropic_runtime import old, routed as routed, _use_real_cloud_accounting
 from test_cloud_response_recovery import legacy_cloud_routes
@@ -64,3 +67,91 @@ def test_cloud_fallback_code_is_observed_without_free_text():
             "class": "CloudFallback", "error_code": "cloud_local_context_unavailable"}
     assert cloud_backlog._exception_observation(
         cloud_inference.CloudFallback("synthetic provider text")) == {"class": "CloudFallback"}
+
+
+def _claims(ledger):
+    return [dict(row) for row in ledger.db.execute(
+        "SELECT * FROM fetch_jobs WHERE kind='extract_claim' ORDER BY message_id")]
+
+
+def _closed_attempts(ledger):
+    return [json.loads(row["content"])["state"] for row in ledger.artifacts(worker.CLOUD_ATTEMPT_KIND)]
+
+
+def _cloud_then_refused_local_switch(monkeypatch, code, local_reason=None):
+    """The cloud attempt ends with ``code``; the local re-prepare then returns
+    nothing, recording ``local_reason`` or (None) no refusal at all, as a
+    flagged row whose QC audit was cleaned does."""
+    switches, local = [], []
+    prepare = extract_llm_prepare._prepare_jobs
+
+    def refuse_local(ledger, rows, *args, blocked_reasons=None, **kwargs):
+        if kwargs.get("allow_cloud") is False:      # the local re-prepare after the cloud attempt
+            switches.append(rows[0]["message_id"])
+            if local_reason is None:
+                return [], 0, 0
+            blocked_reasons[local_reason] = 1
+            return [], 0, 1
+        return prepare(ledger, rows, *args, blocked_reasons=blocked_reasons, **kwargs)
+
+    monkeypatch.setattr(extract_llm_runner, "_prepare_jobs", refuse_local)
+
+    def infer(_body, **kwargs):
+        provider = kwargs.get("provider")
+        if provider is None:
+            local.append(True)
+            return {}
+        if code != "cloud_send_blocked":
+            # A settled paid answer: its reservation and result are recorded.
+            provider("synthetic complete request", deadline=kwargs["deadline"], max_tokens=100)
+        raise cloud_inference.CloudFallback(code)
+
+    monkeypatch.setattr(worker, "llm_extract", infer)
+    monkeypatch.setattr(extract_llm_runner, "llm_extract", worker.llm_extract)
+    return switches, local
+
+
+@pytest.mark.parametrize("code", ["cloud_send_blocked", "cloud_invalid_response"])
+def test_an_empty_local_switch_keeps_the_cloud_outcome_without_a_long_hold(routed, monkeypatch, code):
+    """#416 review: an empty re-prepare of unknown cause is not input-stable.
+    The cloud code is reported as is, an ended paid attempt is still closed,
+    and a time-varying block is retried on the next pass."""
+    ledger, _cfg, calls, _, _ = routed
+    old(ledger)
+    switches, local = _cloud_then_refused_local_switch(monkeypatch, code)
+    with legacy_cloud_routes():
+        first = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert switches == [1] and not local
+    assert len(calls) == (0 if code == "cloud_send_blocked" else 1)
+    assert first["deferred"] == 1 and first["defer_reasons"] == {"cloud_fallback": 1}
+    # Before the fix the code was overwritten with cloud_local_context_unavailable.
+    assert first["fallback_codes"] == {code: 1}
+    assert _closed_attempts(ledger) == (["closed"] if code == "cloud_invalid_response" else [])
+    now = worker.time.time()
+    assert all(row["next_try"] < now + extract_llm_runner.REVIVE_COOLDOWN_S - 120 for row in _claims(ledger))
+    if code == "cloud_send_blocked":
+        with legacy_cloud_routes():
+            second = worker.run_pending(ledger, limit=1, budget_s=180)
+        assert switches == [1, 1] and second["defer_reasons"] == {"cloud_fallback": 1}
+
+
+def test_a_refused_local_switch_closes_the_cloud_attempt_and_holds_for_its_own_reason(routed, monkeypatch):
+    """#416 review: the cloud outcome and the local refusal stay apart. The
+    ended paid attempt is closed, the cloud code is counted, and only the
+    recorded input-stable local refusal gives the source-bound long hold."""
+    ledger, _cfg, calls, _, _ = routed
+    old(ledger)
+    switches, local = _cloud_then_refused_local_switch(
+        monkeypatch, "cloud_invalid_response", local_reason="prepare_context_prepare_snapshot_invalid")
+    with legacy_cloud_routes():
+        report = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert switches == [1] and not local and len(calls) == 1
+    assert report["deferred"] == 1
+    assert report["defer_reasons"] == {"prepare_context_prepare_snapshot_invalid": 1}
+    assert report["fallback_codes"] == {"cloud_invalid_response": 1}
+    # The local refusal used to replace the cloud reason, so the attempt stayed open.
+    assert _closed_attempts(ledger) == ["closed"]
+    held, = _claims(ledger)
+    now = worker.time.time()
+    assert held["next_try"] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
+    assert json.loads(held["payload"])["binding"] == dependency_loss.source_binding(ledger.db, 1, 1)

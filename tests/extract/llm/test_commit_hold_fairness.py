@@ -257,3 +257,90 @@ def test_send_blocked_fallback_defers_without_input_stable_hold(routed, monkeypa
     assert second['deferred'] == 1 and second['defer_reasons'] == {'cloud_fallback': 1}
     assert len([row for row in claim_rows(led)
                 if row['next_try'] >= now + cooldown - 120]) == 0
+
+
+def _local_backend(monkeypatch):
+    monkeypatch.setattr(worker, '_probe_format', lambda **kwargs: 'plain')
+    monkeypatch.setattr(extract_llm_runner, '_probe_format', worker._probe_format)
+    monkeypatch.setattr(worker, '_llm_up', lambda **kwargs: True)
+    monkeypatch.setattr(extract_llm_runner, '_llm_up', worker._llm_up)
+
+    def local_chat(prompt, **kwargs):
+        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'symptoms': []}, ensure_ascii=False)}
+
+    monkeypatch.setattr(worker.local_llm, 'chat', local_chat)
+    monkeypatch.setattr(worker.local_llm, 'admitted_chat', lambda _client, prompt, **kwargs: local_chat(prompt, **kwargs))
+
+
+@pytest.mark.parametrize('change', ['none', 'body', 'sender'])
+def test_input_stable_hold_lasts_only_while_the_source_binding_is_unchanged(routed, monkeypatch, change):
+    """#416: a sender-only change (same body hash) re-selects an input-stable
+    head at once, like a body change; an unchanged source keeps waiting."""
+    import extraction_context
+    ledger, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    real_prepare = extraction_context.prepare
+    head_bindings = []
+
+    def reject_head(ledger_arg, target, *args, **kwargs):
+        if target['message_id'] == 2:
+            head_bindings.append(target['_source_binding'])
+            raise ValueError('context_snapshot_invalid')
+        return real_prepare(ledger_arg, target, *args, **kwargs)
+
+    monkeypatch.setattr(extraction_context, 'prepare', reject_head)
+    _local_backend(monkeypatch)
+    first = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert first['done'] == 1 and first['deferred'] == 1
+    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_invalid': 1}
+    held, = claim_rows(ledger)
+    now = worker.time.time()
+    assert held['message_id'] == 2 and held['next_try'] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
+    # The hold records the claim-time source binding it is valid for.
+    assert json.loads(held['payload'])['binding'] == head_bindings[0]
+    with ledger.db:
+        if change == 'body':
+            ledger.db.execute("UPDATE messages SET content_hash=printf('%064x', message_id + 99) WHERE message_id=2")
+        elif change == 'sender':
+            ledger.db.execute('UPDATE messages SET sender_id=sender_id + 1 WHERE message_id=2')
+    second = worker.run_pending(ledger, limit=1, budget_s=180)
+    if change == 'none':
+        assert len(head_bindings) == 1 and second['deferred'] == 0
+        assert claim_rows(ledger) == [held]
+    else:
+        # Without the binding the sender change kept the long hold (hash only).
+        assert len(head_bindings) == 2 and head_bindings[1] != head_bindings[0]
+        assert second['defer_reasons'] == {'prepare_context_prepare_snapshot_invalid': 1}
+        rebound, = claim_rows(ledger)
+        assert json.loads(rebound['payload'])['binding'] == head_bindings[1]
+
+
+@pytest.mark.parametrize('changed', [False, True])
+@pytest.mark.parametrize('kind', ['live', 'held', 'bound', 'held_bound'])
+def test_only_an_input_bound_wait_yields_to_a_changed_source(tmp_path, kind, changed):
+    """#416: a changed sender under the same body hash replaces only a wait
+    bound to the source binding; a live lease and an unbound hold (such as a
+    paid-unknown unit's) keep their owner CAS."""
+    ledger = _ledger(tmp_path)
+    try:
+        ledger.save_messages([_message(body='完全合成の対象本文')])
+        row = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
+        lease = worker._claim(ledger, row, 3600, input_bound=kind == 'bound')
+        assert lease is not None
+        if kind in ('held', 'held_bound'):
+            row['_commit_hold'] = extract_llm_runner.REVIVE_COOLDOWN_S
+            row['_hold_input_bound'] = kind == 'held_bound'
+            worker._release(ledger, row, lease)
+        before, = claim_rows(ledger)
+        assert ('binding' in json.loads(before['payload'])) == (kind in ('bound', 'held_bound'))
+        if changed:
+            with ledger.db:
+                ledger.db.execute('UPDATE messages SET sender_id=sender_id + 1 WHERE message_id=1')
+        again = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
+        replaced = worker._claim(ledger, again) is not None
+        assert replaced == (changed and kind in ('bound', 'held_bound'))
+        if not replaced:
+            assert claim_rows(ledger) == [before]
+    finally:
+        ledger.close()

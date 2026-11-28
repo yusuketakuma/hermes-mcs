@@ -235,8 +235,8 @@ def _prepare_hold_s(ledger, row, reasons):
     if any(reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS for reason in reasons):
         # A rejection whose result cannot change while the input stays the same
         # must not re-head the queue every pass. The claim payload binds the
-        # input hash, so a changed source or owner is re-selected without
-        # waiting out the hold.
+        # source binding (_claim input_bound), so a changed source is
+        # re-selected without waiting out the hold.
         return REVIVE_COOLDOWN_S
     if "prepare_context_load_superseded" in reasons:
         if row.get("_superseded_local"):
@@ -556,7 +556,8 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                 # This CAS is a finite preparation wait, not a sent/failed unit.
                 # Never replace another owner's active claim or discard proof.
                 _claim(ledger, refused_row, _PREPARE_HOLD_S,
-                       lease_for=lambda led, row=refused_row, why=(reason,): _prepare_hold_s(led, row, why))
+                       lease_for=lambda led, row=refused_row, why=(reason,): _prepare_hold_s(led, row, why),
+                       input_bound=reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS)
         if jobs or not any(reason in cloud_backlog._PREPARE_CONTEXT_REJECTION_CODES
                            or reason in cloud_backlog._HOLD_DEFER_REASONS
                            for _, reason in refused) or time.monotonic() >= deadline:
@@ -683,6 +684,7 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
         _CALL_NOTES.transport_at = r["_transport_at"] = None
         _CALL_NOTES.defer_reason = r["_defer_reason"] = None
         _CALL_NOTES.fallback_code = r["_fallback_code"] = None
+        _CALL_NOTES.local_reason = r["_local_reason"] = None
         r.pop("_quality_hold", None)
         if time.monotonic() > deadline:
             r["_defer_reason"] = "deadline"
@@ -698,6 +700,7 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
             r["_transport_at"] = getattr(_CALL_NOTES, "transport_at", None)
             r["_defer_reason"] = getattr(_CALL_NOTES, "defer_reason", None)
             r["_fallback_code"] = getattr(_CALL_NOTES, "fallback_code", None)
+            r["_local_reason"] = getattr(_CALL_NOTES, "local_reason", None)
 
     def _extract_call(r, ctx, saved, hints, qc, index, meta, chunks_out):
         provider = None
@@ -807,15 +810,16 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                     return local_ctx, local_saved
                 try:
                     ctx, saved = _owner_call(reset_local)
-                except cloud_inference.CloudFallback as local_error:
+                except cloud_inference.CloudFallback:
                     # A refused local context (e.g. a held financial candidate)
-                    # defers this row; it must not abort the whole pass. When no
-                    # prepare refusal was recorded at all, the operative cause of
-                    # this defer is the failed local switch itself, not the cloud
-                    # failure the row fell back from.
-                    _CALL_NOTES.defer_reason = next(iter(local_blocked), "cloud_fallback")
-                    if not local_blocked and str(local_error) == "cloud_local_context_unavailable":
-                        _CALL_NOTES.fallback_code = "cloud_local_context_unavailable"
+                    # defers this row; it must not abort the whole pass. The
+                    # cloud attempt keeps its own outcome (fallback_code decides
+                    # whether it ended); the local re-prepare's recorded refusal
+                    # is kept apart and alone may make the defer input-stable.
+                    # An empty re-prepare without a recorded refusal has no known
+                    # cause (e.g. its QC audit was cleaned) and is not one.
+                    _CALL_NOTES.defer_reason = "cloud_fallback"
+                    _CALL_NOTES.local_reason = next(iter(local_blocked), None)
                     return _DEFERRED
                 chunks_out.clear()
                 meta.clear()
@@ -1045,32 +1049,32 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                     if held and not _current(ledger, r["message_id"], r["content_hash"]):
                         _fail(ledger, r, r["attempts"], lease=lease)
             if d is _DEFERRED:
+                # A refused local switch defers for its recorded local refusal;
+                # the cloud reason and code stay on the row for the attempt close.
+                hold_reason = r.get("_local_reason") or r.get("_defer_reason")
                 if r.pop("_quality_hold", False) is True:
                     # Reuse the exact source/owner/lease CAS wait in _release;
                     # an unverified resident unit must also yield to later rows.
                     r["_commit_hold"] = True
-                elif not cloud_only and (
-                        r.get("_defer_reason") in cloud_backlog._INPUT_STABLE_DEFER_REASONS
-                        or (r.get("_defer_reason") == "cloud_fallback"
-                            and r.get("_fallback_code") in cloud_backlog._INPUT_STABLE_FALLBACK_CODES)):
+                elif not cloud_only and hold_reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS:
                     # An input-stable rejection cannot produce a different result
                     # while the input stays the same; the bounded commit hold keeps
-                    # the row off the head of the queue and releases by itself when
-                    # the source or owner changes. A cloud fallback is input-stable
-                    # only when its fixed code is: a budget, window or circuit block
-                    # clears with time, so its rows must be retried on the normal
-                    # cadence instead of waiting out a long hold.
+                    # the row off the head of the queue and, bound to the source
+                    # binding, releases at the next selection once the source
+                    # changes. No cloud fallback code is input-stable by itself
+                    # (cloud_backlog._FALLBACK_CODES), so a fallback holds long only
+                    # through such a recorded local refusal.
                     r["_commit_hold"] = REVIVE_COOLDOWN_S
-                elif not cloud_only and r.get("_defer_reason") in ("cloud_unit_unresolved", "cloud_guard"):
+                    r["_hold_input_bound"] = True
+                elif not cloud_only and hold_reason in ("cloud_unit_unresolved", "cloud_guard"):
                     r["_commit_hold"] = True
                 deferred += 1
-                _defer_note(r.get("_defer_reason") or "other")
+                _defer_note(hold_reason or "other")
                 # Keep the existing finite claim for an unresolved paid unit;
                 # repeated refusals must not monopolize a single-job cloud pass.
                 # An unverifiable unit whose refusal basis was just proven keeps a long
                 # bounded claim through _release's commit_hold CAS, so the next pass sees
                 # the tail; a provably changed source or owner still releases immediately.
-                hold_reason = r.get("_defer_reason")
                 if (cloud_only or r.get("_cloud_owned")) and (
                         hold_reason in cloud_backlog._HOLD_DEFER_REASONS
                         or hold_reason == "prepare_context_load_superseded"):

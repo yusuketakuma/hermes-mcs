@@ -257,6 +257,11 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    f"SELECT 1 FROM artifacts a WHERE a.kind='{KIND}' AND a.message_id=m.message_id "
                    + current_extract_pred() + f" AND json_extract({json_or_null('a.meta')},'$.extract_version')={EXTRACT_VERSION})))")
         pending = f"({pending}) AND NOT EXISTS ({_hold_sql()})"
+    # A wait hold that recorded its source binding (an input-stable refusal)
+    # lasts only while that binding is current: a changed sender, revision or
+    # other source field re-selects the row even when the body hash is equal.
+    # Live leases and paid-unknown holds carry no binding and keep the hash rule.
+    inference_dependency_loss.register_source_binding_sql(db)
     return f"""
       SELECT m.message_id, m.project_id, {inference_dependency_loss.SOURCE_BINDING_COLUMNS},
              ({_qc_flagged_sql()}) AS qc_src,
@@ -277,6 +282,11 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                                    AND json_extract(claim.payload,'$.hash') IS NOT NULL
                                    AND m.content_hash IS NOT NULL
                               THEN json_extract(claim.payload,'$.hash') IS m.content_hash
+                              ELSE 1 END
+                          AND CASE WHEN json_valid(claim.payload)
+                                   AND json_extract(claim.payload,'$.binding') IS NOT NULL
+                              THEN json_extract(claim.payload,'$.binding')
+                                   IS {inference_dependency_loss.SOURCE_BINDING_SQL}
                               ELSE 1 END)
         AND ({_retry_budget_sql()})
         AND ({pending})

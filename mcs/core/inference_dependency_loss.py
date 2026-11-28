@@ -47,6 +47,27 @@ def source_binding_from_row(row):
     return _digest([values, revision])
 
 
+# The same occurrence fence computed in SQL over an outer ``messages m``, for
+# filters that must compare it before a LIMIT (register_source_binding_sql).
+SOURCE_BINDING_SQL = ('mcs_source_binding(' + ','.join('m.' + field for field in _SOURCE_FIELDS)
+                      + ',(SELECT COALESCE(MAX(seq),1) FROM message_revisions '
+                        'WHERE message_id=m.message_id))')
+
+
+def _sql_source_binding(*values):
+    return source_binding_from_row(dict(zip((*_SOURCE_FIELDS, '_source_revision'), values)))
+
+
+def register_source_binding_sql(db):
+    """Register SOURCE_BINDING_SQL's function once on a borrowed connection without changing its transaction."""
+    try:
+        db.execute('SELECT mcs_source_binding(' + ','.join(['NULL'] * (len(_SOURCE_FIELDS) + 1)) + ')').fetchone()
+    except sqlite3.OperationalError as error:
+        if 'no such function: mcs_source_binding' not in str(error):
+            raise
+        db.create_function('mcs_source_binding', len(_SOURCE_FIELDS) + 1, _sql_source_binding, deterministic=True)
+
+
 def source_binding(db, pid, mid, *, source_key=None):
     """Read the occurrence fence, distinct from body hash (including observed ABA)."""
     if source_key is not None:
