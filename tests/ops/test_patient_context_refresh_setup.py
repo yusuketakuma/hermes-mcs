@@ -556,7 +556,7 @@ def test_a_count_too_long_for_one_unit_finishes_over_later_units(stored_ledger, 
     codes = []
     for _ in range(60):
         # each unit leaves the count only a few seconds before its commit margin
-        deadline = clock.mono + patient_context_refresh_state.COMMIT_MARGIN + 8
+        deadline = clock.mono + patient_context_refresh_state.COMMIT_MARGIN + 20
         codes.append(patient_context_refresh.record_status(stored_ledger, {}, deadline=deadline))
         if codes[-1] == 'recorded':
             break
@@ -568,6 +568,19 @@ def test_a_count_too_long_for_one_unit_finishes_over_later_units(stored_ledger, 
     assert stored['archived'] == whole['archived'] and stored['patients'] == 24
     # the age is that of the count's start, its oldest reading
     assert stored['computed_at'] <= _time.time()
+
+
+def test_a_count_that_took_longer_than_an_interval_is_not_started_again_at_once(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 2)
+    clock = _Clock(wall=_time.time())
+    _past_startup(stored_ledger, monkeypatch, clock)
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'recorded'
+    # the stored count dates from its start: a long count is already older than an interval
+    clock.wall += 2 * patient_context_refresh.STATUS_RECORD_INTERVAL_S
+    clock.mono += 60
+    monkeypatch.setattr(patient_context_refresh_readiness, 'count_status', lambda *a, **k: pytest.fail('recounted'))
+    # without waiting from the time it was stored, every unit would spend a slice again
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=clock.mono + 600) == 'waiting'
 
 
 def test_a_finished_count_whose_write_is_busy_is_stored_by_the_next_unit(stored_ledger, monkeypatch):

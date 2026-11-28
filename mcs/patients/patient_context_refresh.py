@@ -283,9 +283,10 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
 
 
 # The work-state counts doctor reads (``record_status``). A worker starts a new count once the
-# stored one is this old, and only after it has run this long itself, so a short-lived process
-# (a restart, a cloud child) spends no unit time on a count it would not finish. A unit spends
-# at most one slice on the count, which goes on over later units until every patient is counted.
+# stored one is this old, and only after it has run this long itself and this long since it
+# stored its last count, so a short-lived process (a restart, a cloud child) spends no unit time
+# on a count it would not finish. A unit spends at most one slice on the count, which goes on
+# over later units until every patient is counted.
 STATUS_RECORD_INTERVAL_S = 1800
 STATUS_RECORD_SLICE_S = 10
 _STATUS_COUNT = "_patient_context_status_count"
@@ -312,7 +313,9 @@ def record_status(ledger, cfg, *, deadline):
         return "off"
     if db.in_transaction or ledger.__dict__.get("_patient_context_completed") is not None:
         return "busy"  # a suspended paid unit resumes first
-    count = ledger.__dict__.setdefault(_STATUS_COUNT, {"since": clock.monotonic()})
+    if _STATUS_COUNT not in ledger.__dict__:
+        ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
+    count = ledger.__dict__[_STATUS_COUNT]
     if clock.monotonic() - count["since"] < STATUS_RECORD_INTERVAL_S:
         return "waiting"
     if "started" not in count:
@@ -343,7 +346,8 @@ def record_status(ledger, cfg, *, deadline):
             count["content"] = {"counts": dict(count["counts"]), "archived": dict(count["archived"]),
                                 "patients": count["checked"] - count["archived"]["patients"],
                                 "computed_at": count["started"]}
-        with patient_context_refresh_sources._scan_writer_wait(db, deadline):
+        # The write waits for a busy database only within this slice, never into the unit's time.
+        with patient_context_refresh_sources._scan_writer_wait(db, stop + patient_context_refresh_state.COMMIT_MARGIN):
             try:
                 db.execute("BEGIN IMMEDIATE")
                 if not extract_llm._writer_current(full=True):
@@ -364,7 +368,8 @@ def record_status(ledger, cfg, *, deadline):
             except BaseException:
                 db.rollback()
                 raise
-        ledger.__dict__[_STATUS_COUNT] = {"since": count["since"]}
+        # The next count starts an interval after this one is stored, however long it took.
+        ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
         return "recorded"
     finally:
         os.close(fd)
