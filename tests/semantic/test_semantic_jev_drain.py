@@ -936,6 +936,67 @@ def test_a_deadline_stopping_the_next_claim_audit_keeps_the_claims_already_answe
         db.close()
 
 
+@pytest.mark.parametrize("tamper", [
+    "json_set(meta,'$.claim_audit.claim_10_0.choice','supports')",
+    "json_remove(meta,'$.claim_audit.claim_10_0')"], ids=["flipped", "removed"])
+def test_a_recorded_claim_answer_disagreeing_with_its_hashed_finding_keeps_the_negative(
+        tmp_path, monkeypatch, tamper):
+    """Real run_due and JevClient, one claim per request, three claims. The
+    first run stores claim_10_0's ``contradicts`` on a PENDING audit; then only
+    its unhashed raw answer (meta.claim_audit) turns into ``supports`` or is
+    gone, and Jev would now answer ``supports``. The hashed finding outranks
+    the raw answer: the next run neither asks that claim again nor drops the
+    negative from the new PENDING audit, whose answer is the one the finding
+    implies."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        posts, first_claim = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            status, headers, raw = answer(body, timeout)
+            claims = [q for q in body["questions"] if q.startswith("claim_")]
+            if claims and not first_claim:
+                first_claim.append(claims)
+                clock[0] += 30   # the next 20 s send no longer fits the 45 s job
+            asked = [q for sent in posts for q in sent if q == "claim_10_0"]
+            if claims == ["claim_10_0"] and len(asked) == 1:
+                data = json.loads(raw)
+                data["answers"]["claim_10_0"]["choice"] = "contradicts"
+                raw = json.dumps(data).encode()
+            return status, headers, raw
+
+        def run():
+            first_claim.clear()
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_three_claim_llm, lane="backlog", max_jobs=8)
+
+        negative = {"code": "claim_contradicts", "claim": "claim_10_0", "confidence": 0.9}
+        run()
+        (status, answered, findings), = _claim_audits(db)
+        assert (status, answered) == ("PENDING", ["claim_10_0"]) and negative in findings
+        with db.db:
+            db.db.execute(f"UPDATE artifacts SET meta={tamper} WHERE kind=?", (semantic_policy.KIND_AUDIT,))
+
+        run()
+        assert [q for sent in posts for q in sent if q.startswith("claim_")] == ["claim_10_0", "claim_10_1"]
+        row = db.db.execute("SELECT content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+                            (semantic_policy.KIND_AUDIT,)).fetchone()
+        content, meta = json.loads(row[0]), json.loads(row[1])
+        # Fails while the raw answer was reused unchecked: the resumed audit
+        # took ``supports`` and the new PENDING audit lost the known negative.
+        assert content["status"] == "PENDING" and negative in content["findings"]
+        assert meta["claim_audit"]["claim_10_0"] == {"choice": "contradicts", "confidence": 0.9}
+    finally:
+        db.close()
+
+
 def _request_llm(prompt):
     if "要約器" in prompt:
         return _llm(prompt)
@@ -1043,6 +1104,57 @@ def test_a_medication_detail_answer_arriving_past_the_stage_deadline_is_kept(tmp
         db.close()
 
 
+def test_a_deadline_stopping_the_detail_re_ask_keeps_the_valid_dimensions(tmp_path, monkeypatch):
+    """Real run_due and JevClient, every detail dimension in one request. The
+    response answers one dimension malformed, at 30 s of the 45 s job, so its
+    re-ask no longer fits. The valid dimensions are still stored (after the
+    received-result guard), and the next run asks only the malformed one."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        dimensions = set(semantic_jev.MED_DETAIL_QUESTIONS)
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off",
+                   max_questions_per_request=len(dimensions))
+        posts, defective = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            status, headers, raw = answer(body, timeout)
+            asked = sorted(body["questions"])
+            if set(asked) == dimensions and not defective:
+                defective.append(asked[1])
+                data = json.loads(raw)
+                data["answers"][asked[1]]["confidence"] = "malformed"
+                raw = json.dumps(data).encode()
+                clock[0] += 30   # 30 s + a 20 s re-ask overrun the 45 s job budget
+            return status, headers, raw
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm, lane="backlog", max_jobs=8)
+
+        def stored():
+            return sorted(json.loads(row[0])["dimension"] for row in db.db.execute(
+                "SELECT meta FROM artifacts WHERE kind=? AND json_extract(meta,'$.dimension') IS NOT NULL",
+                (semantic_policy.KIND_ASSESS,)))
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["deferred_short"], out["job_metrics"]
+        assert len(defective) == 1
+        # Fails while the request's valid dimensions lived only inside
+        # evaluate_once_more: the re-ask's stop dropped them and none was stored.
+        assert stored() == sorted(dimensions - set(defective))
+        sent = len(posts)
+        run()
+        assert [sorted(q) for q in posts[sent:] if set(q) & dimensions] == [defective]
+    finally:
+        db.close()
+
+
 def test_a_deadline_stopping_the_canonical_fact_audit_keeps_the_fact_verdicts(tmp_path, monkeypatch):
     """Canonical facts, real run_due and JevClient, one question per request.
     In each run the first fact-support answer arrives at 30 s of the 45 s job,
@@ -1101,6 +1213,67 @@ def test_a_deadline_stopping_the_canonical_fact_audit_keeps_the_fact_verdicts(tm
         assert [q for target, q in posts if target == "source"] == [["source_fact_coverage"]]
         final = fact_audits()[-1]
         assert final["evaluated"] is True and sorted(final["fact_verdicts"]) == sorted(asked)
+    finally:
+        db.close()
+
+
+def test_a_deadline_stopping_the_fact_re_ask_keeps_the_valid_half_of_the_chunk(tmp_path, monkeypatch):
+    """Canonical facts, real run_due and JevClient, two facts per request. The
+    first response answers one fact validly and the other malformed, at 30 s of
+    the 45 s job, so the re-ask of the malformed one no longer fits. The valid
+    verdict is stored on an unevaluated audit row of this document, and the
+    next run asks only the unanswered fact (then the coverage)."""
+    from semantic_testkit import _PassJev, _llm_v2
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _ledger(tmp_path)
+    try:
+        p = _patient(db, 1)
+        p.messages = [_message(10, pid=1, body="アムロジピン5mgを継続します。")]
+        db.save_patient(p, notify={"source": "unread"}, semantic=True)
+        cfg = _cfg("enforce", loop_mode="off", fact_source="canonical",
+                   fact_source_gate="g6-v1:test", max_questions_per_request=2)
+        posts, defective = [], []
+        judge = _PassJev()
+
+        def post(body, timeout):
+            target = body["state"]["target"]["id"]
+            asked = sorted(body["questions"])
+            posts.append((target, asked))
+            answers = judge.evaluate(body["state"], body["questions"], None)["answers"]
+            if target == "facts" and len(asked) == 2 and not defective:
+                defective.append(asked[1])
+                answers[asked[1]]["confidence"] = "malformed"
+                clock[0] += 30   # 30 s + a 20 s re-ask overrun the 45 s job budget
+            return 200, {}, json.dumps({"model": body["model"], "answers": answers,
+                                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm_v2, lane="backlog", max_jobs=8)
+
+        def fact_audits():
+            return [json.loads(row[0]) for row in db.db.execute(
+                "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id",
+                (semantic_policy.KIND_FACT_AUDIT,))]
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["deferred_short"], out["job_metrics"]
+        (_, first), = [(t, q) for t, q in posts if t == "facts"]
+        assert len(first) == 2 and defective == [first[1]]
+        # Fails while the chunk's valid verdict lived only inside
+        # evaluate_once_more: the re-ask's stop dropped it, no row was stored,
+        # and the next run sent both facts again.
+        audit, = fact_audits()
+        assert audit["evaluated"] is False and sorted(audit["fact_verdicts"]) == [first[0]]
+        run()
+        assert [q for t, q in posts if t == "facts"][1:] == [[first[1]]]
+        assert [q for t, q in posts if t == "source"] == [["source_fact_coverage"]]
+        final = fact_audits()[-1]
+        assert final["evaluated"] is True and sorted(final["fact_verdicts"]) == first
     finally:
         db.close()
 

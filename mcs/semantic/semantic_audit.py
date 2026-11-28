@@ -547,16 +547,28 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
         state = {"target": {"id": "facts", "facts": [
                      {"id": fact["fact_id"], "text": _fact_audit_target(fact)} for fact, _ in chunk]},
                  "context": list(ctx.values())}
+        # A validated answer arrives before its malformed siblings are asked
+        # again; a stop of that re-ask (a Jev error or the caller's guard)
+        # must not drop it, so it is kept here and judged once below.
+        received = {}
+
+        def keep(valid, chunk_ids=frozenset(questions)):
+            received.update((fid, ans) for fid, ans in valid.items() if fid in chunk_ids)
+
         partial = False
         try:
-            out = jev.evaluate_once_more(jev_client, state, questions, deadline)
+            out = jev.evaluate_once_more(jev_client, state, questions, deadline,
+                                         on_valid_answers=keep)
         except RuntimeGuardError as error:
+            for fact, _ in chunk:
+                if fact["fact_id"] in received:
+                    judge(fact["fact_id"], received[fact["fact_id"]])
             error.fact_verdicts, error.fact_findings = dict(verdicts), list(findings)
             raise
         except Exception as error:
             with suppress(Exception):
                 jev_client.last_error = error
-            out = {"answers": getattr(error, "partial_answers", {})}
+            out = {"answers": received}
             partial = True
         answers = out.get("answers") if isinstance(out, dict) else None
         for fact, _ in chunk:

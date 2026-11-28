@@ -541,6 +541,50 @@ def test_a_quality_answer_received_as_the_deadline_passes_is_kept_unless_another
     assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
 
 
+@pytest.mark.parametrize('late', [11, 40])
+def test_a_quality_answer_whose_run_lock_comes_back_late_is_kept(quality_owner, monkeypatch, late):
+    """HTTP 200 arrives 1 s before the deadline; the run lock the store needs
+    stays held until ``late`` seconds past the deadline (inside the store's own
+    run-lock wait). Input, config, ownership and stop are unchanged, so the
+    answers are stored, and the next step passes without asking again."""
+    led, clock, cfg, doc, sends, behavior = quality_owner
+    deadline = clock.mono + 600
+    locked = []
+
+    def answered():
+        clock.mono = deadline - 1   # the answer is in, just before the deadline
+        locked.append(True)         # another writer holds the run lock from here
+
+    def acquire():
+        if locked and clock.mono < deadline + late:
+            return None
+        return os.open(os.devnull, os.O_RDONLY)
+
+    def sleep(seconds):
+        clock.mono += seconds
+        clock.wall += seconds
+
+    behavior['answered'] = answered
+    monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', acquire)
+    monkeypatch.setattr(patient_context_refresh_state.time, 'sleep', sleep, raising=False)
+    try:
+        patient_context_quality_controller._quality_step(
+            led, 1, cfg, '2026-10-17', doc, deadline, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
+    except (semantic_runtime.RuntimeGuardError, patient_context_refresh_state.Deferred):
+        pass
+    assert len(sends) == 1 and clock.mono >= deadline + late
+    # Fails while the received window ended 10 s past the deadline: the store's
+    # lock wait gave up on that window, nothing was stored, and the unresolved
+    # request kept every later step unknown.
+    assert len(led.artifacts(patient_context_refresh_state.QUALITY)) == 2
+    status, identity = patient_context_quality_controller._quality_step(
+        led, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
+        cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
+    assert status == 'passed' and len(sends) == 1
+    assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+
+
 def test_every_recorded_quality_gate_is_a_fixed_reportable_code():
     import ast
     notes = {"_note", "note", "refused", "record_quality_detail", "_quality_source_changed"}

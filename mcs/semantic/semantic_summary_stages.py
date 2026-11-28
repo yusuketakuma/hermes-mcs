@@ -806,27 +806,51 @@ def _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired, 
     return (known, False) if bound else ([], True)
 
 
-def _pending_claim_answers(db, pid, mid, fp, policy, revision, mode, repaired, previous, summary, binding):
-    """The claim answers a stopped audit recorded on the current PENDING pair, or None.
+def _pending_claim_answers(db, pid, mid, fp, policy, revision, mode, repaired, previous, summary, binding,
+                           threshold):
+    """The claim audit a stopped audit recorded on the current PENDING pair, or None.
 
     Only a pair that _prior_pending_findings proves bound to this audit input
-    counts. The answers are valid and name some of the summary's claims, so a
-    resumed audit asks only the others; anything else is None (audit afresh)."""
+    counts. Its valid answers that name the summary's claims are kept, so a
+    resumed audit asks only the others; a pair with neither such an answer
+    nor a recorded negative finding on one of the summary's claims is None
+    (audit afresh). The hashed
+    findings outrank the unhashed raw answers: a claim whose raw answer is
+    missing, malformed or disagrees with its recorded negative findings takes
+    the answer those findings imply, or else the findings are kept as
+    recorded and the claim is asked again, so a known negative is never
+    dropped."""
     if previous is None or previous["meta"].get("audit_status") != "PENDING":
         return None
-    _, unbound = _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired,
-                                         previous, summary, binding)
-    answers = previous["meta"].get("claim_audit")
+    known, unbound = _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired,
+                                             previous, summary, binding)
+    raw = previous["meta"].get("claim_audit")
     claim_ids = [claim.get("claim_id") if isinstance(claim, dict) else None
                  for claim in summary.get("claims") or []]
-    if (unbound or not isinstance(answers, dict) or not answers or None in claim_ids
-            or len(claim_ids) != len(set(claim_ids)) or not set(answers) <= set(claim_ids)
-            or any(not isinstance(ans, dict) or set(ans) != {"choice", "confidence"}
-                   for ans in answers.values())
-            or any(f.get("code") == "claim_answer_invalid"
-                   for f in semantic_audit.claim_answers_findings(answers, jev.MATCH_THRESHOLD))):
+    if unbound or None in claim_ids or len(claim_ids) != len(set(claim_ids)):
         return None
-    return answers
+    answers = {claim_id: ans for claim_id, ans in (raw.items() if isinstance(raw, dict) else ())
+               if claim_id in claim_ids and isinstance(ans, dict) and set(ans) == {"choice", "confidence"}
+               and semantic_audit.claim_answers_findings({claim_id: ans}, jev.MATCH_THRESHOLD)
+               != [{"code": "claim_answer_invalid", "claim": claim_id}]}
+    negatives = [f for f in known if f["code"] in _NEGATIVE_CLAIM_FINDINGS]
+    if not answers and not any(f.get("claim") in claim_ids for f in negatives):
+        return None
+    resumed = {}
+    for claim_id in claim_ids:
+        hashed = [f for f in negatives if f.get("claim") == claim_id]
+        answer = answers.get(claim_id)
+        if answer is not None and (not hashed or semantic_audit.claim_answers_findings(
+                {claim_id: answer}, threshold) == hashed):
+            # It matches the hashed findings, or is only stricter than them.
+            resumed[claim_id] = answer
+        elif hashed:
+            implied = {"choice": next((f["code"][len("claim_"):] for f in hashed
+                                       if f["code"] != "claim_low_confidence"), "supports"),
+                       "confidence": hashed[0].get("confidence")}
+            if semantic_audit.claim_answers_findings({claim_id: implied}, threshold) == hashed:
+                resumed[claim_id] = implied
+    return {"answers": resumed, "findings": [f for f in negatives if f.get("claim") not in resumed]}
 
 
 def _current_pair_newest(db, pid, mid, fp, policy, audit) -> bool:

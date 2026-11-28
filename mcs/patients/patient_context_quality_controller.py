@@ -26,8 +26,15 @@ _REPAIR_STOPS = {"held": "repair_evidence_held", "unknown": "repair_slot_unknown
 
 
 def _received_until(deadline):
-    """Return the bound for storing an answer already received: the deadline plus the read's and the store's commit margins."""
-    return deadline + 2 * patient_context_refresh_state.COMMIT_MARGIN
+    """Return the bound for storing an answer already received before the deadline.
+
+    It covers the store's whole run-lock wait (the one every quality write
+    has) plus the read's and the store's commit margins, so a late run lock
+    alone never refuses a received answer: a Jev answer has no receipt to
+    recover it from, unlike a CloudInferenceUnit answer.
+    """
+    return (deadline + patient_context_quality_receipts._QUALITY_LOCK_WAIT_S
+            + 2 * patient_context_refresh_state.COMMIT_MARGIN)
 
 
 def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim, current,
@@ -834,9 +841,9 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
 
     def current(own_writes=0, *, received=False):
         # The deadline stops a new send. A Jev answer already received is
-        # stored within a bounded window after it (the read keeps its own
-        # commit margin before the store's), and only after every other check
-        # below (pause, config, keys, scope, ownership, inputs) still holds.
+        # stored within a bounded window after it (the store's run-lock wait
+        # and both commit margins), and only after every other check below
+        # (pause, config, keys, scope, ownership, inputs) still holds.
         nonlocal denied, fence, observed_config
         if denied:
             return False
