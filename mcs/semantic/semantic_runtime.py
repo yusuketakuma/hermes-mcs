@@ -943,10 +943,14 @@ def execution_marker_state(payload_pl, expected_generation):
 
 # Stages that persist an answer or a derivation after the provider response was
 # received. The deadline decides whether a new request may be sent; it never
-# decides whether an already received answer may be kept for reuse.
+# decides whether an already received answer may be kept for reuse. Every other
+# check of ``guard`` still runs for them. "cloud" is the semantic cloud unit's
+# currentness check: it also settles a received paid answer, and before a send
+# the unit itself refuses at its own (never later) job deadline.
 RECEIVED_RESULT_STAGES = frozenset({
     "jev_result", "llm_result", "qc:wait", "qc:write",
     "medication_detail_result", "coverage_result", "summary_repair_evidence",
+    "cloud",
 })
 
 

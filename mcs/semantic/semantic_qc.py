@@ -389,6 +389,17 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
                                    project_id=pid, message_id=mid, model=jev.JEV_MODEL,
                                    meta={VERSION_KEY: CURRENT_VERSION, **binding})
 
+    def defer_keeping(error):
+        # The job stays due; the answers a stopped evaluation already received
+        # are kept (when every other guard check still holds) and not asked again.
+        try:
+            keep_answers(getattr(error, "partial_answers", None))
+        except runtime.RuntimeStale:
+            return "stale"
+        except (runtime.RuntimeOff, runtime.RuntimeBudget):
+            pass
+        return "deferred"
+
     def write(content, qc, extra=None):
         # stale QC rows for a superseded hash are replaced in the same tx;
         # the job transition lands here too so the row is never left
@@ -457,18 +468,13 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             # the next quota window asks only what is still unanswered
             if diagnostics is not None:
                 diagnostics["jev_wait"] = reason
-            try:
-                keep_answers(getattr(error, "partial_answers", None))
-            except runtime.RuntimeStale:
-                return "stale"
-            except (runtime.RuntimeOff, runtime.RuntimeBudget):
-                pass
-            return "deferred"
+            return defer_keeping(error)
         if reason is not None and hasattr(error, "partial_answers"):
             return write_skip(reason, error.partial_answers)
         cls = jev.failure_class(error)
         if cls == "resource":
-            return "deferred"
+            # e.g. the job deadline refused the next chunk's send
+            return defer_keeping(error)
         if cls == "retry":
             return "retry"
         # permanent failure: record why QC could not run instead of
@@ -482,8 +488,9 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         unevaluated = error.kind
     except runtime.RuntimeStale:
         return "stale"
-    except (runtime.RuntimeOff, runtime.RuntimeBudget):
-        return "deferred"
+    except (runtime.RuntimeOff, runtime.RuntimeBudget) as error:
+        # A guard refusing the next send keeps what earlier chunks received.
+        return defer_keeping(error)
     if unevaluated is not None:
         # a failed CAS here propagates, as it always has for this path
         write({"qc": "unevaluated", "reason": unevaluated}, "unevaluated")

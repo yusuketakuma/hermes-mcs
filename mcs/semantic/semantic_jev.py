@@ -1100,9 +1100,10 @@ def evaluate_chunked(jev_client, state: dict, questions: dict,
         part = {k: questions[k] for k in keys[i:i + step]}
         try:
             out = evaluate_once_more(jev_client, state, part, deadline)
-        except JevError as error:
+        except Exception as error:
             # Completed chunks are validated answers. Preserve them when a
-            # later chunk stops, so callers cannot discard a known finding.
+            # later chunk stops (a Jev error or the caller's guard refusing
+            # the next send), so callers cannot discard a known finding.
             error.partial_answers = _merge_partial_answers(
                 questions, merged["answers"], getattr(error, "partial_answers", None))
             raise

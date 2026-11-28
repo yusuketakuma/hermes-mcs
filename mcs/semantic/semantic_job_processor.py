@@ -1458,10 +1458,6 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                             expected_mode=scfg["mode"], cfg_path=cfg_path,
                             load_cfg=load_config, parse_cfg=runtime_config,
                             source_fingerprint=fingerprint, current_source=source, stage="cloud")
-                    except runtime.RuntimeBudget:
-                        # The deadline gates another send. It does not make an
-                        # already received cloud answer lose its scope.
-                        return True
                     except runtime.RuntimeGuardError:
                         return False
                     return True

@@ -665,6 +665,117 @@ def test_qc_answer_arriving_before_a_late_result_write_is_reused(tmp_path, monke
         db.close()
 
 
+def _jev_post(posts, after_first=None):
+    """A synthetic Jev wire endpoint answering every question it is sent."""
+    def post(body, _timeout):
+        posts.append(sorted(body["questions"]))
+        answers = {}
+        for qid, question in body["questions"].items():
+            if question["type"] == "choice":
+                options = list(question["criteria"])
+                answers[qid] = {"type": "choice", "choice": options[0], "confidence": 0.9,
+                                "probabilities": {o: 1.0 / len(options) for o in options}}
+            else:
+                answers[qid] = {"type": "noul", "noul": 0.9}
+        if after_first is not None and len(posts) == 1:
+            after_first()
+        return 200, {}, json.dumps({"model": body["model"], "answers": answers,
+                                    "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+    return post
+
+
+def _qc_wait_answers(db):
+    rows = db.db.execute("SELECT content FROM artifacts WHERE kind=?",
+                         (semantic_qc.QC_WAIT_KIND,)).fetchall()
+    return [sorted(json.loads(row[0])["answers"]) for row in rows]
+
+
+def test_a_deadline_stopping_the_next_qc_chunk_keeps_the_answer_already_received(tmp_path, monkeypatch):
+    """One question per request: the first answer arrives, then the job deadline
+    passes before the second send. That answer is kept, and the next pass asks
+    only the three remaining questions — four sends in total."""
+    db = _ledger(tmp_path)
+    try:
+        _qc_source(db)
+        clock = _clock(monkeypatch, start=time.monotonic())
+        cfg = _cfg("shadow", budget=50, max_questions_per_request=1, extract_qc="annotate", **JEV_ONLY)
+        posts = []
+
+        def late():
+            clock[0] += 50   # answered; the run lock came back past the job deadline
+
+        post = _jev_post(posts, after_first=late)
+        out = semantic_drain.run_due(
+            db, cfg, {"errors": []}, clock[0] + 300,
+            jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+            llm_fn=_no_local_model, lane="backlog", max_jobs=8)
+        assert len(posts) == 1 and out["done"] == 0
+        assert _qc_wait_answers(db) == [posts[0]]
+        job, kinds = _qc_state(db)
+        assert job == ("pending", 0) and kinds == {semantic_qc.QC_WAIT_KIND}
+
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET next_try=0")
+        out = semantic_drain.run_due(
+            db, cfg, {"errors": []}, clock[0] + 300,
+            jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+            llm_fn=_no_local_model, lane="backlog", max_jobs=8)
+        asked = [q for sent in posts for q in sent]
+        assert len(posts) == len(set(asked)) == len(asked) == 4
+        job, kinds = _qc_state(db)
+        assert job[0] == "done" and kinds == {"extract_qc"}
+        qc = json.loads(db.db.execute("SELECT content FROM artifacts WHERE kind='extract_qc'").fetchone()[0])
+        assert qc["coverage"]["checked"] == 4
+    finally:
+        db.close()
+
+
+def test_a_guard_refusing_the_next_qc_chunk_keeps_the_answer_already_received(tmp_path, monkeypatch):
+    """The send guard (re-checked after a reservation that waited past the
+    deadline) refuses the second question: the first answer is still kept and
+    the next run asks only the remaining three."""
+    db = _ledger(tmp_path)
+    try:
+        _qc_source(db)
+        source = db.db.execute(
+            "SELECT artifact_id,json_extract(meta,'$.hash') AS hash FROM artifacts "
+            "WHERE kind='extract_llm' AND message_id=1").fetchone()
+        db.job_add(semantic_drain.QC_JOB_KIND, 1, message_id=1,
+                   payload={VERSION_KEY: CURRENT_VERSION,
+                            "source_artifact_id": source["artifact_id"],
+                            "hash": source["hash"],
+                            "ver": extract_llm.EXTRACT_VERSION})
+        clock = _clock(monkeypatch, start=time.monotonic())
+        scfg = semantic_policy.semantic_config(
+            _cfg("shadow", budget=50, max_questions_per_request=1, extract_qc="annotate", **JEV_ONLY))[0]
+        posts, reservations = [], []
+
+        def reserve(body, timeout):
+            reservations.append(sorted(body["questions"]))
+            if posts and len(reservations) == 2:
+                clock[0] += 50   # the reservation waited past the deadline
+            return None
+
+        client = semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=_jev_post(posts))
+
+        def run():
+            job = dict(db.db.execute("SELECT * FROM fetch_jobs WHERE kind=?",
+                                     (semantic_drain.QC_JOB_KIND,)).fetchone())
+            return semantic_qc._process_qc_job(db, scfg, job, client, clock[0] + 10,
+                                               reserve_fn=reserve, lane="backlog", diagnostics={})
+
+        assert run() == "deferred"
+        assert len(posts) == 1 and len(reservations) == 2
+        assert _qc_wait_answers(db) == [posts[0]]
+        assert run() == "done"
+        asked = [q for sent in posts for q in sent]
+        assert len(posts) == len(set(asked)) == len(asked) == 4
+        job, kinds = _qc_state(db)
+        assert job[0] == "done" and kinds == {"extract_qc"}
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""

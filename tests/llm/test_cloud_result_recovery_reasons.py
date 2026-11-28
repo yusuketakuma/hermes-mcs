@@ -36,6 +36,18 @@ def _events(capsys):
     return records
 
 
+def _answerless(ledger, http_class, error_kind):
+    """Rewrite every paid result as one charged at its maximum without usage."""
+    reserved = {json.loads(row['meta'])['reservation_id']: json.loads(row['meta'])['max_cost_usd']
+                for row in ledger.artifacts('cloud_usage_reserve')}
+    for row in ledger.artifacts('cloud_usage_result'):
+        maximum = reserved[json.loads(row['meta'])['reservation_id']]
+        ledger.db.execute("UPDATE artifacts SET content='{}', meta=json_remove(json_set(meta,"
+                          "'$.http_class',?,'$.error_kind',?,'$.usage',NULL,'$.cost_usd',?),"
+                          "'$.answer_text_sha256_v1','$.answer_finish_reason_v1') "
+                          "WHERE artifact_id=?", (http_class, error_kind, maximum, row['artifact_id']))
+
+
 def _damage(ledger, damage):
     with ledger.db:
         if damage == 'missing':
@@ -51,12 +63,8 @@ def _damage(ledger, damage):
             reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
             cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
         elif damage == 'unsettled':
-            reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
-            ledger.db.execute("UPDATE artifacts SET content='{}', meta=json_remove(json_set(meta,"
-                              "'$.http_class','http_500','$.error_kind','transport','$.usage',NULL,"
-                              "'$.cost_usd',?),"
-                              "'$.answer_text_sha256_v1','$.answer_finish_reason_v1') "
-                              "WHERE kind='cloud_usage_result'", (reservation['max_cost_usd'],))
+            # A 200 whose usage was never recorded may still hold an unseen answer.
+            _answerless(ledger, 'http_200', None)
         elif damage == 'binding_mismatch':
             ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.request_fp') "
                               "WHERE kind='cloud_usage_result'")
@@ -140,3 +148,40 @@ def test_unrelated_answerless_row_does_not_block_a_saved_answer(paid):
         recovered = _ask(unit(ledger, owner='restart'))
         assert recovered.pop('reused_response') is True and recovered == original
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize('http_class,error_kind', [
+    ('http_500', 'transport'), ('transport', 'transport'), ('timeout', 'timeout')])
+def test_an_answerless_failed_send_is_left_to_the_resend_guard(paid, http_class, error_kind):
+    """Owner decision 2026-11-28: a failure without usage holds no answer, so
+    recovery skips it like a confirmed rejection instead of holding the unit.
+    The guard's bounded resend answers it, and that answer is then reused."""
+    path, _cfg, calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        with ledger.db:
+            _answerless(ledger, http_class, error_kind)
+        assert _recover(ledger) is None
+        with legacy_cloud_routes():
+            resent = _ask(unit(ledger, owner='restart'))
+        assert 'reused_response' not in resent and len(calls) == 2
+        assert len(ledger.artifacts('cloud_usage_reserve')) == len(ledger.artifacts('cloud_usage_result')) == 2
+        reused = _ask(unit(ledger, owner='again'))
+        assert reused.pop('reused_response') is True and reused == resent
+        assert len(calls) == 2 and len(ledger.artifacts('cloud_usage_reserve')) == 2
+
+
+def test_answerless_failed_sends_still_stop_at_the_billed_attempt_cap(paid):
+    """The skip changes who decides, not the cap: six billed sends in total."""
+    path, _cfg, calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        for attempt in range(cloud_policy.FAILED_SEND_BILLED_LIMIT):
+            with legacy_cloud_routes():
+                _ask(unit(ledger, owner=f'attempt-{attempt}'))
+            with ledger.db:
+                _answerless(ledger, 'transport', 'transport')
+        assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT == 6
+        with legacy_cloud_routes(), pytest.raises(cloud_client.CloudNotSent):
+            _ask(unit(ledger, owner='over-cap'))
+        assert len(calls) == len(ledger.artifacts('cloud_usage_reserve')) == 6

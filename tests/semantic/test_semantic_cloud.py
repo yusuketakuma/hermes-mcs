@@ -671,6 +671,64 @@ def test_paid_cloud_answer_arriving_before_a_late_result_guard_is_kept(cloud, mo
     assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
 
 
+@pytest.mark.parametrize("change", ["paused", "ownership"])
+def test_a_late_paid_cloud_answer_still_needs_every_other_job_check(cloud, monkeypatch, change):
+    """Only the deadline is lifted for a received answer: when the job was paused
+    or lost its claim while the response was in flight, the answer is not handed
+    to the stages, and it stays the unit's single recoverable result."""
+    import mcs_queries
+    led, cfg, job, calls = cloud
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+
+    def changed_transport(call, *args, **kwargs):
+        value = call(*args, **kwargs)
+        clock["now"] += 50   # answered; the run lock came back past the deadline
+        if change == "paused":
+            led.artifact_add(mcs_queries.SEMANTIC_CONTROL_KIND, "paused", 1)
+        else:
+            with led.db:
+                led.db.execute("UPDATE fetch_jobs SET attempts=attempts+1 WHERE job_id=?",
+                               (job["job_id"],))
+        return value
+
+    prompt = "Synthetic facts JSON:"
+    answers, refused = [], []
+
+    def stages(ledger, scfg, selected, jev, llm, deadline, **kw):
+        transport.set_inference_target(1, "summary")
+        try:
+            answers.append(llm(prompt))
+        except Exception as error:
+            refused.append(type(error).__name__)
+        return "deferred"
+
+    monkeypatch.setattr(semantic_job_processor, "_process_job_inner", stages)
+    monkeypatch.setattr(semantic_drain.semantic_store, "refresh_cards_allowed", lambda *a: False)
+    with legacy_cloud_routes():
+        semantic_job_processor._process_job(
+            led, semantic_drain.runtime_config(cfg)[0], job, None,
+            lambda *a, **kw: pytest.fail("local GPU used"), clock["now"] + 10,
+            lane="backlog", diagnostics={}, cloud_transport=changed_transport, cloud_only=True)
+    assert answers == [] and refused
+    assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
+    assert "disposition" not in json.loads(rows(led, "cloud_usage_result")[0]["meta"])
+    assert not rows(led, "cloud_usage_disposition")
+
+    # Back in scope, the same unit reuses its one paid answer without a new send.
+    if change == "paused":
+        led.artifact_add(mcs_queries.SEMANTIC_CONTROL_KIND, "running", 1)
+    current_job = dict(led.db.execute("SELECT * FROM fetch_jobs WHERE job_id=?",
+                                      (job["job_id"],)).fetchone())
+    with legacy_cloud_routes():
+        semantic_job_processor._process_job(
+            led, semantic_drain.runtime_config(cfg)[0], current_job, None,
+            lambda *a, **kw: pytest.fail("local GPU used"), clock["now"] + 10,
+            lane="backlog", diagnostics={}, cloud_transport=direct, cloud_only=True)
+    assert answers == ['{"facts": []}']
+    assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
+
+
 def test_real_process_wrapper_selects_cloud_and_resets_model(cloud, monkeypatch):
     led, cfg, job, calls = cloud
 

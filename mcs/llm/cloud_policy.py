@@ -1136,6 +1136,8 @@ REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed", "repeat_unsettle
 # send plus five failure retries; the next verified repeat refuses like any other.
 # A constant, not a setting.
 FAILED_SEND_BILLED_LIMIT = CLOUD_MAX_ATTEMPTS
+# Failure kinds whose same request the guard may send again within that limit.
+RESENDABLE_FAILURE_KINDS = ('rate_limited', 'transport', 'timeout')
 
 
 def _classified(error, refusal):
@@ -1436,7 +1438,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             failed_send = (not successful and result.get('http_class') != 'not_sent'
                            and result.get('contract_error_detail') not in cloud_client.CONTRACT_ERROR_DETAILS
                            and (validation_failed
-                                or result.get('error_kind') in ('rate_limited', 'transport', 'timeout')
+                                or result.get('error_kind') in RESENDABLE_FAILURE_KINDS
                                 or (settled and result.get('http_class') == 'http_200'
                                     and result.get('error_kind') in ('contract_error', 'protocol_error'))))
             if failed_send and not local_fallback and prompt_verified:
@@ -2317,6 +2319,14 @@ def _confirmed_rejection(result, settled, model):
             or _confirmed_anthropic_payment(result, model))
 
 
+def _answerless_failed_send(result):
+    # Transport loss, a timeout or a provider error without usage received no
+    # answer. It stays charged at its reservation; like a confirmed rejection it
+    # holds nothing to reuse, and the repeat guard alone bounds its resend.
+    return (result.get('usage') is None
+            and result.get('error_kind') in RESENDABLE_FAILURE_KINDS)
+
+
 def _saved_answer(answer, metadata, reservation):
     if (not isinstance(answer, dict) or not isinstance(answer.get('text'), str)
             or answer.get('finish_reason') not in ('stop', 'length')):
@@ -2380,7 +2390,8 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
             except ValueError:
                 raise ValueError('cloud_receipt_invalid') from None
             if (len(matches) == 1 and not matches[0][0].get('disposition')
-                    and _confirmed_rejection(matches[0][0], settled, reservation['model'])
+                    and (_confirmed_rejection(matches[0][0], settled, reservation['model'])
+                         or _answerless_failed_send(matches[0][0]))
                     and not dispositions):
                 continue
             if dispositions:
