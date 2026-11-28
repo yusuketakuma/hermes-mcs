@@ -242,6 +242,33 @@ def test_recovery_distinguishes_confirmed_rejections_using_existing_rows(tmp_pat
         assert observation == {'recovery_path': 'confirmed_rejection_only'}
 
 
+@pytest.mark.parametrize('http_class,error_kind,path', [
+    ('http_429', 'rate_limited', 'confirmed_rejection_only'),
+    ('transport', 'transport', 'unknown_send_result'),
+    ('timeout', 'timeout', 'unknown_send_result'),
+    ('http_529', 'transport', 'unknown_send_result'),
+])
+def test_recovery_tells_a_confirmed_rejection_from_an_unknown_send_result(
+        tmp_path, monkeypatch, http_class, error_kind, path):
+    """Both failures hold no answer and are left to the resend guard, but only a
+    429 without usage proves the provider refused; a transport loss, a timeout or
+    a 5xx without usage leaves unknown what the provider did with the request."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
+    with closing(_db(tmp_path)) as ledger:
+        with legacy_cloud_routes():
+            reservation = _reserve(ledger, 'synthetic prompt', route='reextract')
+        cloud_policy.record_result(ledger, reservation, _result(reservation, http_class, error_kind))
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.input_binding',?) "
+                              "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')", ('a' * 64,))
+        observation = {}
+        assert cloud_policy.recover_response(
+            ledger, route='reextract', project_id=1, message_id=1, unit_key=reservation['unit_key'],
+            input_binding='a' * 64, request_fp=reservation['request_fp'], observation=observation) is None
+        assert observation == {'recovery_path': path}
+        assert path in cloud_inference._HISTORY_OBSERVATIONS['recovery_path']
+
+
 def test_changed_history_can_make_exact_keys_same_without_proving_a_race(paid, monkeypatch, capsys):
     dbpath, _cfg, calls, _locks, _state, unit, _restart = paid
     with closing(Ledger(dbpath)) as ledger:

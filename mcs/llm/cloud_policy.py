@@ -2370,7 +2370,7 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
         observed = observation if route == 'reextract' and message_id is not None else None
         _observe_recovery(observed, 'unknown' if rows else 'no_exact_rows')
         saved = None
-        settled_failure = False
+        settled_failure = unknown_send = False
         for row in rows:
             reservation = _receipt_meta(row['meta'])
             maximum = _reserve_valid(reservation, row)
@@ -2390,11 +2390,13 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
                 _, settled = _settled(reservation, maximum, matches)
             except ValueError:
                 raise ValueError('cloud_receipt_invalid') from None
-            if (len(matches) == 1 and not matches[0][0].get('disposition')
-                    and (_confirmed_rejection(matches[0][0], settled, reservation['model'])
-                         or _answerless_failed_send(matches[0][0]))
-                    and not dispositions):
-                continue
+            if len(matches) == 1 and not matches[0][0].get('disposition') and not dispositions:
+                if _confirmed_rejection(matches[0][0], settled, reservation['model']):
+                    continue
+                if _answerless_failed_send(matches[0][0]):
+                    # Skipped the same way, but whether it reached the provider is unknown.
+                    unknown_send = True
+                    continue
             if dispositions:
                 raise ValueError(ended)
             result_meta = matches[0][0]
@@ -2419,7 +2421,8 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
             saved = (evidence, {'status': 200, **answer, 'model': reservation['model'],
                                 'usage': evidence['result']['usage']})
         if rows and saved is None:
-            _observe_recovery(observed, 'settled_failure_only' if settled_failure
+            _observe_recovery(observed, 'unknown_send_result' if unknown_send
+                              else 'settled_failure_only' if settled_failure
                               else 'confirmed_rejection_only')
         return saved
 

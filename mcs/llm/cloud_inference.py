@@ -40,7 +40,7 @@ _HISTORY_OBSERVATIONS = {
     'primary_reason': frozenset({'recovery_not_requested', 'unit_key_mismatch', 'stored_binding_missing',
         'input_binding_mismatch', 'request_envelope_mismatch', 'exact_keys_same_unexplained', 'observation_unknown'}),
     'recovery_path': frozenset({'skipped_binding', 'no_exact_rows', 'confirmed_rejection_only',
-                                'settled_failure_only', 'unknown'}),
+                                'unknown_send_result', 'settled_failure_only', 'unknown'}),
 }
 
 
