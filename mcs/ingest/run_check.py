@@ -937,8 +937,12 @@ def _flush_notifications(ledger, result, deadline, *, arrivals_after=None):
         withdrawn = counts.pop("arrival_skipped", 0)
         if withdrawn:
             counts["skipped"] -= withdrawn
-    elif outcome.get("skipped"):
-        counts["arrival_skipped"] = counts.get("arrival_skipped", 0) + outcome["skipped"]
+    else:
+        # A restore-pending skip is deferred out of the due window, so no full
+        # flush can recount it: only the skips left due are withdrawable.
+        due_skips = outcome.get("skipped", 0) - outcome.get("restore_pending", 0)
+        if due_skips > 0:
+            counts["arrival_skipped"] = counts.get("arrival_skipped", 0) + due_skips
     for key, value in outcome.items():
         counts[key] = counts.get(key, 0) + value
     return outcome

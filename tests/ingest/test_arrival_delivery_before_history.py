@@ -4,6 +4,7 @@ import json
 import sys
 import time
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -209,15 +210,29 @@ def test_unavailable_text_window_cannot_hide_a_slack_arrival(tmp_path, monkeypat
         assert [r["event_id"] for r in store.outbox_due(10)] == list(range(1, 11))
 
 
-def _spend_arrival_window(tmp_path, monkeypatch):
-    """Queue one synthetic arrival whose arrival window is already spent."""
+def _skip_arrival(tmp_path, monkeypatch, *, spent=True):
+    """Queue one synthetic arrival and let the arrival flush skip it.
+
+    spent: the window was used up by an earlier slow send before this
+    arrival's turn; otherwise a backup restore starts just before the send."""
+    import notify_spool
+
     _point_run_check_at(tmp_path, monkeypatch)
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: "/synthetic/missing")
     monkeypatch.setattr(notify_flush, "_config", lambda: SLACK)
     monkeypatch.setattr(run_check.time, "sleep", lambda _: None)
     monkeypatch.setattr(run_check, "_hard_deadline", lambda: None)
-    # The window was spent by an earlier slow send before this arrival's turn.
-    monkeypatch.setattr(run_check, "ARRIVAL_NOTIFY_BUDGET_S", 1e-6)
+    if spent:
+        monkeypatch.setattr(run_check, "ARRIVAL_NOTIFY_BUDGET_S", 1e-6)
+    else:
+        publish_flags = notify_spool.publish_flags
+
+        def restore_begins(cfg, root):
+            publish_flags(cfg, root)
+            # A restore marker appearing after the arrival stage's own check.
+            (Path(root) / "restore.json").write_text("{}")
+
+        monkeypatch.setattr(notify_spool, "publish_flags", restore_begins)
     store = Ledger(run_check.DB)
     store.ensure_patient(1)
     store.save_messages([_message(11, body="SYNTHETIC_ARRIVAL", unread=True)],
@@ -225,7 +240,6 @@ def _spend_arrival_window(tmp_path, monkeypatch):
     run_id = store.begin_run(None)
     result = {"errors": [], "incomplete": []}
     run_check._deliver_arrivals(store, SLACK, result, time.monotonic() + 100)
-    assert result["notify"]["skipped"] == result["notify"]["arrival_skipped"] == 1
     return store, run_id, result
 
 
@@ -238,8 +252,9 @@ def test_spent_arrival_window_is_settled_by_the_tick_full_flush(tmp_path, monkey
     import notify_cmds
     import notify_spool
 
-    store, run_id, result = _spend_arrival_window(tmp_path, monkeypatch)
+    store, run_id, result = _skip_arrival(tmp_path, monkeypatch)
     with closing(store):
+        assert result["notify"]["skipped"] == result["notify"]["arrival_skipped"] == 1
         if tail != "absent":
             tail_deadline = time.monotonic() + (100 if tail == "delivered" else -1)
             run_check._flush_notifications(store, result, tail_deadline)
@@ -263,7 +278,7 @@ def test_spent_arrival_window_is_settled_by_the_tick_full_flush(tmp_path, monkey
 def test_spent_arrival_window_stays_incomplete_on_exits_without_finish(tmp_path, monkeypatch, exit_path):
     """A run that ends before any full flush returns still reports the unsent
     arrival in health, whichever exit writes it."""
-    store, run_id, result = _spend_arrival_window(tmp_path, monkeypatch)
+    store, run_id, result = _skip_arrival(tmp_path, monkeypatch)
     with closing(store):
         if exit_path == "lock_lost":
             # _main's held RunLockLost exit: run record, then health, no _finish_run.
@@ -285,3 +300,16 @@ def test_spent_arrival_window_stays_incomplete_on_exits_without_finish(tmp_path,
         # Fails without the fix: the skip hid under arrival_skipped and health read ok.
         assert result["health"]["notify"]["state"] == "incomplete"
         assert "notification_deferred" in result["health"]["state_reasons"]
+
+
+def test_restore_deferred_arrival_skip_is_not_withdrawn_by_the_full_flush(tmp_path, monkeypatch):
+    """A skip whose event was deferred out of the due window stays counted:
+    the full flush cannot see that event, so its account does not cover it."""
+    store, _run_id, result = _skip_arrival(tmp_path, monkeypatch, spent=False)
+    with closing(store):
+        assert result["notify"]["skipped"] == result["notify"]["restore_pending"] == 1
+        assert not [e for e in store.outbox_due(10) if e["kind"] == "new_messages"]
+        run_check._flush_notifications(store, result, time.monotonic() + 100)
+        # Fails without the fix: the full flush withdrew a skip it never recounted.
+        assert result["notify"]["skipped"] == 1
+        assert "arrival_skipped" not in result["notify"]
