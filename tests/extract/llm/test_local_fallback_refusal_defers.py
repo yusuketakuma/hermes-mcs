@@ -81,8 +81,21 @@ def _closed_attempts(ledger):
 def _cloud_then_refused_local_switch(monkeypatch, code, local_reason=None):
     """The cloud attempt ends with ``code``; the local re-prepare then returns
     nothing, recording ``local_reason`` or (None) no refusal at all, as a
-    flagged row whose QC audit was cleaned does."""
-    switches, local = [], []
+    flagged row whose QC audit was cleaned does. A sent request is a real,
+    settled paid answer (reservation and result receipts) over a stub wire."""
+    switches, local, posts = [], [], []
+    _use_real_cloud_accounting(monkeypatch)
+    monkeypatch.setattr(worker.cloud_backlog, "request_slot", lambda *_a: nullcontext(True))
+    monkeypatch.setattr(worker.cloud_backlog, "owner_alive", lambda: True)
+    monkeypatch.setattr(worker.time, "sleep", lambda seconds: None)
+
+    def request(self, method, body, timeout, **kwargs):
+        posts.append(1)
+        return 200, {}, json.dumps({"model": worker.anthropic_client.MODEL, "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": '{"symptoms":[]}'}],
+            "usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
+
+    monkeypatch.setattr(AnthropicClient, "request", request)
     prepare = extract_llm_prepare._prepare_jobs
 
     def refuse_local(ledger, rows, *args, blocked_reasons=None, **kwargs):
@@ -108,7 +121,7 @@ def _cloud_then_refused_local_switch(monkeypatch, code, local_reason=None):
 
     monkeypatch.setattr(worker, "llm_extract", infer)
     monkeypatch.setattr(extract_llm_runner, "llm_extract", worker.llm_extract)
-    return switches, local
+    return switches, local, posts
 
 
 @pytest.mark.parametrize("code", ["cloud_send_blocked", "cloud_invalid_response"])
@@ -116,13 +129,13 @@ def test_an_empty_local_switch_keeps_the_cloud_outcome_without_a_long_hold(route
     """#416 review: an empty re-prepare of unknown cause is not input-stable.
     The cloud code is reported as is, an ended paid attempt is still closed,
     and a time-varying block is retried on the next pass."""
-    ledger, _cfg, calls, _, _ = routed
+    ledger, *_ = routed
     old(ledger)
-    switches, local = _cloud_then_refused_local_switch(monkeypatch, code)
+    switches, local, posts = _cloud_then_refused_local_switch(monkeypatch, code)
     with legacy_cloud_routes():
         first = worker.run_pending(ledger, limit=1, budget_s=180)
     assert switches == [1] and not local
-    assert len(calls) == (0 if code == "cloud_send_blocked" else 1)
+    assert len(posts) == (0 if code == "cloud_send_blocked" else 1)
     assert first["deferred"] == 1 and first["defer_reasons"] == {"cloud_fallback": 1}
     # Before the fix the code was overwritten with cloud_local_context_unavailable.
     assert first["fallback_codes"] == {code: 1}
@@ -139,13 +152,13 @@ def test_a_refused_local_switch_closes_the_cloud_attempt_and_holds_for_its_own_r
     """#416 review: the cloud outcome and the local refusal stay apart. The
     ended paid attempt is closed, the cloud code is counted, and only the
     recorded input-stable local refusal gives the source-bound long hold."""
-    ledger, _cfg, calls, _, _ = routed
+    ledger, *_ = routed
     old(ledger)
-    switches, local = _cloud_then_refused_local_switch(
+    switches, local, posts = _cloud_then_refused_local_switch(
         monkeypatch, "cloud_invalid_response", local_reason="prepare_context_prepare_snapshot_invalid")
     with legacy_cloud_routes():
         report = worker.run_pending(ledger, limit=1, budget_s=180)
-    assert switches == [1] and not local and len(calls) == 1
+    assert switches == [1] and not local and len(posts) == 1
     assert report["deferred"] == 1
     assert report["defer_reasons"] == {"prepare_context_prepare_snapshot_invalid": 1}
     assert report["fallback_codes"] == {"cloud_invalid_response": 1}

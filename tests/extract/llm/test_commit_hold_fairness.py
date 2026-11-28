@@ -5,6 +5,7 @@ import extract_llm_errors
 import cloud_inference
 import extract_llm_runner
 import extract_llm_store
+from dataclasses import replace
 import json
 
 import pytest
@@ -275,7 +276,8 @@ def _local_backend(monkeypatch):
 @pytest.mark.parametrize('change', ['none', 'body', 'sender'])
 def test_input_stable_hold_lasts_only_while_the_source_binding_is_unchanged(routed, monkeypatch, change):
     """#416: a sender-only change (same body hash) re-selects an input-stable
-    head at once, like a body change; an unchanged source keeps waiting."""
+    head at once and lets it complete, like a body change; an unchanged
+    source keeps waiting out the hold."""
     import extraction_context
     ledger, *_ = routed
     old(ledger, mid=1, pid=2)
@@ -284,9 +286,11 @@ def test_input_stable_hold_lasts_only_while_the_source_binding_is_unchanged(rout
     head_bindings = []
 
     def reject_head(ledger_arg, target, *args, **kwargs):
+        # The stored-frame refusal holds for the first source occurrence only.
         if target['message_id'] == 2:
             head_bindings.append(target['_source_binding'])
-            raise ValueError('context_snapshot_invalid')
+            if target['_source_binding'] == head_bindings[0]:
+                raise ValueError('context_snapshot_invalid')
         return real_prepare(ledger_arg, target, *args, **kwargs)
 
     monkeypatch.setattr(extraction_context, 'prepare', reject_head)
@@ -299,21 +303,21 @@ def test_input_stable_hold_lasts_only_while_the_source_binding_is_unchanged(rout
     assert held['message_id'] == 2 and held['next_try'] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
     # The hold records the claim-time source binding it is valid for.
     assert json.loads(held['payload'])['binding'] == head_bindings[0]
-    with ledger.db:
-        if change == 'body':
-            ledger.db.execute("UPDATE messages SET content_hash=printf('%064x', message_id + 99) WHERE message_id=2")
-        elif change == 'sender':
-            ledger.db.execute('UPDATE messages SET sender_id=sender_id + 1 WHERE message_id=2')
+    if change == 'body':
+        ledger.save_messages([_message(2, '完全合成の記録。訂正済み。', project_id=2)])
+    elif change == 'sender':
+        ledger.save_messages([replace(_message(2, '完全合成の記録。', project_id=2), sender_name='合成の別の投稿者')])
+        assert ledger.db.execute('SELECT content_hash FROM messages WHERE message_id=2').fetchone()[0] \
+            == json.loads(held['payload'])['hash']
     second = worker.run_pending(ledger, limit=1, budget_s=180)
     if change == 'none':
-        assert len(head_bindings) == 1 and second['deferred'] == 0
+        assert len(head_bindings) == 1 and second['done'] == second['deferred'] == 0
         assert claim_rows(ledger) == [held]
     else:
-        # Without the binding the sender change kept the long hold (hash only).
+        # Before the binding the sender change kept the long hold: done=0.
         assert len(head_bindings) == 2 and head_bindings[1] != head_bindings[0]
-        assert second['defer_reasons'] == {'prepare_context_prepare_snapshot_invalid': 1}
-        rebound, = claim_rows(ledger)
-        assert json.loads(rebound['payload'])['binding'] == head_bindings[1]
+        assert second['done'] == 1 and second['deferred'] == second['failed'] == 0
+        assert claim_rows(ledger) == []
 
 
 @pytest.mark.parametrize('changed', [False, True])
