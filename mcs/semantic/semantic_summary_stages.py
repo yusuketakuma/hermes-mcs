@@ -813,7 +813,8 @@ def _pending_claim_answers(db, pid, mid, fp, policy, revision, mode, repaired, p
     Only a pair that _prior_pending_findings proves bound to this audit input
     counts. Its valid answers that name the summary's claims are kept, so a
     resumed audit asks only the others; a pair with neither such an answer
-    nor a recorded negative finding is None (audit afresh). The hashed
+    nor a recorded negative finding on one of the summary's claims is None
+    (audit afresh). The hashed
     findings outrank the unhashed raw answers: a claim whose raw answer is
     missing, malformed or disagrees with its recorded negative findings takes
     the answer those findings imply, or else the findings are kept as
@@ -833,7 +834,7 @@ def _pending_claim_answers(db, pid, mid, fp, policy, revision, mode, repaired, p
                and semantic_audit.claim_answers_findings({claim_id: ans}, jev.MATCH_THRESHOLD)
                != [{"code": "claim_answer_invalid", "claim": claim_id}]}
     negatives = [f for f in known if f["code"] in _NEGATIVE_CLAIM_FINDINGS]
-    if not answers and not negatives:
+    if not answers and not any(f.get("claim") in claim_ids for f in negatives):
         return None
     resumed = {}
     for claim_id in claim_ids:
