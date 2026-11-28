@@ -5,6 +5,8 @@ update-parent-harness job sets (full history and tags, a hosted macOS
 runner); every other run skips the whole module before any test body. It
 also skips off macOS: the Hermes-mode resident drainers are launchd agents,
 so elsewhere the post-merge check fails and every update rolls back.
+The real-tree bridge check also lives here only because it needs the tags of
+this full-history job; it starts no updater and only reads git objects.
 
 Only the search and signal boundary is isolated; the old updater's quiesce,
 stray sweep and verification code run unmodified. Launch paths of one run:
@@ -386,6 +388,23 @@ def _stop(process):
     if process.poll() is None:
         process.kill()
     process.wait(timeout=10)
+
+
+@pytest.mark.parametrize('release, verified', [('v1.2.0', False), ('v1.2.1', False), ('v1.3.0', True)])
+def test_candidate_parent_bridge_check_on_real_release_trees(tmp_path, monkeypatch, release, verified):
+    # No old updater runs here: this is the current parent's own pre-quiesce
+    # check (update_apply refuses with the via-v1.3.0 text when it is False),
+    # on the real tagged trees, which only this full-history job has.
+    import update_preflight
+    import update_repository
+    tagged = _git(SOURCE, 'rev-parse', '--verify', '--quiet', f'{release}^{{commit}}', check=False)
+    if tagged.returncode != 0:
+        pytest.fail(f'needs the {release} tag (checkout with fetch-depth: 0)')
+    repo = tmp_path / 'repo'
+    subprocess.run(['git', 'clone', '-q', '--shared', '--no-checkout', str(SOURCE), str(repo)], check=True)
+    monkeypatch.setattr(update_repository, 'REPO', str(repo))
+    target = _git(SOURCE, 'rev-parse', 'HEAD').stdout.strip()
+    assert update_preflight._provider_bridge_verified(tagged.stdout.strip(), target) is verified
 
 
 def test_real_v130_parent_applies_current_target_without_writer_block(tmp_path):
