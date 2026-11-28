@@ -2,6 +2,7 @@
 import extract_llm_carry
 import extract_llm_context
 import extract_llm_errors
+import cloud_inference
 import extract_llm_runner
 import extract_llm_store
 import json
@@ -137,3 +138,122 @@ def test_nonrejected_commit_does_not_keep_a_stale_hold_intent(routed, monkeypatc
     monkeypatch.setattr(extract_llm_runner, '_commit_extraction_atomic', worker._commit_extraction_atomic)
     result = worker.run_pending(ledger, limit=1, budget_s=180)
     assert result['deferred'] == 0 and claim_rows(ledger) == []
+def test_input_stable_prepare_rejection_holds_head_and_yields_tail(routed, monkeypatch):
+    """#416: an input-stable prepare rejection must not re-head the queue."""
+    import extraction_context
+    ledger, _cfg, calls, _reserves, _results = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    old(ledger, mid=3, pid=2)
+    real_prepare = extraction_context.prepare
+    prepare_calls = []
+
+    def reject_heads(ledger_arg, target, *args, **kwargs):
+        prepare_calls.append(target['message_id'])
+        if target['message_id'] in (2, 3):
+            raise ValueError('context_snapshot_invalid')
+        return real_prepare(ledger_arg, target, *args, **kwargs)
+
+    monkeypatch.setattr(extraction_context, 'prepare', reject_heads)
+    monkeypatch.setattr(worker, '_probe_format', lambda **kwargs: 'plain')
+    monkeypatch.setattr(extract_llm_runner, '_probe_format', worker._probe_format)
+    monkeypatch.setattr(worker, '_llm_up', lambda **kwargs: True)
+    monkeypatch.setattr(extract_llm_runner, '_llm_up', worker._llm_up)
+
+    def local_chat(prompt, **kwargs):
+        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'symptoms': []}, ensure_ascii=False)}
+
+    monkeypatch.setattr(worker.local_llm, 'chat', local_chat)
+    monkeypatch.setattr(worker.local_llm, 'admitted_chat', lambda _client, prompt, **kwargs: local_chat(prompt, **kwargs))
+    first = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert first['failed'] == 0 and first['done'] == 1 and first['deferred'] == 2
+    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_invalid': 2}
+    heads = sorted(mid for mid in prepare_calls if mid in (2, 3))
+    assert heads == [2, 3]
+    waiting = claim_rows(ledger)
+    assert len(waiting) == 2 and {row['message_id'] for row in waiting} == {2, 3}
+    now = worker.time.time()
+    cooldown = extract_llm_runner.REVIVE_COOLDOWN_S
+    for row in waiting:
+        assert now + cooldown - 120 < row['next_try'] <= now + cooldown + 5
+    # While the heads wait out their bounded hold they are not re-selected,
+    # so re-preparation never re-runs for them.
+    second = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert second['done'] == second['deferred'] == second['failed'] == 0
+    assert sorted(mid for mid in prepare_calls if mid in (2, 3)) == [2, 3]
+    assert claim_rows(ledger) == waiting
+    # A changed input is re-selected without waiting out the hold.
+    with ledger.db:
+        ledger.db.execute("UPDATE messages SET content_hash=printf('%064x', message_id + 99) WHERE message_id=2")
+    third = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert sorted(mid for mid in prepare_calls if mid in (2, 3)) == [2, 2, 3]
+    assert third['deferred'] == 1
+
+def test_cloud_fallback_row_completes_in_local_lane(routed, monkeypatch):
+    """#416: a row whose cloud attempt fails with a known outcome falls back
+    and must complete in the local lane instead of returning to deferral."""
+    led, _, calls, *_ = routed
+    old(led)
+    local = []
+
+    def infer(_body, **kwargs):
+        provider = kwargs.get('provider')
+        if provider is not None:
+            provider('synthetic complete request', deadline=kwargs['deadline'], max_tokens=100)
+            raise cloud_inference.CloudFallback('cloud_validation_failed')
+        local.append(True)
+        return {}
+
+    monkeypatch.setattr(worker, 'llm_extract', infer)
+    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
+    from test_cloud_response_recovery import legacy_cloud_routes
+    with legacy_cloud_routes():
+        report = worker.run_pending(led, budget_s=180)
+    assert report['done'] == 1 and report['deferred'] == report['failed'] == 0
+    assert len(calls) == 1 and len(local) == 1
+    assert not claim_rows(led)
+
+
+def test_send_blocked_fallback_defers_without_input_stable_hold(routed, monkeypatch):
+    """#416 reproduction: a cloud_send_blocked with partial paid work defers
+    as cloud_fallback instead of switching to local (the paid partial chunks
+    must not be discarded). The block is time-varying — budget windows reset
+    and circuits close without the input changing — so the row must not wait
+    out the input-stable long hold before its next selection."""
+    led, _, calls, *_ = routed
+    old(led)
+    seen = []
+
+    def infer(_body, **kwargs):
+        provider = kwargs.get('provider')
+        seen.append(provider is not None)
+        if provider is not None:
+            # A blocked send never starts: nothing is possibly sent, so the
+            # unit is not unresolved; the partial chunks are what keeps the
+            # row off the local switch.
+            kwargs['chunks_out'][0] = {'synthetic': 'partial-paid-chunk'}
+            raise cloud_inference.CloudFallback('cloud_send_blocked')
+        return {}
+
+    monkeypatch.setattr(worker, 'llm_extract', infer)
+    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
+    from test_cloud_response_recovery import legacy_cloud_routes
+    with legacy_cloud_routes():
+        first = worker.run_pending(led, budget_s=180)
+    assert seen and seen[0] is True, f'cloud path never taken: {seen}'
+    assert first['deferred'] == 1 and first['done'] == first['failed'] == 0
+    assert first['defer_reasons'] == {'cloud_fallback': 1}
+    now = worker.time.time()
+    cooldown = extract_llm_runner.REVIVE_COOLDOWN_S
+    # Time-varying: no input-stable long hold may attach to the row, so a
+    # budget reset is not missed by hours. Before the classification fix the
+    # row kept a bounded claim with next_try at the long revive interval.
+    waiting = claim_rows(led)
+    assert all(row['next_try'] < now + cooldown - 120 for row in waiting)
+    # The row is retried on the normal cadence instead: the next pass
+    # re-selects it immediately and the blocked cloud attempt defers again.
+    with legacy_cloud_routes():
+        second = worker.run_pending(led, budget_s=180)
+    assert second['deferred'] == 1 and second['defer_reasons'] == {'cloud_fallback': 1}
+    assert len([row for row in claim_rows(led)
+                if row['next_try'] >= now + cooldown - 120]) == 0

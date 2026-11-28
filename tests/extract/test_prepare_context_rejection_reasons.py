@@ -122,7 +122,11 @@ def test_new_fixed_reasons_keep_finite_hold_and_advance_to_healthy_local_source(
     assert [tuple(saved) for saved in ledger.db.execute(
         'SELECT * FROM artifacts WHERE message_id=2 ORDER BY artifact_id')] == before
     claim = ledger.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='extract_claim' AND message_id=2").fetchone()
-    assert claim is not None and worker.time.time() < claim[0] <= worker.time.time() + worker._PREPARE_HOLD_S
+    # Input-stable rejections wait the long revive interval so they cannot
+    # re-head the queue every pass; every other refusal keeps the short hold.
+    hold_s = (extract_llm_runner.REVIVE_COOLDOWN_S if expected in cloud_backlog._INPUT_STABLE_DEFER_REASONS
+              else worker._PREPARE_HOLD_S)
+    assert claim is not None and worker.time.time() < claim[0] <= worker.time.time() + hold_s
     assert not ledger.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND message_id=1").fetchone()
     assert not calls
     captured = capsys.readouterr()

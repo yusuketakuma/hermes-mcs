@@ -646,6 +646,36 @@ _FALLBACK_CODES = frozenset({
 _HOLD_DEFER_REASONS = frozenset(
     {"cloud_unit_unresolved", "cloud_source_unverified", "currentness_unverified",
      "prepare_profile_unavailable", "local_rebuild_proof_changed", "local_rebuild_unverified"})
+# Rejections whose outcome cannot change while the row's input stays the same:
+# re-selecting the head without a wait only starves the rows behind it. The
+# bounded commit hold releases by itself when the source or owner changes, so
+# an input that did change is re-selected without waiting.
+_INPUT_STABLE_DEFER_REASONS = frozenset({
+    "prepare_context_medication_input_invalid",
+    "prepare_context_medication_snapshot_invalid",
+    "prepare_context_prepare_options_invalid",
+    "prepare_context_prepare_medication_invalid",
+    "prepare_context_prepare_snapshot_invalid",
+})
+
+# The fixed CloudFallback codes whose outcome is decided by the row's input
+# alone. Only these may hold a cloud_fallback defer for the long input-stable
+# interval; every other code can clear without the input changing, so a long
+# hold would only delay the row past the moment it could have progressed:
+#   cloud_send_blocked            budget windows reset, the circuit closes, admission frees — time-varying
+#   cloud_unit_failed             transport/client failure of one attempt; endpoint health recovers — time-varying
+#   cloud_owner_stopped           the owner stop/start is operator-controlled state — time-varying
+#   cloud_unit_changed            the pinned unit state changed underneath; re-resolution reads the ledger, not the input — time-varying
+#   cloud_profile_invalid         profile resolution is configuration the operator can fix for the same input — time-varying
+#   cloud_incomplete_response     response content is non-deterministic per attempt — time-varying
+#   cloud_invalid_response        same — time-varying
+#   cloud_repair_invalid          same — time-varying
+#   cloud_validation_failed       same — the validated object is each attempt's response — time-varying
+#   cloud_local_context_unavailable — the local lane cannot build any context for this input;
+#                                 an input-inherent property, stable while the input is unchanged — input-stable
+_INPUT_STABLE_FALLBACK_CODES = frozenset({
+    "cloud_local_context_unavailable",
+})
 
 
 def _defer(waiting, code):
