@@ -183,7 +183,10 @@ def test_a_refused_local_switch_closes_the_cloud_attempt_and_holds_for_its_own_r
         routed, monkeypatch, stage, refusal, reason, stable):
     """#416 review: the cloud outcome and the local refusal stay apart. The
     ended paid attempt is closed, the cloud code is counted, and only a
-    recorded input-stable local refusal gives the source-bound long hold."""
+    recorded input-stable local refusal gives the source-bound long hold.
+    The input-stable case stubs the build's refusal: it covers the hold
+    mechanism, not a stored state run_pending can reach (a BLOB body has no
+    source binding and is set aside before any build)."""
     ledger, *_ = routed
     old(ledger)
     # The real local re-prepare maps the refusal of its stage to its reason.

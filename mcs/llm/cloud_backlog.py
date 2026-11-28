@@ -589,7 +589,8 @@ _DEFER_REASONS = {"deadline", "probe_unobserved", "admission", "endpoint_down",
                   "cloud_budget_blocked", "cloud_pricing_unverified",
                   "cloud_not_sent", "cloud_scope_or_budget", "llm_turn_busy", "budget_short",
                   "paused", "mode_off", "out_of_scope", "jev_skip_unverified",
-                  "prepare_deadline", "prepare_source_changed", "prepare_cloud_disabled",
+                  "prepare_deadline", "prepare_source_changed", "prepare_source_unbindable",
+                  "prepare_cloud_disabled",
                   "prepare_profile_unavailable", "prepare_medication_changed",
                   "prepare_context_invalid", "prepare_database_unavailable", "other",
                   "prepare_context_load_superseded",
@@ -657,6 +658,9 @@ _HOLD_DEFER_REASONS = frozenset(
 #                                                the only skip of that build resumes a frame of
 #                                                the same binding, and the sole frame writer
 #                                                runs the same build on the same body first
+# No stored row reaches that refusal through run_pending: a selected body is
+# text (TEXT affinity, NULL and '' are not eligible) or a BLOB, which has no
+# source binding and is set aside before the build (_SET_ASIDE_DEFER_REASONS).
 # Prepare refusals that also depend on the attempt or other state keep the
 # short prepare hold:
 #   prepare_context_prepare_snapshot_invalid     a stored frame compared with this attempt's
@@ -687,6 +691,11 @@ _HOLD_DEFER_REASONS = frozenset(
 _INPUT_STABLE_DEFER_REASONS = frozenset({
     "prepare_context_medication_input_invalid",
 })
+# Prepare refusals that set only their own row aside for the rest of the pass.
+# No claim is written or released: a row whose stored values yield no source
+# binding has nothing a wait could be bound to. The local refill then selects
+# the rows behind it in the same pass, and a later pass selects it again.
+_SET_ASIDE_DEFER_REASONS = frozenset({"prepare_source_unbindable"})
 
 
 def _defer(waiting, code):

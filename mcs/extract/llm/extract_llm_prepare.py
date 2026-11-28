@@ -308,10 +308,20 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             continue
         r = dict(r)
         r.pop("_prefilter_prior", None)
-        binding = inference_dependency_loss.source_binding_from_row(r)
-        if (not isinstance(binding, str) or not binding
-                or r.get('_source_binding', binding) != binding
-                or inference_dependency_loss.source_binding(ledger.db, r['project_id'], r['message_id']) != binding):
+        try:
+            binding = inference_dependency_loss.source_binding_from_row(r)
+            changed = (not isinstance(binding, str) or not binding
+                       or r.get('_source_binding', binding) != binding
+                       or inference_dependency_loss.source_binding(ledger.db, r['project_id'], r['message_id']) != binding)
+        except (TypeError, ValueError):
+            # A stored source value the occurrence digest cannot encode (a BLOB
+            # body, an infinite timestamp) has no binding, and none is made up:
+            # only this row is set aside for the pass, with no claim written or
+            # released, so the refill reaches the rows behind it. A readable
+            # value lets a later pass select it again.
+            block("prepare_source_unbindable")
+            continue
+        if changed:
             block("prepare_source_changed")
             continue
         r['_source_binding'] = binding

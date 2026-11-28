@@ -27,7 +27,9 @@ CASES = [
 # The refusals whose verdict is the same under every attempt of one source
 # binding: the only ones a source-bound long hold may keep off the queue. A
 # stored-frame refusal, even of a record that is no frame at all, is not one:
-# which stored frame is read first depends on the attempt's model.
+# which stored frame is read first depends on the attempt's model. The tests
+# raise these refusals through a stubbed stage: for the message-bound one this
+# covers the hold mechanism only, since no stored body reaches it in run_pending.
 MESSAGE_BOUND = {'prepare_context_medication_input_invalid'}
 
 

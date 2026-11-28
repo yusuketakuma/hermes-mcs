@@ -560,10 +560,12 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                        input_bound=reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS)
         if jobs or not any(reason in cloud_backlog._PREPARE_CONTEXT_REJECTION_CODES
                            or reason in cloud_backlog._HOLD_DEFER_REASONS
+                           or reason in cloud_backlog._SET_ASIDE_DEFER_REASONS
                            for _, reason in refused) or time.monotonic() >= deadline:
             break
         # A rejected head must not spend the healthy-job limit. Seeing a source
-        # once per pass and the existing deadline bound an all-held backlog.
+        # once per pass and the existing deadline bound an all-held backlog; a
+        # set-aside row (no claim) is excluded from the refill by ``seen``.
         candidates, extra_fresh = _select_pending(
             ledger, limit, admitted_ids, shard, oldest_first,
             archived_first=archived_first, fair_oldest=fair_oldest,

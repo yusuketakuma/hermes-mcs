@@ -144,7 +144,11 @@ def test_nonrejected_commit_does_not_keep_a_stale_hold_intent(routed, monkeypatc
 def _refuse_medication_input(monkeypatch, refuse):
     """Make the medication-reference build refuse each row ``refuse(row)``
     selects as it refuses a body that is not text (the input-stable refusal);
-    return the message ids whose build the real preparation reached."""
+    return the message ids whose build the real preparation reached.
+
+    This covers the hold MECHANISM only: no stored row reaches that refusal
+    through run_pending, because a non-text (BLOB) body has no source binding
+    and is set aside before the build (see the unbindable-head test)."""
     import extract_llm_prepare
     import extraction_medications
     pending = extract_llm_prepare._pending_context_frame
@@ -168,7 +172,8 @@ def _refuse_medication_input(monkeypatch, refuse):
 
 
 def test_input_stable_prepare_rejection_holds_head_and_yields_tail(routed, monkeypatch):
-    """#416: an input-stable prepare rejection must not re-head the queue."""
+    """#416 hold mechanism (stubbed refusal, not a reachable stored state): an
+    input-stable prepare rejection must not re-head the queue."""
     ledger, _cfg, calls, _reserves, _results = routed
     old(ledger, mid=1, pid=2)
     old(ledger, mid=2, pid=2)
@@ -310,9 +315,10 @@ def _local_backend(monkeypatch):
 
 @pytest.mark.parametrize('change', ['none', 'body', 'sender'])
 def test_input_stable_hold_lasts_only_while_the_source_binding_is_unchanged(routed, monkeypatch, change):
-    """#416: a sender-only change (same body hash) re-selects an input-stable
-    head at once and lets it complete, like a body change; an unchanged
-    source keeps waiting out the hold."""
+    """#416 hold mechanism (stubbed refusal, not a reachable stored state): a
+    sender-only change (same body hash) re-selects an input-stable head at
+    once and lets it complete, like a body change; an unchanged source keeps
+    waiting out the hold."""
     ledger, *_ = routed
     old(ledger, mid=1, pid=2)
     old(ledger, mid=2, pid=2)
@@ -401,6 +407,40 @@ def test_unencodable_source_value_never_aborts_the_selection(routed):
                              'WHERE m.message_id=1').fetchone()[0] is None
     rows, _fresh = worker._select_pending(ledger, 5, None, None, False)
     assert 2 in {selected['message_id'] for selected in rows}
+
+
+def test_an_unbindable_head_is_set_aside_and_the_next_row_runs_in_the_same_pass(routed, monkeypatch):
+    """#416 review: a head row whose stored body is a BLOB has no source
+    binding. Only that row is set aside: no binding is made up, no claim is
+    written, nothing is sent or billed, and the refill runs the row behind it
+    in the same pass. Each later pass selects it again; once its body is text
+    again it completes."""
+    ledger, _cfg, calls, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    _local_backend(monkeypatch)
+    body, = ledger.db.execute('SELECT body_text FROM messages WHERE message_id=2').fetchone()
+    with ledger.db:
+        ledger.db.execute("UPDATE messages SET body_text=x'7861' WHERE message_id=2")
+    head = [tuple(row) for row in ledger.db.execute(
+        'SELECT * FROM artifacts WHERE message_id=2 ORDER BY artifact_id')]
+    # Before the fix this pass raised TypeError from the head's binding digest.
+    first = worker.run_pending(ledger, allow_cloud=False, limit=1, budget_s=180)
+    assert first['selected'] == 2 and first['done'] == 1 and first['failed'] == 0
+    assert first['deferred'] == 1 and first['defer_reasons'] == {'prepare_source_unbindable': 1}
+    assert claim_rows(ledger) == []
+    second = worker.run_pending(ledger, allow_cloud=False, limit=1, budget_s=180)
+    assert second['selected'] == 1 and second['done'] == second['failed'] == 0
+    assert second['defer_reasons'] == {'prepare_source_unbindable': 1} and claim_rows(ledger) == []
+    # No attempt, error, receipt or checkpoint was recorded for the set-aside row.
+    assert [tuple(row) for row in ledger.db.execute(
+        'SELECT * FROM artifacts WHERE message_id=2 ORDER BY artifact_id')] == head
+    assert not calls and not ledger.db.execute(
+        "SELECT 1 FROM artifacts WHERE kind LIKE 'cloud_usage_%'").fetchone()
+    with ledger.db:
+        ledger.db.execute('UPDATE messages SET body_text=? WHERE message_id=2', (body,))
+    third = worker.run_pending(ledger, allow_cloud=False, limit=1, budget_s=180)
+    assert third['done'] == 1 and third['deferred'] == third['failed'] == 0
 
 
 def _frames(ledger, mid):
