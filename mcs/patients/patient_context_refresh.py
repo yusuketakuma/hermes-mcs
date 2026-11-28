@@ -1262,8 +1262,12 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
                 remaining = deadline - patient_context_refresh_state.time.monotonic()
                 if remaining <= patient_context_refresh_state.COMMIT_MARGIN:
                     raise patient_context_refresh_state.Deferred('patient_context_capacity_or_deadline')
+                # The lease outlives, by one commit margin, the window in which a paid answer
+                # already received may still be stored after the deadline (the quality
+                # step's received checks read this lease through generation_admit).
                 decision = context_quota.reserve_tx(ledger.db, pid, generation_plan['input_key'], now=stamp,
-                    lease_until=stamp + remaining + patient_context_refresh_state.COMMIT_MARGIN,
+                    lease_until=patient_context_quality_controller._received_until(stamp + remaining)
+                    + patient_context_refresh_state.COMMIT_MARGIN,
                     catchup=generation_plan['catchup'])
                 if not decision['allowed']:
                     generation_wait = decision

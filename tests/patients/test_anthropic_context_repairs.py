@@ -1094,23 +1094,29 @@ def _paid_answer_closed(led):
 
 
 def _answer_changes(led, clock, change):
-    """What happens while the repair answer is on its way back: the pass's deadline passes,
-    or the patient is paused (a real stop, the control)."""
+    """What happens while the repair answer is on its way back: the pass's deadline passes
+    (``deadline_wall_ahead``: with the wall clock stepped 5 s further ahead), or the patient
+    is paused (a real stop, the control)."""
     def answered():
-        if change == 'deadline':
+        if change.startswith('deadline'):
             clock.mono += 601   # a pass's deadline is its start + 600; the answer is already in
+            if change == 'deadline_wall_ahead':
+                clock.wall += 606
         else:
             led.artifact_add(mcs_queries.SEMANTIC_CONTROL_KIND, 'paused', 1)
     return answered
 
 
-@pytest.mark.parametrize('change', ['deadline', 'paused'])
+@pytest.mark.parametrize('change', ['deadline', 'deadline_wall_ahead', 'paused'])
 def test_a_summary_repair_answer_received_as_the_deadline_passes_is_stored_unless_another_check_fails(
         runtime, cloud, monkeypatch, tmp_path, change):
     """The paid overview repair answer arrives, then the pass's deadline passes before it is
     stored. Only the deadline is lifted for the checks after the answer: the candidate is
     stored in that pass, nothing closes the paid answer, and the overview is published without
-    a second POST. A pause at the same moment still refuses the store and closes it (control)."""
+    a second POST. The pass's generation lease, a wall-clock lease, still covers that store
+    when the wall clock has run ahead of the monotonic one (``deadline_wall_ahead``; without
+    the longer lease the received check refuses for admission and closes the answer). A pause
+    at the same moment still refuses the store and closes it (control)."""
     led, clock, _ = runtime
     sends = summary_repair_wire(runtime, monkeypatch, tmp_path, answered=_answer_changes(led, clock, change))
     for _ in range(25):
