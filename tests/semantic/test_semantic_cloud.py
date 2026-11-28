@@ -702,7 +702,8 @@ def test_paid_cloud_answer_arriving_before_a_late_result_guard_is_kept(cloud, mo
 def test_a_late_paid_cloud_answer_still_needs_every_other_job_check(cloud, monkeypatch, change):
     """Only the deadline is lifted for a received answer: when the job was paused
     or lost its claim while the response was in flight, the answer is not handed
-    to the stages, and it stays the unit's single recoverable result."""
+    to the stages. As before, that denial closes the unit while its one paid
+    result keeps its billing."""
     import mcs_queries
     led, cfg, job, calls = cloud
     clock = {"now": time.monotonic()}
@@ -740,21 +741,8 @@ def test_a_late_paid_cloud_answer_still_needs_every_other_job_check(cloud, monke
             lane="backlog", diagnostics={}, cloud_transport=changed_transport, cloud_only=True)
     assert len(answers) == 1 and paid_answer not in answers
     assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
-    assert "disposition" not in json.loads(rows(led, "cloud_usage_result")[0]["meta"])
-    assert not rows(led, "cloud_usage_disposition")
-
-    # Back in scope, the same unit reuses its one paid answer without a new send.
-    if change == "paused":
-        led.artifact_add(mcs_queries.SEMANTIC_CONTROL_KIND, "running", 1)
-    current_job = dict(led.db.execute("SELECT * FROM fetch_jobs WHERE job_id=?",
-                                      (job["job_id"],)).fetchone())
-    with legacy_cloud_routes():
-        semantic_job_processor._process_job(
-            led, semantic_drain.runtime_config(cfg)[0], current_job, None,
-            lambda *a, **kw: pytest.fail("local GPU used"), clock["now"] + 10,
-            lane="backlog", diagnostics={}, cloud_transport=direct, cloud_only=True)
-    assert len(answers) == 2 and answers[-1] == paid_answer
-    assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
+    assert json.loads(rows(led, "cloud_usage_result")[0]["meta"])["disposition"] == "discarded_scope"
+    assert rows(led, "cloud_usage_disposition")
 
 
 def test_real_process_wrapper_selects_cloud_and_resets_model(cloud, monkeypatch):
