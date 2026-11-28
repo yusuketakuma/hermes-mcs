@@ -19,7 +19,10 @@ stray sweep and verification code run unmodified. Launch paths of one run:
 - Post-merge child: v1.3.0 ``_run_post_merge`` starts ``[sys.executable,
   REPO/mcs/ops/mcs_update.py, --post-merge]`` with the inherited PATH in a new
   session. sys.executable is the guard interpreter, so the child loads the
-  signal guard and finds the fake pgrep.
+  signal guard and finds the fake pgrep. When a guarded post-merge stage
+  fails before any settings write (the failing-install case), the child runs
+  the target's own ``_quiesce_for_mode`` once more, in the same guarded
+  process, before it returns the tree.
 - Python with isolation options started from the guard interpreter
   (``sys.executable -I ...``: the planning source probe, run_log ``_drain``
   and helper ``exec``, snapshot workers): the guard ``.pth`` is in the
@@ -29,8 +32,12 @@ stray sweep and verification code run unmodified. Launch paths of one run:
   (runtime_inspection ``probe_python`` ``[exe, -I, -c, <metadata probe>]``
   and ``python_problem`` ``[exe, -c, <version or sqlite probe>]``) load the
   guard as well.
-- Host interpreters outside the guard, each running a fixed read-only script
-  that starts no process and sends no signal. The recovery python3.14
+- Host interpreters outside the guard, each running a fixed script that
+  starts no process and sends no signal. The fake ``launchctl`` and ``hermes``
+  in ``<tmp>/bin`` are ``#!/usr/bin/env python3`` scripts: the first python3
+  on PATH (not the guard interpreter, which is not on PATH) runs them, and
+  they only read and write their own state files under the test's temporary
+  directory. The recovery python3.14
   (Homebrew, /usr/local, /usr/bin or ``which``) is written into the recovery
   plist; service management probes it with ``probe_python`` once that plist
   exists, and the fake launchctl never starts it. update_preflight
