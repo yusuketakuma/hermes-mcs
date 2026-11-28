@@ -16,8 +16,8 @@ LINE WORKS の通知には Hermes の通知 plugin・gateway を使いません�
 Hermesアドオン形態（Path A）の場合:
 
 ```bash
-./install.sh --preflight
-./install.sh
+./install.sh --mode hermes --preflight
+./install.sh --mode hermes
 PY="$HOME/.hermes/hermes-agent/venv/bin/python"
 ```
 
@@ -25,8 +25,9 @@ PY="$HOME/.hermes/hermes-agent/venv/bin/python"
 
 Hermesなしの形態（Path B）の場合は、同ガイドのB-1〜B-2で本体・Pythonと
 定期実行を設定し、`PY="$HOME/.mcs/venv/bin/python3"`を使います。LINE WORKSの接続手順は共通です。
-通知を送る実行には`--no-notify`を付けません。カード・操作を使う場合は
-独立アダプターも常駐させます。テキストだけなら常駐は不要です。
+通知を送る実行には`--no-notify`を付けません。カード・操作を使う場合は、
+`notify.interactive=lineworks`のとき独立hostがアダプターを起動するため、
+別に常駐させません（二重起動になります）。テキストだけなら常駐は不要です。
 
 設定とdataの既定保存先は本体と共通の `~/.mcs` です。checkoutが別の場所でも
 同じ設定を使います。保存先を変更する場合は全コマンドへ `--root <保存先>` を
@@ -120,7 +121,10 @@ Private Key のパスを端末で受け取ります。秘密値は非表示入�
 
 文章だけの通知（`notify.interactive=off`）では、送信は本体から必要時に行うため
 `run` と常駐サービスは不要です。前節の `check` と本体の設定確認で終えます。
-カード・操作を使う場合だけ、アダプターを起動します。
+カード・操作を使う場合に、アダプターを起動します。Hermesなしの形態（Path B）では
+独立hostが`notify.interactive=lineworks`のときにアダプターを起動するため、
+次の`run`と下の常駐サービスは使わず、`check`と本体の設定確認で終えます。
+Hermesアドオン形態（Path A）では次のコマンドで起動します。
 
 ```bash
 "$PY" -m lineworks_adapter run
@@ -139,6 +143,8 @@ Hermes gateway の再起動では LINE WORKS adapter は起動しません。
 
 ### 常駐サービスの候補を作る
 
+Hermesアドオン形態（Path A）でアダプターを常駐させる場合の手順です。
+Path Bでは独立hostが起動するため、候補を作らず配置もしません。
 設定と `check` が完了した同じ checkout で、次を実行します。
 
 ```bash

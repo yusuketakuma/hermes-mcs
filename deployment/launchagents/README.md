@@ -6,7 +6,7 @@ cmd/cmd_int取込、抽出worker3本と接続を所有する。Hermes cronや個
 導入・切替は[独立モードの手順](../../docs/guides/STANDALONE.md)を参照。
 以下のHermes cron構成と配置先は`runtime_mode=hermes`（未指定の既存設定）のもの。
 
-収集ジョブは **hermes cron（標準スケジューラ）8件 + launchd 6件** の
+収集ジョブは **hermes cron（標準スケジューラ）8件 + launchd 7件**（`sdc.enabled=false` なら6件）の
 ハイブリッド。別途、LLM サーバ常駐用の `ai.mcs.llamaserver.plist`
 （KeepAlive サーバであってジョブではない。install.sh 所有・stage 4 で
 配置）が同ディレクトリにある。
@@ -51,7 +51,7 @@ wrapperスクリプトの正本は `deployment/scripts/`（`__PYTHON__`/`__REPO_
 ## セットアップ
 
 **自動化（推奨）**: `~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py services` が下記の
-手順をすべて実行する（冪等・`--dry-run` で確認可）。launchd 5件の
+手順をすべて実行する（冪等・`--dry-run` で確認可）。launchd 7件（`sdc.enabled=false` なら6件）の
 bootstrap と hermes cron 8件の登録は既存分をスキップする。plist 本文・
 cron スケジュールの差分は reconcile する（loaded でも内容が違えば
 bootout→bootstrap、schedule 差分は `hermes cron edit`、desired 外の
