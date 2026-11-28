@@ -6,12 +6,16 @@ import sys
 from types import SimpleNamespace
 
 import itertools
+import time as _time
 
 import pytest
 
+import extract_llm_source_contract
 import mcs_setup
 import patient_context_refresh
+import patient_context_refresh_state
 import patient_context_status
+import writer_lock
 from common_testkit import make_ledger
 from extract_testkit import _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -34,7 +38,7 @@ def test_context_refresh_options_accept_explicit_booleans(value):
     assert not any('extract.patient_context' in e for e in errors)
 
 
-_KEYS = {'status', 'enabled', 'publication', 'counts', 'partial', 'lanes', 'states'}
+_KEYS = {'status', 'enabled', 'publication', 'counts', 'partial', 'lanes', 'states', 'recorded', 'archived'}
 
 
 def _healthy_states(total=1):
@@ -62,7 +66,7 @@ def test_unprobed_diagnostic_does_not_open_database(monkeypatch):
     monkeypatch.setattr(sqlite3, 'connect', lambda *a, **k: pytest.fail('DB access'))
     assert mcs_setup._doctor_context_refresh({}, probe=False) == {
         'status': 'not_checked', 'enabled': True, 'publication': True, 'counts': None,
-        'partial': None, 'lanes': None, 'states': None}
+        'partial': None, 'lanes': None, 'states': None, 'recorded': None, 'archived': None}
 
 
 @pytest.fixture
@@ -90,7 +94,8 @@ def test_probe_uses_readonly_connection_and_whitelists_counts(synthetic_database
     report = mcs_setup._doctor_context_refresh({'extract': {'patient_context': {
         'enabled': True, 'publication': False}}}, probe=True)
     assert report == {'status': 'warning', 'enabled': True, 'publication': False,
-                      'counts': counts, 'partial': None, 'lanes': None, 'states': _healthy_states()}
+                      'counts': counts, 'partial': None, 'lanes': None, 'states': _healthy_states(),
+                      'recorded': None, 'archived': None}
     assert 'private' not in json.dumps(report)
 
 
@@ -401,3 +406,141 @@ def test_scan_stopped_before_any_patient_is_no_reading(synthetic_database, monke
     report = mcs_setup._doctor_context_refresh({}, probe=True)
     assert report['counts'] is None and report['partial'] is None and report['status'] == 'unknown'
     assert mcs_setup._context_refresh_lines(report)[0] == '作業待ちの件数: 時間内に確認できませんでした（0件とは扱いません）'
+
+
+# --- the worker's stored work counts (issue 421) ---------------------------------------------
+
+@pytest.fixture
+def stored_ledger(tmp_path, monkeypatch):
+    """A real synthetic ledger at HOME whose writer fence is current, like the resident's."""
+    monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
+    monkeypatch.setattr(writer_lock, 'updater_state', lambda: (False, 123))
+    monkeypatch.setattr(extract_llm_source_contract, '_WRITER_STATE', (False, 123))
+    ledger = make_ledger(tmp_path, data_dir=True)
+    yield ledger
+    ledger.close()
+
+
+def _patients(ledger, active, archived=0):
+    ledger.db.executemany("INSERT INTO patients(project_id,patient_name,is_archived) VALUES (?,?,?)",
+                          [(pid, 'synthetic-private-name', int(pid > active)) for pid in range(1, active + archived + 1)])
+    ledger.db.commit()
+
+
+def _record(ledger, monkeypatch, *, wall=None):
+    if wall is not None:
+        monkeypatch.setattr(patient_context_refresh_state, 'time', SimpleNamespace(
+            time=lambda: wall, monotonic=_time.monotonic))
+    code = patient_context_refresh.record_status(ledger, {}, deadline=_time.monotonic() + 600)
+    monkeypatch.setattr(patient_context_refresh_state, 'time', _time)
+    return code
+
+
+def _live_scan_cannot_finish(monkeypatch):
+    # every per-patient read of a live scan starts past its deadline
+    monkeypatch.setattr(patient_context_refresh_state, 'time', SimpleNamespace(
+        time=_time.time, monotonic=lambda: 1e12))
+
+
+def _stored_rows(ledger):
+    return [json.loads(row[0]) for row in ledger.db.execute(
+        'SELECT content FROM artifacts WHERE kind=? AND project_id=0', (patient_context_refresh_state.WORK_COUNTS,))]
+
+
+def test_doctor_reads_the_worker_count_when_a_live_scan_cannot_finish(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 30, archived=2)
+    assert _record(stored_ledger, monkeypatch) == 'recorded'
+    [stored] = _stored_rows(stored_ledger)
+    assert stored['patients'] == 30 and stored['archived']['patients'] == 2
+    _live_scan_cannot_finish(monkeypatch)
+    report = mcs_setup._doctor_context_refresh({}, probe=True)
+    # without the stored count the bounded live scan stops before any patient: counts None
+    assert report['counts'] == stored['counts'] and report['partial'] is None
+    assert report['archived'] == stored['archived']
+    assert report['recorded']['state'] == 'fresh' and report['recorded']['age_s'] < 120
+    lines = mcs_setup._context_refresh_lines(report)
+    assert lines[0].startswith('作業待ちの件数（1分以内に作成の処理が数えた値）: 初回未生成')
+    assert lines[1].startswith('終了済みの患者2人（公開の対象外のため、上の件数に含めません）: ')
+
+
+def test_archived_patients_are_counted_apart_from_publishable_work(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 1, archived=1)
+    assert _record(stored_ledger, monkeypatch) == 'recorded'
+    [stored] = _stored_rows(stored_ledger)
+    archived = {key: n for key, n in stored['archived'].items() if key != 'patients'}
+    # the same bare patient once active and once archived: equal blocks, never summed together
+    assert stored['counts'] == archived and sum(archived.values()) > 0
+    assert set(stored) == {'counts', 'archived', 'patients', 'computed_at'}
+    assert 'private' not in json.dumps(stored)
+
+
+def test_stale_stored_count_shows_its_age_and_is_never_healthy(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 1)
+    assert _record(stored_ledger, monkeypatch, wall=_time.time() - 3 * 3600) == 'recorded'
+    report = mcs_setup._doctor_context_refresh({}, probe=True)
+    assert report['recorded']['state'] == 'stale' and report['counts'] is not None
+    assert report['recorded']['age_s'] >= 3 * 3600 - 60 and report['status'] != 'healthy'
+    assert '約3時間前に作成の処理が数えた値。古い値のため、今の状態とは限りません）' in \
+        mcs_setup._context_refresh_lines(report)[0]
+
+
+def test_stored_zero_counts_are_a_real_zero(stored_ledger, monkeypatch):
+    assert _record(stored_ledger, monkeypatch) == 'recorded'      # no patients at all
+    report = mcs_setup._doctor_context_refresh({}, probe=True)
+    assert report['counts'] == dict.fromkeys(mcs_setup._CONTEXT_REFRESH_COUNTS, 0)
+    assert report['recorded']['state'] == 'fresh' and report['status'] == 'healthy'
+
+
+def test_no_stored_count_yet_is_unknown_not_zero(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 1)
+    _live_scan_cannot_finish(monkeypatch)
+    report = mcs_setup._doctor_context_refresh({}, probe=True)
+    assert report['recorded'] == {'state': 'missing', 'computed_at': None, 'age_s': None}
+    assert report['counts'] is None and report['status'] == 'unknown'
+    assert mcs_setup._context_refresh_lines(report)[0] == (
+        '作業待ちの件数: 時間内に確認できませんでした（作成の処理が数えた値もまだありません。0件とは扱いません）')
+
+
+@pytest.mark.parametrize('content', [
+    {'counts': {}, 'archived': {}, 'patients': 0, 'computed_at': 0},
+    'not-an-object',
+    'future',
+    'negative',
+])
+def test_malformed_stored_count_is_unknown_not_zero(stored_ledger, monkeypatch, content):
+    _patients(stored_ledger, 1)
+    if content in ('future', 'negative'):
+        assert _record(stored_ledger, monkeypatch,
+                       wall=_time.time() + 3600 if content == 'future' else None) == 'recorded'
+        if content == 'negative':
+            stored_ledger.db.execute("UPDATE artifacts SET content=json_set(content,'$.counts.failed',-1) "
+                                     "WHERE kind=?", (patient_context_refresh_state.WORK_COUNTS,))
+            stored_ledger.db.commit()
+    else:
+        stored_ledger.artifact_add(patient_context_refresh_state.WORK_COUNTS, json.dumps(content),
+                                   project_id=0, meta={VERSION_KEY: CURRENT_VERSION})
+    _live_scan_cannot_finish(monkeypatch)
+    report = mcs_setup._doctor_context_refresh({}, probe=True)
+    assert report['recorded']['state'] == 'invalid' and report['counts'] is None
+    assert report['status'] in ('unknown', 'warning') and report['archived'] is None
+    assert '作成の処理が保存した値も読めません' in mcs_setup._context_refresh_lines(report)[0]
+
+
+def test_incomplete_count_is_not_stored_and_not_retried_every_unit(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 2)
+    # a unit deadline inside the commit margin leaves the count no time for any patient
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=_time.monotonic()) == 'incomplete'
+    assert _stored_rows(stored_ledger) == []
+    # the same process waits an interval before it spends a unit's time on another count
+    later = _time.monotonic() + 600
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=later) == 'fresh'
+    assert _stored_rows(stored_ledger) == []
+
+
+def test_a_fresh_stored_count_is_not_recounted(stored_ledger, monkeypatch):
+    _patients(stored_ledger, 1)
+    assert _record(stored_ledger, monkeypatch) == 'recorded'
+    stored_ledger.__dict__.pop(patient_context_refresh._STATUS_TRIED)   # another worker process
+    monkeypatch.setattr(patient_context_refresh, 'status', lambda *a, **k: pytest.fail('recounted'))
+    assert patient_context_refresh.record_status(stored_ledger, {}, deadline=_time.monotonic() + 600) == 'fresh'
+    assert len(_stored_rows(stored_ledger)) == 1

@@ -279,6 +279,70 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
     return outcome
 
 
+# A worker recounts the stored work-state counts that doctor reads at most this often, and
+# spends at most this long on one count. Only a pass that covered every patient is stored.
+STATUS_RECORD_INTERVAL_S = 1800
+STATUS_RECORD_BUDGET_S = 300
+_STATUS_TRIED = "_patient_context_status_tried"
+
+
+def record_status(ledger, cfg, *, deadline):
+    """Store the counts of one complete ``status`` pass for doctor when the stored ones are due.
+
+    The row holds fixed count keys and the wall-clock ``computed_at`` only, never patients.
+    One attempt per process and interval, whatever its outcome, so a pass that cannot finish
+    within its budget does not take every unit's time. Returns a fixed code."""
+    import extract_llm
+    clock = patient_context_refresh_state.time
+    db = ledger.db
+    if db.in_transaction or ledger.__dict__.get("_patient_context_completed") is not None:
+        return "busy"  # a suspended paid unit resumes first
+    tried = ledger.__dict__.get(_STATUS_TRIED)
+    if tried is not None and 0 <= clock.monotonic() - tried < STATUS_RECORD_INTERVAL_S:
+        return "fresh"
+    stored, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.WORK_COUNTS, 0)
+    computed_at = stored.get("computed_at")
+    if type(computed_at) in (int, float) and 0 <= clock.time() - computed_at < STATUS_RECORD_INTERVAL_S:
+        return "fresh"
+    lock_path = _lock_beside_db(db, ".patient_context_status.lock")
+    try:
+        fd = acquire_run_lock(lock_path) if lock_path is not None else None
+    except (OSError, sqlite3.Error):
+        fd = None
+    if fd is None:
+        return "busy"  # another worker is counting
+    try:
+        ledger.__dict__[_STATUS_TRIED] = clock.monotonic()
+        stop = min(deadline - patient_context_refresh_state.COMMIT_MARGIN, clock.monotonic() + STATUS_RECORD_BUDGET_S)
+        counts = status(db, cfg, deadline=stop)
+        if not counts["scan"]["complete"]:
+            return "incomplete"
+        keys = ("initial_pending", "delta_pending", "history_pending", "audit_pending", "failed", "complete", "invalid")
+        content = {"counts": {key: counts[key] for key in keys},
+                   "archived": {key: counts["archived"][key] for key in ("patients", *keys)},
+                   "patients": counts["scan"]["total"] - counts["archived"]["patients"],
+                   "computed_at": clock.time()}
+        with patient_context_refresh_sources._scan_writer_wait(db, deadline):
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                if not extract_llm._writer_current(full=True):
+                    db.rollback()
+                    return "refused"
+                patient_context_refresh_state._replace(ledger, patient_context_refresh_state.WORK_COUNTS, 0, content, {})
+                db.commit()
+            except sqlite3.Error as exc:
+                db.rollback()
+                if _locked_sqlite(exc):
+                    return "busy"
+                raise
+            except BaseException:
+                db.rollback()
+                raise
+        return "recorded"
+    finally:
+        os.close(fd)
+
+
 def _advance_patient_scan(ledger, expected, bookmark, deadline, admit, *, observed_out=None,
                           key="patient_scan"):
     import extract_llm

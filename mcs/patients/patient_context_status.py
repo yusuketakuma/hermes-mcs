@@ -2,9 +2,9 @@
 
 The counts here are the *last stored outcome* of each patient's progress,
 history scans and published context, not a recomputation of the live
-`_inference_coverage` state (that needs the per-patient scan the doctor
-bounds separately). Every active patient lands in exactly one partition
-bucket, so a malformed, missing or unverifiable record never reads as done
+`_inference_coverage` state (that needs the per-patient scan, which the
+worker stores as work counts with their time and the doctor reads back).
+Every active patient lands in exactly one partition bucket, so a malformed, missing or unverifiable record never reads as done
 by subtraction. Display constants are dependency-free; SQL helpers import
 the artifact kinds lazily so the notify views stay light.
 
@@ -16,6 +16,7 @@ itself; it is counted for display only, with releasability unclassified.
 """
 import json
 from functools import lru_cache
+import math
 import sqlite3
 
 from inference_version import CURRENT_VERSION, current_meta_pred
@@ -356,3 +357,43 @@ def has_problem(states):
     partition = states["partition"]
     return bool(partition["invalid"] or partition["held"] or partition["failed"]
                 or partition["dependency_gap"] or states["invalid_rows"])
+
+
+# The worker's own count of pending work (``patient_context_refresh.record_status``).
+WORK_COUNTS = ("initial_pending", "delta_pending", "history_pending", "audit_pending",
+               "failed", "complete", "invalid")
+# The worker recounts every 30 minutes; a stored count older than this is shown as stale.
+WORK_COUNTS_STALE_S = 7200
+# A count stamped further than this past the reader's clock is unreadable, never fresh.
+_WORK_COUNTS_SKEW_S = 300
+
+
+def recorded_work_counts(db, now):
+    """Read the worker's last stored work-state counts, validated to fixed keys and counts.
+
+    ``state`` is ``missing`` (no stored row yet), ``invalid`` (a row that is not fixed
+    counts, or is dated in the future), ``stale`` or ``fresh``; the counts, their
+    ``age_s`` and the archived block are present only for the last two, so a missing
+    or unreadable count never reads as zero. Any SQL error propagates (the caller
+    shows unknown)."""
+    import patient_context_refresh_state as state
+    empty = {"computed_at": None, "age_s": None, "patients": None, "counts": None, "archived": None}
+    row = db.execute("SELECT content FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
+                     + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id DESC LIMIT 1",
+                     (state.WORK_COUNTS,)).fetchone()
+    if row is None:
+        return {"state": "missing", **empty}
+    try:
+        value = json.loads(row[0])
+        counts = {key: value["counts"][key] for key in WORK_COUNTS}
+        archived = {key: value["archived"][key] for key in ("patients", *WORK_COUNTS)}
+        patients, computed_at = value["patients"], value["computed_at"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return {"state": "invalid", **empty}
+    if (not all(_count(n) for n in (*counts.values(), *archived.values(), patients))
+            or type(computed_at) not in (int, float) or not math.isfinite(computed_at)
+            or computed_at - now > _WORK_COUNTS_SKEW_S):
+        return {"state": "invalid", **empty}
+    age = max(0, int(now - computed_at))
+    return {"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
+            "age_s": age, "patients": patients, "counts": counts, "archived": archived}
