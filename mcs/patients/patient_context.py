@@ -302,13 +302,26 @@ _ADVERSE_SYMPTOM = (r"眠気|ふらつき|めまい|発疹|薬疹|蕁麻疹|湿�
                     r"|腹痛|口渇|倦怠感|だるさ|むくみ|浮腫|動悸|低血圧|低血糖|食欲低下|食欲不振|肝障害|腎障害"
                     r"|せん妄|不眠|振戦|発熱")
 _NEXT_REPORT = re.compile(r"\s*(?:(?:が|けれど(?:も)?|ものの)\s*[、，,;；]?|[、，,;；])\s*")
+# The completed form of a する act (中止しました, 中止し); whether its sentence states
+# it as a fact (not a condition, question or plan) is read by _stated_as_fact.
+_DONE = rf"(?:しました|した(?!い|ら)|済み|して?(?=$|[一-龥々]|{_NEXT_REPORT.pattern}))"
 _STORAGE_ACTION = re.compile(
     r"(?:(?:内|の中)?[でに](?:の)?)?(?:入れて|置いて)?(?:冷蔵|冷凍|常温)?(?:保管|保存)"
     rf"(?:(?P<former>して(?:いました|おりました|いた))(?=$|{_NEXT_REPORT.pattern})"
-    rf"|(?P<stopped>[はをも]?(?:中止|終了)(?:しました|した(?!い|ら)|済み|して?(?=$|[一-龥々]|{_NEXT_REPORT.pattern})))"
+    rf"|(?P<stopped>[はをも]?(?:中止|終了){_DONE})"
     rf"|(?P<negative>{_DETAIL_NEGATIVE.pattern})|(?P<active>(?:(?:して|されて)(?:います|おります|いる|いて|おり)|です))?)")
 _STORAGE_MODE_CHANGE = re.compile(
-    r"(?:本日|今日|現在|今)(?:から|より)[^。！？!?]*?(?P<mode>常温|冷蔵|冷凍)(?:保管|保存)(?:に|へ)?(?:変更|移行|切り替え)(?:しました|した|ことにしました|としました|(?=[。！？!?\n]|$))")
+    rf"(?P<mode>常温|冷蔵|冷凍)(?:で|の|での)?(?:保管|保存)(?:に|へ)"
+    rf"(?:(?:変更|移行){_DONE}|切り?替え(?:ました|た(?!い|ら))|(?:変更|移行|切り?替え)(?=[。！!\n]|$))")
+# Medication management is named by its object (服薬管理, 薬の管理), by the manager
+# (家族の管理) or by none (管理を中止); 血糖管理 or 金銭の管理 is another topic.
+_MEDICATION_OBJECT = re.compile(r"(?:服薬|内服|与薬|配薬|お?薬剤?)")
+_MANAGEMENT_END = re.compile(
+    r"(?:(?P<object>[一-龥々ァ-ヶーA-Za-z0-9]+?)の?)?管理(?:者)?[はをも]?(?:[^。！？!?\n、，,]*?[にへ])?"
+    rf"(?:中止|終了|交代|変更|移行){_DONE}")
+_MANAGER_ASSERTION = re.compile(
+    rf"(?P<who>[一-龥々ァ-ヶーA-Za-z0-9]+(?:さん|様)?)[がは](?:{_MEDICATION_OBJECT.pattern}[をの])?管理"
+    r"(?:して(?:います|いる|おります|おり)|中)")
 _STORAGE_RESTART = re.compile(
     r"(?:が|後に?)?[、，, ]*(?:その後|(?P<now>現在は|今は))?[、，, ]*(?:(?:保管|保存)を)?再開(?:しました|しています|した|済み)(?:です)?")
 _OTHER_PHARMACY_REPORT = re.compile(
@@ -440,14 +453,26 @@ def _written_medication_names(text: str) -> set[str]:
     return names
 
 
+def _stated_as_fact(body: str, start: int, end: int, *, past=True) -> bool:
+    """Whether the predicate at body[start:end] states a fact, not a condition, question, plan or quotation."""
+    sentence = max(body.rfind(mark, 0, start) for mark in "。！？!?\n") + 1
+    before = body[sentence:start]
+    if before.count("「") + before.count("『") > before.count("」") + before.count("』"):
+        return False
+    clause = _DETAIL_CLAUSE_BREAK.split(re.split(r"[。！？!?\n]", body[start:], maxsplit=1)[0], maxsplit=1)[0]
+    if _DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause):
+        return False
+    period = clinical_scope.source_axes(body, start, end)[1]
+    return period == "current" or (past and period == "past")
+
+
 def _storage_change_applies(body: str, change, who, drug) -> bool:
     """Whether a mode-change sentence withdraws this holder's current storage."""
     start = max(body.rfind(mark, 0, change.start()) for mark in "。！？!?\n") + 1
     end = min((i for i in (body.find(mark, change.end()) for mark in "。！？!?\n") if i >= 0),
               default=len(body))
     sentence = body[start:end]
-    clause = _DETAIL_CLAUSE_BREAK.split(sentence[change.start() - start:], maxsplit=1)[0]
-    if _DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause):
+    if not _stated_as_fact(body, change.start(), change.end()):
         return False
     owner = _DRUG_OWNER.search(sentence)
     if owner is not None:
@@ -462,12 +487,17 @@ def _storage_change_applies(body: str, change, who, drug) -> bool:
     return True
 
 
-def _medication_management_stopped(sentence: str) -> bool:
-    """A stop/termination bears on medication management only when its target does."""
-    for action in re.finditer(r"(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence):
-        target = sentence[max(0, action.start() - 30):action.start()]
-        target = re.split(r"[。！？!?、，,]", target)[-1]
-        if "管理" in target and "支援" not in target:
+def _medication_management_ended(body: str, start: int, at: int, manager: str) -> bool:
+    """Whether, from the manager's sentence on, the same medication management is stated to end or change hands."""
+    for end in _MANAGEMENT_END.finditer(body, start):
+        target = end["object"]
+        if (end.end() > at and (target is None or _MEDICATION_OBJECT.fullmatch(target) or manager in target)
+                and _stated_as_fact(body, end.start(), end.end())):
+            return True
+    for other in _MANAGER_ASSERTION.finditer(body, start):
+        who = other["who"]
+        if (other.start() > at and who not in manager and manager not in who
+                and _stated_as_fact(body, other.start(), other.end(), past=False)):
             return True
     return False
 
@@ -527,8 +557,8 @@ def noncurrent_detail(body: str, evidence: str, value: str, *, key=None, subject
         sentence = before + value + tail
         past_only = (re.search(r"以前(?!から|より)|過去(?!から|より)|前は|(?:先月|先週|昨日|去年)まで", before) is not None
                      and not any(mark in before for mark in ("現在", "今は", "今の")))
-        former = re.search(r"(?:管理|行っ?)ていました", sentence) is not None
-        stopped = (_medication_management_stopped(sentence) if key == "medication_manager"
+        former = re.search(r"(?:管理し|行っ)て(?:いました|おりました)", clause) is not None
+        stopped = (_medication_management_ended(body, start, at, value) if key == "medication_manager"
                    else re.search(r"(?:管理|支援)?(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence) is not None)
         verdicts.append(bool(_DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause)
                              or past_only or former or stopped))

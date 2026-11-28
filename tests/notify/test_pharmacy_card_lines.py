@@ -238,6 +238,12 @@ def test_storage_card_uses_the_storage_predicate_in_the_source(led, body, eviden
     ("本日から合成薬Bは常温保管に変更しました。", True),
     ("本日から常温保管に変更する予定はありません。", True),
     ("本日から母の薬は常温保管に変更しました。", True),
+    # a stated change needs no date prefix; another medicine or a family member's still does not count
+    ("合成薬Aは常温での保管に切り替えました。", False),
+    ("常温保管に変更しました。", False),
+    ("合成薬Bは常温での保管に切り替えました。", True),
+    ("母の薬は常温での保管に切り替えました。", True),
+    ("常温保管に変更する予定はありません。", True),
 ])
 @pytest.mark.parametrize("cropped", [True, False], ids=["short-evidence", "whole-evidence"])
 def test_storage_change_is_bound_to_the_same_patient_and_medicine(led, tail, shown, cropped):
@@ -249,20 +255,49 @@ def test_storage_change_is_bound_to_the_same_patient_and_medicine(led, tail, sho
 @pytest.mark.parametrize("tail", [
     "今日から常温保管に変更する場合は、家族に連絡してください。",
     "今日から常温保管に変更できるか尋ねました。",
+    "本日から常温保管に変更したら家族に連絡してください。",
+    "常温保管に変更しましたか？",
+    "常温保管に変更したいとのことです。",
+    "「常温保管に変更しました」と書かれたメモがあります。",
 ])
-def test_storage_conditional_or_questioned_change_does_not_withdraw_current_place(led, tail):
+@pytest.mark.parametrize("cropped", [True, False], ids=["short-evidence", "whole-evidence"])
+def test_storage_conditional_or_questioned_change_does_not_withdraw_current_place(led, tail, cropped):
     first = "合成薬Aは冷蔵庫で保管しています。"
-    assert _shows_fridge(led, first + tail, first) is True
+    body = first + tail
+    assert _shows_fridge(led, body, first if cropped else body) is True
 
 
 @pytest.mark.parametrize("body,shown", [
     ("現在は家族が服薬を管理しており、訪問支援を終了しました。", True),
     ("現在は家族が服薬を管理しており、合成薬Bの内服を中止しました。", True),
+    ("現在は家族が服薬を管理しており、血糖管理を終了しました。", True),
     ("現在は家族が服薬を管理しており、服薬管理を終了しました。", False),
     ("現在は家族が服薬を管理しており、薬の管理を中止しました。", False),
+    ("家族が管理していました。", False),
+    ("以前は本人が薬を管理していましたが、現在は家族が服薬を管理しています。", True),
 ])
 def test_medication_manager_change_is_bound_to_medication_management(led, body, shown):
     detail = {"key": "medication_manager", "value": "家族", "evidence": body}
+    _seed(led, [_item("medication_management", body, [detail])], body=body)
+    assert ("服薬管理（管理者）: 「家族」" in _card_text(led, SLACK)) is shown
+
+
+@pytest.mark.parametrize("tail,shown", [
+    ("現在は本人が薬を管理しています。", False),
+    ("服薬管理を終了しました。", False),
+    ("服薬管理は家族から本人に交代しました。", False),
+    ("現在も家族が服薬を管理しています。", True),
+    ("本人が薬を管理しているかは未確認です。", True),
+    ("本人が薬を管理するようになったら連絡します。", True),
+    ("服薬管理を終了したら連絡します。", True),
+    ("血糖管理を終了しました。", True),
+    ("本人が血糖を管理しています。", True),
+])
+@pytest.mark.parametrize("cropped", [True, False], ids=["short-evidence", "whole-evidence"])
+def test_a_later_handover_or_end_of_medication_management_withdraws_the_manager(led, tail, shown, cropped):
+    first = "家族が薬を管理しています。"
+    body = first + tail
+    detail = {"key": "medication_manager", "value": "家族", "evidence": first if cropped else body}
     _seed(led, [_item("medication_management", body, [detail])], body=body)
     assert ("服薬管理（管理者）: 「家族」" in _card_text(led, SLACK)) is shown
 
