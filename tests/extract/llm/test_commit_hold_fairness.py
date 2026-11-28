@@ -409,19 +409,21 @@ def test_unencodable_source_value_never_aborts_the_selection(routed):
     assert 2 in {selected['message_id'] for selected in rows}
 
 
-def test_an_unbindable_head_is_set_aside_and_the_next_row_runs_in_the_same_pass(routed, monkeypatch):
-    """#416 review: a head row whose stored body is a BLOB has no source
-    binding. Only that row is set aside: no binding is made up, no claim is
-    written, nothing is sent or billed, and the refill runs the row behind it
-    in the same pass. Each later pass selects it again; once its body is text
-    again it completes."""
+@pytest.mark.parametrize('column,unencodable', [('body_text', "x'7861'"), ('posted_at_ts', '9e999')])
+def test_an_unbindable_head_is_set_aside_and_the_next_row_runs_in_the_same_pass(
+        routed, monkeypatch, column, unencodable):
+    """#416 review: a head row whose stored body is a BLOB (or whose posted
+    time is infinite) has no source binding. Only that row is set aside: no
+    binding is made up, no claim is written, nothing is sent or billed, and
+    the refill runs the row behind it in the same pass. Each later pass
+    selects it again; once its value is readable again it completes."""
     ledger, _cfg, calls, *_ = routed
     old(ledger, mid=1, pid=2)
     old(ledger, mid=2, pid=2)
     _local_backend(monkeypatch)
-    body, = ledger.db.execute('SELECT body_text FROM messages WHERE message_id=2').fetchone()
+    body, = ledger.db.execute(f'SELECT {column} FROM messages WHERE message_id=2').fetchone()
     with ledger.db:
-        ledger.db.execute("UPDATE messages SET body_text=x'7861' WHERE message_id=2")
+        ledger.db.execute(f'UPDATE messages SET {column}={unencodable} WHERE message_id=2')
     head = [tuple(row) for row in ledger.db.execute(
         'SELECT * FROM artifacts WHERE message_id=2 ORDER BY artifact_id')]
     # Before the fix this pass raised TypeError from the head's binding digest.
@@ -438,9 +440,35 @@ def test_an_unbindable_head_is_set_aside_and_the_next_row_runs_in_the_same_pass(
     assert not calls and not ledger.db.execute(
         "SELECT 1 FROM artifacts WHERE kind LIKE 'cloud_usage_%'").fetchone()
     with ledger.db:
-        ledger.db.execute('UPDATE messages SET body_text=? WHERE message_id=2', (body,))
+        ledger.db.execute(f'UPDATE messages SET {column}=? WHERE message_id=2', (body,))
     third = worker.run_pending(ledger, allow_cloud=False, limit=1, budget_s=180)
     assert third['done'] == 1 and third['deferred'] == third['failed'] == 0
+
+
+def test_an_unbindable_stale_result_is_kept_and_the_pass_still_runs(routed, monkeypatch):
+    """#416 review: the stale-result reconciliation at the start of each pass
+    reads the source binding of a row whose current-generation result has an
+    old hash. A BLOB body has none: that result is kept (no deletion, no loss
+    record), the reconciliation finishes its page, and the same pass still
+    runs the row behind it."""
+    import extract_llm_selection
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    ledger, _cfg, calls, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    _local_backend(monkeypatch)
+    stale = ledger.artifact_add(worker.KIND, '{}', project_id=2, message_id=2,
+                                meta={VERSION_KEY: CURRENT_VERSION, 'hash': 'synthetic-stale-hash'})
+    with ledger.db:
+        ledger.db.execute("UPDATE messages SET body_text=x'7861' WHERE message_id=2")
+    monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', 0)
+    # Before the fix this pass raised TypeError from the reconciliation's binding read.
+    report = worker.run_pending(ledger, allow_cloud=False, limit=1, budget_s=180)
+    assert 'gc_error' not in report and extract_llm_selection._stale_gc_at > 0
+    assert report['done'] == 1 and report['failed'] == 0
+    assert ledger.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (stale,)).fetchone()
+    assert not ledger.db.execute("SELECT 1 FROM artifacts WHERE kind='inference_dependency_loss'").fetchone()
+    assert claim_rows(ledger) == [] and not calls
 
 
 def _frames(ledger, mid):

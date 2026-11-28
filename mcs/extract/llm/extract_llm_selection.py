@@ -455,9 +455,15 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                                "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))")
                     if ledger.db.execute('SELECT 1 FROM artifacts WHERE ' + witness, args).fetchone() is None:
                         continue
-                    ledger.db.execute('SAVEPOINT stale_gc_candidate')
                     pid = row['source_project_id']
-                    binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
+                    try:
+                        binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
+                    except (TypeError, ValueError):
+                        # A source value the occurrence digest cannot encode (a BLOB
+                        # body, an infinite timestamp) has no binding to record a loss
+                        # against: keep this result and continue with the page.
+                        continue
+                    ledger.db.execute('SAVEPOINT stale_gc_candidate')
                     footprint = dependency_loss.capture_tx(ledger.db, pid, row['message_id'],
                                                           artifact_ids=[row['artifact_id']])
                     added = dependency_loss.record_tx(ledger.db, footprint)

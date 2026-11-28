@@ -157,7 +157,12 @@ def _history_thread_allowed(db, project_id, message_id, sources, bindings=None):
     members = db.execute("SELECT message_id FROM messages WHERE project_id=? "
                          "AND (message_id=? OR parent_id=?)", (project_id, target[0], target[0])).fetchall()
     for row in members:
-        binding = source_binding(db, project_id, row[0])
+        try:
+            binding = source_binding(db, project_id, row[0])
+        except (TypeError, ValueError):
+            # A stored value the occurrence digest cannot encode (a BLOB body,
+            # an infinite timestamp) has no binding: the thread is not admitted.
+            binding = None
         if binding is None or sources is not None and sources.get(f"{project_id}:{row[0]}") != binding:
             return False
         if bindings is not None:

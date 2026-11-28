@@ -674,3 +674,46 @@ def test_prepare_reasons_reach_cloud_pass_accounting(cloud_candidates, monkeypat
     report = _cloud_pass(led)
     assert report["done"] == 1 and report["context_blocked"] == 1
     assert report["defer_reasons"] == {"prepare_source_changed": 1}
+
+
+
+@pytest.mark.parametrize("written", ["stored", "after_selection"])
+def test_an_unbindable_cloud_head_is_set_aside_and_the_next_row_is_sent_in_the_same_pass(
+        cloud_candidates, monkeypatch, written):
+    """#416 review: in the cloud-only lane a head row whose body is a BLOB has
+    no source binding. A stored one fails the receipt check and is not
+    selected; one written after selection is set aside by preparation. Either
+    way no claim, reservation, usage record, attempt frame or send exists for
+    it, and the next candidate is prepared and sent in the same pass."""
+    led, _, calls, reservations, results = cloud_candidates
+    selected = _select(led, "extract")
+    head, tail = selected[0]["message_id"], selected[1]["message_id"]
+    blob = "UPDATE messages SET body_text=x'7861' WHERE message_id=?"
+    if written == "stored":
+        with led.db:
+            led.db.execute(blob, (head,))
+    else:
+        select = extract_llm._select_pending
+
+        def then_written(*args, **kwargs):
+            rows = select(*args, **kwargs)
+            with led.db:
+                led.db.execute(blob, (head,))
+            return rows
+        monkeypatch.setattr(extract_llm_runner, '_select_pending', then_written)
+    # Before the fix the stored case raised TypeError from the receipt check.
+    report = _cloud_pass(led)
+    if written == "stored":
+        assert report["selected"] == len(selected) - 1
+        assert report["defer_reasons"] == {} and report["context_blocked"] == report["deferred"] == 0
+    else:
+        assert report["selected"] == len(selected)
+        assert report["defer_reasons"] == {"prepare_source_unbindable": 1}
+        assert report["context_blocked"] == report["deferred"] == 1
+    assert report["done"] == 1 and report["failed"] == 0
+    assert [r["message_id"] for r in _current_artifacts(led)] == [tail]
+    assert [r["message_id"] for r in led.artifacts(extraction_context.KIND)] == [tail]
+    assert len(calls) == len(reservations) == len(results) == 1
+    assert _claim_count(led) == 0
+    assert not led.db.execute("SELECT 1 FROM artifacts WHERE message_id=? AND "
+                              "(kind LIKE 'cloud_usage_%' OR kind=?)", (head, extraction_context.KIND)).fetchone()
