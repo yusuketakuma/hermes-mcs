@@ -309,7 +309,10 @@ def test_manual_history_window_limits_later_lineworks_delivery_and_display(led, 
     monkeypatch.setattr(init_data, "MCSAdapter", lambda **kw: Adapter())
     monkeypatch.setattr(sys, "argv", ["init_data.py", "--since", "1", "--delay", "0", "--pages", "1"])
 
-    assert init_data.main() == 0
+    # The import runs two hours earlier: the reply posted after it is new, not imported history.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(init_data.time, "time", lambda: NOW - 7200)
+        assert init_data.main() == 0
     capsys.readouterr()
     rows = led.db.execute(
         "SELECT message_id,body_text,notify_age_excluded FROM messages ORDER BY message_id").fetchall()
