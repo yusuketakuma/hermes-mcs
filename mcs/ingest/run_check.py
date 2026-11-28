@@ -929,15 +929,18 @@ def _flush_notifications(ledger, result, deadline, *, arrivals_after=None):
 
     An arrival flush is an early, budget-bounded chance: what it leaves due
     stays queued for the tick's full flush, which accounts for it itself.
-    Its skips stay provisional until _finish_run, unless a full flush ran."""
+    Its skips count on every exit and are withdrawn only once a full flush
+    has returned its own account of the queue."""
     outcome = notify_flush.flush(ledger, deadline=deadline, arrivals_after=arrivals_after)
     counts = result.setdefault("notify", {})
-    for key, value in outcome.items():
-        if key == "skipped" and arrivals_after is not None:
-            key = "arrival_skipped"
-        counts[key] = counts.get(key, 0) + value
     if arrivals_after is None:
-        counts.pop("arrival_skipped", None)
+        withdrawn = counts.pop("arrival_skipped", 0)
+        if withdrawn:
+            counts["skipped"] -= withdrawn
+    elif outcome.get("skipped"):
+        counts["arrival_skipped"] = counts.get("arrival_skipped", 0) + outcome["skipped"]
+    for key, value in outcome.items():
+        counts[key] = counts.get(key, 0) + value
     return outcome
 
 
@@ -1344,10 +1347,6 @@ def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
                 db_baseline=None) -> str:
     """Tail drain, run record and snapshot publish — returns the final
     run status for the health write."""
-    arrival_skipped = result.get("notify", {}).pop("arrival_skipped", 0)
-    if arrival_skipped:
-        # No full flush revisited what the arrival window left unsent.
-        result["notify"]["skipped"] = result["notify"].get("skipped", 0) + arrival_skipped
     if result.get("notify", {}).get("failed") \
             or result.get("notify", {}).get("skipped"):
         result["errors"].append("notify_incomplete")
