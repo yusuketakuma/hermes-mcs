@@ -108,10 +108,17 @@ def _first_run_doctor(tmp_path, monkeypatch, errors, *, incomplete_projects=3):
 
 
 @pytest.mark.parametrize("errors,incomplete,rc", [
-    (["deadline_exceeded", "import 7: history_incomplete"], 3, 0),   # the first import's own backlog
+    (["deadline_exceeded", "deadline_deferred:derive"], 3, 0),       # the first import's own backlog
     ([], 3, 0),
     (["session_expired"], 3, 1),                                      # a real failure still fails
     (["deadline_exceeded", "db 7: write_failed"], 0, 1),
+    # The shared 'incomplete' bucket also holds errors that need a person
+    # (a stopped initial history, an unknown mark result, a refused URL);
+    # history_incomplete is also recorded when a history job fails as window_stalled.
+    (["deadline_exceeded", "import 7: window_stalled"], 3, 1),
+    (["mark 7: mark_result_unknown"], 3, 1),
+    (["attachment 7: url_not_allowed"], 3, 1),
+    (["import 7: history_incomplete"], 3, 1),
 ])
 def test_first_run_backlog_warning_passes_but_other_collection_errors_fail(
         tmp_path, monkeypatch, errors, incomplete, rc):

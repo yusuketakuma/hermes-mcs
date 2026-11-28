@@ -30,9 +30,22 @@ def _default_runner(argv: list[str], timeout: float) -> dict:
         return {"rc": 2}
 
 
-# Error buckets of the first runs' own backlog: a run cut short by its time limit
-# (or deferring work) and posts left for the next pass. Both resume by themselves.
-_BACKLOG_ERRORS = frozenset({"deadline", "incomplete"})
+# Error categories of the first runs' own backlog: a run cut short by its time
+# limit, or work deferred to the next pass. Both resume by themselves.
+_BACKLOG_CATEGORIES = frozenset({"deadline", "deferred"})
+
+
+def _backlog_buckets() -> frozenset:
+    """The shared report's error buckets that hold nothing but backlog categories.
+
+    The shared report carries only the legacy buckets, so a bucket that also
+    holds a category needing a person (the 'incomplete' bucket holds
+    window_stalled) can never prove a first-run backlog."""
+    from collection_diagnostics import CATEGORIES
+    buckets = {row[1] for row in CATEGORIES.values()}
+    return frozenset(bucket for bucket in buckets
+                     if all(category in _BACKLOG_CATEGORIES
+                            for category, row in CATEGORIES.items() if row[1] == bucket))
 
 
 def _collection_settling(collection) -> bool:
@@ -43,9 +56,10 @@ def _collection_settling(collection) -> bool:
     error counts that are not fully known, still fails the check."""
     errors = collection.get("errors") if isinstance(collection, dict) else None
     reasons = errors.get("reasons") if isinstance(errors, dict) else None
+    backlog = _backlog_buckets()
     return (isinstance(reasons, dict) and collection.get("status") == "warning"
             and errors.get("state") == "known"
-            and all(type(n) is int and (n == 0 or key in _BACKLOG_ERRORS) for key, n in reasons.items()))
+            and all(type(n) is int and (n == 0 or key in backlog) for key, n in reasons.items()))
 
 
 def _doctor_result(raw: bytes) -> dict:
