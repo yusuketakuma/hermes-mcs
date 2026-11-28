@@ -150,6 +150,29 @@ def test_setup_preserves_foreign_or_incomplete_environment(monkeypatch, tmp_path
     assert venv.is_symlink() if not incomplete else (venv / 'keep').read_text() == 'synthetic'
 
 
+def test_interrupted_environment_creation_is_resumed(monkeypatch, tmp_path):
+    calls = fake_runtime(monkeypatch, tmp_path)
+    succeed = setup_yomitoku.run
+    venv = tmp_path / 'ocr-venv'
+    def interrupted(args, *, env):
+        if args[1] == 'venv':
+            venv.mkdir(exist_ok=True)
+            (venv / 'pyvenv.cfg').write_text('synthetic partial\n')
+            raise subprocess.CalledProcessError(1, args)
+        return succeed(args, env=env)
+    monkeypatch.setattr(setup_yomitoku, 'run', interrupted)
+    with pytest.raises(subprocess.CalledProcessError):
+        setup_yomitoku.setup(tmp_path, REPO)
+    assert venv.is_dir() and not (venv / 'bin/python').exists()
+    monkeypatch.setattr(setup_yomitoku, 'run', succeed)
+    calls.clear()
+    # Before the fix this second run refused the half-created environment for good.
+    setup_yomitoku.setup(tmp_path, REPO)
+    assert calls[0][1] == 'venv' and '--allow-existing' in calls[0]
+    assert (venv / '.mcs-ocr-requirements').is_file()
+    assert not (venv / '.mcs-ocr-creating').exists()
+
+
 @pytest.mark.parametrize('changed', ['deployment/requirements-ocr.txt', 'deployment/requirements-ocr.lock',
                                      'mcs/extract/ocr_model_contract.py'])
 @pytest.mark.parametrize('opted_in', [False, True])
