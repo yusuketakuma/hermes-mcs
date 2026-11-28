@@ -1105,6 +1105,67 @@ def test_a_deadline_stopping_the_canonical_fact_audit_keeps_the_fact_verdicts(tm
         db.close()
 
 
+def test_a_deadline_stopping_the_fact_re_ask_keeps_the_valid_half_of_the_chunk(tmp_path, monkeypatch):
+    """Canonical facts, real run_due and JevClient, two facts per request. The
+    first response answers one fact validly and the other malformed, at 30 s of
+    the 45 s job, so the re-ask of the malformed one no longer fits. The valid
+    verdict is stored on an unevaluated audit row of this document, and the
+    next run asks only the unanswered fact (then the coverage)."""
+    from semantic_testkit import _PassJev, _llm_v2
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _ledger(tmp_path)
+    try:
+        p = _patient(db, 1)
+        p.messages = [_message(10, pid=1, body="アムロジピン5mgを継続します。")]
+        db.save_patient(p, notify={"source": "unread"}, semantic=True)
+        cfg = _cfg("enforce", loop_mode="off", fact_source="canonical",
+                   fact_source_gate="g6-v1:test", max_questions_per_request=2)
+        posts, defective = [], []
+        judge = _PassJev()
+
+        def post(body, timeout):
+            target = body["state"]["target"]["id"]
+            asked = sorted(body["questions"])
+            posts.append((target, asked))
+            answers = judge.evaluate(body["state"], body["questions"], None)["answers"]
+            if target == "facts" and len(asked) == 2 and not defective:
+                defective.append(asked[1])
+                answers[asked[1]]["confidence"] = "malformed"
+                clock[0] += 30   # 30 s + a 20 s re-ask overrun the 45 s job budget
+            return 200, {}, json.dumps({"model": body["model"], "answers": answers,
+                                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm_v2, lane="backlog", max_jobs=8)
+
+        def fact_audits():
+            return [json.loads(row[0]) for row in db.db.execute(
+                "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id",
+                (semantic_policy.KIND_FACT_AUDIT,))]
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["deferred_short"], out["job_metrics"]
+        (_, first), = [(t, q) for t, q in posts if t == "facts"]
+        assert len(first) == 2 and defective == [first[1]]
+        # Fails while the chunk's valid verdict lived only inside
+        # evaluate_once_more: the re-ask's stop dropped it, no row was stored,
+        # and the next run sent both facts again.
+        audit, = fact_audits()
+        assert audit["evaluated"] is False and sorted(audit["fact_verdicts"]) == [first[0]]
+        run()
+        assert [q for t, q in posts if t == "facts"][1:] == [[first[1]]]
+        assert [q for t, q in posts if t == "source"] == [["source_fact_coverage"]]
+        final = fact_audits()[-1]
+        assert final["evaluated"] is True and sorted(final["fact_verdicts"]) == first
+    finally:
+        db.close()
+
+
 def test_a_deadline_stopping_the_re_ask_keeps_the_valid_half_of_a_defective_answer(tmp_path, monkeypatch):
     """Two propositions per request. The first response answers one validly
     and one malformed; the re-ask of the malformed one no longer fits the job
