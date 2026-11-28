@@ -98,3 +98,46 @@ def test_decimal_points_in_later_panel_results_do_not_close_conditional_tail():
     raw = {"name": "カリウム", "value": "4.5", "evidence": "カリウム 4.5"}
     lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
     assert lab["normalized"]["confirmation"] == "unverified"
+
+
+def _confirmation(body, evidence, name, value, unit=None):
+    raw = {"name": name, "value": value, "evidence": evidence, **({"unit": unit} if unit else {})}
+    lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+    assert lab["value"] == value, body
+    return lab["normalized"]["confirmation"]
+
+
+def test_a_quote_cut_after_a_salt_on_the_same_line_stays_unverified():
+    # A space on the same line does not part a salt from its acid; a line break
+    # sets an acid-ending lab item (尿酸) apart from the next reading.
+    for body, evidence, name, value, unit, expected in (
+            ("バルプロ酸 ナトリウム 140mEq/L", "ナトリウム 140mEq/L", "ナトリウム", "140", "mEq/L", "unverified"),
+            ("バルプロ酸　ナトリウム 140mEq/L", "ナトリウム 140mEq/L", "ナトリウム", "140", "mEq/L", "unverified"),
+            ("乳酸 カルシウム 9.0mg/dL", "カルシウム 9.0mg/dL", "カルシウム", "9.0", "mg/dL", "unverified"),
+            ("尿酸\nカリウム 4.5mEq/L", "カリウム 4.5mEq/L", "カリウム", "4.5", "mEq/L", "quote_supported"),
+            ("採血 カルシウム 9.0mg/dL", "カルシウム 9.0mg/dL", "カルシウム", "9.0", "mg/dL", "quote_supported")):
+        assert _confirmation(body, evidence, name, value, unit) == expected, body
+
+
+def test_a_quote_cut_at_the_lower_end_of_a_range_stays_unverified():
+    # Every range mark is read at the cut, past the unit the quote kept and the spaces around the mark.
+    for mark in ("～", "〜", " - ", "-", "から", " から ", "–", "—", "−", "‐", "‑", "‒", "―", " 〜 "):
+        body = f"カリウム 4.5mEq/L{mark}5.0mEq/L"
+        assert _confirmation(body, "カリウム 4.5mEq/L", "カリウム", "4.5", "mEq/L") == "unverified", body
+        body = f"カリウム 4.5{mark}5.0mEq/L"
+        assert _confirmation(body, "カリウム 4.5", "カリウム", "4.5", "mEq/L") == "unverified", body
+    body = "カリウム 4.5mEq/L、Cr 0.9mg/dL"
+    assert _confirmation(body, "カリウム 4.5mEq/L", "カリウム", "4.5", "mEq/L") == "quote_supported"
+
+
+def test_a_sentence_period_after_a_unitless_reading_is_no_decimal():
+    for body, evidence, name, value, expected in (
+            ("採血 カリウム 4.5.", "採血 カリウム 4.5.", "カリウム", "4.5", "quote_supported"),
+            ("採血 カリウム 4.5.", "採血 カリウム 4.5", "カリウム", "4.5", "quote_supported"),
+            # the existing unit-less protections still hold
+            ("採血 カリウム 4.5.2", "採血 カリウム 4.5", "カリウム", "4.5", "unverified"),
+            ("採血 カリウム 4.5.2", "採血 カリウム 4.5.2", "カリウム", "4.5", "unverified"),
+            ("採血 カリウム 45.", "採血 カリウム 45.", "カリウム", "45", "unverified"),
+            ("採血 塩化カリウム 4.5.", "採血 塩化カリウム 4.5.", "カリウム", "4.5", "unverified"),
+            ("採血 Mg 2.0.", "採血 Mg 2.0.", "Mg", "2.0", "unverified")):
+        assert _confirmation(body, evidence, name, value) == expected, body
