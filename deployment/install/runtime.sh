@@ -650,6 +650,8 @@ RUN_LOG_HELPER="$("$MCS_PY" -I "$REPO/mcs/ops/run_log_install.py" --helper-path 
 # -------------------------------------------------- 4. local LLM server
 say "【4/6】この Mac で動かす AI（llama-server、ポート8080）"
 _install_progress llm running
+# The model the running ai.mcs.llamaserver is known to load; empty while none is.
+LLAMA_MODEL_LIVE=""
 if [ "$SKIP_LLM" -eq 1 ]; then
     skip "--no-llm のため省略します。別途 OpenAI 互換サーバーを 127.0.0.1:8080 で動かしてください"
     sum "4/6 ローカルAI:      省略（--no-llm）"
@@ -842,9 +844,11 @@ EOF_MODEL_SPECS
             bootstrap_agent ai.mcs.llamaserver "$LLAMA_PLIST" \
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
+            LLAMA_MODEL_LIVE="$MODEL_NAME"
             ok "AI サーバーの常駐サービスを起動しました"
             sum "4/6 ローカルAI:      AI サーバーを起動"
         elif [ "$_changed" -eq 0 ]; then
+            LLAMA_MODEL_LIVE="$MODEL_NAME"
             skip "AI サーバーは起動済みで、起動設定にも変更はありません"
             sum "4/6 ローカルAI:      AI サーバーは起動済み"
         elif [ "$SERVING" -eq 1 ]; then
@@ -863,6 +867,7 @@ EOF_MODEL_SPECS
             bootstrap_agent ai.mcs.llamaserver "$LLAMA_PLIST" \
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
+            LLAMA_MODEL_LIVE="$MODEL_NAME"
             ok "更新した設定で AI サーバーを再起動しました"
             sum "4/6 ローカルAI:      設定変更に合わせて AI サーバーを再起動"
         fi
@@ -872,6 +877,43 @@ fi
 # ------------------------------------------- 5. launchd + hermes cron
 _verify_root_alias || die "設定フォルダーのリンクが変更されました。記録を保持してください"
 verify_split_runtime
+# A saved local_llm.model names the model that produced local results. Once the
+# installer's server runs another model, the saved name follows it; an unset
+# name or a server of the operator's own (local_llm.url) is left as it is.
+if [ -n "$LLAMA_MODEL_LIVE" ]; then
+    _model_sync=0
+    "$MCS_PY" - "$REPO" "$LLAMA_MODEL_LIVE" <<'PYMODEL' || _model_sync=$?
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "mcs"))
+import _mcs_path
+import config_edit
+
+model = sys.argv[2]
+
+def stale(cfg):
+    local = cfg.get("local_llm")
+    return (isinstance(local, dict) and local.get("url") is None
+            and isinstance(local.get("model"), str) and local["model"] != model)
+
+try:
+    # The plain file decides the usual no-op; the verified view decides the edit.
+    if not stale(config_edit._parse(config_edit._snapshot()[0])):
+        raise SystemExit(0)
+    cfg = config_edit.read_strict()
+    if not stale(cfg):
+        raise SystemExit(0)
+    _, errors = config_edit.apply({"local_llm.model": model}, expected=cfg, origin="install_runtime")
+except (OSError, ValueError, TypeError, RecursionError):
+    raise SystemExit(1) from None
+raise SystemExit(1 if errors else 2)
+PYMODEL
+    case "$_model_sync" in
+        0) ;;
+        2) ok "設定の AI モデル名（local_llm.model）を、起動中の $LLAMA_MODEL_LIVE に合わせました" ;;
+        *) warn "設定の AI モデル名（local_llm.model）を、起動中の $LLAMA_MODEL_LIVE に合わせられませんでした。設定を確認し、mcs_setup.py init の「AIモデル名」に $LLAMA_MODEL_LIVE を指定してください" ;;
+    esac
+fi
 say "【5/6】定期収集などの常駐サービス（${RUNTIME_MODE}）"
 _install_progress services running
 # the agents stage 5/6 load log to / watch these — they must exist first
