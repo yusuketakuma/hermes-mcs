@@ -31,6 +31,9 @@ from types import SimpleNamespace
 import mcs_setup
 import mcs_util
 import service_management
+import setup_config_snapshot
+mcs_setup.CONF_PATH = sys.argv[2]
+setup_config_snapshot.CONF_PATH = sys.argv[2]
 mcs_setup._guard_config = lambda yes: True
 mcs_util.load_config = lambda: {}
 def forbidden(*args, **kwargs):
@@ -39,8 +42,8 @@ mcs_setup._shipped_g6_criteria = forbidden
 service_management.write_service_file = forbidden
 assert mcs_setup.cmd_fact_source(SimpleNamespace(
     fact_source='canonical', gate_evidence=sys.argv[1])) == 1
-""", evidence)
-        assert "評価証拠を受け付けられません" in result.stdout
+""", evidence, tmp_path / "config.json")
+        assert "評価証拠を読み取れません" in result.stdout
         return
     else:
         target = tmp_path / "target.json"
@@ -58,4 +61,5 @@ assert mcs_setup.cmd_fact_source(SimpleNamespace(
     monkeypatch.setattr(service_management, 'write_service_file', forbidden)
     assert mcs_setup.cmd_fact_source(SimpleNamespace(
         fact_source="canonical", gate_evidence=str(evidence))) == 1
-    assert "評価証拠を受け付けられません" in capsys.readouterr().out
+    # The reader refuses the file before any gate or write is reached.
+    assert "評価証拠を読み取れません" in capsys.readouterr().out
