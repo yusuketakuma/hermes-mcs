@@ -24,10 +24,11 @@ CASES = [
     ('prepare', 'context_snapshot_invalid', 'prepare_context_prepare_snapshot_invalid'),
     ('prepare', 'context_snapshot_unreadable', 'prepare_context_prepare_snapshot_unreadable'),
 ]
-# The refusals whose raise site reads only the message and its own stored
-# records: the only ones a source-bound long hold may keep off the queue. A
-# stored frame compared with the attempt's model and settings is not one.
-MESSAGE_BOUND = {'prepare_context_medication_input_invalid', 'prepare_context_prepare_snapshot_unreadable'}
+# The refusals whose verdict is the same under every attempt of one source
+# binding: the only ones a source-bound long hold may keep off the queue. A
+# stored-frame refusal, even of a record that is no frame at all, is not one:
+# which stored frame is read first depends on the attempt's model.
+MESSAGE_BOUND = {'prepare_context_medication_input_invalid'}
 
 
 def reject_stage(monkeypatch, stage, error, *, only_mid=None):

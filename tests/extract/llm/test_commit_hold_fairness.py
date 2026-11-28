@@ -139,23 +139,41 @@ def test_nonrejected_commit_does_not_keep_a_stale_hold_intent(routed, monkeypatc
     monkeypatch.setattr(extract_llm_runner, '_commit_extraction_atomic', worker._commit_extraction_atomic)
     result = worker.run_pending(ledger, limit=1, budget_s=180)
     assert result['deferred'] == 0 and claim_rows(ledger) == []
+
+
+def _refuse_medication_input(monkeypatch, refuse):
+    """Make the medication-reference build refuse each row ``refuse(row)``
+    selects as it refuses a body that is not text (the input-stable refusal);
+    return the message ids whose build the real preparation reached."""
+    import extract_llm_prepare
+    import extraction_medications
+    pending = extract_llm_prepare._pending_context_frame
+    build = extraction_medications.build
+    current, reached = [None], []
+
+    def note_row(db, row, **kwargs):
+        # Preparation reads each row's pending frame right before its build.
+        current[0] = row
+        return pending(db, row, **kwargs)
+
+    def refusing_build(*args, **kwargs):
+        reached.append(current[0]['message_id'])
+        if refuse(current[0]):
+            raise ValueError('medication_reference_input_invalid')
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(extract_llm_prepare, '_pending_context_frame', note_row)
+    monkeypatch.setattr(extraction_medications, 'build', refusing_build)
+    return reached
+
+
 def test_input_stable_prepare_rejection_holds_head_and_yields_tail(routed, monkeypatch):
     """#416: an input-stable prepare rejection must not re-head the queue."""
-    import extraction_context
     ledger, _cfg, calls, _reserves, _results = routed
     old(ledger, mid=1, pid=2)
     old(ledger, mid=2, pid=2)
     old(ledger, mid=3, pid=2)
-    real_prepare = extraction_context.prepare
-    prepare_calls = []
-
-    def reject_heads(ledger_arg, target, *args, **kwargs):
-        prepare_calls.append(target['message_id'])
-        if target['message_id'] in (2, 3):
-            raise ValueError('context_snapshot_unreadable')
-        return real_prepare(ledger_arg, target, *args, **kwargs)
-
-    monkeypatch.setattr(extraction_context, 'prepare', reject_heads)
+    prepare_calls = _refuse_medication_input(monkeypatch, lambda row: row['message_id'] in (2, 3))
     monkeypatch.setattr(worker, '_probe_format', lambda **kwargs: 'plain')
     monkeypatch.setattr(extract_llm_runner, '_probe_format', worker._probe_format)
     monkeypatch.setattr(worker, '_llm_up', lambda **kwargs: True)
@@ -168,7 +186,7 @@ def test_input_stable_prepare_rejection_holds_head_and_yields_tail(routed, monke
     monkeypatch.setattr(worker.local_llm, 'admitted_chat', lambda _client, prompt, **kwargs: local_chat(prompt, **kwargs))
     first = worker.run_pending(ledger, limit=1, budget_s=180)
     assert first['failed'] == 0 and first['done'] == 1 and first['deferred'] == 2
-    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_unreadable': 2}
+    assert first['defer_reasons'] == {'prepare_context_medication_input_invalid': 2}
     heads = sorted(mid for mid in prepare_calls if mid in (2, 3))
     assert heads == [2, 3]
     waiting = claim_rows(ledger)
@@ -295,26 +313,23 @@ def test_input_stable_hold_lasts_only_while_the_source_binding_is_unchanged(rout
     """#416: a sender-only change (same body hash) re-selects an input-stable
     head at once and lets it complete, like a body change; an unchanged
     source keeps waiting out the hold."""
-    import extraction_context
     ledger, *_ = routed
     old(ledger, mid=1, pid=2)
     old(ledger, mid=2, pid=2)
-    real_prepare = extraction_context.prepare
     head_bindings = []
 
-    def reject_head(ledger_arg, target, *args, **kwargs):
-        # The stored-frame refusal holds for the first source occurrence only.
-        if target['message_id'] == 2:
-            head_bindings.append(target['_source_binding'])
-            if target['_source_binding'] == head_bindings[0]:
-                raise ValueError('context_snapshot_unreadable')
-        return real_prepare(ledger_arg, target, *args, **kwargs)
+    def reject_head(row):
+        # The body refusal holds for the first source occurrence only.
+        if row['message_id'] != 2:
+            return False
+        head_bindings.append(row['_source_binding'])
+        return row['_source_binding'] == head_bindings[0]
 
-    monkeypatch.setattr(extraction_context, 'prepare', reject_head)
+    _refuse_medication_input(monkeypatch, reject_head)
     _local_backend(monkeypatch)
     first = worker.run_pending(ledger, limit=1, budget_s=180)
     assert first['done'] == 1 and first['deferred'] == 1
-    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_unreadable': 1}
+    assert first['defer_reasons'] == {'prepare_context_medication_input_invalid': 1}
     held, = claim_rows(ledger)
     now = worker.time.time()
     assert held['message_id'] == 2 and held['next_try'] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
@@ -396,15 +411,15 @@ def _frames(ledger, mid):
 
 
 @pytest.mark.parametrize('damage', ['reference', 'unreadable'])
-def test_only_an_attempt_independent_frame_refusal_holds_long(routed, monkeypatch, damage):
+def test_every_stored_frame_refusal_keeps_the_short_hold(routed, monkeypatch, damage):
     """#416 review: a stored frame refused against this attempt's model and
     settings (an invalid reference in the attempt's own, digest-intact frame)
-    keeps the short prepare hold, so the pass after the resolving model changed
-    prepares a fresh frame and completes the row. Only a record that is no
-    frame at all waits the long source-bound hold, which no model change can
-    clear. Neither damaged record is ever adopted or rewritten."""
+    and a record that is no frame at all both keep the short prepare hold
+    without a source binding, so the row is retried after about a minute. The
+    pass after the resolving model changed prepares a fresh frame for the
+    invalid reference; the lone unreadable record is refused again on the same
+    short cadence. Neither damaged record is ever adopted or rewritten."""
     import extraction_context
-    import inference_dependency_loss
     ledger, cfg, *_ = routed
     old(ledger, mid=1, pid=2)
     old(ledger, mid=2, pid=2)
@@ -435,25 +450,78 @@ def test_only_an_attempt_independent_frame_refusal_holds_long(routed, monkeypatc
     held, = claim_rows(ledger)
     now = worker.time.time()
     assert held['message_id'] == 2
-    if damage == 'reference':
-        # Before the split this refusal waited the six-hour source-bound hold,
-        # so the model change below was not seen for hours (done stayed 0).
-        assert held['next_try'] <= now + worker._PREPARE_HOLD_S
-        assert 'binding' not in json.loads(held['payload'])
-    else:
-        assert held['next_try'] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
-        assert json.loads(held['payload'])['binding'] == inference_dependency_loss.source_binding(ledger.db, 2, 2)
+    # Before the narrowed list this refusal waited the six-hour source-bound hold.
+    assert held['next_try'] <= now + worker._PREPARE_HOLD_S
+    assert 'binding' not in json.loads(held['payload'])
     # Only the resolving model changes (its configuration is the boundary);
     # body, sender and version stay, and the short hold has passed.
     cfg['local_llm'] = {'model': 'synthetic-other-model'}
     real_time = worker.time.time
     monkeypatch.setattr(worker.time, 'time', lambda: real_time() + worker._PREPARE_HOLD_S + 5)
     second = worker.run_pending(ledger, limit=5, budget_s=180)
-    assert second['failed'] == second['deferred'] == 0
+    assert second['failed'] == 0
     frames_after = _frames(ledger, 2)
     assert frames_after[0] == damaged
     if damage == 'reference':
-        assert claim_rows(ledger) == [] and second['done'] >= 1
+        assert second['deferred'] == 0 and claim_rows(ledger) == [] and second['done'] >= 1
         assert [frame['model'] for frame in frames_after[1:]] == ['synthetic-other-model']
     else:
-        assert claim_rows(ledger) == [held] and frames_after == [damaged]
+        # The only stored record is read by every model: refused again, short.
+        assert second['deferred'] == 1 and second['defer_reasons'] == {reason: 1}
+        assert frames_after == [damaged]
+        again, = claim_rows(ledger)
+        assert again['next_try'] <= worker.time.time() + worker._PREPARE_HOLD_S
+        assert 'binding' not in json.loads(again['payload'])
+
+
+def test_an_unreadable_record_refusal_depends_on_the_attempt_and_is_retried_short(routed, monkeypatch):
+    """#416 review reproduction: one post and one source binding hold an older
+    frame of model A and a newer healthy frame of model B; then only A's record
+    is damaged (its content becomes []). A's attempt passes B's frame (not its
+    own) and reaches the damaged record: context_snapshot_unreadable. B's
+    attempt reuses its own newer frame before reading A's record. The verdict
+    depends on the attempt, so the refusal keeps the short prepare hold without
+    a source binding, and the pass under B completes the row with B's frame
+    reused byte for byte; A's damaged record is never adopted or rewritten."""
+    ledger, cfg, *_ = routed
+    old(ledger, mid=2, pid=2)
+    _local_backend(monkeypatch)
+
+    def write_frame(model):
+        # The real preparation writes the frame of the attempt under ``model``.
+        cfg['local_llm'] = {'model': model}
+        rows, _fresh = worker._select_pending(ledger, 5, None, None, False)
+        jobs, _skipped, blocked = worker._prepare_jobs(
+            ledger, [row for row in rows if row['message_id'] == 2], worker._resolved_llm(), False,
+            load_checkpoints=False)
+        assert blocked == 0 and len(jobs) == 1
+
+    write_frame('synthetic-model-a')
+    write_frame('synthetic-model-b')
+    frame_a, frame_b = _frames(ledger, 2)
+    assert (frame_a['model'], frame_b['model']) == ('synthetic-model-a', 'synthetic-model-b')
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET content='[]' WHERE artifact_id=?", (frame_a['artifact_id'],))
+    damaged_a, _ = _frames(ledger, 2)
+
+    cfg['local_llm'] = {'model': 'synthetic-model-a'}
+    first = worker.run_pending(ledger, limit=5, budget_s=180)
+    assert first['failed'] == first['done'] == 0
+    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_unreadable': 1}
+    held, = claim_rows(ledger)
+    now = worker.time.time()
+    # With the unreadable record in the long-hold list this claim waited six
+    # hours bound to the source binding, and the pass under B below selected
+    # nothing (done stayed 0) although B's frame was healthy.
+    assert held['message_id'] == 2 and held['next_try'] <= now + worker._PREPARE_HOLD_S
+    assert 'binding' not in json.loads(held['payload'])
+    assert _frames(ledger, 2) == [damaged_a, frame_b]
+
+    cfg['local_llm'] = {'model': 'synthetic-model-b'}
+    real_time = worker.time.time
+    monkeypatch.setattr(worker.time, 'time', lambda: real_time() + worker._PREPARE_HOLD_S + 5)
+    second = worker.run_pending(ledger, limit=5, budget_s=180)
+    assert second['failed'] == second['deferred'] == 0 and second['done'] == 1
+    assert claim_rows(ledger) == []
+    # B's healthy frame served the row as is; no new frame, A's record unchanged.
+    assert _frames(ledger, 2) == [damaged_a, frame_b]

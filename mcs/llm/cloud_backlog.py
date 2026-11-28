@@ -651,21 +651,28 @@ _HOLD_DEFER_REASONS = frozenset(
 # bounded commit hold records the row's source binding, so an input that did
 # change (body, sender, revision or another source field) is re-selected
 # without waiting. The hold binds nothing else, so a reason belongs here only
-# when its raise site reads the message and its own stored records alone:
-#   prepare_context_medication_input_invalid     the body's type (extraction_medications.build)
-#   prepare_context_prepare_snapshot_unreadable  a stored frame record that is not a frame
-#                                                at all (extraction_context.prepare)
-# Prepare refusals that also read other state keep the short prepare hold:
+# when its verdict is the same under every attempt (model, contract, retry)
+# of the same source binding:
+#   prepare_context_medication_input_invalid     the body's type (extraction_medications.build);
+#                                                the only skip of that build resumes a frame of
+#                                                the same binding, and the sole frame writer
+#                                                runs the same build on the same body first
+# Prepare refusals that also depend on the attempt or other state keep the
+# short prepare hold:
 #   prepare_context_prepare_snapshot_invalid     a stored frame compared with this attempt's
 #                                                model, contract and settings: another model or
 #                                                attempt prepares a fresh frame
+#   prepare_context_prepare_snapshot_unreadable  a stored record that is no frame at all; it is
+#                                                read only when no newer frame of this attempt
+#                                                matched first (extraction_context.prepare), so
+#                                                another model can reuse its own healthy frame
 #   prepare_context_medication_snapshot_invalid  the active drug dictionary and cfg['drug_map']
 #   prepare_context_prepare_medication_invalid   hints just built from that dictionary
 #   prepare_context_prepare_options_invalid      the configured model and caller options
 #
 # No CloudFallback code is input-stable by itself; each can clear while the
 # input stays the same, so a cloud_fallback defer holds long only when the
-# local re-prepare recorded one of the reasons above:
+# local re-prepare recorded an input-stable reason above:
 #   cloud_send_blocked            budget windows reset, the circuit closes, admission frees
 #   cloud_unit_failed             transport/client failure of one attempt; endpoint health recovers
 #   cloud_owner_stopped           the owner stop/start is operator-controlled state
@@ -679,7 +686,6 @@ _HOLD_DEFER_REASONS = frozenset(
 #                                 refusal (e.g. its QC audit was cleaned): cause unknown
 _INPUT_STABLE_DEFER_REASONS = frozenset({
     "prepare_context_medication_input_invalid",
-    "prepare_context_prepare_snapshot_unreadable",
 })
 
 

@@ -10,6 +10,7 @@ import extract_llm as worker
 import extract_llm_prepare
 import extract_llm_runner
 import extraction_context
+import extraction_medications
 import inference_dependency_loss as dependency_loss
 from anthropic_client import AnthropicClient
 from test_anthropic_runtime import old, routed as routed, _use_real_cloud_accounting
@@ -81,8 +82,9 @@ def _closed_attempts(ledger):
 
 def _cloud_then_refused_local_switch(monkeypatch, code, local_refusal=None):
     """The cloud attempt ends with ``code``; the local re-prepare then returns
-    nothing. With ``local_refusal`` the real re-prepare runs and its frame
-    preparation raises that code, so prepare records its own refusal reason;
+    nothing. With ``local_refusal`` (stage, code) the real re-prepare runs and
+    its medication-reference build ('medication') or frame preparation
+    ('prepare') raises that code, so prepare records its own refusal reason;
     without it the re-prepare returns nothing and records no refusal, as a
     flagged row whose QC audit was cleaned does. A sent request is a real,
     settled paid answer (reservation and result receipts) over a stub wire."""
@@ -110,15 +112,27 @@ def _cloud_then_refused_local_switch(monkeypatch, code, local_refusal=None):
 
         monkeypatch.setattr(extract_llm_runner, "_prepare_jobs", empty_local)
     else:
-        frame_prepare = extraction_context.prepare
+        stage, refusal = local_refusal
+        current = [None, None]
+        pending = extract_llm_prepare._pending_context_frame
 
-        def refuse_local_frame(ledger, target, *args, **kwargs):
-            if target.get("_cloud_mode") == "off":      # the local re-prepare after the cloud attempt
-                switches.append(target["message_id"])
-                raise ValueError(local_refusal)
-            return frame_prepare(ledger, target, *args, **kwargs)
+        def note_row(db, row, **kwargs):
+            # Prepare reads the pending frame of each row before its build and frame.
+            current[:] = row.get("_cloud_mode"), row["message_id"]
+            return pending(db, row, **kwargs)
 
-        monkeypatch.setattr(extraction_context, "prepare", refuse_local_frame)
+        monkeypatch.setattr(extract_llm_prepare, "_pending_context_frame", note_row)
+        module, name = ((extraction_medications, "build") if stage == "medication"
+                        else (extraction_context, "prepare"))
+        real = getattr(module, name)
+
+        def refuse_local(*args, **kwargs):
+            if current[0] == "off":      # the local re-prepare after the cloud attempt
+                switches.append(current[1])
+                raise ValueError(refusal)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, refuse_local)
 
     def infer(_body, **kwargs):
         provider = kwargs.get("provider")
@@ -159,24 +173,37 @@ def test_an_empty_local_switch_keeps_the_cloud_outcome_without_a_long_hold(route
         assert switches == [1, 1] and second["defer_reasons"] == {"cloud_fallback": 1}
 
 
-def test_a_refused_local_switch_closes_the_cloud_attempt_and_holds_for_its_own_reason(routed, monkeypatch):
+@pytest.mark.parametrize("stage,refusal,reason,stable", [
+    ("medication", "medication_reference_input_invalid", "prepare_context_medication_input_invalid", True),
+    # A record that is no frame at all is only a diagnostic: another model
+    # may reuse its own newer frame, so it keeps the normal short cadence.
+    ("prepare", "context_snapshot_unreadable", "prepare_context_prepare_snapshot_unreadable", False),
+])
+def test_a_refused_local_switch_closes_the_cloud_attempt_and_holds_for_its_own_reason(
+        routed, monkeypatch, stage, refusal, reason, stable):
     """#416 review: the cloud outcome and the local refusal stay apart. The
-    ended paid attempt is closed, the cloud code is counted, and only the
+    ended paid attempt is closed, the cloud code is counted, and only a
     recorded input-stable local refusal gives the source-bound long hold."""
     ledger, *_ = routed
     old(ledger)
-    # The real local re-prepare maps the stored-frame refusal to its reason.
+    # The real local re-prepare maps the refusal of its stage to its reason.
     switches, local, posts = _cloud_then_refused_local_switch(
-        monkeypatch, "cloud_invalid_response", local_refusal="context_snapshot_unreadable")
+        monkeypatch, "cloud_invalid_response", local_refusal=(stage, refusal))
     with legacy_cloud_routes():
         report = worker.run_pending(ledger, limit=1, budget_s=180)
     assert switches == [1] and not local and len(posts) == 1
     assert report["deferred"] == 1
-    assert report["defer_reasons"] == {"prepare_context_prepare_snapshot_unreadable": 1}
+    assert report["defer_reasons"] == {reason: 1}
     assert report["fallback_codes"] == {"cloud_invalid_response": 1}
     # The local refusal used to replace the cloud reason, so the attempt stayed open.
     assert _closed_attempts(ledger) == ["closed"]
-    held, = _claims(ledger)
     now = worker.time.time()
-    assert held["next_try"] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
-    assert json.loads(held["payload"])["binding"] == dependency_loss.source_binding(ledger.db, 1, 1)
+    if stable:
+        held, = _claims(ledger)
+        assert held["next_try"] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
+        assert json.loads(held["payload"])["binding"] == dependency_loss.source_binding(ledger.db, 1, 1)
+    else:
+        # With the unreadable record in the long-hold list this claim waited
+        # six hours bound to the source binding.
+        assert all(row["next_try"] < now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
+                   and "binding" not in json.loads(row["payload"]) for row in _claims(ledger))
