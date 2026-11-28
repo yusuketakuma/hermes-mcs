@@ -4,21 +4,23 @@ name: fresh-install
 # install.sh の事前確認 → 導入 → 非対話の初期設定（完全合成の値）→ 診断の順に進める。
 # 実 MCS・Slack・Discord・LINE WORKS・クラウド AI へは /etc/hosts で接続できなくしてから走らせる。
 on:
+  # 公開する版（vX.Y.Z のタグ）は、変更箇所にかかわらず毎回最初から導入を試す
+  push:
+    tags: ['v*']
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # install.sh・mcs setup・常駐サービスが実行するコードと、導入されるプラグイン・接続部
     paths:
       - install.sh
-      - deployment/install/**
-      - deployment/launchagents/**
-      - deployment/scripts/**
-      - deployment/requirements-standalone.txt
-      - deployment/requirements-standalone.lock
+      - deployment/**
       - scripts/mcs
       - scripts/install_local.py
+      - mcs/_mcs_path.py
+      - mcs/core/**
       - mcs/ops/**
-      - mcs/core/scheduled_jobs.py
       - mcs_standalone/**
-      - mcs/core/mcs_config.py
+      - hermes_plugin/**
+      - adapters/**
       - .github/workflows/fresh-install.yml
   schedule:
     - cron: "41 4 * * 1"
@@ -138,6 +140,18 @@ jobs:
             test -f ~/.mcs/data/slack-credentials.json
             grep -q 'ai\.mcs\.standalone' "$LOG/launchctl.txt"
             grep -q 'local\.mcs-health' "$LOG/launchctl.txt"
+          else
+            # Hermes 経路: 固定版の Hermes・コマンドの入口・プラグインのリンクと、
+            # services が登録する常駐処理（service_contract.AGENT_LABELS）がそろっていること
+            test -x ~/.hermes/hermes-agent/venv/bin/hermes
+            test -e ~/.local/bin/hermes
+            test -L ~/.hermes/plugins/mcs-discord-commands
+            test -f ~/.hermes/plugins/mcs-discord-commands/plugin.yaml
+            for label in local.mcs-cmd local.mcs-int local.mcs-health \
+                ai.mcs.extract-drainer ai.mcs.extract-drainer-2 ai.mcs.extract-drainer-night; do
+              test -f ~/Library/LaunchAgents/"$label".plist || { echo "missing: $label"; exit 1; }
+              grep -q "${label//./\\.}" "$LOG/launchctl.txt" || { echo "not loaded: $label"; exit 1; }
+            done
           fi
       - name: upload logs
         if: always()
