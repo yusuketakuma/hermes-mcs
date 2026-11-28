@@ -75,10 +75,10 @@ def test_first_collection_after_init_data_announces_only_posts_after_the_import(
         ledger.save_patient(
             _patient([_message(1, NOW - 3600), _message(2, NOW - 7200), _message(3, NOW + 300)]),
             notify={"source": "unread"}, notify_max_age_s=DAY, observation_ts=NOW + 600)
-        events = [json.loads(row[0])["message_ids"] for row in ledger.db.execute(
-            "SELECT payload FROM notify_outbox WHERE kind='new_messages'")]
+        events = [(row[0], json.loads(row[1]).get("message_ids")) for row in ledger.db.execute(
+            "SELECT kind,payload FROM notify_outbox ORDER BY event_id")]
     # Without the registration both imported posts were announced with the new one.
-    assert events == [[3]]
+    assert events == [("new_messages", [3])]
 
 
 def test_init_data_keeps_an_existing_row_without_a_cohort_unchanged(imported, capsys):
