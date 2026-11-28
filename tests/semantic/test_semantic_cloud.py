@@ -300,14 +300,18 @@ def test_thinking_only_length_holds_summary_without_format_repair_or_paid_resend
             assert len(calls) == 1
             prompt = calls[0]["messages"][0]["content"]
             # The paid length-stop answer is annotated as a validation failure,
-            # so the same logical request is not reused; the bounded retry sends again.
+            # so the same logical request is not reused. The same prompt under the
+            # same output limit would stop there again: it is not resent, and with
+            # no member identity to hand over to local work the unit holds.
             validation_failures = rows(led, "cloud_usage_validation_failure")
             assert len(validation_failures) == 1
             assert json.loads(validation_failures[0]["meta"])["failure_reason"] == "length_stop"
-            assert chat(prompt) is None and transport.last_llm_failure() == "length_stop"
+            with pytest.raises(semantic_runtime.LLMNotSent, match="cloud_unit_unresolved"):
+                chat(prompt)
     reserves, results = rows(led, "cloud_usage_reserve"), rows(led, "cloud_usage_result")
-    assert len(calls) == len(reserves) == len(results) == 2
-    assert len(rows(led, "cloud_usage_validation_failure")) == 2
+    assert len(calls) == len(reserves) == len(results) == 1
+    assert len(rows(led, "cloud_usage_validation_failure")) == 1
+    assert not rows(led, "cloud_usage_disposition")
     for row in results:
         result = json.loads(row["meta"])
         assert result["error_kind"] is None and result["usage"]["output_tokens"] == 10

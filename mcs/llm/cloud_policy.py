@@ -11,7 +11,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Mapping
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import NamedTuple
 import uuid
 
@@ -875,25 +875,11 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
     that is malformed itself owns the member outright: an unproven current
     request never releases local. Generation and model differences inside a
     valid identity do not make a different input — same (target, source,
-    phase) still owns."""
-    if identity is not None and not (
-            type(identity) is tuple and len(identity) == 3
-            and type(identity[0]) is int and identity[0] > 0 and identity[0] == target_id
-            and isinstance(identity[1], str)
-            and re.fullmatch(r'[0-9a-f]{64}', identity[1]) is not None
-            and identity[2] in ('facts', 'summary')):
+    phase) still owns. A same-unit reservation whose one disposition records
+    its replacement by local work (supersede_member_local_tx) no longer owns."""
+    if not _valid_member_identity(identity, target_id):
         return True
-    # model and project_id ride along so a member-bound row can run the full
-    # _reserve_valid row checks before a verified different unit is skipped.
-    rows = db.execute("SELECT message_id, project_id, model, meta FROM artifacts WHERE kind=? AND project_id=? AND ("
-        "(message_id=? AND NOT json_valid(meta)) OR "
-        "(json_valid(meta) AND (json_extract(meta,'$.route')=? OR json_extract(meta,'$.route') IS NULL) "
-        "AND (message_id=? OR json_extract(meta,'$.message_id')=? "
-        "OR json_extract(meta,'$.logical_target_id')=? "
-        "OR json_extract(meta,'$.owner.semantic_target_id')=?)))",
-        (KINDS[0], project_id, target_id, route,
-         target_id, target_id, target_id, target_id)).fetchall()
-    for row in rows:
+    for row in _member_reservation_rows(db, route=route, project_id=project_id, target_id=target_id):
         # With an identity every candidate is receipt-parsed before any
         # member/nonmember classification: json_extract reads the first of
         # duplicate keys while json.loads keeps the last, so a row that hides
@@ -915,7 +901,11 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
                 old_identity = _semantic_financial_identity(meta)
             except (AnthropicError, ValueError, TypeError, KeyError):
                 return True
-            if old_identity is None or old_identity == identity:
+            if old_identity is None:
+                return True
+            if old_identity == identity:
+                if _superseded_disposition(SimpleNamespace(db=db), meta):
+                    continue
                 return True
             continue
         if (isinstance(meta.get("unit_key"), str) and meta["unit_key"]
@@ -923,6 +913,30 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
             continue
         return True
     return False
+
+
+def _valid_member_identity(identity, target_id):
+    """None, or a well-formed (target, semantic_source, phase) tuple for ``target_id``."""
+    return identity is None or (
+        type(identity) is tuple and len(identity) == 3
+        and type(identity[0]) is int and identity[0] > 0 and identity[0] == target_id
+        and isinstance(identity[1], str)
+        and re.fullmatch(r'[0-9a-f]{64}', identity[1]) is not None
+        and identity[2] in ('facts', 'summary'))
+
+
+def _member_reservation_rows(db, *, route, project_id, target_id):
+    """Every reservation row that may bind member ``target_id`` on ``route``."""
+    # model and project_id ride along so a member-bound row can run the full
+    # _reserve_valid row checks before a verified different unit is skipped.
+    return db.execute("SELECT message_id, project_id, model, meta FROM artifacts WHERE kind=? AND project_id=? AND ("
+        "(message_id=? AND NOT json_valid(meta)) OR "
+        "(json_valid(meta) AND (json_extract(meta,'$.route')=? OR json_extract(meta,'$.route') IS NULL) "
+        "AND (message_id=? OR json_extract(meta,'$.message_id')=? "
+        "OR json_extract(meta,'$.logical_target_id')=? "
+        "OR json_extract(meta,'$.owner.semantic_target_id')=?)))",
+        (KINDS[0], project_id, target_id, route,
+         target_id, target_id, target_id, target_id)).fetchall()
 
 
 def owns_any_request(db, *, route, project_id, message_ids):
@@ -1235,6 +1249,20 @@ def _validation_failures(ledger, reservation_id, reservation=None):
     return rows
 
 
+def _repeated_length_stop(candidate, previous, result, validation_failures, guard_match):
+    """Whether a semantic answer cut at its output limit would only be asked again unchanged.
+
+    The same prompt (proven by its logical fingerprint) under the same output limit
+    is expected to stop at that limit again, so the guard treats it as the end of the
+    request's resend allowance. Other routes keep resending within the shared cap."""
+    if (candidate.get('route') != 'semantic_backlog' or guard_match != 'logical_equal'
+            or previous.get('max_tokens') != candidate.get('max_tokens')):
+        return False
+    return (result.get('answer_finish_reason_v1') == 'length'
+            or any(_receipt_meta(row['meta']).get('failure_reason') == 'length_stop'
+                   for row in validation_failures))
+
+
 def _fixed_failure_code(value):
     return (value if type(value) is str and len(value) <= 64
             and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in value) else None)
@@ -1278,7 +1306,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     :data:`RESULT_STALE_MARGIN_S`) is appended to the list instead of refusing. On the
     send path (``local_fallback`` false) a proven same request whose verified results
     are retryable cloud failures may be sent again as a separate billed attempt, at most
-    :data:`FAILED_SEND_BILLED_LIMIT` billed attempts in total; a provider-proven
+    :data:`FAILED_SEND_BILLED_LIMIT` billed attempts in total (a semantic length stop of
+    the same prompt and output limit ends that allowance at once); the refusal that ends
+    it carries ``history_capped``. A provider-proven
     refusal (``contract_error_detail``) is never resent or counted; local fallback
     never passes a settled failure without a disposition. Everything else refuses exactly as
     without it. Without ``local_fallback`` the clock is never read."""
@@ -1296,6 +1326,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
         refusal = None
         guard_match = None
         superseded = stale = None
+        capped = False
         try:
             previous = _receipt_meta(row['meta'])
             maximum = _reserve_valid(previous, row)
@@ -1395,7 +1426,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                         continue
             _, settled = _settled(previous, maximum, matches)
             result = matches[0][0]
-            validation_failed = bool(_validation_failures(ledger, previous['reservation_id'], previous))
+            validation_failures = _validation_failures(ledger, previous['reservation_id'], previous)
+            validation_failed = bool(validation_failures)
             if result.get('disposition'):
                 # record_result writes only a discarded value inline; anything else blocks
                 if supersede is not None and result['disposition'] in _INLINE_DISPOSITIONS:
@@ -1443,12 +1475,18 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                                     and result.get('error_kind') in ('contract_error', 'protocol_error'))))
             if failed_send and not local_fallback and prompt_verified:
                 failed_sends += 1
-                if failed_sends < FAILED_SEND_BILLED_LIMIT:
+                if (failed_sends < FAILED_SEND_BILLED_LIMIT and not _repeated_length_stop(
+                        candidate, previous, result, validation_failures, guard_match)):
                     continue
+                # The resend allowance of this request is used up: further sends
+                # are refused, and a caller with local work may replace it.
+                capped = True
             raise ValueError('already_sent_or_unknown')
         except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
             error = _classified(AnthropicError('budget_exceeded', 'cloud_unit_unresolved'),
                                 refusal or 'receipt_inconsistent')
+            if capped:
+                error.history_capped = True
             if refusal == 'disposition':
                 error.history_superseded = superseded is True
             elif refusal == 'result_missing' and local_fallback:
@@ -1589,6 +1627,75 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
             ledger.db.execute('RELEASE cloud_supersede_local')
             raise
         ledger.db.execute('RELEASE cloud_supersede_local')
+        return written
+
+
+def supersede_member_local_tx(ledger, *, route, project_id, message_id, unit_key, target_id, identity):
+    """Record a semantic member's closed paid requests as replaced by local work, in the caller's transaction.
+
+    The caller has just been refused a send because the member's request used up its
+    resend allowance (``history_capped``). Every reservation that owns the member under
+    ``identity`` (see :func:`owns_member_request`) must be closed: its one result holds no
+    usable or unread answer, and its only disposition, if any, is an earlier local
+    replacement. One ``superseded_local`` disposition is appended per remaining reservation,
+    so recovery never adopts a late answer and the member is free for local work; billing
+    rows and totals stay as they are. Any other state raises with none of this call's rows
+    left in the transaction. Returns the artifact ids of the newly written rows."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError('cloud_disposition_transaction_required')
+    if route != 'semantic_backlog':
+        raise ValueError('cloud_supersede_route_invalid')
+    if identity is None or not _valid_member_identity(identity, target_id):
+        raise ValueError('cloud_supersede_scope_invalid')
+    refused = AnthropicError('budget_exceeded', 'cloud_unit_unresolved')
+    with _accounting_snapshot(ledger.db):
+        _verified_request_history(ledger, route=route, project_id=project_id,
+                                  message_id=message_id, unit_key=unit_key)
+        if _tally(ledger).invalid:
+            raise refused
+        targets = []
+        for row in _member_reservation_rows(ledger.db, route=route, project_id=project_id,
+                                            target_id=target_id):
+            meta = _receipt_meta(row['meta'])
+            owner = meta.get('owner')
+            if (meta.get('logical_target_id') is None
+                    and not (isinstance(owner, dict) and owner.get('semantic_target_id') is not None)):
+                continue  # not a member unit; owns_member_request decides whether it holds
+            maximum = _reserve_valid(meta, row)
+            if _semantic_financial_identity(meta) != identity:
+                continue
+            if _matching_bound_rows(ledger, 'cloud_usage_disposition', meta['reservation_id']):
+                if _superseded_disposition(ledger, meta):
+                    continue
+                raise refused
+            matches = [(_receipt_meta(item['meta']), item)
+                       for item in _matching_bound_rows(ledger, KINDS[1], meta['reservation_id'])]
+            if not matches:
+                raise refused   # the send's outcome is still unknown
+            _settled(meta, maximum, matches)
+            result = matches[0][0]
+            if result.get('disposition'):
+                raise refused
+            if result.get('http_class') == 'http_200' and (
+                    result.get('usage') is None
+                    or result.get('error_kind') is None
+                    and not _validation_failures(ledger, meta['reservation_id'], meta)):
+                # An unread answer, or a paid answer local validation never rejected.
+                raise refused
+            targets.append(meta)
+        written = []
+        ledger.db.execute('SAVEPOINT cloud_supersede_member')
+        try:
+            for reservation in targets:
+                written.append(record_disposition_tx(ledger, reservation, SUPERSEDED_LOCAL))
+            if owns_member_request(ledger.db, route=route, project_id=project_id,
+                                   target_id=target_id, identity=identity):
+                raise refused
+        except BaseException:
+            ledger.db.execute('ROLLBACK TO cloud_supersede_member')
+            ledger.db.execute('RELEASE cloud_supersede_member')
+            raise
+        ledger.db.execute('RELEASE cloud_supersede_member')
         return written
 
 

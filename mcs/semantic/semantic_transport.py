@@ -2,6 +2,7 @@
 import safe_io
 import json
 import os
+import sqlite3
 import sys
 import time
 from contextlib import contextmanager, nullcontext
@@ -308,13 +309,35 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         return time.monotonic() < deadline and scoped_current()
 
     providers = {}
+    unit_key = f"semantic:{job['job_id']}:{pl.get('generation', '')}"
+
+    def replace_locally():
+        # A request whose resend allowance is used up goes to local work only when
+        # that work may start now. The replacement is durable: recovery never adopts
+        # a late answer for it and the next pass goes local again without a send.
+        mid = target_id()
+        identity = current_unit_identity(mid)
+        if (local_fallback is None or identity is None or mid in possibly_sent_targets
+                or ledger.db.in_transaction or not fallback_open()
+                or fallback_current is not None and not fallback_current(mid)):
+            return False
+        try:
+            with ledger.db:
+                ledger.db.execute("BEGIN IMMEDIATE")
+                cloud_policy.supersede_member_local_tx(
+                    ledger, route="semantic_backlog", project_id=job["project_id"],
+                    message_id=job["message_id"], unit_key=unit_key, target_id=mid, identity=identity)
+        except (cloud_client.CloudError, ValueError, TypeError, KeyError, sqlite3.Error):
+            return False   # an unproven or open paid attempt keeps the hold
+        return True
 
     def get_provider(purpose):
         if purpose not in providers:
             providers[purpose] = cloud_inference.CloudInferenceUnit(
                 ledger, cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
-                message_id=job["message_id"], unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}",
-                deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request)
+                message_id=job["message_id"], unit_key=unit_key,
+                deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
+                local_replacement=replace_locally)
         return providers[purpose]
 
     try:
@@ -391,8 +414,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # provably bound to it. Unverifiable accounting never releases it.
         return cloud_policy.unbound_member_history(
             ledger, route="semantic_backlog", project_id=job["project_id"],
-            message_id=job["message_id"],
-            unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}", target_id=mid,
+            message_id=job["message_id"], unit_key=unit_key, target_id=mid,
             identity=current_unit_identity(mid))
 
     def member_dispatch(mid):

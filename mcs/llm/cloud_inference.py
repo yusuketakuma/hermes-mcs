@@ -161,7 +161,7 @@ class CloudInferenceUnit:
                  current, dispatch, message_id=None, owner=None, discard_reason=None,
                  max_attempts=None, on_reserved_tx=None, reserve_dispatch=None, transport=None,
                  purpose=None, selection=None, cache_heads=(), input_binding=None, dispatch_current=None,
-                 changed=None, pin=None):
+                 changed=None, pin=None, local_replacement=None):
         purpose = purpose or ("patient_context" if route == "patient_context" else "backlog")
         raw_cfg = copy.deepcopy(cfg)
 
@@ -245,6 +245,10 @@ class CloudInferenceUnit:
         self._changed = changed
         self._denial_proven = False
         self._unbilled = []
+        # ``local_replacement`` (semantic backlog only) records a request whose resend
+        # allowance is used up as replaced by local work and returns True when it did;
+        # the call then ends as a pre-send fallback instead of an unresolved hold.
+        self._local_replacement = local_replacement
 
         reserved_caps = {}
 
@@ -478,6 +482,10 @@ class CloudInferenceUnit:
             self.discarded = True
         return self.dispatch(write, result=True)
 
+    def _replaced_locally(self):
+        """Whether the caller's local work now replaces this request (see ``local_replacement``)."""
+        return self._local_replacement is not None and self._local_replacement() is True
+
     def _proven_change(self):
         """Only a proven scope or input change closes a paid answer; an
         unverifiable currentness or an update fence leaves it recoverable."""
@@ -573,6 +581,9 @@ class CloudInferenceUnit:
                     reason = error.args[0] if type(error) is ValueError and len(error.args) == 1 else None
                     self._refuse("history", reason if type(reason) is str and reason in _HISTORY_ERROR_REASONS
                                  else "unknown")
+                    if reason == "cloud_result_superseded" and self._replaced_locally():
+                        # Local work already replaced this request on an earlier pass.
+                        raise CloudFallback("cloud_send_blocked") from None
                     # An unreadable recovery history cannot prove no prior
                     # paid send: hold the unit like a blocked send check.
                     self.possibly_sent = True
@@ -610,9 +621,13 @@ class CloudInferenceUnit:
                         # error (a locked database, say) may be gone by the next pass.
                         refusal = getattr(error, "history_refusal", None)
                         self._refuse("history", refusal if type(refusal) is str else "unknown")
-                        self.possibly_sent = True
                         if getattr(error, "verified_repeat", False) is True:
                             self._verified_repeat = True
+                        if getattr(error, "history_capped", False) is True and self._replaced_locally():
+                            # The allowance is used up and every paid attempt is closed:
+                            # nothing was sent now, and local work takes the request.
+                            raise CloudFallback("cloud_send_blocked") from None
+                        self.possibly_sent = True
                         raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved") from None
                 blocked = self.dispatch(send_block_reason, result=True)
                 if blocked:

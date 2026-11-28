@@ -1278,3 +1278,65 @@ def test_postbinding_unbound_semantic_success_still_blocks_duplicate_send(tmp_pa
                      owner=_semantic_owner('new-generation'))
         assert caught.value.detail == 'cloud_unit_unresolved'
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+
+
+def _length_stop(ledger, reservation, reason='length_stop'):
+    """Settle one paid answer and annotate it the way local validation rejects it."""
+    cloud_policy.record_result(ledger, reservation, {
+        **_result(reservation, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}})
+    ledger.db.execute('BEGIN')
+    with ledger.db:
+        cloud_policy.record_validation_failure_tx(ledger, reservation, failure_reason=reason)
+    return reservation
+
+
+@pytest.mark.parametrize('route,owner', [
+    ('reextract', None),
+    ('patient_context', {'workday_id': 'synthetic', 'source_sig': 'synthetic'}),
+])
+def test_length_stop_keeps_the_shared_resend_allowance_outside_semantic(tmp_path, monkeypatch, route, owner):
+    """Extraction and patient context resend a length stop within the shared cap as before."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    with closing(_db(tmp_path)) as ledger:
+        _length_stop(ledger, _reserve(ledger, 'synthetic prompt', route=route, owner=owner))
+        _reserve(ledger, 'synthetic prompt', route=route, owner=owner)
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 2
+
+
+def test_semantic_length_stop_of_the_same_prompt_and_limit_ends_the_allowance(tmp_path, monkeypatch):
+    """A semantic length stop is resent only under another output limit; the same
+    prompt and limit refuse at once and mark the allowance as used up.
+
+    Without the fix the third reservation is written (the shared cap is six)."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    with closing(_db(tmp_path)) as ledger:
+        _length_stop(ledger, _reserve(ledger, 'synthetic prompt', owner=_owner(), max_tokens=100))
+        _length_stop(ledger, _reserve(ledger, 'synthetic prompt', owner=_owner(), max_tokens=200))
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic prompt', owner=_owner(), max_tokens=200)
+        assert caught.value.detail == 'cloud_unit_unresolved'
+        assert caught.value.history_refusal == 'repeat_failed'
+        assert caught.value.history_capped is True
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 2
+        # Another validation failure of the same prompt and limit is still resent.
+        _length_stop(ledger, _reserve(ledger, 'another synthetic prompt', owner=_owner()), 'json_object_invalid')
+        _reserve(ledger, 'another synthetic prompt', owner=_owner())
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 4
+
+
+def test_only_the_used_up_allowance_is_marked_as_capped(tmp_path, monkeypatch):
+    """A refusal before the cap (a usable answer) carries no cap mark; the sixth failure does."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    with closing(_db(tmp_path)) as ledger:
+        answered = _reserve(ledger, 'synthetic answered prompt')
+        cloud_policy.record_result(ledger, answered, {
+            **_result(answered, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}})
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic answered prompt')
+        assert caught.value.history_refusal == 'repeat_success'
+        assert getattr(caught.value, 'history_capped', False) is False
+        for _ in range(cloud_policy.FAILED_SEND_BILLED_LIMIT):
+            _settled_failure(ledger)
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic prompt')
+        assert caught.value.history_refusal == 'repeat_failed' and caught.value.history_capped is True
