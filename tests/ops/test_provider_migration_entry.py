@@ -537,7 +537,9 @@ update.UPDATE_LOCK=str(Path(update.DATA)/'update.lock')
 update.RUN_LOCK=str(Path(update.DATA)/'run.lock')
 update.MARKER_PATH=str(Path(update.DATA)/__import__('writer_lock').UPDATE_MARKER_NAME)
 update.REPORT_PATH=str(Path(update.DATA)/'recovery_report.json')
-previous=json.loads(Path(update.STATE_PATH).read_text())['applying']['prev_sha']
+saved=json.loads(Path(update.STATE_PATH).read_text())
+# a finished child clears applying; its applied record keeps the same prev_sha
+previous=(saved['applying'] or saved['applied'][-1])['prev_sha']
 update._PROVIDER_PRIOR_SOURCE_WITNESSES=repository._PROVIDER_PRIOR_SOURCE_WITNESSES=frozenset({hashlib.sha256(json.dumps(
     update._split_source_tree(previous),ensure_ascii=True,separators=(',',':')).encode('ascii')).hexdigest()})
 repository._SPLIT_PARENT_SOURCE_WITNESSES=(
