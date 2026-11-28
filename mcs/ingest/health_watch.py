@@ -851,7 +851,9 @@ def evaluate(home: str = HOME, now: float | None = None,
     on: first non-ok observation, every transition INTO a non-ok
     status, and an unchanged non-ok state
     re-alerted after REALERT_S, plus a fresh non-ok verdict that gains
-    a state reason not yet alerted in the current episode. 'ok' is only produced by a fresh
+    a state reason not yet alerted in the current episode. A health.json
+    never yet written is held for one freshness deadline first
+    (_first_write_wait). 'ok' is only produced by a fresh
     in-deadline file — recovery can never be assumed. State files
     that predate evidence_at are read via health_at.
 
