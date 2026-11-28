@@ -936,6 +936,63 @@ def test_a_deadline_stopping_the_next_claim_audit_keeps_the_claims_already_answe
         db.close()
 
 
+def test_a_recorded_claim_answer_disagreeing_with_its_hashed_finding_keeps_the_negative(
+        tmp_path, monkeypatch):
+    """Real run_due and JevClient, one claim per request, three claims. The
+    first run stores claim_10_0's ``contradicts`` on a PENDING audit; then only
+    its unhashed raw answer (meta.claim_audit) turns into ``supports``. The
+    hashed finding outranks it: the next run neither asks that claim again nor
+    drops the negative from the new PENDING audit, whose answer is the one the
+    finding implies."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        posts, first_claim = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            status, headers, raw = answer(body, timeout)
+            claims = [q for q in body["questions"] if q.startswith("claim_")]
+            if claims and not first_claim:
+                first_claim.append(claims)
+                clock[0] += 30   # the next 20 s send no longer fits the 45 s job
+            if claims == ["claim_10_0"]:
+                data = json.loads(raw)
+                data["answers"]["claim_10_0"]["choice"] = "contradicts"
+                raw = json.dumps(data).encode()
+            return status, headers, raw
+
+        def run():
+            first_claim.clear()
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_three_claim_llm, lane="backlog", max_jobs=8)
+
+        negative = {"code": "claim_contradicts", "claim": "claim_10_0", "confidence": 0.9}
+        run()
+        (status, answered, findings), = _claim_audits(db)
+        assert (status, answered) == ("PENDING", ["claim_10_0"]) and negative in findings
+        with db.db:
+            db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.claim_audit.claim_10_0.choice','supports') "
+                          "WHERE kind=?", (semantic_policy.KIND_AUDIT,))
+
+        run()
+        assert [q for sent in posts for q in sent if q.startswith("claim_")] == ["claim_10_0", "claim_10_1"]
+        row = db.db.execute("SELECT content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+                            (semantic_policy.KIND_AUDIT,)).fetchone()
+        content, meta = json.loads(row[0]), json.loads(row[1])
+        # Fails while the raw answer was reused unchecked: the resumed audit
+        # took ``supports`` and the new PENDING audit lost the known negative.
+        assert content["status"] == "PENDING" and negative in content["findings"]
+        assert meta["claim_audit"]["claim_10_0"] == {"choice": "contradicts", "confidence": 0.9}
+    finally:
+        db.close()
+
+
 def _request_llm(prompt):
     if "要約器" in prompt:
         return _llm(prompt)

@@ -956,10 +956,11 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                 # A stored PENDING summary whose audit stopped after some claim
                 # answers arrived resumes the same way: the pair must be bound
                 # to the current audit input, the recorded answers stay as
-                # observed and only the other claims are asked.
+                # observed (checked against its hashed findings) and only the
+                # other claims are asked.
                 resumed = (_pending_claim_answers(ledger.db, pid, mid, fp, policy, members[mid]["revision"],
                                                   scfg["summary_mode"], repaired, prev_audit, summary,
-                                                  claim_input_binding)
+                                                  claim_input_binding, scfg["match_threshold"])
                            if existing is not None and recorded is None and not empty_repair and _attempt == 0
                            else None)
                 if empty_repair and jev_client is not None and recorded is None:
@@ -988,8 +989,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                 try:
                     if recorded is not None or resumed is not None:
                         jev_f, evaluated = semantic_audit.resume_claim_audit(
-                            jev_client, bundle, summary,
-                            recorded or {'answers': resumed, 'findings': []}, deadline,
+                            jev_client, bundle, summary, recorded or resumed, deadline,
                             scfg["match_threshold"], scfg["max_questions_per_request"])
                     else:
                         jev_f, evaluated = semantic_audit.audit_claims(
@@ -1015,9 +1015,11 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                         summary["audit_status"] = "PENDING"
                         if _attempt and fact_source == 'canonical' and producer.get('repair_evidence'):
                             producer = {**producer, 'repair_render_phase': 'pending'}
+                        # a recorded negative whose answer is asked again stays too
+                        held = (resumed or {}).get('findings', [])
                         results[mid] = {
                             "summary": summary, "status": "PENDING",
-                            "findings": code_f + semantic_audit.claim_answers_findings(
+                            "findings": code_f + held + semantic_audit.claim_answers_findings(
                                 received, scfg["match_threshold"]) + [{"code": "support_unevaluated"}],
                             "repaired": repaired, "fresh": True,
                             "producer": producer, "jev_outcome": "unknown",
