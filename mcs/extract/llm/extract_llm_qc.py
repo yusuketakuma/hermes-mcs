@@ -240,8 +240,11 @@ def _completeness_retry_sql(meta: str) -> str:
     Only an explicit per-leaf ``unresolved`` entry qualifies (dispatch_unknown
     and skipped_budget are not verification gaps). A cloud-produced result
     (meta.backend) is never replaced by a local retry. The daily count is
-    uncorrelated, so SQLite evaluates it once per statement."""
-    day = int(semantic_store._jst_day_start(time.time()))
+    uncorrelated and comes last: SQLite evaluates it at most once per
+    statement, and only in a statement that reaches such an unresolved row.
+    It walks today's rows of this kind through idx_artifacts_kind_created
+    (tests/extract/llm/test_completeness_retry.py pins the once-per-statement cost)."""
+    day = int(mcs_util.jst_day_start(time.time()))
     done = json_or_null("d.meta")
     return f"""json_extract({meta},'$.backend') IS NULL
               AND EXISTS (SELECT 1 FROM json_each({meta},'$.integrity.completeness') qe
@@ -326,7 +329,9 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None) -
     exact, index-only guards (M5): each guarded subquery itself requires
     an artifact of the probed kind for the message, so a missing guard row
     already decides it. The quality-retry subquery has no body-length
-    guard: its completeness arm applies to short bodies too.
+    guard: its completeness arm applies to short bodies too, so a short
+    settled message reads its current artifact once more, as the
+    missing-extraction and qc_fix clauses already do.
     The qc_fix test runs after the settle test, which is false for most
     of a mature corpus. Boolean results are identical to the unguarded
     composition (tests/extract/llm/test_stab_pending_pred.py).

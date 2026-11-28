@@ -354,6 +354,11 @@ def _private_env_lookup(key: str, root=None) -> tuple:
     return value, None
 
 
+def jst_day_start(now: float) -> float:
+    """Epoch seconds of the JST midnight that starts the day containing ``now``."""
+    return math.floor((now + 9 * 3600) / 86400) * 86400 - 9 * 3600
+
+
 def until_epoch(value) -> float:
     """Epoch seconds of a configured ISO 8601 end time that names its UTC offset."""
     from datetime import datetime

@@ -1,10 +1,15 @@
 """An extraction whose completeness stayed unresolved gets ONE quality re-extract (#425).
 
-Synthetic bodies, temporary DB; only the model call (_llm_call) and config are stubbed."""
+Synthetic bodies, temporary DB; only the model call (_llm_call), the endpoint
+probe (_llm_up), config and the clock are stubbed."""
 import copy
 import json
+import time
+from types import SimpleNamespace
 
 import pytest
+
+import mcs_util
 
 import cloud_inference
 import extract_llm
@@ -43,13 +48,13 @@ def _pending(db):
                          + extract_llm.pending_pred(db.db)).fetchone() is not None
 
 
-def _stub_model(monkeypatch):
+def _stub_model(monkeypatch, answer=OBSERVATIONS):
     """Replace only the model call; the engine, validation and commit run for real."""
     calls = []
 
     def synthetic_model(prompt, **kwargs):
         calls.append(kwargs.get("kind", "first"))
-        return copy.deepcopy(OBSERVATIONS)
+        return copy.deepcopy(answer)
 
     for module in (extract_llm, extract_llm_context, extract_llm_prepare, extract_llm_provider, extract_llm_qc,
                    extract_llm_resident, extract_llm_runner, extract_llm_selection, extract_llm_store):
@@ -58,7 +63,16 @@ def _stub_model(monkeypatch):
     monkeypatch.setattr(extract_llm, "_llm_call", synthetic_model)
     monkeypatch.setattr(extract_llm_engine, "_llm_call", synthetic_model)
     monkeypatch.setattr(extract_llm_runner, "_llm_call", synthetic_model)
+    monkeypatch.setattr(extract_llm, "_llm_up", lambda **_: True)
+    monkeypatch.setattr(extract_llm_runner, "_llm_up", lambda **_: True)
     return calls
+
+
+def _fix_clock(monkeypatch):
+    """Pin the cap's clock to JST noon of the current day; return that day's JST midnight."""
+    day = mcs_util.jst_day_start(time.time())
+    monkeypatch.setattr(extract_llm_qc, "time", SimpleNamespace(time=lambda: day + 12 * 3600))
+    return day
 
 
 def test_unresolved_extraction_re_pends_exactly_once(tmp_path, monkeypatch):
@@ -111,6 +125,7 @@ def test_daily_cap_pauses_completeness_retries_only(tmp_path, monkeypatch):
         db.save_messages([_message(body=_BODY), _message(mid=98, body=_BODY), _message(mid=99, body=_BODY)])
         _prior(db)
         monkeypatch.setattr(extract_llm_qc, "_COMPLETENESS_RETRY_DAILY_MAX", 2)
+        _fix_clock(monkeypatch)
         assert _pending(db)
 
         def retried_today(mid):
@@ -131,5 +146,96 @@ def test_daily_cap_pauses_completeness_retries_only(tmp_path, monkeypatch):
                               "extract_version": extract_llm.EXTRACT_VERSION})
         assert db.db.execute("SELECT 1 FROM messages m WHERE m.message_id=2 AND "
                              + extract_llm.pending_pred(db.db)).fetchone() is not None
+    finally:
+        db.close()
+
+
+def _retried_at(db, created_at, count):
+    """Settled quality re-extractions of other posts, stored at ``created_at``."""
+    meta = json.dumps({VERSION_KEY: CURRENT_VERSION, "extract_version": extract_llm.EXTRACT_VERSION,
+                       "thin_retried": True})
+    with db.db:
+        db.db.executemany("INSERT INTO artifacts(kind,content,meta,created_at) VALUES('extract_llm','{}',?,?)",
+                          [(meta, created_at)] * count)
+
+
+def test_daily_cap_counts_only_since_jst_midnight(tmp_path, monkeypatch):
+    db = _ledger(tmp_path)
+    try:
+        db.save_messages([_message(body=_BODY)])
+        _prior(db)
+        monkeypatch.setattr(extract_llm_qc, "_COMPLETENESS_RETRY_DAILY_MAX", 2)
+        day = _fix_clock(monkeypatch)
+        # Fails if the count reaches before JST midnight (all history, or the
+        # UTC day): yesterday's retries would already close today's cap.
+        _retried_at(db, day - 1, 5)
+        assert _pending(db)
+        _retried_at(db, day, 1)       # the first instant of the JST day counts
+        assert _pending(db)
+        _retried_at(db, day, 1)
+        assert not _pending(db)
+    finally:
+        db.close()
+
+
+def test_failed_completeness_retry_keeps_prior_with_mark_once(tmp_path, monkeypatch):
+    db = _ledger(tmp_path)
+    try:
+        db.ensure_patient(1)
+        db.save_messages([_message(body=_BODY)])
+        _prior(db)
+        # An unusable answer: the retry fails and must still settle.
+        calls = _stub_model(monkeypatch, answer={})
+        extract_llm.run_pending(db, limit=1, budget_s=300)
+        assert calls
+        retried = [row for row in db.artifacts("extract_llm", message_id=1)
+                   if json.loads(row["meta"]).get("thin_retried") is True]
+        # Fails without the completeness arm: no retry runs, so no row carries the mark.
+        assert len(retried) == 1 and json.loads(retried[0]["content"]) == _PRIOR
+        spent = list(calls)
+        assert extract_llm.run_pending(db, limit=1, budget_s=300)["selected"] == 0 and calls == spent
+        assert not _pending(db)
+    finally:
+        db.close()
+
+
+def _vm_steps(db, mids):
+    """SQLite VM instructions one pending_pred statement spends on ``mids``."""
+    extract_llm.pending_pred(db.db)  # register the thin-count UDF before counting
+    steps = []
+    db.db.set_progress_handler(lambda: steps.append(1) or 0, 1)
+    try:
+        found = db.db.execute(
+            f"SELECT COUNT(*) FROM messages m WHERE m.message_id IN ({','.join(map(str, mids))}) AND "
+            + extract_llm.pending_pred(db.db)).fetchone()[0]
+    finally:
+        db.db.set_progress_handler(None, 0)
+    assert found == len(mids)
+    return len(steps)
+
+
+def test_daily_count_runs_once_per_statement_not_per_unresolved_post(tmp_path, monkeypatch):
+    db = _ledger(tmp_path)
+    try:
+        mids = list(range(1, 21))
+        db.save_messages([_message(mid=mid, body=_BODY) for mid in mids])
+        for mid in mids:
+            db.artifact_add("extract_llm", json.dumps(_PRIOR, ensure_ascii=False), project_id=1, message_id=mid,
+                            meta={VERSION_KEY: CURRENT_VERSION, "hash": _hash(db, mid),
+                                  "extract_version": extract_llm.EXTRACT_VERSION,
+                                  "integrity": _completeness("unresolved")})
+        day = _fix_clock(monkeypatch)
+        one, twenty = _vm_steps(db, mids[:1]), _vm_steps(db, mids)
+        # Today's settled extractions of other posts the count must walk; none
+        # is a retry, so the cap stays open and all twenty posts stay pending.
+        meta = json.dumps({VERSION_KEY: CURRENT_VERSION, "extract_version": extract_llm.EXTRACT_VERSION})
+        with db.db:
+            db.db.executemany("INSERT INTO artifacts(kind,content,meta,created_at) VALUES('extract_llm','{}',?,?)",
+                              [(meta, day + 60)] * 400)
+        count_one = _vm_steps(db, mids[:1]) - one
+        count_twenty = _vm_steps(db, mids) - twenty
+        assert count_one >= 400                  # the count really walks today's rows
+        # A count evaluated per unresolved post would cost about twenty times as much.
+        assert count_twenty < 2 * count_one, (count_one, count_twenty)
     finally:
         db.close()
