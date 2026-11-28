@@ -522,8 +522,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     dispatch_token = _member_dispatch.set(member_dispatch)
     try:
         yield chat
-    except runtime.RuntimeBudgetShort:
-        # The next call did not start; previously persisted chunks keep their receipts.
+    except runtime.RuntimeBudget:
+        # The deadline only stops new sends: answers already received keep
+        # their receipts and stay recoverable for the next pass.
         raise
     except runtime.RuntimeGuardError as error:
         # A definite pre-send refusal is a harmless budget wait: already

@@ -506,7 +506,10 @@ def test_settled_cloud_prefix_survives_a_send_cutoff_and_is_reused(tmp_path, mon
         result = json.loads(results[0]["meta"])
         assert result["http_class"] == "http_200" and result["usage"]["output_tokens"] == 10
         dispositions = ledger.db.execute("SELECT * FROM artifacts WHERE kind='cloud_usage_disposition'").fetchall()
-        if change in ("hard_budget", "hard_off"):
+        # The deadline (hard_budget) only stops the next send: the settled prefix
+        # stays open and is reused below. Switching semantic execution off
+        # (hard_off) still closes the unit.
+        if change == "hard_off":
             assert len(dispositions) == 1
             with pytest.raises(ValueError):
                 cloud_policy.reservation_evidence(ledger.db, reserves[0][0])

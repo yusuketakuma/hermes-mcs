@@ -802,7 +802,9 @@ def test_run_due_records_a_paid_cloud_answer_when_the_lock_retake_passes_the_job
             # skipped record_result, leaving the paid reservation without a result.
             assert len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
             assert "disposition" not in json.loads(rows(led, "cloud_usage_result")[0]["meta"])
-            assert not rows(led, "cloud_usage_disposition")
+            # Fails without RuntimeBudget passing through backlog_inference: the
+            # next stage's deadline stop discarded the received answer.
+            assert not rows(led, "cloud_usage_disposition"), first
             first_body = json.dumps(calls[0], sort_keys=True)
             with led.db:
                 led.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
