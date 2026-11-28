@@ -82,6 +82,9 @@ def test_short_unit_bearing_quotes_allow_sentence_punctuation_and_line_breaks():
 def test_short_unit_bearing_quotes_still_reject_ranges_and_salts():
     cases = (
         ("カリウム 4.5mEq/L-5.0", "カリウム 4.5mEq/L"),
+        ("カリウム 4.5mEq/L- 5.0mEq/L", "カリウム 4.5mEq/L"),
+        ("塩化 カリウム 4.5mEq/L", "カリウム 4.5mEq/L"),
+        ("塩化\nカリウム 4.5mEq/L", "カリウム 4.5mEq/L"),
         ("塩化カリウム 4.5mEq/L", "カリウム 4.5mEq/L"),
     )
     for body, evidence in cases:

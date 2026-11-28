@@ -909,7 +909,7 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
             numeric_continuation = (
                 re.match(r"[0-9０-９]", source_tail)
                 or re.match(r"[.．][0-9０-９]", source_tail)
-                or re.match(r"[+＋−－-][0-9０-９.．]", source_tail)
+                or re.match(r"[+＋−－-]\s*[0-9０-９.．]", source_tail)
                 or (not unit_in_quote and re.match(r"[+＋−－-]", source_tail)))
             if numeric_continuation:
                 unverified = True
@@ -918,8 +918,11 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
         # a space or line break sets an acid-ending lab word apart.
         if span is not None:
             left = source_body[max(0, span[0] - 12):span[0]]
-            if left and not left[-1].isspace() and _SALT_STEM.search(fold_surface(left)):
-                unverified = True
+            if left:
+                folded_left = fold_surface(left)
+                if ((not left[-1].isspace() and _SALT_STEM.search(folded_left))
+                        or (left[-1].isspace() and re.search(r"(?:水素|ヨウ素|塩化|酸化|ヨウ化|沃化|フッ化|臭化|ブロム化|硫化|シアン化)$", folded_left))):
+                    unverified = True
     names = _LAB_NAMES[analyte] if analyte else (label,)
     pattern = (r"(?P<name>" + _lab_name_pattern(names)
                + r")(?![a-z])(?:値|ハ|:|=)*")

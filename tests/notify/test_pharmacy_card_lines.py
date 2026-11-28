@@ -246,8 +246,18 @@ def test_storage_change_is_bound_to_the_same_patient_and_medicine(led, tail, sho
     assert _shows_fridge(led, body, first if cropped else body) is shown
 
 
+@pytest.mark.parametrize("tail", [
+    "今日から常温保管に変更する場合は、家族に連絡してください。",
+    "今日から常温保管に変更できるか尋ねました。",
+])
+def test_storage_conditional_or_questioned_change_does_not_withdraw_current_place(led, tail):
+    first = "合成薬Aは冷蔵庫で保管しています。"
+    assert _shows_fridge(led, first + tail, first) is True
+
+
 @pytest.mark.parametrize("body,shown", [
     ("現在は家族が服薬を管理しており、訪問支援を終了しました。", True),
+    ("現在は家族が服薬を管理しており、合成薬Bの内服を中止しました。", True),
     ("現在は家族が服薬を管理しており、服薬管理を終了しました。", False),
     ("現在は家族が服薬を管理しており、薬の管理を中止しました。", False),
 ])

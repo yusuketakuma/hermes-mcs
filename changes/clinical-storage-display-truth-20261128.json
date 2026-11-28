@@ -9,7 +9,7 @@
     "『薬の保管状況：良好』、受動態や『入れて保管しています』の表現を保管状況として読み取ります。",
     "『2週間前の訪問時』『11/1の訪問時』の保管は過去の観測として扱い、現在の保管場所には出しません。常温保管への変更が書かれた後は、以前の冷蔵庫を現在の場所として出しません。",
     "『先月まで家族が管理していました』『家族による管理は中止し』は現在の管理者として出さず、『以前から娘さんが行っています』は継続中の管理として残します。",
-    "抽出の世代番号・親文脈のフィンガープリント計算式は変更していませんが、patient_context.pyとclinical_values.pyは自動保留contractとsemantic候補fingerprintの保護対象です。自動保留contractはこの修正で ed6d452a33dca779ebae1f3e1d2a3a1671e928ddc5287788e52e651a279a35fa から d5cae839f0163e28f0226afaee6a37e9eb8eb89885f3eea1ce11b78a94aebe58 へ変わり、候補fingerprintも変わります。そのため既存の自動保留は再評価され、承認済みsemantic fact_sourceはcandidate_mismatchになり得ます。"
+    "抽出の世代番号・親文脈のフィンガープリント計算式は変更していませんが、patient_context.pyとclinical_values.pyは自動保留contractとsemantic候補fingerprintの保護対象です。自動保留contractはこの修正で ed6d452a33dca779ebae1f3e1d2a3a1671e928ddc5287788e52e651a279a35fa から ee7b2e20b1be562e7796b7f432996e958b4bd69b789e5c91bafdc8e5bceb814c へ変わり、候補fingerprintも変わります。そのため既存の自動保留は再評価され、承認済みsemantic fact_sourceはcandidate_mismatchになり得ます。"
   ],
   "refs": [
     "mcs/extract/clinical/clinical_values.py",

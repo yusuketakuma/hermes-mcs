@@ -308,7 +308,7 @@ _STORAGE_ACTION = re.compile(
     rf"|(?P<stopped>[はをも]?(?:中止|終了)(?:しました|した(?!い|ら)|済み|して?(?=$|[一-龥々]|{_NEXT_REPORT.pattern})))"
     rf"|(?P<negative>{_DETAIL_NEGATIVE.pattern})|(?P<active>(?:(?:して|されて)(?:います|おります|いる|いて|おり)|です))?)")
 _STORAGE_MODE_CHANGE = re.compile(
-    r"(?:本日|今日|現在|今)(?:から|より)[^。！？!?]*?(?P<mode>常温|冷蔵|冷凍)(?:保管|保存)(?:に|へ)?(?:変更|移行|切り替え)")
+    r"(?:本日|今日|現在|今)(?:から|より)[^。！？!?]*?(?P<mode>常温|冷蔵|冷凍)(?:保管|保存)(?:に|へ)?(?:変更|移行|切り替え)(?:しました|した|ことにしました|としました|(?=[。！？!?\n]|$))")
 _STORAGE_RESTART = re.compile(
     r"(?:が|後に?)?[、，, ]*(?:その後|(?P<now>現在は|今は))?[、，, ]*(?:(?:保管|保存)を)?再開(?:しました|しています|した|済み)(?:です)?")
 _OTHER_PHARMACY_REPORT = re.compile(
@@ -467,7 +467,7 @@ def _medication_management_stopped(sentence: str) -> bool:
     for action in re.finditer(r"(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence):
         target = sentence[max(0, action.start() - 30):action.start()]
         target = re.split(r"[。！？!?、，,]", target)[-1]
-        if re.search(r"服薬|内服|薬", target) or ("管理" in target and "支援" not in target):
+        if "管理" in target and "支援" not in target:
             return True
     return False
 
