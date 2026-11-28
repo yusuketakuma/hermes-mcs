@@ -174,21 +174,27 @@ def test_later_chunk_failure_preserves_only_completed_detail_chunks(tmp_path,mon
                     raise jev.JevError('transport','synthetic',retryable=True)
                 return super().evaluate(state,questions,deadline)
         client = Failed()
+        # The deadline stops only the next send: the status answer that was
+        # sent before the deadline and received after it is kept, and the
+        # polarity request is never sent. Failed sends keep nothing.
+        kept = ['change_kind','status'] if failure == 'deadline' else ['change_kind']
         if failure == 'guard':
             with pytest.raises(semantic_runtime.RuntimeGuardError,match='synthetic_stale'):
                 semantic_assessment.evaluate_medication_events(db,bundle,10,facts[:1],client,cfg,20.0)
         else:
             result = semantic_assessment.evaluate_medication_events(db,bundle,10,facts[:1],client,cfg,20.0)
             assert not result['complete'] and result['failure_reason'] == ('deadline' if failure == 'deadline' else 'technical')
-            assert result['details']['f-start'] == {'change_kind':'start'}
+            expected = {'change_kind':'start','status':'planned'}
+            assert result['details']['f-start'] == {key:expected[key] for key in kept}
         rows = [json.loads(row['content']) for row in db.artifacts(semantic_assessment.KIND_ASSESS)]
-        assert [row['dimension'] for row in rows] == ['change_kind']
+        assert [row['dimension'] for row in rows] == kept
         assert [questions for _,questions in client.calls] == [['change_kind'],['status']]
         clock[0] = 10.0
         resumed = _EventJev()
         result = semantic_assessment.evaluate_medication_events(db,bundle,10,facts[:1],resumed,cfg,20.0)
         assert result['complete']
-        assert [questions for _,questions in resumed.calls] == [['status'],['polarity'],['speaker_basis']]
+        remaining = [[key] for key in ('status','polarity','speaker_basis') if key not in kept]
+        assert [questions for _,questions in resumed.calls] == remaining
         assert len(db.artifacts(semantic_assessment.KIND_ASSESS)) == len(jev.MED_DETAIL_QUESTIONS)
     finally:
         db.close()
