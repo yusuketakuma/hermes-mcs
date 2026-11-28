@@ -198,18 +198,23 @@ def test_cloud_fallback_row_completes_in_local_lane(routed, monkeypatch, outcome
     is such an outcome: nothing was sent, so the row switches to local."""
     led, _, calls, *_ = routed
     old(led)
-    local = []
+    local, raised = [], []
     if outcome == 'send_blocked':
         import cloud_policy
-        # The budget policy is the outermost boundary: its block reason makes
-        # the real provider raise cloud_send_blocked before any transport call.
+        # The send policy is the outermost boundary: its definitive pre-send
+        # stop makes the real provider raise cloud_send_blocked before any
+        # transport call (and before any chunk exists).
         monkeypatch.setattr(cloud_policy, 'request_send_block_reason',
-                            lambda *args, **kwargs: 'synthetic_budget_window')
+                            lambda *args, **kwargs: 'monthly_cap')
 
     def infer(_body, **kwargs):
         provider = kwargs.get('provider')
         if provider is not None:
-            provider('synthetic complete request', deadline=kwargs['deadline'], max_tokens=100)
+            try:
+                provider('synthetic complete request', deadline=kwargs['deadline'], max_tokens=100)
+            except cloud_inference.CloudFallback as error:
+                raised.append(str(error))
+                raise
             raise cloud_inference.CloudFallback('cloud_validation_failed')
         local.append(True)
         return {}
@@ -222,6 +227,8 @@ def test_cloud_fallback_row_completes_in_local_lane(routed, monkeypatch, outcome
     # Without the local switch for this outcome the row defers: done=0, deferred=1.
     assert report['done'] == 1 and report['deferred'] == report['failed'] == 0
     assert len(calls) == (0 if outcome == 'send_blocked' else 1) and len(local) == 1
+    # The cloud path was really taken and the provider itself blocked the send.
+    assert raised == (['cloud_send_blocked'] if outcome == 'send_blocked' else [])
     assert not claim_rows(led)
 
 
