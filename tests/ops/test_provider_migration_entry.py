@@ -578,8 +578,10 @@ update.restart_services=recovery.restart_services=lambda *_a,**_k:events.append(
 import update_services
 update_services.restart_services=recovery.restart_services
 update._postcheck=recovery._postcheck=lambda *_a,**_k:[]
-update._enqueue_notice=recovery._enqueue_notice=lambda *_a,**_k:notices.append(str(_k.get('notice_code'))) or True
+update._enqueue_notice=recovery._enqueue_notice=lambda *_a,**_k:(
+    notices.append(str(_k.get('notice_code'))) or notice_ids.append(_k.get('notice_id')) or True)
 notices=[]
+notice_ids=[]
 update._report=recovery._report=lambda result,detail,**extra:reports.append({'result':result,'detail':detail,**extra})
 if case=='runtime_reinstall_done':
     update._use_migrated_runtime=recovery._use_migrated_runtime=lambda *_a,**_k:events.append('use-migrated-runtime')
@@ -606,7 +608,8 @@ try:
     else:result=update.main(['recover'])
 except Exception as exc:
     result='error:'+type(exc).__name__
-print(json.dumps({'result':result,'events':events,'reports':reports,'notices':notices}))
+print(json.dumps({'result':result,'events':events,'reports':reports,'notices':notices,
+                  'notice_ids':notice_ids}))
 '''
 
 
@@ -657,6 +660,28 @@ def test_forward_recovery_unpublished_provider_settings_remains_held(legacy_entr
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before_config
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
     assert not (legacy_entry['data'] / 'provider_settings').exists()
+
+
+def test_provider_migration_hold_notice_is_deduplicated_per_update_only(legacy_entry):
+    # A repeated recovery pass of the same held update reuses its notice id, so
+    # the outbox keeps one notice; another held update gets its own notice.
+    _set_recovery_required(legacy_entry, True)
+    first = _run_recovery(legacy_entry, 'stop_unknown')
+    again = _run_recovery(legacy_entry, 'stop_unknown')
+    held = 'provider-migration-blocked-' + legacy_entry['target'][:12]
+    for outcome in (first, again):
+        assert outcome['result'] == 1, outcome
+        assert outcome['reports'][-1]['result'] == 'provider_migration_recovery_blocked', outcome
+        assert outcome['notices'] == ['provider_migration_blocked'], outcome
+        assert outcome['notice_ids'] == [held], outcome
+    path = legacy_entry['data'] / 'update_state.json'
+    state = update_journal.load_state(path)
+    state['applying']['sha'] = 'e' * 40       # another update, held as unverifiable
+    update_journal.save_state(path, state)
+    other = _run_recovery(legacy_entry, 'stop_unknown')
+    assert other['result'] == 1 and other['notices'] == ['provider_migration_blocked'], other
+    assert other['notice_ids'] == ['provider-migration-blocked-' + 'e' * 12], other
+    assert legacy_entry['marker'].is_file()
 
 
 @pytest.mark.parametrize('stage', ['merge', 'post_merge'])
