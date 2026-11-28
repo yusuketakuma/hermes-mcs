@@ -15,7 +15,7 @@ URLだけを渡されても、新規か導入途中か既存更新かを確認�
 **LINE WORKS が指定された場合:** [LINEWORKS.md](LINEWORKS.md)を併読し、
 本体の依存導入後に MCS の `notify.interactive=lineworks` と明示した操作範囲を
 設定します。`lineworks_adapter init` は秘密値をユーザー自身の端末で入力し、
-`check`（ローカル診断）の後、Hermes連携では`run`（独自プロセス）へ進みます。
+`check`（ローカル診断）で終えます。Hermes連携でカード・操作を使う場合だけ、続けて`run`（独自プロセス）へ進みます。テキストだけなら`run`は不要です。
 公開 HTTPS Callback の配備・テナントへの試験送信は、その範囲の承認を使います。
 Hermes の plugin 設定・gateway を LINE WORKS 用に追加しません。
 Hermes連携（Path A）でカード・操作を使い、常駐させる場合は
@@ -144,13 +144,13 @@ github.com / huggingface.co への疎通・既存 hermes-agent checkout・
   （Homebrew 公式インストーラ・`xcode-select --install`・
   `brew install ...`）はユーザー承認のうえで実行、または GUI 操作が
   要るのでユーザー自身に実行してもらう。次は必ず【ユーザー確認】:
-  - 「既存の導入先は別のフォルダです」 → 旧 checkout を使うか、
+  - 「既存の導入先は別のフォルダです: <パス>」 → 旧 checkout を使うか、
     `--force-repo` でこの checkout に切り替えるか（既存導入の張替え）
   - 「ポート8080が AI サーバー以外の処理に使用されています」 →
     そのプロセスを止めるか、`--no-llm` で自前サーバを使うか
-  - 「常駐サービスは独自の HERMES_HOME に対応していません」 → 既定 `~/.hermes` にするか `--no-services` か
+  - 「常駐サービスは独自の HERMES_HOME（<パス>）に対応していません」 → 既定 `~/.hermes` にするか `--no-services` か
   - 「管理者 root で実行されています」 → エージェント自身が sudo/root で動いていないか確認
-  注意は続行可。内容はユーザーに伝える（例: 「Google Chrome が未導入です」 は
+  注意は続行可。内容はユーザーに伝える（例: 「Google Chrome が未導入です（MCS ログインに必要）」 は
   stage 1 が入れない構成なら `brew install --cask google-chrome`）
 - 4: 初回インストールが作った空の設定ファイル、または実行方法・復旧用 Python の選択だけが入った設定ファイルは、初期設定の完了を意味しない。保存された選択を保持し、ソフトの準備が完了していれば同じ checkout の初期設定から再開する。値をチャットに出さない。不正・読取不能な場合は削除や上書きをせず調査する。
 - 4: それ以外の既存 `~/.mcs/config.json` がある → 指示・回答から維持/再設定が
@@ -366,8 +366,16 @@ gateway を同期するため、この操作は不要。`--no-services` を使�
 
 ```bash
 hermes cron list --all | grep -iE "mcs|llamacpp"   # 定期8件登録（backup.enabled=trueなら9件）
-launchctl print gui/$(id -u) 2>/dev/null | grep -E "mcs|llamaserver" | head   # MCS所有のlaunchdは既定7件（sdc.enabled=falseなら6件）
+launchctl print gui/$(id -u) 2>/dev/null | grep -E "mcs|llamaserver" | head   # 抜粋のみ（MCS以外のLLM・復旧用の項目も出るため件数の確認には使わない）
 hermes gateway status                # "supervised" が含まれる
+```
+
+MCSが所有するlaunchdの正確な範囲と件数は `mcs setup check` で確認する（Path Aの既定は7件、`sdc.enabled=false` なら `local.mcs-sdc` を除く6件）。ラベルを個別に確かめる場合:
+
+```bash
+for l in local.mcs-cmd local.mcs-int local.mcs-health ai.mcs.extract-drainer ai.mcs.extract-drainer-2 ai.mcs.extract-drainer-night local.mcs-sdc; do
+  launchctl print "gui/$(id -u)/$l" >/dev/null 2>&1 && echo "読込済み: $l" || echo "未読込: $l"
+done
 ```
 
 LINE WORKSにはgateway状態の検証を適用せず、独立プロセスと公開Callback経路を
@@ -517,11 +525,13 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 
 ```bash
 "$PY" mcs/ops/mcs_compliance.py acknowledge --by "<確認者の氏名・役職>" \
-  --reason "<確認した根拠>" --services <anthropic,openai,jev のうち使うもの> --confirm-human
+  --reason "<確認した根拠>" --services "<サービス名>" --confirm-human
 "$PY" mcs/ops/mcs_compliance.py status
 ```
 
-【検証】`acknowledge` が終了コード0で、`outcome` が `applied`、`file_check` が `matched` の1行JSONを返す。記録に含めたサービスにだけ送信が始まる。`outcome` が `unknown`（終了コード1）か `busy`（終了コード3）のときは、表示された `command_id` を `--command-id` に指定して同じ内容で再実行する。それ以外（`rejected`、`file_check` が `matched` 以外など）は、同じ内容の再実行では解消しないことがあるため、表示を確かめて次の文書の条件に従う。詳細は[COMPLIANCE.md](COMPLIANCE.md#4-外部ai送信の施設確認新規導入)。責任者の回答が得られない間は記録せず、完了報告に未実施と書く。
+`--services` は引用符付きの1つの引数として渡す。`<サービス名>` は、使う外部AIを `anthropic`・`openai`・`jev` から選んでカンマで区切った文字列（例: `anthropic,jev`）に置き換える。`<...>` の記号のまま実行するとシェルがリダイレクトとして解釈する。
+
+【検証】`acknowledge` が終了コード0で、`outcome` が `applied`、`file_check` が `matched` の1行JSONを返す。記録に含めたサービスだけが施設確認のゲートを通る。実際の送信は、送信先・予算・設定の条件がそろった場合に限り行われる。`outcome` が `unknown`（終了コード1）か `busy`（終了コード3）のときは、表示された `command_id` を `--command-id` に指定して同じ内容で再実行する。それ以外（`rejected`、`file_check` が `matched` 以外など）は、同じ内容の再実行では解消しないことがあるため、表示を確かめて次の文書の条件に従う。詳細は[COMPLIANCE.md](COMPLIANCE.md#4-外部ai送信の施設確認新規導入)。責任者の回答が得られない間は記録せず、完了報告に未実施と書く。
 
 ### 7-3. 完了報告
 
