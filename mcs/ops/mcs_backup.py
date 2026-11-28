@@ -614,6 +614,11 @@ def main(argv: list[str] | None = None, *,
                 print(json.dumps(result, sort_keys=True))
                 return 0
             try:
+                if (args.action == "offsite" and args.scheduled and args.snapshot_dir
+                        and backup_evidence.first_snapshot_pending(args.snapshot_dir, state)):
+                    # Nothing to send yet: neither a success nor a failure is recorded.
+                    print(json.dumps({"status": "waiting_first_snapshot"}))
+                    return 0
                 if args.keychain:
                     key = _key(keychain_reader)
                 elif args.key_fd is not None:
