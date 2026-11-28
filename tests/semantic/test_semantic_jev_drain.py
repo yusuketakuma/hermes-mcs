@@ -936,14 +936,18 @@ def test_a_deadline_stopping_the_next_claim_audit_keeps_the_claims_already_answe
         db.close()
 
 
+@pytest.mark.parametrize("tamper", [
+    "json_set(meta,'$.claim_audit.claim_10_0.choice','supports')",
+    "json_remove(meta,'$.claim_audit.claim_10_0')"], ids=["flipped", "removed"])
 def test_a_recorded_claim_answer_disagreeing_with_its_hashed_finding_keeps_the_negative(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, tamper):
     """Real run_due and JevClient, one claim per request, three claims. The
     first run stores claim_10_0's ``contradicts`` on a PENDING audit; then only
-    its unhashed raw answer (meta.claim_audit) turns into ``supports``. The
-    hashed finding outranks it: the next run neither asks that claim again nor
-    drops the negative from the new PENDING audit, whose answer is the one the
-    finding implies."""
+    its unhashed raw answer (meta.claim_audit) turns into ``supports`` or is
+    gone, and Jev would now answer ``supports``. The hashed finding outranks
+    the raw answer: the next run neither asks that claim again nor drops the
+    negative from the new PENDING audit, whose answer is the one the finding
+    implies."""
     clock = _clock(monkeypatch, start=time.monotonic())
     db = _one_job(tmp_path)
     try:
@@ -957,7 +961,8 @@ def test_a_recorded_claim_answer_disagreeing_with_its_hashed_finding_keeps_the_n
             if claims and not first_claim:
                 first_claim.append(claims)
                 clock[0] += 30   # the next 20 s send no longer fits the 45 s job
-            if claims == ["claim_10_0"]:
+            asked = [q for sent in posts for q in sent if q == "claim_10_0"]
+            if claims == ["claim_10_0"] and len(asked) == 1:
                 data = json.loads(raw)
                 data["answers"]["claim_10_0"]["choice"] = "contradicts"
                 raw = json.dumps(data).encode()
@@ -977,8 +982,7 @@ def test_a_recorded_claim_answer_disagreeing_with_its_hashed_finding_keeps_the_n
         (status, answered, findings), = _claim_audits(db)
         assert (status, answered) == ("PENDING", ["claim_10_0"]) and negative in findings
         with db.db:
-            db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.claim_audit.claim_10_0.choice','supports') "
-                          "WHERE kind=?", (semantic_policy.KIND_AUDIT,))
+            db.db.execute(f"UPDATE artifacts SET meta={tamper} WHERE kind=?", (semantic_policy.KIND_AUDIT,))
 
         run()
         assert [q for sent in posts for q in sent if q.startswith("claim_")] == ["claim_10_0", "claim_10_1"]
