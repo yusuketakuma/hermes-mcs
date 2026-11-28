@@ -623,9 +623,13 @@ class CloudInferenceUnit:
                         self._refuse("history", refusal if type(refusal) is str else "unknown")
                         if getattr(error, "verified_repeat", False) is True:
                             self._verified_repeat = True
-                        if getattr(error, "history_capped", False) is True and self._replaced_locally():
-                            # The allowance is used up and every paid attempt is closed:
-                            # nothing was sent now, and local work takes the request.
+                        if ((getattr(error, "history_capped", False) is True
+                             or getattr(error, "history_superseded", False) is True)
+                                and self._replaced_locally()):
+                            # The allowance is used up, or local work already replaced the
+                            # request (recovery misses it once model or effort changed), and
+                            # every paid attempt is closed: nothing was sent now, and local
+                            # work takes the request.
                             raise CloudFallback("cloud_send_blocked") from None
                         self.possibly_sent = True
                         raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved") from None

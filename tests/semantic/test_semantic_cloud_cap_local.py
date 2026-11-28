@@ -89,6 +89,36 @@ def test_one_length_stop_is_not_resent_and_a_deferred_switch_stays_local(cloud, 
     assert _superseded(led) == reserved   # one disposition per reservation, never repeated
 
 
+def test_replaced_request_stays_local_after_the_cloud_profile_changes(cloud, monkeypatch):
+    """A local replacement holds after a model and effort change hides it from recovery.
+
+    Pass 1 replaces the length-stopped request, but its local call cannot run. The
+    semantic profile then changes, so neither recovery lookup (envelope, or prompt with
+    model and effort) finds the row and only the send guard meets its disposition.
+    Without the fix that refusal holds the member as cloud_unit_unresolved: the second
+    pass raises LLMNotSent instead of returning the local answer."""
+    led, cfg, job, _ = cloud
+    calls = _length_stops(monkeypatch)
+
+    def unavailable(prompt, **kw):
+        raise semantic_runtime.LLMNotSent("llm_unavailable")
+    with legacy_cloud_routes(), transport.inference_targets("synthetic-generation"):
+        with pytest.raises(semantic_runtime.LLMNotSent, match="llm_unavailable"):
+            with _pass(led, cfg, job, unavailable) as chat:
+                transport.set_inference_target(1)
+                assert chat(PROMPT) is None and transport.last_llm_failure() == "length_stop"
+                chat(PROMPT)
+        reserved, before = _reservation_ids(led), _costs(led)
+        assert len(calls) == 1 and _superseded(led) == reserved
+        monkeypatch.setitem(cfg["cloud_llm"], "provider_profiles", {"anthropic": {"backlog": "sonnet-high"}})
+        with _pass(led, cfg, job) as chat:
+            transport.set_inference_target(1)
+            assert chat(PROMPT) == LOCAL
+            assert transport.inference_provider() == "local"
+    assert len(calls) == 1 and _reservation_ids(led) == reserved
+    assert _superseded(led) == reserved and _costs(led) == before
+
+
 def _capped_history(led, cfg, job, monkeypatch):
     """Six paid answers that local validation rejected: the v1.3.1 cap, held ever since."""
     request = _answer("end_turn", "not json")
