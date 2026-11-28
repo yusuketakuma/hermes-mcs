@@ -111,6 +111,12 @@ def test_replaced_request_stays_local_after_the_cloud_profile_changes(cloud, mon
         reserved, before = _reservation_ids(led), _costs(led)
         assert len(calls) == 1 and _superseded(led) == reserved
         monkeypatch.setitem(cfg["cloud_llm"], "provider_profiles", {"anthropic": {"backlog": "sonnet-high"}})
+        # The change is valid and really moves the selection off the stored request,
+        # so recovery misses it and only the send guard meets its disposition.
+        selection, errors = cloud_policy.resolve_profile(cfg, route="semantic_backlog", purpose="backlog")
+        stored = json.loads(rows(led, "cloud_usage_reserve")[0]["meta"])
+        assert not errors and selection is not None
+        assert (selection["model"], selection["effort"]) != (stored["model"], stored["effort"])
         with _pass(led, cfg, job) as chat:
             transport.set_inference_target(1)
             assert chat(PROMPT) == LOCAL
