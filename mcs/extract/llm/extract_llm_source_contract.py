@@ -304,8 +304,14 @@ def _unsealed_source_pred(r) -> str:
 
 def _source_writable(db, r) -> bool:
     if isinstance(r, dict) and r.get('_source_binding') is not None:
-        from inference_dependency_loss import source_binding
-        if source_binding(db, r['project_id'], r['message_id']) != r['_source_binding']:
+        from inference_dependency_loss import UnbindableSource, source_binding
+        try:
+            current = source_binding(db, r['project_id'], r['message_id'])
+        except UnbindableSource:
+            # A stored value the occurrence digest cannot encode (a BLOB body,
+            # an infinite timestamp) cannot be the bound source: not current.
+            return False
+        if current != r['_source_binding']:
             return False
     return _writer_current() and db.execute(
         "SELECT 1 FROM messages m WHERE m.message_id=? AND m.project_id=? "

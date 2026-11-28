@@ -717,3 +717,61 @@ def test_an_unbindable_cloud_head_is_set_aside_and_the_next_row_is_sent_in_the_s
     assert _claim_count(led) == 0
     assert not led.db.execute("SELECT 1 FROM artifacts WHERE message_id=? AND "
                               "(kind LIKE 'cloud_usage_%' OR kind=?)", (head, extraction_context.KIND)).fetchone()
+
+
+def _usage_and_frames(led, mid):
+    return led.db.execute("SELECT SUM(kind LIKE 'cloud_usage_%'),SUM(kind=?) FROM artifacts WHERE message_id=?",
+                          (extraction_context.KIND, mid)).fetchone()
+
+
+def test_a_non_finite_timestamp_is_left_out_of_the_cloud_priority_order(cloud_candidates):
+    """#416 review: the patient-priority walk of the real cloud entrance ranks
+    patients by every stored post time and then walks each patient's posts in
+    time order. An infinite time is the head of that walk; it is left out of
+    both scans instead of ending the selection as unverified, the existing
+    receipt check still keeps it from being sent, and the rows behind it are
+    sent pass after pass."""
+    led, _, calls, reservations, results = cloud_candidates
+    broken = 1
+    with led.db:
+        led.db.execute("UPDATE messages SET posted_at_ts=9e999 WHERE message_id=?", (broken,))
+    # Before the fix both passes returned selected=None with nothing sent
+    # (ordering_unverified from the ranking scan, then from the patient scan).
+    for sent in (1, 2):
+        report = _cloud_pass(led)
+        assert report.get("cloud_selection_incomplete") is None and report["selected"]
+        assert report["done"] == 1 and report["failed"] == 0
+        assert len(calls) == len(reservations) == len(results) == sent
+    assert broken not in {row["message_id"] for row in _current_artifacts(led)}
+    assert tuple(_usage_and_frames(led, broken)) == (0, 0)
+    assert not led.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND message_id=?",
+                              (broken,)).fetchone()
+
+
+def test_a_body_turned_blob_after_preparation_is_not_current_at_the_claim(cloud_candidates, monkeypatch):
+    """#416 review: the body of a prepared head turns into a BLOB (its stored
+    hash unchanged) before the claim. The claim's common write guard reads
+    that as a source that is no longer current: no claim, reservation, usage
+    record or send exists for it, and the next candidate is sent in the
+    same pass."""
+    led, _, calls, reservations, results = cloud_candidates
+    prepare, turned = extract_llm_runner._prepare_jobs, []
+
+    def then_blob(ledger, rows, *args, **kwargs):
+        prepared = prepare(ledger, rows, *args, **kwargs)
+        if prepared[0] and not turned:
+            turned.append(prepared[0][0][0]["message_id"])
+            with ledger.db:
+                ledger.db.execute("UPDATE messages SET body_text=CAST(body_text AS BLOB) WHERE message_id=?",
+                                  (turned[0],))
+        return prepared
+    monkeypatch.setattr(extract_llm_runner, '_prepare_jobs', then_blob)
+    # Before the fix this pass raised UnbindableSource from the claim's guard.
+    report = _cloud_pass(led)
+    assert turned and report["done"] == 1 and report["failed"] == 0
+    assert len(calls) == len(reservations) == len(results) == 1
+    assert turned[0] not in {row["message_id"] for row in _current_artifacts(led)}
+    # The input frame the real preparation wrote before the change stays; no
+    # usage record or claim follows it.
+    assert tuple(_usage_and_frames(led, turned[0])) == (0, 1)
+    assert _claim_count(led) == 0

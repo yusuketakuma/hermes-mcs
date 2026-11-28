@@ -596,6 +596,11 @@ def _cloud_priority_discard(ledger, mid):
         state['ready'] = [item for item in state['ready'] if item[0] != mid]
 
 
+def _orderable_time(posted) -> bool:
+    """Whether a stored post time is absent or a finite number the priority walk can order."""
+    return posted is None or type(posted) in (int, float) and math.isfinite(posted)
+
+
 def _select_pending(ledger, limit: int, admitted_ids: set | None,
                     shard: tuple[int, int] | None,
                     oldest_first: bool, *, archived_first: bool = False,
@@ -845,13 +850,14 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             for mid, pid, posted in page:
                 if time.monotonic() >= deadline:
                     raise _CloudSelectionIncomplete('deadline')
-                if type(mid) is not int or (pid is not None and type(pid) is not int) \
-                        or (posted is not None and (type(posted) not in (int, float) or not math.isfinite(posted))):
+                if type(mid) is not int or (pid is not None and type(pid) is not int):
                     raise _CloudSelectionIncomplete('ordering_unverified')
                 state['after'] = mid
                 if pid is None:
                     continue  # history_target_ready cannot authorize NULL project IDs
                 previous = state['maxima'].setdefault(pid, None)
+                if not _orderable_time(posted):
+                    continue  # a time that cannot be ordered never ranks its patient
                 if posted is not None and (previous is None or posted > previous):
                     state['maxima'][pid] = posted
             if len(page) < _CLOUD_PRIORITY_PAGE:
@@ -909,8 +915,11 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             for mid, posted in page:
                 if selected and deadline - time.monotonic() <= 1.0:
                     break
-                if posted is not None and (type(posted) not in (int, float) or not math.isfinite(posted)):
-                    raise _CloudSelectionIncomplete('ordering_unverified')
+                if not _orderable_time(posted):
+                    # Set aside, never selected: the receipt check refuses its thread
+                    # anyway, and the cursor still moves past it to the rows behind.
+                    state['message_after'] = (posted, mid)
+                    continue
                 found = _select(None, 1, archived, rehold, scope=' AND m.message_id=?', scope_params=(mid,))
                 state['message_after'] = (posted, mid)
                 if found:

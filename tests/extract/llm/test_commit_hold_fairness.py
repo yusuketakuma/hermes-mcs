@@ -593,3 +593,50 @@ def test_an_unreadable_record_refusal_depends_on_the_attempt_and_is_retried_shor
     assert claim_rows(ledger) == []
     # B's healthy frame served the row as is; no new frame, A's record unchanged.
     assert _frames(ledger, 2) == [damaged_a, frame_b]
+
+
+def test_a_body_turned_blob_after_preparation_is_not_claimed_and_the_next_row_runs(routed, monkeypatch):
+    """#416 review, local control: the head's body turns into a BLOB (hash
+    unchanged) after the real preparation and before its claim. The claim's
+    common write guard treats it as not current, so nothing is claimed,
+    recorded or sent for it and the next prepared row runs in the same pass."""
+    ledger, _cfg, calls, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    _local_backend(monkeypatch)
+    prepare, turned = extract_llm_runner._prepare_jobs, []
+
+    def then_blob(led, rows, *args, **kwargs):
+        prepared = prepare(led, rows, *args, **kwargs)
+        if len(prepared[0]) == 2 and not turned:
+            turned.append(prepared[0][0][0]['message_id'])
+            with led.db:
+                led.db.execute('UPDATE messages SET body_text=CAST(body_text AS BLOB) WHERE message_id=?',
+                               (turned[0],))
+        return prepared
+    monkeypatch.setattr(extract_llm_runner, '_prepare_jobs', then_blob)
+    # Before the fix this pass raised UnbindableSource from the head's claim.
+    report = worker.run_pending(ledger, allow_cloud=False, limit=2, budget_s=180)
+    assert turned and report['done'] == 1 and report['failed'] == 0
+    assert claim_rows(ledger) == [] and not calls
+    assert not ledger.db.execute(
+        "SELECT 1 FROM artifacts WHERE message_id=? AND kind=? AND json_extract(meta,'$.extract_version')=?",
+        (turned[0], worker.KIND, worker.EXTRACT_VERSION)).fetchone()
+
+
+def test_a_thread_member_with_a_blob_body_is_left_out_of_the_reply_context(routed, monkeypatch):
+    """#416: a thread root whose stored body is a BLOB is set aside as its own
+    row, and the reply's reference context leaves it out like an empty body,
+    so the reply is still extracted in the same pass."""
+    ledger, _cfg, calls, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    _local_backend(monkeypatch)
+    with ledger.db:
+        ledger.db.execute('UPDATE messages SET parent_id=1 WHERE message_id=2')
+        ledger.db.execute("UPDATE messages SET body_text=x'7861' WHERE message_id=1")
+    # Before the fix the reply's context raised TypeError on the bytes body.
+    report = worker.run_pending(ledger, allow_cloud=False, limit=2, budget_s=180)
+    assert report['done'] == 1 and report['failed'] == 0
+    assert report['defer_reasons'] == {'prepare_source_unbindable': 1}
+    assert claim_rows(ledger) == [] and not calls

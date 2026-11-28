@@ -110,7 +110,8 @@ def _thread_context(db, r, *, budget=_CTX_TOTAL_MAX) -> str | None:
     extraction are not retro-fitted into it (the artifact stays a
     point-in-time read of what the extractor could see; meta.ctx on the
     artifact records that context existed). Returns None when neither
-    a summary nor earlier thread material exists."""
+    a summary nor earlier thread material exists. A member whose stored
+    body is not text (a BLOB) is left out like an empty one."""
     karte = _karte_block(db, r["project_id"], r["posted_at"])
     root = r["parent_id"] or r["message_id"]
     ts = r["posted_at_ts"] or 0
@@ -122,7 +123,7 @@ def _thread_context(db, r, *, budget=_CTX_TOTAL_MAX) -> str | None:
              AND ((message_id=? AND message_id!=?)
                   OR (parent_id=? AND (posted_at_ts < ?
                       OR (posted_at_ts = ? AND message_id < ?))))
-             AND body_text IS NOT NULL
+             AND typeof(body_text)='text'
              AND body_text != ''
              AND (body_state IS NULL OR body_state='full')
            ORDER BY (message_id=?) DESC,
