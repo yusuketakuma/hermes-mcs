@@ -30,6 +30,24 @@ def _default_runner(argv: list[str], timeout: float) -> dict:
         return {"rc": 2}
 
 
+# Error buckets of the first runs' own backlog: a run cut short by its time limit
+# (or deferring work) and posts left for the next pass. Both resume by themselves.
+_BACKLOG_ERRORS = frozenset({"deadline", "incomplete"})
+
+
+def _collection_settling(collection) -> bool:
+    """Whether a collection warning names only the self-healing first-run backlog.
+
+    A new install imports every patient's history, so its first runs leave
+    patients incomplete and hit their time limit. Any other error bucket, or
+    error counts that are not fully known, still fails the check."""
+    errors = collection.get("errors") if isinstance(collection, dict) else None
+    reasons = errors.get("reasons") if isinstance(errors, dict) else None
+    return (isinstance(reasons, dict) and collection.get("status") == "warning"
+            and errors.get("state") == "known"
+            and all(type(n) is int and (n == 0 or key in _BACKLOG_ERRORS) for key, n in reasons.items()))
+
+
 def _doctor_result(raw: bytes) -> dict:
     from support_diagnostics import SCHEMA_VERSION
     try:
@@ -46,7 +64,7 @@ def _doctor_result(raw: bytes) -> dict:
         for name in required:
             if checks[name]["status"] != "healthy":
                 return {"rc": 1, "reason": name}
-        if report["collection"]["status"] != "healthy":
+        if report["collection"]["status"] != "healthy" and not _collection_settling(report["collection"]):
             return {"rc": 1, "reason": "collection"}
     except (KeyError, TypeError, ValueError, RecursionError):
         return {"rc": 1, "reason": "diagnosis_unverified"}

@@ -87,6 +87,40 @@ def test_shared_doctor_requires_observations(scope):
     assert postinstall_watch._doctor_result(b"invalid")["rc"] == 1
 
 
+def _first_run_doctor(tmp_path, monkeypatch, errors, *, incomplete_projects=3):
+    """The shared doctor report a new install produces from its own first health record."""
+    import time
+    from collection_diagnostics import FETCH_LABELS, error_counts
+    from support_diagnostics import shared_report
+    at = time.time() - 10
+    incomplete = {"state": "known", "projects": incomplete_projects,
+                  "reasons": {**dict.fromkeys(FETCH_LABELS, 0), "thread_incomplete": incomplete_projects},
+                  "parent_bodies": 0, "oldest_observed_age_s": None, "age_unknown": 0}
+    health = tmp_path / "data" / "health.json"
+    health.parent.mkdir(parents=True, exist_ok=True)
+    health.write_text(json.dumps({"at": at, "unread_at": at, "overall": "degraded", "collection_diagnostics": {
+        "observed_at": at, "errors": error_counts(errors), "incomplete": incomplete}}))
+    monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
+    collection = mcs_setup._doctor_collection({}, probe=True)
+    healthy = {"status": "healthy", "errors": 0, "warnings": 0}
+    return shared_report({"mode": "standalone", "collection": collection,
+                          "checks": dict.fromkeys(("services", "card_worker", "restore_delivery"), healthy)})
+
+
+@pytest.mark.parametrize("errors,incomplete,rc", [
+    (["deadline_exceeded", "import 7: history_incomplete"], 3, 0),   # the first import's own backlog
+    ([], 3, 0),
+    (["session_expired"], 3, 1),                                      # a real failure still fails
+    (["deadline_exceeded", "db 7: write_failed"], 0, 1),
+])
+def test_first_run_backlog_warning_passes_but_other_collection_errors_fail(
+        tmp_path, monkeypatch, errors, incomplete, rc):
+    report = _first_run_doctor(tmp_path, monkeypatch, errors, incomplete_projects=incomplete)
+    assert report["collection"]["status"] == "warning"
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert result["rc"] == rc and (rc == 0 or result["reason"] == "collection")
+
+
 def test_default_runner_does_not_accept_unverified_success(tmp_path, monkeypatch):
     import subprocess
     def probe(argv, *, stdout, stderr, timeout):
