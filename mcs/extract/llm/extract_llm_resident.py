@@ -309,8 +309,9 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
                 # The counts doctor reads; they never change this unit's outcome.
                 patient_context_refresh.record_status(ledger, cfg, deadline=deadline)
             except Exception as exc:
+                # Fixed fields only: this report must not fail and turn the unit into an error.
                 print(json.dumps({"event": "context_status_record_failed", "pid": os.getpid(),
-                                  "ts": time.time(), "error": type(exc).__name__}), file=sys.stderr, flush=True)
+                                  "error": type(exc).__name__}), file=sys.stderr, flush=True)
     except Exception as exc:
         # Context refresh failures must not interrupt collection or normal extraction.
         result = {"status": "error", "done": 0, "error": type(exc).__name__}
