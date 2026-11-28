@@ -214,8 +214,8 @@ def test_held_completeness_retry_is_not_queued_again_after_the_hold_is_released(
                                                     "extract_version": extract_llm.EXTRACT_VERSION,
                                                     "integrity": _completeness("unresolved")})
         calls = _stub_model(monkeypatch)
-        extract_llm.run_pending(db, limit=1, budget_s=300)
-        assert calls
+        first = extract_llm.run_pending(db, limit=1, budget_s=300)
+        assert calls and (first["done"], first["held_prior"]) == (0, 1), first
         receipts = [json.loads(row["content"]) for row in db.artifacts(extract_llm_qc.UPGRADE_KIND, message_id=1)]
         # The held branch really ran: a receipt pins the prior and no row carries the retry mark.
         assert [(r["state"], r["reason"], r["prior_artifact_id"]) for r in receipts] == [
