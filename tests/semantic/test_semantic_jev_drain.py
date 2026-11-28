@@ -842,6 +842,417 @@ def test_a_deadline_stopping_the_next_assessment_chunk_keeps_the_answer_already_
         db.close()
 
 
+def _three_claim_llm(prompt):
+    if "要約器" in prompt:
+        return json.dumps({"claims": [{
+            "section": "medication", "text": text,
+            "claim_kind": "reported_fact", "fact_refs": [0],
+            "status": "planned", "polarity": "affirmed"} for text in (
+                "合成の用量変更の記載がある", "合成の変更は明日からとの記載がある",
+                "合成の変更量は300mgとの記載がある")],
+            "limitations": []}, ensure_ascii=False)
+    return _llm(prompt)
+
+
+def _claim_audits(db):
+    rows = db.db.execute("SELECT content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id",
+                         (semantic_policy.KIND_AUDIT,)).fetchall()
+    return [(json.loads(row[0])["status"], sorted(json.loads(row[1]).get("claim_audit") or {}),
+             json.loads(row[0])["findings"]) for row in rows]
+
+
+@pytest.mark.parametrize("elapsed, status", [(30, "deferred_short"), (50, "deferred")],
+                         ids=["send_cutoff", "past_deadline"])
+@pytest.mark.parametrize("first_choice", ["supports", "contradicts"])
+def test_a_deadline_stopping_the_next_claim_audit_keeps_the_claims_already_answered(
+        tmp_path, monkeypatch, first_choice, elapsed, status):
+    """Real run_due and JevClient, one claim per request, three claims. In each
+    run the first claim answer arrives at 30 s of the 45 s job (the next 20 s
+    send no longer fits) or past the job deadline (a late run-lock retake). The
+    received answer is stored on a PENDING audit (a negative one with its
+    finding), the next run asks only the claims still unanswered, and no claim
+    is ever sent twice. Past the deadline the client's own job budget refuses the
+    next send (a resource wait, as before) and the pass promotes the PENDING
+    result although the deadline has passed."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        posts, first_claim = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            status, headers, raw = answer(body, timeout)
+            claims = [q for q in body["questions"] if q.startswith("claim_")]
+            if claims and not first_claim:
+                first_claim.append(claims)
+                clock[0] += elapsed
+            if first_choice != "supports" and claims == ["claim_10_0"]:
+                data = json.loads(raw)
+                data["answers"]["claim_10_0"]["choice"] = first_choice
+                raw = json.dumps(data).encode()
+            return status, headers, raw
+
+        def run():
+            first_claim.clear()
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_three_claim_llm, lane="backlog", max_jobs=8)
+
+        def claims_sent():
+            return [q for sent in posts for q in sent if q.startswith("claim_")]
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == [status]
+        assert claims_sent() == ["claim_10_0"]
+        # Fails without the PENDING write on the first audit: nothing kept the
+        # received answer (no semantic_audit row), and the next run re-sent it.
+        # Past the deadline it also fails while the promote guard refuses for
+        # the deadline alone and drops the pass's results.
+        (audit_status, answered, findings), = _claim_audits(db)
+        assert (audit_status, answered) == ("PENDING", ["claim_10_0"])
+        assert ({"code": "claim_contradicts", "claim": "claim_10_0", "confidence": 0.9} in findings) \
+            is (first_choice == "contradicts")
+
+        run()
+        assert claims_sent() == ["claim_10_0", "claim_10_1"]
+        # Fails while claim_audit counts as a per-attempt field: the unchanged
+        # findings deduplicated the write and claim_10_1 was lost.
+        assert _claim_audits(db)[-1][:2] == ("PENDING", ["claim_10_0", "claim_10_1"])
+        if first_choice != "supports":
+            return
+
+        out = run()
+        assert claims_sent() == ["claim_10_0", "claim_10_1", "claim_10_2"], out
+        audit_status, answered, _ = _claim_audits(db)[-1]
+        # an evaluated, terminal audit (the synthetic summary's own code findings
+        # make it NEEDS_REVIEW) over the answers of all three runs
+        assert audit_status == "NEEDS_REVIEW" and answered == ["claim_10_0", "claim_10_1", "claim_10_2"]
+        assert _job_row(db)[0] == "done"
+    finally:
+        db.close()
+
+
+def _request_llm(prompt):
+    if "要約器" in prompt:
+        return _llm(prompt)
+    return json.dumps({"facts": [{"statement": "確認依頼の記載がある",
+        "kind": "explicit_request", "status": "not_stated", "polarity": "affirmed",
+        "time_text": None, "quantity": None, "evidence_quote": "確認お願いします"}]})
+
+
+def test_a_relation_reservation_waiting_past_the_deadline_keeps_the_audited_results(tmp_path, monkeypatch):
+    """Real run_due and JevClient, two targets with loops on. Both summaries are
+    audited (their claim answers received), then the relation pair's reservation
+    waits past the job deadline, so its send is refused. The pass still commits
+    the audited results and charges the attempt as before; the next run sends
+    only the relation question, never a claim again."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _ledger(tmp_path)
+    try:
+        p = _patient(db, 1)
+        p.messages = [_message(10, pid=1, body="合成のカロナールの確認お願いします。")]
+        p.messages[0].replies = [_message(11, pid=1, parent=10, body="合成の確認をしました。")]
+        db.save_patient(p, notify={"source": "unread"}, semantic=True)
+        posts, waited = [], []
+        reserver = semantic_runtime.usage_reserver
+
+        def slow_reserver(*args, **kwargs):
+            reserve = reserver(*args, **kwargs)
+
+            def waiting(body, timeout):
+                reservation = reserve(body, timeout)
+                if "relation" in body["questions"] and not waited:
+                    waited.append(True)
+                    clock[0] += 50   # the write lock came back past the job deadline
+                return reservation
+            return waiting
+
+        monkeypatch.setattr(semantic_runtime, "usage_reserver", slow_reserver)
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="shadow", max_questions_per_request=1)
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1,
+                                                  post_fn=_jev_post(posts)),
+                llm_fn=_request_llm, lane="backlog", max_jobs=8)
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["retry"]
+        assert waited and not any("relation" in sent for sent in posts)
+        # Fails while the loop pass's deadline stop propagated past the commit:
+        # only the pre-repair PENDING rows survived, the final audits were lost.
+        final = [status for status, _, _ in _claim_audits(db) if status != "PENDING"]
+        assert final == ["NEEDS_REVIEW", "NEEDS_REVIEW"]
+        sent = len(posts)
+        out = run()
+        assert posts[sent:] == [["relation"]] and _job_row(db)[0] == "done"
+    finally:
+        db.close()
+
+
+def test_a_medication_detail_answer_arriving_past_the_stage_deadline_is_kept(tmp_path, monkeypatch):
+    """Real run_due and JevClient, one detail question per request. The first
+    medication detail answer arrives after the detail stage's deadline (42 s of
+    the 45 s job): it is stored, the next send stops, and the next run never
+    asks that dimension again."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        posts, late = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            reply = answer(body, timeout)
+            if set(body["questions"]) <= set(semantic_jev.MED_DETAIL_QUESTIONS) and not late:
+                late.append(True)
+                clock[0] += 42   # past the detail stage's deadline (job deadline - 5)
+            return reply
+
+        def run():
+            late.clear()
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm, lane="backlog", max_jobs=8)
+
+        def details_sent():
+            return [q for sent in posts for q in sent if q in semantic_jev.MED_DETAIL_QUESTIONS]
+
+        run()
+        first = details_sent()
+        assert len(first) == 1
+        stored = [json.loads(row[0])["dimension"] for row in db.db.execute(
+            "SELECT meta FROM artifacts WHERE kind=? AND json_extract(meta,'$.dimension') IS NOT NULL",
+            (semantic_policy.KIND_ASSESS,))]
+        # Fails while the answer was dropped as medication_detail_deadline after it arrived.
+        assert stored == first
+        run()
+        asked = details_sent()
+        assert len(asked) == 2 and len(set(asked)) == 2   # the first dimension is not sent again
+    finally:
+        db.close()
+
+
+def test_a_deadline_stopping_the_canonical_fact_audit_keeps_the_fact_verdicts(tmp_path, monkeypatch):
+    """Canonical facts, real run_due and JevClient, one question per request.
+    In each run the first fact-support answer arrives at 30 s of the 45 s job,
+    so the next send no longer fits. The received verdicts are stored on an
+    unevaluated audit row of the same document, and each next run asks only
+    what is still unanswered (the other fact, then the coverage)."""
+    from semantic_testkit import _PassJev, _llm_v2
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _ledger(tmp_path)
+    try:
+        p = _patient(db, 1)
+        p.messages = [_message(10, pid=1, body="アムロジピン5mgを継続します。")]
+        db.save_patient(p, notify={"source": "unread"}, semantic=True)
+        cfg = _cfg("enforce", loop_mode="off", fact_source="canonical",
+                   fact_source_gate="g6-v1:test", max_questions_per_request=1)
+        posts, answered = [], []
+        judge = _PassJev()
+
+        def post(body, timeout):
+            target = body["state"]["target"]["id"]
+            posts.append((target, sorted(body["questions"])))
+            answers = judge.evaluate(body["state"], body["questions"], None)["answers"]
+            if target == "facts" and not answered:
+                answered.append(True)
+                clock[0] += 30   # 30 s + a 20 s attempt overrun the 45 s job budget
+            return 200, {}, json.dumps({"model": body["model"], "answers": answers,
+                                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+        def run():
+            answered.clear()
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm_v2, lane="backlog", max_jobs=8)
+
+        def fact_audits():
+            return [json.loads(row[0]) for row in db.db.execute(
+                "SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id",
+                (semantic_policy.KIND_FACT_AUDIT,))]
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["deferred_short"], out["job_metrics"]
+        facts_asked = [q for target, q in posts if target == "facts"]
+        assert len(facts_asked) == 1
+        # Fails without the stopped audit's record: the stop dropped the verdict.
+        audit, = fact_audits()
+        assert audit["evaluated"] is False and sorted(audit["fact_verdicts"]) == facts_asked[0]
+        for _ in range(3):   # each run asks one more fact, then the coverage
+            if fact_audits()[-1]["evaluated"]:
+                break
+            run()
+        asked = [qid for target, q in posts if target == "facts" for qid in q]
+        assert len(asked) == len(set(asked)) >= 2   # no fact verdict is asked twice
+        assert [q for target, q in posts if target == "source"] == [["source_fact_coverage"]]
+        final = fact_audits()[-1]
+        assert final["evaluated"] is True and sorted(final["fact_verdicts"]) == sorted(asked)
+    finally:
+        db.close()
+
+
+def test_a_deadline_stopping_the_re_ask_keeps_the_valid_half_of_a_defective_answer(tmp_path, monkeypatch):
+    """Two propositions per request. The first response answers one validly
+    and one malformed; the re-ask of the malformed one no longer fits the job
+    (30 s of 45 s). The valid answer is still kept on the pending assessment,
+    and the next run never asks that proposition again."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=2)
+        propositions = set(semantic_jev.active_propositions(semantic_policy.semantic_config(cfg)[0]))
+        posts = []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            status, headers, raw = answer(body, timeout)
+            asked = sorted(body["questions"])
+            if len(posts) == 1 and set(asked) <= propositions and len(asked) == 2:
+                data = json.loads(raw)
+                data["answers"][asked[1]]["noul"] = "malformed"
+                raw = json.dumps(data).encode()
+                clock[0] += 30   # 30 s + a 20 s re-ask overrun the 45 s job budget
+            return status, headers, raw
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm, lane="backlog", max_jobs=8)
+
+        run()
+        first = posts[0]
+        assert len(posts) == 1 and len(first) == 2
+        # Fails without collecting the valid answers inside the chunk: the
+        # re-ask's stop dropped the valid half, and no pending row was written.
+        assert _primary_assessments(db) == [([first[0]], "pending")]
+        run()
+        asked = [q for sent in posts for q in sent if q in propositions]
+        assert asked.count(first[0]) == 1 and sorted(set(asked)) == sorted(propositions)
+    finally:
+        db.close()
+
+
+def test_a_deadline_stopping_the_repair_reservation_keeps_the_received_audit(tmp_path, monkeypatch):
+    """Real run_due and JevClient. The one claim's answer (not_supported) arrives
+    past the job deadline, so the audit needs a repair whose reservation the
+    deadline now refuses. The received audit is kept as a PENDING result with
+    its negative finding and no repair spent; the next run reserves the repair
+    from it without asking the original claim again."""
+    from semantic_testkit import _PassJev
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=1)
+        posts, late = [], []
+        judge = _PassJev()
+
+        def post(body, timeout):
+            posts.append(sorted(body["questions"]))
+            answers = judge.evaluate(body["state"], body["questions"], None)["answers"]
+            if "claim_10_0" in answers and not late:
+                late.append(True)
+                clock[0] += 50   # the answer is in; the job deadline has passed
+                answers["claim_10_0"]["choice"] = "not_supported"
+            return 200, {}, json.dumps({"model": body["model"], "answers": answers,
+                                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
+
+        def one_claim_llm(prompt):
+            if "要約器" in prompt:
+                return json.dumps({"claims": [{
+                    "section": "medication", "text": "合成の用量変更の記載がある",
+                    "claim_kind": "reported_fact", "fact_refs": [0],
+                    "status": "planned", "polarity": "affirmed"}], "limitations": []},
+                    ensure_ascii=False)
+            return _llm(prompt)
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=one_claim_llm, lane="backlog", max_jobs=8)
+
+        def claims_sent():
+            return [q for sent in posts for q in sent if q.startswith("claim_")]
+
+        out = run()
+        assert [m["status"] for m in out["job_metrics"]] == ["retry"]
+        assert claims_sent() == ["claim_10_0"]
+        assert not db.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
+                                 (semantic_policy.KIND_REPAIR,)).fetchone()
+        # Fails while the repair reservation's deadline stop dropped the audit.
+        (audit_status, answered, findings), = _claim_audits(db)
+        assert (audit_status, answered) == ("PENDING", ["claim_10_0"])
+        assert any(f.get("code") == "claim_not_supported" for f in findings)
+        run()
+        # the repair is reserved from the kept answer; only the repaired text is audited
+        assert db.db.execute("SELECT 1 FROM artifacts WHERE kind=?",
+                             (semantic_policy.KIND_REPAIR,)).fetchone()
+        assert claims_sent() == ["claim_10_0", "claim_10_0"]
+    finally:
+        db.close()
+
+
+def test_a_jev_skip_recorded_past_the_deadline_keeps_the_claims_already_answered(tmp_path, monkeypatch):
+    """Real run_due and JevClient. The first claim's answer arrives past the job
+    deadline, then the daily Jev cap skips the rest of the audit. The skip is
+    recorded with the answer already received (only the deadline is lifted for
+    it), so a later run with budget left never asks that claim again."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        posts, late = [], []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            reply = answer(body, timeout)
+            if [q for q in body["questions"] if q.startswith("claim_")] and not late:
+                late.append(True)
+                clock[0] += 50   # the answer is in; the job deadline has passed
+            return reply
+
+        def run(budget):
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off",
+                       max_questions_per_request=1, budget=budget)
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_three_claim_llm, lane="backlog", max_jobs=8)
+
+        def claims_sent():
+            return [q for sent in posts for q in sent if q.startswith("claim_")]
+
+        run(20)   # the backlog share of 20 requests ends right after the first claim
+        assert claims_sent() == ["claim_10_0"]
+        # Fails while claim_audit_skip refused for the deadline alone: the
+        # pass's results were dropped and no audit row kept the answer.
+        assert [answered for _, answered, _ in _claim_audits(db)] == [["claim_10_0"]]
+        run(50)
+        assert claims_sent().count("claim_10_0") == 1
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""

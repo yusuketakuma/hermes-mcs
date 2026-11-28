@@ -37,7 +37,7 @@ def _fact_extraction_reason(reason):
 
 def _fact_stage(ledger, scfg, member, pid, mid, fp, policy,
                 jev_client, llm_fn, deadline, *, shadow_stats: dict | None = None,
-                jev_skip: str | None = None, activate_skip=None, skip_state=None):
+                jev_skip: str | None = None, activate_skip=None, skip_state=None, guard=None):
     """Fact stage for one bundle member.
 
     fact_source selects the canonical path: "shadow" still feeds
@@ -64,7 +64,7 @@ def _fact_stage(ledger, scfg, member, pid, mid, fp, policy,
         early, v2_doc, doc_hash = _fact_canonical_audit(
             ledger, scfg, member, pid, mid, fp, policy, fact_source,
             v2_doc, doc_build, jev_client, llm_fn, deadline, jev_skip=jev_skip,
-            activate_skip=activate_skip, skip_state=skip_state)
+            activate_skip=activate_skip, skip_state=skip_state, guard=guard)
         if early is not None:
             return early
         from semantic_projection import project_v2_facts
@@ -247,13 +247,43 @@ def _fact_v2_document(ledger, member, pid, mid, fp, policy, fact_source,
     return None, v2_doc, doc_build
 
 
+def _record_fact_audit(ledger, scfg, pid, mid, fp, policy, v2_doc, doc_hash, stored, jev_outcome,
+                       *, guard=None):
+    """Append one fact-audit row for ``v2_doc``; with ``guard``, a received-result check runs in its tx."""
+    with ledger.db:
+        if guard is not None:
+            if not ledger.db.in_transaction:
+                ledger.db.execute('BEGIN IMMEDIATE')
+            # received verdicts outlive the deadline, never a pause, config,
+            # owner or source change: those raise here
+            guard("jev_result")
+        ledger.artifact_add_tx(
+            KIND_FACT_AUDIT,
+            json.dumps(stored, ensure_ascii=False,
+                       allow_nan=False),
+            project_id=pid, message_id=mid,
+            model=jev.model_in_use(scfg),
+            meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp,
+                  "policy_fingerprint": policy,
+                  "schema": SCHEMA_VERSION,
+                  "doc_hash": doc_hash,
+                  "audit_status": stored["status"],
+                  "jev_provenance": {"version": 1, "stage": "fact_audit", "outcome": jev_outcome,
+                                     "result_hash": mcs_util.payload_hash(stored), "doc_hash": doc_hash,
+                                     "document_hash": mcs_util.payload_hash(v2_doc)}})
+
+
 def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
                           fact_source, v2_doc, doc_build, jev_client,
-                          llm_fn, deadline, *, jev_skip=None, activate_skip=None, skip_state=None):
+                          llm_fn, deadline, *, jev_skip=None, activate_skip=None, skip_state=None,
+                          guard=None):
     """POST_JEV bidirectional fact audit with its one bounded repair.
 
     Returns (early, v2_doc, doc_hash): early is the _fact_stage result to
-    return as-is, else None with the audited document and its hash."""
+    return as-is, else None with the audited document and its hash. When only
+    the deadline stops the audit's next send, the fact verdicts it already
+    received are recorded (once ``guard`` passes) on an unevaluated row of
+    this document, and the next pass asks only the rest."""
     fail_kind = "incomplete"
     stop_reason = "fact_audit_incomplete"
     # POST_JEV: bidirectional audit must pass before the
@@ -285,11 +315,27 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
                     match_threshold=scfg["match_threshold"])
             else:
                 before_requests = getattr(jev_client, "requests_made", None)
-                fact_audit = audit_facts_v2(
-                    jev_client, v2_doc, member["body_original"],
-                    deadline - 5,
-                    match_threshold=scfg["match_threshold"],
-                    per_request=scfg.get("max_questions_per_request", 12))
+                # An unevaluated row of this same document keeps the verdicts
+                # an earlier pass received; they are reused, never re-asked.
+                prior = (prev_fa["content"].get("fact_verdicts")
+                         if prev_fa is not None and prev_fa["meta"].get("doc_hash") == doc_hash
+                         and prev_fa["content"].get("evaluated") is False else None)
+                try:
+                    fact_audit = audit_facts_v2(
+                        jev_client, v2_doc, member["body_original"],
+                        deadline - 5,
+                        match_threshold=scfg["match_threshold"],
+                        per_request=scfg.get("max_questions_per_request", 12),
+                        prior_verdicts=prior)
+                except runtime.RuntimeBudget as stop:
+                    received = getattr(stop, "fact_verdicts", None)
+                    if guard is not None and received and received != (prior or {}):
+                        _record_fact_audit(ledger, scfg, pid, mid, fp, policy, v2_doc, doc_hash, {
+                            "status": "INCOMPLETE", "evaluated": False,
+                            "findings": list(getattr(stop, "fact_findings", []))
+                                        + [{"code": "fact_audit_unevaluated"}],
+                            "fact_verdicts": received}, "partial", guard=guard)
+                    raise
                 after_requests = getattr(jev_client, "requests_made", None)
                 sent = (type(before_requests) is int and type(after_requests) is int
                         and after_requests > before_requests)
@@ -320,20 +366,7 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
             if not (prev_fa is not None
                     and prev_fa["meta"].get("doc_hash") == doc_hash
                     and prev_fa["content"] == stored):
-                ledger.artifact_add(
-                    KIND_FACT_AUDIT,
-                    json.dumps(stored, ensure_ascii=False,
-                               allow_nan=False),
-                    project_id=pid, message_id=mid,
-                    model=jev.model_in_use(scfg),
-                    meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp,
-                          "policy_fingerprint": policy,
-                          "schema": SCHEMA_VERSION,
-                          "doc_hash": doc_hash,
-                          "audit_status": fact_audit["status"],
-                          "jev_provenance": {"version": 1, "stage": "fact_audit", "outcome": jev_outcome,
-                                             "result_hash": mcs_util.payload_hash(stored), "doc_hash": doc_hash,
-                                             "document_hash": mcs_util.payload_hash(v2_doc)}})
+                _record_fact_audit(ledger, scfg, pid, mid, fp, policy, v2_doc, doc_hash, stored, jev_outcome)
         v4.record_stage(
             ledger, pid, mid, fp, policy,
             "s4_reaudit" if _attempt else "s2_fact_audit",

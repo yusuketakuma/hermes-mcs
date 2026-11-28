@@ -946,11 +946,17 @@ def execution_marker_state(payload_pl, expected_generation):
 # decides whether an already received answer may be kept for reuse. Every other
 # check of ``guard`` still runs for them. "cloud" is the semantic cloud unit's
 # currentness check: it also settles a received paid answer, and before a send
-# the unit itself refuses at its own (never later) job deadline.
+# the unit itself refuses at its own (never later) job deadline. The promote
+# and publish stages commit the per-target results a pass already received
+# (claim audits, a stopped audit's PENDING answers), and the *_skip stages
+# record that Jev is skipped from here on next to the answers already
+# received; none of them sends anything.
 RECEIVED_RESULT_STAGES = frozenset({
     "jev_result", "llm_result", "qc:wait", "qc:write",
     "medication_detail_result", "coverage_result", "summary_repair_evidence",
-    "cloud",
+    "cloud", "partial_promote", "partial_publish_tx", "promote", "publish_tx",
+    "loop_skip", "loop_completion", "claim_audit_skip", "coverage_skip",
+    "medication_detail_skip",
 })
 
 

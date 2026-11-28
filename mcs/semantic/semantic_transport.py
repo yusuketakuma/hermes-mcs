@@ -305,8 +305,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     def fallback_open():
         # ``current`` does not test the deadline (it also settles received
-        # answers): a new local call stops at it like a new cloud send.
-        return time.monotonic() < deadline and scoped_current()
+        # answers): a new local call stops at it like a new cloud send. That
+        # stop is the deadline's own pre-dispatch refusal, never a source
+        # change, so the answers other members already received stay settled.
+        if time.monotonic() >= deadline:
+            raise runtime.RuntimeBudgetShort('llm_next_call')
+        return scoped_current()
 
     providers = {}
     unit_key = f"semantic:{job['job_id']}:{pl.get('generation', '')}"

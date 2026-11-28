@@ -806,6 +806,29 @@ def _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired, 
     return (known, False) if bound else ([], True)
 
 
+def _pending_claim_answers(db, pid, mid, fp, policy, revision, mode, repaired, previous, summary, binding):
+    """The claim answers a stopped audit recorded on the current PENDING pair, or None.
+
+    Only a pair that _prior_pending_findings proves bound to this audit input
+    counts. The answers are valid and name some of the summary's claims, so a
+    resumed audit asks only the others; anything else is None (audit afresh)."""
+    if previous is None or previous["meta"].get("audit_status") != "PENDING":
+        return None
+    _, unbound = _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired,
+                                         previous, summary, binding)
+    answers = previous["meta"].get("claim_audit")
+    claim_ids = [claim.get("claim_id") if isinstance(claim, dict) else None
+                 for claim in summary.get("claims") or []]
+    if (unbound or not isinstance(answers, dict) or not answers or None in claim_ids
+            or len(claim_ids) != len(set(claim_ids)) or not set(answers) <= set(claim_ids)
+            or any(not isinstance(ans, dict) or set(ans) != {"choice", "confidence"}
+                   for ans in answers.values())
+            or any(f.get("code") == "claim_answer_invalid"
+                   for f in semantic_audit.claim_answers_findings(answers, jev.MATCH_THRESHOLD))):
+        return None
+    return answers
+
+
 def _current_pair_newest(db, pid, mid, fp, policy, audit) -> bool:
     """Whether the current summary and its audit are the newest rows of their kinds, paired."""
     newest = [db.execute('SELECT MAX(artifact_id) FROM artifacts WHERE kind=? AND project_id=? AND message_id=?',
@@ -899,7 +922,9 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
 
 
 # Receipt fields that vary per attempt without changing the recorded outcome.
-_ATTEMPT_FIELDS = (VERSION_KEY, "inference_requests", "jev_requests", "claim_audit")
+# The claim answers are not among them: a PENDING audit is resumed from them,
+# so an answer received since the stored pair is a new outcome to record.
+_ATTEMPT_FIELDS = (VERSION_KEY, "inference_requests", "jev_requests")
 
 
 def _receipt_matches(stored: dict, written: dict) -> bool:

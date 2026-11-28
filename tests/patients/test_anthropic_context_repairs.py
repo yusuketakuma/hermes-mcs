@@ -885,10 +885,11 @@ def test_new_occurrence_marker_never_uses_duplicate_metadata_as_legacy(runtime, 
     assert not patient_context_refresh_readiness.inference_coverage(led.db, 1, CFG)['complete']
 
 
-def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=False, before_repair=None):
-    """Drive one synthetic paid summary repair to publication; needs the ``cloud`` fixture.
+def summary_repair_wire(runtime, monkeypatch, tmp_path, *, answered=None):
+    """Seed one patient whose overview audit fails, with a real paid repair unit; needs the ``cloud`` fixture.
 
-    ``before_repair(sends)`` runs once the summary's audit failed, before the repair is asked."""
+    Returns the list of repair POST bodies. ``answered()`` runs once, inside the
+    first repair POST, as its answer is on its way back."""
     from contextlib import nullcontext
 
     led, _, _ = runtime
@@ -944,6 +945,7 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
                         _SOURCE_REPAIR_PROVIDER(*args, **kwargs)
                         if kwargs.get('purpose') == 'quality_repair' else Initial(*args, **kwargs))
     sends = []
+    hooks = [answered] if answered is not None else []
     real_client = worker.openai_client.OpenAIClient
 
     class Client(real_client):
@@ -953,6 +955,8 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
             assert prompt['previous'] and prompt['findings'] and len(prompt['reports']) == 2
             sends.append(body)
             answer = json.dumps({'fact_ids': [row['id'] for row in prompt['reports']]})
+            if hooks:
+                hooks.pop()()
             return 200, {}, json.dumps({'status': 'completed', 'model': self.model, 'service_tier': 'default',
                 'output': [{'type': 'message', 'role': 'assistant', 'content': [
                     {'type': 'output_text', 'text': answer}]}],
@@ -977,6 +981,15 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
 
     monkeypatch.setattr(_source_repair_jev, 'JevClient', lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=judge, **kwargs))
     seed(led, body=_REPAIR_HOME + _REPAIR_BED)
+    return sends
+
+
+def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=False, before_repair=None):
+    """Drive one synthetic paid summary repair to publication; needs the ``cloud`` fixture.
+
+    ``before_repair(sends)`` runs once the summary's audit failed, before the repair is asked."""
+    led, _, _ = runtime
+    sends = summary_repair_wire(runtime, monkeypatch, tmp_path)
     if save_interrupted:
         prove = patient_context_quality_receipts._new_summary_repair_response
         monkeypatch.setattr(patient_context_quality_receipts, '_new_summary_repair_response',
@@ -1072,3 +1085,103 @@ def test_openai_summary_high_repair_is_audited_published_and_rechecked(runtime, 
                        (json.dumps(content), candidate['artifact_id']))
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
     assert len(sends) == 1
+
+
+def _paid_answer_closed(led):
+    """Whether a paid answer was ended by a disposition, as its own row or inline in its result."""
+    return bool(led.artifacts('cloud_usage_disposition')) or any(
+        'disposition' in json.loads(row['meta']) for row in led.artifacts('cloud_usage_result'))
+
+
+def _answer_changes(led, clock, change):
+    """What happens while the repair answer is on its way back: the pass's deadline passes
+    (``deadline_wall_ahead``: with the wall clock stepped 5 s further ahead), or the patient
+    is paused (a real stop, the control)."""
+    def answered():
+        if change.startswith('deadline'):
+            clock.mono += 601   # a pass's deadline is its start + 600; the answer is already in
+            if change == 'deadline_wall_ahead':
+                clock.wall += 606
+        else:
+            led.artifact_add(mcs_queries.SEMANTIC_CONTROL_KIND, 'paused', 1)
+    return answered
+
+
+@pytest.mark.parametrize('change', ['deadline', 'deadline_wall_ahead', 'paused'])
+def test_a_summary_repair_answer_received_as_the_deadline_passes_is_stored_unless_another_check_fails(
+        runtime, cloud, monkeypatch, tmp_path, change):
+    """The paid overview repair answer arrives, then the pass's deadline passes before it is
+    stored. Only the deadline is lifted for the checks after the answer: the candidate is
+    stored in that pass, nothing closes the paid answer, and the overview is published without
+    a second POST. The pass's generation lease, a wall-clock lease, still covers that store
+    when the wall clock has run ahead of the monotonic one (``deadline_wall_ahead``; without
+    the longer lease the received check refuses for admission and closes the answer). A pause
+    at the same moment still refuses the store and closes it (control)."""
+    led, clock, _ = runtime
+    sends = summary_repair_wire(runtime, monkeypatch, tmp_path, answered=_answer_changes(led, clock, change))
+    for _ in range(25):
+        if led.artifacts(patient_context_refresh_state.QUALITY_FAIL, project_id=1):
+            break
+        step(runtime)
+    else:
+        pytest.fail('the summary audit did not fail')
+    assert not sends
+    for _ in range(10):
+        if sends:
+            break
+        step(runtime)
+    assert len(sends) == 1
+    candidates = led.artifacts(patient_context_refresh_state.QUALITY_REPAIR_CANDIDATE, project_id=1)
+    if change == 'paused':
+        assert _paid_answer_closed(led) and not candidates
+        return
+    # Fails without the received-answer window: the checks after the answer refused it for
+    # the deadline alone, so the pass held the spent repair and stored no candidate.
+    assert len(candidates) == 1
+    assert not _paid_answer_closed(led)
+    clock.wall += 61   # past the retry of the pass that ran out of time
+    drain(runtime)
+    assert len(sends) == 1
+    assert led.artifacts(patient_context_refresh_state.QUALITY_PASS, project_id=1)
+    _doc, meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
+    assert meta['quality_repair_ref']['artifact_id'] == candidates[0]['artifact_id']
+    assert not _paid_answer_closed(led)
+
+
+@pytest.mark.parametrize('change', ['deadline', 'paused'])
+def test_a_source_repair_answer_received_as_the_deadline_passes_is_stored_unless_another_check_fails(
+        runtime, source_repair, change):
+    """The first paid source repair unit's answer arrives, then the pass's deadline passes
+    before it is stored. Only the deadline is lifted for the checks after the answer: the unit
+    is stored in that pass, nothing closes the paid answer, and the next passes send only the
+    second unit. A pause at the same moment still refuses the store and closes it (control)."""
+    led, clock, _ = runtime
+    for _ in range(20):
+        result = step(runtime)
+        if led.artifacts('patient_context_source_quality_fail_v1', project_id=1):
+            break
+        assert result['status'] in ('progressed', 'deferred')
+    else:
+        pytest.fail('independent source coverage oracle did not find the omitted bed')
+    assert not source_repair['sent']
+    source_repair['answered'] = _answer_changes(led, clock, change)
+    for _ in range(10):
+        if source_repair['sent']:
+            break
+        step(runtime)
+    assert len(source_repair['sent']) == 1 and 'answered' not in source_repair
+    phases = [json.loads(row['content'])['phase']
+              for row in led.artifacts(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, project_id=1)]
+    if change == 'paused':
+        assert _paid_answer_closed(led) and phases == ['reserved']
+        return
+    # Fails without the received-answer window: the checks after the answer refused it for
+    # the deadline alone, so the unit's slot stayed reserved with nothing stored.
+    assert phases and 'reserved' not in phases
+    assert not _paid_answer_closed(led)
+    clock.wall += 61   # past the retry of the pass that ran out of time
+    drain(runtime)
+    assert len(source_repair['sent']) == 2
+    assert len(led.artifacts('cloud_usage_reserve', project_id=1)) == 2
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert not _paid_answer_closed(led)
