@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "承認済みのローカル作り直しを抽出の文脈契約の変更後も有効なまま扱う",
+  "summary": "v1.2.1・v1.3.0・v1.3.1 で承認したローカルでの作り直しは、データベース・入力・利用履歴の証明が変わっていなければ、この版でも有効なまま扱います。抽出の文脈契約が 88b7f0dd… から 1319c85d… へ変わっても、承認の取り直しは不要です。",
+  "upgrade": "追加操作は不要です。承認済みの作り直しが「証明の変化」（local_rebuild_proof_changed）で止まっている場合は、契約の変更以外の証拠の変化なので、従来どおり承認を取り直してください。",
+  "details": [
+    "承認の判定は、承認機能を持つ公開版の writer が使った契約値の登録集合と照合します（mcs/extract/llm/extract_llm_local_rebuild.py の _APPROVED_CONTRACTS）。抽出の文脈契約の変更（extract-retired-frame-contracts-416 の記録を参照）に合わせて、新しい現在値 1319c85d… を登録に加えました。v1.3.1 の値 88b7f0dd… は公開版の承認機能が使った値なので登録に残り、v1.3.1 で承認された作り直しは契約の変更だけでは「証明の変化」になりません。",
+    "現在値が登録に無いままだと、この版で新たに承認した作り直しが直後の判定で「証明の変化」になり実行できません。現在値の登録はテスト（tests/llm/test_cloud_local_rebuild.py の test_the_current_contract_is_registered_before_it_changes）で必須です。",
+    "frame の履歴だけに現れる契約値（退役・互換の一覧だけの値）は、従来どおり承認の根拠にしません。",
+    "承認済みの単位は実行のたびに利用履歴・入力・データベースの同一性を証明し直すため、契約値の登録を広げてもこれらの照合は変わりません。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_local_rebuild.py",
+    "tests/llm/test_cloud_local_rebuild.py"
+  ]
+}
