@@ -431,6 +431,33 @@ def test_not_sent_cloud_falls_back_locally_for_the_rest_of_the_unit(cloud, monke
     assert not rows(led, 'cloud_usage_reserve')
 
 
+def test_local_fallback_does_not_start_past_the_job_deadline(cloud, monkeypatch):
+    """The currentness check no longer reads the deadline (it also settles a
+    received paid answer), so the fallback itself refuses a new local call."""
+    led, cfg, job, _ = cloud
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    local = []
+
+    def unavailable(provider, *args, **kwargs):
+        raise cloud_inference.CloudFallback('synthetic_unavailable')
+
+    def local_chat(prompt, **kwargs):
+        local.append(prompt)
+        clock["now"] += 200   # the local answer arrived past the job deadline
+        return '{"facts": []}'
+
+    monkeypatch.setattr(cloud_inference.CloudInferenceUnit, '__call__', unavailable)
+    with legacy_cloud_routes():
+        with transport.backlog_inference(led, cfg, job, clock["now"] + 120,
+                                         lambda: True, direct, local_fallback=local_chat,
+                                         fallback_current=lambda mid: True) as chat:
+            assert json.loads(chat('synthetic first')) == {'facts': []}
+            with pytest.raises(transport.runtime.LLMNotSent, match='cloud_fallback_source_changed'):
+                chat('synthetic next')
+    assert local == ['synthetic first']
+
+
 @pytest.mark.parametrize('change', ['during', 'between'])
 def test_local_fallback_rechecks_scope_on_each_call(cloud, monkeypatch, change):
     led, cfg, job, _ = cloud
@@ -693,14 +720,15 @@ def test_a_late_paid_cloud_answer_still_needs_every_other_job_check(cloud, monke
         return value
 
     prompt = "Synthetic facts JSON:"
-    answers, refused = [], []
+    paid_answer = '{"facts": []}'
+    answers = []
 
     def stages(ledger, scfg, selected, jev, llm, deadline, **kw):
         transport.set_inference_target(1, "summary")
         try:
-            answers.append(llm(prompt))
+            answers.append(llm(prompt))   # a refused cloud unit returns None
         except Exception as error:
-            refused.append(type(error).__name__)
+            answers.append(type(error).__name__)
         return "deferred"
 
     monkeypatch.setattr(semantic_job_processor, "_process_job_inner", stages)
@@ -710,7 +738,7 @@ def test_a_late_paid_cloud_answer_still_needs_every_other_job_check(cloud, monke
             led, semantic_drain.runtime_config(cfg)[0], job, None,
             lambda *a, **kw: pytest.fail("local GPU used"), clock["now"] + 10,
             lane="backlog", diagnostics={}, cloud_transport=changed_transport, cloud_only=True)
-    assert answers == [] and refused
+    assert len(answers) == 1 and paid_answer not in answers
     assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
     assert "disposition" not in json.loads(rows(led, "cloud_usage_result")[0]["meta"])
     assert not rows(led, "cloud_usage_disposition")
@@ -725,7 +753,7 @@ def test_a_late_paid_cloud_answer_still_needs_every_other_job_check(cloud, monke
             led, semantic_drain.runtime_config(cfg)[0], current_job, None,
             lambda *a, **kw: pytest.fail("local GPU used"), clock["now"] + 10,
             lane="backlog", diagnostics={}, cloud_transport=direct, cloud_only=True)
-    assert answers == ['{"facts": []}']
+    assert len(answers) == 2 and answers[-1] == paid_answer
     assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
 
 

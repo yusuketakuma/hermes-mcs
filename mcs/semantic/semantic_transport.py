@@ -302,6 +302,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         return current() and cloud_policy.history_thread_snapshot(
             ledger.db, job["project_id"], job["message_id"]) == scope_snapshot
 
+    def fallback_open():
+        # ``current`` does not test the deadline (it also settles received
+        # answers): a new local call stops at it like a new cloud send.
+        return time.monotonic() < deadline and scoped_current()
+
     providers = {}
 
     def get_provider(purpose):
@@ -400,7 +405,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             _job_model.set(None)
 
     def call_local(prompt, timeout):
-        if not scoped_current():
+        if not fallback_open():
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
         result = local_fallback(prompt) if timeout is None else local_fallback(prompt, timeout=timeout)
         if not scoped_current():
@@ -410,7 +415,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def local(prompt, timeout):
         nonlocal switched
         mid = target_id()
-        if not scoped_current():
+        if not fallback_open():
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
         if (local_fallback is None or mid in possibly_sent_targets or target_owned(mid)
                 or (not send_capable() and not member_unbound(mid))

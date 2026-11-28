@@ -2323,7 +2323,8 @@ def _answerless_failed_send(result):
     # Transport loss, a timeout or a provider error without usage received no
     # answer. It stays charged at its reservation; like a confirmed rejection it
     # holds nothing to reuse, and the repeat guard alone bounds its resend.
-    return (result.get('usage') is None
+    # A 200 without usage may still hold an unseen answer and stays unsettled.
+    return (result.get('usage') is None and result.get('http_class') != 'http_200'
             and result.get('error_kind') in RESENDABLE_FAILURE_KINDS)
 
 
