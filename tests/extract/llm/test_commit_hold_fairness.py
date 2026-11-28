@@ -152,7 +152,7 @@ def test_input_stable_prepare_rejection_holds_head_and_yields_tail(routed, monke
     def reject_heads(ledger_arg, target, *args, **kwargs):
         prepare_calls.append(target['message_id'])
         if target['message_id'] in (2, 3):
-            raise ValueError('context_snapshot_invalid')
+            raise ValueError('context_snapshot_unreadable')
         return real_prepare(ledger_arg, target, *args, **kwargs)
 
     monkeypatch.setattr(extraction_context, 'prepare', reject_heads)
@@ -168,7 +168,7 @@ def test_input_stable_prepare_rejection_holds_head_and_yields_tail(routed, monke
     monkeypatch.setattr(worker.local_llm, 'admitted_chat', lambda _client, prompt, **kwargs: local_chat(prompt, **kwargs))
     first = worker.run_pending(ledger, limit=1, budget_s=180)
     assert first['failed'] == 0 and first['done'] == 1 and first['deferred'] == 2
-    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_invalid': 2}
+    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_unreadable': 2}
     heads = sorted(mid for mid in prepare_calls if mid in (2, 3))
     assert heads == [2, 3]
     waiting = claim_rows(ledger)
@@ -307,14 +307,14 @@ def test_input_stable_hold_lasts_only_while_the_source_binding_is_unchanged(rout
         if target['message_id'] == 2:
             head_bindings.append(target['_source_binding'])
             if target['_source_binding'] == head_bindings[0]:
-                raise ValueError('context_snapshot_invalid')
+                raise ValueError('context_snapshot_unreadable')
         return real_prepare(ledger_arg, target, *args, **kwargs)
 
     monkeypatch.setattr(extraction_context, 'prepare', reject_head)
     _local_backend(monkeypatch)
     first = worker.run_pending(ledger, limit=1, budget_s=180)
     assert first['done'] == 1 and first['deferred'] == 1
-    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_invalid': 1}
+    assert first['defer_reasons'] == {'prepare_context_prepare_snapshot_unreadable': 1}
     held, = claim_rows(ledger)
     now = worker.time.time()
     assert held['message_id'] == 2 and held['next_try'] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
@@ -386,3 +386,74 @@ def test_unencodable_source_value_never_aborts_the_selection(routed):
                              'WHERE m.message_id=1').fetchone()[0] is None
     rows, _fresh = worker._select_pending(ledger, 5, None, None, False)
     assert 2 in {selected['message_id'] for selected in rows}
+
+
+def _frames(ledger, mid):
+    import extraction_context
+    return [dict(row) for row in ledger.db.execute(
+        'SELECT * FROM artifacts WHERE kind=? AND message_id=? ORDER BY artifact_id',
+        (extraction_context.KIND, mid))]
+
+
+@pytest.mark.parametrize('damage', ['reference', 'unreadable'])
+def test_only_an_attempt_independent_frame_refusal_holds_long(routed, monkeypatch, damage):
+    """#416 review: a stored frame refused against this attempt's model and
+    settings (an invalid reference in the attempt's own, digest-intact frame)
+    keeps the short prepare hold, so the pass after the resolving model changed
+    prepares a fresh frame and completes the row. Only a record that is no
+    frame at all waits the long source-bound hold, which no model change can
+    clear. Neither damaged record is ever adopted or rewritten."""
+    import extraction_context
+    import inference_dependency_loss
+    ledger, cfg, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    _local_backend(monkeypatch)
+    # The real preparation writes the frame of the attempt the runner resolves.
+    rows = [row for row in worker._select_pending(ledger, 5, None, None, False)[0] if row['message_id'] == 2]
+    jobs, _skipped, blocked = worker._prepare_jobs(ledger, rows, worker._resolved_llm(), False,
+                                                   load_checkpoints=False)
+    assert blocked == 0 and len(jobs) == 1
+    written, = _frames(ledger, 2)
+    doc = json.loads(written['content'])
+    if damage == 'reference':
+        doc['refs'] = {'S1': {'unverified': True}}
+        doc['digest'] = extraction_context._digest(extraction_context._frame_payload(doc))
+        content = json.dumps(doc)
+    else:
+        content = 'synthetic unreadable record'
+    with ledger.db:
+        ledger.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (content, written['artifact_id']))
+    if damage == 'reference':
+        # Still an intact frame of this attempt: only its reference is invalid.
+        assert extraction_context.load(ledger.db, written['artifact_id'], dict(rows[0])) is not None
+    damaged, = _frames(ledger, 2)
+    first = worker.run_pending(ledger, limit=5, budget_s=180)
+    reason = ('prepare_context_prepare_snapshot_invalid' if damage == 'reference'
+              else 'prepare_context_prepare_snapshot_unreadable')
+    assert first['failed'] == 0 and first['defer_reasons'] == {reason: 1}
+    held, = claim_rows(ledger)
+    now = worker.time.time()
+    assert held['message_id'] == 2
+    if damage == 'reference':
+        # Before the split this refusal waited the six-hour source-bound hold,
+        # so the model change below was not seen for hours (done stayed 0).
+        assert held['next_try'] <= now + worker._PREPARE_HOLD_S
+        assert 'binding' not in json.loads(held['payload'])
+    else:
+        assert held['next_try'] > now + extract_llm_runner.REVIVE_COOLDOWN_S - 120
+        assert json.loads(held['payload'])['binding'] == inference_dependency_loss.source_binding(ledger.db, 2, 2)
+    # Only the resolving model changes (its configuration is the boundary);
+    # body, sender and version stay, and the short hold has passed.
+    cfg['local_llm'] = {'model': 'synthetic-other-model'}
+    real_time = worker.time.time
+    monkeypatch.setattr(worker.time, 'time', lambda: real_time() + worker._PREPARE_HOLD_S + 5)
+    second = worker.run_pending(ledger, limit=5, budget_s=180)
+    assert second['failed'] == second['deferred'] == 0
+    frames_after = _frames(ledger, 2)
+    assert frames_after[0] == damaged
+    if damage == 'reference':
+        assert claim_rows(ledger) == [] and second['done'] >= 1
+        assert [frame['model'] for frame in frames_after[1:]] == ['synthetic-other-model']
+    else:
+        assert claim_rows(ledger) == [held] and frames_after == [damaged]

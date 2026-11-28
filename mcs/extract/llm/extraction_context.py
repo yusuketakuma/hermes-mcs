@@ -415,8 +415,12 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
                     and _prior_source_attempt(doc, meta, target, model=row[3], contract=contract,
                         attempt=attempt, compatible_contracts=compatible_contracts)):
                 continue
-            if (not isinstance(doc, dict) or not isinstance(meta, dict) or doc.get("binding") in bindings
-                    or "medication_hints" in doc and old is None):
+            if not isinstance(doc, dict) or not isinstance(meta, dict):
+                # An unreadable record is no attempt's frame: unlike the
+                # refusals below, which compare this attempt's model, contract
+                # and settings, no change of them can make it readable.
+                raise ValueError("context_snapshot_unreadable")
+            if doc.get("binding") in bindings or "medication_hints" in doc and old is None:
                 raise ValueError("context_snapshot_invalid")
         prefix = (base_context or "") + ("\n" if base_context and not base_context.endswith("\n") else "")
         state, refs = (format_state(history(ledger.db, target, version=version),

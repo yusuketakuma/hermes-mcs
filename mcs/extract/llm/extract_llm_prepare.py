@@ -265,6 +265,7 @@ _PREPARE_CONTEXT_REASONS = {
     ("prepare", "context_medication_hints_invalid"): "prepare_context_prepare_medication_invalid",
     ("prepare", "context_source_changed"): "prepare_context_prepare_source_changed",
     ("prepare", "context_snapshot_invalid"): "prepare_context_prepare_snapshot_invalid",
+    ("prepare", "context_snapshot_unreadable"): "prepare_context_prepare_snapshot_unreadable",
 }
 
 

@@ -22,10 +22,12 @@ CASES = [
     ('prepare', 'context_medication_hints_invalid', 'prepare_context_prepare_medication_invalid'),
     ('prepare', 'context_source_changed', 'prepare_context_prepare_source_changed'),
     ('prepare', 'context_snapshot_invalid', 'prepare_context_prepare_snapshot_invalid'),
+    ('prepare', 'context_snapshot_unreadable', 'prepare_context_prepare_snapshot_unreadable'),
 ]
 # The refusals whose raise site reads only the message and its own stored
-# frames: the only ones a source-bound long hold may keep off the queue.
-MESSAGE_BOUND = {'prepare_context_medication_input_invalid', 'prepare_context_prepare_snapshot_invalid'}
+# records: the only ones a source-bound long hold may keep off the queue. A
+# stored frame compared with the attempt's model and settings is not one.
+MESSAGE_BOUND = {'prepare_context_medication_input_invalid', 'prepare_context_prepare_snapshot_unreadable'}
 
 
 def reject_stage(monkeypatch, stage, error, *, only_mid=None):
@@ -106,7 +108,7 @@ def test_unknown_or_misplaced_value_error_is_only_fixed_other(stage, error, caps
     assert capsys.readouterr() == ('', '')
 
 
-@pytest.mark.parametrize('stage,code,expected', [CASES[0], CASES[2], CASES[-1],
+@pytest.mark.parametrize('stage,code,expected', [CASES[0], CASES[2], CASES[-2], CASES[-1],
     ('load', 'synthetic-private-detail /synthetic/path', 'prepare_context_other')])
 def test_new_fixed_reasons_keep_finite_hold_and_advance_to_healthy_local_source(routed, monkeypatch, capsys,
                                                                                             stage, code, expected):
@@ -135,7 +137,8 @@ def test_new_fixed_reasons_keep_finite_hold_and_advance_to_healthy_local_source(
     assert 'synthetic-private-detail' not in captured.out + captured.err + json.dumps(result)
 
 
-@pytest.mark.parametrize('stage,code,expected', [CASES[3], CASES[4], CASES[6], CASES[8], CASES[10]])
+@pytest.mark.parametrize('stage,code,expected', [CASES[3], CASES[4], CASES[6], CASES[8], CASES[10],
+                                                 CASES[11]])
 def test_only_message_bound_refusals_hold_long_and_state_bound_ones_retry_after_the_short_hold(
         routed, monkeypatch, stage, code, expected):
     """#416: a refusal that also reads the drug dictionary, its configuration

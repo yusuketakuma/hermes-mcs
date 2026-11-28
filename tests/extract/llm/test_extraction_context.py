@@ -315,10 +315,13 @@ def test_two_values_in_one_parent_are_not_distributed_or_resolved_arbitrarily(tm
         led.close()
 
 
-@pytest.mark.parametrize("field,value", [("content", "not json"), ("meta", "not json"),
-                                         ("content", "[1]"), ("meta", "null"),
-                                         ("meta", "{}"), ("meta", '{"hash":1}')])
-def test_unparseable_snapshot_is_reported_without_an_untyped_worker_exception(tmp_path, field, value):
+@pytest.mark.parametrize("field,value,code", [
+    # A record that is no frame at all cannot become any attempt's frame.
+    ("content", "not json", "context_snapshot_unreadable"), ("meta", "not json", "context_snapshot_unreadable"),
+    ("content", "[1]", "context_snapshot_unreadable"), ("meta", "null", "context_snapshot_unreadable"),
+    # A readable frame of this attempt's binding is refused for this attempt only.
+    ("meta", "{}", "context_snapshot_invalid"), ("meta", '{"hash":1}', "context_snapshot_invalid")])
+def test_unparseable_snapshot_is_reported_without_an_untyped_worker_exception(tmp_path, field, value, code):
     led = _ledger(tmp_path)
     try:
         row = target(led)
@@ -326,7 +329,7 @@ def test_unparseable_snapshot_is_reported_without_an_untyped_worker_exception(tm
         with led.db:
             led.db.execute(f"UPDATE artifacts SET {field}=? WHERE artifact_id=?", (value, result["artifact_id"]))
         assert state.load(led.db, result["artifact_id"], row) is None
-        with pytest.raises(ValueError, match="context_snapshot_invalid"):
+        with pytest.raises(ValueError, match=f"^{code}$"):
             frame(led, row)
         assert len(led.artifacts(state.KIND)) == 1
     finally:

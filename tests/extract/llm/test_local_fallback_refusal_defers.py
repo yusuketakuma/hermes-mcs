@@ -167,12 +167,12 @@ def test_a_refused_local_switch_closes_the_cloud_attempt_and_holds_for_its_own_r
     old(ledger)
     # The real local re-prepare maps the stored-frame refusal to its reason.
     switches, local, posts = _cloud_then_refused_local_switch(
-        monkeypatch, "cloud_invalid_response", local_refusal="context_snapshot_invalid")
+        monkeypatch, "cloud_invalid_response", local_refusal="context_snapshot_unreadable")
     with legacy_cloud_routes():
         report = worker.run_pending(ledger, limit=1, budget_s=180)
     assert switches == [1] and not local and len(posts) == 1
     assert report["deferred"] == 1
-    assert report["defer_reasons"] == {"prepare_context_prepare_snapshot_invalid": 1}
+    assert report["defer_reasons"] == {"prepare_context_prepare_snapshot_unreadable": 1}
     assert report["fallback_codes"] == {"cloud_invalid_response": 1}
     # The local refusal used to replace the cloud reason, so the attempt stayed open.
     assert _closed_attempts(ledger) == ["closed"]
