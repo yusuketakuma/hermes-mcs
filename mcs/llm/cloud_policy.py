@@ -904,7 +904,7 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
             if old_identity is None:
                 return True
             if old_identity == identity:
-                if _superseded_disposition(SimpleNamespace(db=db), meta):
+                if _bound_local_replacement(SimpleNamespace(db=db), meta):
                     continue
                 return True
             continue
@@ -1664,7 +1664,7 @@ def supersede_member_local_tx(ledger, *, route, project_id, message_id, unit_key
             if _semantic_financial_identity(meta) != identity:
                 continue
             if _matching_bound_rows(ledger, 'cloud_usage_disposition', meta['reservation_id']):
-                if _superseded_disposition(ledger, meta):
+                if _bound_local_replacement(ledger, meta):
                     continue
                 raise refused
             matches = [(_receipt_meta(item['meta']), item)
@@ -2670,6 +2670,28 @@ def _superseded_disposition(ledger, reservation):
         return False
 
 
+def _bound_local_replacement(ledger, reservation):
+    """True when the reservation's only disposition is the local replacement written for it; never raises.
+
+    Releasing a paid attempt's ownership needs the exact row record_disposition_tx
+    writes for ``reservation``: its complete receipt binding and its project, message
+    and model. A partial or foreign row, or a second one, proves nothing, so the
+    attempt keeps its ownership and its paid answer stays recoverable."""
+    try:
+        rows = _matching_bound_rows(ledger, "cloud_usage_disposition", reservation["reservation_id"])
+        return len(rows) == 1 and _disposition_row_matches(rows[0], reservation, SUPERSEDED_LOCAL)
+    except Exception:
+        return False
+
+
+def _disposition_row_matches(row, reservation, disposition):
+    """Whether a disposition row is exactly the one record_disposition_tx writes for ``reservation``."""
+    return (_loads(row["meta"]) == {**_receipt_binding(reservation), "disposition": disposition}
+            and row["project_id"] == reservation["project_id"]
+            and row["message_id"] == reservation.get("message_id")
+            and row["model"] == reservation["model"])
+
+
 def record_disposition_tx(ledger, reservation, disposition):
     """Record a discarded or locally replaced unit in its owner's transaction without changing billing.
 
@@ -2693,10 +2715,7 @@ def record_disposition_tx(ledger, reservation, disposition):
         if (len(existing) == 1 and disposition != SUPERSEDED_LOCAL
                 and _loads(existing[0]["meta"]) == {**meta, "disposition": SUPERSEDED_LOCAL}):
             meta["disposition"] = SUPERSEDED_LOCAL
-        if (len(existing) != 1 or _loads(existing[0]["meta"]) != meta
-                or existing[0]["project_id"] != reservation["project_id"]
-                or existing[0]["message_id"] != reservation.get("message_id")
-                or existing[0]["model"] != reservation["model"]):
+        if len(existing) != 1 or not _disposition_row_matches(existing[0], reservation, meta["disposition"]):
             raise AnthropicError("pricing_unverified", "disposition_conflict")
         return existing[0]["artifact_id"]
     return ledger.artifact_add_tx("cloud_usage_disposition", "{}",

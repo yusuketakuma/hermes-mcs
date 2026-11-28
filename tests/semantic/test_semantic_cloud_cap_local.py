@@ -1,4 +1,5 @@
 """Synthetic semantic cloud requests that used up their resend allowance switch to local work."""
+import contextlib
 import json
 import time
 
@@ -181,6 +182,94 @@ def test_capped_request_with_a_usable_paid_answer_of_the_member_is_not_replaced(
                 chat(PROMPT)
     assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
     assert not rows(led, "cloud_usage_disposition")
+
+
+def _complete_replacement(reservation):
+    """The meta record_disposition_tx writes for a local replacement of ``reservation``."""
+    return {**cloud_policy._receipt_binding(reservation), "disposition": cloud_policy.SUPERSEDED_LOCAL}
+
+
+# Disposition rows that name a reservation but are not the one its local replacement writes.
+BROKEN_DISPOSITIONS = {
+    "partial_binding_other_model": lambda r: [
+        ({"reservation_id": r["reservation_id"], "disposition": cloud_policy.SUPERSEDED_LOCAL},
+         "synthetic-other-model")],
+    "complete_binding_other_model": lambda r: [(_complete_replacement(r), "synthetic-other-model")],
+    "altered_binding": lambda r: [({**_complete_replacement(r), "request_fp": "0" * 64}, r["model"])],
+    "duplicate": lambda r: [(_complete_replacement(r), r["model"])] * 2,
+}
+
+
+def _add_dispositions(led, reservation, broken):
+    for meta, model in BROKEN_DISPOSITIONS[broken](reservation):
+        led.artifact_add("cloud_usage_disposition", "{}", project_id=reservation["project_id"],
+                         message_id=reservation.get("message_id"), model=model, meta=meta)
+    return _disposition_ids(led)
+
+
+def _disposition_ids(led):
+    return sorted(row["artifact_id"] for row in rows(led, "cloud_usage_disposition"))
+
+
+@pytest.mark.parametrize("open_route", [True, False], ids=["open_route", "closed_route"])
+@pytest.mark.parametrize("broken", sorted(BROKEN_DISPOSITIONS))
+def test_a_broken_disposition_keeps_the_paid_answer_owned_and_recoverable(cloud, broken, open_route):
+    """Only the complete local replacement row releases a paid answer to local work.
+
+    One paid answer is received; a disposition row that only claims superseded_local
+    then names its reservation. The member stays held: no local call, no send and no
+    new row, and once that row is gone the same paid answer is reused. Without the fix
+    the partial, other-model and altered rows let local work replace the paid answer
+    (the pytest.raises block sees the local answer instead of LLMNotSent)."""
+    led, cfg, job, calls = cloud
+    local = []
+
+    def local_llm(prompt, **kw):
+        local.append(prompt)
+        return LOCAL
+    route = legacy_cloud_routes if open_route else contextlib.nullcontext
+    with legacy_cloud_routes(), transport.inference_targets("synthetic-generation"):
+        with _pass(led, cfg, job, local_llm) as chat:
+            transport.set_inference_target(1)
+            assert chat(PROMPT) == '{"facts": []}'
+            assert transport.inference_provider() == "anthropic"
+    [reservation] = [json.loads(row["meta"]) for row in rows(led, "cloud_usage_reserve")]
+    added = _add_dispositions(led, reservation, broken)
+    before = _costs(led)
+    with route(), transport.inference_targets("synthetic-generation"):
+        with pytest.raises(semantic_runtime.LLMNotSent, match="^cloud_unit_unresolved$"):
+            with _pass(led, cfg, job, local_llm) as chat:
+                transport.set_inference_target(1)
+                chat(PROMPT)
+    assert local == [] and len(calls) == 1
+    assert _disposition_ids(led) == added and _costs(led) == before
+    with led.db:
+        led.db.execute("DELETE FROM artifacts WHERE kind='cloud_usage_disposition'")
+    with route(), transport.inference_targets("synthetic-generation"):
+        with _pass(led, cfg, job, local_llm) as chat:
+            transport.set_inference_target(1)
+            assert chat(PROMPT) == '{"facts": []}'
+            assert transport.inference_provider() == "anthropic"
+            assert transport.inference_receipt()["reservation_id"] == reservation["reservation_id"]
+    assert local == [] and len(calls) == 1 and _costs(led) == before
+
+
+def test_capped_request_with_one_broken_disposition_keeps_its_hold(cloud, monkeypatch):
+    """A broken row on one capped attempt holds the whole member and writes nothing.
+
+    Without the fix that row counts as an earlier replacement: the five other attempts
+    get superseded_local rows and local work answers (pytest.raises sees no hold)."""
+    led, cfg, job, _ = cloud
+    with legacy_cloud_routes(), transport.inference_targets("synthetic-generation"):
+        calls = _capped_history(led, cfg, job, monkeypatch)
+        first = json.loads(rows(led, "cloud_usage_reserve")[0]["meta"])
+        added = _add_dispositions(led, first, "partial_binding_other_model")
+        with pytest.raises(semantic_runtime.LLMNotSent, match="cloud_unit_unresolved"):
+            with _pass(led, cfg, job, lambda prompt, **kw: pytest.fail("local replaced a paid attempt")) as chat:
+                transport.set_inference_target(1)
+                chat(PROMPT)
+    assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
+    assert _disposition_ids(led) == added
 
 
 def test_process_job_after_a_cloud_length_stop_completes_facts_locally(cloud, monkeypatch):
