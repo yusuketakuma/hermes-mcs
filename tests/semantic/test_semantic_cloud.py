@@ -453,9 +453,67 @@ def test_local_fallback_does_not_start_past_the_job_deadline(cloud, monkeypatch)
                                          lambda: True, direct, local_fallback=local_chat,
                                          fallback_current=lambda mid: True) as chat:
             assert json.loads(chat('synthetic first')) == {'facts': []}
-            with pytest.raises(transport.runtime.LLMNotSent, match='cloud_fallback_source_changed'):
+            with pytest.raises(transport.runtime.RuntimeBudgetShort, match='llm_next_call') as stopped:
                 chat('synthetic next')
     assert local == ['synthetic first']
+    assert not transport.runtime.llm_request_was_dispatched(stopped.value)
+
+
+@pytest.mark.parametrize('stop', ['deadline', 'source_changed'])
+def test_a_later_members_local_switch_keeps_an_earlier_members_paid_answer(cloud, monkeypatch, stop):
+    """Real CloudInferenceUnit and ledger, two members. Member 1 settles one paid
+    200; member 2's cloud call is busy, so the unit switches to its local
+    fallback. Only the deadline passing at that boundary is a plain stop that
+    keeps member 1's answer for the next pass; a real source change still
+    discards the unit's results (control)."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    state = {'current': True}
+    local = []
+    real_call = cloud_inference.CloudInferenceUnit.__call__
+
+    def busy_for_member_two(provider, *args, **kwargs):
+        if provider.message_id == 1:
+            return real_call(provider, *args, **kwargs)
+        if stop == 'deadline':
+            clock["now"] += 200   # the job deadline passes at member 2's boundary
+        else:
+            state['current'] = False
+        raise cloud_inference.CloudBusy('synthetic_busy')
+
+    monkeypatch.setattr(cloud_inference.CloudInferenceUnit, '__call__', busy_for_member_two)
+    expected = (transport.runtime.RuntimeBudgetShort if stop == 'deadline'
+                else transport.runtime.LLMNotSent)
+    with transport.inference_targets('synthetic-gen'), legacy_cloud_routes():
+        with pytest.raises(expected):
+            with transport.backlog_inference(
+                    led, cfg, job, clock["now"] + 120, lambda: state['current'], direct,
+                    local_fallback=lambda prompt, timeout=None: local.append(prompt),
+                    fallback_current=lambda mid: True) as chat:
+                transport.set_inference_target(1)
+                assert json.loads(chat('synthetic member one')) == {'facts': []}
+                transport.set_inference_target(2)
+                chat('synthetic member two')
+    assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == len(rows(led, 'cloud_usage_result')) == 1
+    assert not local
+    if stop == 'deadline':
+        # Fails without the deadline's own stop: the local switch refused it as
+        # cloud_fallback_source_changed and discarded member 1's settled 200.
+        assert not rows(led, 'cloud_usage_disposition')
+        assert 'disposition' not in json.loads(rows(led, 'cloud_usage_result')[0]['meta'])
+        # The next pass reuses the received answer instead of sending it again.
+        with transport.inference_targets('synthetic-gen'), legacy_cloud_routes():
+            with transport.backlog_inference(
+                    led, cfg, job, clock["now"] + 120, lambda: True, direct,
+                    local_fallback=lambda *a, **kw: pytest.fail('local fallback')) as chat:
+                monkeypatch.setattr(cloud_inference.CloudInferenceUnit, '__call__', real_call)
+                transport.set_inference_target(1)
+                assert json.loads(chat('synthetic member one')) == {'facts': []}
+        assert len(calls) == len(rows(led, 'cloud_usage_reserve')) == 1
+    else:
+        assert len(rows(led, 'cloud_usage_disposition')) == 1
 
 
 @pytest.mark.parametrize('change', ['during', 'between'])
