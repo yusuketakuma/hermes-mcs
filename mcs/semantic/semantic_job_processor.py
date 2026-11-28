@@ -44,6 +44,7 @@ from semantic_summary_stages import (
     _empty_repair_candidate,
     _empty_repair_prior,
     _jev_fail_flag,
+    _pending_claim_answers,
     _prior_pending_findings,
     _reused_pass_current,
     _store_empty_repair,
@@ -351,10 +352,13 @@ def _promote_loops(ledger, scfg, pl, pid, bundle, facts_by_target,
                    jev_client, deadline, *, diagnostics: dict):
     """Loop candidates/relation events for the live generation.
 
-    Returns (loops_done, loops_short, resource, retryable, hard): the last
-    three are failure flags the caller ORs into its own."""
+    Returns (loops_done, loops_short, resource, retryable, hard, budget_stop):
+    resource/retryable/hard are failure flags the caller ORs into its own;
+    budget_stop is a deadline stop the caller raises once the results are
+    committed."""
     loops_short = False
     resource = retryable = hard = False
+    budget_stop = None
     rejections = []
     scope = pl.get("retry_command_id")
     try:
@@ -363,12 +367,16 @@ def _promote_loops(ledger, scfg, pl, pid, bundle, facts_by_target,
             scfg, deadline,
             retry_scope=scope if isinstance(scope, str) else "",
             rejections=rejections)
-    except runtime.RuntimeBudgetShort:
-        # the Jev cutoff stopped the relation pass: the results below
-        # still commit and the job resumes the remaining pairs next
-        # tick (last_error is not this stop's cause — no flag)
+    except runtime.RuntimeBudget as error:
+        # the Jev cutoff or the deadline stopped the relation pass before
+        # its next send (each answered pair is already recorded): the
+        # results below still commit and the job resumes the remaining
+        # pairs next tick (last_error is not this stop's cause — no flag)
         loops_done = False
-        loops_short = True
+        if isinstance(error, runtime.RuntimeBudgetShort):
+            loops_short = True
+        else:
+            budget_stop = error
     else:
         flag = _jev_fail_flag(getattr(jev_client, "last_error", None)) \
             if not loops_done and jev_client is not None else None
@@ -388,7 +396,7 @@ def _promote_loops(ledger, scfg, pl, pid, bundle, facts_by_target,
             resource |= flag == "resource"
             retryable |= flag == "retryable"
             hard |= flag == "hard"
-    return loops_done, loops_short, resource, retryable, hard
+    return loops_done, loops_short, resource, retryable, hard, budget_stop
 
 
 def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
@@ -945,6 +953,15 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                 # outvoting them. The record is not rewritten until it grows.
                 recorded = (recovered.get('recorded_audit') if recovered is not None and _attempt == 0
                             else None)
+                # A stored PENDING summary whose audit stopped after some claim
+                # answers arrived resumes the same way: the pair must be bound
+                # to the current audit input, the recorded answers stay as
+                # observed and only the other claims are asked.
+                resumed = (_pending_claim_answers(ledger.db, pid, mid, fp, policy, members[mid]["revision"],
+                                                  scfg["summary_mode"], repaired, prev_audit, summary,
+                                                  claim_input_binding)
+                           if existing is not None and recorded is None and not empty_repair and _attempt == 0
+                           else None)
                 if empty_repair and jev_client is not None and recorded is None:
                     _store_empty_repair(ledger, pid, mid, fp, policy, members[mid]['revision'],
                         scfg['summary_mode'], facts, summary, producer, empty_repair_id, empty_prior,
@@ -969,9 +986,10 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                         owner_guard, partial_answers=partial, audit_state='held' if partial else 'ready')
 
                 try:
-                    if recorded is not None:
+                    if recorded is not None or resumed is not None:
                         jev_f, evaluated = semantic_audit.resume_claim_audit(
-                            jev_client, bundle, summary, recorded, deadline,
+                            jev_client, bundle, summary,
+                            recorded or {'answers': resumed, 'findings': []}, deadline,
                             scfg["match_threshold"], scfg["max_questions_per_request"])
                     else:
                         jev_f, evaluated = semantic_audit.audit_claims(
@@ -986,17 +1004,22 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                     # Jev cutoff/budget: earlier targets commit below. A repair
                     # already applied this pass is kept as a PENDING result, so
                     # the next pass re-audits the repaired text (INV-10: the
-                    # one repair is spent, never refunded).
+                    # one repair is spent, never refunded). Claim answers this
+                    # audit already received are kept on that PENDING result
+                    # too, with their negative findings, so the next pass asks
+                    # only the claims still unanswered.
                     not_sent = error
                     incomplete = True
-                    if _attempt and not empty_repair:
+                    received = summary.get('_claim_audit') or {}
+                    if (_attempt or received) and not empty_repair:
                         summary["audit_status"] = "PENDING"
-                        if fact_source == 'canonical' and producer.get('repair_evidence'):
+                        if _attempt and fact_source == 'canonical' and producer.get('repair_evidence'):
                             producer = {**producer, 'repair_render_phase': 'pending'}
                         results[mid] = {
                             "summary": summary, "status": "PENDING",
-                            "findings": code_f + [{"code": "support_unevaluated"}],
-                            "repaired": True, "fresh": True,
+                            "findings": code_f + semantic_audit.claim_answers_findings(
+                                received, scfg["match_threshold"]) + [{"code": "support_unevaluated"}],
+                            "repaired": repaired, "fresh": True,
                             "producer": producer, "jev_outcome": "unknown",
                             "claim_input_binding": claim_input_binding,
                             "jev_requests": (jev_client.requests_made - req0)
@@ -1022,7 +1045,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                 claim_ids = [claim.get("claim_id") for claim in summary["claims"] if isinstance(claim, dict)]
                 valid_ids = (len(claim_ids) == len(summary["claims"])
                              and all(isinstance(claim_id, str) for claim_id in claim_ids))
-                if ((sent or recorded is not None) and evaluated and valid_ids and claim_ids
+                if ((sent or recorded is not None or resumed is not None) and evaluated and valid_ids and claim_ids
                         and isinstance(observed, dict)
                         and set(observed) == set(claim_ids)):
                     jev_outcome = "done"
@@ -1291,6 +1314,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                                 for r in results.values())
     loops_done = True
     loops_short = False
+    loop_stop = None
     if not stale and scfg["loop_mode"] != "off" and jev_skip is not None:
         guard("loop_skip")
         prior = current_artifact(ledger.db, "semantic_loop_skipped", root, fp, policy)
@@ -1305,7 +1329,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
         # kept OUT of the commit tx because matching makes Jev calls
         # (no network inside a DB transaction, §6.2); replay-safe via
         # candidate_fp and pair dedup.
-        loops_done, loops_short, resource, retryable, hard = _promote_loops(
+        loops_done, loops_short, resource, retryable, hard, loop_stop = _promote_loops(
             ledger, scfg, pl, pid, bundle, facts_by_target, jev_client,
             deadline, diagnostics=diagnostics)
         resource_wait |= resource
@@ -1380,6 +1404,8 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                 raise runtime.RuntimeStale("promote")
     if stale:
         return "stale"
+    if loop_stop is not None:
+        raise loop_stop   # the results are committed; _process_job maps the stop as before
     if hard_fail:
         return "failed"
     if loops_short:
