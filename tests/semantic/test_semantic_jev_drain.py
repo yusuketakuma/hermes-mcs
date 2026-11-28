@@ -1105,6 +1105,50 @@ def test_a_deadline_stopping_the_canonical_fact_audit_keeps_the_fact_verdicts(tm
         db.close()
 
 
+def test_a_deadline_stopping_the_re_ask_keeps_the_valid_half_of_a_defective_answer(tmp_path, monkeypatch):
+    """Two propositions per request. The first response answers one validly
+    and one malformed; the re-ask of the malformed one no longer fits the job
+    (30 s of 45 s). The valid answer is still kept on the pending assessment,
+    and the next run never asks that proposition again."""
+    clock = _clock(monkeypatch, start=time.monotonic())
+    db = _one_job(tmp_path)
+    try:
+        cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off", max_questions_per_request=2)
+        propositions = set(semantic_jev.active_propositions(semantic_policy.semantic_config(cfg)[0]))
+        posts = []
+        answer = _jev_post(posts)
+
+        def post(body, timeout):
+            status, headers, raw = answer(body, timeout)
+            asked = sorted(body["questions"])
+            if len(posts) == 1 and set(asked) <= propositions and len(asked) == 2:
+                data = json.loads(raw)
+                data["answers"][asked[1]]["noul"] = "malformed"
+                raw = json.dumps(data).encode()
+                clock[0] += 30   # 30 s + a 20 s re-ask overrun the 45 s job budget
+            return status, headers, raw
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0")
+            return semantic_drain.run_due(
+                db, cfg, {"errors": []}, clock[0] + 300,
+                jev_client=semantic_jev.JevClient(api_key="synthetic", max_attempts=1, post_fn=post),
+                llm_fn=_llm, lane="backlog", max_jobs=8)
+
+        run()
+        first = posts[0]
+        assert len(posts) == 1 and len(first) == 2
+        # Fails without collecting the valid answers inside the chunk: the
+        # re-ask's stop dropped the valid half, and no pending row was written.
+        assert _primary_assessments(db) == [([first[0]], "pending")]
+        run()
+        asked = [q for sent in posts for q in sent if q in propositions]
+        assert asked.count(first[0]) == 1 and sorted(set(asked)) == sorted(propositions)
+    finally:
+        db.close()
+
+
 def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monkeypatch):
     """Once QC waits for the quota, the rest of the pass selects no QC: an
     archived patient's local-model job behind 64+ waiting QC rows still runs."""

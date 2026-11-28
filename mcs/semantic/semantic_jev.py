@@ -1098,14 +1098,21 @@ def evaluate_chunked(jev_client, state: dict, questions: dict,
     step = max(1, limit)
     for i in range(0, len(keys), step):
         part = {k: questions[k] for k in keys[i:i + step]}
+        # The valid answers of a chunk whose malformed rest is asked again
+        # arrive before that re-ask, which the caller's guard may refuse.
+        received = {}
+
+        def keep(answers, part=part, received=received):
+            received.update(_merge_partial_answers(part, answers))
+
         try:
-            out = evaluate_once_more(jev_client, state, part, deadline)
+            out = evaluate_once_more(jev_client, state, part, deadline, on_valid_answers=keep)
         except Exception as error:
             # Completed chunks are validated answers. Preserve them when a
-            # later chunk stops (a Jev error or the caller's guard refusing
-            # the next send), so callers cannot discard a known finding.
+            # later chunk or re-ask stops (a Jev error or the caller's guard
+            # refusing the next send), so callers cannot discard a known finding.
             error.partial_answers = _merge_partial_answers(
-                questions, merged["answers"], getattr(error, "partial_answers", None))
+                questions, merged["answers"], received, getattr(error, "partial_answers", None))
             raise
         merged["answers"].update(out["answers"])
     return merged
