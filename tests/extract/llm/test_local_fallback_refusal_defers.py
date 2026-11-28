@@ -9,6 +9,7 @@ import cloud_inference
 import extract_llm as worker
 import extract_llm_prepare
 import extract_llm_runner
+import extraction_context
 import inference_dependency_loss as dependency_loss
 from anthropic_client import AnthropicClient
 from test_anthropic_runtime import old, routed as routed, _use_real_cloud_accounting
@@ -78,9 +79,11 @@ def _closed_attempts(ledger):
     return [json.loads(row["content"])["state"] for row in ledger.artifacts(worker.CLOUD_ATTEMPT_KIND)]
 
 
-def _cloud_then_refused_local_switch(monkeypatch, code, local_reason=None):
+def _cloud_then_refused_local_switch(monkeypatch, code, local_refusal=None):
     """The cloud attempt ends with ``code``; the local re-prepare then returns
-    nothing, recording ``local_reason`` or (None) no refusal at all, as a
+    nothing. With ``local_refusal`` the real re-prepare runs and its frame
+    preparation raises that code, so prepare records its own refusal reason;
+    without it the re-prepare returns nothing and records no refusal, as a
     flagged row whose QC audit was cleaned does. A sent request is a real,
     settled paid answer (reservation and result receipts) over a stub wire."""
     switches, local, posts = [], [], []
@@ -96,18 +99,26 @@ def _cloud_then_refused_local_switch(monkeypatch, code, local_reason=None):
             "usage": {"input_tokens": 10, "output_tokens": 5}}).encode()
 
     monkeypatch.setattr(AnthropicClient, "request", request)
-    prepare = extract_llm_prepare._prepare_jobs
+    if local_refusal is None:
+        prepare = extract_llm_prepare._prepare_jobs
 
-    def refuse_local(ledger, rows, *args, blocked_reasons=None, **kwargs):
-        if kwargs.get("allow_cloud") is False:      # the local re-prepare after the cloud attempt
-            switches.append(rows[0]["message_id"])
-            if local_reason is None:
+        def empty_local(ledger, rows, *args, blocked_reasons=None, **kwargs):
+            if kwargs.get("allow_cloud") is False:      # the local re-prepare after the cloud attempt
+                switches.append(rows[0]["message_id"])
                 return [], 0, 0
-            blocked_reasons[local_reason] = 1
-            return [], 0, 1
-        return prepare(ledger, rows, *args, blocked_reasons=blocked_reasons, **kwargs)
+            return prepare(ledger, rows, *args, blocked_reasons=blocked_reasons, **kwargs)
 
-    monkeypatch.setattr(extract_llm_runner, "_prepare_jobs", refuse_local)
+        monkeypatch.setattr(extract_llm_runner, "_prepare_jobs", empty_local)
+    else:
+        frame_prepare = extraction_context.prepare
+
+        def refuse_local_frame(ledger, target, *args, **kwargs):
+            if target.get("_cloud_mode") == "off":      # the local re-prepare after the cloud attempt
+                switches.append(target["message_id"])
+                raise ValueError(local_refusal)
+            return frame_prepare(ledger, target, *args, **kwargs)
+
+        monkeypatch.setattr(extraction_context, "prepare", refuse_local_frame)
 
     def infer(_body, **kwargs):
         provider = kwargs.get("provider")
@@ -154,8 +165,9 @@ def test_a_refused_local_switch_closes_the_cloud_attempt_and_holds_for_its_own_r
     recorded input-stable local refusal gives the source-bound long hold."""
     ledger, *_ = routed
     old(ledger)
+    # The real local re-prepare maps the stored-frame refusal to its reason.
     switches, local, posts = _cloud_then_refused_local_switch(
-        monkeypatch, "cloud_invalid_response", local_reason="prepare_context_prepare_snapshot_invalid")
+        monkeypatch, "cloud_invalid_response", local_refusal="context_snapshot_invalid")
     with legacy_cloud_routes():
         report = worker.run_pending(ledger, limit=1, budget_s=180)
     assert switches == [1] and not local and len(posts) == 1
