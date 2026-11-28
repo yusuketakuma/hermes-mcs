@@ -1135,3 +1135,106 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
     assert set(json.loads((runtime / 'config.json').read_text())['provider_settings']) == {'anthropic', 'openai', 'jev'}
     assert not list((data / 'provider_settings').glob('*.json'))
     assert final['applying'] is None and final['applied'][-1]['sha'] == target
+
+
+_BRIDGE_REFUSAL = ("provider_update_bridge_required: 現在の版からは設定を移行できることを確認できません。"
+                   "一度 v1.3.0 へ更新し、その更新が正常に終わってからこの版へ更新してください"
+                   "（詳細は docs/guides/UPGRADE_AGENT.md。変更はありません）")
+
+
+@pytest.mark.parametrize('layout', ['split', 'single'])
+def test_current_behaviour_next_update_from_a_deferred_split_install(legacy_entry, monkeypatch, layout):
+    """CURRENT BEHAVIOUR, pending an owner decision: change it deliberately.
+
+    After a v1.3.0 parent applied this version with the consolidation deferred,
+    the settings stay split and HEAD is this version's own tree. The installed
+    updater (standalone apply, Slack approval, auto-update: this code as the
+    parent) then checks the migration source before stopping writers, and no
+    tree can carry its own witness hash, so the next update is refused with
+    the via-v1.3.0 advice before any backup, stop or merge. The single-layout
+    control passes that check and reaches the backup sentinel, so the split
+    layout alone decides. Nothing here stubs the bridge check, the migration
+    probe or the witness sets.
+    """
+    import shutil
+    import local_backup
+    import mcs_update as updater
+    import mcs_util
+    import update_lifecycle_context
+    import update_preflight
+    import update_repository
+
+    repo, runtime, data = legacy_entry['repo'], legacy_entry['runtime'], legacy_entry['data']
+    roots = update_lifecycle_context._SPLIT_SOURCE_ROOTS
+    tracked = subprocess.run(['/usr/bin/git', '-C', str(_SOURCE), 'ls-files', '-z', '--', *roots],
+                             check=True, capture_output=True).stdout.split(b'\0')
+    for item in filter(None, tracked):
+        relative = Path(os.fsdecode(item))
+        source = _SOURCE / relative
+        if source.is_file() and not source.is_symlink():
+            destination = repo / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '-qm', 'synthetic installed candidate tree')
+    head = _git(repo, 'rev-parse', 'HEAD')
+    (repo / 'mcs/core/synthetic_next.py').write_text('# synthetic next candidate\n')
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '-qm', 'synthetic next candidate')
+    target = _git(repo, 'rev-parse', 'HEAD')
+    _git(repo, 'checkout', '--detach', '-q', head)
+    update_journal.save_state(data / 'update_state.json', update_journal.default_state())
+    legacy_entry['marker'].unlink()
+    if layout == 'split':
+        _previous_split(legacy_entry)        # what a deferred update leaves behind
+    else:
+        assert update_migrations.migrate_provider_settings(runtime) is True
+    authority = (data / '.provider-settings-authority.json').read_bytes()
+
+    for name, value in {
+        'HOME': runtime, 'REPO': repo, 'DATA': data, 'STATE_PATH': data / 'update_state.json',
+        'UPDATE_LOCK': data / 'update.lock', 'RUN_LOCK': data / 'run.lock',
+        'MARKER_PATH': legacy_entry['marker'], 'REPORT_PATH': data / 'recovery_report.json',
+        'RESTORE_REPORT_PATH': data / 'restore_report.json', 'LEDGER': data / 'synthetic.db',
+        'BACKUP_DIR': data / 'backups', 'MANIFEST_PATH': data / 'service_manifest.json',
+    }.items():
+        patch_lifecycle_lookup(monkeypatch, updater, name, str(value))
+    monkeypatch.setenv('HOME', str(runtime))
+    monkeypatch.setattr(mcs_util, 'CONF_PATH', str(runtime / 'config.json'))
+    monkeypatch.setattr(mcs_util, 'load_config', lambda: json.loads((runtime / 'config.json').read_text()))
+    for name in ('_apply_runtime_gate_errors', 'precheck_local', 'precheck_tag', '_baseline_check'):
+        patch_lifecycle_lookup(monkeypatch, updater, name, lambda *_a, **_k: [])
+    # Sentinels for every effect after the pre-stop check: reaching one is recorded.
+    events, notices = [], []
+
+    def backup(*_a, **_k):
+        events.append('backup')
+        raise local_backup.MaintenanceError('synthetic_sentinel_backup_reached')
+    monkeypatch.setattr(local_backup, 'preupdate_backup', backup)
+    patch_lifecycle_lookup(monkeypatch, updater, 'quiesce', lambda: events.append('quiesce'))
+    patch_lifecycle_lookup(monkeypatch, updater, '_run_post_merge', lambda *_a, **_k: events.append('post-merge'))
+    patch_lifecycle_lookup(monkeypatch, updater, '_enqueue_notice',
+                           lambda text, *_a, **k: notices.append((k.get('notice_code'), text)) or True)
+
+    # The refused conjunct is the witness of HEAD (REPO is patched above), not the ancestry.
+    assert _git(repo, 'merge-base', '--is-ancestor', head, target) == ''
+    assert update_repository._provider_prior_source_verified(head) is False
+    assert update_repository._provider_prior_source_verified(head, split_parent=True) is False
+    assert update_preflight._provider_bridge_verified(head, target) is False
+
+    result = updater.apply(None, None, None, candidate_sha=target, base_sha=head,
+                           confirm_human=True, reason='synthetic onward update')
+    state = update_journal.load_state(data / 'update_state.json')
+    detail = state['attempts']['candidate:' + target]['detail']
+    assert result == 1
+    assert _git(repo, 'rev-parse', 'HEAD') == head
+    assert not legacy_entry['marker'].exists()
+    assert (data / '.provider-settings-authority.json').read_bytes() == authority
+    assert state['applying'] is None
+    if layout == 'split':
+        assert detail == _BRIDGE_REFUSAL
+        assert events == []
+        assert notices == [('aborted', '[MCS] 更新 candidate:' + target + ' を中止しました: ' + _BRIDGE_REFUSAL)]
+    else:
+        assert detail == 'synthetic_sentinel_backup_reached'
+        assert events == ['backup']
