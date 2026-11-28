@@ -286,6 +286,8 @@ def source_repair(runtime, cloud, monkeypatch):
             'content':content},
             ensure_ascii=False).encode()
         assert len(raw) <= worker.anthropic_client.bounded_http.MAX_RESPONSE_BYTES
+        if control.get('answered'):
+            control.pop('answered')()   # runs once, as the answer is on its way back
         return 200, {}, raw
     monkeypatch.setattr(worker.anthropic_client, 'AnthropicClient',
         lambda key, **kwargs: _SOURCE_REPAIR_CLIENT(key, post_fn=post, **kwargs))

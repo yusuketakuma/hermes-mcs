@@ -25,19 +25,27 @@ _note = patient_context_refresh_state.record_quality_detail
 _REPAIR_STOPS = {"held": "repair_evidence_held", "unknown": "repair_slot_unknown", "deferred": "repair_deferred"}
 
 
+def _received_until(deadline):
+    """Return the bound for storing an answer already received: the deadline plus the read's and the store's commit margins."""
+    return deadline + 2 * patient_context_refresh_state.COMMIT_MARGIN
+
+
 def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim, current,
                               deadline, admit, facts, assessment, threshold, quality_state, *, cloud_mode,
-                              source_keys=None):
+                              source_keys=None, received_current=None):
     """Stage one repaired selection; the owner must re-audit it before publication.
 
     The caller owns a live patient claim and source-bound quality identity. A
     spent reservation remains spent if the provider result or commit is unknown.
+    ``received_current`` checks the same inputs as ``current`` but lifts only the
+    deadline (within ``_received_until``); it judges the paid answer once received.
     """
     import extract_llm
     import cloud_inference
     import cloud_policy
     import cloud_client
 
+    received_current = received_current or current
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
     if not current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity["input_key"], claim):
@@ -205,9 +213,12 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             return fn()
         finally:
             os.close(fd)
+    # The unit's own send guard and _ask stop a new POST at the deadline, and
+    # reserve_dispatch checks the strict ``current``. The unit's check also
+    # judges the received answer, which only the deadline may not refuse.
     provider = cloud_inference.CloudInferenceUnit(ledger, cfg, route="patient_context", project_id=pid,
         unit_key="summary_quality_repair", deadline=deadline,
-        current=lambda: current() and patient_context_quality_receipts._quality_owns(ledger.db, pid, identity["input_key"], claim),
+        current=lambda: received_current() and patient_context_quality_receipts._quality_owns(ledger.db, pid, identity["input_key"], claim),
         dispatch=lambda fn, **_kwargs: fn(), owner=owner,
         reserve_dispatch=reserve_dispatch, on_reserved_tx=on_reserved,
         purpose="quality_repair", selection=selection,
@@ -230,7 +241,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     new_failure = patient_context_refresh_state._digest([identity["input_key"], new_candidate, assessment])
     if patient_context_quality_receipts._quality_failed(ledger.db, pid, {"failure_key": new_failure}):
         return "held", None
-    if not current():
+    if not received_current():
         return "held", None
     ledger.db.execute("BEGIN")
     try:
@@ -241,7 +252,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     finally:
         ledger.db.rollback()
     next_identity = captured["identity"]
-    if next_identity["input_key"] != identity["input_key"] or not current():
+    if next_identity["input_key"] != identity["input_key"] or not received_current():
         return "held", None
     proof = None
     if distinct:
@@ -249,13 +260,13 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             proof = patient_context_quality_receipts._new_summary_repair_response(ledger.db, pid, identity, provider, prompt, response, summary)
         except (ValueError, TypeError, KeyError, AttributeError):
             return "held", None
-    fd = patient_context_quality_receipts._acquire(current=current, deadline=deadline)
+    fd = patient_context_quality_receipts._acquire(current=received_current, deadline=_received_until(deadline))
     if fd is None:
         return "held", None
     try:
         ledger.db.execute("BEGIN IMMEDIATE")
         try:
-            if (not current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity["input_key"], claim)
+            if (not received_current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity["input_key"], claim)
                     or not patient_context_quality_receipts._quality_repair_spent(ledger.db, pid, identity["input_key"])
                     or patient_context_quality_receipts._quality_failed(ledger.db, pid, next_identity)):
                 ledger.db.rollback()
@@ -279,7 +290,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             row = ledger.db.execute("SELECT content,meta FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=?",
                                     (artifact_id, patient_context_refresh_state.QUALITY_REPAIR_CANDIDATE, pid)).fetchone()
             if (not row or loads_dict(row[0]) != content
-                    or loads_dict(row[1]) != candidate_meta or not current(1)):
+                    or loads_dict(row[1]) != candidate_meta or not received_current(1)):
                 raise ValueError("patient_summary_repair_candidate_unverified")
             ledger.db.commit()
             return "candidate", {"fact_ids": new_ids, "identity": next_identity,
@@ -302,12 +313,16 @@ _SOURCE_REPAIR_HELD_CODES = frozenset({
 
 
 def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit, threshold,
-                                *, cloud_mode):
-    """Advance one reserved source repair unit; no saved slot may dispatch again."""
+                                *, cloud_mode, received_current=None):
+    """Advance one reserved source repair unit; no saved slot may dispatch again.
+
+    ``received_current`` judges the unit's answer once received, as in
+    ``_quality_repair_candidate``."""
     import extract_llm
     import cloud_client
     import cloud_inference
     import cloud_policy
+    received_current = received_current or current
     identity, source = captured['identity'], captured['sources'][0]
     repair_key = identity['source_input_key']
     if ledger.db.in_transaction or not current():
@@ -451,9 +466,11 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             return fn()
         finally:
             os.close(fd)
+    # As in the summary repair: new POSTs stop at the deadline in the unit's
+    # send guard, _ask and reserve_dispatch; the received answer is judged here.
     provider = cloud_inference.CloudInferenceUnit(ledger, cfg, route='patient_context', project_id=pid,
         message_id=source['message_id'] or None, unit_key=unit_key, deadline=deadline,
-        current=lambda: current() and patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim),
+        current=lambda: received_current() and patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim),
         dispatch=lambda fn, **_kwargs:fn(), reserve_dispatch=reserve_dispatch, on_reserved_tx=on_reserved,
         owner={'repair_input_key':repair_key,'unit_key':unit_key},
         purpose='quality_repair', selection=selection, input_binding=patient_context_refresh_state._digest(origin))
@@ -478,7 +495,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         if str(exc) in _SOURCE_REPAIR_HELD_CODES:
             return 'held', None
         return ('unknown' if slot[0] is not None else 'deferred'), None
-    if slot[0] is None or not current():
+    if slot[0] is None or not received_current():
         return 'unknown', None
     units = patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key)
     owned = [row for row in units if row['artifact_id'] == slot[0]]
@@ -511,16 +528,17 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     fd, waited = None, 0
     while (fd := patient_context_refresh_state.acquire_run_lock()) is None:
         # A live gateway-restart intent ends the wait before the 60s cap.
-        if waited >= 60 or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline or not admit() or writer_lock.restart_intent_active():
+        if (waited >= 60 or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN
+                >= _received_until(deadline) or not admit() or writer_lock.restart_intent_active()):
             return 'unknown', None
         patient_context_refresh_state.time.sleep(1)
         waited += 1
     try:
-        if not current():
+        if not received_current():
             return 'unknown', None
         ledger.db.execute('BEGIN IMMEDIATE')
         try:
-            if not current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim):
+            if not received_current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim):
                 raise ValueError('patient_context_source_repair_changed')
             header = patient_context_refresh_sources._source_repair_header(ledger.db, pid, repair_key)
             actual = next((row for row in patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key)
@@ -558,7 +576,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             if (ledger.db.total_changes - before_writes != expected_writes
                     or stored_header is None or stored_header['meta'] != header['meta']
                     or any(stored_header.get(key) != value for key, value in next_header.items())
-                    or not current(expected_writes)):
+                    or not received_current(expected_writes)):
                 raise ValueError('patient_context_source_repair_changed')
             ledger.db.commit()
         except BaseException:
@@ -822,7 +840,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         nonlocal denied, fence, observed_config
         if denied:
             return False
-        until = deadline + (2 * patient_context_refresh_state.COMMIT_MARGIN if received else 0)
+        until = _received_until(deadline) if received else deadline
         try:
             live = extract_llm.load_config()
             if not ledger.db.in_transaction:
@@ -1003,7 +1021,8 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
                     _note("candidate_failed")
                     return "held", identity
                 repair_status, ref = _source_quality_repair_step(ledger, pid, cfg, workday_id, initial,
-                    claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=cloud_mode)
+                    claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=cloud_mode,
+                    received_current=stored_current)
                 if repair_status in _REPAIR_STOPS:
                     _note(_REPAIR_STOPS[repair_status])
                 return repair_status, ref
@@ -1012,7 +1031,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             repair_status, candidate = _quality_repair_candidate(
                 ledger, pid, cfg, workday_id, doc, identity, claim, current, deadline, admit,
                 initial["facts"], assessment, scfg["match_threshold"], initial["state"],
-                cloud_mode=cloud_mode, source_keys=source_keys)
+                cloud_mode=cloud_mode, source_keys=source_keys, received_current=stored_current)
             if repair_status == "candidate":
                 return "candidate", {**candidate, "facts": initial["facts"], "state": initial["state"]}
             if repair_status in _REPAIR_STOPS:
