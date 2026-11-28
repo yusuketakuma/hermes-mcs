@@ -270,14 +270,22 @@ def set_key(cfg: dict, dotted: str, val):
     cur[parts[-1]] = val
 
 
+# Items whose validator rule compares them with an item answered earlier: the
+# later answer is judged together with those earlier ones, and the mismatch the
+# validator reports under their key is shown for the later answer.
+_CHECKED_WITH_EARLIER = {
+    "notify.lineworks.channel_id": ("notify_target", "notify_system_target"),
+}
+
+
 def item_problem(cfg: dict, key: str, value) -> str | None:
     """Return why this answer alone is invalid, or None when it can be accepted.
 
     Only the answered item is judged, on an otherwise empty config that keeps the
     runtime mode and the notification format chosen earlier (items such as
-    signals.notify are valid only together with it), so nothing that depends on
-    items asked later is rejected here. The full validation before saving still
-    covers those combinations."""
+    signals.notify are valid only together with it), plus the earlier items it
+    must agree with, so nothing that depends on items asked later is rejected
+    here. The full validation before saving still covers the other combinations."""
     from mcs_config import validate_config
     unanswered = value is UNSET or value is None
     if key == "notify_target" and (
@@ -297,6 +305,10 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
         probe["notify"] = {"interactive": transport}
         if get_key(cfg, f"notify.{transport}.project_ids_auto") is True:
             probe["notify"][transport] = {"project_ids_auto": True}
+    related = _CHECKED_WITH_EARLIER.get(key, ())
+    for earlier in related:
+        if has_key(cfg, earlier):
+            set_key(probe, earlier, get_key(cfg, earlier))
     if not unanswered:
         set_key(probe, key, value)
     for error in validate_config(probe)[0]:
@@ -304,6 +316,8 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
             return "必須項目です。値を入力してください。"
         if error.startswith(key + ":"):
             return error[len(key) + 1:].strip()
+        if any(error.startswith(earlier + ":") for earlier in related):
+            return error
         # The semantic validator reports every item as "semantic: ...（詳細: config: semantic_<item>_invalid）".
         if group == "semantic" and error.startswith("semantic:") and f"semantic_{leaf}_invalid" in error:
             return error[len("semantic:"):].strip()

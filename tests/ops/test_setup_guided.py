@@ -445,3 +445,28 @@ def test_answer_depending_on_the_chosen_notification_format_is_accepted(monkeypa
 def test_signals_notify_is_still_rejected_when_cards_are_off():
     assert setup_wizard.item_problem({'notify': {'interactive': 'off'}}, 'signals.notify', True)
     assert setup_wizard.item_problem({'notify': {'interactive': 'slack'}}, 'signals.notify', True) is None
+
+
+def test_lineworks_room_must_match_the_target_answered_earlier(monkeypatch, capsys):
+    """Fails without the fix: channel_id was judged without notify_target, so room2 was stored and the save
+    validation rejected the whole config, dropping every answer."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('LINE WORKS', [
+        ('notify_target', 'opt', None, '送り先', None),
+        ('notify.lineworks.channel_id', 'req', None, 'トークルーム', None)])])
+    answers = iter(['detailed', 'lineworks:room1', 'room2', 'room1'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'notify': {'interactive': 'lineworks'}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify_target', 'notify.lineworks.channel_id', 'notify.lineworks.channel_id']
+    assert cfg['notify_target'] == 'lineworks:room1'
+    assert cfg['notify']['lineworks']['channel_id'] == 'room1'
+    assert 'LINE WORKSの送信先は' in capsys.readouterr().out
+    # Changing the target on a re-run is not blocked by the older room: the later item is asked next.
+    stale = {'notify': {'interactive': 'lineworks', 'lineworks': {'channel_id': 'room1'}}}
+    assert setup_wizard.item_problem(stale, 'notify_target', 'lineworks:room9') is None
