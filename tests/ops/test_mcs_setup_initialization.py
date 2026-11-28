@@ -601,5 +601,6 @@ def test_enable_patient_cards_after_system_only_slack_scope(monkeypatch, detaile
     monkeypatch.setattr(setup_wizard, "ask", answer)
     setup_wizard.wizard(cfg)
     assert seen == [(None, None, False)]
-    assert "channel_id" not in cfg["notify"]["slack"]
+    # Clearing the only key of notify.slack must not leave a bare block that the save rejects.
+    assert cfg["notify"] == {"interactive": "slack"}
     assert cfg["notify_system_target"] == "slack:C99999999"
