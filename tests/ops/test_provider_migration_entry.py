@@ -122,7 +122,8 @@ if case.startswith('mode_selected_'):
     update._provider_prior_source_verified=migration._provider_prior_source_verified=change_after_selection
 def quiesce(mode):
     events.append('quiesce:'+mode)
-    if case in ('reinstall_second_stop_failure','v2_reviewed_second_stop_failure') and events.count('quiesce:'+mode)==2:
+    if case in ('reinstall_second_stop_failure','v2_reviewed_second_stop_failure',
+                'reinstall_failure_stop_unverified') and events.count('quiesce:'+mode)==2:
         raise update.UpdateError('synthetic second stop failure')
     if case.startswith('mode_quiesced_'):change_mode()
     if case=='stop_unverified':raise update.UpdateError('synthetic stop failure')
@@ -167,7 +168,7 @@ if case.startswith('mode_after_publication_'):
         change_mode()
         return saved
     provider_settings.consolidate_locked=change_after_publication
-if case in ('reinstall_success','reinstall_second_stop_failure'):
+if case in ('reinstall_success','reinstall_second_stop_failure') or case.startswith('reinstall_failure'):
     update._verify_install_options_base=migration._verify_install_options_base=lambda *_a,**_k:events.append('verify-install')
     def plan(state):
         events.append('runtime-plan')
@@ -175,6 +176,14 @@ if case in ('reinstall_success','reinstall_second_stop_failure'):
         update.journal(state,'runtime_migration')
     def reinstall(applying):
         events.append('reinstall')
+        if case.startswith('reinstall_failure'):
+            # install.sh failed: the effect boundary of a pre-settings failure
+            path=Path(home)/'config.json'
+            if case.endswith('_settings_changed'):
+                path.write_text(json.dumps({**json.loads(path.read_text()),'synthetic_changed':1}))
+            elif case.endswith('_settings_unreadable'):
+                path.write_text('{')
+            raise update.UpdateError('install_failed: synthetic installer failure')
         applying['reinstall_done']=True
     update._plan_runtime_migration=migration._plan_runtime_migration=plan
     update._reinstall=migration._reinstall=reinstall
@@ -265,7 +274,7 @@ def _run_child(fixture, case, *, locked=True):
             if stage:
                 value['stages'].append({'stage': stage, 'at': 2})
             update_journal.save_state(path, value)
-        if case in ('reinstall_success', 'reinstall_second_stop_failure'):
+        if case in ('reinstall_success', 'reinstall_second_stop_failure') or case.startswith('reinstall_failure'):
             path = data / 'update_state.json'
             value = json.loads(path.read_text())
             value['applying']['reinstall'] = True
@@ -304,6 +313,14 @@ def test_legacy_entry_migrates_before_services_with_real_inherited_locks(legacy_
                                   'old_reader', 'unrelated_reader', 'wrong_target', 'wrong_stage',
                                   'dirty_source', 'journal_swap', 'stage_regression',
                                   'stage_unknown', 'active_owner', 'missing_required', 'invalid_required'])
+def _assert_head_and_journal_kept(fixture):
+    # An entry refusal proved nothing about this child's hold on the update:
+    # it must not reset the tree or rewrite the journal on its way out.
+    assert _git(fixture['repo'], 'rev-parse', 'HEAD') == fixture['target']
+    applying = update_journal.load_state(fixture['data'] / 'update_state.json')['applying']
+    assert 'provider_settings_migration_rewound' not in applying, applying
+
+
 def test_legacy_entry_refuses_before_initial_publication(legacy_entry, case):
     before = (legacy_entry['runtime'] / 'config.json').read_bytes()
     outcome = _run_child(legacy_entry, case, locked=case != 'unlocked')
@@ -312,6 +329,7 @@ def test_legacy_entry_refuses_before_initial_publication(legacy_entry, case):
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
     assert not (legacy_entry['data'] / 'provider_settings').exists()
+    _assert_head_and_journal_kept(legacy_entry)
 
 
 @pytest.mark.parametrize('case', ['early_bad_fd', 'early_old_reader', 'early_services',
@@ -325,6 +343,46 @@ def test_legacy_entry_rejects_bad_evidence_before_runtime_effects(legacy_entry, 
     assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
     assert not (legacy_entry['data'] / 'provider_settings').exists()
+    _assert_head_and_journal_kept(legacy_entry)
+
+
+def test_failure_before_settings_returns_the_tree_to_the_previous_version(legacy_entry):
+    # install.sh failed inside the guarded post-merge stages, after every entry
+    # proof and before any settings write: the child returns HEAD to the parent
+    # tree (verified journal, unchanged settings, writers stopped again) so the
+    # older parent's exact-tree rollback restores the old version.
+    before = (legacy_entry['runtime'] / 'config.json').read_bytes()
+    outcome = _run_child(legacy_entry, 'reinstall_failure')
+    assert outcome['result'] != 0
+    assert outcome['events'] == ['quiesce:hermes', 'verify-install', 'runtime-plan', 'reinstall',
+                                 'quiesce:hermes']
+    assert _git(legacy_entry['repo'], 'rev-parse', 'HEAD') == legacy_entry['previous']
+    applying = update_journal.load_state(legacy_entry['data'] / 'update_state.json')['applying']
+    assert 'provider_settings_migration_required' not in applying
+    assert applying['provider_settings_migration_rewound'] is True
+    assert 'provider_settings_migration_started' not in applying
+    assert (legacy_entry['runtime'] / 'config.json').read_bytes() == before
+    assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
+    assert legacy_entry['marker'].is_file()
+
+
+@pytest.mark.parametrize('case', ['reinstall_failure_settings_changed', 'reinstall_failure_settings_unreadable',
+                                  'reinstall_failure_stop_unverified'])
+def test_failure_with_unknown_settings_or_stop_keeps_the_tree(legacy_entry, case):
+    # The same failure, but the settings no longer equal the entry read (or
+    # cannot be read), or the writers cannot be confirmed stopped again: the
+    # child must not reset anything and leaves HEAD and the journal as they
+    # were. Without the fix the catch-all resets HEAD before reading settings.
+    path = legacy_entry['data'] / 'update_state.json'
+    outcome = _run_child(legacy_entry, case)
+    assert outcome['result'] != 0
+    assert 'services' not in outcome['events'] and 'restart' not in outcome['events']
+    _assert_head_and_journal_kept(legacy_entry)
+    applying = update_journal.load_state(path)['applying']
+    assert applying['provider_settings_migration_required'] is True
+    assert applying['reinstall_started'] is True and 'reinstall_done' not in applying
+    assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
+    assert legacy_entry['marker'].is_file()
 
 
 def test_legacy_entry_reinstall_journals_then_migrates_before_services(legacy_entry):
@@ -469,36 +527,33 @@ def _hermes_without_jobs(fixture):
     conf.chmod(0o600)
 
 
-def test_split_parent_crash_journals_rollback_ready_rewind(legacy_entry):
+def test_split_parent_service_failure_keeps_requirement_for_recovery(legacy_entry):
+    # services runs after the guarded stages: it may already have reloaded
+    # writers on the new code, so the child no longer resets the tree there
+    # (only failures inside the guard, with writers re-stopped, rewind). The
+    # adopted requirement stays, the parent holds, and recovery finishes the
+    # deferred consolidation forward on this tree's code.
     _hermes_without_jobs(legacy_entry)
-    _previous_split(legacy_entry)
+    providers = _previous_split(legacy_entry)
     path = legacy_entry['data'] / 'update_state.json'
     state = update_journal.load_state(path)
     state['stages'].insert(0, {'stage': 'merge', 'at': 0})
     update_journal.save_state(path, state)
     outcome = _run_child(legacy_entry, 'v2_reviewed_service_failure')
     assert outcome['result'] != 0 and 'services' not in outcome['events']
+    assert outcome['events'] == ['quiesce:hermes'], outcome
     assert legacy_entry['marker'].is_file()
+    assert _git(legacy_entry['repo'], 'rev-parse', 'HEAD') == legacy_entry['target']
     crashing = update_journal.load_state(path)['applying']
-    assert 'provider_settings_migration_required' not in crashing
-    assert crashing['provider_settings_migration_rewound'] is True
+    assert crashing['provider_settings_migration_required'] is True
     assert crashing['provider_settings_migration_deferred'] is True
+    assert 'provider_settings_migration_rewound' not in crashing
     authority = legacy_entry['data'] / '.provider-settings-authority.json'
     assert json.loads(authority.read_text())['version'] == 2
-    # The parent died before its rollback. Recovery (this tree's code) finds
-    # HEAD on the previous tree after post_merge and finishes the revert:
-    # services re-rendered, writers back, journal cleared, settings untouched.
-    outcome = _run_recovery(legacy_entry, 'v2_reviewed')
-    assert outcome['result'] == 0, outcome
-    assert outcome['reports'][-1]['result'] == 'post_merge_reverted', outcome
-    assert outcome['events'] == ['services', 'restart'], outcome
-    assert outcome['notices'] == ['recovery_completed'], outcome
-    assert not legacy_entry['marker'].exists()
-    recovered = update_journal.load_state(path)
-    assert recovered['applying'] is None and recovered['stages'] == []
-    assert _git(legacy_entry['repo'], 'rev-parse', 'HEAD') == legacy_entry['previous']
-    assert json.loads(authority.read_text())['version'] == 2
-    assert json.loads((legacy_entry['runtime'] / 'config.json').read_text()).get('provider_settings') is None
+    assert _run_recovery(legacy_entry, 'v2_reviewed')['result'] == 0
+    assert json.loads(authority.read_text())['version'] == 3
+    assert json.loads((legacy_entry['runtime'] / 'config.json').read_text())['provider_settings'] == providers
+    assert _git(legacy_entry['repo'], 'rev-parse', 'HEAD') == legacy_entry['target']
 
 
 def test_recover_returns_an_install_left_blocked_by_a_v130_parent(legacy_entry):
@@ -1049,9 +1104,11 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
     if child_case not in ('success', 'v2_options'):
         # R4(a): the child failed before the journaled consolidation start, so
         # settings are untouched and the parent rolls back as before — writers
-        # resume instead of a recovery hold.
+        # resume instead of a recovery hold. The mode change is an entry
+        # refusal of the child, which therefore leaves HEAD alone; the tree
+        # reset belongs to the parent's rollback, which is stubbed here.
         assert result == 1
-        assert _git(repo, 'rev-parse', 'HEAD') == previous
+        assert _git(repo, 'rev-parse', 'HEAD') == target
         assert parent_effects == ['rollback', 'restart']
         assert final['applying'] is None
         assert 'provider_settings_migration_started' not in json.dumps(final)

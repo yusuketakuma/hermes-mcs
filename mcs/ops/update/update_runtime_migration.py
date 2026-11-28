@@ -88,44 +88,6 @@ _SERVICES_PYTHON: str | None = None   # rebuilt runtime after a migration
 HOMEBREW_BINS = ("/opt/homebrew/bin", "/usr/local/bin")
 
 
-def _rewind_before_provider_migration(state: dict) -> None:
-    """Best-effort tree rewind after a child failure that cannot have touched settings.
-
-    Older parents cannot prove a v3-aware target reader safe for rollback while
-    the installation is still split. Once the child has restored HEAD to the
-    parent tree, the parent's own exact-tree proof applies; refusal conditions
-    stay with the parent's rollback path.
-    """
-    try:
-        applying = state.get("applying") or {}
-        prev, sha = applying.get("prev_sha"), applying.get("sha")
-        if (applying.get("provider_settings_migration_started") is True
-                or applying.get("schema_bump")
-                or not isinstance(prev, str) or not isinstance(sha, str)
-                or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", prev) is None
-                or len(prev) != len(sha) or _head_sha() != sha
-                or _local_changes_outside(sha, prev)):
-            return
-        if _git(["reset", "--hard", prev]).returncode != 0 \
-                or _head_sha() != prev or not _tree_clean():
-            return
-        owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-        current = provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
-        if current.get("layout") == "single" or current.get("mode") not in ("legacy_unverified", "split"):
-            return
-        # A v1.3.x parent holds on the mere requirement because its own reader
-        # cannot prove a rollback beside split settings. The child has now
-        # proved the exact pre-update tree and the unchanged pre-publication
-        # layout, so that older parent's rollback preflight is exact-tree rather
-        # than witness-based. The rewound flag only records this in the journal;
-        # no code reads it back, and recovery classifies the rewound HEAD itself.
-        applying.pop("provider_settings_migration_required", None)
-        applying["provider_settings_migration_rewound"] = True
-        journal_store.save_state(STATE_PATH, state)
-    except Exception:
-        return
-
-
 def _install_path(path: str, dirs) -> str:
     """PATH for install.sh with Homebrew first, as an operator terminal has it."""
     # Scheduled checks run with a fixed system PATH, where install.sh cannot
@@ -469,7 +431,43 @@ def _legacy_provider_migration_guard(state, *, recovery_fds=None, expected_mode=
                 _journal_provider_migration_start(state)
                 check()
 
-            yield before_publication
+            def rewind_never_started():
+                # Older parents cannot prove a v3-aware target reader safe for
+                # rollback while the install is still split. After a failure
+                # that cannot have touched settings, return HEAD to the parent
+                # tree so its own exact-tree rollback proof applies. Every
+                # entry proof must still hold, the latest journal must be this
+                # one, settings must equal the entry read and the writers must
+                # be confirmed stopped before the reset; any doubt keeps HEAD.
+                try:
+                    if (recovering or applying.get("provider_settings_migration_started") is True
+                            or applying.get("schema_bump") or provider.get("layout") == "single"
+                            or _local_changes_outside(target, previous)):
+                        return
+                    check()
+                    if read_provider() != provider:
+                        return
+                    _quiesce_for_mode(mode)
+                    check()
+                    if read_provider() != provider:
+                        return
+                    if (_git(["reset", "--hard", previous]).returncode != 0
+                            or _head_sha() != previous or not _tree_clean()):
+                        return
+                    # The v1.3.x parent holds on the mere requirement; with HEAD
+                    # back on its own tree its rollback is exact-tree. The rewound
+                    # flag is only a record: nothing reads it back.
+                    applying.pop(requirement, None)
+                    applying["provider_settings_migration_rewound"] = True
+                    journal_store.save_state(STATE_PATH, state)
+                except Exception:
+                    return
+
+            try:
+                yield before_publication
+            except Exception:
+                rewind_never_started()
+                raise
             check()
     except update_migrations.MigrationError:
         raise
