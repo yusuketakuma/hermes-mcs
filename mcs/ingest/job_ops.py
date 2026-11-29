@@ -33,7 +33,7 @@ from contextlib import nullcontext, suppress
 from mcs_contract import MCSError, SessionExpired
 from mcs_adapter import thread_page_budget
 from ledger import TERMINAL_BODY_STATES
-from mcs_util import HOME, loads_dict
+from mcs_util import HOME, loads_dict, payload_hash, positive, valid_uuid
 import mcs_requests
 from mcs_requests import QUEUED_REQUEST_RE
 
@@ -84,7 +84,7 @@ def _valid_cmd(req) -> tuple[bool, str]:
     if not isinstance(req, dict) or req.get("cmd") != "import":
         return False, "unknown_cmd"
     pid = req.get("project_id")
-    if not mcs_requests.positive(pid):
+    if not positive(pid):
         return False, "bad_project_id"
     for k, lo, hi in (("days", 1, 365), ("pages", 1, 40)):
         if k not in req:
@@ -190,9 +190,9 @@ def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False
                 and (req["cmd"].startswith("request.")
                      or req["cmd"].startswith("ops.")):
             try:
-                if not mcs_requests.valid_uuid(req.get("command_id")):
+                if not valid_uuid(req.get("command_id")):
                     raise ValueError("bad_command_id")
-                mcs_requests.payload_hash(req)
+                payload_hash(req)
             except (ValueError, UnicodeError, RecursionError):
                 os.replace(path, path + ".invalid")
                 result["errors"].append("cmd_invalid: bad_request_identity")

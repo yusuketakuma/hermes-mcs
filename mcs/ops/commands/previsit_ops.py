@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from mcs_requests import canonical
+from mcs_util import canonical
 
 
 ASSIGNMENT_KIND = "private_previsit_assignment_v1"

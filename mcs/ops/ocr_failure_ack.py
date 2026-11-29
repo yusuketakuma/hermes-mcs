@@ -17,7 +17,7 @@ import _mcs_path  # noqa: E402,F401
 
 import attachment_ocr_ack as ack  # noqa: E402
 from local_backup import backup_need_mb  # noqa: E402
-from mcs_requests import canonical, payload_hash, valid_uuid  # noqa: E402
+from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from mcs_util import strict_json, valid_text  # noqa: E402
 from notify_cards import mark_snapshot_dirty  # noqa: E402
 from safe_io import atomic_write, fsync_dir, read_regular_nofollow  # noqa: E402

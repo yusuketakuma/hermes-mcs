@@ -4,7 +4,8 @@ from __future__ import annotations
 import time
 
 import notify_scope
-from mcs_requests import canonical, payload_hash, replay_receipt, valid_uuid
+from mcs_requests import replay_receipt
+from mcs_util import canonical, payload_hash, valid_uuid
 from mcs_util import strict_json, valid_hash, valid_text
 from stats_math import finite_number
 

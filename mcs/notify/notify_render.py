@@ -40,7 +40,7 @@ import initial_import_state
 
 from stamp_read import reaction_actor_summary
 from mcs_queries import EXTRACT_FEEDBACK_KIND, JST, feedback_current
-from mcs_requests import payload_hash, positive
+from mcs_util import payload_hash, positive
 from mcs_contract import project_url, valid_group_name, valid_id
 from mcs_config import positive_number_problem
 from mcs_util import valid_hash

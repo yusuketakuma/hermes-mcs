@@ -4,7 +4,7 @@ import sqlite3
 import sys
 import time
 
-from mcs_requests import positive
+from mcs_util import positive
 from mcs_util import load_config, loads_dict
 
 

@@ -13,6 +13,7 @@ import sys
 import time
 import unicodedata
 import urllib.request
+import uuid
 from contextlib import suppress
 
 from error_codes import KNOWN_ERROR_CODES
@@ -437,6 +438,13 @@ def valid_text(value, size, nullable=False):
         isinstance(value, str) and 0 < len(value) <= size
         and bool(value.strip()) and "\x00" not in value)
 
+
+
+def valid_uuid(value):
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except (ValueError, AttributeError):
+        return False
 
 
 def valid_hash(value):

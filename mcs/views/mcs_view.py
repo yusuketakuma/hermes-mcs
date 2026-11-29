@@ -25,7 +25,9 @@ from mcs_contract import project_url
 from mcs_queries import incomplete_reply_roots, karte_summary_bound
 import self_identity
 from self_identity import is_own_station_message
-from mcs_util import HOME, loads_dict, safe_error_code, search_fold, valid_text, valid_hash
+from mcs_util import (HOME, canonical, loads_dict, payload_hash, positive,
+                      safe_error_code, search_fold, valid_hash, valid_text,
+                      valid_uuid)
 from mcs_queries import register_search_fold
 from snapshot_access import READABLE_SCHEMA_VERSIONS, snapshot_meta
 from read_model import message_patient_context
@@ -121,7 +123,7 @@ class View:
         those column values (dropped from the rows) when they are not the message or ``_key`` columns."""
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("bad_limit")
-        binding = requests.payload_hash([self.meta["generation_id"], scope])
+        binding = payload_hash([self.meta["generation_id"], scope])
         if cursor:
             try:
                 if not isinstance(cursor, str) or len(cursor) > 2048:
@@ -148,7 +150,7 @@ class View:
             key = ([last[field] for field in key_fields] if key_fields else
                    [last["posted_at_ts"] if last["posted_at_ts"] is not None else UNKNOWN_TIME,
                     last["message_id"]] if len(columns) == 2 else [last["_key"]])
-            next_cursor = base64.urlsafe_b64encode(requests.canonical({"binding": binding, "key": key})).decode()
+            next_cursor = base64.urlsafe_b64encode(canonical({"binding": binding, "key": key})).decode()
         for row in rows:
             for field in ("_key", *(key_fields or ())):
                 row.pop(field, None)
@@ -156,7 +158,7 @@ class View:
 
     def _require_message(self, pid, mid):
         """The message row in this project, or ``bad_message_id``/``message_not_found`` (no decoration)."""
-        if not requests.positive(mid):
+        if not positive(mid):
             raise ValueError("bad_message_id")
         row = self.db.execute("""
           SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.posted_at,
@@ -398,7 +400,7 @@ class View:
                 payload = json.loads(raw or "{}")
                 if not isinstance(payload, dict):
                     raise ValueError("bad_payload")
-                row["payload_hash"] = requests.payload_hash(payload)
+                row["payload_hash"] = payload_hash(payload)
                 if row["kind"] == "semantic":
                     row["attempt_limit"] = attempt_limit(payload)
             except (ValueError, TypeError, UnicodeError, RecursionError):
@@ -605,7 +607,7 @@ class View:
           WHERE r.project_id=?"""
         params = [pid]
         if request_id is not None:
-            if not requests.positive(request_id):
+            if not positive(request_id):
                 raise ValueError("bad_request_id")
             sql += " AND r.request_id=?"
             params.append(request_id)
@@ -774,7 +776,7 @@ class View:
         return {"items": items, "scope": "loop_candidates"}
 
     def _receipt(self, project, command_id, payload_hash):
-        if not requests.valid_uuid(command_id) or not valid_hash(payload_hash):
+        if not valid_uuid(command_id) or not valid_hash(payload_hash):
             raise ValueError("bad_receipt_identity")
         identity = self.db.execute("SELECT payload_hash FROM command_receipts WHERE command_id=?",
                                    (command_id,)).fetchone()
@@ -852,11 +854,11 @@ class View:
         want = receipt.get("projects", [])
         if (not isinstance(allowed, (list, tuple, set, frozenset))
                 or not isinstance(want, list)
-                or not all(requests.positive(pid) for pid in (*allowed, *want))):
+                or not all(positive(pid) for pid in (*allowed, *want))):
             return {"outcome": "rejected", "error": "project_scope_mismatch"}
         allowed, want = set(allowed), set(want)
         if receipt.get("project_id") is not None:
-            if not requests.positive(receipt["project_id"]):
+            if not positive(receipt["project_id"]):
                 return {"outcome": "rejected", "error": "project_scope_mismatch"}
             want.add(receipt["project_id"])
         if want and not want <= allowed:
@@ -911,7 +913,7 @@ class View:
              include_chat=False, max_age_s=None, view=None, role=None,
              needs_confirmation=False):
         projectless = ("status", "read_model", "cross_lists", "response_observations")
-        if (project is not None and not requests.positive(project)) \
+        if (project is not None and not positive(project)) \
                 or (kind not in projectless and project is None):
             raise ValueError("project_required")
         if (type(include_chat) is not bool
@@ -1142,7 +1144,7 @@ def main(argv=None):
             return 1 if result["outcome"] == "unknown" else 0
         view = View(snapshot)  # Gate commands on an upgraded, published snapshot; never open the live writer DB.
         if args["kind"] == "card_part_plan":
-            if (not requests.valid_uuid(args["delivery_id"])
+            if (not valid_uuid(args["delivery_id"])
                     or not valid_text(args["part_id"], 64)):
                 raise ValueError("bad_part_identity")
             from notify_recovery import card_part_resolve_plan
@@ -1153,7 +1155,7 @@ def main(argv=None):
             from notify_tracking_ack import build_plan
             result = build_plan(view.db, args["delivery_id"], args["part_id"], cfg=load_config_checked())
         elif args["kind"] == "attachment_identity_plan":
-            if (not requests.valid_uuid(args["delivery_id"])
+            if (not valid_uuid(args["delivery_id"])
                     or not valid_text(args["part_id"], 64)):
                 raise ValueError("bad_part_identity")
             from notify_recovery import attachment_identity_confirm_plan
@@ -1166,7 +1168,7 @@ def main(argv=None):
             result = recovery_worklist(view.db, cfg, limit=args["limit"], offset=args["offset"])
             result["summary"] = recovery_summary(view.db, cfg)
         elif args["kind"] == "card_part_check":
-            if (not requests.valid_uuid(args["delivery_id"])
+            if (not valid_uuid(args["delivery_id"])
                     or not valid_text(args["part_id"], 64)):
                 raise ValueError("bad_part_identity")
             from notify_recovery import card_part_check

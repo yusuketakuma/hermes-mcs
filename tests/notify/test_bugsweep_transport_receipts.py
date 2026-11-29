@@ -11,7 +11,7 @@ import notify_cmds
 import notify_scope
 import notify_spool
 import notify_transport
-from mcs_requests import canonical
+from mcs_util import canonical
 from notify_testkit import (CFG, NOW, SCOPE, _begin, _dispatch, _intent, _latest_render,
                             _part_receipt, _receipt, _seed_thread, _uuid)
 from notify_urgent_testkit import _alert, led, world

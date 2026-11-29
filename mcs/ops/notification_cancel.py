@@ -19,7 +19,7 @@ import _mcs_path  # noqa: F401,E402
 import initial_import_state
 
 from mcs_util import strict_json, valid_text  # noqa: E402
-from mcs_requests import canonical, payload_hash, valid_uuid  # noqa: E402
+from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from writer_lock import acquire_run_lock, code_stamp, wait_run_lock
 from safe_io import atomic_write, fsync_dir  # noqa: E402  # noqa: E402
 from notify_cards import mark_snapshot_dirty  # noqa: E402

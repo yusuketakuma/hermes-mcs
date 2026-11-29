@@ -7,7 +7,7 @@ import math
 from typing import TypedDict
 
 import self_identity
-from mcs_requests import canonical, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive
 from mcs_util import valid_hash
 from stamp_contract import REACTION_LABELS
 from message_observations import observation_timestamp, get_message_metadata

@@ -12,7 +12,8 @@ import difflib
 import sqlite3
 
 from mcs_queries import current_message_artifact_query, selected_artifact_proof_valid
-from mcs_requests import parse_command, payload_hash, positive, validate
+from mcs_requests import parse_command, validate
+from mcs_util import payload_hash, positive
 from mcs_util import loads_dict, valid_hash
 
 

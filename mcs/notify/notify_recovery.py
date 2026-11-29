@@ -10,7 +10,8 @@ import json
 import math
 import time
 
-from mcs_requests import canonical, payload_hash, positive, replay_receipt, valid_uuid
+from mcs_requests import replay_receipt
+from mcs_util import canonical, payload_hash, positive, valid_uuid
 import notify_cards as cards
 import notify_spool
 import notify_journal

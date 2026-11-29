@@ -5,7 +5,7 @@ import pytest
 
 import attachment_ocr as ocr
 import notify_render
-from mcs_requests import payload_hash
+from mcs_util import payload_hash
 from notify_testkit import _attach, _msg, _patient, led
 
 __all__ = ["led"]
