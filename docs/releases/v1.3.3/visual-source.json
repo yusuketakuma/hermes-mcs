@@ -2,11 +2,11 @@
   "artifacts": [
     {
       "path": "docs/releases/v1.3.3/request-ops-flow-v133.svg",
-      "sha256": "3c41affd06d1a7485f12126594633e8977012ee36f1ed85e94f0ca2706a2a576"
+      "sha256": "22e8c3f8b426ffa36a4a251688c51aa85f0a9a2bb20be8f5dbfe4160ef136466"
     },
     {
       "path": "docs/releases/v1.3.3/request-ops-flow-v133.png",
-      "sha256": "0460fef58fa8aa7a25922bce268baabfebf74ff5a5d37164e500a36094cc38ef"
+      "sha256": "e8cb198ef8a7f450bd0852668d514cc1c809966c240004de48fd86c7c3f5067a"
     }
   ],
   "kind": "synthetic explanatory diagram",
