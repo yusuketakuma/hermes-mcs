@@ -304,7 +304,8 @@ def _numeric_grounded(value, actual, body):
     for ref in actual['evidence_refs']:
         if ref.get('surface') == 'body':
             start, end = ref.get('start'), ref.get('end')
-            if type(start) is type(end) is int and 0 <= start < end <= len(body):
+            if type(start) is type(end) is int and 0 <= start < end <= len(body) \
+                    and body[start:end] == ref.get('quote'):
                 for pattern in patterns:
                     if any(match.start() >= start and match.end() <= end
                            for match in pattern.finditer(body)):

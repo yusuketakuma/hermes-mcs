@@ -178,6 +178,20 @@ def test_numeric_added_attribute_cannot_use_a_truncated_quote():
     assert 'unsupported_attribute' in row['miss_reasons'][claim['id']]
 
 
+def test_numeric_added_attribute_ignores_a_body_mismatched_reference():
+    case = one_case('ps-vitals-measurement')
+    actual = copy.deepcopy(case['claims'])
+    actual[0]['fields']['unrelated_value'] = 112.0
+    good = actual[0]['evidence_refs'][0]
+    good['quote'] = '朝食前の血糖値は'
+    good['end'] = good['start'] + len(good['quote'])
+    number_start = case['body'].index('112')
+    actual[0]['evidence_refs'].append({'surface': 'body', 'quote': '本文と一致しない引用',
+                                       'start': number_start, 'end': number_start + 3})
+    row = bench.score_stage([case], {case['id']: actual}, 'display')['cases'][0]
+    assert row['miss_reasons']['c1'] == ['unsupported_attribute']
+
+
 def test_numeric_added_attribute_accepts_equivalent_decimal_notation():
     case = one_case('ps-vitals-measurement')
     actual = copy.deepcopy(case['claims'])
