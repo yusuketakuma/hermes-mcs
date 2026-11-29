@@ -47,6 +47,7 @@ RECOVERY_REQUIRED_CLOSURE = frozenset({
     'mcs/core/safe_io.py',
     'mcs/ops/release_auto_bridge.py',
     'mcs/ops/update/release_auto_health.py',
+    'mcs/ops/update/release_auto_ids.py',
     'mcs/ops/update/release_auto_owner.py',
     'mcs/ops/update/release_auto_apply.py',
     'mcs/ops/update/release_runtime_proof.py',
