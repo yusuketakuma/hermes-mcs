@@ -378,7 +378,7 @@ def _run_interactive(env, hermes_home):
                 proc.kill()
                 proc.wait()
                 raise AssertionError("interactive install did not reach its confirmation prompt:\n" + out.decode(errors="replace"))
-        return out.decode(errors="replace")
+        return proc.returncode, out.decode(errors="replace")
     finally:
         os.close(master)
 
@@ -390,7 +390,9 @@ def test_confirmation_download_notice_follows_the_same_reuse_decision(tmp_path, 
     del env["MCS_MODEL_SHA256"]
     if serving:
         env["STUB_LLM_SERVING"] = "1"
-    out = _run_interactive(env, hermes_home)
+    returncode, out = _run_interactive(env, hermes_home)
+    assert "選択 [1・推奨 / 2 / 0・中止]:" in out
+    assert returncode == 130
     assert ("AI の取得は" in out) is expected
 
 
