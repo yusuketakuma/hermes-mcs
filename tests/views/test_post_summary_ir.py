@@ -182,24 +182,24 @@ def test_event_records_preserve_workflow_time_actor_subject_and_polarity():
     body = '6月1日から訪問看護を開始。7月1日の退院前カンファレンスは中止。'
     frame = post_summary.post_summary_from_documents({}, {
         'event_records': [
-            {'kind': 'visit', 'subject': 'patient', 'status': 'completed', 'negated': False,
+            {'kind': 'visit', 'subject': 'patient', 'status': 'current', 'negated': False,
              'evidence': '6月1日から訪問看護を開始。', 'span': {'start': 0, 'end': 16},
              'date_text': '6月1日', 'actor': '訪問看護',
-             'care_detail': {'event_type': 'intervention_start', 'workflow_status': 'completed',
+             'care_detail': {'event_type': 'intervention_start', 'workflow_status': 'done',
                               'date_text': '6月1日', 'service_actor': '訪問看護'}},
-            {'kind': 'other', 'subject': 'patient', 'status': 'cancelled', 'negated': True,
+            {'kind': 'other', 'subject': 'patient', 'status': 'planned', 'negated': True,
              'evidence': '7月1日の退院前カンファレンスは中止。', 'span': {'start': 16, 'end': 38},
              'care_detail': {'event_type': 'pre_discharge_conference', 'workflow_status': 'cancelled',
                               'date_text': '7月1日', 'service_actor': '病院'}},
         ]}, body=body)
     rows = [row for group in frame.groups for row in group.rows if row.kind == 'event_record']
     assert rows[0].subject == 'patient'
-    assert rows[0].state == {'status': 'completed', 'negated': False, 'condition': None,
+    assert rows[0].state == {'status': 'current', 'negated': False, 'condition': None,
                              'verification': 'confirmed'}
     assert rows[0].evidence_refs[0].start == 0
     text = '\n'.join(post_summary.render_post_summary(frame))
-    assert '訪問(介入開始)(6月1日)(訪問看護)' in text
-    assert 'その他(退院前カンファレンス)(7月1日)' in text
+    assert '訪問(介入開始)[実施済み](6月1日)(訪問看護)' in text
+    assert 'その他(退院前カンファレンス)[取消](7月1日)' in text
 
 
 def test_patient_context_rows_use_verified_evidence_details_subject_time_and_negation():
@@ -230,3 +230,32 @@ def test_reported_lab_date_without_sampling_date_is_not_measurement_time():
                   'evidence': '11月29日に報告された採血結果。CRP 5.2mg/dL。'}]},
         body='11月29日に報告された採血結果。CRP 5.2mg/dL。')
     assert '測定時期' not in '\n'.join(post_summary.render_post_summary(frame))
+
+
+
+def test_medication_fields_preserve_form_timing_days_and_period():
+    body = '合成薬A 5mgを朝食後に7日分。錠剤です。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'meds': [{'name': '合成薬A', 'dose': '5mg', 'action': 'start', 'status': 'planned',
+                  'subject': 'patient', 'form': '錠剤', 'timing': '朝食後', 'days': '7日分',
+                  'period': '7日間', 'evidence': '合成薬A 5mgを朝食後に7日分。'}]}, body=body)
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '錠剤' in text and '朝食後' in text and '7日分' in text and '7日間' in text
+
+
+def test_sender_attribution_and_duplicate_detail_evidence_are_normalized():
+    body = '家族からの連絡。昨夜は4時間程度眠れたそうです。食形態は刻み食。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'patient_context': [
+            {'category': 'living', 'text': '昨夜は4時間程度眠れたそうです。', 'subject': 'patient',
+             'evidence': '昨夜は4時間程度眠れたそうです。'},
+            {'category': 'nutrition', 'text': '食形態は刻み食。', 'subject': 'patient',
+             'evidence': '食形態は刻み食。',
+             'details': [{'key': 'food_texture', 'value': '刻み食', 'evidence': '食形態は刻み食。'}]},
+        ]}, body=body, sender='訪問看護師')
+    rows = [row for group in frame.groups for row in group.rows if row.kind == 'patient_context']
+    living = next(row for row in rows if row.fields['category'] == 'living')
+    nutrition = next(row for row in rows if row.fields['category'] == 'nutrition')
+    assert living.attribution == {'directness': 'hearsay', 'observer': '訪問看護師', 'instructor': None}
+    assert nutrition.attribution['directness'] == 'direct'
+    assert len(nutrition.evidence_refs) == 1

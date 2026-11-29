@@ -229,3 +229,53 @@ def test_frozen_gold_validation_rejects_unanchored_or_untyped_claims(change):
     change(case)
     with pytest.raises(ValueError):
         bench.validate_case(case)
+
+
+_PRODUCER_SPEC = importlib.util.spec_from_file_location(
+    "post_summary_producer", Path(__file__).resolve().parents[3] / "scripts" / "evaluation" / "post_summary_producer.py")
+producer = importlib.util.module_from_spec(_PRODUCER_SPEC)
+_PRODUCER_SPEC.loader.exec_module(producer)
+
+
+def test_producer_normalizes_validated_rows_with_source_offsets_and_safe_status():
+    body = '本日CRP 5.2mg/dL高値。'
+    extraction = {'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'flag': 'high',
+                            'measured_on': '本日', 'status': 'current', 'evidence': '本日CRP 5.2mg/dL高値。'}]}
+    claims = producer.claims_from_documents({}, extraction, body)
+    assert len(claims) == 1
+    normalized = bench.normalize_claim(claims[0])
+    assert normalized['domain'] == 'vitals_measurement_labs'
+    assert normalized['kind'] == 'lab'
+    assert normalized['state'] == {'status': 'current', 'negated': False, 'condition': None}
+    assert normalized['verification'] == 'confirmed'
+    assert normalized['evidence_refs'][0]['quote'] == body
+    assert body[normalized['evidence_refs'][0]['start']:normalized['evidence_refs'][0]['end']] == body
+
+
+def test_producer_separates_extraction_validation_and_display_fallback():
+    case = {'id': 'synthetic-case', 'body': '本日CRP 5.2mg/dL高値。', 'claims': [
+        {'id': 'c1', 'domain': 'vitals_measurement_labs', 'kind': 'lab',
+         'fields': {'name': 'CRP', 'value': '5.2'}, 'subject': 'patient', 'time': '本日',
+         'state': {'status': 'current', 'negated': False, 'condition': None},
+         'attribution': {'directness': 'direct', 'observer': None, 'instructor': None},
+         'evidence_refs': [{'surface': 'body', 'quote': '本日CRP 5.2mg/dL高値。', 'start': 0, 'end': 20}],
+         'priority': 80, 'surfaces': ['summary']}]}
+    validated = {'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'flag': 'high',
+                           'measured_on': '本日', 'status': 'current', 'evidence': '本日CRP 5.2mg/dL高値。'}]}
+    report = producer.report_from_predictions([case], {'synthetic-case': {'validation': validated}})
+    assert report['stages']['extraction']['synthetic-case'] == []
+    assert len(report['stages']['validation']['synthetic-case']) == 1
+    assert len(report['stages']['display']['synthetic-case']) == 1
+    assert producer.display_claims_from_documents({}, validated, case['body'], legacy_lines=['legacy'], max_chars=3) == []
+
+
+def test_producer_marks_unverified_rows_as_candidates_for_display_scoring():
+    body = 'CRP 5.2mg/dL高値。'
+    extraction = {'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'unverified': True,
+                            'evidence': 'CRP 5.2mg/dL高値。'}]}
+    claims = producer.display_claims_from_documents({}, extraction, body)
+    assert len(claims) == 1
+    assert bench.normalize_claim(claims[0])['verification'] == 'candidate'
+    scored = bench.score_stage([{'id': 'x', 'body': body, 'claims': []}], {'x': claims}, 'display')
+    assert scored['cases'][0]['fp'] == 1
+    assert scored['cases'][0]['false_assertions'] == ['unverified_shown']

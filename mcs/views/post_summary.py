@@ -1,7 +1,7 @@
 """Evidence-oriented intermediate representation for post summaries."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import re
 
@@ -61,6 +61,10 @@ _ROUTE_LABEL = {'oral': '内服', 'topical': '外用', 'injection': '注射', 'i
                 'inhalation': '吸入', 'tube': '経管', 'other': 'その他'}
 _FINDING_LABEL = {'allergy_intolerance': 'アレルギー・不耐', 'adverse_drug_event': '有害事象',
                   'vital_lab': 'バイタル・検査', 'preference': '希望', 'other_observation': '所見'}
+_WORKFLOW_LABEL = {'performed': '実施済み', 'done': '実施済み', 'in_progress': '実施中',
+                   'completed': '完了', 'planned': '予定', 'ordered': '指示済み',
+                   'pending': '未実施', 'considering': '検討中', 'on_hold': '保留',
+                   'cancelled': '取消', 'unknown': '時期・状態不明'}
 _CARE_DETAIL_LABEL = {
     'intervention_start': '介入開始', 'intervention_pause': '介入中断',
     'intervention_resume': '介入再開', 'intervention_end': '介入終了',
@@ -142,11 +146,10 @@ def _refs(body, *quotes):
             continue
         quote = quote.strip()
         span = locate_quote_span(body or '', quote)
-        if span is not None:
-            start, end = span
-            refs.append(EvidenceRef('body', body[start:end], start, end))
-        else:
-            refs.append(EvidenceRef('body', quote))
+        ref = EvidenceRef('body', body[span[0]:span[1]], span[0], span[1]) if span is not None \
+            else EvidenceRef('body', quote)
+        if ref not in refs:
+            refs.append(ref)
     return tuple(refs)
 
 
@@ -279,7 +282,7 @@ def _med_rows(llm, v1, body):
         if item_scope(item, (body, None, 'patient'), str(item['name'])) not in ('patient', 'planned'):
             continue
         verification = 'candidate' if item.get('unverified') else 'confirmed'
-        fields = {key: item[key] for key in ('name', 'dose', 'route', 'freq')
+        fields = {key: item[key] for key in ('name', 'dose', 'route', 'freq', 'form', 'timing', 'days', 'period')
                   if item.get(key) not in (None, '')}
         if item.get('prn') is True:
             fields['prn'] = True
@@ -439,7 +442,7 @@ def _canonical_rows(llm, body):
     return rows
 
 
-def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), selected_facts=None):
+def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), selected_facts=None, sender=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
     if selected_facts is None:
@@ -447,6 +450,19 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), 
     rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, body, selected_facts), *_lab_rows(llm, body),
             *_symptom_rows(llm, v1, body), *_med_rows(llm, v1, body), *_event_rows(llm, v1, body, selected_facts),
             *_plan_rows(v1, body), *_canonical_rows(llm, body), *_patient_context_rows(llm, body)]
+    if isinstance(sender, str) and sender.strip():
+        sender = sender.strip()
+        attributed = []
+        for row in rows:
+            quote = row.evidence_refs[0].quote if row.evidence_refs else ''
+            hearsay = bool(re.search(r'そうです|とのこと|という話|聞いた話|伝聞', quote))
+            attribution = dict(row.attribution)
+            attribution['observer'] = attribution.get('observer') or sender
+            if row.domain == 'request_instruction_progress':
+                attribution['instructor'] = attribution.get('instructor') or sender
+            attribution['directness'] = 'hearsay' if hearsay else 'direct'
+            attributed.append(replace(row, attribution=attribution))
+        rows = attributed
     groups = []
     for key, label, domains in DISPLAY_GROUPS:
         selected = tuple(row for row in rows if row.domain in domains)
@@ -460,10 +476,11 @@ def build_post_summary(db, mid, *, legacy_lines=()):
     v1 = current_message_extract(db, 'extract_v1', mid) or {}
     selected = current_message_facts(db, mid)
     llm = selected or {}
-    row = db.execute('SELECT body_text,body_state FROM messages WHERE message_id=?', (mid,)).fetchone()
+    row = db.execute('SELECT * FROM messages WHERE message_id=?', (mid,)).fetchone()
     body = row['body_text'] if row and row['body_state'] in (None, 'full') else ''
+    sender = ((row['profession'] if 'profession' in row.keys() else None) or (row['sender_name'] if 'sender_name' in row.keys() else None)) if row else None
     return post_summary_from_documents(v1, llm, body=body or '', legacy_lines=legacy_lines,
-                                         selected_facts=selected is not None)
+                                         selected_facts=selected is not None, sender=sender)
 
 
 def _field_text(row):
@@ -525,6 +542,7 @@ def _field_text(row):
             detail.append(_ROUTE_LABEL.get(fields['route'], str(fields['route'])))
         if fields.get('freq'):
             detail.append(str(fields['freq']))
+        detail.extend(str(fields[key]) for key in ('form', 'timing', 'days', 'period') if fields.get(key))
         if fields.get('prn') is True:
             detail.append('頓服')
         if detail:
@@ -534,6 +552,8 @@ def _field_text(row):
         value = str(fields.get('label') or '')
         if fields.get('care_detail'):
             value += f"({_CARE_DETAIL_LABEL.get(fields['care_detail'], fields['care_detail'])})"
+        if fields.get('workflow_status') in _WORKFLOW_LABEL and fields['workflow_status'] != 'unknown':
+            value += f"[{_WORKFLOW_LABEL[fields['workflow_status']]}]"
         if fields.get('date_text'):
             value += f"({fields['date_text']})"
         actor = fields.get('service_actor') or fields.get('actor')
