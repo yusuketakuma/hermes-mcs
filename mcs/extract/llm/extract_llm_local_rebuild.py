@@ -62,6 +62,7 @@ PERMIT_STATES = frozenset({UNAPPROVED, ACTIVE, ADOPTED, PROOF_CHANGED, UNVERIFIE
 # tuple even when extraction inputs change: the test pins it, so the author must keep the
 # previous value here instead of invalidating every already approved rebuild.
 _APPROVED_CONTRACTS = (
+    '32efc630ba6a444c9f8a46eec653dbcc38f9dcc340da96adb1d79eed9ed6e96a',  # v1.3.3
     '1319c85df396a347e8ce623129212b53cfbf71ed91095905a424a8c07c21740b',  # v1.3.2
     '88b7f0dd6ac7a73e1f8185ec19108889592e60f805d41758be3ccb3476653f92',  # v1.3.1
     '5e0fbf99023ecc18e1d005c0d591ab1e6435aa82907da1885c011d263ee862c2',  # v1.3.0
@@ -177,11 +178,22 @@ def _history_proof(ledger, project_id, message_id, stop=()):
         if not rows:
             raise _Excluded('no_history')
         history = db.execute(
-            "SELECT artifact_id,kind,project_id,message_id,model,meta,content,created_at FROM artifacts "
+            "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
             "WHERE kind IN (?,?,?) "
             "AND project_id=? AND message_id IS ? ORDER BY artifact_id",
             (*_USAGE_KINDS, project_id, message_id)).fetchall()
         results, discarded, routes, proven, foreign = {}, set(), {}, [], {}
+        contents = {}
+
+        def content(item):
+            artifact_id = item['artifact_id']
+            if artifact_id not in contents:
+                row = db.execute("SELECT content FROM artifacts WHERE artifact_id=?",
+                                 (artifact_id,)).fetchone()
+                if row is None:
+                    raise _Excluded('receipt_inconsistent')
+                contents[artifact_id] = row['content']
+            return contents[artifact_id]
         try:
             # Every raw usage row is attributed through its own reservation: reextract rows (every
             # model, unit key, piece and repair) form the proof; rows that link to another route's
@@ -241,7 +253,7 @@ def _history_proof(ledger, project_id, message_id, stop=()):
                 if not (settled and result.get('http_class') == 'http_200'
                         and result.get('usage') is not None and result.get('error_kind') is None):
                     raise _Excluded('not_success')
-                raw = result_row['content']
+                raw = content(result_row)
                 answer = strict_json(raw) if isinstance(raw, str) else None
                 if type(answer) is not dict:
                     raise _Excluded('receipt_inconsistent')
@@ -259,7 +271,7 @@ def _history_proof(ledger, project_id, message_id, stop=()):
             raise
         except (cloud_policy.AnthropicError, ArithmeticError, ValueError, TypeError, KeyError, RecursionError):
             raise _Excluded('receipt_inconsistent') from None
-        digest = payload_hash([[item['artifact_id'], item['kind'], item['model'], item['meta'], item['content']]
+        digest = payload_hash([[item['artifact_id'], item['kind'], item['model'], item['meta'], content(item)]
                                for item in sorted(proven, key=lambda item: item['artifact_id'])])
     return digest
 

@@ -30,6 +30,12 @@ READ_BYTES = 16 * 1024 * 1024
 # never borrowed from another phase.
 TALLY_READ_ROWS = 200000
 TALLY_READ_BYTES = 640 * 1024 * 1024
+# The local-rebuild history phase re-reads only candidate messages, but their retained
+# cloud answers can be large. Keep it separately finite at the same operating capacity as
+# the tally; it never borrows the tally phase's counters, and the shared small CLI budget
+# is not silently stretched.
+REBUILD_HISTORY_READ_ROWS = 200000
+REBUILD_HISTORY_READ_BYTES = 640 * 1024 * 1024
 # The patient-context reset preview reads this route's retained accounting once and the month's
 # accounting of every route once (the usage report), so twice the tally phase. Same kind of
 # operating capacity; its values may also exceed the observation reader's 2 MiB length cap.
@@ -896,8 +902,10 @@ def command(args):
                         tally_budget.append(db.row_factory.budget)
                         yield
                 try:
-                    result = local_rebuild.preview(SimpleNamespace(db=db), limit=args.limit, after=args.after,
-                                                   stop=(_ReaderLimit,), tally_reader=tally_reader)
+                    with _reader_phase(db, rows=REBUILD_HISTORY_READ_ROWS, size=REBUILD_HISTORY_READ_BYTES,
+                                       reason="local_rebuild_history_budget_exceeded"):
+                        result = local_rebuild.preview(SimpleNamespace(db=db), limit=args.limit, after=args.after,
+                                                       stop=(_ReaderLimit,), tally_reader=tally_reader)
                 finally:
                     stopped = getattr(db.row_factory, 'stop_reason', None)
                 # the tally phase's measured use against its own limits (counts only)
@@ -905,7 +913,8 @@ def command(args):
                                          'rows_limit': TALLY_READ_ROWS, 'bytes_limit': TALLY_READ_BYTES}
                                         if tally_budget else None)
                 result['stop_reason'] = stopped if stopped in (
-                    'read_deadline', 'observation_budget_exceeded', 'tally_budget_exceeded') else (
+                    'read_deadline', 'observation_budget_exceeded', 'tally_budget_exceeded',
+                    'local_rebuild_history_budget_exceeded') else (
                     None if result['state'] != 'partial' else 'read_interrupted')
             if args.out is not None and result["plan"] is not None:
                 from safe_io import atomic_write
