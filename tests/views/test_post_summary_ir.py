@@ -107,3 +107,43 @@ def test_default_structured_summary_is_unchanged_when_ir_exists(tmp_path):
         assert structured_view.structured_lines(store.db, 1, grouped=True) == ['バイタル・測定: 体温 37.1℃']
     finally:
         store.close()
+
+
+def test_grouped_rows_preserve_dose_uncertainty_prn_symptom_resolution_and_lab_time():
+    body = 'アムロジピン錠5mgを必要時。発熱は消失。昨日CRP 5.2mg/dL高値。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'meds': [{'name': 'アムロジピン錠5mg', 'dose': '5mg', 'prn': True,
+                  'evidence': 'アムロジピン錠5mgを必要時'}],
+        'symptoms': [{'text': '発熱', 'status': 'resolved', 'evidence': '発熱は消失'}],
+        'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'flag': 'high',
+                  'measured_on': '昨日', 'status': 'past', 'evidence': '昨日CRP 5.2mg/dL高値'}],
+    }, body=body)
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert 'アムロジピン錠5mg（用量要確認: 5mg）（頓服）' in text
+    assert '発熱(消失)' in text
+    assert 'CRP 5.2mg/dL(高)(測定時期:昨日)(過去の報告)' in text
+
+
+def test_canonical_findings_preserve_polarity_certainty_time_and_evidence():
+    frame = post_summary.post_summary_from_documents({}, {
+        'canonical_facts': [{
+            'fact_id': 'f1', 'kind': 'other_observation', 'statement': '胸痛',
+            'polarity': 'negated', 'epistemic': 'reported', 'event_time': '昨夜',
+            'evidence_quote': '胸痛はない'}]}, body='胸痛はない。')
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '所見｜（極性:negated、確度:reported、時点:昨夜）胸痛（根拠:胸痛はない）' in text
+
+
+def test_grouped_structured_summary_preserves_free_text_above_detail_rows(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','体温は37.1℃')")
+        content = {'summary': '自由文概要', 'points': ['自由文要点'], 'vitals': {'bt': 37.1}}
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        assert structured_view.structured_lines(store.db, 1, grouped=True) == [
+            '自由文概要', '要点: 自由文要点', 'バイタル・測定: 体温 37.1℃']
+    finally:
+        store.close()

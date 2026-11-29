@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 
+import clinical_values
 from clinical_display import item_scope, scoped_vitals
 from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
-from mcs_util import locate_quote_span
+from mcs_util import locate_quote_span, search_fold
 
 
 DISPLAY_GROUPS = (
@@ -50,6 +52,16 @@ _VITAL_UNIT = {'bt': '℃', 'hr': '回/分', 'rr': '回/分', 'spo2': '%', 'bs':
                'sbp': 'mmHg', 'dbp': 'mmHg'}
 _RX_LABEL = {'start': '開始', 'stop': '中止', 'change': '変更', 'none': '変更なし',
              'no_change': '変更なし', 'increase': '増量', 'decrease': '減量'}
+_SEVERITY_LABEL = {'mild': '軽度', 'moderate': '中等度', 'severe': '重度'}
+_LAB_FLAG_LABEL = {'high': '高', 'low': '低'}
+_TIME_SCOPE_LABEL = {'past': '過去の報告', 'planned': '予定', 'conditional': '条件・可能性の記載'}
+_ROUTE_LABEL = {'oral': '内服', 'topical': '外用', 'injection': '注射', 'infusion': '点滴',
+                'inhalation': '吸入', 'tube': '経管', 'other': 'その他'}
+_FINDING_LABEL = {'allergy_intolerance': 'アレルギー・不耐', 'adverse_drug_event': '有害事象',
+                  'vital_lab': 'バイタル・検査', 'preference': '希望', 'other_observation': '所見'}
+_FACT_ATTRIBUTE_LABELS = (('quantity', '量'), ('polarity', '極性'), ('epistemic', '確度'),
+                          ('workflow_status', '状態'), ('action', '行為'), ('valid_time', '有効時点'),
+                          ('actor', '記録者'))
 
 
 @dataclass(frozen=True)
@@ -167,15 +179,19 @@ def _lab_rows(llm, body):
             continue
         scope = item_scope(item, (body, None, 'patient'), item['name'])
         subject = item.get('subject') or (scope if scope in ('family', 'other', 'unknown') else 'patient')
-        contextual = subject in ('family', 'other') or item.get('status') == 'planned' or bool(item.get('condition'))
+        status = item.get('status') or (scope if scope in _TIME_SCOPE_LABEL else None)
+        contextual = (subject in ('family', 'other') or status in ('planned', 'conditional')
+                      or scope not in ('patient', 'past') or bool(item.get('condition')))
         verification = 'candidate' if item.get('unverified') or contextual else 'confirmed'
         fields = {'name': item['name'], 'value': item['value']}
         if isinstance(item.get('unit'), str) and item['unit']:
             fields['unit'] = item['unit']
+        if item.get('flag') in _LAB_FLAG_LABEL:
+            fields['flag'] = item['flag']
         rows.append(_row(index, 'vitals_measurement_labs', 'lab', fields, body,
                          (item.get('evidence'), item['name']), subject=subject,
                          time=item.get('measured_on'),
-                         state=_state(item.get('status'), False, item.get('condition'), verification),
+                         state=_state(status, False, item.get('condition'), verification),
                          priority=80))
     return rows
 
@@ -204,6 +220,23 @@ def _symptom_rows(llm, v1, body):
     return rows
 
 
+def _medication_display(item, body):
+    """Medication name and dose wording shared with the legacy summary."""
+    name, dose = str(item['name']), item.get('dose')
+    if not isinstance(dose, str) or not dose.strip():
+        return name + (f' {dose}' if dose else '')
+    span = item.get('evidence_span')
+    if isinstance(item.get('span'), dict):
+        span = [item['span'].get('start'), item['span'].get('end')]
+    if clinical_values.medication_source_dose_unrecorded(
+            body, name, evidence=item.get('evidence'), evidence_span=span):
+        return f'{name}（用量要確認: {dose}）'
+    folded_name, folded_dose = search_fold(name), search_fold(dose)
+    if not re.search(r'(?<![0-9.])' + re.escape(folded_dose) + r'(?![0-9.a-z])', folded_name):
+        return f'{name} {dose}'
+    return f'{name}（用量要確認: {dose}）'
+
+
 def _med_rows(llm, v1, body):
     rows = []
     for index, item in enumerate(_items(llm, 'meds')):
@@ -214,6 +247,9 @@ def _med_rows(llm, v1, body):
         verification = 'candidate' if item.get('unverified') else 'confirmed'
         fields = {key: item[key] for key in ('name', 'dose', 'route', 'freq')
                   if item.get(key) not in (None, '')}
+        if item.get('prn') is True:
+            fields['prn'] = True
+        fields['display_name'] = _medication_display(item, body)
         action = item.get('action') if isinstance(item.get('action'), str) else 'none'
         if action in _RX_LABEL:
             fields['action'] = action
@@ -280,10 +316,24 @@ def _canonical_rows(llm, body):
         statement, fid = fact.get('statement'), fact.get('fact_id')
         if not isinstance(statement, str) or not statement.strip() or not isinstance(fid, str) or not fid:
             continue
-        state = _state(fact.get('workflow_status'), fact.get('polarity') == 'negated', None)
+        scope = item_scope({'evidence': fact.get('evidence_quote')}, (body, None, 'patient'), statement)
+        scoped_subject = scope if scope in ('family', 'other', 'unknown') else 'patient'
+        fields = {'statement': statement.strip(), 'finding_label': _FINDING_LABEL[fact['kind']]}
+        if isinstance(fact.get('subject'), str) and fact['subject'].strip():
+            fields['subject_text'] = fact['subject'].strip()
+        elif scoped_subject != 'patient':
+            fields['subject_text'] = {'family': '家族', 'other': '本人以外', 'unknown': '未確認'}[scoped_subject]
+        for key, _label_text in _FACT_ATTRIBUTE_LABELS:
+            if isinstance(fact.get(key), str) and fact[key] not in ('', 'unknown'):
+                fields[key] = fact[key]
+        if isinstance(fact.get('event_time'), str) and fact['event_time'].strip():
+            fields['event_time'] = fact['event_time'].strip()
+        temporal_scope = scope if scope in _TIME_SCOPE_LABEL else None
+        state = _state(fact.get('workflow_status') or temporal_scope,
+                       fact.get('polarity') == 'negated', None)
         rows.append(_row(index, _CANONICAL_DOMAIN[fact['kind']], fact['kind'],
-                         {'statement': statement.strip()}, body, (fact.get('evidence_quote') or statement,),
-                         subject=fact.get('subject') or 'patient', time=fact.get('event_time'),
+                         fields, body, (fact.get('evidence_quote') or statement,),
+                         subject=scoped_subject, time=fact.get('event_time'),
                          state=state, priority=65, row_id=fid))
     return rows
 
@@ -334,9 +384,28 @@ def _field_text(row):
         value = f"{fields.get('name')} {fields.get('value')}"
         if fields.get('unit'):
             value += str(fields['unit'])
+        if fields.get('flag') in _LAB_FLAG_LABEL:
+            value += f"({_LAB_FLAG_LABEL[fields['flag']]})"
+        if row.time:
+            value += f'(測定時期:{row.time})'
+        if row.state.get('status') in _TIME_SCOPE_LABEL:
+            value += f"({_TIME_SCOPE_LABEL[row.state['status']]})"
         return value
     if row.kind == 'symptom':
-        return str(fields.get('text') or '') + ('なし' if row.state.get('negated') else '')
+        value = str(fields.get('text') or '')
+        detail = []
+        if fields.get('severity') in _SEVERITY_LABEL:
+            detail.append(_SEVERITY_LABEL[fields['severity']])
+        detail.extend(str(fields[key]) for key in ('onset', 'duration') if fields.get(key))
+        if detail:
+            value += '(' + '・'.join(detail) + ')'
+        if row.state.get('negated'):
+            value += 'なし'
+        elif row.state.get('status') == 'resolved':
+            value += '(消失)'
+        elif row.state.get('status') == 'past':
+            value += '(過去)'
+        return value
     if row.kind == 'medication_action':
         return str(fields.get('text') or '')
     if row.kind == 'medication_period':
@@ -344,9 +413,7 @@ def _field_text(row):
     if row.kind == 'appointment':
         return f"次回予定: {fields.get('date')}"
     if row.kind == 'medication':
-        value = str(fields.get('name') or '')
-        if fields.get('dose'):
-            value += f" {fields['dose']}"
+        value = str(fields.get('display_name') or fields.get('name') or '')
         action = _RX_LABEL.get(fields.get('action'))
         if action and action != '変更なし':
             value += f"[{action}]"
@@ -354,14 +421,30 @@ def _field_text(row):
             value += '[予定]'
         detail = []
         if fields.get('route'):
-            detail.append(str(fields['route']))
+            detail.append(_ROUTE_LABEL.get(fields['route'], str(fields['route'])))
         if fields.get('freq'):
             detail.append(str(fields['freq']))
+        if fields.get('prn') is True:
+            detail.append('頓服')
         if detail:
             value += '（' + '・'.join(detail) + '）'
         return value
     if row.kind == 'event':
         return str(fields.get('label') or '')
+    if fields.get('finding_label'):
+        attrs = []
+        if fields.get('subject_text'):
+            attrs.append('対象:' + str(fields['subject_text']))
+        attrs.extend(f'{label}:{fields[key]}' for key, label in _FACT_ATTRIBUTE_LABELS if fields.get(key))
+        if fields.get('event_time'):
+            attrs.append('時点:' + str(fields['event_time']))
+        if row.state.get('status') in _TIME_SCOPE_LABEL and not fields.get('workflow_status'):
+            attrs.append('原文:' + _TIME_SCOPE_LABEL[row.state['status']])
+        qualifier = f"（{'、'.join(attrs)}）" if attrs else ''
+        value = f"{fields['finding_label']}｜{qualifier}{fields.get('statement') or ''}"
+        if row.evidence_refs and row.evidence_refs[0].quote and row.evidence_refs[0].quote != fields.get('statement'):
+            value += f"（根拠:{row.evidence_refs[0].quote}）"
+        return value
     return str(fields.get('statement') or '')
 
 

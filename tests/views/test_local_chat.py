@@ -16,6 +16,7 @@ import mcs_local_chat as chat
 import mcs_view
 from patient_context import extract_context
 from inference_version import CURRENT_VERSION, VERSION_KEY
+from semantic_projection import PROJECTION_VERSION
 
 
 @pytest.fixture
@@ -29,10 +30,13 @@ def snapshot(tmp_path):
             for mid in range(1, 124):
                 pid = 2 if mid == 123 else 1
                 parent = 1 if 61 <= mid <= 115 else None
+                body = f'合成記録 {mid} ﾛｷｿﾆﾝ <script>alert(1)</script>'
+                if mid == 2:
+                    body += '\nSpO2 85%'
                 store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,"
                                  "profession,organization,posted_at_ts,body_text,body_state,content_hash,reply_count) "
                                  "VALUES(?,?,?,7,'合成 看護師','看護師','合成事業所',?,?,'full',?,?)",
-                                 (mid, pid, parent, mid // 2, f'合成記録 {mid} ﾛｷｿﾆﾝ <script>alert(1)</script>', f'{mid:064x}', 55 if mid == 1 else 0))
+                                 (mid, pid, parent, mid // 2, body, f'{mid:064x}', 55 if mid == 1 else 0))
             store.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=122")
             store.db.execute("UPDATE messages SET posted_at_ts=NULL WHERE message_id=121")
             store.db.execute("INSERT INTO attachments(message_id,name,state,url,local_path,error) VALUES"
@@ -40,10 +44,26 @@ def snapshot(tmp_path):
                              "(122,'削除済み資料.pdf','failed',NULL,NULL,'download_failed')")
             for mid, pid in ((1, 1), (122, 1), (123, 2)):
                 body = f"病名: 合成疾患{mid}\n合成記録 {mid} ﾛｷｿﾆﾝ <script>alert(1)</script>"
+                if mid == 1:
+                    body += "\n体温は37.1℃。看護師へ連絡。"
+                elif mid == 2:
+                    body += "\nSpO2 85%"
                 store.db.execute("UPDATE messages SET body_text=? WHERE message_id=?", (body, mid))
                 store.artifact_add_tx("extract_v1", json.dumps({"patient_context": extract_context(body)}),
                                       project_id=pid, message_id=mid,
                                       meta={"hash": f"{mid:064x}", VERSION_KEY: CURRENT_VERSION})
+            store.artifact_add_tx("canonical_projection", json.dumps({
+                "summary": "自由文概要",
+                "requests": [{"to": "看護師", "action": "連絡", "evidence": "看護師へ連絡"}],
+                "vitals": {"bt": 37.1}}),
+                project_id=1, message_id=1,
+                meta={"hash": f"{1:064x}", "projection_version": PROJECTION_VERSION,
+                      VERSION_KEY: CURRENT_VERSION})
+            store.artifact_add_tx("canonical_projection", json.dumps({
+                "vitals": {"spo2": 85}, "vital_flags": [{"key": "spo2", "value": 85}]}),
+                project_id=1, message_id=2,
+                meta={"hash": f"{2:064x}", "projection_version": PROJECTION_VERSION,
+                      VERSION_KEY: CURRENT_VERSION})
         yield ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
     finally:
         store.close()
@@ -118,6 +138,16 @@ def test_shared_summary_and_stamp_projection(snapshot, monkeypatch):
     assert result["summary_lines"] == ["合成要約 1"]
     assert result["stamp_line"] == "スタンプ 未取得"
     assert result["profession"] == "看護師"
+
+
+
+
+def test_local_chat_read_route_uses_grouped_summary_and_legacy_fallback(snapshot):
+    grouped = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
+    assert grouped == ["自由文概要", "依頼・指示: 看護師へ連絡", "バイタル・測定: 体温 37.1℃"]
+    fallback = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
+    assert any(line.startswith("閾値超過の測定値") for line in fallback)
+    assert not any(line.startswith("バイタル・測定:") for line in fallback)
 
 
 def test_cursor_binds_query_patient_and_generation(snapshot):
