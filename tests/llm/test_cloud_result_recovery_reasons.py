@@ -74,7 +74,6 @@ def _damage(ledger, damage):
     ('missing_discarded', 'cloud_result_discarded'),
     ('duplicate', 'cloud_receipt_invalid'),
     ('discarded', 'cloud_result_discarded'),
-    ('unsettled', 'cloud_result_unsettled'),
     ('binding_mismatch', 'cloud_receipt_invalid'),
     ('answerless_body', 'cloud_answer_unresolved'),
     ('hash_mismatch', 'cloud_answer_invalid')])
@@ -92,6 +91,20 @@ def test_reachable_failure_refuses_with_a_fixed_reason(paid, capsys, damage, rea
         assert len(calls) == 1 and _history(ledger) == before
     assert _events(capsys) == [{"event": "cloud_history_read_error", "phase": "recover_response",
                               "error_category": "value_error", "error_reason": reason}]
+
+
+def test_answerless_transport_failure_reaches_the_bounded_resend_guard(paid, capsys):
+    path, _cfg, calls, locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        _damage(ledger, 'unsettled')
+        assert _recover(ledger) is None
+        with legacy_cloud_routes():
+            retry = _ask(unit(ledger, owner='restart'))
+        assert retry['text'] == '{"synthetic":"answer"}' and 'reused_response' not in retry
+        assert len(calls) == len(locks) == 2
+    assert _events(capsys) == []
 
 
 def test_saved_answer_recovers_without_new_send(paid):

@@ -1407,9 +1407,11 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                     and result.get('usage') is None):
                 continue  # The failed HTTP result stays charged; this grants no new cloud send.
             if (_never_sent(result, settled) or _confirmed_openai_quota(result, previous['model'])
-                    or _confirmed_anthropic_payment(result, previous['model'])):
-                # Never-sent attempts are free; provider-proven account/payment refusals
-                # reopen only through their explicit human-resume contract.
+                    or _confirmed_anthropic_payment(result, previous['model'])
+                    or (http_class == 'http_429' and result.get('error_kind') == 'rate_limited'
+                        and result.get('usage') is None)):
+                # Never-sent attempts and provider-proven unbilled rate limits are free;
+                # account/payment refusals reopen only through their explicit human-resume contract.
                 continue
             # A confirmed successful result may be deliberately reprocessed
             # with a different selection (model, output bound or effort).
@@ -2318,6 +2320,18 @@ def _confirmed_rejection(result, settled, model):
             or _confirmed_anthropic_payment(result, model))
 
 
+def _answerless_transport_failure(result):
+    """A recorded transport/timeout/5xx failure has no reusable answer.
+
+    Accounting still charges the reserved maximum because the provider may
+    have processed the request.  The immutable failure receipt is final for
+    recovery, though: holding it as unsettled prevents the send guard from
+    applying its bounded retry policy at all.
+    """
+    return (result.get('usage') is None and result.get('http_class') != 'http_200'
+            and result.get('error_kind') in ('transport', 'timeout'))
+
+
 def _saved_answer(answer, metadata, reservation):
     if (not isinstance(answer, dict) or not isinstance(answer.get('text'), str)
             or answer.get('finish_reason') not in ('stop', 'length')):
@@ -2388,6 +2402,9 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
                 raise ValueError(ended)
             result_meta = matches[0][0]
             if not settled or result_meta.get('disposition'):
+                if not result_meta.get('disposition') and _answerless_transport_failure(result_meta):
+                    settled_failure = True
+                    continue
                 raise ValueError('cloud_result_unsettled')
             if (result_meta.get('http_class') != 'http_200'
                     or result_meta.get('error_kind')
