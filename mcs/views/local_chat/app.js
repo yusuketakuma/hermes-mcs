@@ -1085,7 +1085,7 @@ const requestOutcomes = {
   applied: "適用されました",
   rejected: "拒否されました",
   not_processed: "受理（処理待ち）",
-  result_unavailable: "結果不明。再送せず、あとで依頼一覧で確かめてください",
+  result_unavailable: "結果不明（台帳を開けません）",
   unknown: "結果不明",
   queued: "受理（送信待ち）",
 };
@@ -1256,7 +1256,7 @@ async function pollOpsReceipt(commandId, digest, target, attempt) {
       setTimeout(() => pollOpsReceipt(commandId, digest, target, attempt + 1), 4000);
       return;
     }
-    target.textContent = `${requestOutcomes[receipt.outcome] || requestOutcomes.unknown}。あとで一覧で確かめてください。`;
+    target.textContent = `${requestOutcomes[receipt.outcome] || requestOutcomes.unknown}。再送せず、あとで依頼一覧で確かめてください。`;
   } catch {
     target.textContent = `${requestOutcomes.unknown}。あとで一覧で確かめてください。`;
   }
