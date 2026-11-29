@@ -842,7 +842,8 @@ class LedgerCaptureMixin:
                   None if complete is True else (error or "incomplete")))
 
     def attachment_saved(self, attachment_id: int, path: str,
-                         nbytes: int, sha256: str, semantic: bool = False):
+                         nbytes: int, sha256: str, semantic: bool = False,
+                         followup: bool = True):
         with self.db:
             import attachment_ocr
             self.db.execute("UPDATE attachments SET attachment_id=attachment_id WHERE 0")
@@ -872,7 +873,7 @@ class LedgerCaptureMixin:
                 if semantic:
                     self.semantic_seed_tx(row["project_id"], [row["message_id"]],
                                            {"source": "attachment"})
-            if row:
+            if row and followup:
                 attachment_followups.enqueue_downloaded_attachment_followup_tx(
                     self.db, attachment_id, row["project_id"], row["message_id"], now)
 

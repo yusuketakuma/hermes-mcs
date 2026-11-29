@@ -139,7 +139,7 @@ def _protected_prior_current(db, r):
     return ref is None or _resolve_protected_prior_reference(db, r, ref) is not None
 
 
-def _hold_sql(*, human=False, released=False, version=None):
+def _hold_sql(*, human=False, released=False, version=None, include_protected=True):
     """Source-bound private receipts; a fresh human report bypasses automatic holds.
     ``released`` matches the same receipt minted under an older code contract;
     ``version`` changes only the target generation, not the running code's contract."""
@@ -153,7 +153,8 @@ def _hold_sql(*, human=False, released=False, version=None):
         + "ORDER BY p.artifact_id DESC LIMIT 1)")
     reason = ("json_extract(u.content,'$.reason')='human_failed' "
               "AND json_extract(u.content,'$.feedback_id')=h.artifact_id" if human else
-              "json_extract(u.content,'$.reason') IN ('protected_loss','qc_failed')")
+              ("json_extract(u.content,'$.reason') IN ('protected_loss','qc_failed')" if include_protected
+               else "json_extract(u.content,'$.reason')='qc_failed'"))
     return f"""SELECT 1 FROM artifacts u WHERE u.kind='{UPGRADE_KIND}'
         AND u.project_id=m.project_id AND u.message_id=m.message_id
         AND CASE WHEN json_valid(u.content) AND json_valid(u.meta) THEN
@@ -288,7 +289,8 @@ def _has_kind(kind: str, alias: str, project: bool = False) -> str:
             f" AND {alias}.message_id=m.message_id{scope})")
 
 
-def pending_pred(db, *, include_thin: bool = True, version: int | None = None) -> str:
+def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
+                 include_projection: bool = True, include_protected_holds: bool = True) -> str:
     """Shared body-current extraction and quality-retry eligibility.
 
     Evaluated per stored message, so the JSON-heavy subqueries sit behind
@@ -306,13 +308,19 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None) -
     report, held upgrade — is unchanged.
 
     ``version`` reads another extraction generation as the current one
-    (default: the running ``EXTRACT_VERSION``, with an identical string)."""
+    (default: the running ``EXTRACT_VERSION``, with an identical string).
+    ``include_projection=False`` keeps every legacy extraction gate but does
+    not let an already published v4 projection close the row.
+    ``include_protected_holds=False`` likewise ignores only a protected-loss
+    retention hold; adverse human/QC review stays closed. Only an explicit
+    human-approved rebuild uses those variants."""
     version = _generation(version)
     thin = (f"(length(m.body_text) >= {extract_quality._THIN_BODY_MIN}\n"
             f"                 AND EXISTS ({_thin_pending_sql(db, version=version)}))") if include_thin else "0"
+    projection = (f"(NOT {_has_kind(V4_PROJECTION_KIND, 'v0', project=True)}"
+                  f" OR {current_v4_id()} IS NULL)") if include_projection else "1=1"
     return f"""{ELIGIBLE_MESSAGE}
-        AND (NOT {_has_kind(V4_PROJECTION_KIND, 'v0', project=True)}
-             OR {current_v4_id()} IS NULL)
+        AND {projection}
         AND (((NOT EXISTS (SELECT 1 FROM artifacts a
                         WHERE a.kind='{KIND}' AND a.message_id=m.message_id
                           {current_extract_pred()}
@@ -321,7 +329,8 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None) -
                  AND EXISTS ({_qc_flagged_sql(val="1", version=version)}))
              OR {thin})
         AND NOT EXISTS ({_qc_fixed_sql(version=version)})
-        AND (NOT {_has_kind(UPGRADE_KIND, 'u0', project=True)} OR NOT EXISTS ({_hold_sql(version=version)})))
+        AND (NOT {_has_kind(UPGRADE_KIND, 'u0', project=True)}
+             OR NOT EXISTS ({_hold_sql(version=version, include_protected=include_protected_holds)})))
              OR ({_has_kind(EXTRACT_FEEDBACK_KIND, 'h0')}
                  AND EXISTS ({_human_flagged_sql(val="1", version=version)})))"""
 

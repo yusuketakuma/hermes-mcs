@@ -112,7 +112,7 @@ def current_message_read_scope(db):
 
 
 def selected_artifact_proof_valid(db, artifact_id, *, inference_target=CURRENT_VERSION,
-                                  material=False, adverse_review=True):
+                                  material=False, adverse_review=True, allow_partial=False):
     """Check a marked extraction against its exact retained progress witness.
 
     ``material`` is the patient-context adoption contract: unmarked rows are
@@ -161,14 +161,19 @@ def selected_artifact_proof_valid(db, artifact_id, *, inference_target=CURRENT_V
         import extract_llm
         token = _proof_read_active.set(True)
         try:
+            # The partial witness keyword is only passed when requested so
+            # older proof callables (and test doubles) without it still bind.
+            partial_kw = {'allow_partial': True} if allow_partial else {}
             if material:
                 result = extract_llm.material_proof_for_message(
                     db, selected, model=selected['model'], expected_artifact_id=artifact_id,
-                    adverse_review=adverse_review)
+                    adverse_review=adverse_review, **partial_kw)
             else:
                 result = extract_llm.progress_for_message(
-                    db, selected, model=selected['model'], expected_artifact_id=artifact_id)
-            return isinstance(result, dict) and result.get('state') == 'complete'
+                    db, selected, model=selected['model'], expected_artifact_id=artifact_id,
+                    **partial_kw)
+            return (isinstance(result, dict) and (result.get('state') == 'complete'
+                    or allow_partial and result.get('partial_verified') is True))
         finally:
             _proof_read_active.reset(token)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
@@ -930,22 +935,23 @@ def _kind_state(rows, content_hash: str, *, engine_version=None,
 
 
 def _artifact_proof(db, artifact_id, *, material, inference_target=CURRENT_VERSION,
-                    proof_cache=None):
+                    proof_cache=None, allow_partial=False):
     """Run one exact proof, shared by the reads of the same message when a cache is given."""
     if proof_cache is None:
         return selected_artifact_proof_valid(db, artifact_id, inference_target=inference_target,
-                                             material=material)
-    key = (artifact_id, inference_target, material)
+                                             material=material, allow_partial=allow_partial)
+    key = (artifact_id, inference_target, material, allow_partial)
     if key not in proof_cache:
         # An interrupted proof raises before the store and is never memoized.
         proof_cache[key] = selected_artifact_proof_valid(
-            db, artifact_id, inference_target=inference_target, material=material)
+            db, artifact_id, inference_target=inference_target, material=material,
+            allow_partial=allow_partial)
     return proof_cache[key]
 
 
 def extraction_kind_map(art_rows, content_hash, *,
                         inference_target: str = CURRENT_VERSION, db=None,
-                        material: bool = False, proof_cache=None) -> dict:
+                        material: bool = False, proof_cache=None, allow_partial=False) -> dict:
     by_kind: dict = {}
     for kind in EXTRACTION_KINDS:
         kind_rows = [r for r in art_rows if r["kind"] == kind]
@@ -958,11 +964,17 @@ def extraction_kind_map(art_rows, content_hash, *,
         if (db is not None and kind == 'extract_llm' and entry['state'] == 'current'
                 and not _artifact_proof(db, entry['artifact_id'],
                                         inference_target=inference_target,
-                                        material=material, proof_cache=proof_cache)):
+                                        material=material, proof_cache=proof_cache,
+                                        allow_partial=allow_partial)):
             entry.update(state='unknown', artifact_id=None, _proof_unverified=True)
         if st["last_error"]:
             entry["last_error"] = True
         cm = st.get("current_meta") or {}
+        if kind == "extract_llm" and entry.get("state") == "current":
+            import extract_quality
+            partial = extract_quality.completeness_repair_exhausted(cm)
+            if partial is not None:
+                entry["partial"] = partial
         if cm.get("engine_version") is not None:
             # T18: version-pinned readers can tell a v4 PASS row
             # from a legacy current without parsing content
@@ -972,7 +984,8 @@ def extraction_kind_map(art_rows, content_hash, *,
 
 
 
-def _context_inputs(db, message, *, by_kind=None, art_rows=None, material=False):
+def _context_inputs(db, message, *, by_kind=None, art_rows=None, material=False,
+                    allow_partial=False):
     """(art_rows, by_kind, body) for a full-body message, or None when it has no body."""
     if message.get("body_state") not in (None, "full"):
         return None
@@ -986,7 +999,7 @@ def _context_inputs(db, message, *, by_kind=None, art_rows=None, material=False)
              *EXTRACTION_KINDS)).fetchall()
     if by_kind is None:
         by_kind = extraction_kind_map(art_rows, message["content_hash"], db=db,
-                                      material=material)
+                                      material=material, allow_partial=allow_partial)
     body = message.get("body_text")
     if body is None:
         row = db.execute("SELECT body_text FROM messages WHERE project_id=? AND message_id=?",
@@ -1016,10 +1029,10 @@ def _selected_context_documents(art_rows, by_kind):
 
 
 def source_patient_context(db, message, *, by_kind=None, art_rows=None,
-                           material=False):
+                           material=False, allow_partial=False):
     """Read source-bound context independently of canonical extraction precedence."""
     inputs = _context_inputs(db, message, by_kind=by_kind, art_rows=art_rows,
-                             material=material)
+                             material=material, allow_partial=allow_partial)
     if inputs is None:
         return []
     art_rows, by_kind, body = inputs
@@ -1475,7 +1488,8 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
     return result
 
 
-def _derived_summary_proof_valid(db, row, fresh, *, material=False, proof_cache=None):
+def _derived_summary_proof_valid(db, row, fresh, *, material=False, proof_cache=None,
+                                 allow_partial=False):
     content, meta = (loads_dict(row[3]), loads_dict(row[5])) if fresh else (None, None)
     if (not material and isinstance(content, dict) and isinstance(meta, dict)
             and _INTERNAL_PROOF not in content
@@ -1483,11 +1497,12 @@ def _derived_summary_proof_valid(db, row, fresh, *, material=False, proof_cache=
             and "internal_proof_hash" not in meta):
         # The aggregate's newer-marked exclusion already proved this unmarked row.
         return True
-    return _artifact_proof(db, row[1], material=material, proof_cache=proof_cache)
+    return _artifact_proof(db, row[1], material=material, proof_cache=proof_cache,
+                           allow_partial=allow_partial)
 
 
 def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
-                               material=False, proof_cache=None):
+                               material=False, proof_cache=None, allow_partial=False):
     summaries = []
     fresh = False
     if proof_state is not None and proof_state[0] is not None:
@@ -1502,9 +1517,16 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
     for row in sorted(rows, key=lambda row: (row[2], row[1])):
         if row[2] not in ("extract_v1", "extract_llm"):
             continue
-        if row[2] == "extract_llm" and not _derived_summary_proof_valid(
-                db, row, fresh, material=material, proof_cache=proof_cache):
-            continue
+        if row[2] == "extract_llm":
+            meta = loads_dict(row[5]) or {}
+            import extract_quality
+            # A partially accepted extraction never contributes prose: its summary
+            # may mention items the incomplete completeness proof could not confirm.
+            if (allow_partial and not extract_quality.completeness_resolved(meta)
+                    or not _derived_summary_proof_valid(
+                        db, row, fresh, material=material, proof_cache=proof_cache,
+                        allow_partial=allow_partial)):
+                continue
         text = (loads_dict(row[3]) or {}).get("summary")
         if not isinstance(text, str) or not text.strip():
             continue
@@ -1532,7 +1554,7 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
 
 
 def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
-                            material=True):
+                            material=True, allow_partial=None):
     """Read original records with current derived summaries as supplemental inputs.
 
     ``material`` (default) applies the adoption proof: an exact selected
@@ -1540,6 +1562,7 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
     ``material=False`` checks marked rows against the progress-complete
     witness and accepts unmarked rows without a proof."""
     from patient_context import context_items, extract_context, project_context_items
+    allow_partial = material if allow_partial is None else bool(allow_partial)
     extractions = {}
     seen = set()
     try:
@@ -1583,7 +1606,8 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         derived, derived_sig = _context_derived_summaries(db, message, rows, cfg,
                                                           proof_state=proof_state,
                                                           material=material,
-                                                          proof_cache=proof_cache)
+                                                          proof_cache=proof_cache,
+                                                          allow_partial=allow_partial)
         message["derived_summaries"] = derived if hydrate else []
         message["derived_summary_sig"] = derived_sig
         message["derived_summary_chars"] = sum(len(summary["text"]) for summary in derived)
@@ -1591,7 +1615,8 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         by_kind, documents = None, [None, None, None]
         if message.get("body_state") in (None, "full") and (message.get("body_length") or 0) > 0:
             by_kind = extraction_kind_map(art_rows, message["content_hash"], db=db,
-                                          material=material, proof_cache=proof_cache)
+                                          material=material, proof_cache=proof_cache,
+                                          allow_partial=allow_partial)
             documents = _selected_context_documents(art_rows, by_kind)
         # The stored items the scan input is derived from; the body is bound by
         # content_hash and the derivation code by the contract's context version,
@@ -1599,14 +1624,16 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         message["extraction_sig"] = context_items_signature(
             [(document or {}).get("patient_context") for document in documents])
         items = source_patient_context(db, message, by_kind=by_kind, art_rows=art_rows,
-                                       material=material) if hydrate and by_kind is not None else []
+                                       material=material, allow_partial=allow_partial) if hydrate and by_kind is not None else []
         source = {key: message.get(key) for key in
                   ("project_id", "message_id", "content_hash", "posted_at_ts")}
         items = project_context_items(items, "detail", source)
         # Explicit headings remain usable before the ordinary extractor runs.
         items = context_items({"patient_context": items + (extract_context(message.get("body_text")) if hydrate else [])},
                               message.get("body_text"))
+        extraction_partial = (by_kind or {}).get("extract_llm", {}).get("partial")
         yield {**message, "source": "chat", "items": items,
+               **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
                "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
     if cfg is None or (isinstance(cfg.get("attachment_ocr"), dict) and cfg["attachment_ocr"].get("enabled") is True):
         yield from attachment_ocr_sources(db, pid, mid=mid, hydrate=hydrate, cfg=cfg)

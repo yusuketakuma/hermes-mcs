@@ -1,0 +1,17 @@
+{
+  "category": "security",
+  "title": "遠隔接続をserve経由と証明できるUnix socketに変更",
+  "summary": "常駐する訪問薬剤管理画面はTCPのloopback待受けをやめ、所有者だけのUnix socketで待ち受けます。Tailscaleのrootデーモンからの接続だけをtailnet経由と認めるため、同じMacの別プロセスがTailscaleのログイン名を偽っても職員として使えません。`mcs setup remote --off` はこの機能が公開したUnix socketと旧版のTCP公開だけを個別に止め、無関係のserve設定を消さなくなりました。",
+  "upgrade": "遠隔接続を使っているMacでは、更新後に `sudo -v` で管理者権限を確認してから `mcs setup remote` を実行し直してください（Unix socketの公開にはrootで動くTailscaleデーモンへの操作が必要で、コマンドは認証を促さない `sudo -n` で試行します）。v1.3.2までの `--port` 指定と手動のTCP公開は使えません。",
+  "details": [
+    "Tailscale Serveは受け取った識別ヘッダを除去して正しい値を付けますが、TCPで直接接続されるとその処理を通りません。Unix socketでは接続相手の実効UIDを確認し、rootのTailscaleデーモンだけに職員識別を許します。",
+    "同じ利用者のプロセスがsocketに直接接続できる場合でも、セットアップ確認用の固定応答以外には進めません。root権限を持つプロセスは従来どおりMac全体を制御できるため、この対策の境界外です。",
+    "公開を止める処理は、現在のroot公開がMCSのtargetと一致することを確かめてから個別にoffにします。`tailscale serve reset` は使いません。",
+    "off の実行後は serve status を読み直し、公開が実際に消えたことを確認できた場合だけ停止済みとします。CLIが成功を返しても公開が残る、または状態を読めない場合は、設定を保持したまま失敗として報告します。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

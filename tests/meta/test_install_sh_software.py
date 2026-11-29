@@ -67,12 +67,48 @@ def test_checkout_with_venv_missing_python_is_rebuilt(tmp_path):
     venv = hermes_home / "hermes-agent" / "venv"
     (venv / "bin").mkdir(parents=True)
     (hermes_home / "hermes-agent" / ".git").mkdir()
+    (hermes_home / "hermes-agent" / "pyproject.toml").write_text(
+        '[project]\nrequires-python = ">=3.9"\n')
     shutil.copy(stub_root / "venv-hermes", venv / "bin" / "hermes")
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
     assert "Python 3.14 が使用できない" in r.stderr
     assert os.access(venv / "bin" / "python", os.X_OK)
     assert any(c.startswith("uv pip install") for c in _calls(stub_root))
+
+
+def test_interrupted_venv_creation_resumes_only_with_installer_proof(tmp_path):
+    """A uv failure after a partial venv can resume through the installer's token,
+    even when the conflict inventory is unknown; a foreign partial venv cannot."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    failed = _run({**env, "STUB_FAIL_VENV_AFTER_CREATE": "1"}, hermes_home)
+    assert failed.returncode == 1 and "uv による Python 環境の作成に失敗" in failed.stderr
+    venv = hermes_home / "hermes-agent" / "venv"
+    assert (venv / ".mcs-venv-install-token").is_file()
+    assert (hermes_home / ".hermes-agent.venv-install-in-progress").is_file()
+    unknown = _run({**env, "STUB_FRESH_WORKERS_STATE": "unknown"}, hermes_home)
+    # The installer proof carries the venv rebuild past the early inventory;
+    # the later pre-config inventory still fails closed while it is unknown.
+    assert unknown.returncode == 1 and "競合の有無を確認できません" in unknown.stderr
+    assert "Hermes 用 Python 環境" in unknown.stdout
+    retried = _run(env, hermes_home)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert not (hermes_home / ".hermes-agent.venv-install-in-progress").exists()
+    assert not (venv / ".mcs-venv-install-token").exists()
+
+
+def test_foreign_broken_venv_stops_when_inventory_is_unknown(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    venv = hermes_home / "hermes-agent" / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (hermes_home / "hermes-agent" / ".git").mkdir()
+    (hermes_home / "hermes-agent" / "pyproject.toml").write_text(
+        '[project]\nrequires-python = ">=3.9"\n')
+    r = _run({**env, "STUB_FRESH_WORKERS_STATE": "unknown"}, hermes_home)
+    assert r.returncode == 1
+    assert "競合の有無を確認できません" in r.stderr
+    assert venv.exists() and not (hermes_home / "hermes-agent" / "venv.pre-python314").exists()
+    assert not (hermes_home / ".hermes-agent.venv-install-in-progress").exists()
 
 
 def test_fresh_pip_failure_resumes_first_install_on_rerun(tmp_path):
@@ -249,7 +285,9 @@ def test_unreadable_head_is_fatal(tmp_path):
     (hermes_home / "hermes-agent" / ".git").mkdir(parents=True)
     r = _run({**env, "STUB_FAIL_REVPARSE": "1"}, hermes_home)
     assert r.returncode == 1
-    assert "現在の版（HEAD）を読み取れません" in r.stderr
+    # install-time preflight reports the unreadable HEAD before any stage runs
+    assert "現在の版（HEAD）を読み取れません" in r.stdout
+    assert "事前確認で導入を妨げる問題" in r.stderr
 
 
 def test_shim_symlink_is_replaced_not_written_through(tmp_path):

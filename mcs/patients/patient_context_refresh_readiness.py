@@ -761,7 +761,7 @@ def _cloud_extraction_ready(db, pid, cfg, *, deadline=None):
         return False
 
 
-def _raw_extraction_current(db, row, cfg):
+def _raw_extraction_current(db, row, cfg, *, allow_partial=False):
     """Check the stored post extraction against its source and actual backend."""
     import extract_llm
     candidate = dict(row)
@@ -786,7 +786,9 @@ def _raw_extraction_current(db, row, cfg):
     if cloud is not None:
         candidate["_provider_contract"] = cloud
         model = cloud["model"]
-    return extract_llm.progress_for_message(db, candidate, model=model)["state"] == "complete", meta
+    progress = extract_llm.progress_for_message(db, candidate, model=model, allow_partial=allow_partial)
+    return (progress["state"] == "complete"
+            or allow_partial and progress.get("partial_verified") is True), meta
 
 
 def _extraction_qc_ready(db, pid, policy, *, deadline=None, message_id=None, message_ids=None, observed_out=None):
@@ -886,7 +888,7 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
             " FROM messages m WHERE m.message_id=?", (mid,)).fetchone()
         if selected is None or selected['artifact_id'] is None:
             return False
-        if not selected_artifact_proof_valid(db, selected['artifact_id'], material=True):
+        if not selected_artifact_proof_valid(db, selected['artifact_id'], material=True, allow_partial=True):
             return False
         if not consumed:
             return True
@@ -910,7 +912,7 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
             db, semantic_policy.KIND_AUDIT, mid, bundle['source_fingerprint'], policy_fp) is None
             or semantic_store.local_redo_pending(db, mid, bundle['source_fingerprint'], policy_fp))
     if not consumed:
-        return _raw_extraction_current(db, row, cfg)[0]
+        return _raw_extraction_current(db, row, cfg, allow_partial=True)[0]
     return semantic_store.reprocess_target_state(ledger, row, policy, cfg=cfg,
         **({'deadline': deadline} if policy['summary_mode'] == 'off' and policy['loop_mode'] != 'off' else {})) in ('current', 'current_skipped')
 

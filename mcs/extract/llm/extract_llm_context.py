@@ -2,6 +2,7 @@
 from datetime import datetime
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -43,6 +44,10 @@ from extract_llm_source_contract import (
     _owns_current_source,
 )
 
+def _timestamp_order(value) -> float:
+    return float(value) if type(value) in (int, float) and math.isfinite(value) else 0.0
+
+
 def thread_context_lines(rows, root_id: int, budget: int = _CTX_TOTAL_MAX) -> list[str]:
     """Select + format context lines from earlier-than-target thread
     member mappings (keys: message_id, body_text, posted_at_ts, who).
@@ -57,7 +62,7 @@ def thread_context_lines(rows, root_id: int, budget: int = _CTX_TOTAL_MAX) -> li
                     None)
     replies = sorted(
         (x for x in rows if x["message_id"] != root_id),
-        key=lambda x: (x["posted_at_ts"] or 0, x["message_id"]),
+        key=lambda x: (_timestamp_order(x["posted_at_ts"]), x["message_id"]),
         reverse=True)[:3]
     parts, used = [], 0
     for row in ([root_row] if root_row else []) + replies:
@@ -67,7 +72,7 @@ def thread_context_lines(rows, root_id: int, budget: int = _CTX_TOTAL_MAX) -> li
         cost = len(line) + (1 if parts else 0)
         if used + cost > budget:
             continue
-        parts.append((row["posted_at_ts"] or 0,
+        parts.append((_timestamp_order(row["posted_at_ts"]),
                       row["message_id"], line))
         used += cost
     parts.sort()
@@ -216,10 +221,16 @@ _PRE_RETIREMENT_CONTEXT_SOURCE = "a955b8fee2701834d7ddccd3f2db991088fdb9cef42163
 _V131_CONTEXT_SOURCE = "2fca462f52232effb33cd993397af193870976efb205f44f522fa5e483269534"
 
 
+# v1.3.2, before binary-body source values digest by content and the approved
+# local rebuild unseals its source; every frame a v1.3.2 writer could persist
+# (binary bodies raise before framing) is byte-identical under this source.
+_V132_CONTEXT_SOURCE = "24eec5b0944c6f7fa0b9734541f1a10898dba8ac68d307619bb81b9a63d46068"
+
+
 def _context_contracts():
     return {_context_contract(), *(_context_contract(source_digest=source) for source in
             (_PRIOR_CONTEXT_SOURCE, _PREPARE_CONTEXT_SOURCE, _PRE_RETIREMENT_CONTEXT_SOURCE,
-             _V131_CONTEXT_SOURCE))}
+             _V131_CONTEXT_SOURCE, _V132_CONTEXT_SOURCE))}
 
 
 def _match_pending_record(db, r, record, witness, content_hash, plain_plan, frames, context_hash):

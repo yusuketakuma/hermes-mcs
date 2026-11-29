@@ -1,0 +1,138 @@
+"""Pruned OCR originals refetch through the existing adapter, one per local day."""
+import hashlib
+import json
+import time
+from types import SimpleNamespace
+
+import attachment_ocr
+import attachment_refetch
+import mcs_contract
+import mcs_util
+from common_testkit import make_ledger
+from extract_testkit import _message
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _ocr_enabled(tmp_path, monkeypatch):
+    # mcs_util.load_config binds CONF_PATH as a default argument at import
+    # time, so per-test isolation patches the loader itself rather than
+    # writing the session-wide shared config file.
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps({"attachment_ocr": {"enabled": True}}))
+    monkeypatch.setattr(mcs_util, "load_config",
+                        lambda: json.loads(conf.read_text()))
+
+
+def _row(led, attachment_id=1, *, sha256=None, state="pruned", error=None):
+    led.save_messages([_message(1)])
+    sha256 = sha256 or "a" * 64
+    led.db.execute("""
+      INSERT INTO attachments(attachment_id,message_id,file_id,name,url,local_path,bytes,sha256,
+                              state,downloaded_at,created_at,error)
+      VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?)
+    """, (attachment_id, 1, f"file{attachment_id}", "合成.pdf", "https://www.medical-care.net/file",
+          4, sha256, state, time.time() - 15 * 86400, time.time() - 15 * 86400, error))
+    led.db.commit()
+    return sha256
+
+
+def _adapter(blob):
+    def download(url, dest):
+        with open(dest, "wb") as stream:
+            stream.write(blob)
+        return {"bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+    return SimpleNamespace(download=download)
+
+
+def test_refetch_restores_one_pruned_original_without_notification_and_caps_the_day(tmp_path):
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    blob = b"synthetic original"
+    sha = hashlib.sha256(blob).hexdigest()
+    _row(led, sha256=sha)
+    _row(led, attachment_id=2, sha256=sha)
+    calls = []
+    adapter = SimpleNamespace(download=lambda url, dest: calls.append(dest) or _adapter(blob).download(url, dest))
+
+    outcome = attachment_refetch.run_one(adapter, led, str(attach), time.monotonic() + 60)
+
+    assert outcome == {"refetched": 1, "attachment_id": 1}
+    row = led.db.execute("SELECT state,local_path,error FROM attachments WHERE attachment_id=1").fetchone()
+    assert row["state"] == "downloaded" and row["error"] is None
+    assert open(row["local_path"], "rb").read() == blob
+    assert led.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0] == 0
+    assert attachment_refetch.run_one(adapter, led, str(attach), time.monotonic() + 60) == {
+        "refetched": 0, "reason": "daily_cap"}
+    assert len(calls) == 1
+
+    state = json.loads((tmp_path / attachment_refetch.STATE_NAME).read_text())
+    state["last_started"] -= 86400
+    (tmp_path / attachment_refetch.STATE_NAME).write_text(json.dumps(state))
+    assert attachment_refetch.run_one(adapter, led, str(attach), time.monotonic() + 60) == {
+        "refetched": 1, "attachment_id": 2}
+    assert len(calls) == 2
+    led.close()
+
+
+def test_hash_mismatch_leaves_original_unavailable_and_terminal(tmp_path):
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led, sha256="a" * 64)
+
+    outcome = attachment_refetch.run_one(_adapter(b"different"), led, str(attach), time.monotonic() + 60)
+
+    assert outcome["reason"] == "sha256_mismatch"
+    row = led.db.execute("SELECT state,local_path,error FROM attachments WHERE attachment_id=1").fetchone()
+    assert row["state"] == "pruned" and row["local_path"] is None
+    assert row["error"] == attachment_refetch.TERMINAL_PREFIX + "sha256_mismatch"
+    assert not (attach / "1").exists()
+    assert attachment_refetch.due_candidate(led.db) is None
+    led.close()
+
+
+def test_http_404_is_terminal_but_transient_failure_can_retry_another_day(tmp_path):
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led)
+    gone = SimpleNamespace(download=lambda url, dest: (_ for _ in ()).throw(
+        mcs_contract.MCSError("http_error", status=404)))
+    assert attachment_refetch.run_one(gone, led, str(attach), time.monotonic() + 60)["reason"] == "http_404"
+    assert led.db.execute("SELECT error FROM attachments WHERE attachment_id=1").fetchone()[0] == \
+        attachment_refetch.TERMINAL_PREFIX + "http_404"
+    assert attachment_refetch.due_candidate(led.db) is None
+
+    led.db.execute("UPDATE attachments SET error=? WHERE attachment_id=1",
+                   (attachment_refetch.RETRY_PREFIX + "network_error",))
+    led.db.commit()
+    assert attachment_refetch.due_candidate(led.db)["attachment_id"] == 1
+    led.close()
+
+
+def test_any_ocr_record_makes_the_pruned_original_ineligible(tmp_path):
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led)
+    led.artifact_add(attachment_ocr.KIND, "{}", project_id=1, message_id=1,
+                     meta={"attachment_id": 1})
+    assert attachment_refetch.due_candidate(led.db) is None
+    assert attachment_refetch.run_one(SimpleNamespace(), led, str(attach), time.monotonic() + 60) == {
+        "refetched": 0, "reason": "none"}
+    led.close()
+
+
+def test_ocr_disabled_never_refetches(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcs_util, "load_config",
+                        lambda: {"attachment_ocr": {"enabled": False}})
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led)
+    outcome = attachment_refetch.run_one(_adapter(b"synthetic"), led, str(attach), time.monotonic() + 60)
+    assert outcome == {"refetched": 0, "reason": "ocr_disabled"}
+    assert not (attach / "1").exists()

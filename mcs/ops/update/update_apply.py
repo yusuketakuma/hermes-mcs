@@ -327,7 +327,8 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                 # leave the system running NEW code while claiming nothing
                 # happened; fall back to the surgical rollback path
                 entry = state["applying"]
-                if borrowed is None and entry.get("provider_settings_migration_required") is True:
+                if (borrowed is None and entry.get("provider_settings_migration_required") is True
+                        and entry.get("provider_settings_migration_started") is not None):
                     rollback_failed = True
                     return _provider_migration_recovery_hold(expected_mode=hold_mode or "")
                 try:

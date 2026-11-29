@@ -727,28 +727,42 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                     _record_cloud_attempt_tx(reserving, r, reservation)} if r.get("qc_cloud") else {})))
         if provider is not None:
             try:
-                with cloud_slots:
-                    result = _infer(r, ctx, saved, hints, qc, index, meta, chunks_out, provider)
-                    provider.commit_guard()
-                    r["_cloud_guard"] = provider.commit_guard
-                    r["_cloud_discard"] = provider.discard
-                    r["_cloud_generation"] = provider.generation
-                    if result is None:
-                        observation = {}
-                        for key in ("failure_reason", "failed_chunk", "repair_issues"):
-                            if key in meta:
-                                observation[key] = copy.deepcopy(meta[key])
-                        if observation:
-                            r["_failure_observation"] = observation
-                        raise cloud_inference.CloudFallback("cloud_validation_failed")
-                    return result
+                try:
+                    with cloud_slots:
+                        result = _infer(r, ctx, saved, hints, qc, index, meta, chunks_out, provider)
+                        provider.commit_guard()
+                        r["_cloud_guard"] = provider.commit_guard
+                        r["_cloud_discard"] = provider.discard
+                        r["_cloud_generation"] = provider.generation
+                        if result is None:
+                            observation = {}
+                            for key in ("failure_reason", "failed_chunk", "repair_issues"):
+                                if key in meta:
+                                    observation[key] = copy.deepcopy(meta[key])
+                            if observation:
+                                r["_failure_observation"] = observation
+                            raise cloud_inference.CloudFallback("cloud_validation_failed")
+                        return result
+                except cloud_client.CloudNotSent as error:
+                    # Only the unit's own monotonic observations decide (never the reason
+                    # text), and only when no saved paid chunk was used or produced for
+                    # this candidate.  The retry-cap conversion must leave this handler
+                    # before raising: an exception raised inside an except handler never
+                    # reaches the sibling CloudFallback dispatch of the outer try.
+                    r["_replacement_eligible"] = (provider.replacement_eligible is True
+                                                  and not saved and not chunks_out and not r.get("_splits")
+                                                  and not r.get("_work_seen"))
+                    if (getattr(error, "retry_cap_reached", False) is True
+                            and getattr(error, "history_refusal", None) == "repeat_failed"
+                            and r["_replacement_eligible"]):
+                        # Every send of this exact unit is a settled failure.  The guard
+                        # refuses only the next billed retry; it does not make local work
+                        # ambiguous, so the runner uses its normal fallback path.
+                        provider.possibly_sent = False
+                        raise cloud_inference.CloudFallback("cloud_retry_cap_reached") from None
+                    raise
             except cloud_client.CloudNotSent as error:
                 _CALL_NOTES.defer_reason = cloud_client.not_sent_reason(error)
-                # Only the unit's own monotonic observations decide (never the reason text),
-                # and only when no saved paid chunk was used or produced for this candidate.
-                r["_replacement_eligible"] = (provider.replacement_eligible is True
-                                              and not saved and not chunks_out and not r.get("_splits")
-                                              and not r.get("_work_seen"))
                 if _CALL_NOTES.defer_reason == "checkpoint_unverified":
                     meta["_quality_hold"] = True
                 return _DEFERRED

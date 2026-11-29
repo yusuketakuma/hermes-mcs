@@ -82,7 +82,7 @@ MCS 訪問薬剤管理は現時点では利用を推奨していません。利�
 - 職員には資格（事務・その他と、有効なモジュールの資格。薬局なら薬剤師）を1つ以上付けます。職員の登録と変更は管理者だけができ、自分自身を退職や管理者以外に変えることはできません。
 - 「患者台帳」の「台帳を編集」にある患者ごとの「ケアチーム」で、この事業所の担当者を役割ごとに決めます。薬局モジュールの役割は「担当薬剤師」で、薬剤師の資格を持つ在籍中の職員だけを選べます。別の人を担当にすると前の担当は外れ、交代の履歴が残ります。
 - 2件目以降の登録・変更は、左の「操作者」で選んだ在籍中の職員の名前で記録します。誰がいつ何をどう変えたかを、変更前と変更後の両方で残します。
-- 通常の起動では「操作者」は本人確認ではなく、起動したURLを開ける人なら誰でも選べます。URL を渡す相手を管理者と同じ扱いにしてください。常駐モードでは、操作者は Tailscale のログインで決まり、画面からは選べません。
+- 通常の起動では「操作者」は本人確認ではなく、起動したURLを開ける人なら誰でも選べます。URL を渡す相手を管理者と同じ扱いにしてください。常駐モードでは、操作者は登録済みセッションの職員で決まり、画面からは選べません。
 - 事務員（資格「事務」）も、患者台帳・訪問予定・処方の入力・訪問ルートを使えます。訪問薬剤管理を「実施」にできるのは、薬剤師の資格を持つ職員が記録し、訪問した職員も薬剤師の場合だけです。実施済みの訪問薬剤管理の訂正も同じです。配薬のみの訪問は事務員も実施にできます。
 - 担当を持っている職員は、退職扱いにしたり担当に必要な資格を外したりする前に、担当を交代するか外してください。そのままでは保存しません。
 - 優先連絡先には電話番号が必要です（本人なら本人電話、キーパーソンなら氏名・続柄・電話、施設・その他なら優先連絡先の電話）。
@@ -134,33 +134,40 @@ MCS 訪問薬剤管理は現時点では利用を推奨していません。利�
 
 1. 導入時に `install.sh --with-tailscale`（または `mcs install --with-tailscale`）を実行します。段階1で Tailscale アプリ（Homebrew の `tailscale-app`）を入れます。この選択は保存され、後の更新・再導入でも引き継ぎます。`--with-tailscale` を付けない Mac には入れません。
 2. Tailscale アプリを開き、事業所の Tailscale アカウントでサインインします。管理画面で MagicDNS と HTTPS 証明書を有効にします。
-3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、`tailscale serve --bg http://127.0.0.1:8770` で tailnet に公開し、患者画面を常駐サービス（`ai.mcs.local-chat`）として登録します。公開するのは、その番号でこの常駐サーバーが応答することを確かめてからです。確かめられないとき（常駐サービスがまだ起動していない、別のプログラムがその番号を使っているなど）は公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。待ち受けの番号は `--port`、訪問ルートの設定ファイルは `--route-settings` で指定できます。公開スナップショットがまだ作られていない間は常駐サービスが起動に失敗し、30秒ごとに起動し直します。その間は `mcs setup remote` も公開せずに止まるので、公開スナップショットが作られてから再実行します。
-4. スマホにも Tailscale を入れて同じアカウントでサインインし、表示された `https://<名前>.<tailnet>.ts.net/` を開きます。
+3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、所有者だけが使える Unix socket（`data/local-chat.sock`）で待ち受ける患者画面を常駐サービス（`ai.mcs.local-chat`）として登録し、`tailscale serve --bg unix:<data>/local-chat.sock` で tailnet に公開します。公開するのは、その socket でこの常駐サーバーが応答することを確かめてからです。確かめられないときは公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。Unix socket の公開には Tailscale を root 権限のデーモンとして動かし、設定コマンドにも管理者権限が必要です。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。訪問ルートの設定ファイルは `--route-settings` で指定できます。v1.3.2までの `--port` と TCP 待ち受けは、同じ Mac の別プロセスが Tailscale のログイン名を偽って直接接続できるため使えません。公開スナップショットがまだ作られていない間は常駐サービスが起動に失敗し、30秒ごとに起動し直します。その間は `mcs setup remote` も公開せずに止まるので、公開スナップショットが作られてから再実行します。
+4. 職員の登録リンクを発行します。最初の1人は `mcs setup remote-enroll --first-admin`、2人目以降は管理者が `mcs setup remote-enroll --staff-id <職員ID>` を実行します（職員に Tailscale のログイン名の登録が先に必要です）。リンクは30分・1回だけ有効です。
+5. スマホにも Tailscale を入れて同じアカウントでサインインし、発行された `https://<名前>.<tailnet>.ts.net/enroll?t=<トークン>` を開きます。最初の1人は名前を入力して登録します。登録が済むとセッションが発行され、そのまま画面を使えます。
 
-やめるときは `mcs setup remote --off` で常駐サービスを止め、`tailscale serve status` を確かめてから `tailscale serve reset` で公開を止めます。
+常駐モードの認証は、Tailscale のログイン名だけでは成立しません。登録済みのセッション（HttpOnly・Secure・SameSite=Strict の Cookie、有効期限14日）を持ち、リクエストの Tailscale ログインがセッションに登録されたものと一致する場合だけ、患者情報・台帳・静的ファイルを返します。セッションは職員の無効化・ログイン名の変更で自動的に失効し、本人は「サインアウト」、管理者は職員の全セッションを失効できます。トークン・セッションの本体は台帳に保存せず、hash だけを保存します。なりすまし・無効なセッション・登録の失敗は患者情報を含まない監査として記録します。残る前提: 同じ OS ユーザーのプロセスは Unix socket へ直接接続できますが、serve 経由と証明できない接続は患者情報を返しません（#413 の脅威モデル）。通常起動（capability URL）は本人確認ではありません。常駐利用は enrollment 済みの端末だけにしてください。
+
+やめるときは `mcs setup remote --off` で常駐サービスを止め、この機能が公開した Unix socket と旧版の TCP 公開だけを個別に止めます。`tailscale serve reset` は無関係の公開も消えるため使わないでください。 Tailscale 自体を削除したあとでも、Mac 側の常駐サービスは `launchctl bootout gui/$(id -u) ai.mcs.local-chat` と `rm ~/Library/LaunchAgents/ai.mcs.local-chat.plist` で止めてから削除でき、設定は `mcs setup remote --off` が残っていればそのまま消えます（Tailscale コマンドが無い場合は公開の停止だけ省略されます）。
 
 ### 手で起動する
 
-Mac の名前（`<名前>.<tailnet>.ts.net`）を確かめてから、固定のポートで起動します。例の `example-mac.example-tailnet.ts.net` は、この Mac の Tailscale の名前に置き換えてください。
+Mac の名前（`<名前>.<tailnet>.ts.net`）を確かめてから、所有者だけの Unix socket で起動します。例の `example-mac.example-tailnet.ts.net` は、この Mac の Tailscale の名前に置き換えてください。
 
 ```sh
 "$PY" mcs/ops/mcs_local_chat.py \
   --snapshot /path/to/mcs/data/snapshots/ledger-snapshot.db --all-patients \
   --homecare-db /path/to/mcs/data/homecare.db \
-  --port 8770 --tailnet-host example-mac.example-tailnet.ts.net \
-  --access-log-dir /path/to/mcs/data
+  --socket /path/to/mcs/data/local-chat.sock \
+  --tailnet-host example-mac.example-tailnet.ts.net \
+  --access-log-dir /path/to/mcs/data \
+  --cmd-int /path/to/mcs/data/cmd_int
 ```
 
-`--access-log-dir` は MCS の `data` フォルダです。この起動方法では必須で、誰がどの患者の記録を開いたかを `data/access_log/` に残します。
+`--access-log-dir` は MCS の `data` フォルダです。この起動方法では必須で、誰がどの患者の記録を開いたかを `data/access_log/` に残します。`--cmd-int` は画面からのスタンプ送信が使うコマンド取込みで、インストール先の `data/cmd_int` を明示します。
+
+職員がトップページを開いてもセッションがなければ拒否されます。使い始めるには、先に `mcs setup remote-enroll --first-admin`（最初の1人）または `mcs setup remote-enroll --staff-id <職員ID>` で登録リンクを発行し、職員がそのリンクを開いて登録を済ませる必要があります。
 
 サーバーは起動した端末で動き続けます。別の端末で次を一度だけ実行し、tailnet へ公開します（`--bg` の設定は Mac を再起動しても残ります）。
 
 ```sh
-tailscale serve --bg http://127.0.0.1:8770
+sudo tailscale serve --bg unix:/path/to/mcs/data/local-chat.sock
 ```
 
 - `tailscale serve` は tailnet の中だけに HTTPS で公開します。`tailscale funnel` は一般のインターネットに公開するので使いません。
-- 職員はスマホのブラウザで `https://<名前>.<tailnet>.ts.net/` を開きます。秘密の URL はなく、Tailscale のログインで誰かを見分けます。
+- 職員はスマホのブラウザで `https://<名前>.<tailnet>.ts.net/` を開きます。秘密の URL はなく、Tailscale のログインで誰かを見分けます。常駐サーバーは Tailscale のデーモン（root）からの接続だけを tailnet 経由と認め、同じ Mac の利用者や別プロセスが socket に直接つないでログイン名を書いても職員として扱いません。
 - スマホ（幅700px未満）では、上に「患者」ボタンと画面名・患者名・「更新」が並び、画面の下に「MCS」「患者台帳」「訪問予定」「職員」のタブバーが固定されます。左の患者一覧は出ません。「患者」ボタンで、検索欄・患者一覧・操作者を含む一覧が全画面で開き、患者を選ぶか「閉じる」で戻ります。患者台帳で患者を選ぶ前の画面にも「患者の一覧を開く」ボタンがあります。
 - スマホでは本文を1列で表示し、投稿の詳細は全画面で開きます。文字は本文14px・補足12px以上で、入力欄に触れても画面が拡大しません。
 - 職員として登録した Tailscale のログイン名（職員の画面の「Tailscale のログイン名」）と一致し、在籍中の職員だけが使えます。登録のないログインには、MCS の記録も台帳も表示しません。
@@ -221,3 +228,22 @@ python3 scripts/development/local_chat_demo.py --output /path/to/new-synthetic-d
 薬局の患者台帳への書込みは、同一オリジンからの `fetch` だけを受け付けます。Origin ヘッダー（`Sec-Fetch-Site` を送るブラウザでは、その値が `same-origin` であること）、起動ごとに変わる書込み用の値（`X-MCS-CSRF`）、`application/json`、64KiB 以下の本文がそろわない要求は保存しません。
 エラーは固定の符号だけを返し、入力値や患者情報を含めません。
 訪問ルートを設定した場合だけ、上の「訪問ルート」に書いた住所と位置を、固定の2つの宛先へ HTTPS で送ります（proxy 無効・redirect 拒否）。
+
+## 依頼の作成・更新（常駐モード）
+
+職員セッションでログインしていると、患者の見出しにある「依頼」ボタンから依頼の一覧を開けます。本文の取得がそろった投稿には「依頼」ボタンが付き、そこから新しい依頼を作成できます。依頼の編集は一覧の各行から行えます。
+
+作成・更新は2段階で行われます。画面がサーバーへ内容を送ると、サーバーが操作者（`homecare:<staff_id>`）・起点投稿のハッシュ・依頼の版を台帳から導出して payload を組み立て、確認ののち人承認コマンドとして `data/cmd` へ登録します。ブラウザが送る actor・ハッシュ・版は信用されません。他の職員が先に更新した場合や起点の投稿が変わった場合は、送信前または実行時に拒否されます。結果はライブ台帳の receipt で照合され、「受理」は成功ではありません。適用されると一覧に反映されます。
+
+操作はアクセスログに `op=command` として記録されます（件名・理由・本文は残しません）。アクセスログを書けない環境ではコマンドを発行しません。通常起動（非常駐）や未認証のセッションでは、この操作 API は存在しません。手動起動で使う場合は `--command-inbox`（data/cmd）と `--live-ledger`（data/ledger.db）を明示してください。
+
+## 常駐画面からのスタンプ送信
+
+職員セッションで開いたタイムラインの投稿には、操作者として登録されている場合に
+スタンプのボタンが表示されます。送信には理由が必須です。画面に表示されるのは
+送信済みではなく受理（サーバーへの登録）で、結果は数秒ごとに確認され
+「送信確認済み」「結果不明」「拒否」で示されます。結果が出る前に画面を閉じても、
+次の更新で自分のスタンプとして観測されれば送信は確認できています。
+
+送信できるのは `stamps.operators` に `homecare:<職員ID>` で登録された職員だけで、
+MCS アカウントは薬局共有の束縛アカウントに固定されます。ボタンの代わりに理由が表示されます。コマンド取込みの準備ができていない場合は、管理者が remote-access の設定と cmd_int ディレクトリを確認してください。操作者として登録されていない場合は `stamps.operators`（移行期は従来の `stamps.operator` 1人も可）への登録が必要です。送信無効・アカウント未設定の場合は、束縛アカウント（`mcs_account_user_id`、移行期は `stamps.account_user_id` も可）を設定し、`stamps.enabled` を false にしていないか確かめてください（省略時は有効です）。

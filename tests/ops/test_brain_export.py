@@ -695,12 +695,27 @@ def test_permission_lost_patient_page_removed_and_signals_excluded(
     assert (out / "patients/p1.md").exists()
     with sqlite3.connect(snap) as conn:
         _lose_access(conn, state, reason)
+    with sqlite3.connect(snap) as conn:
+        conn.execute(
+            "CREATE TABLE attachments (attachment_id INTEGER PRIMARY KEY,"
+            " message_id INTEGER, name TEXT, bytes INTEGER, sha256 TEXT, state TEXT)")
+        conn.execute(
+            "INSERT INTO attachments VALUES (1,100,'synthetic.pdf',10,"
+            "'0123456789abcdef','fetched')")
+        conn.commit()
     res = brain_export.run(out, snap)
     assert res["patients"] == 0 and res["excluded"] == 1 and res["signals"] == 0
     assert not (out / "patients/p1.md").exists()      # 既存ページ削除
     signals = (out / "signals/latest.md").read_text()
     assert "open候補なし" in signals and "rx_period_expiry" not in signals
-    assert all(r["type"] != "signal" for r in _jsonl(out))
+    machine = _jsonl(out)
+    assert all(r["type"] != "signal" for r in machine)
+    assert all(r["type"] != "message" for r in machine)
+    assert all(r["type"] != "attachment" for r in machine)
+    coverage = next(r for r in machine if r["type"] == "coverage")["coverage"]
+    assert coverage["collection"]["patients"] == 0
+    assert coverage["collection"]["messages"] == 0
+    assert coverage["attachments"]["total"] == 0
     meta = (out / "meta.md").read_text()
     assert "excluded patients (権限喪失): 1" in meta  # meta.md に除外実人数
     # 2回目のexportでも同じ結果（再選択で復活しない）

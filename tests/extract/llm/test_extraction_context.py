@@ -78,6 +78,19 @@ def test_uncertain_other_subject_and_ambiguous_reports_are_not_references(tmp_pa
         led.close()
 
 
+def test_binary_prior_body_is_not_a_reference_and_does_not_stop_preparation(tmp_path):
+    led = _ledger(tmp_path)
+    try:
+        seed(led)
+        led.db.execute("UPDATE messages SET body_text=? WHERE message_id=1", (sqlite3.Binary(b"\xff\x00binary"),))
+        led.db.commit()
+        row = target(led)
+        assert state.history(led.db, row, version=extract_llm.EXTRACT_VERSION) == []
+        assert frame(led, row)["refs"] == {}
+    finally:
+        led.close()
+
+
 def test_newer_ambiguous_report_does_not_resurrect_older_positive(tmp_path):
     led = _ledger(tmp_path)
     try:

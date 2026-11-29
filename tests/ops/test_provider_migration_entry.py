@@ -147,11 +147,11 @@ update._postcheck=migration._postcheck=lambda *_a,**_k:[]
 update._enqueue_notice=migration._enqueue_notice=lambda *_a,**_k:None
 if case.startswith('mode_before_publication_'):
     original_migrate=update.update_migrations.migrate_provider_settings
-    def change_before_publication(root,*,before_publication=None,allow_legacy_retire=False):
+    def change_before_publication(root,*,before_publication=None,allow_legacy_retire=False,**kwargs):
         def changed_callback():
             change_mode()
             before_publication()
-        return original_migrate(root,before_publication=changed_callback,allow_legacy_retire=allow_legacy_retire)
+        return original_migrate(root,before_publication=changed_callback,allow_legacy_retire=allow_legacy_retire,**kwargs)
     update.update_migrations.migrate_provider_settings=change_before_publication
 if case.startswith('mode_after_publication_'):
     import provider_settings
@@ -892,11 +892,12 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
     assert _git(repo, 'rev-parse', 'HEAD') == target
     final = update_journal.load_state(data / 'update_state.json')
     if child_case not in ('success', 'v2_options'):
+        # The selected-source failure is before quiesce and before the first
+        # settings mutation. Without a mutation marker the parent must roll
+        # back the merged tree instead of leaving a permanent migration hold.
         assert result == 1
-        assert parent_effects == []
-        assert legacy_entry['marker'].is_file() and final['applying'] is not None
-        assert final['applying']['provider_settings_migration_required'] is True
-        assert reports[-1] == ('provider_migration_recovery_blocked', {'writers_stopped': False})
+        assert parent_effects == ['rollback', 'restart']
+        assert not legacy_entry['marker'].exists() and final['applying'] is None
         assert 'mode-changed' in json.loads((runtime / 'synthetic-events.json').read_text())
         assert not (data / '.provider-settings-authority.json').exists()
         return

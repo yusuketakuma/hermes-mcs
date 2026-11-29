@@ -19,6 +19,62 @@ _STOP = {
 }
 
 
+def _verify_account(adapter, ask) -> bool:
+    """Bind the logged-in session to the configured execution account.
+
+    Shows the /users/self identity (never the login id or secrets). A
+    mismatch with a configured mcs_account_user_id stops without saving;
+    an unbound install saves the id only after the user confirms this is
+    the pharmacy-shared account — the API alone never decides that."""
+    import mcs_account
+    import mcs_util
+    try:
+        from self_identity import normalize_sender_id
+        profile = adapter.self_profile()
+    except Exception:
+        print("  注意: /users/self を読めず、ログイン中のアカウントを確認できませんでした。"
+              "\n  収集は始まりますが、スタンプ送信はアカウントを証明できるまで動きません。")
+        return True
+    sid = normalize_sender_id(profile.get("sender_id"))
+    name = profile.get("name") or "（表示名なし）"
+    orgs = "、".join(profile.get("organizations") or []) or "（所属施設なし）"
+    print(f"  ログイン中のアカウント: {name}（施設: {orgs}）")
+    cfg = mcs_util.load_config(mcs_util.CONF_PATH)
+    bound = mcs_account.account_user_id(cfg) if isinstance(cfg, dict) else None
+    if bound is not None:
+        if sid is not None and sid != bound:
+            print("  停止: ログイン中のアカウントが設定済みのMCSアカウントと一致しません。"
+                  "\n  対処: 薬局共有のMCSアカウントでログインし直してから、もう一度実行してください。")
+            return False
+        return True
+    if sid is None:
+        print("  注意: アカウントのユーザーIDを読み取れませんでした。mcs_account_user_id は保存していません。")
+        return True
+    try:
+        answer = ask("  このアカウントは薬局共有のMCSアカウントですか？ "
+                     "共有アカウントなら y を押してください（個人アカウントや不明なら Enter）: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer not in ("y", "yes"):
+        print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
+        return True
+    import config_edit
+    # The confirmation covers the unbound state read before the prompt: if
+    # anything changed since, saving would overwrite a binding the user never
+    # confirmed against, so the write is refused and retried from scratch.
+    try:
+        _saved, problems = config_edit.apply({"mcs_account_user_id": sid}, origin="setup_browser",
+                                             expected=cfg if isinstance(cfg, dict) else None)
+    except config_edit.ConfigConflict:
+        print("  停止: 設定が他の処理で更新されました。もう一度実行してください。")
+        return False
+    if problems:
+        print(f"  停止: 設定を保存できませんでした（{problems[0]}）。")
+        return False
+    print("  薬局共有アカウントとして設定に保存しました（mcs_account_user_id）。")
+    return True
+
+
 def run(*, adapter=None, ask=input, platform: str = sys.platform,
         chrome_bin: str = mcs_util.CHROME_BIN, profile_dir: str = mcs_util.CHROME_PROFILE) -> int:
     """Guide the first sign-in: open the dedicated Chrome, wait for the user, confirm the session.
@@ -43,6 +99,8 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
     while True:
         state = adapter.open_browser_session(profile_dir, chrome_bin)
         if state == "ok":
+            if not _verify_account(adapter, ask):
+                return 1
             print("  完了: MCSへログインした状態を確認しました。定期収集はこのログインを使います。"
                   "\n  次にすること: 10分ほど待ってから mcs doctor を実行し、収集と通知が届いたかを確認します。")
             return 0

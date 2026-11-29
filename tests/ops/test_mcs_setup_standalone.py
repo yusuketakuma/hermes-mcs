@@ -58,7 +58,7 @@ def _signal0(pid):
 
 def config(interactive="discord"):
     return {
-        "runtime_mode": "standalone", "mcs_login_id": "synthetic",
+        "runtime_mode": "standalone", "mcs_login_id": "synthetic", "mcs_account_user_id": 77,
         "notify_target": "discord:1000000000000000001",
         "notify": {"interactive": interactive, "discord": {
             "profile": "default", "application_id": "2000000000000000002",

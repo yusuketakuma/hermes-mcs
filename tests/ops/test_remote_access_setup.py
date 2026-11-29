@@ -3,6 +3,10 @@ import argparse
 import json
 from pathlib import Path
 import plistlib
+import shutil
+import socket
+import tempfile
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -164,11 +168,15 @@ def test_resident_arguments_come_from_the_saved_settings(tmp_path):
         mcs_local_chat.resident_argv({"remote_access": {}}, tmp_path)
     argv = mcs_local_chat.resident_argv({"remote_access": {"tailnet_host": HOST}}, tmp_path)
     assert argv == ["--snapshot", str(tmp_path / "data/snapshots/ledger-snapshot.db"), "--all-patients",
-                    "--homecare-db", str(tmp_path / "data/homecare.db"), "--port", "8770", "--tailnet-host", HOST,
-                    "--access-log-dir", str(tmp_path / "data")]
+                    "--homecare-db", str(tmp_path / "data/homecare.db"), "--socket",
+                    str(tmp_path / "data/local-chat.sock"), "--tailnet-host", HOST,
+                    "--access-log-dir", str(tmp_path / "data"),
+                    "--cmd-int", str(tmp_path / "data/cmd_int"),
+                    "--command-inbox", str(tmp_path / "data/cmd"),
+                    "--live-ledger", str(tmp_path / "data/ledger.db")]
     routed = mcs_local_chat.resident_argv(
         {"remote_access": {"tailnet_host": HOST, "port": 9000, "route_settings": "/private/route.json"}}, tmp_path)
-    assert routed[routed.index("--port") + 1] == "9000" and routed[-2:] == ["--route-settings", "/private/route.json"]
+    assert "--port" not in routed and routed[-2:] == ["--route-settings", "/private/route.json"]
 
 
 def test_resident_without_settings_starts_nothing(monkeypatch):
@@ -192,13 +200,22 @@ def tailnet(monkeypatch):
         state.calls.append(list(argv))
         if argv[:1] == ("status",):
             return SimpleNamespace(returncode=0, stdout=json.dumps(state.status))
-        return SimpleNamespace(returncode=state.serve_rc if argv[:1] == ("serve",) else 0, stdout="")
+        rc = state.serve_rc if "serve" in argv else 0
+        if rc == 0 and argv[:2] == ("serve", "--bg") and len(argv) >= 3:
+            # the real CLI adds or removes the publication it was told about
+            if argv[-1] == "off":
+                state.present.discard(argv[2])
+            elif len(argv) == 3:
+                state.present.add(argv[2])
+        return SimpleNamespace(returncode=rc, stdout="")
 
     monkeypatch.setattr(remote, "tailscale_cli", lambda: "/stub/tailscale")
     monkeypatch.setattr(remote, "_run", run)
-    monkeypatch.setattr(remote, "port_in_use", lambda port: port in state.busy)
+    monkeypatch.setattr(remote, "workspace_socket", lambda: Path("/private/local-chat.sock"))
+    state.present = set()
+    monkeypatch.setattr(remote, "has_publication", lambda cli, host, target: target in state.present)
     state.answering = True
-    monkeypatch.setattr(remote, "workspace_answers", lambda port, host: state.answering)
+    monkeypatch.setattr(remote, "workspace_answers", lambda socket_path, host: state.answering)
     monkeypatch.setattr(remote, "POLL_S", 0)
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: state.cfg)
     def apply(changes, *, origin):
@@ -218,8 +235,8 @@ def tailnet(monkeypatch):
 
 def test_setup_saves_the_name_publishes_to_the_tailnet_only_and_registers_the_agent(tailnet, capsys):
     assert tailnet.run() == 0
-    assert tailnet.saved == [{"remote_access.tailnet_host": HOST, "remote_access.port": 8770}]
-    assert ["serve", "--bg", "http://127.0.0.1:8770"] in tailnet.calls
+    assert tailnet.saved == [{"remote_access.tailnet_host": HOST, "remote_access.port": None}]
+    assert ["serve", "--bg", "unix:/private/local-chat.sock"] in tailnet.calls
     assert not any("funnel" in call for call in tailnet.calls)
     assert tailnet.services == 1 and f"https://{HOST}/" in capsys.readouterr().out
 
@@ -250,32 +267,86 @@ def test_route_settings_must_be_private(tailnet, tmp_path):
     assert tailnet.saved[-1]["remote_access.route_settings"] == str(settings.resolve())
 
 
-def test_off_clears_the_settings_and_retires_the_agent(tailnet):
+def test_off_clears_the_settings_retires_the_agent_and_turns_off_only_own_publications(tailnet):
     tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
+    tailnet.present = {"unix:/private/local-chat.sock", "http://127.0.0.1:8770"}
     assert tailnet.run(off=True) == 0
     assert tailnet.saved == [{"remote_access.tailnet_host": None, "remote_access.port": None}]
-    assert tailnet.services == 1 and tailnet.calls == []
+    assert tailnet.services == 1
+    assert ["serve", "--bg", "unix:/private/local-chat.sock", "off"] in tailnet.calls
+    assert ["serve", "--bg", "http://127.0.0.1:8770", "off"] in tailnet.calls
+    assert not any("reset" in call for call in tailnet.calls)
 
 
-def test_setup_never_publishes_a_port_another_program_holds(tailnet, capsys):
-    tailnet.busy = {8770}
-    assert tailnet.run() == 1 and tailnet.saved == [] and not any(c[:1] == ["serve"] for c in tailnet.calls)
-    assert "--port" in capsys.readouterr().out
-    # Re-running on the port the workspace already uses is fine: that listener is the workspace itself.
-    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
-    assert tailnet.run() == 0
+def test_setup_rejects_the_removed_tcp_port_option(tailnet, capsys):
+    assert tailnet.run(port=9000) == 1 and tailnet.saved == [] and not any(c[:1] == ["serve"] for c in tailnet.calls)
+    assert "Unix socket" in capsys.readouterr().out
 
 
-def test_setup_publishes_only_a_port_this_workspace_answers_on(tailnet, capsys):
-    # launchd listing the agent is not proof: another program may hold the saved port while the agent is down.
-    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
+def test_setup_publishes_only_a_socket_this_workspace_answers_on(tailnet, capsys):
     tailnet.answering = False
     assert tailnet.run() == 1 and tailnet.services == 1
     assert not any(c[:1] == ["serve"] for c in tailnet.calls)
     out = capsys.readouterr().out
-    assert "8770 番で応答していることを確認できなかった" in out and "tailscale serve --bg" not in out
+    assert "local-chat.sock で応答していることを確認できなかった" in out and "tailscale serve --bg unix:" not in out
     tailnet.answering = True
-    assert tailnet.run() == 0 and ["serve", "--bg", "http://127.0.0.1:8770"] in tailnet.calls
+    assert tailnet.run() == 0 and ["serve", "--bg", "unix:/private/local-chat.sock"] in tailnet.calls
+
+
+def test_unix_socket_admits_the_probe_but_not_a_direct_clients_tailscale_header(tmp_path, monkeypatch):
+    import homecare_catalog
+    import homecare_store
+
+    tmp_path.chmod(0o700)
+    ledger = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(["pharmacy"])
+    homecare_store.connect(ledger, registry.modules).close()
+    import mcs_test_guard
+    original_connect = next(value for module, name, value in mcs_test_guard._ORIGINALS
+                            if module is socket.socket and name == "connect")
+    monkeypatch.setattr(socket.socket, "connect", original_connect)
+    socket_dir = Path(tempfile.mkdtemp(prefix="mcs-chat-", dir="/tmp"))
+    socket_dir.chmod(0o700)
+    socket_path = socket_dir / "s.sock"
+    try:
+        server = mcs_local_chat.ChatServer("unused", None, homecare=ledger, tailnet_host=HOST,
+                                           access_log_dir=tmp_path, socket_path=socket_path)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            probe = remote.workspace_answers(socket_path, HOST)
+            direct = remote.UnixHTTPConnection(socket_path, timeout=2)
+            try:
+                direct.request("GET", "/api/session", headers={
+                    "Host": HOST, mcs_local_chat.IDENTITY: "attacker@example.invalid"})
+                answer = direct.getresponse()
+                direct_status, direct_body = answer.status, answer.read()
+            finally:
+                direct.close()
+            assert probe is True
+            assert (direct_status, direct_body) == (403, b"")
+        finally:
+            server.shutdown()
+            thread.join(5)
+            server.server_close()
+        assert not socket_path.exists()
+    finally:
+        shutil.rmtree(socket_dir, ignore_errors=True)
+
+
+def test_a_foreign_file_at_the_socket_path_is_not_replaced(tmp_path):
+    import homecare_catalog
+    import homecare_store
+
+    tmp_path.chmod(0o700)
+    ledger = tmp_path / "homecare.db"
+    homecare_store.connect(ledger, homecare_catalog.registry(["pharmacy"]).modules).close()
+    socket_path = tmp_path / "local-chat.sock"
+    socket_path.write_text("foreign")
+    with pytest.raises(ValueError, match="resident_socket_path_in_use"):
+        mcs_local_chat.ChatServer("unused", None, homecare=ledger, tailnet_host=HOST,
+                                  access_log_dir=tmp_path, socket_path=socket_path)
+    assert socket_path.read_text() == "foreign"
 
 
 def resident_answer(server, headers, path):
@@ -313,8 +384,8 @@ def test_the_probe_asks_this_mac_only_and_treats_no_answer_as_not_the_workspace(
     opened = []
 
     class Connection:
-        def __init__(self, host, port, timeout):
-            opened.append((host, port))
+        def __init__(self, socket_path, timeout):
+            opened.append(socket_path)
             self.answer = SimpleNamespace(status=403, read=lambda limit: mcs_local_chat.UNREGISTERED[:limit])
 
         def request(self, method, path, headers):
@@ -326,8 +397,8 @@ def test_the_probe_asks_this_mac_only_and_treats_no_answer_as_not_the_workspace(
         def close(self):
             opened.append("closed")
 
-    assert remote.workspace_answers(8770, HOST, connection=Connection)
-    assert opened == [("127.0.0.1", 8770), ("GET", remote.PROBE_PATH, remote.probe_headers(HOST)), "closed"]
+    assert remote.workspace_answers("/private/local-chat.sock", HOST, connection=Connection)
+    assert opened == ["/private/local-chat.sock", ("GET", remote.PROBE_PATH, remote.probe_headers(HOST)), "closed"]
 
     class Refused(Connection):
         def request(self, *args, **kwargs):
@@ -337,8 +408,8 @@ def test_the_probe_asks_this_mac_only_and_treats_no_answer_as_not_the_workspace(
         def getresponse(self):
             raise http.client.BadStatusLine("x")
 
-    assert not remote.workspace_answers(8770, HOST, connection=Refused)
-    assert not remote.workspace_answers(8770, HOST, connection=Garbled)
+    assert not remote.workspace_answers("/private/local-chat.sock", HOST, connection=Refused)
+    assert not remote.workspace_answers("/private/local-chat.sock", HOST, connection=Garbled)
 
 
 def test_the_workspace_starts_before_the_port_is_published(tailnet, monkeypatch):
@@ -355,18 +426,53 @@ def test_the_workspace_starts_before_the_port_is_published(tailnet, monkeypatch)
 
 def test_a_kept_route_file_is_checked_before_the_workspace_restarts(tailnet, tmp_path):
     tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770, "route_settings": str(tmp_path / "moved.json")}}
-    assert tailnet.run(port=9000) == 1 and tailnet.saved == [] and tailnet.services == 0
+    assert tailnet.run() == 1 and tailnet.saved == [] and tailnet.services == 0
 
 
-def test_a_refused_port_change_returns_to_the_published_port(tailnet, capsys):
-    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
+def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, capsys):
     tailnet.serve_rc = 1
-    assert tailnet.run(port=9000) == 1
-    assert tailnet.saved[0]["remote_access.port"] == 9000
-    assert tailnet.saved[1] == {"remote_access.tailnet_host": HOST, "remote_access.port": 8770,
-                                "remote_access.route_settings": None}
-    assert tailnet.services == 2
-    # Publishing 9000 by hand would point the tailnet at a port the workspace has left.
+    assert tailnet.run() == 1
+    assert tailnet.saved[0] == {"remote_access.tailnet_host": HOST, "remote_access.port": None}
+    assert tailnet.services == 1
     out = capsys.readouterr().out
-    assert "8770 番の公開に戻しました" in out and "tailscale serve" not in out
-    assert "mcs setup remote --port 9000 を" in out  # the command to rerun, ready to copy
+    assert "sudo tailscale serve --bg unix:/private/local-chat.sock" in out
+    assert "http://127.0.0.1" not in out
+
+
+def test_off_fails_closed_when_the_handler_survives_a_successful_cli_off(tailnet, monkeypatch):
+    import remote_access_setup as remote_mod
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
+    tailnet.present = {"unix:/private/local-chat.sock"}
+    # the CLI claims success yet the publication never disappears from the status
+    monkeypatch.setattr(remote_mod, "has_publication", lambda cli, host, target: True)
+    assert tailnet.run(off=True) == 1
+    assert tailnet.saved == []
+
+
+def test_remote_enroll_issues_a_first_admin_link_once(tmp_path, monkeypatch, capsys):
+    import homecare_catalog
+    import homecare_store
+    import mcs_util
+    ledger = tmp_path / "data" / "homecare.db"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules).close()
+    monkeypatch.setattr(homecare_store, "default_path", lambda root: ledger)
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"remote_access": {"tailnet_host": HOST}})
+    args = SimpleNamespace(first_admin=True, staff_id=None)
+    assert remote.enroll_command(args) == 0
+    out = capsys.readouterr().out
+    assert "/enroll?t=" in out
+    # once staff exists the first-admin link is refused
+    db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+    db.execute("INSERT INTO staff(name,tailscale_login,admin,active,version,created_at,updated_at)"
+               " VALUES('合成','admin@example.invalid',1,1,1,0,0)")
+    db.commit()
+    db.close()
+    assert remote.enroll_command(args) == 1
+    # a staff enrollment needs the registered login
+    assert remote.enroll_command(SimpleNamespace(first_admin=False, staff_id=1)) == 0
+    db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+    db.execute("UPDATE staff SET tailscale_login=NULL WHERE staff_id=1")
+    db.commit()
+    db.close()
+    assert remote.enroll_command(SimpleNamespace(first_admin=False, staff_id=1)) == 1

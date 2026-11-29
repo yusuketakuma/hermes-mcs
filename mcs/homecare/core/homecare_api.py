@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import homecare_links as links
 import homecare_records as records
+import homecare_store
 import homecare_route as route
 import homecare_team as team
 import homecare_visits as visits
@@ -96,6 +97,27 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
         return {"record": records.update(db, kind, _id(body.get("id")), body.get("values"),
                                          expected_version=body.get("expected_version"), actor=actor,
                                          registry=registry)}
+    if op == "session.signout":
+        # The member signs out the session token they hold; an empty or unknown token is simply not revoked.
+        import homecare_sessions
+        token = body.get("session")
+        if not isinstance(token, str) or not token:
+            raise ValueError("bad_request")
+        records.require_actor(db, actor)
+        with homecare_store.transaction(db):
+            revoked = homecare_sessions.revoke_session(db, token, staff_id=actor)
+            if revoked:
+                homecare_store.audit(db, actor, "session.signout", actor, None, {"self": True})
+        return {"revoked": revoked}
+    if op == "session.revoke_staff":
+        # An administrator ends every session of one member (leaving, a lost device, a login incident).
+        import homecare_sessions
+        target = _id(body.get("staff_id"))
+        with homecare_store.transaction(db):
+            records.require_actor(db, actor, admin=True)
+            count = homecare_sessions.revoke_staff(db, target)
+            homecare_store.audit(db, actor, "session.revoke_staff", target, None, {"revoked": count})
+        return {"revoked": count}
     if op == "team.assign":
         role, seen = body.get("role"), body.get("assignments")
         if not isinstance(role, str) or not isinstance(seen, list):

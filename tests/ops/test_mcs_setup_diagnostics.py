@@ -365,7 +365,7 @@ def test_check_warns_when_gateway_unsupervised(monkeypatch):
     monkeypatch.setattr(local_llm, "bounded_request",
                         lambda *a, **k: (200, {}, b"{}"))
     _, warnings = mcs_setup.check_environment(
-        {"mcs_login_id": "u", "notify_target": "discord:1",
+        {"mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "discord:1",
          "notify": {"interactive": "discord"}})
     assert any("gateway" in w for w in warnings)
 
@@ -374,7 +374,7 @@ def test_stale_transport_scope_warns(monkeypatch):
     """A scope block for the non-active transport is flagged — a
     discord->slack switch must not silently leave dead config."""
     _e, warnings = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack:#m",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack:#m",
         "notify": {"interactive": "slack",
                    "slack": {"profile": "p", "application_id": "a",
                               "team_id": "t", "channel_id": "c"},
@@ -501,7 +501,7 @@ def test_doctor_is_local_and_does_not_run_check(monkeypatch, capsys):
 
     monkeypatch.setattr(mcs_setup.sys, "platform", "linux")
     monkeypatch.setattr(mcs_setup, '_diagnostic_config',
-                        lambda: {"mcs_login_id": "synthetic", "notify_target": "local"})
+                        lambda: {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "local"})
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: {
         "python": "3.14.8", "sqlite": "3.51.3",

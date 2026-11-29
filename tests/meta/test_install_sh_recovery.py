@@ -151,8 +151,10 @@ def test_missing_brew_fails_with_recovery_hint(tmp_path):
     home, hermes_home, _, env = _world(tmp_path, brew=False)
     r = _run(env, hermes_home)
     assert r.returncode == 1
-    assert "Homebrew が見つかりません" in r.stderr
-    assert "install.sh" in r.stderr                     # actionable hint
+    # install-time preflight fails fast with an actionable hint before any change
+    assert "Homebrew が未導入です" in r.stdout
+    assert "shellenv" in r.stdout
+    assert not (home / ".mcs/data/update.lock").exists()
 
 
 @pytest.mark.parametrize("switch,message", [
@@ -355,9 +357,9 @@ def test_prior_run_journal_compact_record_shows_stage_notice(tmp_path):
 
 
 def test_fresh_install_stop_says_rerun_resumes_not_stage_claim(tmp_path):
-    """A fresh install stopped at brew before saving settings says a rerun resumes it."""
-    home, hermes_home, _stub, env = _world(tmp_path, brew=False)
-    r = _run(env, hermes_home)
+    """A fresh install stopped before saving settings says a rerun resumes it."""
+    home, hermes_home, _stub, env = _world(tmp_path)
+    r = _run({**env, "STUB_FAIL_CLONE": "1"}, hermes_home)
     assert r.returncode != 0
     assert "設定はまだ保存していません" in r.stderr
     assert "再実行すると初回導入を再開します" in r.stderr

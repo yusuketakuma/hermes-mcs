@@ -192,12 +192,17 @@ def _staff(sid, is_self):
     return {"staff_id": sid, "name": "合成 職員", "professions": [], "station": "合成薬局", "is_self": is_self}
 
 
-def test_a_profile_without_id_uses_the_single_self_in_the_fresh_roster(scene):
+def test_a_profile_without_id_never_posts(scene):
+    # The write proof is the direct /users/self id only: a shared facility
+    # account is excluded from staff rosters, so the roster can never prove
+    # it and is no longer consulted. No direct id means no write.
     api = scene[3]
     api.account, api.roster = None, [_staff(12, False), _staff(77, True)]
-    _apply(scene, _command(scene))
-    assert _drain(scene)["confirmed"] == 1
-    assert api.posts == [(100, "viewed", False)]
+    request = _command(scene)
+    _apply(scene, request)
+    _drain(scene)
+    assert api.posts == []
+    assert _receipt(scene, request)["stamp_error"] == "stamp_account_mismatch"
 
 
 @pytest.mark.parametrize("roster", [
@@ -1001,3 +1006,169 @@ def test_crash_restore_reconciles_from_the_real_attempt_time(scene, monkeypatch)
     assert _drain(scene)["rejected"] == 1   # the kept witness time ends it without a fresh hour
     assert _receipt(scene, request)["stamp_error"] == "stamp_reconcile_expired"
     assert scene[3].posts == [(100, "viewed", False)]
+
+
+def test_operators_any_match_enables_each_configured_actor(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77,
+                     "operators": ["discord:1001", "discord:2002"]}
+    assert stamp_write.enabled(cfg, "discord:1001") is True
+    assert stamp_write.enabled(cfg, "discord:2002") is True
+    assert stamp_write.enabled(cfg, "discord:3003") is False
+
+
+def test_operators_conflicting_with_legacy_operator_is_a_config_error():
+    import stamp_contract
+    bad = {"enabled": True, "operator": "discord:1", "operators": ["discord:1"]}
+    assert stamp_contract.config_error(bad) == "bad_stamps_operator_conflict"
+
+
+def test_operators_validation_rejects_duplicates_overcap_and_bad_shape():
+    import stamp_contract
+    assert stamp_contract.config_error({"operators": ["discord:1", "discord:1"]}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": ["discord:1"] * 21}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": ["homecare:0"]}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": "discord:1"}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": ["discord:1", "homecare:7"]}) is None
+
+
+def test_homecare_actor_never_operates_through_the_chat_transport(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77,
+                     "operators": ["discord:1001", "homecare:7"]}
+    assert stamp_write.enabled(cfg, "homecare:7") is False
+    assert stamp_write.enabled(cfg, "discord:1001") is True
+
+
+def test_operator_of_another_transport_cannot_operate(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77,
+                     "operators": ["slack:T1:U1", "discord:1001"]}
+    # the scene's interactive transport is discord
+    assert stamp_write.enabled(cfg, "slack:T1:U1") is False
+    assert stamp_write.enabled(cfg, "discord:1001") is True
+
+
+def test_allowed_user_ids_alone_never_enable_stamps(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77}
+    assert stamp_write.enabled(cfg, "discord:1001") is False
+
+
+def _local_req(**over):
+    req = {"version": 1, "cmd": "ops.mcs_reaction_local", "command_id": _uuid(901), "actor": "homecare:7",
+           "human_confirmed": True, "project_id": 1, "message_id": 100, "mcs_user_id": 77,
+           "source_hash": "ab" * 32, "reason": "確認しました", "op": "add", "reaction_type": "accepted",
+           "confirmed_at": time.time(),
+           "expected_own": {"type": None, "observed_at": time.time() - 10}}
+    req.update(over)
+    return req
+
+
+def test_validate_local_operation_accepts_a_wellformed_command():
+    base = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}
+    assert stamp_write.validate_local_operation(_local_req(), base) is None
+    cancel = _local_req(op="cancel", expected_own={"type": "accepted", "observed_at": NOW - 10})
+    del cancel["reaction_type"]
+    assert stamp_write.validate_local_operation(cancel, base) is None
+    # a cancel that still names a type, or one against no observed own stamp, is malformed
+    assert stamp_write.validate_local_operation(
+        _local_req(op="cancel", expected_own={"type": "accepted", "observed_at": NOW - 10}),
+        base) == "stamp_operation_invalid"
+    bare = _local_req(op="cancel")
+    del bare["reaction_type"]
+    assert stamp_write.validate_local_operation(bare, base) == "stamp_operation_invalid"
+
+
+def test_validate_local_operation_refuses_chat_actors_cards_and_missing_reason():
+    base = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}
+    assert stamp_write.validate_local_operation(_local_req(actor="discord:1001"), base) == "stamp_not_allowed"
+    assert stamp_write.validate_local_operation(_local_req(card_id=3), base) == "unknown_field"
+    assert stamp_write.validate_local_operation(_local_req(token="x"), base) == "unknown_field"
+    assert stamp_write.validate_local_operation(_local_req(reason=""), base) == "reason_required"
+    assert stamp_write.validate_local_operation(_local_req(actor="homecare:0"), base) == "stamp_not_allowed"
+    assert stamp_write.validate_local_operation(_local_req(reaction_type="不明な種別"), base) == "stamp_type_invalid"
+
+
+def test_enabled_local_requires_operators_listing_and_binding(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77, "operators": ["homecare:7", "discord:1001"]}
+    assert stamp_write.enabled_local(cfg, "homecare:7") is True
+    assert stamp_write.enabled_local(cfg, "homecare:8") is False
+    assert stamp_write.enabled_local(cfg, "discord:1001") is False
+    cfg["stamps"]["operators"] = ["discord:1001"]
+    assert stamp_write.enabled_local(cfg, "homecare:7") is False
+    cfg["mcs_account_user_id"] = 0 or cfg.pop("mcs_account_user_id", None)
+    cfg["stamps"].pop("account_user_id", None)
+    assert stamp_write.enabled_local(cfg, "homecare:7") is False
+
+
+def _local_cfg(cfg):
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77, "operators": ["homecare:7"]}
+    return cfg
+
+
+def test_local_enqueue_accepts_a_valid_operation(scene):
+    ledger, cfg, root, api, _token = scene
+    req = _local_req()
+    error, extra = stamp_write._enqueue_local_tx(ledger.db, req, _local_cfg(cfg), root, NOW)
+    assert error is None and extra["stamp_state"] == "queued"
+    row = ledger.db.execute("SELECT content FROM artifacts WHERE kind=? AND message_id=100",
+                            (stamp_write.KIND,)).fetchone()
+    assert row is not None and json.loads(row[0])["request"]["actor"] == "homecare:7"
+
+
+def test_local_enqueue_refuses_unlisted_operators_archived_patients_and_bad_own(scene):
+    ledger, cfg, root, api, _token = scene
+    cfg = _local_cfg(cfg)
+    cfg["stamps"]["operators"] = ["homecare:8"]
+    assert stamp_write._enqueue_local_tx(ledger.db, _local_req(), cfg, root, NOW)[0] == "stamp_not_allowed"
+    cfg["stamps"]["operators"] = ["homecare:7"]
+    ledger.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    ledger.db.commit()
+    assert stamp_write._enqueue_local_tx(ledger.db, _local_req(), cfg, root, NOW)[0] == "stamp_target_invalid"
+    ledger.db.execute("UPDATE patients SET is_archived=0 WHERE project_id=1")
+    ledger.db.commit()
+    # a cancel against no observed own stamp never queues
+    cancel = _local_req(op="cancel")
+    del cancel["reaction_type"]
+    cancel["expected_own"] = {"type": "accepted", "observed_at": NOW - 10}
+    assert stamp_write._enqueue_local_tx(ledger.db, cancel, cfg, root, NOW)[0] in (
+        "stamp_own_changed", "stamp_observation_required")
+    # an intent older than the window never queues
+    assert stamp_write._enqueue_local_tx(
+        ledger.db, _local_req(confirmed_at=NOW - 7200), cfg, root, NOW)[0] == "stamp_intent_expired"
+    # wrong account never queues
+    assert stamp_write._enqueue_local_tx(
+        ledger.db, _local_req(mcs_user_id=78), cfg, root, NOW)[0] == "stamp_not_allowed"
+
+
+def test_local_execution_posts_once_and_proves_the_readback(scene):
+    ledger, cfg, root, api, _token = scene
+    cfg = _local_cfg(cfg)
+    req = _local_req()
+    out = apply_command(ledger, req, cfg=cfg, data_dir=root)
+    assert out.get("stamp_state") == "queued", out
+    assert api.posts == []
+    assert stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)["confirmed"] == 1
+    assert api.posts and api.posts[0][0] == 100 and api.posts[0][2] is False
+    # the receipt names the local command, distinct from any card-issued one
+    row = ledger.db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
+                            (req["command_id"],)).fetchone()
+    receipt = json.loads(row[0])
+    assert receipt["cmd"] == "ops.mcs_reaction_local" and receipt["stamp_state"] == "confirmed"
+    # a replay answers the recorded outcome instead of posting again
+    assert apply_command(ledger, req, cfg=cfg, data_dir=root)["stamp_state"] == "confirmed"
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert len(api.posts) == 1
+
+
+def test_conflicting_operator_config_authorizes_nobody():
+    import stamp_contract
+    # the contradiction is a configuration error: it fails closed rather than
+    # letting the legacy operator through beside the new list
+    bad = {"enabled": True, "operator": "discord:1", "operators": ["discord:1"]}
+    assert stamp_contract.operator_set(bad) == frozenset()
+    cfg = {"stamps": {**bad, "account_user_id": 77}}
+    assert stamp_write.enabled(cfg, "discord:1") is False
+    assert stamp_write.enabled_local(cfg, "homecare:1") is False

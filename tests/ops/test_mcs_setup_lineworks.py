@@ -17,7 +17,7 @@ import mcs_util
 
 def config():
     return {
-        "mcs_login_id": "synthetic", "notify_target": "lineworks:room-synthetic",
+        "mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "lineworks:room-synthetic",
         "notify": {"interactive": "lineworks", "lineworks": {
             "profile": "default", "application_id": "2000001", "team_id": "40029600",
             "channel_id": "room-synthetic", "allowed_user_ids": ["user-synthetic"],

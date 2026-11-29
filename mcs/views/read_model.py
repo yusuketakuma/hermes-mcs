@@ -51,15 +51,41 @@ _KINDS_IN = ",".join("?" * len(EXTRACTION_KINDS))
 
 
 
-def _message_records(db, project_id, *, inference_target: str = CURRENT_VERSION):
+def _clean_excluded_project_ids(excluded_project_ids) -> tuple:
+    if excluded_project_ids is None:
+        return ()
+    try:
+        values = tuple(sorted(set(excluded_project_ids)))
+    except TypeError:
+        raise ValueError("bad_excluded_project_ids") from None
+    if any(type(pid) is not int or pid <= 0 for pid in values):
+        raise ValueError("bad_excluded_project_ids")
+    return values
+
+
+def _excluded_project_clause(column: str, excluded_project_ids) -> tuple[str, list]:
+    if not excluded_project_ids:
+        return "", []
+    placeholders = ",".join("?" * len(excluded_project_ids))
+    return f"{column} NOT IN ({placeholders})", list(excluded_project_ids)
+
+
+def _message_records(db, project_id, *, inference_target: str = CURRENT_VERSION,
+                     excluded_project_ids=()):
     """One provenance record per message — the derived-row view — as
     (record, by_kind, art_rows); facts/relations are filled by the
     caller only for the records it returns (a `limit` page)."""
     params = []
-    where = ""
+    conditions = []
     if project_id is not None:
-        where = "WHERE m.project_id=?"
+        conditions.append("m.project_id=?")
         params.append(project_id)
+    excluded = _clean_excluded_project_ids(excluded_project_ids)
+    clause, clause_params = _excluded_project_clause("m.project_id", excluded)
+    if clause:
+        conditions.append(clause)
+        params.extend(clause_params)
+    where = "WHERE " + " AND ".join(conditions) if conditions else ""
     sql = f"""
       SELECT m.message_id, m.project_id, m.parent_id, m.posted_at_ts,
              m.body_state, m.content_hash,
@@ -212,7 +238,7 @@ def reference_text(reference):
 
 
 
-def _attachments(db, scope: str, project_id=None):
+def _attachments(db, scope: str, project_id=None, *, excluded_project_ids=()):
     """The attachment manifest — ids/state always, file names only in
     detail scope (a name is user-authored content)."""
     if not table_exists(db, "attachments"):
@@ -221,11 +247,20 @@ def _attachments(db, scope: str, project_id=None):
     out = []
     sql = ("SELECT a.attachment_id, a.message_id, a.name, a.bytes, "
            "a.sha256, a.state FROM attachments a")
-    params = ()
+    conditions = []
+    params = []
     if project_id is not None:
-        sql += " JOIN messages m ON m.message_id=a.message_id WHERE m.project_id=?"
-        params = (project_id,)
+        conditions.append("m.project_id=?")
+        params.append(project_id)
+    excluded = _clean_excluded_project_ids(excluded_project_ids)
+    clause, clause_params = _excluded_project_clause("m.project_id", excluded)
+    if clause:
+        conditions.append(clause)
+        params.extend(clause_params)
+    if conditions:
+        sql += " JOIN messages m ON m.message_id=a.message_id WHERE " + " AND ".join(conditions)
     sql += " ORDER BY a.attachment_id"
+    params = tuple(params)
     for r in db.execute(sql, params):
         item = {"attachment_id": r["attachment_id"],
                 "message_id": r["message_id"], "bytes": r["bytes"],
@@ -287,7 +322,7 @@ def _project_metadata(db, scope, project_id, limit):
     return {"records": records, "total": total, "truncated": limit is not None and total > limit}
 
 
-def _coverage(db, records, attachments, project_id=None) -> dict:
+def _coverage(db, records, attachments, project_id=None, *, excluded_project_ids=()) -> dict:
     extraction = {k: {"current": 0, "stale": 0, "pending": 0,
                       "unknown": 0} for k in EXTRACTION_KINDS}
     collection = {"patients": None, "messages": 0,
@@ -301,13 +336,20 @@ def _coverage(db, records, attachments, project_id=None) -> dict:
         for kind in EXTRACTION_KINDS:
             extraction[kind][rec["extraction"][kind]["state"]] += 1
     if table_exists(db, "patients"):
-        if project_id is None:
-            collection["patients"] = db.execute(
-                "SELECT COUNT(*) FROM patients").fetchone()[0]
-        else:
-            collection["patients"] = db.execute(
-                "SELECT COUNT(*) FROM patients WHERE project_id=?",
-                (project_id,)).fetchone()[0]
+        conditions = []
+        params = []
+        if project_id is not None:
+            conditions.append("project_id=?")
+            params.append(project_id)
+        excluded = _clean_excluded_project_ids(excluded_project_ids)
+        clause, clause_params = _excluded_project_clause("project_id", excluded)
+        if clause:
+            conditions.append(clause)
+            params.extend(clause_params)
+        sql = "SELECT COUNT(*) FROM patients"
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        collection["patients"] = db.execute(sql, params).fetchone()[0]
     att_counts = None
     if attachments is not None:
         att_counts = {"total": len(attachments)}
@@ -318,14 +360,15 @@ def _coverage(db, records, attachments, project_id=None) -> dict:
             "attachments": att_counts}
 
 
-def _records_coverage(db, scope, project_id, limit):
+def _records_coverage(db, scope, project_id, limit, *, excluded_project_ids=()):
     """(records, coverage, attachments) of one read; the other read_model sections are not read."""
     # coverage describes the whole scope like `total` does — never just
     # the page `limit` cut
     records = []
 
     def counted_records():
-        for rec, by_kind, art_rows in _message_records(db, project_id):
+        for rec, by_kind, art_rows in _message_records(
+                db, project_id, excluded_project_ids=excluded_project_ids):
             if limit is None or len(records) < limit:
                 rec["facts"], rec["relations"] = _fact_relations(
                     by_kind, art_rows, scope)
@@ -334,12 +377,14 @@ def _records_coverage(db, scope, project_id, limit):
                 records.append(rec)
             yield rec
 
-    attachments = _attachments(db, scope, project_id)
-    return records, _coverage(db, counted_records(), attachments, project_id), attachments
+    attachments = _attachments(db, scope, project_id,
+                               excluded_project_ids=excluded_project_ids)
+    return records, _coverage(db, counted_records(), attachments, project_id,
+                              excluded_project_ids=excluded_project_ids), attachments
 
 
 def read_model(db, scope: str = "aggregate", project_id=None,
-               limit=None) -> dict:
+               limit=None, excluded_project_ids=None) -> dict:
     """The complete machine read for one opened connection.
 
     `db` is the caller's already-validated snapshot connection (the
@@ -350,7 +395,9 @@ def read_model(db, scope: str = "aggregate", project_id=None,
         raise ValueError("read_model_scope_invalid")
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError("bad_limit")
-    records, coverage, attachments = _records_coverage(db, scope, project_id, limit)
+    excluded = _clean_excluded_project_ids(excluded_project_ids)
+    records, coverage, attachments = _records_coverage(
+        db, scope, project_id, limit, excluded_project_ids=excluded)
     total = coverage["collection"]["messages"]
     return {
         "contract": CONTRACT,

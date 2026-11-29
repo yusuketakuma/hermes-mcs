@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import uuid
 from typing import Any
 
 from . import projects
@@ -15,6 +14,15 @@ from .access import (
     positive_id,
 )
 from .mcs_api import modules, deny, encode_reply, ok
+
+# The transport-independent inspection/payload helpers live in core (mcs/ops/commands/request_build.py)
+# so the resident local screen shares exactly the same rules. Adapters must import without the flat
+# MCS paths registered, so the module is loaded lazily through the shared bootstrap.
+def _request_build():
+    from .mcs_api import bootstrap
+    bootstrap()
+    import request_build
+    return request_build
 
 CREATE_FIELDS = frozenset({
     "op", "phase", "action", "project_id", "source_message_id", "title",
@@ -64,159 +72,51 @@ _REFERENCE_OPS = frozenset({"ops.signal_dismiss", "ops.extract_feedback",
 _CONFIRM_FIELDS = frozenset({"op", "phase", "payload", "payload_hash", "origin"})
 
 
-def _source_row(view, project_id: int, message_id: int):
-    row = view.db.execute(
-        "SELECT message_id,content_hash,body_state FROM messages "
-        "WHERE project_id=? AND message_id=?", (project_id, message_id)).fetchone()
-    if row is None:
-        raise ValueError("source_missing")
-    if row["body_state"] != "full":
-        raise ValueError("source_incomplete")
-    from mcs_util import valid_hash
-    if not valid_hash(row["content_hash"]):
-        raise ValueError("source_hash_missing")
-    return row
+
+def _source_row(*args):
+    return _request_build().source_row(*args)
 
 
-def _current_request(view, project_id: int, request_id: int):
-    row = view.db.execute(
-        "SELECT r.request_id,r.project_id,r.revision,r.source_message_id,"
-        "r.source_hash,m.content_hash AS current_source_hash,m.body_state "
-        "FROM requests r LEFT JOIN messages m ON m.project_id=r.project_id "
-        "AND m.message_id=r.source_message_id "
-        "WHERE r.project_id=? AND r.request_id=?", (project_id, request_id)).fetchone()
-    if row is None:
-        raise ValueError("request_not_found")
-    from mcs_util import valid_hash
-    if (row["body_state"] != "full"
-            or not valid_hash(row["current_source_hash"])):
-        raise ValueError("source_incomplete")
-    return row
+def _current_request(*args):
+    return _request_build().current_request(*args)
 
 
-def _reason_error(fields: dict) -> str | None:
-    if "reason" not in fields:
-        return "reason_required"
-    reason = fields["reason"]
-    if (not isinstance(reason, str) or not reason.strip()
-            or len(reason) > 2000 or "\x00" in reason):
-        return "bad_reason"
-    return None
+def _reason_error(*args):
+    return _request_build().reason_error(*args)
 
 
-def _loop_input_error(fields: dict) -> str | None:
-    has_artifact = "loop_artifact_id" in fields
-    has_confirmation = "loop_match_confirmed" in fields
-    if not has_artifact and not has_confirmation:
-        return None
-    if type(fields.get("loop_artifact_id")) is not int \
-            or fields["loop_artifact_id"] <= 0:
-        return "bad_loop_artifact_id"
-    if fields.get("loop_match_confirmed") is not True:
-        return "loop_match_required"
-    return None
+def _loop_input_error(*args):
+    return _request_build().loop_input_error(*args)
 
 
-def _current_loop_candidate(view, project_id: int, artifact_id: int,
-                            source_message_id: int):
-    modules()
-    import request_loops
-
-    try:
-        return (request_loops.current_candidate(
-            view.db, project_id, artifact_id, source_message_id), None)
-    except ValueError as error:
-        return None, str(error)
+def _current_loop_candidate(*args):
+    return _request_build().current_loop_candidate(*args)
 
 
-def _loop_ref_of(candidate: dict) -> dict:
-    """The loop_ref a preview carries and confirm re-derives; one builder keeps them equal."""
-    return {
-        "artifact_id": candidate["artifact_id"],
-        "source_fingerprint": candidate["source_fingerprint"],
-        "policy_fingerprint": candidate["policy_fingerprint"],
-        "match_confirmed": True,
-    }
+def _loop_ref_of(*args):
+    return _request_build().loop_ref_of(*args)
 
 
-def _loop_ref(data: dict, view, project_id: int,
-              source_message_id: int):
-    error = _loop_input_error(data)
-    if error:
-        return None, None, error
-    if "loop_artifact_id" not in data:
-        return None, None, None
-    candidate, error = _current_loop_candidate(
-        view, project_id, data["loop_artifact_id"], source_message_id)
-    if error:
-        return None, None, error
-    return _loop_ref_of(candidate), candidate["candidate"], None
+def _loop_ref(*args):
+    return _request_build().loop_ref(*args)
 
 
-def _verify_loop_ref(payload: dict, view, project_id: int,
-                     source_message_id: int) -> str | None:
-    if "loop_ref" not in payload:
-        return None
-    loop_ref = payload["loop_ref"]
-    modules()
-    import request_loops
-    error = request_loops.validate_loop_ref(loop_ref)
-    if error:
-        return error
-    current, error = _current_loop_candidate(
-        view, project_id, loop_ref["artifact_id"], source_message_id)
-    if error:
-        return error
-    expected = _loop_ref_of(current)
-    if loop_ref != expected:
-        return "loop_candidate_stale"
-    return None
+def _verify_loop_ref(*args):
+    return _request_build().verify_loop_ref(*args)
 
 
 def _command_base(identity: dict[str, str | None], fields: dict,
                   project_id, command: str) -> dict:
-    """Shared head of every human-confirmed payload — the runner
-    re-validates command_id, so both sides reject a malformed one."""
-    command_id = fields.get("command_id") or str(uuid.uuid4())
-    from mcs_util import valid_uuid
-    if not valid_uuid(command_id):
-        raise ValueError("bad_command_id")
-    return {
-        "version": 1, "cmd": command, "command_id": command_id,
-        "actor": actor(identity), "human_confirmed": True,
-        "project_id": project_id,
-    }
+    return _request_build().command_base(actor(identity), fields, project_id, command)
 
 
 def _new_command(requests, identity: dict[str, str | None], fields: dict,
                  project_id: int, command: str, *, source_hash: str | None = None,
                  revision: int | None = None,
                  loop_ref: dict | None = None) -> dict:
-    payload = _command_base(identity, fields, project_id, command)
-    if command == "request.create":
-        payload.update({
-            "source_message_id": fields["source_message_id"],
-            "source_hash": source_hash,
-            "title": fields["title"],
-            "reason": fields["reason"],
-        })
-        for key in ("assignee", "due_date"):
-            if key in fields:
-                payload[key] = fields[key]
-    else:
-        payload.update({
-            "request_id": fields["request_id"],
-            "expected_revision": revision,
-            "expected_source_hash": source_hash,
-            "patch": fields["patch"],
-            "reason": fields["reason"],
-        })
-    if loop_ref is not None:
-        payload["loop_ref"] = loop_ref
-    error = requests.validate(payload)
-    if error:
-        raise ValueError(error)
-    return payload
+    return _request_build().new_command(
+        actor(identity), fields, project_id, command,
+        source_hash=source_hash, revision=revision, loop_ref_value=loop_ref)
 
 
 def _project_exists(view, project_id: int) -> bool:

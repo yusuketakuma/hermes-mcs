@@ -1,0 +1,267 @@
+"""Resident-screen human-approval operations: preview, confirm, receipt lookup and the requests read.
+
+Synthetic only — a real ledger and its published snapshot, never any live data."""
+from email.message import Message
+from io import BytesIO
+import json
+import sqlite3
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import ledger
+import mcs_local_chat as chat
+import mcs_util
+import request_build
+
+TAILNET = "synthetic-mac.example-tail.ts.net"
+IDENT = chat.IDENTITY
+HASH1 = "ab" * 32
+HASH2 = "cd" * 32
+
+
+@pytest.fixture
+def env(tmp_path):
+    import homecare_store
+    import homecare_catalog
+    root = tmp_path
+    live = root / "data" / "ledger.db"
+    live.parent.mkdir()
+    store = ledger.Ledger(str(live))
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+        store.db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,"
+                         "body_text,body_state,content_hash) VALUES(100,1,7,'合成 看護師',1000,'合成記録','full',?)",
+                         (HASH1,))
+        store.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,"
+                         "created_at,updated_at) VALUES(1,100,?,'合成の依頼','open',1,1000,1000)", (HASH1,))
+    snapdir = root / "data" / "snapshots"
+    snapshot = ledger.publish_snapshot(str(live), str(snapdir))
+    store.close()
+    inbox = root / "data" / "cmd"
+    inbox.mkdir()
+    homecare = root / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    server = SimpleNamespace(server_port=8765, token="cap", csrf="synthetic-csrf", snapshot=snapshot,
+                             allowed=None, homecare=homecare, homecare_registry=registry, route_settings=None,
+                             tailnet_host=TAILNET, cmd_int=None, access_log_dir=root / "data",
+                             command_inbox=inbox, live_ledger=live)
+    import homecare_sessions
+    db = homecare_store.connect(homecare, registry.modules)
+    token = homecare_sessions.issue_enrollment(db, first_admin=True)
+    session, staff = homecare_sessions.redeem(db, token, "nurse@example.invalid", registry=registry, name="合成 薬剤師")
+    db.close()
+    return SimpleNamespace(server=server, cookie=session, staff=staff, inbox=inbox, live=live, snapshot=snapshot)
+
+
+def call(server, method, path, body=None, cookie=None, login="nurse@example.invalid", capability=False):
+    obj = chat.ChatHandler.__new__(chat.ChatHandler)
+    obj.server, obj.path, obj.headers, obj.serve_peer = server, path, Message(), True
+    data = b"" if body is None else json.dumps(body).encode()
+    host = "127.0.0.1:8765" if capability else TAILNET
+    rows = [("Host", host), ("Origin", f"http://{host}" if capability else "https://" + TAILNET),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("X-MCS-CSRF", "synthetic-csrf")]
+    if cookie is not None:
+        rows.append(("Cookie", f"{chat.SESSION_COOKIE}={cookie}"))
+    for name, value in rows + ([(IDENT, login)] if login else []):
+        obj.headers[name] = value
+    obj.rfile = BytesIO(data)
+    results = []
+    obj._send = lambda *args: results.append(args)
+    obj.wfile = BytesIO()
+    obj.send_response = lambda status: results.append((status,))
+    obj.send_header = lambda *a: None
+    obj.end_headers = lambda: None
+    obj.do_POST() if method == "POST" else obj.do_GET()
+    if results and len(results[0]) == 1:
+        return results[0][0], obj.wfile.getvalue() or b"{}"
+    return results[0][0], (results[0][1:] or (b"{}",))[0]
+
+
+CREATE = {"action": "create", "project_id": 1, "source_message_id": 100,
+          "title": "合成タイトル", "reason": "合成の理由"}
+
+
+def preview(env, body=CREATE, **kw):
+    kw.setdefault("cookie", env.cookie)
+    return call(env.server, "POST", "/api/ops/request.preview", body, **kw)
+
+
+def test_preview_builds_only_server_side_payload(env):
+    status, raw = preview(env)
+    answer = json.loads(raw)
+    assert status == 200 and answer["phase"] == "preview"
+    payload = answer["payload"]
+    assert payload["actor"] == f"homecare:{env.staff['staff_id']}"
+    assert payload["cmd"] == "request.create" and payload["human_confirmed"] is True
+    assert payload["source_hash"] == HASH1  # derived from the snapshot, never from input
+    assert answer["payload_hash"] == mcs_util.payload_hash(payload)
+    assert mcs_util.valid_uuid(payload["command_id"])
+
+
+def test_preview_refuses_browser_supplied_actor_and_bad_input(env):
+    status, raw = preview(env, {**CREATE, "actor": "homecare:1"})
+    assert status == 400 and json.loads(raw)["error"] == "bad_request"
+    assert preview(env, {**CREATE, "command_id": "x"})[0] == 400
+    missing_reason = {k: v for k, v in CREATE.items() if k != "reason"}
+    assert json.loads(preview(env, missing_reason)[1])["error"] == "reason_required"
+    assert json.loads(preview(env, {**CREATE, "source_message_id": 999})[1])["error"] == "source_missing"
+    assert json.loads(preview(env, {**CREATE, "source_message_id": -1})[1])["error"] == "bad_source_message_id"
+    assert json.loads(preview(env, {**CREATE, "unknown": 1})[1])["error"] == "bad_request"
+
+
+def test_preview_update_checks_revision_and_source(env):
+    body = {"action": "update", "project_id": 1, "request_id": 1, "patch": {"status": "done"},
+            "expected_revision": 1, "expected_source_hash": HASH1, "reason": "完了したため"}
+    status, raw = preview(env, body)
+    assert status == 200
+    payload = json.loads(raw)["payload"]
+    assert payload["cmd"] == "request.update" and payload["expected_revision"] == 1
+    stale = json.loads(preview(env, {**body, "expected_revision": 2})[1])
+    assert stale["error"] == "revision_conflict"
+    changed = json.loads(preview(env, {**body, "expected_source_hash": HASH2})[1])
+    assert changed["error"] == "source_changed"
+    assert json.loads(preview(env, {**body, "request_id": 999})[1])["error"] == "request_not_found"
+
+
+def test_confirm_enqueues_with_access_log_and_receipt_is_not_success(env):
+    _status, raw = preview(env)
+    answer = json.loads(raw)
+    status, raw2 = call(env.server, "POST", "/api/ops/request.confirm",
+                        {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    outcome = json.loads(raw2)
+    assert status == 200 and outcome["receipt"]["outcome"] == "queued"
+    queued = list(env.inbox.glob("*.json"))
+    assert len(queued) == 1
+    published = json.loads(queued[0].read_text())
+    assert published["command_id"] == answer["payload"]["command_id"]
+    # the submission is in the access log with kind and project only — never the title or reason
+    import access_log
+    entries = [entry for entry in access_log.read(env.server.access_log_dir) if entry.get("op") == "command"]
+    assert len(entries) == 1 and entries[0]["kind"] == "request.create" and entries[0]["outcome"] == "submit"
+    assert "合成タイトル" not in json.dumps(entries, ensure_ascii=False)
+    # queued is never displayed as a completed result: the live ledger has no row yet
+    result = request_build.lookup_command_receipt(
+        env.live, answer["payload"]["command_id"], answer["payload_hash"])
+    assert result["outcome"] == "not_processed"
+
+
+def test_confirm_rejects_tampering(env):
+    _status, raw = preview(env)
+    answer = json.loads(raw)
+    payload = answer["payload"]
+    def confirm(body):
+        return call(env.server, "POST", "/api/ops/request.confirm", body, cookie=env.cookie)
+    assert json.loads(confirm({"payload": payload, "payload_hash": HASH2})[1])["error"] == "payload_hash_mismatch"
+    evil = {**payload, "actor": "homecare:999"}
+    assert json.loads(confirm({"payload": evil, "payload_hash": mcs_util.payload_hash(evil)})[1])["error"] == "actor_mismatch"
+    assert json.loads(confirm({"payload": payload})[1])["error"] == "bad_confirmation"
+    broken = {**payload, "title": ""}
+    assert json.loads(confirm({"payload": broken, "payload_hash": mcs_util.payload_hash(broken)})[1])["error"] == "invalid_command"
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_confirm_detects_snapshot_state_change(env, tmp_path):
+    _status, raw = preview(env, {"action": "update", "project_id": 1, "request_id": 1,
+                                 "patch": {"status": "done"}, "reason": "完了したため"})
+    answer = json.loads(raw)
+    # someone else updates the request before confirm: revision moves, republish the snapshot
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("UPDATE requests SET revision=2 WHERE request_id=1")
+    snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    store.close()
+    env.server.snapshot = snapshot
+    status, raw2 = call(env.server, "POST", "/api/ops/request.confirm",
+                        {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 409 and json.loads(raw2)["error"] == "snapshot_changed"
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_operations_api_is_resident_and_session_only(env):
+    env.server.tailnet_host = None
+    # normal launch: the operations API does not exist at all
+    assert call(env.server, "POST", "/cap/api/ops/request.preview", CREATE, cookie=env.cookie, capability=True)[0] == 404
+    env.server.tailnet_host = TAILNET
+    assert preview(env, cookie=None)[0] in (403, 418)  # no session: never the operations API
+    env.server.command_inbox = None
+    assert preview(env)[0] == 403
+
+
+def test_receipt_lookup_matches_command_and_payload(env):
+    command_id = "12345678-1234-4234-8234-123456789abc"
+    digest = "ef" * 32
+    db = sqlite3.connect(env.live)
+    db.execute("INSERT INTO command_receipts VALUES(?,?,NULL,NULL,'applied',?,?)",
+               (command_id, digest, json.dumps({"outcome": "applied"}), time.time()))
+    db.commit()
+    db.close()
+    found = request_build.lookup_command_receipt(env.live, command_id, digest)
+    assert found["outcome"] == "applied"
+    conflict = request_build.lookup_command_receipt(env.live, command_id, "ab" * 32)
+    assert conflict["outcome"] == "rejected" and conflict["error"] == "command_id_conflict"
+    missing = request_build.lookup_command_receipt(env.live, "22345678-1234-4234-8234-123456789abc", digest)
+    assert missing["outcome"] == "not_processed"
+    unavailable = request_build.lookup_command_receipt(env.live.parent / "absent.db", command_id, digest)
+    assert unavailable["outcome"] == "result_unavailable"
+    corrupt = sqlite3.connect(env.live)
+    corrupt.execute("INSERT INTO command_receipts VALUES(?,?,NULL,NULL,'applied','not json',?)",
+                    ("32345678-1234-4234-8234-123456789abc", digest, time.time()))
+    corrupt.commit()
+    corrupt.close()
+    bad = request_build.lookup_command_receipt(env.live, "32345678-1234-4234-8234-123456789abc", digest)
+    assert bad["outcome"] == "unknown" and bad["error"] == "receipt_corrupt"
+
+
+def test_receipt_endpoint_uses_only_the_live_ledger(env):
+    command_id = "42345678-1234-4234-8234-123456789abc"
+    digest = "ef" * 32
+    db = sqlite3.connect(env.live)
+    db.execute("INSERT INTO command_receipts VALUES(?,?,NULL,NULL,'rejected',?,?)",
+               (command_id, digest, json.dumps({"outcome": "rejected", "error": "source_changed"}), time.time()))
+    db.commit()
+    db.close()
+    status, raw = call(env.server, "GET", f"/api/ops/receipt?command_id={command_id}&payload_hash={digest}",
+                       cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200 and answer["receipt"]["outcome"] == "rejected"
+
+
+def test_requests_read_lists_and_scopes(env):
+    status, raw = call(env.server, "GET", "/api/requests?project=1&status=open", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200
+    rows = answer["items"]
+    assert len(rows) == 1 and rows[0]["title"] == "合成の依頼" and rows[0]["source_state"] == "unchanged"
+    env.server.allowed = {2}
+    denied = json.loads(call(env.server, "GET", "/api/requests?project=1", cookie=env.cookie)[1])
+    assert denied["error"] == "project_not_allowed"
+    env.server.allowed = None
+    env.server.tailnet_host = None
+    assert call(env.server, "GET", "/cap/api/requests?project=1", cookie=env.cookie, capability=True)[0] == 404
+
+
+def test_receipt_query_is_audited_even_when_pending_and_fail_closed(env, tmp_path):
+    _status, raw = preview(env)
+    answer = json.loads(raw)
+    status0, raw0 = call(env.server, "POST", "/api/ops/request.confirm",
+                         {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status0 == 200 and json.loads(raw0)["receipt"]["outcome"] == "queued"
+    query = f"command_id={answer['payload']['command_id']}&payload_hash={answer['payload_hash']}"
+    import access_log
+    before = len(list(access_log.read(env.server.access_log_dir)))
+    status, raw2 = call(env.server, "GET", f"/api/ops/receipt?{query}", cookie=env.cookie)
+    assert status == 200 and json.loads(raw2)["receipt"]["outcome"] == "not_processed"
+    # even a pending answer is a logged view: the compliance contract covers every result query
+    entries = [entry for entry in access_log.read(env.server.access_log_dir)
+               if entry.get("op") == "view" and entry.get("kind") == "ops_receipt"]
+    assert len(entries) == 1 and len(list(access_log.read(env.server.access_log_dir))) == before + 1
+    # when the log cannot be written the answer is refused instead of returned unaudited
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory")
+    env.server.access_log_dir = blocker
+    status, _raw3 = call(env.server, "GET", f"/api/ops/receipt?{query}", cookie=env.cookie)
+    assert status == 503
