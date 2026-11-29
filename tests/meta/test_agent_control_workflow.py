@@ -58,3 +58,18 @@ def test_gate_errors_are_reported_only_after_controller_reconciliation():
     assert "steps.plan.outcome == 'failure'" in control
     assert control.split("name: Report gate publication errors", 1)[1].split("\n  full-ci:", 1)[0].endswith("run: exit 1\n")
     assert "toJSON(github.event.workflow_run.pull_requests)" in plan
+
+
+def test_coderabbit_autofix_is_enabled_by_comment_and_never_runs_pr_code():
+    text = (ROOT / ".github/workflows/coderabbit-autofix.yml").read_text()
+    head = text.split("jobs:")[0]
+    assert "pull_request_target:" in head and "types: [opened, ready_for_review]" in head
+    assert "permissions: {}" in head and "pull-requests: write" in text
+    assert "contents:" not in text and "uses:" not in text and "actions/checkout" not in text
+    condition = text.split("if: >-", 1)[1].split("runs-on:", 1)[0]
+    assert "vars.AUTOMATION_ENABLED == 'true'" in condition and "!github.event.pull_request.draft" in condition
+    assert "head.repo.full_name == github.repository" in condition and "dependabot[bot]" in condition
+    # PR text never reaches the script; the commands are fixed, and autofix is a whole comment
+    assert "github.event.pull_request.title" not in text and "github.event.pull_request.body" not in text
+    assert '--body "@coderabbitai autofix"' in text
+    assert text.index('"@coderabbitai review"') < text.index('"@coderabbitai autofix"')
