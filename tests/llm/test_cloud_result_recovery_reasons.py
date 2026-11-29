@@ -107,6 +107,19 @@ def test_answerless_transport_failure_reaches_the_bounded_resend_guard(paid, cap
     assert _events(capsys) == []
 
 
+def test_answerless_transport_failure_outside_5xx_stays_unsettled(paid):
+    path, _cfg, _calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        _damage(ledger, 'unsettled')
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.http_class','http_400') "
+                              "WHERE kind='cloud_usage_result'")
+        with pytest.raises(ValueError, match='^cloud_result_unsettled$'):
+            _recover(ledger)
+
+
 def test_saved_answer_recovers_without_new_send(paid):
     path, _cfg, calls, locks, _state, unit, _restart = paid
     with closing(Ledger(path)) as ledger:

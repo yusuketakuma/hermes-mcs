@@ -2328,7 +2328,10 @@ def _answerless_transport_failure(result):
     recovery, though: holding it as unsettled prevents the send guard from
     applying its bounded retry policy at all.
     """
-    return (result.get('usage') is None and result.get('http_class') != 'http_200'
+    http_class = result.get('http_class')
+    status = int(http_class[5:]) if isinstance(http_class, str) and http_class[5:].isdigit() else None
+    return (result.get('usage') is None
+            and (http_class in ('transport', 'timeout') or status is not None and 500 <= status <= 599)
             and result.get('error_kind') in ('transport', 'timeout'))
 
 
