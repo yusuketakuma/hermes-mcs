@@ -4,7 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 
-from mcs_queries import current_message_extract, current_message_facts
+from clinical_display import item_scope, scoped_vitals
+from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
 from mcs_util import locate_quote_span
 
 
@@ -117,7 +118,7 @@ def _row(index, domain, kind, fields, body, quotes, *, subject='patient', time=N
                       evidence_refs=_refs(body, *quotes), priority=priority)
 
 
-def _request_rows(llm, body):
+def _request_rows(llm, v1, body):
     rows = []
     for index, item in enumerate(_items(llm, 'requests')):
         if not isinstance(item, dict) or not (item.get('to') or item.get('action')):
@@ -131,12 +132,20 @@ def _request_rows(llm, body):
                          state=_state('requested', False, item.get('condition'), verification),
                          attribution={'directness': 'direct', 'observer': item.get('from'),
                                       'instructor': item.get('from')}, priority=90))
+    if not _items(llm, 'requests'):
+        for offset, item in enumerate(_items(v1, 'requests')):
+            if not isinstance(item, dict) or not isinstance(item.get('ctx'), str) or not item['ctx']:
+                continue
+            rows.append(_row(1000 + offset, 'request_instruction_progress',
+                             str(item.get('kind') or 'request'), {'text': item['ctx']}, body, (item['ctx'],),
+                             state=_state('requested', verification='candidate'), priority=45))
     return rows
 
 
 def _vital_rows(llm, v1, body):
     source = llm if isinstance(llm.get('vitals'), dict) else v1
     vitals = source.get('vitals') if isinstance(source.get('vitals'), dict) else {}
+    vitals = scoped_vitals(vitals, (body, None, 'patient'))
     rows = []
     for index, (key, value) in enumerate(vitals.items()):
         if key not in _VITAL_LABEL or type(value) not in (int, float):
@@ -164,10 +173,17 @@ def _lab_rows(llm, body):
     return rows
 
 
-def _symptom_rows(llm, body):
+def _symptom_rows(llm, v1, body):
     rows = []
+    if not _items(llm, 'symptoms'):
+        for index, text in enumerate(_items(v1, 'symptoms')):
+            if isinstance(text, str) and text:
+                rows.append(_row(1000 + index, 'symptom_condition_pain', 'symptom', {'text': text},
+                                 body, (text,), state=_state('mentioned'), priority=45))
     for index, item in enumerate(_items(llm, 'symptoms')):
         if not isinstance(item, dict) or not isinstance(item.get('text'), str) or not item['text']:
+            continue
+        if item.get('subject') in ('family', 'other') or item_scope(item, (body, None, 'patient'), item['text']) != 'patient':
             continue
         verification = 'candidate' if item.get('unverified') else 'confirmed'
         fields = {'text': item['text']}
@@ -181,13 +197,15 @@ def _symptom_rows(llm, body):
     return rows
 
 
-def _med_rows(llm, body):
+def _med_rows(llm, v1, body):
     rows = []
     for index, item in enumerate(_items(llm, 'meds')):
-        if not isinstance(item, dict) or not item.get('name'):
+        if not isinstance(item, dict) or not item.get('name') or not med_is_patient_current(item):
+            continue
+        if item_scope(item, (body, None, 'patient'), str(item['name'])) not in ('patient', 'planned'):
             continue
         verification = 'candidate' if item.get('unverified') else 'confirmed'
-        fields = {key: item[key] for key in ('name', 'dose', 'route', 'frequency')
+        fields = {key: item[key] for key in ('name', 'dose', 'route', 'freq')
                   if item.get(key) not in (None, '')}
         action = item.get('action') if isinstance(item.get('action'), str) else 'none'
         if action in _RX_LABEL:
@@ -197,17 +215,51 @@ def _med_rows(llm, body):
                          state=_state(item.get('status') or action, bool(item.get('negated')),
                                       item.get('condition'), verification),
                          priority=75))
+    if not _items(llm, 'meds'):
+        for offset, item in enumerate(_items(v1, 'medications')):
+            if not isinstance(item, dict) or not item.get('name') \
+                    or item_scope(item, (body, None, 'patient'), str(item['name'])) != 'patient':
+                continue
+            rows.append(_row(1000 + offset, 'medication_adherence_adverse_effect', 'medication',
+                             {key: item[key] for key in ('name', 'dose') if item.get(key)},
+                             body, (item.get('name'),), state=_state('candidate', verification='candidate'),
+                             priority=40))
+        for offset, item in enumerate(_items(v1, 'rx_actions')):
+            if not isinstance(item, dict) or not isinstance(item.get('ctx'), str) or not item['ctx']:
+                continue
+            rows.append(_row(1100 + offset, 'medication_adherence_adverse_effect', 'medication_action',
+                             {'action': item.get('action'), 'text': item['ctx']}, body, (item['ctx'],),
+                             state=_state(item.get('action'), verification='candidate'), priority=40))
     return rows
 
 
-def _event_rows(llm, body):
+def _event_rows(llm, v1, body):
     rows = []
-    for index, event in enumerate(_items(llm, 'events')):
+    events = list(_items(llm, 'events'))
+    if not events or events == ['media_ref']:
+        events += [event for event in _items(v1, 'events') if event not in events]
+    for index, event in enumerate(events):
         if not isinstance(event, str) or event not in _EVENT_LABEL:
             continue
         domain = _EVENT_DOMAIN.get(event, 'appointment_schedule_transition')
         rows.append(_row(index, domain, 'event', {'event': event, 'label': _EVENT_LABEL[event]}, body,
                          (_EVENT_LABEL[event],), state=_state('mentioned'), priority=45))
+    return rows
+
+
+def _plan_rows(v1, body):
+    rows = []
+    for index, item in enumerate(_items(v1, 'med_periods')):
+        if not isinstance(item, dict) or not item.get('raw'):
+            continue
+        rows.append(_row(index, 'medication_adherence_adverse_effect', 'medication_period',
+                         {'start': item.get('start'), 'end': item.get('end'), 'text': item['raw']},
+                         body, (item['raw'],), time=item.get('start'), state=_state(item.get('status') or 'current'),
+                         priority=55))
+    if isinstance(v1.get('next_planned'), str) and v1['next_planned']:
+        rows.append(_row(0, 'appointment_schedule_transition', 'appointment',
+                         {'date': v1['next_planned'], 'label': '次回予定'}, body, (v1['next_planned'],),
+                         time=v1['next_planned'], state=_state('planned'), priority=60))
     return rows
 
 
@@ -230,9 +282,9 @@ def _canonical_rows(llm, body):
 def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=()):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
-    rows = [*_request_rows(llm, body), *_vital_rows(llm, v1, body), *_lab_rows(llm, body),
-            *_symptom_rows(llm, body), *_med_rows(llm, body), *_event_rows(llm, body),
-            *_canonical_rows(llm, body)]
+    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, body), *_lab_rows(llm, body),
+            *_symptom_rows(llm, v1, body), *_med_rows(llm, v1, body), *_event_rows(llm, v1, body),
+            *_plan_rows(v1, body), *_canonical_rows(llm, body)]
     groups = []
     for key, label, domains in DISPLAY_GROUPS:
         selected = tuple(row for row in rows if row.domain in domains)
@@ -255,7 +307,7 @@ def _field_text(row):
     if row.domain == 'request_instruction_progress':
         to = fields.get('to')
         target = '' if to in (None, '', '不明', 'unknown', '-') else f'{to}へ'
-        action = str(fields.get('action') or '')
+        action = str(fields.get('action') or fields.get('text') or '')
         due = fields.get('due') or fields.get('due_text')
         suffix = f'(期限:{due})' if due else ''
         if fields.get('condition'):
@@ -268,6 +320,12 @@ def _field_text(row):
         return value
     if row.kind == 'symptom':
         return str(fields.get('text') or '') + ('なし' if row.state.get('negated') else '')
+    if row.kind == 'medication_action':
+        return str(fields.get('text') or '')
+    if row.kind == 'medication_period':
+        return f"服薬期間: {fields.get('start') or ''}〜{fields.get('end') or '?'}"
+    if row.kind == 'appointment':
+        return f"次回予定: {fields.get('date')}"
     if row.kind == 'medication':
         value = str(fields.get('name') or '')
         if fields.get('dose'):
@@ -275,6 +333,13 @@ def _field_text(row):
         action = _RX_LABEL.get(fields.get('action'))
         if action and action != '変更なし':
             value += f"[{action}]"
+        detail = []
+        if fields.get('route'):
+            detail.append(str(fields['route']))
+        if fields.get('freq'):
+            detail.append(str(fields['freq']))
+        if detail:
+            value += '（' + '・'.join(detail) + '）'
         return value
     if row.kind == 'event':
         return str(fields.get('label') or '')
@@ -295,8 +360,18 @@ def render_post_summary(frame, *, max_chars=None, max_bytes=None):
         return list(frame.legacy_lines)
     lines = []
     for group in frame.groups:
-        rows = [_field_text(row) for row in group.rows]
-        rows = [row for row in rows if row]
+        rows = []
+        for row in group.rows:
+            text = _field_text(row)
+            if not text:
+                continue
+            if row.state.get('verification') == 'candidate':
+                text += '（未確認）'
+            if row.subject in ('family', 'other', 'unknown'):
+                text += {'family': '(対象:家族)', 'other': '(対象:本人以外)', 'unknown': '(対象:未確認)'}[row.subject]
+            if row.state.get('condition') and row.domain != 'request_instruction_progress':
+                text += f"(条件:{row.state['condition']})"
+            rows.append(text)
         if rows:
             lines.append(f'{group.label}: ' + ' / '.join(rows))
     if not lines or not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
