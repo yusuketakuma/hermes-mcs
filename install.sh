@@ -1268,7 +1268,7 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     if curl -sSf --max-redirs 0 -m 10 -r 0-0 -o /dev/null "$2" >/dev/null 2>&1; then
         pf_ok "通信: $1 に接続できました"
     elif [ "$3" -eq 1 ]; then
-        pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -I $2"
+        pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -sSf -r 0-0 -o /dev/null $2"
     else
         pf_warn "通信: $1 に接続できません（今回は不要です）"
     fi
