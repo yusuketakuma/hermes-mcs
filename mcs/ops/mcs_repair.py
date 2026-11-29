@@ -659,6 +659,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # attachment_audit imports this module; keep one module object, not two
+    # Keep one module object if a late import happens during script execution.
     sys.modules.setdefault("mcs_repair", sys.modules[__name__])
     sys.exit(main())
