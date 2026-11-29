@@ -176,3 +176,57 @@ def test_grouped_summary_does_not_repeat_the_legacy_event_category(tmp_path):
         assert not any(line.startswith('区分:') for line in lines)
     finally:
         store.close()
+
+
+def test_event_records_preserve_workflow_time_actor_subject_and_polarity():
+    body = '6月1日から訪問看護を開始。7月1日の退院前カンファレンスは中止。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'event_records': [
+            {'kind': 'visit', 'subject': 'patient', 'status': 'completed', 'negated': False,
+             'evidence': '6月1日から訪問看護を開始。', 'span': {'start': 0, 'end': 16},
+             'date_text': '6月1日', 'actor': '訪問看護',
+             'care_detail': {'event_type': 'intervention_start', 'workflow_status': 'completed',
+                              'date_text': '6月1日', 'service_actor': '訪問看護'}},
+            {'kind': 'other', 'subject': 'patient', 'status': 'cancelled', 'negated': True,
+             'evidence': '7月1日の退院前カンファレンスは中止。', 'span': {'start': 16, 'end': 38},
+             'care_detail': {'event_type': 'pre_discharge_conference', 'workflow_status': 'cancelled',
+                              'date_text': '7月1日', 'service_actor': '病院'}},
+        ]}, body=body)
+    rows = [row for group in frame.groups for row in group.rows if row.kind == 'event_record']
+    assert rows[0].subject == 'patient'
+    assert rows[0].state == {'status': 'completed', 'negated': False, 'condition': None,
+                             'verification': 'confirmed'}
+    assert rows[0].evidence_refs[0].start == 0
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '訪問(介入開始)(6月1日)(訪問看護)' in text
+    assert 'その他(退院前カンファレンス)(7月1日)' in text
+
+
+def test_patient_context_rows_use_verified_evidence_details_subject_time_and_negation():
+    body = 'ペニシリンアレルギーはない。昼食は半分程度。食形態は刻み食。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'patient_context': [
+            {'category': 'allergies', 'text': 'ペニシリンアレルギー', 'subject': 'patient',
+             'evidence': 'ペニシリンアレルギーはない。'},
+            {'category': 'nutrition', 'text': '昼食は半分程度。食形態は刻み食。', 'subject': 'patient',
+             'evidence': '昼食は半分程度。食形態は刻み食。',
+             'details': [{'key': 'food_texture', 'value': '刻み食', 'evidence': '食形態は刻み食。'}]},
+        ]}, body=body)
+    rows = [row for group in frame.groups for row in group.rows if row.kind == 'patient_context']
+    by_category = {row.fields['category']: row for row in rows}
+    assert by_category['allergies'].domain == 'diagnosis_history_allergy'
+    assert by_category['allergies'].state['negated'] is True
+    assert by_category['allergies'].state['verification'] == 'confirmed'
+    assert by_category['nutrition'].domain == 'nutrition_hydration_swallowing_oral'
+    assert by_category['nutrition'].evidence_refs[0].quote == '昼食は半分程度。食形態は刻み食。'
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert 'ペニシリンアレルギーはない。' in text
+    assert '昼食は半分程度。食形態は刻み食。（食形態:刻み食）' in text
+
+
+def test_reported_lab_date_without_sampling_date_is_not_measurement_time():
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'measured_on': '11月29日',
+                  'evidence': '11月29日に報告された採血結果。CRP 5.2mg/dL。'}]},
+        body='11月29日に報告された採血結果。CRP 5.2mg/dL。')
+    assert '測定時期' not in '\n'.join(post_summary.render_post_summary(frame))

@@ -7,6 +7,8 @@ import re
 
 import clinical_values
 from clinical_display import item_scope, medication_display_name, scoped_vitals
+from clinical_scope import source_axes, source_polarity
+from patient_context import DETAIL_LABELS
 from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
 from mcs_util import locate_quote_span
 
@@ -59,6 +61,34 @@ _ROUTE_LABEL = {'oral': '内服', 'topical': '外用', 'injection': '注射', 'i
                 'inhalation': '吸入', 'tube': '経管', 'other': 'その他'}
 _FINDING_LABEL = {'allergy_intolerance': 'アレルギー・不耐', 'adverse_drug_event': '有害事象',
                   'vital_lab': 'バイタル・検査', 'preference': '希望', 'other_observation': '所見'}
+_CARE_DETAIL_LABEL = {
+    'intervention_start': '介入開始', 'intervention_pause': '介入中断',
+    'intervention_resume': '介入再開', 'intervention_end': '介入終了',
+    'service_contract_start': 'サービス契約開始', 'pre_discharge_conference': '退院前カンファレンス',
+    'discharge_joint_guidance': '退院時共同指導', 'care_team_conference': 'ケアチーム会議',
+    'care_plan_change': 'ケアプラン変更', 'monitoring': 'モニタリング',
+    'care_need_certification_change': '要介護認定変更', 'respite': 'レスパイト',
+    'facility_entry': '施設入所', 'facility_exit': '施設退所', 'death': '死亡',
+    'acp_discussion': 'ACP・意向確認', 'care_policy_change': 'ケア方針変更',
+}
+_CONTEXT_DOMAIN = {
+    'demographics': 'life_family_intention_contact_document',
+    'diagnoses': 'diagnosis_history_allergy', 'history': 'diagnosis_history_allergy',
+    'course': 'symptom_condition_pain', 'services_provided': 'care_service_plan',
+    'incidents': 'skin_wound_accident', 'adl': 'adl_iadl_rehabilitation',
+    'living': 'life_family_intention_contact_document', 'care_level': 'care_service_plan',
+    'care_services': 'care_service_plan', 'care_team': 'life_family_intention_contact_document',
+    'contacts': 'life_family_intention_contact_document', 'allergies': 'diagnosis_history_allergy',
+    'devices': 'medical_device_procedure', 'preferences': 'life_family_intention_contact_document',
+    'medication_management': 'medication_adherence_adverse_effect',
+    'nutrition': 'nutrition_hydration_swallowing_oral', 'excretion': 'excretion',
+    'skin_wound': 'skin_wound_accident', 'oral_health': 'nutrition_hydration_swallowing_oral',
+    'cognition': 'sleep_cognition_psychological_communication',
+    'adverse_events': 'medication_adherence_adverse_effect',
+    'observations': 'vitals_measurement_labs', 'plan_goals': 'care_service_plan',
+    'orders_documents': 'life_family_intention_contact_document',
+    'followup': 'request_instruction_progress',
+}
 _FACT_ATTRIBUTE_LABELS = (('quantity', '量'), ('polarity', '極性'), ('epistemic', '確度'),
                           ('workflow_status', '状態'), ('action', '行為'), ('valid_time', '有効時点'),
                           ('actor', '記録者'))
@@ -199,7 +229,7 @@ def _lab_rows(llm, body):
         raw_measured_on = item.get('measured_on')
         evidence_text = item.get('evidence') or ''
         raw_pos = evidence_text.find(raw_measured_on) if isinstance(raw_measured_on, str) else -1
-        report_role = raw_pos >= 0 and re.match(r'(?:の)?(?:報告|記載|作成|発行|登録|入力|送信)', evidence_text[raw_pos + len(raw_measured_on):])
+        report_role = raw_pos >= 0 and re.match(r'(?:の|に(?:は)?)?(?:報告|記載|作成|発行|登録|入力|送信)', evidence_text[raw_pos + len(raw_measured_on):])
         if measured_on is None and isinstance(raw_measured_on, str) and raw_measured_on \
                 and (clinical_values.measurement_day(raw_measured_on) is not None
                      or re.fullmatch(r'本日|今日|昨日|一昨日|[0-9０-９]+日前', raw_measured_on)) \
@@ -283,6 +313,29 @@ def _med_rows(llm, v1, body):
 
 def _event_rows(llm, v1, body, selected_facts=False):
     rows = []
+    records = _items(llm, 'event_records')
+    for index, item in enumerate(records):
+        if not isinstance(item, dict) or item.get('kind') not in _EVENT_LABEL:
+            continue
+        domain = _EVENT_DOMAIN.get(item['kind'], 'appointment_schedule_transition')
+        detail = item.get('care_detail') if isinstance(item.get('care_detail'), dict) else {}
+        fields = {'event': item['kind'], 'label': _EVENT_LABEL[item['kind']]}
+        for key in ('date_text', 'actor'):
+            if isinstance(item.get(key), str) and item[key]:
+                fields[key] = item[key]
+        if detail.get('event_type'):
+            fields['care_detail'] = detail['event_type']
+        for key in ('workflow_status', 'date_text', 'service_actor'):
+            if isinstance(detail.get(key), str) and detail[key] and key not in fields:
+                fields['date_text' if key == 'date_text' else key] = detail[key]
+        verification = 'candidate' if item.get('unverified') else 'confirmed'
+        rows.append(_row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
+                         subject=item.get('subject') or 'patient',
+                         time=item.get('date_text') or detail.get('date_text'),
+                         state=_state(item.get('status'), item.get('negated') is True, None, verification),
+                         priority=60))
+    if records:
+        return rows
     events = list(_items(llm, 'events'))
     if selected_facts:
         events += [event for event in _items(v1, 'events') if event == 'media_ref' and event not in events]
@@ -294,6 +347,49 @@ def _event_rows(llm, v1, body, selected_facts=False):
         domain = _EVENT_DOMAIN.get(event, 'appointment_schedule_transition')
         rows.append(_row(index, domain, 'event', {'event': event, 'label': _EVENT_LABEL[event]}, body,
                          (_EVENT_LABEL[event],), state=_state('mentioned'), priority=45))
+    return rows
+
+
+def _patient_context_rows(llm, body):
+    rows = []
+    for index, item in enumerate(_items(llm, 'patient_context')):
+        if not isinstance(item, dict) or item.get('category') not in _CONTEXT_DOMAIN:
+            continue
+        evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else ''
+        span = locate_quote_span(body or '', evidence) if evidence.strip() else None
+        text = evidence.strip() or (item.get('text') if isinstance(item.get('text'), str) else '')
+        if not text:
+            continue
+        details = []
+        detail_quotes = []
+        for detail in item.get('details') if isinstance(item.get('details'), list) else []:
+            if not isinstance(detail, dict) or detail.get('key') not in DETAIL_LABELS \
+                    or not isinstance(detail.get('value'), str) or not detail['value'].strip():
+                continue
+            labels = DETAIL_LABELS[detail['key']]
+            details.append(f"{labels[0]}:{detail['value'].strip()}")
+            detail_quotes.append(detail.get('evidence'))
+        subject = item.get('subject') if item.get('subject') in ('patient', 'family', 'other') else 'patient'
+        status, negated = 'unknown', False
+        if span is not None:
+            source_subject, source_status = source_axes(body, span[0], span[1], default='unknown')
+            if subject == 'patient' and source_subject in ('family', 'other'):
+                subject = source_subject
+            elif subject != source_subject and source_subject in ('patient', 'family', 'other'):
+                item = {**item, 'unverified': True}
+            status = source_status
+            surface = item.get('text') if isinstance(item.get('text'), str) else ''
+            inner = locate_quote_span(body[span[0]:span[1]], surface) if surface else None
+            if inner is not None:
+                polarity = source_polarity(body, span[0], span[1], target_end=span[0] + inner[1])
+                negated = polarity is True
+        fields = {'statement': text, 'category': item['category']}
+        if details:
+            fields['details'] = details
+        verification = 'candidate' if item.get('unverified') or span is None else 'confirmed'
+        rows.append(_row(2000 + index, _CONTEXT_DOMAIN[item['category']], 'patient_context', fields, body,
+                         (evidence, *detail_quotes), subject=subject,
+                         state=_state(status, negated, None, verification), priority=42))
     return rows
 
 
@@ -350,7 +446,7 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), 
         selected_facts = bool(llm)
     rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, body, selected_facts), *_lab_rows(llm, body),
             *_symptom_rows(llm, v1, body), *_med_rows(llm, v1, body), *_event_rows(llm, v1, body, selected_facts),
-            *_plan_rows(v1, body), *_canonical_rows(llm, body)]
+            *_plan_rows(v1, body), *_canonical_rows(llm, body), *_patient_context_rows(llm, body)]
     groups = []
     for key, label, domains in DISPLAY_GROUPS:
         selected = tuple(row for row in rows if row.domain in domains)
@@ -434,8 +530,29 @@ def _field_text(row):
         if detail:
             value += '（' + '・'.join(detail) + '）'
         return value
+    if row.kind == 'event_record':
+        value = str(fields.get('label') or '')
+        if fields.get('care_detail'):
+            value += f"({_CARE_DETAIL_LABEL.get(fields['care_detail'], fields['care_detail'])})"
+        if fields.get('date_text'):
+            value += f"({fields['date_text']})"
+        actor = fields.get('service_actor') or fields.get('actor')
+        if actor:
+            value += f"({actor})"
+        if row.state.get('status') in _TIME_SCOPE_LABEL:
+            value += f"({_TIME_SCOPE_LABEL[row.state['status']]})"
+        if row.state.get('negated'):
+            value += 'なし'
+        return value
     if row.kind == 'event':
         return str(fields.get('label') or '')
+    if row.kind == 'patient_context':
+        value = str(fields.get('statement') or '')
+        if fields.get('details'):
+            value += '（' + '、'.join(fields['details']) + '）'
+        if row.state.get('status') in _TIME_SCOPE_LABEL:
+            value += f"({_TIME_SCOPE_LABEL[row.state['status']]})"
+        return value
     if fields.get('finding_label'):
         attrs = []
         if fields.get('subject_text'):
