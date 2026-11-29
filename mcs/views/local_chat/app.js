@@ -1109,7 +1109,7 @@ function requestCreateButton(row) {
   if (!opsAvailable() || row.body_state !== "full" || state.project == null) return null;
   const button = el("button", "依頼", "stamp-button");
   button.type = "button";
-  button.onclick = () => requestFormPanel({mode: "create", project: state.project, sourceMessageId: row.message_id});
+  button.onclick = () => {closeDetail(); requestFormPanel({mode: "create", project: state.project, sourceMessageId: row.message_id});};
   return button;
 }
 
@@ -1142,12 +1142,10 @@ async function openRequestsPanel(project, status = "open") {
     row.append(el("div", meta.join(" · "), "request-meta"));
     if (item.source_state === "stale") row.append(chip("起点の投稿は変更されています", "warn"));
     if (item.source_state === "source_missing") row.append(chip("起点の投稿が見つかりません", "warn"));
-    if (item.status === "open" || item.status === "in_progress") {
-      const edit = el("button", "編集", "stamp-button");
-      edit.type = "button";
-      edit.onclick = () => requestFormPanel({mode: "edit", project, item});
-      row.append(edit);
-    }
+    const edit = el("button", "編集", "stamp-button");
+    edit.type = "button";
+    edit.onclick = () => requestFormPanel({mode: "edit", project, item});
+    row.append(edit);
     list.append(row);
   }
   shell.main(el("h2", "依頼"), strip, list);
@@ -1155,8 +1153,8 @@ async function openRequestsPanel(project, status = "open") {
 
 function requestFormPanel({mode, project, sourceMessageId = null, item = null}) {
   const form = el("form", null, "request-form");
-  const title = el("input");
-  title.required = true; title.maxLength = 1000;
+  const title = el("textarea");
+  title.required = true; title.maxLength = 1000; title.rows = 2;
   title.value = item ? item.title : "";
   const assignee = el("input");
   assignee.maxLength = 120;
@@ -1202,8 +1200,8 @@ async function submitRequest({mode, project, sourceMessageId, item, title, assig
     } else {
       const patch = {};
       if (title.value.trim() !== item.title) patch.title = title.value.trim();
-      if ((assignee.value || "") !== (item.assignee || "")) patch.assignee = assignee.value;
-      if ((due.value || "") !== (item.due_date || "")) patch.due_date = due.value;
+      if ((assignee.value || "") !== (item.assignee || "")) patch.assignee = assignee.value || null;
+      if ((due.value || "") !== (item.due_date || "")) patch.due_date = due.value || null;
       if (status.value !== item.status) patch.status = status.value;
       if (!Object.keys(patch).length) throw new Error("no_changes");
       body = {action: "update", project_id: project, request_id: item.request_id, patch,

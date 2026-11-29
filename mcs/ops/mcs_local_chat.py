@@ -716,6 +716,14 @@ class ChatHandler(BaseHTTPRequestHandler):
         digest = (parts.get("payload_hash") or [""])[0]
         import request_build
         result = request_build.lookup_command_receipt(self.server.live_ledger, command_id, digest)
+        # A result query is a view under the compliance contract: it is answered only
+        # once the access log has it, and never when the log cannot be written.
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="view", kind="api/ops/receipt", outcome="ok")
+        except (access_log.AccessLogError, OSError, ValueError):
+            self._json(503, {"error": "access_log_unavailable"})
+            return
         self._json(200, {"receipt": result})
 
     def _requests_read(self, query):
@@ -752,6 +760,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         finally:
             if view is not None:
                 view.close()
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="view", kind="api/requests", project_id=project, outcome="ok")
+        except (access_log.AccessLogError, OSError, ValueError):
+            self._json(503, {"error": "access_log_unavailable"})
+            return
         self._json(200, result)
 
     def _stamps_available(self):
