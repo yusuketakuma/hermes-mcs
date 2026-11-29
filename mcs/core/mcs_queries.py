@@ -161,14 +161,17 @@ def selected_artifact_proof_valid(db, artifact_id, *, inference_target=CURRENT_V
         import extract_llm
         token = _proof_read_active.set(True)
         try:
+            # The partial witness keyword is only passed when requested so
+            # older proof callables (and test doubles) without it still bind.
+            partial_kw = {'allow_partial': True} if allow_partial else {}
             if material:
                 result = extract_llm.material_proof_for_message(
                     db, selected, model=selected['model'], expected_artifact_id=artifact_id,
-                    adverse_review=adverse_review, allow_partial=allow_partial)
+                    adverse_review=adverse_review, **partial_kw)
             else:
                 result = extract_llm.progress_for_message(
                     db, selected, model=selected['model'], expected_artifact_id=artifact_id,
-                    allow_partial=allow_partial)
+                    **partial_kw)
             return (isinstance(result, dict) and (result.get('state') == 'complete'
                     or allow_partial and result.get('partial_verified') is True))
         finally:
