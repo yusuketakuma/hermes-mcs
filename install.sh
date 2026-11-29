@@ -1442,7 +1442,7 @@ preflight() {
         _port_pid="$(lsof -nP -iTCP:8080 -sTCP:LISTEN -t 2>/dev/null | head -1)"
         _port_cmd="$(ps -p "${_port_pid:-0}" -o command= 2>/dev/null)"
         case "$_port_cmd" in
-        *llama-server*"$HERMES_HOME"*)
+        *llama-server*"$MODEL_DIR"*)
             pf_warn "ポート8080: MCS の AI サーバーが起動中です（モデル読込み完了を段階4で確認します）" "" ;;
         *)
             if [ "$SKIP_LLM" -eq 1 ]; then
