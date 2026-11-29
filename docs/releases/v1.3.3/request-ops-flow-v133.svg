@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="430" viewBox="0 0 800 430" font-family="Hiragino Sans, Hiragino Kaku Gothic ProN, sans-serif">
+  <rect width="800" height="430" fill="#ffffff"/>
+  <text x="400" y="34" text-anchor="middle" font-size="19" font-weight="bold" fill="#1a1a1a">画面からの依頼操作は、サーバーが台帳から確定して人承認コマンドへ</text>
+
+  <!-- step boxes -->
+  <rect x="40" y="80" width="150" height="74" rx="6" fill="#e8f0fd" stroke="#35569c" stroke-width="1.5"/>
+  <text x="115" y="104" text-anchor="middle" font-size="13" fill="#22376b">職員の画面</text>
+  <text x="115" y="123" text-anchor="middle" font-size="11.5" fill="#22376b">対象・操作・理由だけ</text>
+  <text x="115" y="140" text-anchor="middle" font-size="11.5" fill="#22376b">を送信（確認つき）</text>
+
+  <line x1="192" y1="117" x2="228" y2="117" stroke="#35569c" stroke-width="2.5" marker-end="url(#arr)"/>
+
+  <rect x="232" y="80" width="180" height="74" rx="6" fill="#e4f3e8" stroke="#2e7d46" stroke-width="1.5"/>
+  <text x="322" y="102" text-anchor="middle" font-size="13" fill="#1d5c2e">常駐サーバー</text>
+  <text x="322" y="120" text-anchor="middle" font-size="11.5" fill="#1d5c2e">操作者・投稿ハッシュ・版を</text>
+  <text x="322" y="136" text-anchor="middle" font-size="11.5" fill="#1d5c2e">台帳から導出してpayload確定</text>
+
+  <line x1="414" y1="117" x2="450" y2="117" stroke="#2e7d46" stroke-width="2.5" marker-end="url(#arr)"/>
+
+  <rect x="454" y="80" width="140" height="74" rx="6" fill="#fdf6e3" stroke="#b89b4a" stroke-width="1.5"/>
+  <text x="524" y="104" text-anchor="middle" font-size="13" fill="#7a6420">data/cmd へ登録</text>
+  <text x="524" y="123" text-anchor="middle" font-size="11.5" fill="#7a6420">人承認コマンド</text>
+  <text x="524" y="140" text-anchor="middle" font-size="11.5" fill="#7a6420">（監査つき）</text>
+
+  <line x1="596" y1="117" x2="632" y2="117" stroke="#b89b4a" stroke-width="2.5" marker-end="url(#arr)"/>
+
+  <rect x="636" y="80" width="130" height="74" rx="6" fill="#fde8e8" stroke="#c04040" stroke-width="1.5"/>
+  <text x="701" y="102" text-anchor="middle" font-size="13" fill="#7a1d1d">runner</text>
+  <text x="701" y="120" text-anchor="middle" font-size="11.5" fill="#7a1d1d">実行時にlive台帳を</text>
+  <text x="701" y="136" text-anchor="middle" font-size="11.5" fill="#7a1d1d">再検査して適用</text>
+
+  <!-- annotations -->
+  <rect x="40" y="186" width="372" height="52" rx="6" fill="#f4f4f4" stroke="#999999" stroke-width="1"/>
+  <text x="52" y="207" font-size="12.5" fill="#444444">ブラウザが送る actor・ハッシュ・版は信用しない</text>
+  <text x="52" y="226" font-size="12.5" fill="#444444">他職員の先勝ち・起点投稿の訂正は拒否される</text>
+
+  <rect x="440" y="186" width="326" height="52" rx="6" fill="#f4f4f4" stroke="#999999" stroke-width="1"/>
+  <text x="452" y="207" font-size="12.5" fill="#444444">「受理」は成功ではない</text>
+  <text x="452" y="226" font-size="12.5" fill="#444444">結果はライブ台帳の receipt で照合</text>
+
+  <!-- result row -->
+  <text x="40" y="290" font-size="16" font-weight="bold" fill="#1a1a1a">画面に返る結果</text>
+  <rect x="40" y="306" width="200" height="52" rx="6" fill="#e4f3e8" stroke="#2e7d46" stroke-width="1.2"/>
+  <text x="140" y="328" text-anchor="middle" font-size="13" fill="#1d5c2e">送信確認済み</text>
+  <text x="140" y="346" text-anchor="middle" font-size="11.5" fill="#1d5c2e">receipt が適用を証明</text>
+  <rect x="300" y="306" width="200" height="52" rx="6" fill="#fdf6e3" stroke="#b89b4a" stroke-width="1.2"/>
+  <text x="400" y="328" text-anchor="middle" font-size="13" fill="#7a6420">結果不明</text>
+  <text x="400" y="346" text-anchor="middle" font-size="11.5" fill="#7a6420">再送せず一覧で確認</text>
+  <rect x="560" y="306" width="200" height="52" rx="6" fill="#fde8e8" stroke="#c04040" stroke-width="1.2"/>
+  <text x="660" y="328" text-anchor="middle" font-size="13" fill="#7a1d1d">拒否</text>
+  <text x="660" y="346" text-anchor="middle" font-size="11.5" fill="#7a1d1d">理由つきで表示</text>
+
+  <text x="400" y="396" text-anchor="middle" font-size="12.5" fill="#555555">依頼の作成・更新とスタンプ送信で共通の経路。操作はアクセスログに op=command として残る</text>
+
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#555555"/>
+    </marker>
+  </defs>
+</svg>

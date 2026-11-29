@@ -1,0 +1,21 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.3.3/request-ops-flow-v133.svg",
+      "sha256": "db52bd809037f39ab10d7a5cd6f7105cc8b5e71ff76f68ef4ea0b9a30ee90d42"
+    },
+    {
+      "path": "docs/releases/v1.3.3/request-ops-flow-v133.png",
+      "sha256": "08775aa5a7c571f15b6f5da872d65c4ceeb732cb1078c229a53002d4234e0dec"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.3.3/request-ops-flow-v133.svg",
+  "code": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/commands/request_build.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Inspected at full size. Title, flow boxes, annotations and the three outcome boxes are legible; labels verified at 390px-equivalent scaling.",
+  "publication": "tag公開前のため releases/download/v1.3.3/ への到達・表示は未確認。公開後に確認する"
+}
