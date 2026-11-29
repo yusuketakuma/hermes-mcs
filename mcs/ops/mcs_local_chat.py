@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """MCS 訪問薬剤管理で指定した患者の投稿を閲覧し、台帳を指定した場合は訪問記録を読み書きする。"""
 import argparse
+import base64
+import hashlib
 import hmac
 import json
 import os
@@ -40,7 +42,9 @@ SESSION_COOKIE = "mcs_staff_session"
 # Without a valid staff session only the enrollment exchange and its page answer at all:
 # the static assets, the APIs and every patient record stay closed.
 UNAUTHENTICATED_ROUTES = frozenset({"enroll", "api/hc/enroll", "api/session"})
-ENROLL_PAGE = """<!doctype html><html lang=ja><head><meta charset=utf-8><title>職員の登録 - MCS</title>
+ENROLL_SCRIPT = '\nconst q=new URLSearchParams(location.search);if(q.get("t"))document.getElementById("t").value=q.get("t");\ndocument.getElementById("f").onsubmit=async e=>{e.preventDefault();\nconst r=await fetch("api/hc/enroll",{method:"POST",headers:{"Content-Type":"application/json"},\nbody:JSON.stringify({token:document.getElementById("t").value.trim(),name:document.getElementById("n").value.trim()})});\nif(r.ok){location.href="./"}else{const j=await r.json().catch(()=>({}));\ndocument.getElementById("m").textContent="登録できませんでした（"+(j.error||r.status)+"）。トークンの期限・利用回数と、Tailscaleのログイン名を確かめてください。"}};\n'
+ENROLL_CSP_HASH = "sha256-" + base64.b64encode(hashlib.sha256(ENROLL_SCRIPT.encode()).digest()).decode()
+ENROLL_PAGE = ("""<!doctype html><html lang=ja><head><meta charset=utf-8><title>職員の登録 - MCS</title>
 <meta name=viewport content="width=device-width,initial-scale=1"></head>
 <body style="font-family:sans-serif;max-width:34em;margin:3em auto;padding:0 1em">
 <h1>職員の登録</h1>
@@ -49,14 +53,7 @@ ENROLL_PAGE = """<!doctype html><html lang=ja><head><meta charset=utf-8><title>�
 <p>名前（最初の登録だけ）: <input id=n size=30 autocomplete=off></p>
 <p><button>登録する</button></p></form>
 <p id=m></p>
-<script>
-const q=new URLSearchParams(location.search);if(q.get("t"))document.getElementById("t").value=q.get("t");
-document.getElementById("f").onsubmit=async e=>{e.preventDefault();
-const r=await fetch("api/hc/enroll",{method:"POST",headers:{"Content-Type":"application/json"},
-body:JSON.stringify({token:document.getElementById("t").value.trim(),name:document.getElementById("n").value.trim()})});
-if(r.ok){location.href="./"}else{const j=await r.json().catch(()=>({}));
-document.getElementById("m").textContent="登録できませんでした（"+(j.error||r.status)+"）。トークンの期限・利用回数と、Tailscaleのログイン名を確かめてください。"}};
-</script></body></html>""".encode()
+""" + "<script>" + ENROLL_SCRIPT + "</script>" + """</body></html>""").encode()
 FILES = {"": ("index.html", "text/html; charset=utf-8"),
          "app.js": ("app.js", "text/javascript; charset=utf-8"),
          "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
@@ -319,7 +316,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' '" + ENROLL_CSP_HASH + "'; "
                          "style-src 'self'; connect-src 'self'; img-src 'self'; "
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         self.end_headers()
@@ -504,10 +501,21 @@ class ChatHandler(BaseHTTPRequestHandler):
         self._homecare("POST", route[7:], body=body)
 
     def _stamps_available(self):
-        """``True`` when the stamp intake is wired, or the fixed reason the buttons stay disabled."""
+        """``True`` when this staff member may send stamps, or the fixed reason the buttons
+        stay disabled: the intake unwired, or the operator not registered."""
         if self.server.cmd_int is None or not self.server.cmd_int.is_dir():
             return "intake_unavailable"
-        return True
+        if self.user is None:
+            return True      # local capability mode decides nothing here — there is no staff actor
+        import mcs_util
+        try:
+            cfg = mcs_util.load_config(mcs_util.CONF_PATH)
+        except (OSError, ValueError):
+            return "intake_unavailable"
+        import stamp_write
+        actor = f"homecare:{self.user['staff_id']}"
+        return True if isinstance(cfg, dict) and stamp_write.enabled_local(cfg, actor) else "not_operator"
+
 
     def _stamp_status(self, query):
         """The recorded outcome of one queued local stamp operation.
