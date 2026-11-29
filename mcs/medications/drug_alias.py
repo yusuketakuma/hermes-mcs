@@ -16,8 +16,8 @@ import config_edit
 import drug_map
 import safe_io
 from mcs_requests import (ALIAS_RETIRED_KIND, ALIAS_RETIRED_LIMIT, AliasCommitUnknown,
-                          alias_retired_commands, canonical, payload_hash, valid_uuid)
-from mcs_util import valid_hash
+                          alias_retired_commands)
+from mcs_util import canonical, payload_hash, valid_hash, valid_uuid
 from safe_io import atomic_write, fsync_dir
 
 

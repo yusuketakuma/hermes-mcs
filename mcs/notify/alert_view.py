@@ -4,7 +4,7 @@ import math
 
 from mcs_contract import project_url
 from mcs_queries import JST
-from mcs_requests import positive
+from mcs_util import positive
 import notify_render
 
 

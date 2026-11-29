@@ -51,6 +51,7 @@ from zoneinfo import ZoneInfo
 from adapters.sdc import release_auto_contract as contract
 from adapters.sdc import release_auto_state as auto_state
 from adapters.sdc import release_auto_transport as transport
+from release_auto_ids import deterministic_uuid
 
 PREPARE_MAX_S = 120
 BUDGET_WINDOW_MS = 86_400_000
@@ -80,14 +81,7 @@ def _nonce():
     return secrets.token_hex(32)
 
 
-def _det_uuid(seed):
-    """sha256 seedから決定論的なv4形uuidを作る。論理requestのretryで固定するため。"""
-    h = hashlib.sha256(seed.encode()).digest()
-    b = bytearray(h[:16])
-    b[6] = (b[6] & 0x0F) | 0x40
-    b[8] = (b[8] & 0x3F) | 0x80
-    s = b.hex()
-    return f'{s[0:8]}-{s[8:12]}-{s[12:16]}-{s[16:20]}-{s[20:32]}'
+_det_uuid = deterministic_uuid
 
 
 def _central_uuid(kind, value):

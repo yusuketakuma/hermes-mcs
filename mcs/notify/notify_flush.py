@@ -37,7 +37,7 @@ import semantic_render
 import structured_view
 from mcs_queries import HOLD_PROGRESS_SET
 from mcs_util import CONF_PATH, file_sha256, html_to_text, load_config
-from mcs_requests import positive
+from mcs_util import positive
 from notify_render import (SECTION_RULE, extraction_failed, live_notification_rows, project_display_name, project_identity, signal_evidence,
                            thread_stamp_row)
 import clinical_urgency

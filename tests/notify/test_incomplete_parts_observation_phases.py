@@ -18,7 +18,7 @@ import health_report
 import notify_scope
 import notify_tracking_ack
 from ingest_testkit import _ledger
-from mcs_requests import canonical, payload_hash
+from mcs_util import canonical, payload_hash
 from notify_testkit import _uuid
 
 NOW = 200_000.0

@@ -21,6 +21,7 @@ from mcs_util import payload_hash, valid_hash
 from semantic_candidate import candidate_fingerprint, metrics_only, strict_json
 from semantic_evaluation import EvaluationError, evaluate_records
 from semantic_holdout import holdout_payload
+from semantic_snapshot_contract import generated_run_hash, validate_generated_run  # noqa: F401
 import clinical_urgency
 
 
@@ -206,21 +207,6 @@ def generate(snapshot: dict, cfg: dict, authorization: dict | None = None) -> di
             'predictions_sha256': payload_hash(output)}
     generated['run_seal_sha256'] = generated_run_hash(generated)
     return generated
-
-
-_RUN_FIELDS = frozenset({'records', 'manifest', 'candidate_fingerprint', 'run', 'predictions_sha256'})
-
-
-def generated_run_hash(generated: dict) -> str:
-    """Bind source/run identity and review manifest together with predictions."""
-    return payload_hash({key: generated[key] for key in sorted(_RUN_FIELDS)})
-
-
-def validate_generated_run(generated: dict) -> None:
-    if (not isinstance(generated, dict)
-            or set(generated) != _RUN_FIELDS | {'run_seal_sha256'}
-            or generated.get('run_seal_sha256') != generated_run_hash(generated)):
-        raise EvaluationError('generated_run_seal_mismatch')
 
 
 def score(generated: dict, reviewed: list[dict], cfg: dict, criteria: dict) -> dict:

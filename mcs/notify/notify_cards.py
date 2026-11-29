@@ -114,7 +114,7 @@ import uuid
 from contextlib import suppress
 
 from mcs_queries import HOLD_PROGRESS_SET
-from mcs_requests import canonical, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict, strict_json, valid_hash, valid_text
 from safe_io import read_private_bytes
 from notify_render import (

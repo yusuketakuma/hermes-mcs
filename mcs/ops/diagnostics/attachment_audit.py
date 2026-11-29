@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import _mcs_path  # noqa: F401
 
 from ledger import LedgerReader
-# mcs_repair owns the snapshot hash/binding contract shared with plan().
-from mcs_repair import canonical_digest, hash_file, snapshot_binding
+from mcs_util import payload_hash
+from snapshot_evidence import hash_file, snapshot_binding
 
 FORMAT = "mcs-attachment-audit/1"
 # Only a confirmed absent, short/long or unreadable payload is a refetch
@@ -103,7 +103,7 @@ def audit(snapshot, attachment_root, *, limit=1000, max_seconds=30.0, after_id=0
     candidates, checked, cursor, stop, pending, binding = [], 0, after_id, None, None, None
     try:
         info = os.fstat(root_fd)
-        root_digest = canonical_digest(
+        root_digest = payload_hash(
             {"path": str(root), "dev": info.st_dev, "ino": info.st_ino})
         with closing(LedgerReader(str(snapshot))) as reader:
             db = reader.db

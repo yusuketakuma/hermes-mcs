@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 
-from mcs_util import HOME, file_sha256, safe_error_code
+from mcs_util import HOME, file_sha256, payload_hash, safe_error_code
 from safe_io import atomic_write
 from operation_contract import (REFSTAT_APPROVAL_KIND, reference_path,
                                 refstats_dir, valid_reference_name)
@@ -96,7 +96,7 @@ def _receipt_applied(db, approval: dict, artifact_id: int) -> bool:
     command_id = approval.get("command_id")
     if not isinstance(command_id, str):
         return False
-    from mcs_requests import parse_command, payload_hash, validate
+    from mcs_requests import parse_command, validate
     # A receipt lookup failure is NOT "no approval": let sqlite errors reach
     # main()'s explicit error path instead of reporting refstat_not_approved.
     row = db.execute(

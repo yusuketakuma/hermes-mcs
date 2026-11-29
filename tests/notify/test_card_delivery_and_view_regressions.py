@@ -22,7 +22,7 @@ import notify_sender
 import mcs_util
 import notify_render
 import notify_transport
-from mcs_requests import payload_hash
+from mcs_util import payload_hash
 from semantic_projection import PROJECTION_VERSION
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from notify_testkit import (

@@ -30,6 +30,7 @@ from pathlib import Path
 from contextlib import contextmanager, suppress
 
 from mcs_util import RETRY_LATER_4XX, loads_dict
+from notify_outbox_contract import INTERACTIVE_KINDS
 
 
 import ledger_schema
@@ -265,7 +266,6 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin):
         # eligible kinds are marked 'interactive' at insert; the
         # interactive flag itself is evaluated at delivery time, so a
         # kill switch never strands a sealed card pipeline
-        from notify_scope import INTERACTIVE_KINDS
         if route not in ("interactive", "text"):
             route = "interactive" if kind in INTERACTIVE_KINDS else "text"
         cur = self.db.execute("""

@@ -17,6 +17,7 @@ from adapters.sdc import protocol, release_auto_contract as contract, release_co
 from adapters.sdc.release_auto_transport import ReleaseAutoError
 from adapters.sdc.support_contract import canonical
 from sdc_support_signatures import verify_release_attestation, verify_v3_envelope
+from release_auto_ids import deterministic_uuid
 
 SELECT_PATH = '/v3/mcs/releases/select'
 METADATA_PATH = '/v3/mcs/releases/metadata'
@@ -150,14 +151,7 @@ def _expected(path, purpose, request):
     raise WireError('WIRE_PURPOSE')
 
 
-def _det_uuid(seed):
-    """sha256 seedから決定論的なv4形uuidを作る(owner._det_uuidと同形)。"""
-    h = hashlib.sha256(seed.encode()).digest()
-    b = bytearray(h[:16])
-    b[6] = (b[6] & 0x0F) | 0x40
-    b[8] = (b[8] & 0x3F) | 0x80
-    s = b.hex()
-    return f'{s[0:8]}-{s[8:12]}-{s[12:16]}-{s[16:20]}-{s[20:32]}'
+_det_uuid = deterministic_uuid
 
 
 def _metadata_request(scope, release_id, profile_sha256, kind):

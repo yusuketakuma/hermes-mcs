@@ -8,7 +8,7 @@ import re
 import secrets
 import uuid
 from mcs_contract import project_url
-from mcs_requests import canonical, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict
 from notify_render import (
     ACTION_FIRST_LAYOUT,

@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json
 import time
-from mcs_requests import positive
+from mcs_util import positive
 from mcs_util import valid_hash
 
 

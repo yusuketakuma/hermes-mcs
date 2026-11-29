@@ -7,7 +7,7 @@ import clinical_urgency
 import extraction_progress
 import initial_import_state
 from mcs_contract import project_url
-from mcs_requests import payload_hash
+from mcs_util import payload_hash
 from mcs_util import loads_dict
 from notify_render import project_identity
 

@@ -173,12 +173,13 @@ def _verify_loop_ref(payload: dict, view, project_id: int,
     return None
 
 
-def _command_base(requests, identity: dict[str, str | None], fields: dict,
+def _command_base(identity: dict[str, str | None], fields: dict,
                   project_id, command: str) -> dict:
     """Shared head of every human-confirmed payload — the runner
     re-validates command_id, so both sides reject a malformed one."""
     command_id = fields.get("command_id") or str(uuid.uuid4())
-    if not requests.valid_uuid(command_id):
+    from mcs_util import valid_uuid
+    if not valid_uuid(command_id):
         raise ValueError("bad_command_id")
     return {
         "version": 1, "cmd": command, "command_id": command_id,
@@ -191,7 +192,7 @@ def _new_command(requests, identity: dict[str, str | None], fields: dict,
                  project_id: int, command: str, *, source_hash: str | None = None,
                  revision: int | None = None,
                  loop_ref: dict | None = None) -> dict:
-    payload = _command_base(requests, identity, fields, project_id, command)
+    payload = _command_base(identity, fields, project_id, command)
     if command == "request.create":
         payload.update({
             "source_message_id": fields["source_message_id"],
@@ -224,7 +225,7 @@ def _project_exists(view, project_id: int) -> bool:
     ).fetchone() is not None
 
 
-def _semantic_job(view, requests, project_id: int, job_id: int, additional_attempts=None):
+def _semantic_job(view, project_id: int, job_id: int, additional_attempts=None):
     from operation_contract import (RETRY_PAYLOAD_MAX_BYTES, parse_retry_payload,
                                     read_retry_payload, retry_error, retry_job_row,
                                     retry_payload_codec, retry_updated_payload)
@@ -253,8 +254,9 @@ def _semantic_job(view, requests, project_id: int, job_id: int, additional_attem
         return None, "invalid_payload", None
     from semantic_runtime import attempt_limit
     row = {**dict(row), "attempt_limit": attempt_limit(parsed)}
+    from mcs_util import payload_hash
     try:
-        return row, None, requests.payload_hash(parsed)
+        return row, None, payload_hash(parsed)
     except (TypeError, ValueError, RecursionError):
         return None, "invalid_payload", None
 
@@ -277,7 +279,7 @@ def _new_control(
     expected_payload_hash: str | None = None,
     comparison: dict | None = None,
 ) -> dict:
-    payload = _command_base(requests, identity, fields, project_id, command)
+    payload = _command_base(identity, fields, project_id, command)
     if command == "ops.scan":
         payload.update({
             "days": fields.get("days", 14),
@@ -476,16 +478,17 @@ def build_preview(data: dict, settings: dict[str, Any],
         if view is not None:
             view.close()
     extra = {"loop_candidate": loop_candidate} if loop_ref is not None else {}
-    return _preview(requests, identity, "request", payload, **extra)
+    return _preview(identity, "request", payload, **extra)
 
 
-def _preview(requests, identity: dict[str, str | None], operation: str,
+def _preview(identity: dict[str, str | None], operation: str,
              payload: dict, **extra) -> str:
     """The human-confirmation envelope; `_confirmation_parts` recomputes
     this payload+origin hash on confirm, so every preview goes through here."""
     origin = confirmation_origin(identity)
+    from mcs_util import payload_hash
     return ok(operation=operation, phase="preview", payload=payload,
-               payload_hash=requests.payload_hash({"payload": payload, "origin": origin}),
+               payload_hash=payload_hash({"payload": payload, "origin": origin}),
                origin=origin, queued=False, confirmation_required=True, **extra)
 
 
@@ -498,7 +501,7 @@ def build_control_preview(data: dict, settings: dict[str, Any],
         if error:
             return deny(error)
         requests, mcs_view = modules()
-        payload = _command_base(requests, identity, data, None, "ops.card_resolve")
+        payload = _command_base(identity, data, None, "ops.card_resolve")
         del payload["project_id"]
         payload.update({k: data[k] for k in CONTROL_FIELDS[action] - _CONTROL_COMMON_FIELDS
                         if k in data})
@@ -509,7 +512,7 @@ def build_control_preview(data: dict, settings: dict[str, Any],
             view.close()
         if error or requests.validate(payload):
             return deny(error or "invalid_command")
-        return _preview(requests, identity, "control", payload)
+        return _preview(identity, "control", payload)
     if f"ops.{action}" in _PROJECTLESS_OPS:
         # Projectless lifecycle ops — user/chat allowlist only; no view
         # needed (there is no project scope to resolve against).
@@ -528,8 +531,8 @@ def build_control_preview(data: dict, settings: dict[str, Any],
         if action == "restore_approve":
             # modules() above bootstraps the checkout-local flat namespace.
             from restore_evidence import RESTORE_LOSS_NOTICE
-            return _preview(requests, identity, "control", payload, notice=RESTORE_LOSS_NOTICE)
-        return _preview(requests, identity, "control", payload)
+            return _preview(identity, "control", payload, notice=RESTORE_LOSS_NOTICE)
+        return _preview(identity, "control", payload)
     project_id, error = authorize(settings, identity, data.get("project_id"))
     if error:
         return deny(error)
@@ -557,7 +560,7 @@ def build_control_preview(data: dict, settings: dict[str, Any],
             if job_id is None:
                 return deny("bad_job_id")
             row, error, digest = _semantic_job(
-                view, requests, project_id, job_id, data.get("additional_attempts"))
+                view, project_id, job_id, data.get("additional_attempts"))
             if error:
                 return deny(error)
             supplied = data.get("expected_payload_hash")
@@ -613,10 +616,10 @@ def build_control_preview(data: dict, settings: dict[str, Any],
     extra = {"comparison": comparison} if comparison is not None else {}
     if retry_budget is not None:
         extra["retry_budget"] = retry_budget
-    return _preview(requests, identity, "control", payload, **extra)
+    return _preview(identity, "control", payload, **extra)
 
 
-def _confirmation_parts(data: dict, requests,
+def _confirmation_parts(data: dict,
                         identity: dict[str, str | None]):
     if set(data) != _CONFIRM_FIELDS or not isinstance(data.get("payload"), dict):
         return None, None, "bad_confirmation"
@@ -626,9 +629,9 @@ def _confirmation_parts(data: dict, requests,
     current_origin = confirmation_origin(identity)
     if not isinstance(origin, dict) or origin != current_origin:
         return None, None, "origin_mismatch"
-    from mcs_util import valid_hash
+    from mcs_util import payload_hash, valid_hash
     if (not valid_hash(supplied_hash)
-            or requests.payload_hash({"payload": payload, "origin": origin})
+            or payload_hash({"payload": payload, "origin": origin})
             != supplied_hash):
         return None, None, "payload_hash_mismatch"
     if payload.get("actor") != actor(identity):
@@ -640,7 +643,7 @@ def confirm(data: dict, settings: dict[str, Any],
              identity: dict[str, str | None], *, operation: str, authorized=None) -> str:
     requests, mcs_view = modules()
     payload, supplied_hash, error = _confirmation_parts(
-        data, requests, identity)
+        data, identity)
     if error:
         return deny(error)
     command = payload.get("cmd")
@@ -694,7 +697,7 @@ def confirm(data: dict, settings: dict[str, Any],
                 return deny("project_not_found")
         elif command == "ops.retry":
             row, error, digest = _semantic_job(
-                view, requests, project_id, payload["job_id"], payload.get("additional_attempts"))
+                view, project_id, payload["job_id"], payload.get("additional_attempts"))
             if error:
                 return deny(error)
             if digest != payload["expected_payload_hash"]:

@@ -9,6 +9,7 @@ import uuid
 from mcs_util import payload_hash
 from semantic_evaluation import EvaluationError
 from semantic_holdout import holdout_payload
+from semantic_snapshot_contract import validate_generated_run
 
 
 def _require(condition, reason):
@@ -17,7 +18,6 @@ def _require(condition, reason):
 
 
 def _records(run):
-    from semantic_snapshot import validate_generated_run
     validate_generated_run(run)
     rows = run.get('records')
     _require(isinstance(rows, list) and rows, 'blind_records_required')

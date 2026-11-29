@@ -13,7 +13,7 @@ import time
 from contextlib import suppress
 
 import mcs_runtime
-from mcs_requests import canonical
+from mcs_util import canonical
 from safe_io import atomic_write, read_json_nofollow
 import notify_scope
 import update_journal

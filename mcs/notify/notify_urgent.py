@@ -15,7 +15,7 @@ import notify_spool
 import notify_render
 from mcs_queries import (FACT_KINDS_SQL, JST, current_extract_pred,
                          current_fact_pred, json_or_null)
-from mcs_requests import positive
+from mcs_util import positive
 from mcs_util import valid_hash
 import clinical_urgency
 

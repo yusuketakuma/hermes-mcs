@@ -10,7 +10,7 @@ import pytest
 import ledger
 import mcs_view
 import notify_flush
-from mcs_requests import payload_hash
+from mcs_util import payload_hash
 from semantic_testkit import (_canonical_cfg, _cfg, _FakeJev, _llm, _llm_v2,
                               _PassJev, _seeded, _seeded_two)
 

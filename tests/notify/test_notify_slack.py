@@ -14,7 +14,7 @@ import notify_cmds as cmds
 import notify_transport as transport
 from adapters.common.spec import SCHEMA as RENDER_SCHEMA
 from adapters.slack import cards as slack_cards
-from mcs_requests import canonical
+from mcs_util import canonical
 from notify_testkit import (
     CFG, NOW, _begin, _card, _dispatch as _raw_dispatch, _intent, _latest_render,
     _seed_thread, _signal_row, _token_for, _uuid, led, pinned_clock,

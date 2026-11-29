@@ -63,7 +63,7 @@ def test_core_only_entrypoint_uses_canonical_slack_contract(tmp_path, operation)
                 from adapters.slack import cards
                 import notify_recovery
                 import notify_spool
-                from mcs_requests import canonical, payload_hash
+                from mcs_util import canonical, payload_hash
                 req, render, spec = group_unknown(led)
                 published, validated = [], []
                 notify_spool.publish_specs = lambda *args: published.extend(args[2])
