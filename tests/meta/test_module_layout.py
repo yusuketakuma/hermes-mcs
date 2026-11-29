@@ -63,9 +63,13 @@ def test_extracted_shared_contracts_do_not_reintroduce_module_cycles():
 def test_queue_module_does_not_own_generic_validation_primitives():
     generic = {'canonical', 'payload_hash', 'positive', 'valid_text', 'valid_uuid'}
     offenders = []
-    for path in (ROOT / 'mcs').rglob('*.py'):
+    source_roots = ('mcs', 'adapters', 'hermes_plugin', 'lineworks_adapter',
+                    'mcs_standalone', 'integration', 'scripts', 'deployment')
+    paths = [path for source_root in source_roots
+             for path in (ROOT / source_root).rglob('*.py')]
+    for path in paths:
         tree = ast.parse(path.read_text())
-        aliases = {'mcs_requests'}
+        aliases = {'mcs_requests', 'requests'}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 aliases.update(alias.asname or alias.name for alias in node.names

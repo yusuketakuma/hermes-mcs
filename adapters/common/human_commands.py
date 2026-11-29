@@ -178,7 +178,8 @@ def _command_base(requests, identity: dict[str, str | None], fields: dict,
     """Shared head of every human-confirmed payload — the runner
     re-validates command_id, so both sides reject a malformed one."""
     command_id = fields.get("command_id") or str(uuid.uuid4())
-    if not requests.valid_uuid(command_id):
+    from mcs_util import valid_uuid
+    if not valid_uuid(command_id):
         raise ValueError("bad_command_id")
     return {
         "version": 1, "cmd": command, "command_id": command_id,
@@ -253,8 +254,9 @@ def _semantic_job(view, requests, project_id: int, job_id: int, additional_attem
         return None, "invalid_payload", None
     from semantic_runtime import attempt_limit
     row = {**dict(row), "attempt_limit": attempt_limit(parsed)}
+    from mcs_util import payload_hash
     try:
-        return row, None, requests.payload_hash(parsed)
+        return row, None, payload_hash(parsed)
     except (TypeError, ValueError, RecursionError):
         return None, "invalid_payload", None
 
@@ -484,8 +486,9 @@ def _preview(requests, identity: dict[str, str | None], operation: str,
     """The human-confirmation envelope; `_confirmation_parts` recomputes
     this payload+origin hash on confirm, so every preview goes through here."""
     origin = confirmation_origin(identity)
+    from mcs_util import payload_hash
     return ok(operation=operation, phase="preview", payload=payload,
-               payload_hash=requests.payload_hash({"payload": payload, "origin": origin}),
+               payload_hash=payload_hash({"payload": payload, "origin": origin}),
                origin=origin, queued=False, confirmation_required=True, **extra)
 
 
@@ -626,9 +629,9 @@ def _confirmation_parts(data: dict, requests,
     current_origin = confirmation_origin(identity)
     if not isinstance(origin, dict) or origin != current_origin:
         return None, None, "origin_mismatch"
-    from mcs_util import valid_hash
+    from mcs_util import payload_hash, valid_hash
     if (not valid_hash(supplied_hash)
-            or requests.payload_hash({"payload": payload, "origin": origin})
+            or payload_hash({"payload": payload, "origin": origin})
             != supplied_hash):
         return None, None, "payload_hash_mismatch"
     if payload.get("actor") != actor(identity):
