@@ -802,6 +802,9 @@ function checkPostSummaryFrame() {
   const contentBox = find(node, child => child.className === "post-content");
   const summary = find(contentBox, child => child.className === "post-summary");
   const footer = find(contentBox, child => child.className === "post-footer");
+  assert.equal(contentBox.children[0].className, "post-heading");
+  assert.match(content(contentBox.children[0]), /合成 看護師/);
+  assert.equal(content(contentBox.children[1]), "合成本文");
   assert.equal(summary.tagName, "details");
   assert.deepEqual(summary.children.map(child => [child.tagName, child.textContent]), [["summary", "記録の要約"], ["p", "合成要約A"], ["p", "合成要約B"]]);
   assert.ok(contentBox.children.indexOf(summary) > 0);

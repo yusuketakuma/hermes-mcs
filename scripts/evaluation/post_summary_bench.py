@@ -307,7 +307,9 @@ def _unsupported_attributes(expected, actual):
             unsupported.append(key)
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
             text = str(value)
-            if not re.search(rf'(?<![0-9.]){re.escape(text)}(?![0-9.])', evidence_text):
+            forms = {text, text.removesuffix('.0')}
+            if not any(re.search(rf'(?<![0-9.]){re.escape(form)}(?![0-9.])', evidence_text)
+                       for form in forms):
                 unsupported.append(key)
         elif isinstance(value, str) and value not in evidence_text:
             unsupported.append(key)

@@ -164,6 +164,14 @@ def test_numeric_added_attribute_is_not_grounded_as_a_digit_substring():
     assert row['miss_reasons']['c1'] == ['unsupported_attribute']
 
 
+def test_numeric_added_attribute_accepts_equivalent_decimal_notation():
+    case = one_case('ps-vitals-measurement')
+    actual = copy.deepcopy(case['claims'])
+    actual[0]['fields']['repeat_value'] = 112.0
+    row = bench.score_stage([case], {case['id']: actual}, 'display')['cases'][0]
+    assert row['tp'] == 1 and row['fp'] == 0
+
+
 def test_provenance_only_gold_is_not_display_recall_but_showing_it_is_false():
     case = next(case for case in cases()
                 if any(claim['surfaces'] == ['provenance'] for claim in case['claims']))
