@@ -56,7 +56,7 @@ def _claim_from_row(row):
         match = re.match(r'(?P<activity>[^。\n]{1,30})は(?P<level>[^。\n]{1,30})(?:です|だ)?。?$', str(row.fields.get('statement') or ''))
         if match:
             claim['kind'] = 'adl_level'
-            claim['fields'] = {'activity': match.group('activity'), 'level': match.group('level')}
+            claim['fields'] = {'activity': match.group('activity'), 'level': re.sub(r'(?:です|だ)$', '', match.group('level'))}
     return claim
 
 
