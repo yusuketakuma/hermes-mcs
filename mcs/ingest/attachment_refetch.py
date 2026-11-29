@@ -93,7 +93,8 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
         cfg = mcs_util.load_config()
     except (OSError, ValueError):
         cfg = {}
-    if not isinstance(cfg, dict) or cfg.get("attachment_ocr", {}).get("enabled") is not True:
+    ocr = cfg.get("attachment_ocr") if isinstance(cfg, dict) else None
+    if not isinstance(ocr, dict) or ocr.get("enabled") is not True:
         return {"refetched": 0, "reason": "ocr_disabled"}
     try:
         started = _last_started(attach_dir)
