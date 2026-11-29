@@ -705,6 +705,7 @@ def _collection_account_ok(adapter, cfg, result) -> bool:
     _user_id, status = mcs_account.resolve_account(cfg)
     if status == "alias_conflict":
         result["errors"].append("config: mcs_account_user_id_conflict")
+        result["account_mismatch"] = True
         return False
     verdict = mcs_account.session_account_ok(adapter, cfg)
     if verdict is False:

@@ -581,3 +581,12 @@ def test_relogin_on_a_mismatched_account_never_announces_recovery(tmp_path, monk
     assert result["account_mismatch"] is True and "account_mismatch" in result["errors"]
     assert sent == []
     db.close()
+
+
+def test_conflicted_execution_account_blocks_every_patient_data_stage():
+    """An unresolved canonical/legacy binding is a stop for later account-gated work too."""
+    result = {"errors": []}
+    cfg = {"mcs_account_user_id": 7, "stamps": {"account_user_id": 8}}
+    assert run_check._collection_account_ok(SimpleNamespace(), cfg, result) is False
+    assert result["account_mismatch"] is True
+    assert "config: mcs_account_user_id_conflict" in result["errors"]
