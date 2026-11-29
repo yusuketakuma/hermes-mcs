@@ -130,7 +130,6 @@ class _ProfileAdapter(_Adapter):
 
 def _write_config(tmp_path, cfg):
     import json
-    import mcs_util
     path = tmp_path / "home" / "config.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg))
@@ -138,7 +137,6 @@ def _write_config(tmp_path, cfg):
 
 
 def _patch_config(tmp_path, monkeypatch, cfg):
-    import json
     import mcs_util
     path = _write_config(tmp_path, cfg)
     monkeypatch.setattr(mcs_util, "CONF_PATH", str(path))
