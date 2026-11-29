@@ -152,10 +152,13 @@ Mac の名前（`<名前>.<tailnet>.ts.net`）を確かめてから、所有者�
   --homecare-db /path/to/mcs/data/homecare.db \
   --socket /path/to/mcs/data/local-chat.sock \
   --tailnet-host example-mac.example-tailnet.ts.net \
-  --access-log-dir /path/to/mcs/data
+  --access-log-dir /path/to/mcs/data \
+  --cmd-int /path/to/mcs/data/cmd_int
 ```
 
-`--access-log-dir` は MCS の `data` フォルダです。この起動方法では必須で、誰がどの患者の記録を開いたかを `data/access_log/` に残します。
+`--access-log-dir` は MCS の `data` フォルダです。この起動方法では必須で、誰がどの患者の記録を開いたかを `data/access_log/` に残します。`--cmd-int` は画面からのスタンプ送信が使うコマンド取込みで、インストール先の `data/cmd_int` を明示します。
+
+職員がトップページを開いてもセッションがなければ拒否されます。使い始めるには、先に `mcs setup remote-enroll --first-admin`（最初の1人）または `mcs setup remote-enroll --staff-id <職員ID>` で登録リンクを発行し、職員がそのリンクを開いて登録を済ませる必要があります。
 
 サーバーは起動した端末で動き続けます。別の端末で次を一度だけ実行し、tailnet へ公開します（`--bg` の設定は Mac を再起動しても残ります）。
 

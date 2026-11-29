@@ -1,7 +1,7 @@
 """urgency_escalation config check reuses notify_urgent.settings()."""
 import mcs_setup
 
-BASE = {"mcs_login_id": "synthetic", "notify_target": "local"}
+BASE = {"mcs_login_id": "synthetic", "notify_target": "local", "mcs_account_user_id": 77}
 
 
 def check(policy):

@@ -170,7 +170,8 @@ def test_resident_arguments_come_from_the_saved_settings(tmp_path):
     assert argv == ["--snapshot", str(tmp_path / "data/snapshots/ledger-snapshot.db"), "--all-patients",
                     "--homecare-db", str(tmp_path / "data/homecare.db"), "--socket",
                     str(tmp_path / "data/local-chat.sock"), "--tailnet-host", HOST,
-                    "--access-log-dir", str(tmp_path / "data")]
+                    "--access-log-dir", str(tmp_path / "data"),
+                    "--cmd-int", str(tmp_path / "data/cmd_int")]
     routed = mcs_local_chat.resident_argv(
         {"remote_access": {"tailnet_host": HOST, "port": 9000, "route_settings": "/private/route.json"}}, tmp_path)
     assert "--port" not in routed and routed[-2:] == ["--route-settings", "/private/route.json"]

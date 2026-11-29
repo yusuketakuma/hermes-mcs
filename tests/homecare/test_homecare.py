@@ -605,7 +605,8 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
     js = (chat.ASSETS / "homecare.js").read_text()
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
-    assert '"X-MCS-CSRF"' in js and 'credentials: "omit"' in js
+    # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
+    assert '"X-MCS-CSRF"' in js and 'credentials: "same-origin"' in js and 'credentials: "omit"' not in js
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
     module_js = (chat.ASSETS / chat.FILES["pharmacy.js"][0]).read_text()
     assert "innerHTML" not in module_js and "fetch(" not in module_js, "module screens post through the core's hcPost"
