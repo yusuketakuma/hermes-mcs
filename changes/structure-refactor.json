@@ -1,13 +1,13 @@
 {
   "category": "changed",
   "title": "内部モジュールの責務を整理",
-  "summary": "利用者向けの操作画面や通知の動作は変えず、共通の検証処理とsnapshot証拠の読取りをコア側へ集約しました。意味解析候補を canonical で承認済みの環境では、コード識別値が変わるため再承認が必要です。",
+  "summary": "通知や操作画面の動作は変えず、共通の検証処理とsnapshot証拠の読取りをコア側へ集約しました。意味解析候補を canonical で承認済みの環境では、意味解析と患者概況の公開確認に再承認が必要です。",
   "upgrade": "semantic.fact_source を canonical にして承認済みの環境では、現行の評価手順で候補を再評価・再承認してください。それ以外は追加操作は不要です。",
   "details": [
     "canonical payload hash・UUID・テキスト・正のrowidの検証をmcs_utilに統一しました。",
     "静止snapshotのhashと世代証拠の読取りをsnapshot_evidenceへ分離しました。",
     "sealed snapshot評価のrun封緘検証を共有契約へ分離しました。",
-    "mcs_utilのソース識別値が変わるため、canonical承認済みの意味解析は再承認までlegacy・offに戻ります。"
+    "mcs_utilのソース識別値が変わるため、canonical承認済みの意味解析は再承認までlegacy・offに戻り、患者概況のクラウド生成品質確認も公開可と判定されません。"
   ],
   "refs": [
     "mcs/core/",
