@@ -1592,7 +1592,8 @@ if [ -t 0 ] && [ -t 1 ]; then
     printf '  必要なソフト、通知連携、この Mac で動く AI、自動実行、復旧ツールを準備します。\n'
     printf '  指定した省略オプションは維持します。連携方式: %s\n' "$RUNTIME_MODE"
     printf '  初回はインターネット接続が必要です。\n'
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present; then
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present \
+            && ! llm_reused_without_model_fetch; then
         printf '  AI の取得は%sで時間がかかります。\n' "$MODEL_SIZE_TEXT"
     fi
     printf '  準備後に、MCS のログイン情報と通知先を画面に沿って設定します。\n'

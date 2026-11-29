@@ -345,6 +345,13 @@ def test_reused_ai_does_not_require_bundled_model_space_or_distribution_access(t
     assert "空きは 7 GB" not in r.stderr
 
 
+def test_confirmation_download_notice_follows_the_same_reuse_decision():
+    """The interactive confirmation must not announce a download stage 4 will not perform."""
+    text = INSTALL.read_text()
+    notice = re.search(r'if \[ "\$SKIP_LLM" -eq 0 \].*?AI の取得は', text, re.S)
+    assert notice is not None and "llm_reused_without_model_fetch" in notice.group()
+
+
 def test_fresh_install_disk_check_creates_model_dir_in_production_mode(tmp_path):
     """Production mode (no hash override) must pass the whole-model disk check
     on a clean machine where the models directory does not exist yet; the run
