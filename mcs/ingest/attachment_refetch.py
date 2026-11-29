@@ -85,6 +85,16 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
     now = time.time() if now is None else now
     if time.monotonic() > deadline - 20:
         return {"refetched": 0, "reason": "deadline"}
+    # The restore exists only to feed OCR: with OCR disabled no record can ever
+    # retire the candidate, and the same original would be refetched after every
+    # prune.  An unreadable config fails closed the same as a disabled one.
+    try:
+        import mcs_util
+        cfg = mcs_util.load_config()
+    except (OSError, ValueError):
+        cfg = {}
+    if not isinstance(cfg, dict) or cfg.get("attachment_ocr", {}).get("enabled") is not True:
+        return {"refetched": 0, "reason": "ocr_disabled"}
     try:
         started = _last_started(attach_dir)
     except ValueError as error:

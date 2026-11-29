@@ -7,8 +7,19 @@ from types import SimpleNamespace
 import attachment_ocr
 import attachment_refetch
 import mcs_contract
+import mcs_util
 from common_testkit import make_ledger
 from extract_testkit import _message
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _ocr_enabled():
+    import os
+    os.makedirs(os.path.dirname(mcs_util.CONF_PATH), exist_ok=True)
+    with open(mcs_util.CONF_PATH, "w") as stream:
+        json.dump({"attachment_ocr": {"enabled": True}}, stream)
 
 
 def _row(led, attachment_id=1, *, sha256=None, state="pruned", error=None):
@@ -110,3 +121,15 @@ def test_any_ocr_record_makes_the_pruned_original_ineligible(tmp_path):
     assert attachment_refetch.run_one(SimpleNamespace(), led, str(attach), time.monotonic() + 60) == {
         "refetched": 0, "reason": "none"}
     led.close()
+
+
+def test_ocr_disabled_never_refetches(tmp_path):
+    with open(mcs_util.CONF_PATH, "w") as stream:
+        json.dump({"attachment_ocr": {"enabled": False}}, stream)
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led)
+    outcome = attachment_refetch.run_one(_adapter(b"synthetic"), led, str(attach), time.monotonic() + 60)
+    assert outcome == {"refetched": 0, "reason": "ocr_disabled"}
+    assert not (attach / "1").exists()

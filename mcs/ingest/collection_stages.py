@@ -1030,7 +1030,7 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
                                                  semantic=semantic)
         except (OSError, sqlite3.Error, ValueError):
             outcome = {"refetched": 0, "reason": "unavailable"}
-        if outcome.get("reason") not in (None, "none", "daily_cap"):
+        if outcome.get("reason") not in (None, "none", "daily_cap", "ocr_disabled"):
             result["attachment_refetch"] = outcome
 
 
