@@ -117,6 +117,23 @@ def test_fresh_missing_result_stays_closed(paid):
             _recover(ledger)
 
 
+def test_stale_missing_result_still_stays_closed(paid):
+    """Past the send timeout and recovery margin a missing result is still an unknown
+    outcome: recovery refuses it exactly like a fresh one, and only the caller's
+    local-replacement path (the supersede guard) may end the wait."""
+    path, _cfg, _calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        _damage(ledger, 'missing')
+        reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
+        stale = time.time() - reservation['timeout_seconds'] - cloud_policy.RESULT_STALE_MARGIN_S - 1
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve'", (stale,))
+        with pytest.raises(ValueError, match='^cloud_result_missing$'):
+            _recover(ledger)
+
+
 def test_answerless_transport_failure_outside_5xx_stays_unsettled(paid):
     path, _cfg, _calls, _locks, _state, unit, _restart = paid
     with closing(Ledger(path)) as ledger:
