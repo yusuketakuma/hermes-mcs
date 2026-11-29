@@ -1,0 +1,44 @@
+name: CodeRabbit autofix
+
+# PR ごとに CodeRabbit の継続 Autofix を有効にする（.coderabbit.yaml では常時オンにできず、PR へのコメントで有効になる）。
+# Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続ける。止めるには PR に
+# `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume`。
+# bot が作った PR は CodeRabbit が自動レビューしない（Bot user detected）ので、先に `@coderabbitai review` を書く。
+# コメントの書き手は secrets.CODERABBIT_COMMENT_TOKEN（所有者の fine-grained PAT、このリポジトリの Pull requests: write）。
+# 無ければ GITHUB_TOKEN（github-actions[bot]）で書くが、CodeRabbit が bot のコメントを受け付けるかは未確認。
+# 起動は既定ブランチの定義で動く pull_request_target だけ。PR のコードは checkout も実行もしない。
+# 停止スイッチ vars.AUTOMATION_ENABLED が true でなければ起動しない。運用: docs/development/AUTOMATION.md
+on:
+  pull_request_target:
+    types: [opened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  enable:
+    if: >-
+      vars.AUTOMATION_ENABLED == 'true' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    concurrency:
+      group: coderabbit-autofix-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Ask CodeRabbit to review and keep fixing this PR
+        env:
+          GH_TOKEN: ${{ secrets.CODERABBIT_COMMENT_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+        run: |
+          set -euo pipefail
+          if [[ "$AUTHOR_TYPE" == "Bot" ]]; then
+            gh pr comment "$PR" --body "@coderabbitai review"
+          fi
+          # The command must be the whole comment.
+          gh pr comment "$PR" --body "@coderabbitai autofix"

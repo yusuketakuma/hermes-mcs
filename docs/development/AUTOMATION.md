@@ -192,7 +192,7 @@ Dots は15分おきに、次の3つを順に行います。
 ## 試行回数
 
 AI ブランチ（`agent/`・`copilot/`・`codex/`）の CI が失敗すると、PR 本文の `Fixes #番号` などで結ばれた Issue の `試行:N` を1つ進めます。
-担当をまたいで通算し、3回目で担当ラベルを外して `要オーナー対応` にします。
+担当をまたいで通算し、5回目で担当ラベルを外して `要オーナー対応` にします（上限は `ci/agent_control.py` の `ATTEMPT_LIMIT`）。
 `agent-control.yml` 自体を再実行しても数えません（CI を再実行して失敗したときは数えます）。
 同じ Issue を結ぶ2本の PR がほぼ同時に失敗すると、1回分しか数えないことがあります。1 Issue 1担当の運用ではまれなので、許容しています。
 
@@ -207,28 +207,43 @@ AI ブランチ（`agent/`・`copilot/`・`codex/`）の CI が失敗すると�
 
 - このリポジトリの開いた `agent/claude-…` ブランチで、本文に `Fixes #番号` などで結ばれた Issue がある。
 - 結ばれた Issue の**すべて**で、`担当:claude` が唯一の担当ラベルで、`要オーナー対応`・`失敗:CI基盤`・`失敗:利用枠`・`失敗:不明` が付いていない。
-  3回目の失敗では担当が外れるので、1つでも上限に達した Issue があれば PR 全体の修正を止めます。
+  5回目の失敗では担当が外れるので、1つでも上限に達した Issue があれば PR 全体の修正を止めます。
 - `AUTOMATION_ENABLED` が `true`。
 
 修正モードの Claude は失敗したログを読み、同じブランチを直して push します。push で CI が再び走り、結果は同じ判定に戻ります。
 基盤・利用枠・原因不明と判断したときは、コードを変えずに PR へ一度だけコメントします。
 Copilot と Dots の PR は自動では再起動しません（Copilot は所有者が PR で `@copilot` と書きます）。
-同じブランチの書き手を1つに保つため、CodeRabbit などレビューツールの自動修正（Autofix）は使いません。
+CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担います（次の節）。
 
-### レビュー指摘の自動修正（Claude 担当だけ）
+### CodeRabbit の Autofix（自動修正の担当）
 
-レビューの指摘も、Autofix ではなく同じ `agent-claude-repair.yml` の Claude が直します。
-`.github/workflows/agent-review-fix.yml` が15分おきの定期実行（と手動実行）で、開いている `agent/claude-…` の PR とそのレビューを API ですべて調べます。
-レビューの投稿をきっかけには起動しません。そのイベントは PR 側のワークフロー定義で動き、ブランチから書き換えられるためです。指摘が修正に回るまで最大15分ほどかかります。
+修正の書き手は CodeRabbit です。`.github/workflows/coderabbit-autofix.yml` が、同じリポジトリの PR が開いたとき（Draft なら Ready にしたとき）に
+`@coderabbitai autofix` とコメントし、その PR の継続 Autofix を有効にします。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
+`.coderabbit.yaml` の設定だけでは常時オンにできないため、PR ごとにコメントします。
+
+- bot が作った PR は CodeRabbit が自動レビューしないので、先に `@coderabbitai review` を書きます。fork と Dependabot の PR は対象外です。
+- コメントの書き手は `secrets.CODERABBIT_COMMENT_TOKEN`（所有者の fine-grained PAT、このリポジトリの Pull requests: write）です。
+  無ければ `github-actions[bot]` で書きますが、CodeRabbit がそれを受け付けるかは確かめていません。
+- 止めるときは PR に `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume` と書きます。止めても push 済みの変更は残ります。
+- Autofix の push にもブランチ保護と `merge-gate` が掛かります。Autofix はパッチごとの承認なしに push するので、マージ前に差分を確認します。
+- 所有者が `@claude` と書いた修正指示（`agent-claude.yml`）は従来どおり動きます。Autofix と同じブランチに同時に書かないよう、使う前に Autofix を止めます。
+- `.coderabbit.yaml` は日本語・`assertive` で、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
+
+### レビュー指摘の Claude 修正（手動実行だけ）
+
+`.github/workflows/agent-review-fix.yml` は手動実行だけになりました。定期実行はしません。
+手動で実行すると、開いている `agent/claude-…` の PR とそのレビューを API ですべて調べ、指摘を `agent-claude-repair.yml` の Claude に回します。
+レビューの投稿をきっかけには起動しません。そのイベントは PR 側のワークフロー定義で動き、ブランチから書き換えられるためです。
 
 - 数える指摘は、所有者の Request changes のレビューと、CodeRabbit（`Actionable comments posted: N` が1以上）・Devin（`Devin Review found N potential issue` が1以上）のレビューだけです。
+  `.coderabbit.yaml` を日本語にしたため、CodeRabbit の見出しが訳されると数えられません（訳されるかは未確認）。
   指摘0件・nitpick だけ・「No Issues Found」・PR に載らない flag・スレッドへの返信・Codex など他のレビューは数えません。取り下げ（dismiss）たレビューも数えません。
   数えるのは現在の head へのレビューと、その後に main の取り込み（merge commit）だけが重なった head へのレビューです。
   修正の push で head が替わった後のレビューは数えません。所有者の Request changes がこれに当たったときは、PR に1回だけ知らせます。
   所有者の指摘を PR のコメントで書いたときは対象外なので、これまでどおり `@claude` と書きます。両方を使うと Claude が2回動きます。
 - 対象の PR と Issue の条件は CI 失敗の自動修正と同じです（`担当:claude` だけ。`担当:dots` は別の書き手なので対象外）。
   fork の PR は調べません。結ばれた Issue が5件を超える PR は対象外です。1本の PR で API が失敗しても、ほかの PR の判定は続けます。
-- 1回の判定で見つかった新しい指摘はまとめて1回と数え、CI 失敗と同じ `試行:N` を進めます。3回目で `要オーナー対応` にして止まります。
+- 1回の判定で見つかった新しい指摘はまとめて1回と数え、CI 失敗と同じ `試行:N` を進めます。5回目で `要オーナー対応` にして止まります。
   同じレビューは2回数えません。判定は PR に `<!-- agent-review:queued … -->` を、修正の実行は `<!-- agent-review:handled … -->` を書き、`github-actions[bot]` が書いたものだけを読みます。
 - Claude の書き込みの実行（`agent-claude.yml`・`agent-claude-repair.yml`）が待機中か実行中の間は、何も数えず、何も起動しません。
   新しい待ちが古い待ちを取り消すためです。状態を確かめられないときも実行中とみなします。修正の起動は1回の判定で1本までです。
