@@ -1,0 +1,16 @@
+{
+  "category": "security",
+  "title": "MCSアカウントを薬局共有アカウントとして束縛・照合",
+  "summary": "MCS の収集とスタンプ送信に使うアカウントを、薬局共有アカウントのユーザーID（mcs_account_user_id）として明示するようになりました。束縛したアカウントと異なるアカウントでログインしている間は、患者情報の収集・既読化・スタンプ送信を行いません。従来の stamps.account_user_id だけの設定は引き続き動きますが、正本への移行を案内します。両方に異なる値を設定した場合は設定エラーとして収集とスタンプ送信を止めます。スタンプ送信前の照合は /users/self の直接のIDだけを根拠にし、名簿の is_self では証明しなくなりました。",
+  "upgrade": "既存の導入では収集は止まりません。setup check で未束縛の案内が出たら、薬局共有のMCSアカウントでログインし直し、config.json に mcs_account_user_id（正の整数のユーザーID）を設定してください。stamps.account_user_id を設定済みなら同じ値へ移し、stamps 側は消してください。",
+  "details": [
+    "mcs_account_user_id が正本で、stamps.account_user_id は後方互換の別名としてだけ読みます。両方に異なる値がある場合は曖昧に解消せず設定エラーにします。",
+    "収集の定期処理は、患者情報へ触れる前に /users/self の直接のIDを照合し、不一致が証明できた場合だけ収集と既読化を止めます。IDを返さない応答ではアカウントを証明できないためスタンプ送信は止まります。",
+    "スタンプ送信前の照合から名簿の is_self による代替証明を外しました。共有の施設アカウントは名簿に出ない仕様のため、直接のIDだけが書込みの根拠です。"
+  ],
+  "refs": [
+    "mcs/core/mcs_account.py",
+    "mcs/ingest/run_check.py",
+    "mcs/stamps/stamp_write.py"
+  ]
+}

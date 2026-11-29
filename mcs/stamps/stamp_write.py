@@ -24,6 +24,7 @@ import notify_scope
 from safe_io import (STAGING_PREFIXES, STAGING_SUFFIX, atomic_write, fsync_dir,
                      publish_new_bytes, read_private_bytes)
 from stamp_contract import REACTION_LABELS, STAMP_EMOJI, normalize_reactions, options
+import mcs_account
 
 KIND = "mcs_stamp_operation_v1"
 INSTANCE_KIND = "mcs_stamp_instance_v1"
@@ -57,7 +58,10 @@ def enabled(cfg, actor=None):
     value = options(cfg)
     # On by default once the MCS account and the operator are configured;
     # `"enabled": false` turns it off. Neither identity is ever guessed.
-    return (value.get("enabled", True) is True and positive(value.get("account_user_id"))
+    # The execution account resolves through the canonical mcs_account_user_id
+    # binding (legacy stamps.account_user_id alias still counts); a conflicted
+    # binding yields no account and keeps writes off.
+    return (value.get("enabled", True) is True and mcs_account.account_user_id(cfg) is not None
             and isinstance(value.get("operator"), str) and notify_scope.interactive_enabled(cfg)
             and value["operator"].split(":", 1)[0] == notify_scope.active_transport(cfg)
             and (actor is None or actor == value["operator"]))
@@ -137,7 +141,7 @@ def form(db, card, cfg, actor, now, token) -> dict:
     result = {"posts": posts, "types": [list(kv) for kv in REACTION_LABELS.items()],
               "emoji": dict(STAMP_EMOJI),
               "project_id": card["project_id"], "card_id": card["card_id"], "token": token,
-              "mcs_user_id": options(cfg)["account_user_id"]}
+              "mcs_user_id": mcs_account.account_user_id(cfg)}
     # Other posts' re-observation must not void a confirm: the selected post's
     # own state is matched separately against expected_own at admission.
     result["form_hash"] = _form_hash(result)
@@ -509,7 +513,7 @@ def _fresh_post(adapter, ledger, req):
 
 
 def _check_authorized(req, cfg, root):
-    if not enabled(cfg, req["actor"]) or options(cfg)["account_user_id"] != req["mcs_user_id"]:
+    if not enabled(cfg, req["actor"]) or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
         raise StampRefused("stamp_not_allowed")
     import notify_spool
     if notify_spool.restore_pending(root) is not None:
@@ -576,13 +580,13 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
         if any(k != req["command_id"] and w["state"] not in TERMINAL for k, w in witnesses.items()):
             raise StampRefused("stamp_result_unknown")
         # the core module stays byte-identical (its digest feeds extraction fingerprints)
-        from self_identity import _station_self_id as station_self_id, normalize_sender_id
+        # Write proof is the direct /users/self id only: the shared facility
+        # account is excluded from staff rosters by design, so the is_self
+        # roster fallback can never prove it and is not consulted. A response
+        # without a direct id cannot prove the account — writes stay off.
+        from self_identity import normalize_sender_id
         profile = adapter.self_profile()
         account = normalize_sender_id(profile.get("sender_id"))
-        if account is None:
-            # /users/self may omit the id; the fresh own-station roster's single
-            # is_self member is the same session's identity. Absent or ambiguous stays unknown.
-            account = station_self_id(adapter.station_staffs(profile.get("stations") or [], strict_self=True))
         if account is None or account != req["mcs_user_id"]:
             raise StampRefused("stamp_account_mismatch")
         actual = _fresh_post(adapter, ledger, req)

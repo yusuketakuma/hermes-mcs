@@ -63,7 +63,7 @@ def config_error(value):
     if operator is not None and (not valid_text(operator, 120)
             or re.fullmatch(r"(?:discord:[^:\s]+|(?:slack|lineworks):[^:\s]+:[^:\s]+)", operator) is None):
         return "bad_stamps_operator"
-    if value.get("enabled") is True and (not positive(value.get("account_user_id")) or not operator):
+    if value.get("enabled") is True and not operator:
         return "stamps_identity_required"
     return None
 

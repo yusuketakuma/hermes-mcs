@@ -192,12 +192,17 @@ def _staff(sid, is_self):
     return {"staff_id": sid, "name": "合成 職員", "professions": [], "station": "合成薬局", "is_self": is_self}
 
 
-def test_a_profile_without_id_uses_the_single_self_in_the_fresh_roster(scene):
+def test_a_profile_without_id_never_posts(scene):
+    # The write proof is the direct /users/self id only: a shared facility
+    # account is excluded from staff rosters, so the roster can never prove
+    # it and is no longer consulted. No direct id means no write.
     api = scene[3]
     api.account, api.roster = None, [_staff(12, False), _staff(77, True)]
-    _apply(scene, _command(scene))
-    assert _drain(scene)["confirmed"] == 1
-    assert api.posts == [(100, "viewed", False)]
+    request = _command(scene)
+    _apply(scene, request)
+    _drain(scene)
+    assert api.posts == []
+    assert _receipt(scene, request)["stamp_error"] == "stamp_account_mismatch"
 
 
 @pytest.mark.parametrize("roster", [

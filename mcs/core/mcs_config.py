@@ -13,6 +13,11 @@ from stats_math import finite_number
 
 # ---- typesafe config rules ------------------------------------------
 # name -> (required, check) — check(v) -> error string | None
+def _positive_int(value):
+    return None if type(value) is int and 0 < value < 2**63 \
+        else "正の整数（MCSユーザーID）を指定してください"
+
+
 def _nonempty_str(v):
     return None if isinstance(v, str) and v.strip() else "空でない文字列を指定してください"
 
@@ -178,6 +183,7 @@ CONFIG_RULES = {
                              else '"hermes"（Hermes経由）か"standalone"（独立動作）を選んでください'),
     "recovery_python":       (False, recovery_python_problem),
     "mcs_login_id":          (True,  _nonempty_str),
+    "mcs_account_user_id":   (False, _positive_int),
     "notify_target":         (True,  _nonempty_str),
     "notify_bot_profile":    (False, _bot_profile),
     "notify_system_target":  (False, _nonempty_str),
@@ -441,6 +447,20 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
             for key in ("enabled", "publication"):
                 if key in context_settings and type(context_settings[key]) is not bool:
                     errors.append(f"{prefix}.{key}: true（有効）かfalse（無効）を指定してください")
+    import mcs_account
+    problem = mcs_account.config_problem(cfg)
+    if problem == "mcs_account_user_id_conflict":
+        errors.append("mcs_account_user_id: stamps.account_user_idと異なる値です。"
+                      "正本のmcs_account_user_idに一本化してください（不一致では収集とスタンプ送信を止めます）")
+    warning = mcs_account.binding_warning(cfg)
+    if warning == "mcs_account_user_id_legacy_alias":
+        warnings.append("stamps.account_user_id: 後方互換の設定です。正本のmcs_account_user_idへ移してください")
+    elif warning == "mcs_account_user_id_duplicate":
+        warnings.append("stamps.account_user_id: mcs_account_user_idと重複しています。stamps側を消してください")
+    stamps_cfg = cfg.get("stamps")
+    if isinstance(stamps_cfg, dict) and stamps_cfg.get("enabled") is True \
+            and mcs_account.account_user_id(cfg) is None and problem is None:
+        errors.append("stamps: 送信にはmcs_account_user_id（薬局共有MCSアカウントのユーザーID）が必要です")
     from upgrade_scope import config_problems as upgrade_scope_problems
     scope_errors, scope_warnings = upgrade_scope_problems(cfg)
     errors.extend(scope_errors)

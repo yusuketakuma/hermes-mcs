@@ -693,6 +693,34 @@ def _semantic_seeding(cfg) -> bool:
     return not errors and semantic_policy.primary_verdicts_consumed(scfg)
 
 
+def _collection_account_ok(adapter, cfg, result) -> bool:
+    """Verify the session against the configured execution account before
+    any patient data is collected. A proven mismatch stops collection,
+    read-marking and stamps for the tick; an unprovable account (no direct
+    id from /users/self, or the endpoint failing) never blocks collection —
+    writes stay off because their own pre-send proof cannot pass. Unbound
+    legacy installs keep collecting during the v1.3.3 migration period and
+    are surfaced through setup check / health instead."""
+    import mcs_account
+    user_id, status = mcs_account.resolve_account(cfg)
+    if status == "alias_conflict":
+        result["errors"].append("config: mcs_account_user_id_conflict")
+        return False
+    if user_id is None:
+        return True
+    try:
+        from self_identity import normalize_sender_id
+        profile = adapter.self_profile()
+    except Exception:
+        return True   # unverifiable — writes fail their own proof; collection continues
+    direct = normalize_sender_id(profile.get("sender_id"))
+    if direct is not None and direct != user_id:
+        result["errors"].append("account_mismatch")
+        result["account_mismatch"] = True
+        return False
+    return True
+
+
 def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
                  seed_on, notify_max_age_s, ack_exclusions=None):
     """Priority fetch work — unread, optional self-post probes, then
@@ -1705,14 +1733,18 @@ def _main() -> int:
         seed_on = sem_on and _semantic_seeding(cfg)
         notify_max_age_s = _notify_max_age_s(cfg, result)
         ack_exclusions = set()
-        _run_stage(result, "fetch", deadline, _stage_fetch,
-                   adapter, ledger, args, cfg, result, deadline,
-                   run_id, seed_on, notify_max_age_s, ack_exclusions)
-        _require_closed_transaction(ledger, result)
-        _run_stage(result, "jobs", deadline, _run_jobs,
-                   adapter, ledger, args, cfg, result, deadline, seed_on,
-                   notify_max_age_s, ack_exclusions)
-        _require_closed_transaction(ledger, result)
+        if _collection_account_ok(adapter, cfg, result):
+            _run_stage(result, "fetch", deadline, _stage_fetch,
+                       adapter, ledger, args, cfg, result, deadline,
+                       run_id, seed_on, notify_max_age_s, ack_exclusions)
+            _require_closed_transaction(ledger, result)
+            _run_stage(result, "jobs", deadline, _run_jobs,
+                       adapter, ledger, args, cfg, result, deadline, seed_on,
+                       notify_max_age_s, ack_exclusions)
+            _require_closed_transaction(ledger, result)
+        else:
+            result["collection_skipped"] = "account_mismatch"
+            _require_closed_transaction(ledger, result)
 
         # -- derived data ----------------------------------------------
         # jobs-only runs give the realtime LLM slice no budget: the
