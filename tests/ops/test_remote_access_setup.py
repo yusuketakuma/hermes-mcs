@@ -238,7 +238,10 @@ def test_setup_saves_the_name_publishes_to_the_tailnet_only_and_registers_the_ag
     assert tailnet.saved == [{"remote_access.tailnet_host": HOST, "remote_access.port": None}]
     assert ["serve", "--bg", "unix:/private/local-chat.sock"] in tailnet.calls
     assert not any("funnel" in call for call in tailnet.calls)
-    assert tailnet.services == 1 and f"https://{HOST}/" in capsys.readouterr().out
+    assert tailnet.services == 1
+    out = capsys.readouterr().out
+    assert f"https://{HOST}/" in out and "mcs setup remote-enroll --first-admin" in out
+    assert "最初に開いた人のログインが最初の職員になります" not in out
 
 
 def test_setup_stops_before_saving_until_tailscale_is_signed_in(tailnet, capsys):
