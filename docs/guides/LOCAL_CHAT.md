@@ -238,6 +238,4 @@ python3 scripts/development/local_chat_demo.py --output /path/to/new-synthetic-d
 次の更新で自分のスタンプとして観測されれば送信は確認できています。
 
 送信できるのは `stamps.operators` に `homecare:<職員ID>` で登録された職員だけで、
-MCS アカウントは薬局共有の束縛アカウントに固定されます。ボタンが無効な場合は
-コマンド取込みの準備ができていません。管理者は remote-access の設定と
-cmd_int ディレクトリを確認してください。
+MCS アカウントは薬局共有の束縛アカウントに固定されます。ボタンの代わりに理由が表示されます。コマンド取込みの準備ができていない場合は、管理者が remote-access の設定と cmd_int ディレクトリを確認してください。操作者として登録されていない場合は `stamps.operators` への登録、送信無効・アカウント未設定の場合は `mcs_account_user_id` と `stamps.enabled` の設定が必要です。

@@ -469,6 +469,9 @@ function localStampControls(row) {
     if (hc.stamps === "not_operator") {
       return el("span", "スタンプの操作者として登録されていないため送信できません", "stamp-unavailable");
     }
+    if (hc.stamps === "sending_disabled") {
+      return el("span", "スタンプの送信が無効か、MCSアカウントが未設定のため送信できません", "stamp-unavailable");
+    }
     return null;
   }
   const box = el("span", null, "stamp-controls");

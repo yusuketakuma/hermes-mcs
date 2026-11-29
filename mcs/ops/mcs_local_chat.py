@@ -510,11 +510,21 @@ class ChatHandler(BaseHTTPRequestHandler):
         import mcs_util
         try:
             cfg = mcs_util.load_config(mcs_util.CONF_PATH)
-        except (OSError, ValueError):
+        except Exception:
+            # An unreadable or inconsistent configuration must never cost the session answer
+            # itself — the screen depends on it.  Stamps simply stay disabled.
             return "intake_unavailable"
-        import stamp_write
+        if not isinstance(cfg, dict):
+            return "intake_unavailable"
+        import mcs_account
+        import stamp_contract
         actor = f"homecare:{self.user['staff_id']}"
-        return True if isinstance(cfg, dict) and stamp_write.enabled_local(cfg, actor) else "not_operator"
+        value = cfg.get("stamps")
+        bound = mcs_account.account_user_id(cfg) is not None
+        enabled = isinstance(value, dict) and value.get("enabled", True) is True
+        if not bound or not enabled:
+            return "sending_disabled"
+        return True if actor in stamp_contract.operator_set(value) else "not_operator"
 
 
     def _stamp_status(self, query):
