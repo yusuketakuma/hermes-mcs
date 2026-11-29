@@ -95,10 +95,13 @@ def config_error(value):
 
 
 def operator_set(value) -> frozenset:
-    """The normalized operator set: operators entries plus the legacy single
-    operator as one member. Chat transports are matched per-actor by the
-    caller — homecare actors never arrive from external chat cards."""
+    """The normalized operator set. Chat transports are matched per-actor by the
+    caller — homecare actors never arrive from external chat cards.  A
+    contradiction (the legacy single operator next to the list) is a
+    configuration error and fails closed: nobody is an operator."""
     if not isinstance(value, dict):
+        return frozenset()
+    if value.get("operator") is not None and value.get("operators") is not None:
         return frozenset()
     actors = set()
     operators = value.get("operators")

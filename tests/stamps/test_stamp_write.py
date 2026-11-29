@@ -1161,3 +1161,14 @@ def test_local_execution_posts_once_and_proves_the_readback(scene):
     assert apply_command(ledger, req, cfg=cfg, data_dir=root)["stamp_state"] == "confirmed"
     stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
     assert len(api.posts) == 1
+
+
+def test_conflicting_operator_config_authorizes_nobody():
+    import stamp_contract
+    # the contradiction is a configuration error: it fails closed rather than
+    # letting the legacy operator through beside the new list
+    bad = {"enabled": True, "operator": "discord:1", "operators": ["discord:1"]}
+    assert stamp_contract.operator_set(bad) == frozenset()
+    cfg = {"stamps": {**bad, "account_user_id": 77}}
+    assert stamp_write.enabled(cfg, "discord:1") is False
+    assert stamp_write.enabled_local(cfg, "homecare:1") is False
