@@ -481,7 +481,7 @@ def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
     """📋 要約 of one post, or its visible empty state — a post with no
     usable extraction says whether it is still queued or exhausted its
     retries instead of silently showing nothing."""
-    block = structured_block(db, mid, plain=not label, request_first=request_first)
+    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True)
     if block and not label:
         # layout 2: the post line above already heads the summary
         block = dict(block, text=block["text"].removeprefix("📋 要約\n"))

@@ -53,6 +53,44 @@ def test_grouped_render_falls_back_when_the_shared_budget_does_not_fit():
     assert post_summary.render_post_summary(frame, max_bytes=5) == ['legacy']
 
 
+def test_ir_preserves_subject_planning_kind_and_source_evidence():
+    body = 'CRP 0.4mg/dL。アムロジピン増量予定。ケアマネは明日訪問予定。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 0.4, 'unit': 'mg/dL', 'subject': 'family', 'evidence': 'CRP 0.4mg/dL'}],
+        'meds': [{'name': 'アムロジピン', 'action': 'increase', 'status': 'planned'}],
+        'requests': [{'kind': 'self_plan', 'from': 'ケアマネ', 'action': '明日訪問',
+                      'evidence': 'ケアマネは明日訪問予定'}],
+    }, body=body)
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert 'CRP 0.4mg/dL（未確認）(対象:家族)' in text
+    assert 'アムロジピン[増量][予定]' in text
+    assert '予定:ケアマネ→明日訪問' in text
+    request = frame.groups[0].rows[0]
+    assert request.evidence_refs[0].quote == 'ケアマネは明日訪問予定'
+
+
+def test_lab_subject_heading_marks_the_row_family_and_unverified():
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 0.4, 'unit': 'mg/dL', 'evidence': 'CRP 0.4mg/dL'}]},
+        body='家族の検査。CRP 0.4mg/dL。')
+    row = frame.groups[0].rows[0]
+    assert row.subject == 'family' and row.state['verification'] == 'candidate'
+
+
+def test_selected_empty_facts_do_not_restore_rule_vitals_or_events():
+    frame = post_summary.post_summary_from_documents(
+        {'vitals': {'bt': 37.1}, 'events': ['fall']}, {'vitals': {}, 'events': []},
+        body='体温37.1 転倒', selected_facts=True)
+    assert frame.groups == ()
+
+
+def test_normalized_evidence_quote_is_the_verbatim_body_slice():
+    frame = post_summary.post_summary_from_documents({}, {'vitals': {'bt': 37.1}},
+                                                     body='体温は３７．１℃')
+    row = frame.groups[0].rows[0]
+    assert row.evidence_refs[0].quote == '３７．１'
+
+
 def test_default_structured_summary_is_unchanged_when_ir_exists(tmp_path):
     store = ledger.Ledger(str(tmp_path / 'ledger.db'))
     try:

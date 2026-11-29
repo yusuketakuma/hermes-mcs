@@ -740,8 +740,14 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         lines = [line for _, line in sorted(zip(ranks, lines), key=lambda pair: pair[0])]
     if grouped:
         import post_summary
+        # Urgency is outside the grouped clinical detail frame.  Detail lines
+        # the IR cannot represent yet keep the whole post on the legacy path.
+        preserved = [line for line in lines if line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
+        unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
         frame = post_summary.build_post_summary(db, mid, legacy_lines=lines)
-        lines = post_summary.render_post_summary(frame)
+        grouped_lines = post_summary.render_post_summary(frame, max_chars=1000)
+        if not unsupported and grouped_lines != lines:
+            lines = preserved + grouped_lines
     return lines, details
 
 

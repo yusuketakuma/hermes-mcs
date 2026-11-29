@@ -100,7 +100,11 @@ def _refs(body, *quotes):
             continue
         quote = quote.strip()
         span = locate_quote_span(body or '', quote)
-        refs.append(EvidenceRef('body', quote, *(span or (None, None))))
+        if span is not None:
+            start, end = span
+            refs.append(EvidenceRef('body', body[start:end], start, end))
+        else:
+            refs.append(EvidenceRef('body', quote))
     return tuple(refs)
 
 
@@ -127,7 +131,7 @@ def _request_rows(llm, v1, body):
         fields = {key: item.get(key) for key in ('to', 'from', 'action', 'due', 'due_text', 'condition')
                   if item.get(key) not in (None, '')}
         rows.append(_row(index, 'request_instruction_progress', str(item.get('kind') or 'request'),
-                         fields, body, (item.get('action'), item.get('condition'), item.get('due_text')),
+                         fields, body, (item.get('evidence'), item.get('action'), item.get('condition'), item.get('due_text')),
                          time=item.get('due') or item.get('due_text'),
                          state=_state('requested', False, item.get('condition'), verification),
                          attribution={'directness': 'direct', 'observer': item.get('from'),
@@ -142,8 +146,8 @@ def _request_rows(llm, v1, body):
     return rows
 
 
-def _vital_rows(llm, v1, body):
-    source = llm if isinstance(llm.get('vitals'), dict) else v1
+def _vital_rows(llm, v1, body, selected_facts=False):
+    source = llm if selected_facts or isinstance(llm.get('vitals'), dict) else v1
     vitals = source.get('vitals') if isinstance(source.get('vitals'), dict) else {}
     vitals = scoped_vitals(vitals, (body, None, 'patient'))
     rows = []
@@ -161,12 +165,15 @@ def _lab_rows(llm, body):
     for index, item in enumerate(_items(llm, 'labs')):
         if not isinstance(item, dict) or not item.get('name') or type(item.get('value')) not in (int, float, str):
             continue
-        verification = 'candidate' if item.get('unverified') else 'confirmed'
+        scope = item_scope(item, (body, None, 'patient'), item['name'])
+        subject = item.get('subject') or (scope if scope in ('family', 'other', 'unknown') else 'patient')
+        contextual = subject in ('family', 'other') or item.get('status') == 'planned' or bool(item.get('condition'))
+        verification = 'candidate' if item.get('unverified') or contextual else 'confirmed'
         fields = {'name': item['name'], 'value': item['value']}
         if isinstance(item.get('unit'), str) and item['unit']:
             fields['unit'] = item['unit']
         rows.append(_row(index, 'vitals_measurement_labs', 'lab', fields, body,
-                         (item.get('evidence'), item['name']), subject=item.get('subject') or 'patient',
+                         (item.get('evidence'), item['name']), subject=subject,
                          time=item.get('measured_on'),
                          state=_state(item.get('status'), False, item.get('condition'), verification),
                          priority=80))
@@ -190,7 +197,7 @@ def _symptom_rows(llm, v1, body):
         for key in ('severity', 'onset', 'duration'):
             if isinstance(item.get(key), str) and item[key]:
                 fields[key] = item[key]
-        rows.append(_row(index, 'symptom_condition_pain', 'symptom', fields, body, (item['text'],),
+        rows.append(_row(index, 'symptom_condition_pain', 'symptom', fields, body, (item.get('evidence'), item['text']),
                          subject=item.get('subject') or 'patient', time=item.get('onset'),
                          state=_state(item.get('status'), bool(item.get('negated')), None, verification),
                          priority=70))
@@ -233,10 +240,12 @@ def _med_rows(llm, v1, body):
     return rows
 
 
-def _event_rows(llm, v1, body):
+def _event_rows(llm, v1, body, selected_facts=False):
     rows = []
     events = list(_items(llm, 'events'))
-    if not events or events == ['media_ref']:
+    if selected_facts:
+        events += [event for event in _items(v1, 'events') if event == 'media_ref' and event not in events]
+    elif not events or events == ['media_ref']:
         events += [event for event in _items(v1, 'events') if event not in events]
     for index, event in enumerate(events):
         if not isinstance(event, str) or event not in _EVENT_LABEL:
@@ -279,11 +288,13 @@ def _canonical_rows(llm, body):
     return rows
 
 
-def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=()):
+def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), selected_facts=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
-    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, body), *_lab_rows(llm, body),
-            *_symptom_rows(llm, v1, body), *_med_rows(llm, v1, body), *_event_rows(llm, v1, body),
+    if selected_facts is None:
+        selected_facts = bool(llm)
+    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, body, selected_facts), *_lab_rows(llm, body),
+            *_symptom_rows(llm, v1, body), *_med_rows(llm, v1, body), *_event_rows(llm, v1, body, selected_facts),
             *_plan_rows(v1, body), *_canonical_rows(llm, body)]
     groups = []
     for key, label, domains in DISPLAY_GROUPS:
@@ -296,10 +307,12 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=()):
 def build_post_summary(db, mid, *, legacy_lines=()):
     """Build the IR for one message from the same current artifacts as the legacy view."""
     v1 = current_message_extract(db, 'extract_v1', mid) or {}
-    llm = current_message_facts(db, mid) or {}
+    selected = current_message_facts(db, mid)
+    llm = selected or {}
     row = db.execute('SELECT body_text,body_state FROM messages WHERE message_id=?', (mid,)).fetchone()
     body = row['body_text'] if row and row['body_state'] in (None, 'full') else ''
-    return post_summary_from_documents(v1, llm, body=body or '', legacy_lines=legacy_lines)
+    return post_summary_from_documents(v1, llm, body=body or '', legacy_lines=legacy_lines,
+                                         selected_facts=selected is not None)
 
 
 def _field_text(row):
@@ -307,12 +320,16 @@ def _field_text(row):
     if row.domain == 'request_instruction_progress':
         to = fields.get('to')
         target = '' if to in (None, '', '不明', 'unknown', '-') else f'{to}へ'
+        prefix = {'self_plan': '予定:', 'question': '確認依頼:'}.get(row.kind, '')
+        sender = fields.get('from')
+        if sender not in (None, '', '不明', 'unknown', '-'):
+            prefix += f'{sender}→'
         action = str(fields.get('action') or fields.get('text') or '')
         due = fields.get('due') or fields.get('due_text')
         suffix = f'(期限:{due})' if due else ''
         if fields.get('condition'):
             suffix += f"(条件:{fields['condition']})"
-        return target + action + suffix
+        return prefix + target + action + suffix
     if row.kind in ('measurement', 'lab'):
         value = f"{fields.get('name')} {fields.get('value')}"
         if fields.get('unit'):
@@ -333,6 +350,8 @@ def _field_text(row):
         action = _RX_LABEL.get(fields.get('action'))
         if action and action != '変更なし':
             value += f"[{action}]"
+        if row.state.get('status') == 'planned':
+            value += '[予定]'
         detail = []
         if fields.get('route'):
             detail.append(str(fields['route']))
