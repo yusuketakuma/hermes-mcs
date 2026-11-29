@@ -59,8 +59,12 @@ def _verify_account(adapter, ask) -> bool:
         print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
         return True
     import config_edit
+    # The confirmation covers the unbound state read before the prompt: if
+    # anything changed since, saving would overwrite a binding the user never
+    # confirmed against, so the write is refused and retried from scratch.
     try:
-        _saved, problems = config_edit.apply({"mcs_account_user_id": sid}, origin="setup_browser")
+        _saved, problems = config_edit.apply({"mcs_account_user_id": sid}, origin="setup_browser",
+                                             expected=cfg if isinstance(cfg, dict) else None)
     except config_edit.ConfigConflict:
         print("  停止: 設定が他の処理で更新されました。もう一度実行してください。")
         return False
