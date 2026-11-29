@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def _status(value):
 def _claim_from_row(row):
     state = row.state
     condition = state.get('condition')
-    return {
+    claim = {
         'domain': row.domain,
         'kind': row.kind,
         'fields': dict(row.fields),
@@ -51,6 +52,12 @@ def _claim_from_row(row):
         'surfaces': ['summary'],
         'verification': 'candidate' if state.get('verification') == 'candidate' else 'confirmed',
     }
+    if row.kind == 'patient_context' and row.fields.get('category') == 'adl':
+        match = re.match(r'(?P<activity>[^。\n]{1,30})は(?P<level>[^。\n]{1,30})(?:です|だ)?。?$', str(row.fields.get('statement') or ''))
+        if match:
+            claim['kind'] = 'adl_level'
+            claim['fields'] = {'activity': match.group('activity'), 'level': match.group('level')}
+    return claim
 
 
 def claims_from_frame(frame):
@@ -70,7 +77,8 @@ def display_claims_from_documents(v1, llm, body, *, legacy_lines=(), selected_fa
     frame = post_summary.post_summary_from_documents(
         v1, llm, body=body, legacy_lines=legacy_lines, selected_facts=selected_facts, sender=sender)
     rendered = post_summary.render_post_summary(frame, max_chars=max_chars)
-    if not frame.groups or (legacy_lines and rendered == list(legacy_lines)):
+    unbounded = post_summary.render_post_summary(frame)
+    if not frame.groups or rendered != unbounded or (legacy_lines and rendered == list(legacy_lines)):
         return []
     return claims_from_frame(frame)
 

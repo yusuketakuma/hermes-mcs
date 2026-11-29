@@ -332,12 +332,24 @@ def _event_rows(llm, v1, body, selected_facts=False):
             if isinstance(detail.get(key), str) and detail[key] and key not in fields:
                 fields['date_text' if key == 'date_text' else key] = detail[key]
         verification = 'candidate' if item.get('unverified') else 'confirmed'
-        rows.append(_row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
-                         subject=item.get('subject') or 'patient',
-                         time=item.get('date_text') or detail.get('date_text'),
-                         state=_state(item.get('status'), item.get('negated') is True, None, verification),
-                         priority=60))
+        row = _row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
+                   subject=item.get('subject') or 'patient',
+                   time=item.get('date_text') or detail.get('date_text'),
+                   state=_state(item.get('status'), item.get('negated') is True, None, verification),
+                   priority=60)
+        span = item.get('span')
+        evidence = item.get('evidence')
+        if isinstance(span, dict) and type(span.get('start')) is type(span.get('end')) is int \
+                and 0 <= span['start'] < span['end'] <= len(body) \
+                and isinstance(evidence, str) and body[span['start']:span['end']] == evidence:
+            row = replace(row, evidence_refs=(EvidenceRef('body', evidence, span['start'], span['end']),))
+        rows.append(row)
     if records:
+        if selected_facts and 'media_ref' in _items(v1, 'events') \
+                and not any(row.fields.get('event') == 'media_ref' for row in rows):
+            rows.append(_row(999, 'life_family_intention_contact_document', 'event',
+                             {'event': 'media_ref', 'label': _EVENT_LABEL['media_ref']}, body,
+                             (_EVENT_LABEL['media_ref'],), state=_state('mentioned'), priority=45))
         return rows
     events = list(_items(llm, 'events'))
     if selected_facts:
@@ -376,9 +388,8 @@ def _patient_context_rows(llm, body):
         status, negated = 'unknown', False
         if span is not None:
             source_subject, source_status = source_axes(body, span[0], span[1], default='unknown')
-            if subject == 'patient' and source_subject in ('family', 'other'):
-                subject = source_subject
-            elif subject != source_subject and source_subject in ('patient', 'family', 'other'):
+            if subject != source_subject and source_subject in ('patient', 'family', 'other') \
+                    and item.get('category') not in ('medication_management', 'care_team', 'contacts'):
                 item = {**item, 'unverified': True}
             status = source_status
             surface = item.get('text') if isinstance(item.get('text'), str) else ''
@@ -457,8 +468,9 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), 
             quote = row.evidence_refs[0].quote if row.evidence_refs else ''
             hearsay = bool(re.search(r'そうです|とのこと|という話|聞いた話|伝聞', quote))
             attribution = dict(row.attribution)
-            attribution['observer'] = attribution.get('observer') or sender
-            if row.domain == 'request_instruction_progress':
+            source = re.search(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族', quote)
+            attribution['observer'] = attribution.get('observer') or (source.group() if hearsay and source else sender)
+            if row.domain == 'request_instruction_progress' and row.kind in ('request', 'question', 'self_plan'):
                 attribution['instructor'] = attribution.get('instructor') or sender
             attribution['directness'] = 'hearsay' if hearsay else 'direct'
             attributed.append(replace(row, attribution=attribution))
@@ -485,7 +497,7 @@ def build_post_summary(db, mid, *, legacy_lines=()):
 
 def _field_text(row):
     fields = row.fields
-    if row.domain == 'request_instruction_progress':
+    if row.domain == 'request_instruction_progress' and row.kind in ('request', 'question', 'self_plan'):
         to = fields.get('to')
         target = '' if to in (None, '', '不明', 'unknown', '-') else f'{to}へ'
         prefix = {'self_plan': '予定:', 'question': '確認依頼:'}.get(row.kind, '')
@@ -559,9 +571,12 @@ def _field_text(row):
         actor = fields.get('service_actor') or fields.get('actor')
         if actor:
             value += f"({actor})"
-        if row.state.get('status') in _TIME_SCOPE_LABEL:
+        cancelled = row.state.get('negated') and row.state.get('status') in ('planned', 'conditional')
+        if row.state.get('status') in _TIME_SCOPE_LABEL and not cancelled:
             value += f"({_TIME_SCOPE_LABEL[row.state['status']]})"
-        if row.state.get('negated'):
+        if cancelled:
+            value += '(取消)'
+        elif row.state.get('negated'):
             value += 'なし'
         return value
     if row.kind == 'event':

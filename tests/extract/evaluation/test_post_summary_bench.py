@@ -279,3 +279,13 @@ def test_producer_marks_unverified_rows_as_candidates_for_display_scoring():
     scored = bench.score_stage([{'id': 'x', 'body': body, 'claims': []}], {'x': claims}, 'display')
     assert scored['cases'][0]['fp'] == 1
     assert scored['cases'][0]['false_assertions'] == ['unverified_shown']
+
+
+def test_producer_specializes_adl_and_empty_legacy_fallback_is_not_displayed():
+    body = '移乗は一部介助です。'
+    extraction = {'patient_context': [{'category': 'adl', 'text': '移乗は一部介助です。', 'subject': 'patient',
+                                       'evidence': '移乗は一部介助です。'}]}
+    claims = producer.claims_from_documents({}, extraction, body)
+    assert claims[0]['kind'] == 'adl_level'
+    assert claims[0]['fields'] == {'activity': '移乗', 'level': '一部介助です'}
+    assert producer.display_claims_from_documents({}, extraction, body, legacy_lines=[], max_chars=3) == []

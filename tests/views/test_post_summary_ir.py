@@ -234,11 +234,11 @@ def test_reported_lab_date_without_sampling_date_is_not_measurement_time():
 
 
 def test_medication_fields_preserve_form_timing_days_and_period():
-    body = '合成薬A 5mgを朝食後に7日分。錠剤です。'
+    body = '合成薬A 5mg錠剤を朝食後に7日分、7日間服用。'
     frame = post_summary.post_summary_from_documents({}, {
         'meds': [{'name': '合成薬A', 'dose': '5mg', 'action': 'start', 'status': 'planned',
                   'subject': 'patient', 'form': '錠剤', 'timing': '朝食後', 'days': '7日分',
-                  'period': '7日間', 'evidence': '合成薬A 5mgを朝食後に7日分。'}]}, body=body)
+                  'period': '7日間', 'evidence': '合成薬A 5mg錠剤を朝食後に7日分、7日間服用。'}]}, body=body)
     text = '\n'.join(post_summary.render_post_summary(frame))
     assert '錠剤' in text and '朝食後' in text and '7日分' in text and '7日間' in text
 
@@ -259,3 +259,38 @@ def test_sender_attribution_and_duplicate_detail_evidence_are_normalized():
     assert living.attribution == {'directness': 'hearsay', 'observer': '訪問看護師', 'instructor': None}
     assert nutrition.attribution['directness'] == 'direct'
     assert len(nutrition.evidence_refs) == 1
+
+
+def test_cancelled_event_followup_and_family_medication_management_are_not_misstated():
+    body = '本人は明日の入院を中止しました。家族が本人の服薬を管理しています。残薬は来週看護師が再確認。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'event_records': [{'kind': 'admission', 'subject': 'patient', 'status': 'planned', 'negated': True,
+                           'evidence': '本人は明日の入院を中止しました。'}],
+        'patient_context': [
+            {'category': 'medication_management', 'text': '家族が本人の服薬を管理しています。', 'subject': 'patient',
+             'evidence': '家族が本人の服薬を管理しています。'},
+            {'category': 'followup', 'text': '残薬は来週看護師が再確認。', 'subject': 'patient',
+             'evidence': '残薬は来週看護師が再確認。',
+             'details': [{'key': 'assignee', 'value': '看護師', 'evidence': '残薬は来週看護師が再確認。'},
+                         {'key': 'due_text', 'value': '来週', 'evidence': '残薬は来週看護師が再確認。'}]},
+        ]}, body=body)
+    rows = [row for group in frame.groups for row in group.rows]
+    med = next(row for row in rows if row.fields.get('category') == 'medication_management')
+    assert med.subject == 'patient'
+    assert med.state['verification'] == 'confirmed'
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '入院(取消)' in text
+    assert '残薬は来週看護師が再確認。（確認担当:看護師、確認期限:来週）' in text
+
+
+def test_event_record_keeps_validated_span_and_media_ref_is_not_dropped():
+    body = '本人:入院。\n家族:入院。\n写真を添付します。'
+    frame = post_summary.post_summary_from_documents(
+        {'events': ['media_ref']},
+        {'event_records': [{'kind': 'admission', 'subject': 'patient', 'status': 'current', 'negated': False,
+                            'evidence': '入院。', 'span': {'start': 3, 'end': 6}}]},
+        body=body, selected_facts=True)
+    rows = [row for group in frame.groups for row in group.rows]
+    record = next(row for row in rows if row.kind == 'event_record')
+    assert (record.evidence_refs[0].start, record.evidence_refs[0].end) == (3, 6)
+    assert any(row.fields.get('event') == 'media_ref' for row in rows)
