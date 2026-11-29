@@ -74,7 +74,7 @@
 
 - 既知の問題: スレッドの親の投稿日時（posted_at_ts）が数でない値（文字列やバイナリ）で、投稿日時が数の先行の返信がある場合、スレッドの文脈を親と先行の返信を時刻順に並べるときに例外が起き、その返信とその回の後ろの行が処理されません。この制約の修正は v1.3.3 で対応します。患者の状態の文脈（extract.patient_state_context）を有効にしている場合に、同じ患者の以前の投稿の本文がバイナリだと、参照する記録の識別子を作る処理で例外が起き、準備が止まります。この制約の修正は v1.3.3 で対応します。
 
-- 既知の問題: v1.3.0のstandalone apply・Slack承認・旧自動更新で、更新と設定統合がdoneになった後にmarkerが残った場合だけ、[UPGRADE_AGENT.md §7](docs/guides/UPGRADE_AGENT.md#7-失敗時巻戻し)の条件（recovery_incomplete/after_done・applying=null・最終done）を確認してrecoverで戻せます。#403のv1.2.xからの直接更新が拒否される場合と、#404の分割設定で移行前の失敗でもholdが残る場合は別の状態で、同じrecover手順で戻るとは限りません。再送上限に達した要求は、この版でも自動でこのMacの処理に切り替わりません。ロック待ちで期限を過ぎると課金済み回答を失うことがあります。利用量のない429でも送信ガード側の再送枠を消費し、利用量のない通信失敗・タイムアウト・5xxは応答回収で未決着になり再送判定まで進みません。修正はv1.3.3です。
+- 既知の問題: v1.3.0のstandalone apply・Slack承認・旧自動更新で、更新と設定統合がdoneになった後にmarkerが残った場合だけ、[更新ガイド §7](https://github.com/yusuketakuma/hermes-mcs/blob/v1.3.2/docs/guides/UPGRADE_AGENT.md#7-失敗時巻戻し)の条件（recovery_incomplete/after_done・applying=null・最終done）を確認してrecoverで戻せます。#403のv1.2.xからの直接更新が拒否される場合と、#404の分割設定で移行前の失敗でもholdが残る場合は別の状態で、同じrecover手順で戻るとは限りません。再送上限に達した要求は、この版でも自動でこのMacの処理に切り替わりません。ロック待ちで期限を過ぎると課金済み回答を失うことがあります。利用量のない429でも送信ガード側の再送枠を消費し、利用量のない通信失敗・タイムアウト・5xxは応答回収で未決着になり再送判定まで進みません。修正はv1.3.3です。
 
 - 追加操作は不要です。v1.3.1で「証明の変化」（local_rebuild_proof_changed）になっていたv1.2.1・v1.3.0の承認は、データベース・入力・利用履歴の証拠が同じなら更新後に有効へ戻り、このMacでの作り直しが再開します。証拠が変わっている承認は従来どおり止まり、再承認はできません。保留のまま担当者の確認が必要です。
 
@@ -199,7 +199,7 @@
 #### 更新経路とクラウド再送の既知の制限を案内
 
 - この記録は v1.3.2 で未修正の制限を利用者へ示すための案内です。制限そのものは v1.3.2 で変わらず、修正は v1.3.3 を予定しています。
-- marker の復旧案内は #402 の状態だけに限定します。対象は v1.3.0 の standalone apply・Slack 承認・旧自動更新で、更新と設定統合が done になった後に残った marker です。[UPGRADE_AGENT.md §7](docs/guides/UPGRADE_AGENT.md#7-失敗時巻戻し) の recovery_incomplete/after_done・applying=null・stages の最後が done という条件を確認してから recover を実行します。
+- marker の復旧案内は #402 の状態だけに限定します。対象は v1.3.0 の standalone apply・Slack 承認・旧自動更新で、更新と設定統合が done になった後に残った marker です。[更新ガイド §7](https://github.com/yusuketakuma/hermes-mcs/blob/v1.3.2/docs/guides/UPGRADE_AGENT.md#7-失敗時巻戻し) の recovery_incomplete/after_done・applying=null・stages の最後が done という条件を確認してから recover を実行します。
 - 復旧の試験は子の完了済み journal・版3の設定・marker を合成し、外部境界だけをスタブした経路で確認したものです。v1.3.0 の親の実更新プロセスを動かした証明ではありません。
 - #403 は別の制限です。更新元として認める正式版に v1.2.0・v1.2.1 が無いため、v1.2.x からの直接更新は拒否され得ます。#404 も別の制限で、分割設定の導入先では設定移行に入る前の失敗でも rollback せず hold が残り得ます。どちらも #402 向けの recover 手順で戻るとは限りません。
 - クラウド再送の制限は2つあります。送信ガード側では、利用量のない429を含む失敗が課金済み失敗の再送枠を消費します（mcs/llm/cloud_policy.py:1444）。応答回収側では、利用量のない通信失敗・タイムアウト・5xx を未決着（cloud_result_unsettled）として扱い、再送判定まで進みません（同:2391）。

@@ -37,7 +37,7 @@
     },
     "known-limits-update-retry-1.3.2": {
       "path": "changes/archive/1.3.2/known-limits-update-retry-1.3.2.json",
-      "sha256": "3c4f59d84ed73b05d0b83c127da79905618817a8be9e41dc628c70585d1d8411",
+      "sha256": "388144899b66183e3db33b25b42ef3736124cf577cc2654ea35ee671531d7acf",
       "title": "更新経路とクラウド再送の既知の制限を案内"
     },
     "local-rebuild-approved-contract-20261129": {
