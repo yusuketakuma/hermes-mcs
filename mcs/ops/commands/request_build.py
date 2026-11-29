@@ -198,8 +198,7 @@ def lookup_command_receipt(ledger_path, command_id: str, digest: str) -> dict:
     if not valid_uuid(command_id) or not valid_hash(digest):
         return {"outcome": "unknown", "error": "bad_request"}
     try:
-        uri = Path(ledger_path).resolve().as_uri() + "?mode=ro"
-        db = sqlite3.connect(uri, uri=True)
+        db = sqlite3.connect(Path(ledger_path).resolve().as_uri() + "?mode=ro", uri=True)
     except (OSError, sqlite3.Error, ValueError):
         return {"outcome": "result_unavailable"}
     try:
