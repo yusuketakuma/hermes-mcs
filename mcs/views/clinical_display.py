@@ -1,6 +1,26 @@
 """Format grounded clinical values without database or transport operations."""
 
+import re
+
 import clinical_values
+from mcs_util import search_fold
+
+
+def medication_display_name(item, *, body=None):
+    """Medication name and dose wording shared by legacy and grouped summaries."""
+    name, dose = str(item["name"]), item.get("dose")
+    if not isinstance(dose, str) or not dose.strip():
+        return name + (f" {dose}" if dose else "")
+    span = item.get("evidence_span")
+    if isinstance(item.get("span"), dict):
+        span = [item["span"].get("start"), item["span"].get("end")]
+    if clinical_values.medication_source_dose_unrecorded(
+            body, name, evidence=item.get("evidence"), evidence_span=span):
+        return f"{name}（用量要確認: {dose}）"
+    folded_name, folded_dose = search_fold(name), search_fold(dose)
+    if not re.search(r"(?<![0-9.])" + re.escape(folded_dose) + r"(?![0-9.a-z])", folded_name):
+        return f"{name} {dose}"
+    return f"{name}（用量要確認: {dose}）"
 
 
 def item_scope(item, context, surface=None):

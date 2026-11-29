@@ -29,18 +29,16 @@ from __future__ import annotations
 import hashlib
 from itertools import islice
 import json
-import re
 import sqlite3
 
 from drug_map import KIND as REF_KIND, candidate_note, current_refs, generation_signature
 import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
-from mcs_util import loads_dict, search_fold
-from clinical_display import item_scope, scoped_vitals, vital_line
+from mcs_util import loads_dict
+from clinical_display import item_scope, medication_display_name, scoped_vitals, vital_line
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
-import clinical_values
 import mcs_queries
 
 
@@ -374,24 +372,7 @@ def _symptom_line(llm: dict, v1: dict, *, context=(None, None, "patient")):
     return line
 
 
-def _med_display_name(item, *, body=None):
-    name, dose = str(item["name"]), item.get("dose")
-    if not isinstance(dose, str) or not dose.strip():
-        return name + (f" {dose}" if dose else "")
-    span = item.get("evidence_span")
-    if isinstance(item.get("span"), dict):
-        span = [item["span"].get("start"), item["span"].get("end")]
-    if clinical_values.medication_source_dose_unrecorded(
-            body, name, evidence=item.get("evidence"), evidence_span=span):
-        return f"{name}（用量要確認: {dose}）"
-    folded_name, folded_dose = search_fold(name), search_fold(dose)
-    if not re.search(r"(?<![0-9.])" + re.escape(folded_dose) + r"(?![0-9.a-z])", folded_name):
-        return f"{name} {dose}"
-
-    # Product strength does not prove dose; a short quote also cannot
-    # disprove a separate dose elsewhere in the original message.
-    return f"{name}（用量要確認: {dose}）"
-
+_med_display_name = medication_display_name
 
 NOT_DICTIONARY_MATCHED = {"status": "not_matched"}
 
@@ -742,7 +723,7 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         import post_summary
         # Urgency is outside the grouped clinical detail frame.  Detail lines
         # the IR cannot represent yet keep the whole post on the legacy path.
-        head_lines = {line for _, line in head}
+        head_lines = {line for rank, line in head if rank <= 1}
         preserved = [line for line in lines
                      if line in head_lines or line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)

@@ -147,3 +147,32 @@ def test_grouped_structured_summary_preserves_free_text_above_detail_rows(tmp_pa
             '自由文概要', '要点: 自由文要点', 'バイタル・測定: 体温 37.1℃']
     finally:
         store.close()
+
+
+def test_rule_medication_fallback_keeps_dose_and_report_time_is_not_measurement_time():
+    frame = post_summary.post_summary_from_documents(
+        {'medications': [{'name': '合成薬エス錠5mg', 'dose': '1錠'}]}, {},
+        body='合成薬エス錠5mgを1錠服用。')
+    assert '合成薬エス錠5mg 1錠' in '\n'.join(post_summary.render_post_summary(frame))
+
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'measured_on': '本日',
+                  'evidence': '昨日採血。本日報告。CRP 5.2mg/dL。'}]},
+        body='昨日採血。本日報告。CRP 5.2mg/dL。')
+    assert '測定時期' not in '\n'.join(post_summary.render_post_summary(frame))
+
+
+def test_grouped_summary_does_not_repeat_the_legacy_event_category(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','転倒しました。')")
+        content = {'events': ['fall']}
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        lines = structured_view.structured_lines(store.db, 1, grouped=True)
+        assert '状態変化: 転倒' in lines
+        assert not any(line.startswith('区分:') for line in lines)
+    finally:
+        store.close()

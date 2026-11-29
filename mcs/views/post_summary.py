@@ -6,9 +6,9 @@ import json
 import re
 
 import clinical_values
-from clinical_display import item_scope, scoped_vitals
+from clinical_display import item_scope, medication_display_name, scoped_vitals
 from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
-from mcs_util import locate_quote_span, search_fold
+from mcs_util import locate_quote_span
 
 
 DISPLAY_GROUPS = (
@@ -188,9 +188,26 @@ def _lab_rows(llm, body):
             fields['unit'] = item['unit']
         if item.get('flag') in _LAB_FLAG_LABEL:
             fields['flag'] = item['flag']
+        normalized = clinical_values.lab_candidate(
+            item['name'], item['value'], item.get('unit') if isinstance(item.get('unit'), str) else None,
+            item.get('evidence') if isinstance(item.get('evidence'), str) else None,
+            unverified=verification == 'candidate', flag=item.get('flag') if item.get('flag') in _LAB_FLAG_LABEL else None,
+            subject=subject if subject in ('patient', 'family', 'other') else None,
+            status=status if status in ('current', 'past', 'planned') else None,
+            measured_on=item.get('measured_on'), condition=item.get('condition'), source_body=body)
+        measured_on = normalized.get('measured_on')
+        raw_measured_on = item.get('measured_on')
+        evidence_text = item.get('evidence') or ''
+        raw_pos = evidence_text.find(raw_measured_on) if isinstance(raw_measured_on, str) else -1
+        report_role = raw_pos >= 0 and re.match(r'(?:の)?(?:報告|記載|作成|発行|登録|入力|送信)', evidence_text[raw_pos + len(raw_measured_on):])
+        if measured_on is None and isinstance(raw_measured_on, str) and raw_measured_on \
+                and (clinical_values.measurement_day(raw_measured_on) is not None
+                     or re.fullmatch(r'本日|今日|昨日|一昨日|[0-9０-９]+日前', raw_measured_on)) \
+                and raw_pos >= 0 and not report_role:
+            measured_on = raw_measured_on
         rows.append(_row(index, 'vitals_measurement_labs', 'lab', fields, body,
                          (item.get('evidence'), item['name']), subject=subject,
-                         time=item.get('measured_on'),
+                         time=measured_on,
                          state=_state(status, False, item.get('condition'), verification),
                          priority=80))
     return rows
@@ -221,20 +238,7 @@ def _symptom_rows(llm, v1, body):
 
 
 def _medication_display(item, body):
-    """Medication name and dose wording shared with the legacy summary."""
-    name, dose = str(item['name']), item.get('dose')
-    if not isinstance(dose, str) or not dose.strip():
-        return name + (f' {dose}' if dose else '')
-    span = item.get('evidence_span')
-    if isinstance(item.get('span'), dict):
-        span = [item['span'].get('start'), item['span'].get('end')]
-    if clinical_values.medication_source_dose_unrecorded(
-            body, name, evidence=item.get('evidence'), evidence_span=span):
-        return f'{name}（用量要確認: {dose}）'
-    folded_name, folded_dose = search_fold(name), search_fold(dose)
-    if not re.search(r'(?<![0-9.])' + re.escape(folded_dose) + r'(?![0-9.a-z])', folded_name):
-        return f'{name} {dose}'
-    return f'{name}（用量要確認: {dose}）'
+    return medication_display_name(item, body=body)
 
 
 def _med_rows(llm, v1, body):
@@ -264,7 +268,8 @@ def _med_rows(llm, v1, body):
                     or item_scope(item, (body, None, 'patient'), str(item['name'])) != 'patient':
                 continue
             rows.append(_row(1000 + offset, 'medication_adherence_adverse_effect', 'medication',
-                             {key: item[key] for key in ('name', 'dose') if item.get(key)},
+                             {**{key: item[key] for key in ('name', 'dose') if item.get(key)},
+                              'display_name': _medication_display(item, body)},
                              body, (item.get('name'),), state=_state('candidate', verification='candidate'),
                              priority=40))
         for offset, item in enumerate(_items(v1, 'rx_actions')):
