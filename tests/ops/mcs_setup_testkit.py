@@ -24,7 +24,7 @@ _SLACK_CFG = {"notify": {"interactive": "slack", "slack": {
 
 def _assert_bool_key(key, value):
     errors, warnings = mcs_setup.validate_config({
-        "mcs_login_id": "synthetic", "notify_target": "slack:#synthetic",
+        "mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic",
         key: value})
     assert errors == [f"{key}: true（有効）かfalse（無効）を指定してください"]
     assert warnings == []
