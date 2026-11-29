@@ -16,7 +16,7 @@ import notify_scope
 import notify_spool
 import notify_action_context as action_context
 import notify_action_tokens as tokens
-from mcs_requests import canonical, payload_hash, positive
+from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict, safe_error_code
 from notify_render import (anchor_keys, card_body_text, card_content, own_post,
                            parts_text, source_fingerprint)

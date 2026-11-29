@@ -26,7 +26,8 @@ import _mcs_path  # noqa: E402,F401
 import backup_evidence
 from stats_math import finite_number  # noqa: E402
 from mcs_util import valid_text  # noqa: E402
-from mcs_requests import MAX_COMMAND_BYTES, canonical, parse_command, payload_hash, valid_uuid  # noqa: E402
+from mcs_requests import MAX_COMMAND_BYTES, parse_command  # noqa: E402
+from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from mcs_util import valid_hash  # noqa: E402
 from safe_io import create_exclusive, fdopen_owned  # noqa: E402
 

@@ -7,8 +7,7 @@ import re
 import sqlite3
 from datetime import date
 
-from mcs_util import valid_text
-from mcs_util import positive, valid_hash
+from mcs_util import canonical, positive, valid_hash, valid_text, valid_uuid
 from update_policy import release_tag
 
 REFSTAT_APPROVAL_KIND = "refstat_approval_v1"
@@ -139,7 +138,6 @@ def retry_updated_payload(payload, command_id: str, additional_attempts, attempt
     exact bytes it would persist.  Raises ValueError/TypeError on values
     the canonical encoder rejects (e.g. non-finite numbers).
     """
-    from mcs_requests import canonical
     updated = dict(payload)
     updated["retry_command_id"] = command_id
     if additional_attempts is not None:
@@ -273,7 +271,6 @@ def _v_slack_setup_discard(req: dict, base: set) -> str | None:
         return "unknown_field"
     if not valid_text(req.get("reason"), 2000):
         return "bad_reason"
-    from mcs_requests import valid_uuid    # the shared envelope's UUID rule
     if not valid_uuid(req.get("request_id")):
         return "bad_request_id"
     return None

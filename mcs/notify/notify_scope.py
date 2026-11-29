@@ -6,7 +6,7 @@ import json
 import math
 import re
 import time
-from mcs_requests import positive
+from mcs_util import positive
 from notify_card_state import PARTS_IN_FLIGHT_SQL
 from mcs_util import loads_dict, payload_hash, strict_json, text_sha256, valid_hash, valid_text
 

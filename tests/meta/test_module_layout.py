@@ -1,4 +1,5 @@
 """Fresh imports use this checkout and retain clinical behavior in either import order."""
+import ast
 import json
 import os
 from pathlib import Path
@@ -34,11 +35,49 @@ MODULES = {
     'drug_alias': 'medications/drug_alias.py',
     'c1_contract': 'export/c1_contract.py',
     'c1_receiver': 'export/c1_receiver.py',
+    'snapshot_evidence': 'core/snapshot_evidence.py',
+    'semantic_snapshot_contract': 'semantic/eval/semantic_snapshot_contract.py',
     'mcs_signals': 'signals/mcs_signals.py',
     'present_slack': 'notify/presentation/present_slack.py',
     'present_discord': 'notify/presentation/present_discord.py',
     'present_lineworks': 'notify/presentation/present_lineworks.py',
 }
+
+
+def test_extracted_shared_contracts_do_not_reintroduce_module_cycles():
+    pairs = {
+        ROOT / 'mcs/ops/diagnostics/attachment_audit.py': 'mcs_repair',
+        ROOT / 'mcs/semantic/eval/semantic_snapshot_blind.py': 'semantic_snapshot',
+    }
+    for path, forbidden in pairs.items():
+        tree = ast.parse(path.read_text())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split('.')[0])
+        assert forbidden not in imported
+
+
+def test_queue_module_does_not_own_generic_validation_primitives():
+    generic = {'canonical', 'payload_hash', 'positive', 'valid_text', 'valid_uuid'}
+    offenders = []
+    for path in (ROOT / 'mcs').rglob('*.py'):
+        tree = ast.parse(path.read_text())
+        aliases = {'mcs_requests'}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                aliases.update(alias.asname or alias.name for alias in node.names
+                               if alias.name == 'mcs_requests')
+            elif isinstance(node, ast.ImportFrom) and node.module == 'mcs_requests':
+                hit = {alias.name for alias in node.names} & generic
+                if hit:
+                    offenders.append(f'{path.relative_to(ROOT)}:{node.lineno}: {sorted(hit)}')
+            elif (isinstance(node, ast.Attribute) and node.attr in generic
+                    and isinstance(node.value, ast.Name) and node.value.id in aliases):
+                offenders.append(f'{path.relative_to(ROOT)}:{node.lineno}: {node.attr}')
+    assert offenders == []
 
 
 @pytest.mark.parametrize('first', ['extract', 'clinical_values'])

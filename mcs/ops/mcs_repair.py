@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -24,21 +23,16 @@ import upgrade_scope
 from ledger import JOB_REASON_CODES, LedgerReader
 from ledger_audit import AuditReport, audit_db
 from mcs_queries import REPLY_GAP
-from mcs_requests import canonical, valid_uuid
-from mcs_util import payload_hash as canonical_digest, reject_constant, unique_pairs, valid_hash
-from mcs_util import has_sqlite_sidecars
+from mcs_util import (canonical, payload_hash as canonical_digest, reject_constant,
+                      unique_pairs, valid_hash, valid_uuid)
 from safe_io import fsync_dir, read_regular_nofollow, fdopen_owned
+from snapshot_evidence import SnapshotBinding, hash_file, snapshot_binding  # noqa: F401
 
 FORMAT = "mcs-repair/1"
 STAGES = ("backup", "audit", "coverage", "reconcile", "supplement", "artifacts", "rollup")
 REASONS = ("operator_observation", "no_candidates", "prerequisite_unverified",
            "owner_decision_pending", "execution_failed")
 MAX_BYTES = 1_048_576
-
-
-class SnapshotBinding(TypedDict):
-    generation_digest: str
-    generated_at: float
 
 
 class Stage(TypedDict):
@@ -77,40 +71,6 @@ class RepairParser(argparse.ArgumentParser):
 
 class PublishedOutputError(OSError):
     """A complete output exists, but directory persistence is unconfirmed."""
-
-
-def hash_file(path: str | Path, *, deadline: float | None = None,
-              clock=time.monotonic) -> str:
-    """Hash an explicit regular file, refusing symlinks and live sidecars.
-
-    With ``deadline`` the hash is refused once the monotonic clock passes it
-    (checked per 1 MiB read; one blocking read itself cannot be interrupted).
-    """
-    path = Path(path)
-    if has_sqlite_sidecars(path):
-        raise ValueError("static_snapshot_required")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with fdopen_owned(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("regular_file_required")
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: stream.read(1_048_576), b""):
-            if deadline is not None and clock() >= deadline:
-                raise ValueError("time_budget_exceeded")
-            digest.update(chunk)
-        return digest.hexdigest()
-
-
-def snapshot_binding(db) -> SnapshotBinding | None:
-    """Digest the published generation id; None when the snapshot has no valid one."""
-    columns = {r[1] for r in db.execute("PRAGMA table_info(snapshot_meta)")}
-    if not {"singleton", "generation_id", "generated_at"} <= columns:
-        return None
-    row = db.execute("SELECT generation_id,generated_at FROM snapshot_meta "
-                     "WHERE singleton=1").fetchone()
-    if row and valid_uuid(row[0]) and type(row[1]) in (int, float) and 0 <= row[1] < 1e12:
-        return {"generation_digest": canonical_digest(row[0]), "generated_at": row[1]}
-    return None
 
 
 def _stages() -> list[Stage]:

@@ -9,7 +9,7 @@ import time
 
 import attachment_ocr
 import inference_dependency_loss
-from mcs_requests import payload_hash, valid_uuid
+from mcs_util import payload_hash, valid_uuid
 from mcs_util import strict_json, valid_hash, valid_text
 from stats_math import finite_number
 

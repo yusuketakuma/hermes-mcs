@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "内部モジュールの責務を整理",
+  "summary": "利用者向けの動作は変えず、共通の検証処理とsnapshot証拠の読取りをコア側へ集約しました。今後の変更時に通知・修復・評価の間で同じ判定が分かれにくくなります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "canonical payload hash・UUID・テキスト・正のrowidの検証をmcs_utilに統一しました。",
+    "静止snapshotのhashと世代証拠の読取りをsnapshot_evidenceへ分離しました。",
+    "sealed snapshot評価のrun封緘検証を共有契約へ分離しました。"
+  ],
+  "refs": ["mcs/core/", "mcs/notify/", "mcs/ops/", "mcs/semantic/"]
+}

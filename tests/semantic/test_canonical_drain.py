@@ -15,7 +15,7 @@ import time
 import semantic_extraction as extraction
 import semantic_facts as sf
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_requests import payload_hash
+from mcs_util import payload_hash
 from semantic_policy import (KIND_AUDIT, KIND_FACT_AUDIT, KIND_FACTS_V2,
                              KIND_SUMMARY)
 from semantic_testkit import (_canonical_cfg, _drain, _FakeJev, _ledger,

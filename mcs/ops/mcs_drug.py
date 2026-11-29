@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _mcs_path  # noqa: E402,F401
 import drug_map  # noqa: E402
-from mcs_util import HOME, load_config, loads_dict  # noqa: E402
+from mcs_util import HOME, canonical, load_config, loads_dict, valid_uuid  # noqa: E402
 from safe_io import fsync_dir  # noqa: E402  # noqa: E402
 from safe_io import publish_new_bytes  # noqa: E402
 from import_drug_master import BUNDLE, BUNDLED_ABSENT_DATES, load_bundled_master  # noqa: E402
@@ -351,9 +351,9 @@ def _workflow(args):
                         until=args.until, limit=args.limit, cursor=args.cursor, cfg=load_config())
                 elif args.command == "alias-propose":
                     report = drug_alias.proposal(view.db, load_config(), args.alias, args.target)
-                    publish_new_bytes(args.out, mcs_requests.canonical(report))
+                    publish_new_bytes(args.out, canonical(report))
                 elif args.command == "alias-receipt":
-                    if not mcs_requests.valid_uuid(args.command_id):
+                    if not valid_uuid(args.command_id):
                         raise ValueError("bad_command_id")
                     row = view.db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
                                           (args.command_id,)).fetchone()

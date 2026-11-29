@@ -6,13 +6,13 @@ import os
 import re
 import tempfile
 import time
-import uuid
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import date
 from pathlib import Path
 
-# canonical/payload_hash/positive live in core; re-exported for callers
-from mcs_util import canonical, payload_hash, positive, reject_constant, unique_pairs, valid_text  # noqa: F401
+# canonical/payload_hash/positive/valid_uuid live in core; re-exported for callers
+from mcs_util import (canonical, payload_hash, positive, reject_constant, unique_pairs,  # noqa: F401
+                      valid_text, valid_uuid)
 from safe_io import fsync_dir, read_regular_nofollow, fdopen_owned
 
 MAX_COMMAND_BYTES = 16384
@@ -91,13 +91,6 @@ def read_command(path):
     return parse_command(read_regular_nofollow(
         path, MAX_COMMAND_BYTES,
         lambda: ValueError("regular_command_file_required"), check_size=False))
-
-
-def valid_uuid(value):
-    try:
-        return isinstance(value, str) and str(uuid.UUID(value)) == value
-    except (ValueError, AttributeError):
-        return False
 
 
 def _fields(fields):

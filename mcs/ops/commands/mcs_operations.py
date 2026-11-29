@@ -19,7 +19,7 @@ import tempfile
 import time
 
 from mcs_util import valid_text
-from mcs_requests import canonical, payload_hash
+from mcs_util import canonical, payload_hash
 from update_policy import RELEASE_TAG_RE
 from operation_contract import (RETRY_PAYLOAD_MAX_BYTES, bounded_integer, parse_retry_object, read_retry_payload,
                                 retry_error, retry_job_row, retry_payload_codec)

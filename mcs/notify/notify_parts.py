@@ -9,7 +9,7 @@ import re
 from collections import deque
 from functools import partial
 
-from mcs_requests import canonical, positive
+from mcs_util import canonical, positive
 from mcs_util import payload_hash, strict_json, text_sha256, valid_hash
 from notify_render import (SECTION_RULE, card_body_text, notification_preview, own_post, presenter,
                            preview_header, preview_privacy)
