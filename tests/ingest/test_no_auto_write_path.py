@@ -334,7 +334,8 @@ def _is_named_assignment(tree, node, name):
 def test_injected_scripts_use_no_browser_networking():
     """An injected script cannot write through the page's own network
     stack (fetch/XHR/beacon/socket) either. ENROLL_SCRIPT is not an injected
-    script: it is the first-party enrollment page served by the resident UI."""
+    script: it is the first-party enrollment page served by the resident UI,
+    and its same-server staff enrollment route never reaches MCS."""
     hits = []
     for rel in _production_files():
         tree = _parse(rel)

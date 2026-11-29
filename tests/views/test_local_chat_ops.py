@@ -242,3 +242,26 @@ def test_requests_read_lists_and_scopes(env):
     env.server.allowed = None
     env.server.tailnet_host = None
     assert call(env.server, "GET", "/cap/api/requests?project=1", cookie=env.cookie, capability=True)[0] == 404
+
+
+def test_receipt_query_is_audited_even_when_pending_and_fail_closed(env, tmp_path):
+    _status, raw = preview(env)
+    answer = json.loads(raw)
+    status0, raw0 = call(env.server, "POST", "/api/ops/request.confirm",
+                         {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status0 == 200 and json.loads(raw0)["receipt"]["outcome"] == "queued"
+    query = f"command_id={answer['payload']['command_id']}&payload_hash={answer['payload_hash']}"
+    import access_log
+    before = len(list(access_log.read(env.server.access_log_dir)))
+    status, raw2 = call(env.server, "GET", f"/api/ops/receipt?{query}", cookie=env.cookie)
+    assert status == 200 and json.loads(raw2)["receipt"]["outcome"] == "not_processed"
+    # even a pending answer is a logged view: the compliance contract covers every result query
+    entries = [entry for entry in access_log.read(env.server.access_log_dir)
+               if entry.get("op") == "view" and entry.get("kind") == "ops_receipt"]
+    assert len(entries) == 1 and len(list(access_log.read(env.server.access_log_dir))) == before + 1
+    # when the log cannot be written the answer is refused instead of returned unaudited
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory")
+    env.server.access_log_dir = blocker
+    status, _raw3 = call(env.server, "GET", f"/api/ops/receipt?{query}", cookie=env.cookie)
+    assert status == 503

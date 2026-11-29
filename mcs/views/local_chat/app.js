@@ -1252,7 +1252,9 @@ async function pollOpsReceipt(commandId, digest, target, attempt) {
         : `拒否されました（${receipt.error || "理由不明"}）。`;
       return;
     }
-    if (receipt.outcome === "not_processed" && attempt < 10) {
+    // Processing can take minutes (see changes/v133-local-request-ops.json):
+    // keep polling for five minutes so a slow rejection is still reported here.
+    if (receipt.outcome === "not_processed" && attempt < 75) {
       setTimeout(() => pollOpsReceipt(commandId, digest, target, attempt + 1), 4000);
       return;
     }

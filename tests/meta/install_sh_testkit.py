@@ -131,6 +131,7 @@ case "$*" in -fsIL*)                             # remote size probe
     [ -n "$STUB_MODEL_SIZE" ] && printf 'HTTP/2 200\r\ncontent-length: %s\r\n' "$STUB_MODEL_SIZE"
     exit 0 ;;
 esac
+case "$out" in /dev/null) exit 0 ;; esac   # connectivity probe, never a download
 if [ -n "$out" ]; then
     if [ -n "$STUB_FAIL_MODEL_ONCE" ] && [ ! -f "$STUB_STATE/model-cut" ]; then
         touch "$STUB_STATE/model-cut"

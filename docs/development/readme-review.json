@@ -1,62 +1,63 @@
 {
+  "version": "1.3.3",
   "sections": {
     "demos": {
-      "notes": "v1.3.2では通知カードの表示とsource generationが変わらないことを変更記録の技術詳細で確認し、Slack画面9組を generate_slack_gallery.py --check で検証しました（rc=0）。患者コンテキスト状況欄の「原本未取得 N件」は原本が保持期間で削除されOCRの記録が一度も無い添付がある場合だけ出る表示で、完全合成の画面例が描くシナリオと矛盾しないため画像の再生成は不要と判断しました。LINE WORKS・Discordの表示条件、本人向け回答、人承認条件に変更はありません。",
+      "notes": "v1.3.3の21件の変更記録を照合し、Slack・Discord・LINE WORKSの通知カードの表示条件・source generationを変える変更がないことを確認しました。複数操作者スタンプは設定と送信権限の変更で、カードの描画は不変です。Slack画面9組を generate_slack_gallery.py --check で検証しました（rc=0・9 fictional Slack illustrations verified）。新機能は常駐ローカル画面側（依頼作成・スタンプ送信）で、説明用の合成画面ギャラリーは対象外のため再生成は不要と判断しました。",
       "sources": [
         "docs/screenshots/slack-gallery/README.md",
-        "mcs/notify/notify_views.py",
-        "mcs/notify/notify_render.py",
-        "changes/archive/1.3.2/attachment-ocr-pruned-original.json",
-        "scripts/development/generate_slack_gallery.py"
+        "scripts/development/generate_slack_gallery.py",
+        "changes/archive/1.3.3/v133-stamp-operators.json",
+        "changes/archive/1.3.3/v133-local-screen-stamps.json",
+        "changes/archive/1.3.3/v133-local-request-ops.json"
       ]
     },
     "docs": {
-      "notes": "READMEの全ファイルリンクとページ内アンカーの存在を照合し、主要なMarkdownアンカー（USER_GUIDE・LOCAL_CHAT・INSTALLATION・UPGRADE_AGENT）の参照先を確認しました。v1.3.2で移動・廃止したガイドはありません。LOCAL_CHAT.mdのOCR文字記録の状態一覧に、この版で追加された「原本の保持期間が過ぎたため作成できない」（original_pruned）が抜けていたため、実装の表示名に合わせて追記しました。",
+      "notes": "LOCAL_CHAT.md の外部チャット対応範囲表が「送信・既読化・スタンプ・承認操作 対象外」のまま残り、v1.3.3で追加した職員セッションのスタンプ送信・依頼作成と矛盾していたため、人操作に限る対応として書き換えました。README の薬局のMacの行にも常駐モードのスタンプ・依頼操作を追記しました。リモート接続の手順（Unix socket・serve 経路・職員登録リンク）はPR内で LOCAL_CHAT.md に反映済みであることを確認しました。 さらに公開前レビューで、手動起動の節に残っていた旧式の自己登録手順と単一ユーザー前提の記述を登録リンク方式とserve境界の現行仕様へ書き換え、READMEの送信経路表の単独操作者の条件を複数操作者へ修正しました。",
       "sources": [
-        "README.md",
         "docs/guides/LOCAL_CHAT.md",
-        "docs/guides/USER_GUIDE.md",
+        "README.md",
         "docs/guides/UPGRADE_AGENT.md",
         "docs/guides/INSTALLATION.md",
-        "mcs/views/local_chat/app.js",
         "CHANGELOG.md"
       ]
     },
     "features": {
-      "notes": "v1.3.2の13件の変更記録を照合しました。新しい機能・既定値の変更・取得範囲の変更はなく、抽出の順番と保留の扱い・導入の再開・契約値の引き継ぎの修正です。OCRの結果が無い原本を14日を過ぎても削除しない変更はローカル保持の延長で、READMEは添付の保持期間を記載していないため矛盾しません。アラートの原因分類・通知条件・人承認の境界に変更はありません。",
+      "notes": "v1.3.3の21件の変更記録を照合しました。新機能は、OCR前に消えた添付原本の1日1件までの復元、ローカル画面からのMCS依頼作成・更新、常駐画面からのスタンプ送信、複数操作者のスタンプ設定です。セキュリティ境界の変更（MCSアカウント束縛・serve経路限定・職員セッション認証・OCR依存ハッシュ固定）とcloud課金保護の修正は README の安全の節と矛盾しません。「スタンプ操作の権限」の箇条は1人の操作者と書かれたままで複数操作者と矛盾したため、複数可と画面からの送信条件を反映して更新しました。取得範囲・通知条件・既読化の条件に変更はありません。",
       "sources": [
-        "changes/archive/1.3.2/attachment-ocr-pruned-original.json",
-        "changes/archive/1.3.2/extract-rehold-order-426.json",
-        "changes/archive/1.3.2/extract-defer-input-stable-hold-416.json",
-        "changes/archive/1.3.2/semantic-unresolved-free-hold-417.json",
-        "changes/archive/1.3.2/quality-repair-confidence-419.json",
-        "changes/archive/1.3.2/quality-request-seal-424.json",
+        "changes/archive/1.3.3/v133-stamp-operators.json",
+        "changes/archive/1.3.3/v133-local-screen-stamps.json",
+        "changes/archive/1.3.3/v133-local-request-ops.json",
+        "changes/archive/1.3.3/v133-attachment-refetch.json",
+        "changes/archive/1.3.3/v133-mcs-account-binding.json",
+        "changes/archive/1.3.3/v133-remote-access-serve-boundary.json",
+        "changes/archive/1.3.3/v133-resident-staff-sessions.json",
         "README.md",
         "CHANGELOG.md"
       ]
     },
     "quickstart": {
-      "notes": "初回導入の中断からの再開の修正は、INSTALLATION.mdが示す「install.shは冪等で中断分は再開」の記載に実装を合わせる方向の修正で、READMEの導入手順と矛盾しません。slack-sdk 3.48.0は install.sh・更新経路で入り、deployment/requirements-standalone.txt が slack-sdk==3.48.0 であることを確認しました。更新時の再導入はUPGRADE_AGENT.mdのreinstall経路（standalone_requirements_changed）の記載どおりです。READMEの更新時の案内（config.jsonの重複項目の整理とcanonicalの再承認）はこの版でも有効です。必要環境・preflight・診断コマンドに変更はありません。",
+      "notes": "導入処理の3段化・AIサーバー起動判定の統一・疎通確認のrange GET化は INSTALLATION.md と UPGRADE_AGENT.md の手順を変えず、事前確認の失敗時の案内は導入ガイドとコマンドを一致させました。OCR依存のハッシュ固定は requirements の pin を強める方向で、READMEの導入手順と矛盾しません。v1.2.x からの直接更新の検証強化と設定移行のrollback修正は UPGRADE_AGENT.md の移行元検証の記載どおりです。職員登録リンク（remote-enroll）の手順は LOCAL_CHAT.md に追加済みです。",
       "sources": [
         "docs/guides/INSTALLATION.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "deployment/requirements-standalone.txt",
-        "changes/archive/1.3.2/install-interrupt-hold-405-20261128.json",
-        "changes/archive/1.3.2/slack-sdk-3-48-0.json",
+        "docs/guides/LOCAL_CHAT.md",
+        "changes/archive/1.3.3/v133-install-three-phase.json",
+        "changes/archive/1.3.3/v133-install-model-readiness.json",
+        "changes/archive/1.3.3/v133-ocr-lock-hashes.json",
+        "changes/archive/1.3.3/v133-update-v12x-direct.json",
         "README.md"
       ]
     },
     "safety": {
-      "notes": "添付ページの抽出し直しはこのMacで処理され、新たな送信や追加課金が発生しないことを変更記録で確認し、READMEの「添付ページの解析は送らない」と一致することを確かめました。クラウドの再抽出は期限付きの再開期間と費用上限の範囲で、READMEの記載どおりです。OCR原本の保持延長はローカル保存内の変更で外部送信に影響しません。OCR確認の台帳複製は未コミットが確認できた場合だけ削除する修正で、不明な場合は復旧用に残ります。承認済みのローカル作り直しの引き継ぎは、データベース・入力・利用履歴の証明が変わっていない場合に限られ、人承認の照合は維持されます。既読化・スタンプ操作・no-redirect/no-proxyの境界に変更はありません。",
+      "notes": "cloud の再送は証明済みの失敗送信だけを上限まで数え、結果不明の送信は再送しない（二重課金防止）ことを変更記録とテストで確認しました。上限到達時は新規単位をローカル処理へ切り替えます。遠隔接続は serve 経由と証明できる接続だけを職員として扱い、セッションは14日・職員無効化で失効します。結果照会を含む閲覧はアクセスログ fail-closed のままで、空のポーリングも記録されることをテストで固定しました。README の安全の節との矛盾は「スタンプ操作の権限」だけで、更新済みです。",
       "sources": [
-        "changes/archive/1.3.2/ocr-ack-backup-cleanup-20261128.json",
-        "changes/archive/1.3.2/local-rebuild-approved-contract-20261129.json",
-        "changes/archive/1.3.2/local-rebuild-contract-approval-20261128.json",
-        "changes/archive/1.3.2/extract-retired-frame-contracts-416.json",
-        "README.md",
-        "CHANGELOG.md"
+        "changes/archive/1.3.3/v133-cloud-receipt-recovery.json",
+        "changes/archive/1.3.3/v133-cloud-retry-cap-local.json",
+        "changes/archive/1.3.3/v133-remote-access-serve-boundary.json",
+        "changes/archive/1.3.3/v133-resident-staff-sessions.json",
+        "tests/views/test_local_chat_ops.py",
+        "README.md"
       ]
     }
-  },
-  "version": "1.3.2"
+  }
 }
