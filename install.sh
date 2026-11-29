@@ -965,6 +965,15 @@ $MODEL_SPECS
 EOF_MODEL_SPECS
     printf '%s\n' "$_mmb_total"
 }
+# Stage 4 never downloads the bundled model when Hermes owns the AI agent or
+# another OpenAI-compatible server already owns port 8080. Preflight budgets
+# and probes follow that same decision.
+llm_reused_without_model_fetch() {
+    [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] || return 1
+    if [ -f "$HERMES_LLAMA_PLIST" ]; then return 0; fi
+    if llm_serving && [ ! -f "$LLAMA_PLIST" ] && ! loaded ai.mcs.llamaserver; then return 0; fi
+    return 1
+}
 AGENTS_DIR="$HOME/Library/LaunchAgents"
 LLAMA_PLIST="$AGENTS_DIR/ai.mcs.llamaserver.plist"
 HERMES_LLAMA_PLIST="$AGENTS_DIR/ai.hermes.llamacpp.plist"
@@ -1342,7 +1351,9 @@ preflight() {
     # Binary KiB end to end: present files cost nothing and a .part only its
     # remainder, so a resumed or partial model is not charged twice.
     _need_kb=$((6 * 1024 * 1024))
-    if [ "$SKIP_LLM" -eq 0 ] && [ -z "$MODEL_SHA256_OVERRIDE" ]; then
+    _llm_reused=0
+    if llm_reused_without_model_fetch; then _llm_reused=1; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ -z "$MODEL_SHA256_OVERRIDE" ] && [ "$_llm_reused" -eq 0 ]; then
         # With a checksum override the runtime budgets per file instead of the
         # whole set (test/verification path); mirror that here.
         _need_kb=$((_need_kb + ($(model_missing_bytes) + 1023) / 1024))
@@ -1359,7 +1370,7 @@ preflight() {
     esac
     pf_net github.com https://github.com "$_need_clone"
     _need_hf=0
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present; then _need_hf=1; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present; then _need_hf=1; fi
     pf_net huggingface.co "$MODEL_URL" "$_need_hf"
 
     _venv_established=0

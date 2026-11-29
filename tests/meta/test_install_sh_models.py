@@ -326,6 +326,25 @@ def test_non_mcs_model_ownership_does_not_inspect_or_replace_existing_model(tmp_
     assert not any(c.startswith("curl") and "huggingface.co" in c for c in _calls(stub_root))
 
 
+@pytest.mark.parametrize("owner", ["hermes", "external"])
+def test_reused_ai_does_not_require_bundled_model_space_or_distribution_access(tmp_path, owner):
+    """A server stage 4 will reuse is not blocked by requirements for a model it never fetches."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    del env["MCS_MODEL_SHA256"]
+    env["STUB_DF_KB"] = str(7 * 1024 * 1024)  # enough for the install, not the bundled GGUF
+    env["STUB_CURL_FAIL"] = "huggingface.co"
+    if owner == "hermes":
+        agents = home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "ai.hermes.llamacpp.plist").write_text("<plist/>")
+    else:
+        env["STUB_LLM_SERVING"] = "1"
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert "huggingface.co に接続できません" not in r.stderr
+    assert "空きは 7 GB" not in r.stderr
+
+
 def test_fresh_install_disk_check_creates_model_dir_in_production_mode(tmp_path):
     """Production mode (no hash override) must pass the whole-model disk check
     on a clean machine where the models directory does not exist yet; the run
