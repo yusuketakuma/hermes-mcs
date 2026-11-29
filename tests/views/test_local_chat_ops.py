@@ -247,8 +247,9 @@ def test_requests_read_lists_and_scopes(env):
 def test_receipt_query_is_audited_even_when_pending_and_fail_closed(env, tmp_path):
     _status, raw = preview(env)
     answer = json.loads(raw)
-    call(env.server, "POST", "/api/ops/request.confirm",
-         {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    status0, raw0 = call(env.server, "POST", "/api/ops/request.confirm",
+                         {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status0 == 200 and json.loads(raw0)["receipt"]["outcome"] == "queued"
     query = f"command_id={answer['payload']['command_id']}&payload_hash={answer['payload_hash']}"
     import access_log
     before = len(list(access_log.read(env.server.access_log_dir)))
