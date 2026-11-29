@@ -132,6 +132,15 @@ def _split_changes(state, cfg, touched, selected, owners):
         cfg["cloud_llm"].pop("provider_profiles", None)
     split_common, split_providers = provider_settings.split_legacy(cfg, owners, jev_model=semantic_jev.JEV_MODEL)
     for dotted in touched:
+        if "." not in dotted:
+            # a bare top-level key (e.g. mcs_account_user_id) belongs to the
+            # shared section of a split configuration, not to any provider
+            value = cfg.get(dotted)
+            if value is None:
+                common.pop(dotted, None)
+            else:
+                common[dotted] = value
+            continue
         section, key = dotted.split(".", 1)
         if dotted in profile_keys:
             common.setdefault(section, {}).pop(key, None)
