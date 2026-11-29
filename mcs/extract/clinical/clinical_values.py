@@ -532,6 +532,8 @@ def _specimen_sections(quote: str, evidence, starts: list, ends: list,
             # After a bare word or a description (尿：, 便の性状：) only a lab item is a result.
             result = (_LAB_RESULT if bare or suffix in _DESCRIPTIONS else _SECTION_RESULT).match(quote, end, line_end)
             # The item word is one source word: folding joins 淡黄色 白血球 30 into one.
+            if match["blood"] and not (closed or spaced):
+                result = _LAB_RESULT.match(quote, end, line_end)
             heading = bool((closed or spaced or match["blood"]) and result and not any(
                 _spaced(evidence, starts, ends, pos) for pos in range(end + 1, result.end(1))))
         if heading:
@@ -623,7 +625,7 @@ _LAB_PREFIX = re.compile(fold_surface(
 _LAB_TAIL = re.compile(fold_surface(
     rf"(?>[/:|・=]|-(?!$)|\((?![0-9.]+\))[^()]*\)|前回(?:は|:)?[0-9]+(?:\.[0-9]+)?(?:{_READING_UNIT})?|{_READING}"
     r"|[でとにがはも]?(?:高値|低値|高め|低め|上昇|低下|高|低|↑++|↓++|high|low|改善|悪化|横ばい|不変"
-    r"|著変なし|変化なし|安定|再検査?|要?経過観察|推移|正常(?:範囲|値)?(?:内(?!服))?|異常なし|基準(?:値|範囲)?内"
+    r"|著変なし|変化なし|安定|再検査?|要?経過観察|推移|正常(?:範囲|値)?(?:内(?!服(?!用)))?|異常なし|基準(?:値|範囲)?内"
     r"|報告(?:します|しました|あり)?|採血|検査|測定)"
     r"|でした|です|だった|である)*+"))
 # A specimen word (尿, カテ尿, 随時尿, 蓄尿, 髄液, 胸水, 腹水, 便, 喀痰) glued to an item names
@@ -697,7 +699,7 @@ _LAB_TAIL_END = re.compile(fold_surface(r"[、。;]|,(?![0-9])|の?ため|によ
 _LAB_RESULT_TAIL = re.compile(fold_surface(
     rf"(?>[/:|・=]|-(?!$)|\((?![0-9.]+\))[^()]*\)|前回(?:は|:)?[0-9]+(?:\.[0-9]+)?(?:{_READING_UNIT})?|{_READING}"
     r"|[でとにがはも]?(?:高値|低値|高め|低め|上昇|低下|高|低|↑++|↓++|high|low|改善|悪化|横ばい|不変"
-    r"|著変なし|変化なし|安定|再検査?|要?経過観察|推移|正常(?:範囲|値)?(?:内(?!服))?|異常なし|基準(?:値|範囲)?内"
+    r"|著変なし|変化なし|安定|再検査?|要?経過観察|推移|正常(?:範囲|値)?(?:内(?!服(?!用)))?|異常なし|基準(?:値|範囲)?内"
     r"|報告(?:します|しました|あり)?|(?:採血|検査|測定)(?:し(?:ます|ました)|され(?:ます|ました))?)"
     r"|でした|です|だった|である"
     r"|分[0-9]+|[0-9]+錠|週[0-9]+回|月[0-9]+|隔週|毎(?:朝|日|食後|週)|朝夕|朝1夕1|朝|夕(?:のみ)?"
