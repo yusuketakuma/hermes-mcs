@@ -21,7 +21,7 @@ from ops_testkit import bounded_python, git_reads_or
 @pytest.fixture
 def local_config(monkeypatch):
     monkeypatch.setattr(mcs_setup, '_diagnostic_config', lambda: {
-        "mcs_login_id": "synthetic-private-id", "notify_target": "local"})
+        "mcs_login_id": "synthetic-private-id", "mcs_account_user_id": 77, "notify_target": "local"})
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: {
         "python": "3.14.8", "sqlite": "3.51.3",
@@ -43,7 +43,7 @@ def test_doctor_holds_invalid_provider_without_running_probes(tmp_path, monkeypa
     data = tmp_path / "data"
     data.mkdir(mode=0o700)
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({"mcs_login_id": "synthetic-secret-canary", "notify_target": "local"}))
+    config.write_text(json.dumps({"mcs_login_id": "synthetic-secret-canary", "mcs_account_user_id": 77, "notify_target": "local"}))
     config.chmod(0o600)
     witness = data / (".provider-settings-" + marker + ".json")
     witness.write_text('{"synthetic":"private-canary"}')
@@ -368,7 +368,7 @@ def test_diagnostic_split_snapshot_race_blocks_all_probes(tmp_path, monkeypatch,
         path.chmod(0o600)
         return hashlib.sha256(raw).hexdigest()
 
-    common = {"mcs_login_id": "synthetic-canary", "notify_target": "local",
+    common = {"mcs_login_id": "synthetic-canary", "mcs_account_user_id": 77, "notify_target": "local",
               "cloud_llm": {"mode": "off", "project_ids": []}, "semantic": {"mode": "off"}}
     write_json(config, common)
     hashes = {name: write_json(directory / (name + ".json"), {}) for name in provider_settings.PROVIDERS}
@@ -432,7 +432,7 @@ def test_doctor_reports_v3_release_status(local_config, monkeypatch, capsys, tmp
     import runtime_entry
     monkeypatch.setattr(runtime_entry, "control_root", lambda *a, **k: control)
     monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: {
-        "mcs_login_id": "synthetic-private-id", "notify_target": "local"})
+        "mcs_login_id": "synthetic-private-id", "mcs_account_user_id": 77, "notify_target": "local"})
     monkeypatch.setattr(lifecycle_io, 'run_bounded', git_reads_or(lambda *a, **k: pytest.fail("service probe")))
     monkeypatch.setattr(local_llm, "bounded_request", lambda *a: pytest.fail("network"))
     assert mcs_setup.main(["doctor", "--json"]) == 0
@@ -459,7 +459,7 @@ def test_diagnostic_missing_legacy_config_is_unconfigured(tmp_path, monkeypatch)
 
 
 def test_check_uses_one_diagnostic_snapshot(monkeypatch, capsys):
-    cfg = {"mcs_login_id": "synthetic", "notify_target": "local"}
+    cfg = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "local"}
     calls = []
     monkeypatch.setattr(mcs_setup.mcs_util, "_load_config", lambda path: calls.append(path) or cfg)
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: pytest.fail("second config read"))
