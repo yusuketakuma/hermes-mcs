@@ -113,6 +113,22 @@ def attempt_relogin(adapter, ledger, result, where: str,
         if getattr(adapter, key, 0):
             attempt[key] = getattr(adapter, key)
     if state == "ok":
+        # A relogin can land on a different MCS account than the configured
+        # execution account. The recovery is only announced — and collection
+        # only resumes — once the binding re-proves; a proven mismatch is a
+        # distinct stop so the run reports auto_login=account_mismatch and
+        # never emits a misleading recovery notice first.
+        import mcs_account
+        import mcs_util
+        try:
+            cfg = mcs_util.load_config()
+        except (OSError, ValueError):
+            cfg = {}
+        if mcs_account.session_account_ok(adapter, cfg) is False:
+            if "account_mismatch" not in result["errors"]:
+                result["errors"].append("account_mismatch")
+            result["account_mismatch"] = True
+            return "account_mismatch"
         _alert_session_recovered(ledger, result.get("run_id"),
                                  f"{where}: {attempt['error']}")
     return state
@@ -258,20 +274,6 @@ def _with_relogin(adapter, ledger, result, where: str, fn, *args,
             raise
         if state != "ok":
             raise SessionExpired(f"auto_login={state}") from e
-        # A relogin can land on a different MCS account than the one the
-        # tick started with. Re-prove the binding before replaying patient
-        # collection; a proven mismatch fails closed and the auto_login=
-        # detail keeps this stage from being retried into the same wall.
-        import mcs_account
-        import mcs_util
-        try:
-            cfg = mcs_util.load_config()
-        except (OSError, ValueError):
-            cfg = {}
-        if mcs_account.session_account_ok(adapter, cfg) is False:
-            result["errors"].append("account_mismatch")
-            result["account_mismatch"] = True
-            raise SessionExpired("auto_login=account_mismatch") from e
         # these stages re-walk everything, so the replay re-records them;
         # drop the aborted attempt's walk records and messages, then put
         # back what the replay cannot observe again. Job drains are
