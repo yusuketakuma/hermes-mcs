@@ -642,6 +642,22 @@ RUN_LOG_HELPER="$("$MCS_PY" -I "$REPO/mcs/ops/run_log_install.py" --helper-path 
     "$MCS_ROOT" "$REPO" "$RECOVERY_DIR" --require-installed)" \
     || die "ログ処理の配置を確認できません。常駐サービスの登録前に停止しました"
 
+# Wait until the AI server proves a non-empty model list through the same
+# llm_serving probe used by preflight and rerun decisions. The wait only
+# observes; a timeout is a failed start, never a false "started" report.
+wait_llm_serving() {
+    _wl_seconds="${MCS_INSTALL_LLM_WAIT_SECONDS:-300}"
+    case "$_wl_seconds" in *[!0-9]*|'') _wl_seconds=300 ;; esac
+    _wl_waited=0
+    while [ "$_wl_waited" -le "$_wl_seconds" ]; do
+        if llm_serving; then return 0; fi
+        [ "$_wl_waited" -lt "$_wl_seconds" ] || break
+        sleep 2
+        _wl_waited=$((_wl_waited + 2))
+    done
+    return 1
+}
+
 # -------------------------------------------------- 4. local LLM server
 say "【4/6】この Mac で動かす AI（llama-server、ポート8080）"
 _install_progress llm running
@@ -837,9 +853,13 @@ EOF_MODEL_SPECS
             bootstrap_agent ai.mcs.llamaserver "$LLAMA_PLIST" \
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
+            wait_llm_serving \
+                || die "AI サーバーは登録されましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
             ok "AI サーバーの常駐サービスを起動しました"
             sum "4/6 ローカルAI:      AI サーバーを起動"
         elif [ "$_changed" -eq 0 ]; then
+            wait_llm_serving \
+                || die "AI サーバーは起動済みですが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
             skip "AI サーバーは起動済みで、起動設定にも変更はありません"
             sum "4/6 ローカルAI:      AI サーバーは起動済み"
         elif [ "$SERVING" -eq 1 ]; then
@@ -858,6 +878,8 @@ EOF_MODEL_SPECS
             bootstrap_agent ai.mcs.llamaserver "$LLAMA_PLIST" \
                 || die "AI サーバーの起動に失敗しました。$LLAMA_PLIST を確認し install.sh を再実行してください"
             _clear_reload_pending || :
+            wait_llm_serving \
+                || die "AI サーバーは再起動しましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
             ok "更新した設定で AI サーバーを再起動しました"
             sum "4/6 ローカルAI:      設定変更に合わせて AI サーバーを再起動"
         fi

@@ -20,6 +20,22 @@ def test_llama_stage_when_models_endpoint_unanswered(tmp_path):
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 1
 
 
+def test_llama_start_requires_a_nonempty_model_list_and_rerun_rechecks_it(tmp_path):
+    """Empty /v1/models is not a successful start, and the loaded rerun checks again."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_LLM_NO_AUTO_SERVE": "1", "STUB_LLM_SERVING": "1",
+           "STUB_MODEL_RESPONSE": '{"data":[]}', "MCS_INSTALL_LLM_WAIT_SECONDS": "1"}
+    r = _run(env, hermes_home)
+    assert r.returncode == 1
+    assert "モデル一覧を確認できません" in r.stderr
+    assert "AI サーバーの常駐サービスを起動しました" not in r.stderr
+    env["STUB_MODEL_RESPONSE"] = '{"data":[{"id":"synthetic-model"}]}'
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert "AI サーバーは起動済みで、起動設定にも変更はありません" in r.stdout
+    assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 1
+
+
 @pytest.mark.parametrize(("mem_gib", "chip", "filename", "model_name"), [
     (16, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
     (32, "Apple M4", "Qwen3.8-27B-UD-Q4_K_M.gguf", "Qwen3.8-27B"),
@@ -138,6 +154,9 @@ def test_llama_plist_change_reloads_only_when_not_serving(tmp_path):
     assert _run(env, hermes_home).returncode == 0
     plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
     plist.write_text(plist.read_text().replace("49152", "4096"))
+    # A successful first bootstrap leaves the fixture serving; clear only that
+    # endpoint state so this case exercises a loaded but non-serving agent.
+    (stub_root / "state" / "llm-serving").unlink()
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 2
@@ -152,6 +171,9 @@ def test_llama_plist_change_reloads_only_when_not_serving(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "まだ反映されていません" in r.stderr and "起動設定にも変更はありません" not in r.stdout
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 2
+    # The deferred reload case ends with the fixture serving again; make the
+    # endpoint stop answering before expecting the bootout/bootstrap path.
+    (stub_root / "state" / "llm-serving").unlink()
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 3
