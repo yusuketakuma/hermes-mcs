@@ -137,7 +137,7 @@ MCS 訪問薬剤管理は現時点では利用を推奨していません。利�
 3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、所有者だけが使える Unix socket（`data/local-chat.sock`）で待ち受ける患者画面を常駐サービス（`ai.mcs.local-chat`）として登録し、`tailscale serve --bg unix:<data>/local-chat.sock` で tailnet に公開します。公開するのは、その socket でこの常駐サーバーが応答することを確かめてからです。確かめられないときは公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。Unix socket の公開には Tailscale を root 権限のデーモンとして動かし、設定コマンドにも管理者権限が必要です。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。訪問ルートの設定ファイルは `--route-settings` で指定できます。v1.3.2までの `--port` と TCP 待ち受けは、同じ Mac の別プロセスが Tailscale のログイン名を偽って直接接続できるため使えません。公開スナップショットがまだ作られていない間は常駐サービスが起動に失敗し、30秒ごとに起動し直します。その間は `mcs setup remote` も公開せずに止まるので、公開スナップショットが作られてから再実行します。
 4. スマホにも Tailscale を入れて同じアカウントでサインインし、表示された `https://<名前>.<tailnet>.ts.net/` を開きます。
 
-やめるときは `mcs setup remote --off` で常駐サービスを止め、この機能が公開した Unix socket と旧版の TCP 公開だけを個別に止めます。`tailscale serve reset` は無関係の公開も消えるため使わないでください。
+やめるときは `mcs setup remote --off` で常駐サービスを止め、この機能が公開した Unix socket と旧版の TCP 公開だけを個別に止めます。`tailscale serve reset` は無関係の公開も消えるため使わないでください。 Tailscale 自体を削除したあとでも、Mac 側の常駐サービスは `launchctl bootout gui/$(id -u) ai.mcs.local-chat` と `rm ~/Library/LaunchAgents/ai.mcs.local-chat.plist` で止めてから削除でき、設定は `mcs setup remote --off` が残っていればそのまま消えます（Tailscale コマンドが無い場合は公開の停止だけ省略されます）。
 
 ### 手で起動する
 
