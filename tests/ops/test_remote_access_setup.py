@@ -197,7 +197,14 @@ def tailnet(monkeypatch):
         state.calls.append(list(argv))
         if argv[:1] == ("status",):
             return SimpleNamespace(returncode=0, stdout=json.dumps(state.status))
-        return SimpleNamespace(returncode=state.serve_rc if "serve" in argv else 0, stdout="")
+        rc = state.serve_rc if "serve" in argv else 0
+        if rc == 0 and argv[:2] == ("serve", "--bg") and len(argv) >= 3:
+            # the real CLI adds or removes the publication it was told about
+            if argv[-1] == "off":
+                state.present.discard(argv[2])
+            elif len(argv) == 3:
+                state.present.add(argv[2])
+        return SimpleNamespace(returncode=rc, stdout="")
 
     monkeypatch.setattr(remote, "tailscale_cli", lambda: "/stub/tailscale")
     monkeypatch.setattr(remote, "_run", run)
@@ -427,3 +434,13 @@ def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, c
     out = capsys.readouterr().out
     assert "sudo tailscale serve --bg unix:/private/local-chat.sock" in out
     assert "http://127.0.0.1" not in out
+
+
+def test_off_fails_closed_when_the_handler_survives_a_successful_cli_off(tailnet, monkeypatch):
+    import remote_access_setup as remote_mod
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
+    tailnet.present = {"unix:/private/local-chat.sock"}
+    # the CLI claims success yet the publication never disappears from the status
+    monkeypatch.setattr(remote_mod, "has_publication", lambda cli, host, target: True)
+    assert tailnet.run(off=True) == 1
+    assert tailnet.saved == []

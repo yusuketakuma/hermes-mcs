@@ -197,8 +197,18 @@ def command(args, *, services) -> int:
             host = current.get("tailnet_host")
             for target in targets:
                 present = bool(host) and has_publication(cli, host, target)
-                if present is None or present and not _serve(cli, target, off=True):
+                if present is None:
                     unpublished = False
+                elif present:
+                    if not _serve(cli, target, off=True):
+                        unpublished = False
+                    else:
+                        # `off` returning success is the CLI's word, not proof:
+                        # the stop is only counted once the status no longer
+                        # shows the handler, and an unreadable status fails
+                        # closed rather than reporting success unverified.
+                        if has_publication(cli, host, target) is not False:
+                            unpublished = False
         else:
             unpublished = False
         if not unpublished:
