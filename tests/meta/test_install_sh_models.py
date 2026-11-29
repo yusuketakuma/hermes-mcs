@@ -1,7 +1,12 @@
 """Synthetic install sh models contracts; shared helpers preserve isolated runtime state."""
 import hashlib
 import json
+import os
+import pty
 import re
+import select
+import subprocess
+import time
 import pytest
 from install_sh_testkit import INSTALL as INSTALL, _bootstraps as _bootstraps, _calls as _calls, _run as _run, _world as _world
 
@@ -345,11 +350,48 @@ def test_reused_ai_does_not_require_bundled_model_space_or_distribution_access(t
     assert "空きは 7 GB" not in r.stderr
 
 
-def test_confirmation_download_notice_follows_the_same_reuse_decision():
-    """The interactive confirmation must not announce a download stage 4 will not perform."""
-    text = INSTALL.read_text()
-    notice = re.search(r'if \[ "\$SKIP_LLM" -eq 0 \].*?AI の取得は', text, re.S)
-    assert notice is not None and "llm_reused_without_model_fetch" in notice.group()
+def _run_interactive(env, hermes_home):
+    """Run the installer on a pseudo-terminal and stop at its confirmation prompt."""
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(["sh", str(INSTALL), str(hermes_home)], stdin=slave, stdout=slave, stderr=slave,
+                            env=env, close_fds=True)
+    os.close(slave)
+    out, deadline = b"", time.time() + 20
+    try:
+        os.write(master, b"2\n")
+        while time.time() < deadline:
+            ready, _w, _x = select.select([master], [], [], 0.1)
+            if ready:
+                try:
+                    part = os.read(master, 4096)
+                except OSError:
+                    break
+                if not part:
+                    break
+                out += part
+            if proc.poll() is not None and not ready:
+                break
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise AssertionError("interactive install did not reach its confirmation prompt:\n" + out.decode(errors="replace"))
+        return out.decode(errors="replace")
+    finally:
+        os.close(master)
+
+
+@pytest.mark.parametrize(("serving", "expected"), [(True, False), (False, True)])
+def test_confirmation_download_notice_follows_the_same_reuse_decision(tmp_path, serving, expected):
+    """The interactive confirmation announces a download only when stage 4 will perform one."""
+    _home, hermes_home, _stub_root, env = _world(tmp_path)
+    del env["MCS_MODEL_SHA256"]
+    if serving:
+        env["STUB_LLM_SERVING"] = "1"
+    out = _run_interactive(env, hermes_home)
+    assert ("AI の取得は" in out) is expected
 
 
 def test_fresh_install_disk_check_creates_model_dir_in_production_mode(tmp_path):
