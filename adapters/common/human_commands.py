@@ -16,8 +16,13 @@ from .access import (
 from .mcs_api import modules, deny, encode_reply, ok
 
 # The transport-independent inspection/payload helpers live in core (mcs/ops/commands/request_build.py)
-# so the resident local screen shares exactly the same rules; the aliases below keep the adapter readable.
-import request_build
+# so the resident local screen shares exactly the same rules. Adapters must import without the flat
+# MCS paths registered, so the module is loaded lazily through the shared bootstrap.
+def _request_build():
+    from .mcs_api import bootstrap
+    bootstrap()
+    import request_build
+    return request_build
 
 CREATE_FIELDS = frozenset({
     "op", "phase", "action", "project_id", "source_message_id", "title",
@@ -68,26 +73,48 @@ _CONFIRM_FIELDS = frozenset({"op", "phase", "payload", "payload_hash", "origin"}
 
 
 
-_source_row = request_build.source_row
-_current_request = request_build.current_request
-_reason_error = request_build.reason_error
-_loop_input_error = request_build.loop_input_error
-_current_loop_candidate = request_build.current_loop_candidate
-_loop_ref_of = request_build.loop_ref_of
-_loop_ref = request_build.loop_ref
-_verify_loop_ref = request_build.verify_loop_ref
+def _source_row(*args):
+    return _request_build().source_row(*args)
+
+
+def _current_request(*args):
+    return _request_build().current_request(*args)
+
+
+def _reason_error(*args):
+    return _request_build().reason_error(*args)
+
+
+def _loop_input_error(*args):
+    return _request_build().loop_input_error(*args)
+
+
+def _current_loop_candidate(*args):
+    return _request_build().current_loop_candidate(*args)
+
+
+def _loop_ref_of(*args):
+    return _request_build().loop_ref_of(*args)
+
+
+def _loop_ref(*args):
+    return _request_build().loop_ref(*args)
+
+
+def _verify_loop_ref(*args):
+    return _request_build().verify_loop_ref(*args)
 
 
 def _command_base(identity: dict[str, str | None], fields: dict,
                   project_id, command: str) -> dict:
-    return request_build.command_base(actor(identity), fields, project_id, command)
+    return _request_build().command_base(actor(identity), fields, project_id, command)
 
 
 def _new_command(requests, identity: dict[str, str | None], fields: dict,
                  project_id: int, command: str, *, source_hash: str | None = None,
                  revision: int | None = None,
                  loop_ref: dict | None = None) -> dict:
-    return request_build.new_command(
+    return _request_build().new_command(
         actor(identity), fields, project_id, command,
         source_hash=source_hash, revision=revision, loop_ref_value=loop_ref)
 
