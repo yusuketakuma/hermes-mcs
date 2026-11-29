@@ -1310,6 +1310,11 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                      "referral_event": "出来事の記載", "pump_measurement": "測定日の記載（候補）"}.get(
                          item.get("event_date_kind"), "時点の記載")
             rest += f" · {label}: {item['event_date_text']}"
+        partial = item.get("extraction_partial")
+        if isinstance(partial, dict):
+            remaining = partial.get("remaining_hint_candidates")
+            count = f"候補{remaining}件" if type(remaining) is int else "件数不明"
+            rest += f" · 確認できなかった項目があります（{count}）"
         if ocr:
             date = item.get("event_date_text") if item.get("event_date_kind") in ("referral_event", "pump_measurement") else None
             return date or "文書日時未確認", rest, room if ocr_current else None

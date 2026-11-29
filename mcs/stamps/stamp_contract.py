@@ -52,20 +52,65 @@ def normalize_reactions(value) -> list[dict]:
     return normalized
 
 
+ACTOR_FORMAT = re.compile(r"(?:discord:[^:\s]+|(?:slack|lineworks):[^:\s]+:[^:\s]+|homecare:[0-9]{1,19})")
+OPERATORS_MAX = 20
+
+
+def valid_actor(actor) -> bool:
+    """One stamp operator actor: a chat transport id, or homecare:<staff_id>
+    for the local-screen path. Never a bare name — actors are exact-match
+    identities, and the homecare id must be a positive staff id."""
+    if not valid_text(actor, 120) or ACTOR_FORMAT.fullmatch(actor) is None:
+        return False
+    if actor.startswith("homecare:"):
+        try:
+            return 0 < int(actor.split(":", 1)[1]) < 2**63
+        except ValueError:
+            return False
+    return True
+
+
 def config_error(value):
-    if not isinstance(value, dict) or value.keys() - {"enabled", "account_user_id", "operator"}:
+    if not isinstance(value, dict) or value.keys() - {"enabled", "account_user_id", "operator", "operators"}:
         return "bad_stamps_config"
     if "enabled" in value and type(value["enabled"]) is not bool:
         return "bad_stamps_enabled"
     if "account_user_id" in value and not positive(value["account_user_id"]):
         return "bad_stamps_account"
     operator = value.get("operator")
-    if operator is not None and (not valid_text(operator, 120)
-            or re.fullmatch(r"(?:discord:[^:\s]+|(?:slack|lineworks):[^:\s]+:[^:\s]+)", operator) is None):
+    if operator is not None and not valid_actor(operator):
         return "bad_stamps_operator"
-    if value.get("enabled") is True and (not positive(value.get("account_user_id")) or not operator):
+    operators = value.get("operators")
+    if operators is not None:
+        if (not isinstance(operators, list) or len(operators) > OPERATORS_MAX
+                or len(set(operators)) != len(operators)
+                or any(not valid_actor(a) for a in operators)):
+            return "bad_stamps_operators"
+    if operator is not None and operators is not None:
+        # never guess which one wins — a contradiction fails closed
+        return "bad_stamps_operator_conflict"
+    if value.get("enabled") is True and operator is None and not operators:
         return "stamps_identity_required"
     return None
+
+
+def operator_set(value) -> frozenset:
+    """The normalized operator set. Chat transports are matched per-actor by the
+    caller — homecare actors never arrive from external chat cards.  A
+    contradiction (the legacy single operator next to the list) is a
+    configuration error and fails closed: nobody is an operator."""
+    if not isinstance(value, dict):
+        return frozenset()
+    if value.get("operator") is not None and value.get("operators") is not None:
+        return frozenset()
+    actors = set()
+    operators = value.get("operators")
+    if isinstance(operators, list):
+        actors.update(a for a in operators if valid_actor(a))
+    operator = value.get("operator")
+    if valid_actor(operator):
+        actors.add(operator)
+    return frozenset(actors)
 
 def options(cfg) -> dict:
     value = cfg.get("stamps") if isinstance(cfg, dict) else None

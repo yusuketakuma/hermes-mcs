@@ -1,0 +1,18 @@
+{
+  "category": "security",
+  "title": "常駐画面の職員認証を登録済みセッションへ強化",
+  "summary": "Tailscale常駐の訪問薬剤管理画面は、Tailscaleのログイン名だけでは職員認証が成立しなくなりました。登録リンク（単回・30分）から発行されるセッション（有効期限14日）を持ち、ログイン名がセッションと一致する職員だけが患者情報へアクセスできます。職員の無効化やログイン名の変更でセッションは自動失効します。",
+  "upgrade": "常駐画面を使っている場合、更新後は既存の職員も最初はアクセスできません。管理者が `mcs setup remote-enroll --staff-id 職員ID` で職員ごとに登録リンクを発行し（職員にTailscaleログイン名の登録が必要です）、各端末でリンクを開いてセッションを受け取ってください。職員がまだいない場合は `mcs setup remote-enroll --first-admin` で最初の管理者を登録します。セッションの期限は14日で、切れたら同じ手順で再登録します。",
+  "details": [
+    "セッションと登録トークンの本体は台帳に保存せず、hashだけを保存します。CookieはHttpOnly・Secure・SameSite=Strictで、URLには載せません。",
+    "未認証では登録の引き換えと案内だけが応答し、静的ファイル・API・患者情報はすべて閉じています。なりすましや登録の失敗は患者情報を含まない監査に記録します。",
+    "本人のサインアウトと、管理者による職員の全セッション失効を操作・台帳の監査へ記録します。",
+    "通常起動（capability URL）は本人確認ではないため変更していません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_sessions.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

@@ -451,3 +451,14 @@ def test_empty_bootstrap_keeps_legacy_runtime_in_plan_and_noninteractive_install
         assert json.loads(config.read_text()).get('runtime_mode', 'hermes') == 'hermes'
         assert {path: path.read_bytes() for path in before if path != config} == {
             path: raw for path, raw in before.items() if path != config}
+
+
+def test_standalone_first_install_proceeds_with_installer_clone_mark_leftover(tmp_path):
+    """A failed earlier attempt can leave ~/.hermes holding only the installer's
+    own clone mark and no executables; a standalone first install must not stop
+    on that proven-installer leftover."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    hermes_home.mkdir(parents=True)
+    (hermes_home / ".hermes-agent.install-in-progress").write_text("")
+    r = _run(env, None, "--mode", "standalone", "--no-llm", "--no-brew")
+    assert r.returncode == 0, r.stdout + r.stderr

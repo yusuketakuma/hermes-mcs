@@ -693,6 +693,27 @@ def _semantic_seeding(cfg) -> bool:
     return not errors and semantic_policy.primary_verdicts_consumed(scfg)
 
 
+def _collection_account_ok(adapter, cfg, result) -> bool:
+    """Verify the session against the configured execution account before
+    any patient data is collected. A proven mismatch stops collection,
+    read-marking and stamps for the tick; an unprovable account (no direct
+    id from /users/self, or the endpoint failing) never blocks collection —
+    writes stay off because their own pre-send proof cannot pass. Unbound
+    legacy installs keep collecting during the v1.3.3 migration period and
+    are surfaced through setup check / health instead."""
+    import mcs_account
+    _user_id, status = mcs_account.resolve_account(cfg)
+    if status == "alias_conflict":
+        result["errors"].append("config: mcs_account_user_id_conflict")
+        return False
+    verdict = mcs_account.session_account_ok(adapter, cfg)
+    if verdict is False:
+        result["errors"].append("account_mismatch")
+        result["account_mismatch"] = True
+        return False
+    return True
+
+
 def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
                  seed_on, notify_max_age_s, ack_exclusions=None):
     """Priority fetch work — unread, optional self-post probes, then
@@ -791,7 +812,7 @@ def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
     # Human intent was committed above; external mutations never run in that TX.
     try:
         import stamp_write
-        if stamp_write.enabled(cfg):
+        if stamp_write.configured(cfg):
             result["stamps"] = stamp_write.drain(
                 ledger, adapter, cfg, os.path.join(HOME, "data"), deadline)
     except Exception as e:
@@ -1705,14 +1726,22 @@ def _main() -> int:
         seed_on = sem_on and _semantic_seeding(cfg)
         notify_max_age_s = _notify_max_age_s(cfg, result)
         ack_exclusions = set()
-        _run_stage(result, "fetch", deadline, _stage_fetch,
-                   adapter, ledger, args, cfg, result, deadline,
-                   run_id, seed_on, notify_max_age_s, ack_exclusions)
-        _require_closed_transaction(ledger, result)
-        _run_stage(result, "jobs", deadline, _run_jobs,
-                   adapter, ledger, args, cfg, result, deadline, seed_on,
-                   notify_max_age_s, ack_exclusions)
-        _require_closed_transaction(ledger, result)
+        if _collection_account_ok(adapter, cfg, result):
+            _run_stage(result, "fetch", deadline, _stage_fetch,
+                       adapter, ledger, args, cfg, result, deadline,
+                       run_id, seed_on, notify_max_age_s, ack_exclusions)
+            _require_closed_transaction(ledger, result)
+            _run_stage(result, "jobs", deadline, _run_jobs,
+                       adapter, ledger, args, cfg, result, deadline, seed_on,
+                       notify_max_age_s, ack_exclusions)
+            _require_closed_transaction(ledger, result)
+        else:
+            result["collection_skipped"] = "account_mismatch"
+            # Command drain still runs: queued stamp operations must reach
+            # their own pre-send proof and be rejected with a receipt —
+            # never stranded as accepted-but-silent.
+            _drain_tick_commands(ledger, cfg, result, deadline)
+            _require_closed_transaction(ledger, result)
 
         # -- derived data ----------------------------------------------
         # jobs-only runs give the realtime LLM slice no budget: the
@@ -1729,21 +1758,24 @@ def _main() -> int:
         # 連携サマリー GETs sit behind unread collection and notify (spec:
         # 取得段は unread 収集・通知の後) so a late tick spends its tail
         # on sends, not on summaries
-        _run_stage(result, "karte_summary", deadline, collection_stages.with_relogin,
-                   adapter, ledger, result, "karte_summary",
-                   collection_stages.stage_karte_summary, adapter, ledger, result,
-                   deadline, jobs_only=args.jobs_only)
-        _require_closed_transaction(ledger, result)
+        if not result.get("account_mismatch"):
+            _run_stage(result, "karte_summary", deadline, collection_stages.with_relogin,
+                       adapter, ledger, result, "karte_summary",
+                       collection_stages.stage_karte_summary, adapter, ledger, result,
+                       deadline, jobs_only=args.jobs_only)
+            _require_closed_transaction(ledger, result)
         if not _code_changed(result):
             _run_stage(result, "semantic", deadline, _run_semantic,
                        ledger, args, cfg, result, deadline, sem_on,
                        run_lock_fd=lock_fd)
         _require_closed_transaction(ledger, result)
-        _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
-                   adapter, ledger, result, deadline, cfg,
-                   manual=args.metadata_shadow)
-        _require_closed_transaction(ledger, result)
-        if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result):
+        if not result.get("account_mismatch"):
+            _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
+                       adapter, ledger, result, deadline, cfg,
+                       manual=args.metadata_shadow)
+            _require_closed_transaction(ledger, result)
+        if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
+                and not result.get("account_mismatch"):
             import project_metadata
             result["clinical_metadata"] = project_metadata.sync_clinical_metadata(
                 ledger, adapter, enabled=True, deadline=deadline)

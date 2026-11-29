@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import sqlite3
 import os
 from pathlib import Path
 import shutil
@@ -17,8 +18,8 @@ APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 TIMEOUT_S = 30
 # How long a just-(re)started workspace may take to answer before it is not published.
 POLL_S, POLLS = 0.5, 40
-# A path no page uses and a login no staff member has: the resident workspace refuses it with its own
-# unregistered-login answer, and only when the request names the tailnet host it was started with.
+# A path no page uses: the resident workspace answers it with its fixed unregistered-login refusal.
+# The answer carries no clinical data and is also the only route owner-local probes may reach.
 PROBE_PATH = "/mcs-setup-probe"
 PROBE_LOGIN = "mcs-setup-probe"
 
@@ -76,16 +77,21 @@ def _route_settings(path):
     return str(path), None
 
 
-def port_in_use(port):
-    """Whether something on this Mac already answers on 127.0.0.1:port."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """A plain HTTP client over the workspace's Unix socket; never a proxy or redirect."""
+
+    def __init__(self, path, timeout=2):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.unix_path)
 
 
 def probe_headers(host):
-    from mcs_local_chat import IDENTITY
-    return {"Host": host, IDENTITY: PROBE_LOGIN}
+    return {"Host": host}
 
 
 def is_workspace(status, body):
@@ -93,13 +99,13 @@ def is_workspace(status, body):
     return status == 403 and body == UNREGISTERED
 
 
-def workspace_answers(port, host, *, connection=http.client.HTTPConnection):
-    """Whether 127.0.0.1:port is the resident workspace for ``host``; a plain connection, never a proxy or redirect."""
-    from mcs_local_chat import UNREGISTERED
-    probe = connection("127.0.0.1", port, timeout=2)
+def workspace_answers(socket_path, host, *, connection=UnixHTTPConnection):
+    """Whether ``socket_path`` is the resident workspace for ``host``."""
+    probe = connection(socket_path, timeout=2)
     try:
         probe.request("GET", PROBE_PATH, headers=probe_headers(host))
         answer = probe.getresponse()
+        from mcs_local_chat import UNREGISTERED
         return is_workspace(answer.status, answer.read(len(UNREGISTERED) + 1))
     except (OSError, http.client.HTTPException):
         return False
@@ -107,12 +113,54 @@ def workspace_answers(port, host, *, connection=http.client.HTTPConnection):
         probe.close()
 
 
-def _workspace_listening(port, host):
+def _workspace_listening(socket_path, host):
     for attempt in range(POLLS):
-        if workspace_answers(port, host):
+        if workspace_answers(socket_path, host):
             return True
         if attempt + 1 < POLLS:
             time.sleep(POLL_S)
+    return False
+
+
+def workspace_socket():
+    import mcs_local_chat
+    import mcs_util
+    return mcs_local_chat.resident_socket_path(mcs_util.HOME)
+
+
+def serve_target(socket_path):
+    return f"unix:{socket_path}"
+
+
+def legacy_tcp_target(port):
+    return f"http://127.0.0.1:{port}"
+
+
+def has_publication(cli, host, target):
+    """Whether the root HTTPS handler is exactly ``target``; None when serve status is unreadable."""
+    done = _run(cli, "serve", "status", "--json")
+    if done is None or done.returncode != 0:
+        return None
+    try:
+        status = json.loads(done.stdout)
+        handler = status.get("Web", {}).get(f"{host}:443", {}).get("Handlers", {}).get("/", {})
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return handler.get("Proxy") == target
+
+
+def _serve(cli, target, off=False):
+    argv = ["serve", "--bg", target] + (["off"] if off else [])
+    done = _run(cli, *argv)
+    if done is not None and done.returncode == 0:
+        return True
+    # Serving a Unix socket needs enough privilege for tailscaled to open it.  A cached noninteractive
+    # sudo credential may be present; -n never prompts or waits.
+    sudo = shutil.which("sudo")
+    if sudo:
+        done = _run(sudo, "-n", cli, *argv)
+        if done is not None and done.returncode == 0:
+            return True
     return False
 
 
@@ -133,7 +181,42 @@ def command(args, *, services) -> int:
         print("設定を読み取れないため変更していません。mcs_setup.py check で確認してください。")
         return 1
     current = remote_access(cfg) or {}
+    socket_path = workspace_socket()
+    cli = tailscale_cli()
     if args.off:
+        # Stop the publications BEFORE erasing the config: the host and port are
+        # the only evidence of what was published, so a failed stop must keep them
+        # for the retry instead of clearing the record and reporting success.
+        unpublished = True
+        if cli is not None:
+            targets = [serve_target(socket_path)]
+            # v1.3.2 and earlier published a loopback TCP port.  Turn off only exact targets this feature used;
+            # never `serve reset`, which would delete unrelated publications.  `target off` alone does not compare
+            # the target in current Tailscale versions, so verify the root proxy before removing it.
+            for port in sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT}):
+                targets.append(legacy_tcp_target(port))
+            host = current.get("tailnet_host")
+            for target in targets:
+                present = bool(host) and has_publication(cli, host, target)
+                if present is None:
+                    unpublished = False
+                elif present:
+                    if not _serve(cli, target, off=True):
+                        unpublished = False
+                    else:
+                        # `off` returning success is the CLI's word, not proof:
+                        # the stop is only counted once the status no longer
+                        # shows the handler, and an unreadable status fails
+                        # closed rather than reporting success unverified.
+                        if has_publication(cli, host, target) is not False:
+                            unpublished = False
+        else:
+            unpublished = False
+        if not unpublished:
+            print("tailnet への公開を自動で止められませんでした。設定は保持しました。`tailscale serve status` で公開先を確かめ、"
+                  f"`sudo tailscale serve --bg {serve_target(socket_path)} off` と旧版の TCP 公開を個別に off にしてから再実行してください。"
+                  "`tailscale serve reset` は無関係の公開も消えるため使わないでください。")
+            return 1
         changes = {f"remote_access.{key}": None for key in current}
         if changes:
             try:
@@ -141,13 +224,14 @@ def command(args, *, services) -> int:
             except (config_edit.ConfigConflict, OSError, ValueError):
                 errors = ["config"]
             if errors:
-                print("設定を保存できなかったため、遠隔接続は止めていません。mcs_setup.py check で確認してください。")
+                print("公開は止めましたが設定を保存できませんでした。mcs_setup.py check で確認してください。")
                 return 1
         print("遠隔接続をやめました。常駐サーバーを止めます。")
-        print("tailnet への公開も止めるには `tailscale serve status` で確認し、`tailscale serve reset` を実行してください。")
         return services(args)
     print("MCS 訪問薬剤管理は現時点では利用を推奨していません。")
-    cli = tailscale_cli()
+    if args.port is not None:
+        print("--port は使えません。なりすまし防止のため、常駐サーバーは TCP ではなく所有者だけの Unix socket で待ち受けます。")
+        return 1
     if cli is None:
         print("Tailscale が見つかりません。install.sh --with-tailscale で導入するか、"
               "https://tailscale.com/download から Tailscale を入れてから再実行してください。")
@@ -156,63 +240,95 @@ def command(args, *, services) -> int:
     if problem:
         print(problem)
         return 1
-    port = args.port or current.get("port", REMOTE_ACCESS_PORT)
-    if not 1024 <= port <= 65535:
-        print("--port は1024から65535までの番号を指定してください。")
-        return 1
     # A kept file is checked too: the restarted workspace reads it again and would not start without it.
     route, problem = _route_settings(args.route_settings or current.get("route_settings"))
     if problem:
         print(problem)
         return 1
-    if port != current.get("port") and port_in_use(port):
-        # Publishing would hand that other program to the tailnet, outside the workspace's staff check.
-        print(f"この Mac の {port} 番は別のプログラムが使っています。--port で空いている番号を指定してください。")
-        return 1
-    changes = {"remote_access.tailnet_host": host, "remote_access.port": port}
+    changes = {"remote_access.tailnet_host": host, "remote_access.port": None}
     if route is not None:
         changes["remote_access.route_settings"] = route
     if not _save(config_edit, changes):
         print("設定を保存できなかったため、遠隔接続は設定していません。mcs_setup.py check で確認してください。")
         return 1
-    # The workspace starts listening before the port is published, so the tailnet only ever reaches it.
+    # The workspace starts listening before the socket is published, so the tailnet only ever reaches it.
     status = services(args)
     if status != 0:
         return status
-    # launchd listing the agent is not proof that it listens: another program may hold the port while the
-    # agent is down, or an earlier workspace may still be running with other settings. Publish only this one.
-    if not _workspace_listening(port, host):
-        print(f"常駐サーバーが {port} 番で応答していることを確認できなかったため、tailnet には公開していません。"
-              "mcs_setup.py check で常駐サービスの状態を確かめ、少し待ってから mcs setup remote をもう一度実行してください。"
-              "別のプログラムがこの番号を使っているときは、`tailscale serve status` で公開先を確かめ、"
-              "--port で空いている番号を指定してください。")
+    # launchd listing the agent is not proof that it listens. Publish only after this workspace answers the probe.
+    if not _workspace_listening(socket_path, host):
+        print(f"常駐サーバーが {socket_path} で応答していることを確認できなかったため、tailnet には公開していません。"
+              "mcs_setup.py check で常駐サービスの状態を確かめ、少し待ってから mcs setup remote をもう一度実行してください。")
         return 1
+    # Retire exact v1.3.2 TCP publications before exposing the Unix socket.  Absent handlers are left alone,
+    # and a root handler pointing anywhere else is not ours to remove.
+    for port in sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT}):
+        legacy = legacy_tcp_target(port)
+        present = has_publication(cli, host, legacy)
+        if present is None or present and not _serve(cli, legacy, off=True):
+            print("旧版の TCP 公開を確実に止められなかったため、tailnet には公開していません。"
+                  "`tailscale serve status` で公開先を確かめ、MCS の公開だけを個別に off にしてください。")
+            return 1
     # `serve` publishes to this tailnet only. `funnel` would publish to the internet and is never used.
-    served = _run(cli, "serve", "--bg", f"http://127.0.0.1:{port}")
-    if served is None or served.returncode != 0:
-        restored = False
-        if current.get("port") not in (None, port):
-            # The published address still points at the old port: put the workspace back there.
-            restore = {f"remote_access.{key}": current.get(key) for key in ("tailnet_host", "port", "route_settings")}
-            restored = _save(config_edit, restore) and services(args) == 0
-        if restored:
-            # Publishing the new port by hand now would point the tailnet at a port nothing listens on.
-            print(f"tailnet への公開を {port} 番に変更できなかったため、これまでの {current['port']} 番の公開に戻しました。"
-                  f"Tailscale の状態を確かめてから、mcs setup remote --port {port} をもう一度実行してください。")
-        else:
-            print("tailnet への公開を設定できませんでした。Tailscale の管理画面で HTTPS 証明書を有効にし、"
-                  f"`tailscale serve --bg http://127.0.0.1:{port}` を実行してください。")
+    target = serve_target(socket_path)
+    if not _serve(cli, target):
+        print("tailnet への公開を設定できませんでした。Tailscale の管理画面で HTTPS 証明書を有効にし、"
+              f"Unix socket の公開に必要な権限で `sudo tailscale serve --bg {target}` を実行してください。")
         return 1
-    if status == 0:
-        print(f"遠隔接続を設定しました。同じ tailnet の端末から https://{host}/ を開いてください。")
-        print("最初に開いた人のログインが最初の職員になります。ほかの職員は職員の画面で Tailscale のログイン名を登録してください。")
-    return status
+    print(f"遠隔接続を設定しました。同じ tailnet の端末から https://{host}/ を開いてください。")
+    print("最初に開いた人のログインが最初の職員になります。ほかの職員は職員の画面で Tailscale のログイン名を登録してください。")
+    return 0
+
+
+def enroll_command(args) -> int:
+    """Issue a single-use enrollment link for the resident screen's staff sessions."""
+    import homecare_catalog
+    import homecare_sessions
+    import homecare_store
+    import mcs_util
+
+    ledger = homecare_store.default_path(mcs_util.HOME)
+    if not ledger.exists():
+        print("訪問記録の台帳がまだありません。先に mcs setup remote で常駐画面を設定してください。")
+        return 1
+    db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+    try:
+        try:
+            if args.first_admin:
+                token = homecare_sessions.issue_enrollment(db, first_admin=True)
+            else:
+                token = homecare_sessions.issue_enrollment(db, staff_id=args.staff_id)
+        except ValueError as exc:
+            problem = {"enrollment_not_first": "職員がすでに登録されているため、初回管理者の登録リンクは発行できません。",
+                       "enrollment_staff_invalid": "その職員IDは登録されている有効な職員ではありません。",
+                       "enrollment_login_unset": "その職員にはTailscaleのログイン名が未登録です。職員の画面でログイン名を登録してから発行してください。"}
+            print(problem.get(str(exc), "登録リンクを発行できませんでした。"))
+            return 1
+    except (OSError, sqlite3.Error):
+        print("台帳を開けませんでした。mcs_setup.py check で確認してください。")
+        return 1
+    finally:
+        db.close()
+    cfg = mcs_util.load_config_checked() or {}
+    host = (remote_access(cfg) or {}).get("tailnet_host")
+    print("登録リンクを発行しました。30分以内・1回だけ使えます。トークンは再表示できません。")
+    if host:
+        print(f"URL: https://{host}/enroll?t={token}")
+    print(f"トークン: {token}")
+    return 0
 
 
 def add_parser(sub, services) -> None:
     description = "MCS 訪問薬剤管理を同じ tailnet の端末から使えるようにします。現時点では利用を推奨していません。"
     p = sub.add_parser("remote", help=description, description=description)
-    p.add_argument("--port", type=int, help=f"この Mac の中だけで待ち受ける番号（既定 {REMOTE_ACCESS_PORT}）")
+    p.add_argument("--port", type=int, help="旧版のTCP待受番号。v1.3.3以降は指定できません")
     p.add_argument("--route-settings", help="訪問ルートの設定ファイル（所有者だけが読めるJSON）")
     p.add_argument("--off", action="store_true", help="遠隔接続をやめ、常駐サーバーを止めます")
     p.set_defaults(fn=lambda args: command(args, services=services))
+    e = sub.add_parser("remote-enroll",
+                       help="常駐画面で職員が使う登録リンク（単回・30分）を発行します")
+    group = e.add_mutually_exclusive_group(required=True)
+    group.add_argument("--first-admin", action="store_true",
+                       help="職員がまだいない台帳で最初の管理者を登録するリンクを発行します")
+    group.add_argument("--staff-id", type=int, help="登録済み職員へログイン用のリンクを発行します")
+    e.set_defaults(fn=enroll_command)

@@ -757,8 +757,9 @@ def test_skip_flags_bypass_stages(tmp_path):
     agents = home / "Library" / "LaunchAgents"
     assert not (agents / "ai.mcs.llamaserver.plist").exists()
     assert not (agents / "org.mcs.recovery.plist").exists()
-    # no model download was attempted; hermes stage still ran
-    assert not any(c.startswith("curl") and "-o" in c
+    # no model download was attempted (preflight's read-only probes only use
+    # curl -o /dev/null); hermes stage still ran
+    assert not any(c.startswith("curl") and "-o" in c and "-o /dev/null" not in c
                    for c in _calls(stub_root))
     assert any(c.startswith("git clone") for c in _calls(stub_root))
     # the updater's plan repeats these opt-outs on a reinstall
@@ -1054,7 +1055,10 @@ def test_fresh_mac_without_python_explains_instead_of_silent_exit(tmp_path):
     assert not (home / ".mcs").exists()
     r = _run(env, hermes_home, "--no-brew", "--no-llm", "--no-plugin", "--no-services")
     assert "復旧用 Python は段階6で確認します" in r.stderr
-    assert "【1/6】基本ソフトの準備（Homebrew）" in r.stdout
+    # install-time preflight fails fast: --no-brew leaves no way to obtain Python
+    assert "実行できる Python 3.14 が見つかりません" in r.stdout
+    assert r.returncode == 1
+    assert "【2/6】" not in r.stdout
 
 
 def test_lineworks_guide_path_b_uses_standalone_venv_python():

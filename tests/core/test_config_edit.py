@@ -419,3 +419,21 @@ def test_legacy_saves_keep_no_change_record_and_refuse_unknown_origins(conf):
     _, errors = config_edit.apply({"extract.prefilter": False}, origin="settings")
     assert errors == [] and json.loads(conf.read_text())["extract"] == {"prefilter": False}
     assert list(data.iterdir()) == []
+
+
+def test_split_bare_key_edit_lands_in_common(split_conf):
+    conf, _, providers, _, _ = split_conf
+    saved, problems = config_edit.apply({"mcs_account_user_id": 12345}, origin="setup_browser")
+    assert problems == [] and saved is not None
+    state = _split_state(conf)
+    assert state["common"].get("mcs_account_user_id") == 12345
+    assert all("mcs_account_user_id" not in value for value in state["providers"].values())
+
+
+def test_browser_account_save_refuses_a_config_changed_since_reading(split_conf):
+    conf, _, _, _, _ = split_conf
+    before = config_edit.read_strict()
+    config_edit.apply({"mcs_account_user_id": 111}, origin="setup_browser")
+    with pytest.raises(config_edit.ConfigConflict):
+        config_edit.apply({"mcs_account_user_id": 222}, origin="setup_browser", expected=before)
+    assert _split_state(conf)["common"].get("mcs_account_user_id") == 111

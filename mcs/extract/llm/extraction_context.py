@@ -1,5 +1,6 @@
 """Freeze bounded, source-grounded pharmacy references for one extraction attempt."""
 from datetime import datetime
+import hashlib
 import json
 import re
 
@@ -120,6 +121,13 @@ def history(db, target, *, version):
     return reports
 
 
+def _source_json_value(value):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        return {"binary_sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+    return value
+
+
 def _reports(row, version):
     document, meta = loads_dict(row["content"]) or {}, loads_dict(row["meta"]) or {}
     if row["kind"] not in ("extract_llm", "canonical_projection", "semantic_facts_v4"):
@@ -128,7 +136,8 @@ def _reports(row, version):
     occurrence = row.get('source_occurrence')
     source_known = type(occurrence) is int and 0 < occurrence < 2**63
     binding = _digest({'contract': 'pharmacy-reference-source/v1', 'occurrence': occurrence,
-        'source': {key: row.get(key) for key in ('project_id', 'message_id', 'content_hash', 'body_text',
+        'source': {key: _source_json_value(row.get(key)) for key in (
+            'project_id', 'message_id', 'content_hash', 'body_text',
             'body_state', 'parent_id', 'sender_id', 'sender_name', 'sender_type', 'profession',
             'organization', 'posted_at', 'posted_at_ts')}})
     for report in reports:
@@ -379,9 +388,10 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
             ledger.db.execute("BEGIN IMMEDIATE")
         if inference_dependency_loss.source_binding(ledger.db, target["project_id"], target["message_id"]) != target["_source_binding"]:
             raise ValueError("context_source_changed")
-        # A required contract-bound cloud pass still needs context on a
-        # v4-sealed source; every other caller keeps the sealed-source fence.
-        unsealed = ("1=1" if isinstance(target, dict) and target.get("_required_cloud_contract")
+        # A required contract-bound cloud pass or approved local rebuild still
+        # needs context on a v4-sealed source; every other caller keeps the fence.
+        unsealed = ("1=1" if isinstance(target, dict) and (target.get("_required_cloud_contract")
+                    or target.get("_local_rebuild") is not None)
                     else f"{current_v4_id()} IS NULL")
         source = ledger.db.execute("SELECT * FROM messages m WHERE project_id=? AND message_id=? "
                                    f"AND {unsealed}",

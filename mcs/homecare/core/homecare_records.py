@@ -222,6 +222,11 @@ def update(db, kind, record_id, values, *, expected_version, actor, registry):
             table, key = "patients", "patient_id"
         db.execute(f"UPDATE {table} SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
                    f"WHERE {key}=? AND version=?", (*row.values(), time.time(), record_id, expected_version))
+        if kind == "staff":
+            import homecare_sessions
+            homecare_sessions.revoke_on_staff_change(
+                db, record_id, active=bool(row["active"]),
+                login_changed=(before["tailscale_login"] or "") != (row["tailscale_login"] or ""), actor=actor)
         after = get(db, kind, record_id)
         audit(db, actor, f"{kind}.update", record_id, before, after)
     return after

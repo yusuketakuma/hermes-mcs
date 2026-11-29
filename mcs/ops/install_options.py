@@ -281,8 +281,22 @@ def _fresh_cron_state():
         candidates.insert(0, Path(executable))
     present = list(dict.fromkeys(path for path in candidates if os.path.lexists(path)))
     if not present:
-        if mode == 'standalone' and not os.path.lexists(home):
-            return 'clear'
+        if mode == 'standalone':
+            if not os.path.lexists(home):
+                return 'clear'
+            # Standalone never uses the Hermes home, so a leftover there is
+            # only acceptable when every entry is the installer's own incomplete
+            # clone mark — proof the interrupted clone never produced an
+            # executable that could have registered anything. Anything else is
+            # not installer-proven and keeps the inventory unknown.
+            try:
+                entries = list(os.scandir(home))
+            except OSError:
+                return 'unknown'
+            if entries and all(entry.name == '.hermes-agent.install-in-progress'
+                               and entry.is_file() and not entry.is_symlink()
+                               for entry in entries):
+                return 'clear'
         return 'unknown'
     scripts = service_management._known_cron_scripts()
     names = {name for name, _, _ in scheduled_jobs.CRON_JOBS} | {'MCS offsite backup'}

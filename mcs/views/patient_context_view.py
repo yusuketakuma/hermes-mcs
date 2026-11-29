@@ -286,6 +286,8 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
                  "message_id": fact.get("message_id"), "content_hash": fact.get("content_hash"),
                  "posted_at_ts": fact.get("posted_at_ts"), "sender": fact.get("sender"),
                  "source": fact.get("source", "chat"), **extra}
+        if isinstance(fact.get("extraction_partial"), dict):
+            entry["extraction_partial"] = fact["extraction_partial"]
         if fact.get("source_key") is not None:
             entry["source_key"] = fact["source_key"]
         if entry["source"] == "attachment_ocr":

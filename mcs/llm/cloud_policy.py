@@ -1290,6 +1290,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     disposition_ids = None
     candidate_occurrence, occurrence_checked = None, False
     failed_sends = 0
+    retry_cap_reached = False
     for row in rows:
         refusal = None
         guard_match = None
@@ -1386,11 +1387,12 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             matches = result_map.get(previous['reservation_id'], [])
             if not matches:
                 refusal = 'result_missing'   # no result yet: the send's outcome is unknown, not a broken receipt
-                if local_fallback:
-                    stale = _result_stale(row, previous, now)
-                    if supersede is not None and prompt_verified and own_unit and stale:
-                        supersede.append(_accounting_meta(row['meta']))
-                        continue
+                # Staleness is the missing result's own age diagnostic; the prompt
+                # and unit proofs gate only what that age may decide below.
+                stale = _result_stale(row, previous, now)
+                if supersede is not None and prompt_verified and own_unit and stale:
+                    supersede.append(_accounting_meta(row['meta']))
+                    continue
             _, settled = _settled(previous, maximum, matches)
             result = matches[0][0]
             validation_failed = bool(_validation_failures(ledger, previous['reservation_id'], previous))
@@ -1407,9 +1409,11 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                     and result.get('usage') is None):
                 continue  # The failed HTTP result stays charged; this grants no new cloud send.
             if (_never_sent(result, settled) or _confirmed_openai_quota(result, previous['model'])
-                    or _confirmed_anthropic_payment(result, previous['model'])):
-                # Never-sent attempts are free; provider-proven account/payment refusals
-                # reopen only through their explicit human-resume contract.
+                    or _confirmed_anthropic_payment(result, previous['model'])
+                    or (http_class == 'http_429' and result.get('error_kind') == 'rate_limited'
+                        and result.get('usage') is None)):
+                # Never-sent attempts and provider-proven unbilled rate limits are free;
+                # account/payment refusals reopen only through their explicit human-resume contract.
                 continue
             # A confirmed successful result may be deliberately reprocessed
             # with a different selection (model, output bound or effort).
@@ -1444,10 +1448,13 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 failed_sends += 1
                 if failed_sends < FAILED_SEND_BILLED_LIMIT:
                     continue
+                retry_cap_reached = True
             raise ValueError('already_sent_or_unknown')
         except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
             error = _classified(AnthropicError('budget_exceeded', 'cloud_unit_unresolved'),
                                 refusal or 'receipt_inconsistent')
+            if retry_cap_reached and refusal == 'repeat_failed':
+                error.retry_cap_reached = True
             if refusal == 'disposition':
                 error.history_superseded = superseded is True
             elif refusal == 'result_missing' and local_fallback:
@@ -2318,6 +2325,21 @@ def _confirmed_rejection(result, settled, model):
             or _confirmed_anthropic_payment(result, model))
 
 
+def _answerless_transport_failure(result):
+    """A recorded transport/timeout/5xx failure has no reusable answer.
+
+    Accounting still charges the reserved maximum because the provider may
+    have processed the request.  The immutable failure receipt is final for
+    recovery, though: holding it as unsettled prevents the send guard from
+    applying its bounded retry policy at all.
+    """
+    http_class = result.get('http_class')
+    status = int(http_class[5:]) if isinstance(http_class, str) and http_class[5:].isdigit() else None
+    return (result.get('usage') is None
+            and (http_class in ('transport', 'timeout') or status is not None and 500 <= status <= 599)
+            and result.get('error_kind') in ('transport', 'timeout'))
+
+
 def _saved_answer(answer, metadata, reservation):
     if (not isinstance(answer, dict) or not isinstance(answer.get('text'), str)
             or answer.get('finish_reason') not in ('stop', 'length')):
@@ -2388,6 +2410,9 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
                 raise ValueError(ended)
             result_meta = matches[0][0]
             if not settled or result_meta.get('disposition'):
+                if not result_meta.get('disposition') and _answerless_transport_failure(result_meta):
+                    settled_failure = True
+                    continue
                 raise ValueError('cloud_result_unsettled')
             if (result_meta.get('http_class') != 'http_200'
                     or result_meta.get('error_kind')

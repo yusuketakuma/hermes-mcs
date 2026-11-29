@@ -99,7 +99,7 @@ CORE_UPWARD_IMPORTS = {
     'maintenance': {'attachment_ocr', 'cloud_usage_accounting', 'semantic_runtime'},
     'mcs_config': {'attachment_ocr', 'backup_config', 'cloud_policy', 'drug_map', 'notify_digest',
                    'notify_urgent', 'semantic_policy', 'stamp_contract', 'upgrade_scope'},
-    'mcs_queries': {'attachment_extraction', 'attachment_observation_seeds', 'attachment_ocr', 'extract_llm',
+    'mcs_queries': {'attachment_extraction', 'attachment_observation_seeds', 'attachment_ocr', 'extract_llm', 'extract_quality',
                     'patient_context', 'patient_context_plan', 'patient_context_projection', 'semantic_policy',
                     'semantic_projection', 'semantic_send_gate', 'semantic_store', 'semantic_transport'},
     'mcs_util': {'cloud_policy', 'semantic_jev'},

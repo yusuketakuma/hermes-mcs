@@ -138,6 +138,43 @@ def test_notify_pending_attachments_jump_download_queue(tmp_path,
     db.close()
 
 
+def test_stage_refetches_a_pruned_ocr_original_after_normal_downloads(tmp_path, monkeypatch):
+    import attachment_refetch
+    calls = []
+    original = attachment_refetch.run_one
+
+    def wrapped(adapter, db, attach_dir, deadline, **kwargs):
+        calls.append((adapter, db, attach_dir, deadline, kwargs))
+        return original(adapter, db, attach_dir, deadline, **kwargs)
+
+    monkeypatch.setattr(attachment_refetch, 'run_one', wrapped)
+    monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(tmp_path))
+    db = SimpleNamespace(
+        attachments_due=lambda limit, priority_mids=None: [],
+        attachment_saved=lambda *a, **kw: None,
+        attachment_failed=lambda *a, **kw: None,
+        pending_notify_message_ids=lambda: [],
+    )
+    collection_stages.stage_attachments(SimpleNamespace(), db, {"errors": []},
+                                        time.monotonic() + 60)
+    assert calls == []
+
+    real_db = _ledger(tmp_path)
+    real_db.upsert_patient_info(_unread_patient(1))
+    real_db.save_messages([_message(1)])
+    real_db.db.execute(
+        "INSERT INTO attachments(attachment_id,message_id,file_id,name,url,bytes,sha256,state,"
+        "downloaded_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (1, 1, "file", "合成.pdf", "https://www.medical-care.net/file", 1, "a" * 64,
+         "pruned", time.time() - 15 * 86400, time.time() - 15 * 86400))
+    real_db.db.commit()
+    adapter = SimpleNamespace(download=lambda url, dest: {"bytes": 1, "sha256": "a" * 64})
+    collection_stages.stage_attachments(adapter, real_db, {"errors": []},
+                                        time.monotonic() + 60)
+    assert calls and calls[-1][2] == str(tmp_path)
+    real_db.close()
+
+
 @pytest.mark.parametrize("stop", ["before_commit", "after_commit"])
 def test_unread_commit_boundary_preserves_work_before_ack(tmp_path, monkeypatch, stop):
     """AT001/002: interrupted persistence can replay without orphaning work."""

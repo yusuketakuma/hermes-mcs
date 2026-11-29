@@ -11,6 +11,7 @@ import cloud_policy
 import mcs_requests
 import mcs_util
 import openai_client
+import semantic_runtime
 from semantic_testkit import _ledger, _message, _patient
 
 
@@ -772,15 +773,21 @@ def test_settled_failure_resends_stop_after_five_retries(tmp_path, monkeypatch):
         cloud_policy.record_result(ledger, sixth, {
             **_result(sixth, 'http_200', 'contract_error'),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
-        assert _refusal_of(ledger, 'synthetic prompt') == 'repeat_failed'
+        cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic'}}
+        client = anthropic_client.AnthropicClient('synthetic')
+        body = client.body('synthetic prompt', 100, None)
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            cloud_policy.usage_reserver(ledger, cfg, route='semantic_backlog', project_id=1,
+                                        message_id=1, unit_key='synthetic-unit')(body, 2)
+        assert caught.value.history_refusal == 'repeat_failed'
+        assert caught.value.retry_cap_reached is True
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
 
 
 @pytest.mark.parametrize('status,error', [
-    ('transport', 'transport'), ('timeout', 'timeout'),
-    ('http_529', 'transport'), ('http_429', 'rate_limited')])
+    ('transport', 'transport'), ('timeout', 'timeout'), ('http_529', 'transport')])
 def test_cloud_send_failures_share_the_first_plus_five_retry_cap(tmp_path, monkeypatch, status, error):
-    """Transport loss, provider 5xx and rate limiting all consume the same bounded sends."""
+    """Transport loss and provider 5xx consume the same bounded sends."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         for _ in range(5):
@@ -792,6 +799,17 @@ def test_cloud_send_failures_share_the_first_plus_five_retry_cap(tmp_path, monke
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
+
+
+def test_unbilled_rate_limit_does_not_consume_the_retry_cap(tmp_path, monkeypatch):
+    """A provider-proven 429 with no usage is a free rejection, not a billed failed send."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    monkeypatch.setattr(semantic_runtime, 'circuit_open', lambda *args, **kwargs: False)
+    with closing(_db(tmp_path)) as ledger:
+        for _ in range(cloud_policy.FAILED_SEND_BILLED_LIMIT + 1):
+            reservation = _reserve(ledger, 'synthetic prompt')
+            cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_429', 'rate_limited'))
+        assert len(ledger.artifacts('cloud_usage_reserve')) == cloud_policy.FAILED_SEND_BILLED_LIMIT + 1
 
 
 def test_guarded_transport_retries_reserve_and_record_every_send(tmp_path, monkeypatch):

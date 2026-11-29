@@ -18,12 +18,12 @@ def test_missing_required_keys():
 
 def test_minimal_valid_config():
     errors, _ = mcs_setup.validate_config(
-        {"mcs_login_id": "u1", "notify_target": "slack:#mcs"})
+        {"mcs_login_id": "u1", "mcs_account_user_id": 77, "notify_target": "slack:#mcs"})
     assert errors == []
 
 
 def test_standalone_scope_is_required_for_text_and_card_delivery():
-    base = {"runtime_mode": "standalone", "mcs_login_id": "u1",
+    base = {"runtime_mode": "standalone", "mcs_login_id": "u1", "mcs_account_user_id": 77,
             "notify_target": "slack:C1234567890"}
     assert any("操作を許可する範囲を明示" in error for error in mcs_setup.validate_config(base)[0])
     scope = {"profile": "default", "application_id": "A1234567890",
@@ -39,7 +39,7 @@ def test_standalone_scope_is_required_for_text_and_card_delivery():
 
 
 def test_daily_digest_block_is_typed():
-    base = {"mcs_login_id": "u1", "notify_target": "slack:#mcs"}
+    base = {"mcs_login_id": "u1", "mcs_account_user_id": 77, "notify_target": "slack:#mcs"}
     errors, warnings = mcs_setup.validate_config(
         {**base, "daily_digest": {"enabled": True, "hour_jst": 8}})
     assert errors == [] and warnings == []
@@ -52,7 +52,7 @@ def test_daily_digest_block_is_typed():
 @pytest.mark.parametrize("value", [False, True])
 def test_metadata_shadow_config_is_recognized(value):
     errors, warnings = mcs_setup.validate_config({
-        "mcs_login_id": "synthetic", "notify_target": "slack:#synthetic",
+        "mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic",
         "metadata_shadow": value})
     assert errors == [] and warnings == []
 
@@ -69,7 +69,7 @@ def test_stamp_gates_require_boolean(key, value):
 
 
 def test_self_reaction_response_requires_boolean():
-    base = {"mcs_login_id": "synthetic", "notify_target": "slack:#synthetic"}
+    base = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic"}
     ok = mcs_setup.validate_config({**base, "metadata_refresh_publish": True,
                                     "metadata_actors": False,
                                     "signals": {"self_reaction_response": True}})
@@ -82,7 +82,7 @@ def test_self_reaction_response_requires_boolean():
 @pytest.mark.parametrize("value", [float("inf"), float("nan"), 10 ** 400])
 def test_unbounded_numeric_config_is_rejected(value):
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "synthetic", "notify_target": "local",
+        "mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "local",
         "job_budget_seconds": value, "notify_max_age_h": value,
         "signals": {"digest_interval_h": value},
         "update": {"auto_delay_h": value},
@@ -116,14 +116,14 @@ def test_type_violations():
 
 def test_bool_strictness_int_is_not_bool():
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "deep_history": 1})                    # int 1 is not bool True
     assert any("deep_history" in e for e in errors)
 
 
 def test_unknown_keys_warn_not_fail():
     errors, warnings = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "sdc": {"enabled": False}, "future_key": True})
     assert errors == []
     assert warnings == ["未対応の設定項目: future_key（この版では使いません）"]
@@ -132,7 +132,7 @@ def test_unknown_keys_warn_not_fail():
 @pytest.mark.parametrize("value", [None, "enabled", [], True])
 def test_sdc_requires_object(value):
     errors, warnings = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack", "sdc": value})
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack", "sdc": value})
     assert any(error.startswith("sdc:") for error in errors)
     assert warnings == []
 
@@ -140,12 +140,12 @@ def test_sdc_requires_object(value):
 def test_semantic_block_delegates_to_production_validator():
     # mode enabled without project_ids -> semantic_config's own error
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "semantic": {"mode": "shadow"}})
     assert any("semantic_project_scope_required" in e for e in errors)
     # malformed semantic block
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "semantic": "enabled"})
     assert any("semantic" in e for e in errors)
 
@@ -154,39 +154,39 @@ def test_semantic_block_delegates_to_production_validator():
                                               (3651, False), (True, False)])
 def test_ocr_retained_warning_days_are_validated(value, valid):
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "health": {"attachment_ocr_retained_warn_days": value}})
     assert any("health.attachment_ocr_retained_warn_days" in e for e in errors) is not valid
 
 
 def test_health_block_validates_types_and_ranges():
     errors, warnings = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "health": {"tick_interval_s": 300, "max_missed_runs": 4}})
     assert errors == []
     assert not any("health" in w for w in warnings)
 
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "health": {"tick_interval_s": 0, "max_missed_runs": 4.5}})
     assert any("health.tick_interval_s" in e for e in errors)
     assert any("health.max_missed_runs" in e for e in errors)
 
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "health": {"tick_interval_s": float("nan"),
                    "max_missed_runs": -1}})
     assert any("health.tick_interval_s" in e for e in errors)
     assert any("health.max_missed_runs" in e for e in errors)
 
     errors, _ = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "health": "enabled"})
     assert any("health" in e for e in errors)
 
 
 def test_signals_new_keys_validated():
-    base = {"mcs_login_id": "u", "notify_target": "slack"}
+    base = {"mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack"}
     errors, _ = mcs_setup.validate_config({**base, "signals": {
         "self_organizations": "みどり薬局",          # str, not list
         "self_professions": ["薬剤師", 3],           # non-str member
@@ -209,7 +209,7 @@ def test_signals_new_keys_validated():
 
 
 def test_self_posts_and_notify_block_validated():
-    base = {"mcs_login_id": "u", "notify_target": "slack"}
+    base = {"mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack"}
     errors, _ = mcs_setup.validate_config({**base, "self_posts": "yes"})
     assert any("self_posts" in e for e in errors)
     errors, _ = mcs_setup.validate_config({**base, "self_posts": True})
@@ -275,19 +275,19 @@ def test_local_llm_block_validation(monkeypatch):
     """local_llm.url must stay loopback http — a non-loopback URL would
     exfiltrate message bodies; the validator rejects it up front."""
     ok, _w = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "local_llm": {"url": "http://127.0.0.1:9999/v1/chat/completions",
                       "model": "M"}})
     assert not [e for e in ok if "local_llm" in e]
 
     errors, _w = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "local_llm": {"url": "https://evil.example.com/v1/chat"}})
     assert any("local_llm.url" in e and "この端末内" in e
                for e in errors)
 
     errors, _w = mcs_setup.validate_config({
-        "mcs_login_id": "u", "notify_target": "slack",
+        "mcs_login_id": "u", "mcs_account_user_id": 77, "notify_target": "slack",
         "local_llm": {"url": "http://u:p@127.0.0.1:8080/v1/x"}})
     assert any("local_llm.url" in e for e in errors)   # creds rejected
 
@@ -304,7 +304,7 @@ def test_fact_source_refuses_invalid_config(monkeypatch, tmp_path):
 
 
 def test_all_replies_config_requires_boolean():
-    base = {"mcs_login_id": "u1", "notify_target": "slack:#mcs"}
+    base = {"mcs_login_id": "u1", "mcs_account_user_id": 77, "notify_target": "slack:#mcs"}
     assert mcs_setup.validate_config({**base, "notify_all_replies": True}) == ([], [])
     errors, _ = mcs_setup.validate_config({**base, "notify_all_replies": "true"})
     assert errors == ["notify_all_replies: true（有効）かfalse（無効）を指定してください"]
@@ -313,7 +313,7 @@ def test_all_replies_config_requires_boolean():
 def test_alerts_need_an_interactive_transport():
     """signals.notify delivers cards only: with cards off every alert is
     held silently, so the config check says so up front."""
-    base = {"mcs_login_id": "u1", "notify_target": "slack:#mcs",
+    base = {"mcs_login_id": "u1", "mcs_account_user_id": 77, "notify_target": "slack:#mcs",
             "signals": {"notify": True}}
     errors, _ = mcs_setup.validate_config(base)
     assert errors == ['signals.notify: アラートは通知カードで届くため、notify.interactiveを'
@@ -329,7 +329,7 @@ def test_alerts_need_an_interactive_transport():
 def test_fact_source_refuses_when_the_semantic_validator_crashes(monkeypatch, tmp_path):
     import semantic_policy
     conf = tmp_path / "c.json"
-    conf.write_text(json.dumps({"mcs_login_id": "synthetic", "semantic": {"mode": "off"}}))
+    conf.write_text(json.dumps({"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "semantic": {"mode": "off"}}))
     before = conf.read_bytes()
     monkeypatch.setattr(mcs_setup, "CONF_PATH", str(conf))
     monkeypatch.setattr(setup_config_snapshot, "CONF_PATH", str(conf))

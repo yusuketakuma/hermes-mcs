@@ -79,7 +79,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("pharmacy", 1)]
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("pharmacy", 1)]
     again.close()
 
 
@@ -388,7 +388,8 @@ def server(tmp_path):
     path = tmp_path / "homecare.db"
     homecare_store.connect(path, REGISTRY.modules).close()
     return SimpleNamespace(server_port=8765, token="synthetic-capability", csrf="synthetic-csrf", snapshot="unused",
-                           allowed={1}, homecare=path, homecare_registry=REGISTRY, route_settings=None, tailnet_host=None)
+                           allowed={1}, homecare=path, homecare_registry=REGISTRY, route_settings=None,
+                           tailnet_host=None, cmd_int=None)
 
 
 BODY = {"values": {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]}, "actor": None}
@@ -445,48 +446,91 @@ def test_write_without_homecare_database_is_refused(server):
 TAILNET = "synthetic-mac.example-tail.ts.net"
 
 
-def resident_request(server, method, path, body=None, login="nurse@example.invalid", headers=None):
+def enroll_session(server, login="nurse@example.invalid", name="合成 薬剤師"):
+    """A redeemed staff session created straight in the ledger; returns ``(cookie_token, staff)``."""
+    import homecare_sessions
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    try:
+        row = db.execute("SELECT staff_id FROM staff WHERE tailscale_login=?", (login,)).fetchone()
+        if row is None:
+            token = homecare_sessions.issue_enrollment(db, first_admin=True)
+            session, staff = homecare_sessions.redeem(db, token, login, registry=REGISTRY, name=name)
+        else:
+            token = homecare_sessions.issue_enrollment(db, staff_id=row[0])
+            session, staff = homecare_sessions.redeem(db, token, login, registry=REGISTRY)
+    finally:
+        db.close()
+    return session, staff
+
+
+def resident_request(server, method, path, body=None, login="nurse@example.invalid", headers=None, serve_peer=True,
+                     cookie=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
-    obj.server, obj.path, obj.headers = server, path, Message()
+    obj.server, obj.path, obj.headers, obj.serve_peer = server, path, Message(), serve_peer
     data = b"" if body is None else json.dumps(body).encode()
     rows = headers if headers is not None else [
         ("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
         ("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("X-MCS-CSRF", "synthetic-csrf")]
+    if cookie is not None:
+        rows = rows + [("Cookie", f"{chat.SESSION_COOKIE}={cookie}")]
     for name, value in rows + ([(chat.IDENTITY, login)] if login else []):
         obj.headers[name] = value
     obj.rfile = BytesIO(data)
     results = []
     obj._send = lambda *args: results.append(args)
+    obj.wfile = BytesIO()
+    obj.send_response = lambda status: results.append((status,))
+    obj.send_header = lambda *a: None
+    obj.end_headers = lambda: None
     obj.do_POST() if method == "POST" else obj.do_GET()
+    if results and len(results[0]) == 1:
+        return results[0][0], obj.wfile.getvalue()
     return results[0][0], (results[0][1:] or (b"",))[0]
 
 
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     server.tailnet_host = TAILNET
-    assert resident_request(server, "GET", "/", login=None)[0] == 403  # no login: tailscale serve was bypassed
+    assert resident_request(server, "GET", "/", login=None)[0] == 403  # no login: serve did not identify anyone
+    assert resident_request(server, "GET", "/", serve_peer=False)[0] == 403  # direct Unix-socket client, not serve
+    # A Tailscale login alone — even a staff member's — never opens anything without a session cookie.
+    assert resident_request(server, "GET", "/")[1] == chat.UNREGISTERED
+    assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED
+    for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js"):
+        assert resident_request(server, "GET", path)[0] == 403
+    # Pre-authentication the session answer carries neither CSRF nor any record.
     status, data = resident_request(server, "GET", "/api/session")
-    assert status == 200 and json.loads(data)["user"] is None and json.loads(data)["resident"] is True
-    assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED  # no MCS record before staff
-    # Before the first registration the register reads as empty and only registering answers.
-    assert json.loads(resident_request(server, "GET", "/api/hc/staff")[1]) == {"items": []}
-    for path in ("/api/hc/patients", "/api/hc/days?from=2026-11-24"):  # hc reads are not first-run routes
-        assert resident_request(server, "GET", path)[1] == chat.UNREGISTERED
-    # The first registration takes the requester's own login, whatever the page sent.
-    status, data = resident_request(server, "POST", "/api/hc/staff.create", {
-        "values": {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"], "tailscale_login": "other@x"},
-        "actor": 999})
-    first = json.loads(data)["record"]
-    assert status == 200 and first["tailscale_login"] == "nurse@example.invalid" and first["admin"] == 1
-    session = json.loads(resident_request(server, "GET", "/api/session", login="NURSE@example.invalid")[1])
+    assert status == 200 and json.loads(data) == {"authenticated": False, "resident": True}
+    # The enrollment page is the one unauthenticated surface besides the redemption itself.
+    assert resident_request(server, "GET", "/enroll")[0] == 200
+    # Redemption through the HTTP path sets the cookie and registers the first administrator.
+    import homecare_sessions
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    token = homecare_sessions.issue_enrollment(db, first_admin=True)
+    db.close()
+    assert resident_request(server, "POST", "/api/hc/enroll", {"token": "wrong"}, )[0] == 403
+    status, data = resident_request(server, "POST", "/api/hc/enroll", {"token": token, "name": "合成 薬剤師"})
+    assert status == 200 and json.loads(data)["ok"] is True
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    first = db.execute("SELECT staff_id, tailscale_login, admin FROM staff").fetchone()
+    sessions = db.execute("SELECT session_hash FROM staff_sessions").fetchall()
+    db.close()
+    assert first["tailscale_login"] == "nurse@example.invalid" and first["admin"] == 1 and len(sessions) == 1
+    # A live session authenticates exactly its registered login, case-insensitively compared by Tailscale already.
+    import homecare_sessions as hs
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    cookie = hs.create_session(db, first["staff_id"], "nurse@example.invalid")
+    db.commit()
+    db.close()
+    session = json.loads(resident_request(server, "GET", "/api/session", cookie=cookie)[1])
     assert session["user"] == {"staff_id": first["staff_id"], "name": "合成 薬剤師"}
-    stranger = resident_request(server, "GET", "/", login="stranger@example.invalid")
-    assert stranger == (403, chat.UNREGISTERED)
-    assert resident_request(server, "GET", "/api/hc/days?from=2026-11-24", login="stranger@example.invalid") == (
-        403, chat.UNREGISTERED)
-    assert resident_request(server, "POST", "/api/hc/staff.create", BODY, login="stranger@example.invalid")[0] == 403
-    # The actor is the login's staff member, not the one the body names.
+    # The right login with no cookie, or the cookie under another login, is refused alike.
+    assert resident_request(server, "GET", "/")[1] == chat.UNREGISTERED
+    assert resident_request(server, "GET", "/", login="stranger@example.invalid", cookie=cookie)[1] == chat.UNREGISTERED
+    assert resident_request(server, "POST", "/api/hc/staff.create", BODY,
+                            login="stranger@example.invalid", cookie=cookie)[0] == 403
+    # The actor is the authenticated staff member, not the one the body names.
     status, data = resident_request(server, "POST", "/api/hc/patient.create", {
-        "values": {"name": "合成 花子", "phone": "000-0000-0000"}, "actor": 12345})
+        "values": {"name": "合成 花子", "phone": "000-0000-0000"}, "actor": 12345}, cookie=cookie)
     assert status == 200, data
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     assert db.execute("SELECT actor_staff_id FROM audit_events WHERE kind='patient.create'").fetchone()[0] == first["staff_id"]
@@ -499,18 +543,19 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     ([("Host", TAILNET), ("Origin", "http://127.0.0.1:8765")], "/", 403),
     ([("Host", TAILNET), (chat.IDENTITY, "nurse@example.invalid")], "/", 403),  # two logins on one request
     ([("Host", TAILNET)], "/synthetic-capability/", 403),  # no capability URL here; nothing for a non-staff login
-    ([("Host", "127.0.0.1:8765")], "/", 200)])
+    ([("Host", "127.0.0.1:8765")], "/", 403)])
 def test_resident_mode_checks_host_origin_and_one_login(server, headers, path, status):
     server.tailnet_host = TAILNET
     assert resident_request(server, "GET", path, headers=headers)[0] == status
 
 
-@pytest.mark.parametrize("kwargs", [{"homecare": None, "port": 8765}, {"port": 0}, {"port": 8765, "host": "mac.local"},
-                                    {"port": 8765, "access_log_dir": None}])
-def test_resident_mode_needs_a_ledger_a_fixed_port_a_tailnet_name_and_an_access_log(tmp_path, kwargs):
+@pytest.mark.parametrize("kwargs", [{"homecare": None}, {"socket": None}, {"host": "mac.local"},
+                                    {"access_log_dir": None}])
+def test_resident_mode_needs_a_ledger_a_private_socket_a_tailnet_name_and_an_access_log(tmp_path, kwargs):
     with pytest.raises(ValueError, match="resident mode"):
-        chat.ChatServer("unused", None, kwargs["port"], homecare=kwargs.get("homecare", tmp_path / "homecare.db"),
-                        tailnet_host=kwargs.get("host", TAILNET), access_log_dir=kwargs.get("access_log_dir", tmp_path))
+        chat.ChatServer("unused", None, 0, homecare=kwargs.get("homecare", tmp_path / "homecare.db"),
+                        tailnet_host=kwargs.get("host", TAILNET), access_log_dir=kwargs.get("access_log_dir", tmp_path),
+                        socket_path=kwargs.get("socket", tmp_path / "local-chat.sock"))
 
 
 def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_path, monkeypatch):
@@ -531,12 +576,14 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     assert resident_request(server, "GET", "/synthetic-capability/api/patients", login=None, headers=local)[0] == 200
     assert list(access_log.read(tmp_path)) == []
     server.tailnet_host = TAILNET
-    assert resident_request(server, "POST", "/api/hc/staff.create", BODY)[0] == 200
-    assert resident_request(server, "GET", "/api/patients?q=%E5%90%88%E6%88%90", login="Nurse@Example.invalid")[0] == 200
-    assert resident_request(server, "GET", "/api/timeline?project=1")[0] == 200
-    assert resident_request(server, "GET", "/api/timeline?project=2") == (400, b'{"error": "project_not_allowed"}')
-    assert resident_request(server, "GET", "/api/drugs?q=x")[0] == 200       # the catalogue holds no patient record
-    assert resident_request(server, "GET", "/api/hc/patients")[0] == 200     # ledger reads are not MCS reads
+    cookie, _staff = enroll_session(server)
+    assert resident_request(server, "GET", "/api/patients?q=%E5%90%88%E6%88%90", login="Nurse@Example.invalid",
+                            cookie=cookie)[0] == 200
+    assert resident_request(server, "GET", "/api/timeline?project=1", cookie=cookie)[0] == 200
+    assert resident_request(server, "GET", "/api/timeline?project=2", cookie=cookie) == (
+        400, b'{"error": "project_not_allowed"}')
+    assert resident_request(server, "GET", "/api/drugs?q=x", cookie=cookie)[0] == 200  # the catalogue holds no patient record
+    assert resident_request(server, "GET", "/api/hc/patients", cookie=cookie)[0] == 200  # ledger reads are not MCS reads
     seen = [{key: entry[key] for key in ("via", "actor", "op", "kind", "project_id", "patients", "outcome", "query")}
             for entry in access_log.read(tmp_path)]
     who = {"via": "local_chat", "actor": "tailscale:nurse@example.invalid", "op": "view"}
@@ -548,8 +595,9 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     assert access_log.verify(tmp_path)["ok"] is True
     # A read that cannot be recorded is withheld; the refusal of another room still answers as a refusal.
     (tmp_path / "access_log").chmod(0o755)
-    assert resident_request(server, "GET", "/api/timeline?project=1") == (503, b'{"error":"access_log_unavailable"}')
-    assert resident_request(server, "GET", "/api/timeline?project=2")[0] == 400
+    assert resident_request(server, "GET", "/api/timeline?project=1", cookie=cookie) == (
+        503, b'{"error":"access_log_unavailable"}')
+    assert resident_request(server, "GET", "/api/timeline?project=2", cookie=cookie)[0] == 400
     assert access_log.failure(tmp_path) is not None
 
 
@@ -557,7 +605,8 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
     js = (chat.ASSETS / "homecare.js").read_text()
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
-    assert '"X-MCS-CSRF"' in js and 'credentials: "omit"' in js
+    # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
+    assert '"X-MCS-CSRF"' in js and 'credentials: "same-origin"' in js and 'credentials: "omit"' not in js
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
     module_js = (chat.ASSETS / chat.FILES["pharmacy.js"][0]).read_text()
     assert "innerHTML" not in module_js and "fetch(" not in module_js, "module screens post through the core's hcPost"
@@ -961,6 +1010,111 @@ def test_an_existing_ledger_moves_to_resident_mode_after_its_administrator_adds_
                                         "values": {"tailscale_login": "admin@example.invalid"}}, op="staff.update")
     assert status == 200 and json.loads(data)["record"]["tailscale_login"] == "admin@example.invalid"
     server.tailnet_host = TAILNET
-    assert resident_request(server, "GET", "/", login="admin@example.invalid")[0] == 200
-    session = json.loads(resident_request(server, "GET", "/api/session", login="admin@example.invalid")[1])
+    # Even with the login registered, the header alone opens nothing: an enrollment is issued for
+    # the staff member and redeemed into a session, and only that session authenticates.
+    assert resident_request(server, "GET", "/", login="admin@example.invalid") == (403, chat.UNREGISTERED)
+    import homecare_sessions
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    ticket = homecare_sessions.issue_enrollment(db, staff_id=me["staff_id"])
+    db.close()
+    status, data = resident_request(server, "POST", "/api/hc/enroll", {"token": ticket}, login="admin@example.invalid")
+    assert status == 200, data
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    cookie = homecare_sessions.create_session(db, me["staff_id"], "admin@example.invalid")
+    db.commit()
+    db.close()
+    session = json.loads(resident_request(server, "GET", "/api/session", login="admin@example.invalid", cookie=cookie)[1])
     assert session["user"] == {"staff_id": me["staff_id"], "name": me["name"]}
+
+
+def _stamp_snapshot(path):
+    """A minimal published snapshot: one full post of patient 1, observed without any own stamp."""
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE messages (message_id INTEGER PRIMARY KEY, project_id INTEGER, "
+               "content_hash TEXT, body_state TEXT)")
+    db.execute("CREATE TABLE patients (project_id INTEGER PRIMARY KEY, is_archived INTEGER)")
+    db.execute("CREATE TABLE message_metadata (message_id INTEGER, source TEXT, content TEXT, "
+               "checked_at REAL, last_error TEXT)")
+    db.execute("INSERT INTO messages VALUES (100, 1, ?, 'full')", ("ab" * 32,))
+    db.execute("INSERT INTO patients VALUES (1, 0)")
+    observed = json.dumps({"reactions": {"value": [{"type": "viewed", "count": 2, "self_reacted": False}],
+                                         "observed_at": 1700000000.0}})
+    db.execute("INSERT INTO message_metadata VALUES (100, 'capture', ?, 1700000000.0, NULL)", (observed,))
+    db.commit()
+    db.close()
+
+
+def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, tmp_path, monkeypatch):
+    import mcs_util
+    snapshot = tmp_path / "ledger-snapshot.db"
+    _stamp_snapshot(snapshot)
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    server.snapshot = snapshot
+    server.cmd_int = intake
+    server.allowed = None
+    server.access_log_dir = tmp_path
+    server.tailnet_host = TAILNET
+    cookie, staff = enroll_session(server)
+    cfg = {"mcs_account_user_id": 77, "stamps": {"enabled": True, "operators": [f"homecare:{staff['staff_id']}"]}}
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps(cfg))
+    monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+    # No session, bad CSRF, or an operator outside stamps.operators never queues anything.
+    assert resident_request(server, "POST", "/api/hc/stamp", body)[0] == 403
+    bad_csrf = [("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
+                ("Content-Type", "application/json"), ("Content-Length", str(len(json.dumps(body).encode()))),
+                ("X-MCS-CSRF", "wrong")]
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie, headers=bad_csrf)[0] == 403
+    cfg["stamps"]["operators"] = ["homecare:999"]
+    conf.write_text(json.dumps(cfg))
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 403
+    cfg["stamps"]["operators"] = [f"homecare:{staff['staff_id']}"]
+    conf.write_text(json.dumps(cfg))
+    # Extra browser-supplied fields — the actor above all — are refused, never trusted.
+    assert resident_request(server, "POST", "/api/hc/stamp", {**body, "actor": "homecare:1"},
+                            cookie=cookie)[0] == 400
+    assert resident_request(server, "POST", "/api/hc/stamp", {**body, "project_id": 2}, cookie=cookie)[0] == 400
+    assert resident_request(server, "POST", "/api/hc/stamp", {**body, "reason": "  "}, cookie=cookie)[0] == 400
+    # A valid operation queues exactly one validated local command in the explicit intake.
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 200, data
+    answer = json.loads(data)
+    assert answer["outcome"] == "queued"  # never "sent" — the wire result is the ledger's receipt
+    published = list(intake.iterdir())
+    assert len(published) == 1
+    req = json.loads(published[0].read_text())
+    assert req["cmd"] == "ops.mcs_reaction_local" and req["actor"] == f"homecare:{staff['staff_id']}"
+    assert req["mcs_user_id"] == 77 and req["source_hash"] == "ab" * 32
+    assert req["expected_own"] == {"type": None, "observed_at": 1700000000.0}
+    assert req["reaction_type"] == "accepted" and req["reason"] == "確認しました"
+    assert published[0].name == req["command_id"] + ".json"
+    # A cancel against no observed own stamp never reaches the intake.
+    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消"}
+    assert resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)[0] == 400
+    # An unwritable intake answers unavailable rather than pretending.
+    server.cmd_int = tmp_path / "missing"
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+
+
+def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path):
+    import uuid
+    server.tailnet_host = TAILNET
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    results = tmp_path / "cmd_results"
+    results.mkdir()
+    server.cmd_int = intake
+    cookie, _staff = enroll_session(server)
+    command_id = str(uuid.uuid4())
+    # nothing published yet: the operation still waits for its drain
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert status == 200 and json.loads(data)["state"] == "queued"
+    for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown")):
+        (results / (command_id + ".json")).write_text(json.dumps({"stamp_state": outcome, "error": "x"}))
+        status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+        assert json.loads(data)["state"] == expected
+    # a malformed id never reaches the filesystem, and there is no path traversal
+    assert resident_request(server, "GET", "/api/hc/stamp-status?id=../secret", cookie=cookie)[0] == 400
+    assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403

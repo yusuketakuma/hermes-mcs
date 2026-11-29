@@ -10,6 +10,7 @@ import pytest
 
 import release_auto_locks as locks
 import writer_lock
+import adapters.sdc.storage as storage
 from adapters.sdc.storage import Store
 
 
@@ -73,6 +74,25 @@ def test_monitor_root_required_for_m(roots):
         with native.acquire_locks(('M',)):
             pass
     assert error.value.code == 'LOCK_UNAVAILABLE:M'
+
+
+def test_unavailable_monitor_does_not_open_control_store(roots, monkeypatch):
+    opened = []
+    real_store = storage.Store
+
+    def counting_store(root):
+        opened.append(root)
+        return real_store(root)
+
+    monkeypatch.setattr(storage, 'Store', counting_store)
+    native = locks.NativeLocks(
+        control_root=str(roots['control']), monitor_root=None,
+        data_dir=str(roots['data']), edit_lock=lambda: _fake_edit())
+    with pytest.raises(locks.LockAcquireError) as error:
+        with native.acquire_locks(('G', 'M')):
+            pass
+    assert error.value.code == 'LOCK_UNAVAILABLE:M'
+    assert opened == []
 
 
 def test_u_contention_releases_partial(roots):

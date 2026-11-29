@@ -883,7 +883,7 @@ def _edit_lock_at(root, expected):
 SETTINGS_ORIGINS = frozenset({
     "unattributed", "cloud_llm_budget", "cloud_llm_providers", "provider_dialog", "settings",
     "remote_access", "jev_model", "setup_init", "setup_slack_channels", "setup_fact_source",
-    "setup_features", "update_migration", "install_bootstrap", "install_runtime"})
+    "setup_features", "setup_browser", "update_migration", "install_bootstrap", "install_runtime"})
 CHANGE_RECORD = "change.json"
 CHANGE_RECORDS_MAX = 1000
 _CHANGE_RECORD_MAX_BYTES = 64 * 1024

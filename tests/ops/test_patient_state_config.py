@@ -3,7 +3,7 @@ import pytest
 
 import mcs_setup
 
-BASE = {"mcs_login_id": "synthetic", "notify_target": "slack:#synthetic"}
+BASE = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic"}
 
 
 @pytest.mark.parametrize("block", [{}, {"patient_state_context": False}, {"patient_state_context": True}])

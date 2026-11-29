@@ -43,7 +43,7 @@ def _paid(ledger, monkeypatch, mid=1, *, result=True):
                           "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result') AND message_id=?", (mid,))
 
 
-def _approved(ledger, monkeypatch, mid=1, body=None):
+def _approved(ledger, monkeypatch, mid=1, body=None, before_paid=None):
     if body is None:
         old(ledger, mid)
     else:
@@ -51,6 +51,8 @@ def _approved(ledger, monkeypatch, mid=1, body=None):
         ledger.save_messages([_message(mid, body)])
         ledger.artifact_add(worker.KIND, "{}", project_id=1, message_id=mid,
             meta={"hash": _hash(ledger, mid), "extract_version": worker.EXTRACT_VERSION - 1})
+    if before_paid is not None:
+        before_paid()
     _paid(ledger, monkeypatch, mid)
     plan = local_rebuild.preview(ledger)['plan']
     assert [unit['message_id'] for unit in plan['units']] == [mid]

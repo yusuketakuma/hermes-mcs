@@ -183,7 +183,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="067f8f58a6f47fe13895a6d98d4259592fcc5b6f97e600dadfa6898fe6181288"
+INSTALL_RUNTIME_SHA256="631c2021b9575de3b232af6cb7dcb4385656b0cf9c78b0a22a94f68d74d31f98"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -793,6 +793,7 @@ VENV_PY="$VENV/bin/python"
 if [ "$RUNTIME_MODE" = standalone ]; then VENV_PY="$VENV/bin/python3"; fi
 VENV_HERMES="$VENV/bin/hermes"
 PIP_MARK="$VENV/.mcs-pip-incomplete"
+VENV_INSTALL_MARK="$HERMES_HOME/.hermes-agent.venv-install-in-progress"
 HERMES_BIN_DIR="$HOME/.local/bin"
 SHIM="$HERMES_BIN_DIR/hermes"
 MCS_SHIM="$HERMES_BIN_DIR/mcs"
@@ -1257,7 +1258,10 @@ pf_ng() {
     printf '  要対処  %s\n        対処: %s\n' "$1" "$2"; PF_NG=$((PF_NG + 1))
 }
 pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
-    if curl -sSfIL -m 10 -o /dev/null "$2" >/dev/null 2>&1; then
+    # In install mode an unneeded destination is never probed: a model that is
+    # already present or externally owned must not cause any network access.
+    if [ "$3" -ne 1 ] && [ "$MODE" = install ]; then return 0; fi
+    if curl -sSfI --max-redirs 0 --noproxy '*' -m 10 "$2" >/dev/null 2>&1; then
         pf_ok "通信: $1 に接続できました"
     elif [ "$3" -eq 1 ]; then
         pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -I $2"
@@ -1338,7 +1342,9 @@ preflight() {
     # Binary KiB end to end: present files cost nothing and a .part only its
     # remainder, so a resumed or partial model is not charged twice.
     _need_kb=$((6 * 1024 * 1024))
-    if [ "$SKIP_LLM" -eq 0 ]; then
+    if [ "$SKIP_LLM" -eq 0 ] && [ -z "$MODEL_SHA256_OVERRIDE" ]; then
+        # With a checksum override the runtime budgets per file instead of the
+        # whole set (test/verification path); mirror that here.
         _need_kb=$((_need_kb + ($(model_missing_bytes) + 1023) / 1024))
     fi
     _need_gb=$(((_need_kb + 1048575) / 1048576))
@@ -1358,13 +1364,22 @@ preflight() {
 
     _venv_established=0
     if [ -e "$MCS_DATA/ledger.db" ] || [ -e "$MCS_DATA/service_manifest.json" ]; then _venv_established=1; fi
+    if [ -n "${MCS_UPDATE_RUN_LOCK_FD:-}" ] || [ -n "${MCS_UPDATE_RUNTIME_BACKUP:-}" ] || [ -n "${MCS_UPDATE_REINSTALL:-}" ]; then
+        # The updater's approved Python migration rebuilds the environment in
+        # stage 2 under its own strict checks; blocking it here would wedge it.
+        _venv_established=0
+    fi
     if [ "$RUNTIME_MODE" = standalone ]; then
         pf_info "MCS 単独接続の実行環境: ${VENV}（Hermes は不要です）"
         if { [ -e "$VENV" ] || [ -L "$VENV" ]; } && ! py_ok "$VENV_PY" 14 15 && [ "$_venv_established" -eq 1 ]; then
             pf_ng "導入済みの実行環境で Python 3.14 を使用できません（段階2では作り直しません）" \
                 "動作する旧版の Python はリリースの更新手順で移行してください。$(venv_unusable_hint)"
         fi
-        pf_net pypi.org https://pypi.org 1
+        _need_pypi=1
+        if py_ok "$VENV_PY" 14 15 && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null; then
+            _need_pypi=0
+        fi
+        pf_net pypi.org https://pypi.org "$_need_pypi"
     else
     if command -v hermes >/dev/null 2>&1; then pf_info "Hermes コマンド: $(command -v hermes)"
     else pf_info "Hermes コマンドは未導入です。段階2で $SHIM を作成します"; fi
@@ -1376,7 +1391,11 @@ preflight() {
         elif [ "$_h" = "$HERMES_PIN" ]; then pf_ok "Hermes は検証済みの固定版です"
         else pf_warn "Hermes は $_h です。検証済み固定版 $HERMES_PIN と異なります（現状を保持します）" "版の変更はリリースの更新手順（更新ツール）で行ってください。手作業で checkout すると依存関係が更新されません"; fi
     elif [ -e "$HERMES_DIR" ]; then
-        pf_ng "$HERMES_DIR は存在しますが Git で取得したフォルダではありません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
+        if [ -d "$HERMES_DIR" ] && [ ! -L "$HERMES_DIR" ] && [ -z "$(ls -A "$HERMES_DIR" 2>/dev/null)" ]; then
+            pf_info "$HERMES_DIR は空です。段階2で固定版を取得します"
+        else
+            pf_ng "$HERMES_DIR は存在しますが Git で取得したフォルダではありません" "mv $(shell_quote "$HERMES_DIR") $(shell_quote "$HERMES_DIR.bak")"
+        fi
     else pf_info "Hermes は未取得です。段階2で $HERMES_PIN を取得します"; fi
     if py_ok "$VENV_PY" 14 15; then pf_ok "Hermes 用 Python: $VENV_PY"
     elif { [ -e "$VENV" ] || [ -L "$VENV" ]; } && [ "$_venv_established" -eq 1 ]; then
@@ -1416,11 +1435,22 @@ preflight() {
     if llm_serving; then
         pf_ok "ポート8080: OpenAI 互換サーバーの応答を確認しました"
     elif command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then
-        if [ "$SKIP_LLM" -eq 1 ]; then
-            pf_warn "ポート8080は使用中ですが /v1/models の応答がありません" ""
-        else
-            pf_ng "ポート8080が AI サーバー以外の処理に使用されています" "lsof -nP -iTCP:8080 -sTCP:LISTEN   # 使用中の処理を確認して停止するか --no-llm を指定してください"
-        fi
+        # Our own llama-server holds the port while it loads the model — a
+        # rerun in that window must not mistake it for a foreign process. The
+        # proof is the launch command referencing this install's model path:
+        # a foreign llama-server never does, and stays a hard error.
+        _port_pid="$(lsof -nP -iTCP:8080 -sTCP:LISTEN -t 2>/dev/null | head -1)"
+        _port_cmd="$(ps -p "${_port_pid:-0}" -o command= 2>/dev/null)"
+        case "$_port_cmd" in
+        *llama-server*"$MODEL_DIR"*)
+            pf_warn "ポート8080: MCS の AI サーバーが起動中です（モデル読込み完了を段階4で確認します）" "" ;;
+        *)
+            if [ "$SKIP_LLM" -eq 1 ]; then
+                pf_warn "ポート8080は使用中ですが /v1/models の応答がありません" ""
+            else
+                pf_ng "ポート8080が AI サーバー以外の処理に使用されています" "lsof -nP -iTCP:8080 -sTCP:LISTEN   # 使用中の処理を確認して停止するか --no-llm を指定してください"
+            fi ;;
+        esac
     elif [ "$SKIP_LLM" -eq 1 ]; then
         pf_warn "ポート8080の応答がありません。--no-llm の場合はご自身のサーバーを 127.0.0.1:8080 で起動してください" ""
     else pf_ok "ポート8080は使用できます（段階4で AI サーバーを起動します）"; fi
@@ -1538,6 +1568,12 @@ if recovery_wanted; then
         # A fresh Mac gets Python from stage 1; stage 6 checks the recovery runtime then.
         warn "Python 3.14 は未導入です。復旧用 Python は段階6で確認します"
     fi
+fi
+
+preflight
+if [ "$PF_NG" -ne 0 ]; then
+    printf 'エラー: 事前確認で導入を妨げる問題が %s 件見つかりました。上の対処を解消してから再実行してください。設定やファイルは変更していません。\n' "$PF_NG" >&2
+    exit 1
 fi
 
 if [ -t 0 ] && [ -t 1 ]; then

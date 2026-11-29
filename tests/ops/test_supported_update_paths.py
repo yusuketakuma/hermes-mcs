@@ -243,6 +243,15 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
     return objects, source, config, calls, Installer
 
 
+
+def test_v12x_release_source_trees_have_reviewed_migration_witnesses():
+    """The immutable witness values admitted for direct v1.2.x upgrades are
+    pinned here so removing one silently reintroduces the v1.2.x refusal."""
+    assert {
+        "aef789c0e66537cf304ea4f2a0a03853472173d643505dbf98915fe659f6e474",  # v1.2.0
+        "6e9dd5042141f9000defed104e52089a2694eae68f2271ee58a59fd0a2cfbfe8",  # v1.2.1
+    }.issubset(update_lifecycle_context._PROVIDER_PRIOR_SOURCE_WITNESSES)
+
 def test_manifest_preserves_exact_historical_26_and_supported_sources():
     historical = {(p["source"], p["target"], p["runtime"])
                   for p in MANIFEST["historical_paths"]}

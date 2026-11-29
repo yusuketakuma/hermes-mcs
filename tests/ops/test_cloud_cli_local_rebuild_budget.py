@@ -1,5 +1,5 @@
 """The local-rebuild dry run at production scale through the CLI's bounded reader: the month tally
-gets its own finite budget once, candidates and history keep the shared one, the bundle stops at
+gets its own finite budget once, the larger history scan gets its own finite budget, the bundle stops at
 its limit, and the approval re-proves everything in its own transaction (fully synthetic)."""
 import argparse
 import json
@@ -154,12 +154,12 @@ def test_the_tally_phase_over_its_own_budget_stops_at_tally_and_leaves_everythin
     assert report['eligible'] == 0 and report['excluded']['unverified'] == report['candidates']
 
 
-def test_the_history_phase_keeps_the_shared_budget(scaled, tmp_path, capsys, monkeypatch):
-    """The tally's own budget is never borrowed: history over the shared byte budget stops there."""
-    monkeypatch.setattr(cloud_cli, 'READ_BYTES', 200 * 1024)            # candidates fit, history does not
+def test_the_history_phase_keeps_its_own_finite_budget(scaled, tmp_path, capsys, monkeypatch):
+    """The tally's budget is never borrowed: history over its own byte budget stops there."""
+    monkeypatch.setattr(cloud_cli, 'REBUILD_HISTORY_READ_BYTES', 200 * 1024)  # candidates fit, history does not
     rc, report, plan = _plan(capsys, tmp_path)
     assert report['state'] == 'partial' and report['stopped_at'] == 'history'
-    assert report['stop_reason'] == 'observation_budget_exceeded' and report['eligible'] < 20
+    assert report['stop_reason'] == 'local_rebuild_history_budget_exceeded' and report['eligible'] < 20
     assert rc == 1 and plan is None                                    # a partial read offers no bundle
 
 

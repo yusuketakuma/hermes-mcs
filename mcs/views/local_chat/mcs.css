@@ -212,3 +212,9 @@ body[data-mode="mcs"] .panel-view { max-width: 920px; }
   main#timeline-panel { padding-top: 8px; }
   .post { gap: 8px; margin: 0 -6px; padding: 6px; }
 }
+.stamp-controls { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.stamp-button { font-size: 0.85em; padding: 2px 8px; border: 1px solid #999; border-radius: 10px; background: #fff; cursor: pointer; }
+.stamp-button:disabled { opacity: 0.5; cursor: default; }
+.stamp-cancel { color: #a33; }
+.stamp-status { font-size: 0.85em; margin-left: 6px; color: #555; }
+.stamp-unavailable { font-size: 0.85em; color: #777; }

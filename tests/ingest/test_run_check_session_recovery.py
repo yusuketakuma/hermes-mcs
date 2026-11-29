@@ -563,3 +563,21 @@ def test_relogin_journal_omits_absent_facts(tmp_path):
         {"stage": "unread", "error": "session_expired(status=403)",
          "state": "ok"}]
     db.close()
+
+
+def test_relogin_on_a_mismatched_account_never_announces_recovery(tmp_path, monkeypatch):
+    """A relogin landing on the wrong account is a stop, not a recovery."""
+    import mcs_account
+    db = _ledger(tmp_path)
+    sent = []
+    monkeypatch.setattr(collection_stages, "_alert_session_recovered",
+                        lambda *a, **k: sent.append(True))
+    adapter = SimpleNamespace(auto_login=lambda **k: "ok")
+    monkeypatch.setattr(mcs_account, "session_account_ok", lambda a, c: False)
+    result = {"errors": [], "run_id": 1}
+    state = collection_stages.attempt_relogin(
+        adapter, db, result, "unread", mcs_contract.SessionExpired(status=403))
+    assert state == "account_mismatch"
+    assert result["account_mismatch"] is True and "account_mismatch" in result["errors"]
+    assert sent == []
+    db.close()

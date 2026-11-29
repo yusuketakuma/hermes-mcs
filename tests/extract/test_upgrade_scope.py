@@ -16,7 +16,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from mcs_queries import EXTRACT_FEEDBACK_KIND, V4_PROJECTION_KIND
 from semantic_projection import PROJECTION_VERSION
 
-BASE = {"mcs_login_id": "synthetic", "notify_target": "slack:#synthetic"}
+BASE = {"mcs_login_id": "synthetic", "notify_target": "slack:#synthetic", "mcs_account_user_id": 77}
 INVALID = [{}, {"project_ids": []}, {"project_ids": [0]}, {"project_ids": [-1]}, {"project_ids": ["1"]},
            {"project_ids": [1, 1]}, {"project_ids": [True]}, {"project_ids": [1], "extra": 1},
            {"projects": [1]}, "ALL", "None", "", True, False, 1, 0, None, [], [1]]

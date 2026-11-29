@@ -20,6 +20,22 @@ def test_llama_stage_when_models_endpoint_unanswered(tmp_path):
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 1
 
 
+def test_llama_start_requires_a_nonempty_model_list_and_rerun_rechecks_it(tmp_path):
+    """Empty /v1/models is not a successful start, and the loaded rerun checks again."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_LLM_NO_AUTO_SERVE": "1", "STUB_LLM_SERVING": "1",
+           "STUB_MODEL_RESPONSE": '{"data":[]}', "MCS_INSTALL_LLM_WAIT_SECONDS": "1"}
+    r = _run(env, hermes_home)
+    assert r.returncode == 1
+    assert "モデル一覧を確認できません" in r.stderr
+    assert "AI サーバーの常駐サービスを起動しました" not in r.stderr
+    env["STUB_MODEL_RESPONSE"] = '{"data":[{"id":"synthetic-model"}]}'
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert "AI サーバーは起動済みで、起動設定にも変更はありません" in r.stdout
+    assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 1
+
+
 @pytest.mark.parametrize(("mem_gib", "chip", "filename", "model_name"), [
     (16, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
     (32, "Apple M4", "Qwen3.8-27B-UD-Q4_K_M.gguf", "Qwen3.8-27B"),
@@ -138,6 +154,9 @@ def test_llama_plist_change_reloads_only_when_not_serving(tmp_path):
     assert _run(env, hermes_home).returncode == 0
     plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
     plist.write_text(plist.read_text().replace("49152", "4096"))
+    # A successful first bootstrap leaves the fixture serving; clear only that
+    # endpoint state so this case exercises a loaded but non-serving agent.
+    (stub_root / "state" / "llm-serving").unlink()
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 2
@@ -152,6 +171,9 @@ def test_llama_plist_change_reloads_only_when_not_serving(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "まだ反映されていません" in r.stderr and "起動設定にも変更はありません" not in r.stdout
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 2
+    # The deferred reload case ends with the fixture serving again; make the
+    # endpoint stop answering before expecting the bootout/bootstrap path.
+    (stub_root / "state" / "llm-serving").unlink()
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 3
@@ -182,8 +204,11 @@ def test_model_download_stops_before_filling_the_volume(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path)
     r = _run({**env, "STUB_DF_KB": "1000"}, hermes_home)
     assert r.returncode == 1
-    assert "空き容量が不足" in r.stderr
-    assert not [c for c in _calls(stub_root) if c.startswith("curl") and " -o " in c]
+    # install-time preflight stops even earlier than the model stage
+    assert "必要容量" in r.stdout
+    # only read-only HEAD probes (-o /dev/null) ran; no download started
+    assert not [c for c in _calls(stub_root)
+                if c.startswith("curl") and " -o " in c and "-o /dev/null" not in c]
     assert not (hermes_home / "models" / "Qwen3.5-9B-Q4_K_M.gguf.part").exists()
 
 
@@ -390,13 +415,14 @@ def test_model_resume_uses_only_final_http_content_length_and_never_overestimate
     part = models / "Qwen3.5-9B-Q4_K_M.gguf.part"
     part.write_bytes(b"p" * 2048)
 
-    # Redirect has Content-Length: 120, final 200 has none -> falls back to 6 GiB + 1 GiB,
-    # so 2 GB free (~2097152 KB) must stop before starting curl -o.
+    # Redirect has Content-Length: 120, final 200 has none -> falls back to 6 GiB + 1 GiB.
+    # 6800000 KiB passes the preflight baseline but not the runtime budget, so the
+    # runtime must stop before starting curl -o.
     redirect_missing_final = (
         "HTTP/1.1 302 Found\\r\\nContent-Length: 120\\r\\n\\r\\n"
         "HTTP/2 200\\r\\nServer: synthetic\\r\\n\\r\\n"
     )
-    r_missing = _run({**env, "STUB_DF_KB": "2097152",
+    r_missing = _run({**env, "STUB_DF_KB": "6800000",
                       "STUB_MODEL_HEAD_RAW": redirect_missing_final},
                      hermes_home, "--no-brew", "--no-plugin", "--no-services", "--no-recovery")
     assert r_missing.returncode == 1
@@ -405,7 +431,7 @@ def test_model_resume_uses_only_final_http_content_length_and_never_overestimate
 
     # Final 200 Content-Length smaller than .part (512 < 2048) -> must not go negative.
     smaller_final = "HTTP/2 200\\r\\nContent-Length: 512\\r\\n\\r\\n"
-    r_smaller = _run({**env, "STUB_DF_KB": "2097152",
+    r_smaller = _run({**env, "STUB_DF_KB": "6800000",
                       "STUB_MODEL_HEAD_RAW": smaller_final},
                      hermes_home, "--no-brew", "--no-plugin", "--no-services", "--no-recovery")
     assert r_smaller.returncode == 1
@@ -417,7 +443,7 @@ def test_model_resume_uses_only_final_http_content_length_and_never_overestimate
         "HTTP/1.1 302 Found\\r\\nContent-Length: 120\\r\\n\\r\\n"
         f"HTTP/2 200\\r\\nContent-Length: {part.stat().st_size}\\r\\n\\r\\n"
     )
-    r_ok = _run({**env, "STUB_DF_KB": "2097152",
+    r_ok = _run({**env, "STUB_DF_KB": "6800000",
                  "STUB_MODEL_HEAD_RAW": exact_final,
                  "MCS_MODEL_SHA256": hashlib.sha256(b"p" * 2048).hexdigest()},
                 hermes_home, "--no-brew", "--no-plugin", "--no-services", "--no-recovery")

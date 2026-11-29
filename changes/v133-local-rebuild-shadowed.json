@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "承認済みローカル再構築が保持済み投稿で進まない問題を修正",
+  "summary": "semantic v4の投影やprotected-loss保持がすでにある投稿でも、人が承認したcloud応答欠落のローカル再構築は既定で抽出対象になり、ローカル処理を保存できるようになりました。承認のない通常のlegacy抽出は従来どおり停止し、QC・人レビューによる保持は承認済み再構築でも迂回しません。",
+  "upgrade": "追加操作は不要です。次回の抽出常駐処理から適用されます。",
+  "details": [
+    "承認済み再構築の候補確認・抽出選択・context作成・保存の各gateだけが、明示承認を通常のv4投影およびprotected-loss保持による停止から区別します。",
+    "protected-loss保持を迂回する場合も、既存の保護対象引継ぎと原文照合は維持されます。再構築が再度protected-loss保持に終わったときは、その承認による再試行を終端し、無限loopを作りません。",
+    "再構築は従来どおりローカル推論だけを使い、cloud送信・予約・会計変更を行いません。v4投影は変更せず、読取りの優先順位も変えません。"
+  ],
+  "refs": ["mcs/extract/llm/extract_llm_qc.py", "mcs/extract/llm/extract_llm_selection.py", "mcs/extract/llm/extraction_context.py", "mcs/extract/llm/extract_llm_source_contract.py", "mcs/extract/llm/extract_llm_store.py"]
+}

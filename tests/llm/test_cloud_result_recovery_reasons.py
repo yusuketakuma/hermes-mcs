@@ -74,7 +74,6 @@ def _damage(ledger, damage):
     ('missing_discarded', 'cloud_result_discarded'),
     ('duplicate', 'cloud_receipt_invalid'),
     ('discarded', 'cloud_result_discarded'),
-    ('unsettled', 'cloud_result_unsettled'),
     ('binding_mismatch', 'cloud_receipt_invalid'),
     ('answerless_body', 'cloud_answer_unresolved'),
     ('hash_mismatch', 'cloud_answer_invalid')])
@@ -92,6 +91,60 @@ def test_reachable_failure_refuses_with_a_fixed_reason(paid, capsys, damage, rea
         assert len(calls) == 1 and _history(ledger) == before
     assert _events(capsys) == [{"event": "cloud_history_read_error", "phase": "recover_response",
                               "error_category": "value_error", "error_reason": reason}]
+
+
+def test_answerless_transport_failure_reaches_the_bounded_resend_guard(paid, capsys):
+    path, _cfg, calls, locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        _damage(ledger, 'unsettled')
+        assert _recover(ledger) is None
+        with legacy_cloud_routes():
+            retry = _ask(unit(ledger, owner='restart'))
+        assert retry['text'] == '{"synthetic":"answer"}' and 'reused_response' not in retry
+        assert len(calls) == len(locks) == 2
+    assert _events(capsys) == []
+
+
+def test_fresh_missing_result_stays_closed(paid):
+    path, _cfg, _calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        _damage(ledger, 'missing')
+        with pytest.raises(ValueError, match='^cloud_result_missing$'):
+            _recover(ledger)
+
+
+def test_stale_missing_result_still_stays_closed(paid):
+    """Past the send timeout and recovery margin a missing result is still an unknown
+    outcome: recovery refuses it exactly like a fresh one, and only the caller's
+    local-replacement path (the supersede guard) may end the wait."""
+    path, _cfg, _calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        _damage(ledger, 'missing')
+        reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
+        stale = time.time() - reservation['timeout_seconds'] - cloud_policy.RESULT_STALE_MARGIN_S - 1
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve'", (stale,))
+        with pytest.raises(ValueError, match='^cloud_result_missing$'):
+            _recover(ledger)
+
+
+def test_answerless_transport_failure_outside_5xx_stays_unsettled(paid):
+    path, _cfg, _calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger))
+        _damage(ledger, 'unsettled')
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.http_class','http_400') "
+                              "WHERE kind='cloud_usage_result'")
+        with pytest.raises(ValueError, match='^cloud_result_unsettled$'):
+            _recover(ledger)
 
 
 def test_saved_answer_recovers_without_new_send(paid):

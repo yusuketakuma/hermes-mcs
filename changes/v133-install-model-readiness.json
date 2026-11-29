@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "AIサーバー起動判定をモデル一覧の確認に統一",
+  "summary": "install.sh は AI サーバーの登録・再起動後と、すでに起動済みの再実行時に、/v1/models が空でないモデル一覧を返すまで待つようになりました。応答がない場合や空の一覧だけの場合は「起動しました」と表示せず、原因の確認を求めて停止します。",
+  "upgrade": "追加操作は不要です。次回の install.sh 実行から適用されます。起動に時間がかかる環境では従来より待機時間が増えることがあります。",
+  "details": [
+    "起動直後・設定変更後・起動済みの再実行で、preflight と同じ llm_serving 判定を使います。",
+    "既定の待機上限は300秒です。運用上必要な場合だけ MCS_INSTALL_LLM_WAIT_SECONDS で秒数を指定できます。"
+  ],
+  "refs": ["deployment/install/runtime.sh", "install.sh"]
+}

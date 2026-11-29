@@ -538,5 +538,8 @@ def validate_ops(req: dict, common: set[str]) -> str | None:
     if req.get("cmd") == "ops.mcs_reaction":
         from stamp_write import validate_operation
         return validate_operation(req, base)
+    if req.get("cmd") == "ops.mcs_reaction_local":
+        from stamp_write import validate_local_operation
+        return validate_local_operation(req, base)
     handler = _OPS_VALIDATORS.get(req.get("cmd"))
     return handler(req, base) if handler else "unknown_ops_cmd"

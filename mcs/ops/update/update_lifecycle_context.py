@@ -370,6 +370,10 @@ _PROVIDER_PRIOR_SOURCE_WITNESSES = frozenset({
     # Reviewed B efd6df5a and C 567de1e3 runtime source trees.
     "2616bf572075f76f5953c71f8a750a67985fe893a21f3be091954c6f59f97cf7",
     "705b87543410be322a4ca1ce0ec0dfa22190a78febc125fc252198147527a232",
+    # Reviewed v1.2.x release runtime source trees. Both already carry the
+    # split-settings reader whose legacy layout the target migration consumes.
+    "aef789c0e66537cf304ea4f2a0a03853472173d643505dbf98915fe659f6e474",  # v1.2.0
+    "6e9dd5042141f9000defed104e52089a2694eae68f2271ee58a59fd0a2cfbfe8",  # v1.2.1
 })
 
 

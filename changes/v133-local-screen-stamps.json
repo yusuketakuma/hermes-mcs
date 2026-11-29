@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "常駐画面からスタンプを送信できる",
+  "summary": "Tailscale 経由の常駐画面で、有効な職員セッションを持つ操作者が投稿へスタンプを送れるようになりました。送信者はセッションの職員に固定され、根拠（投稿ハッシュと自分のスタンプ観測）はサーバーがスナップショットから読み取ります。画面には送信済みではなく受理状態が表示され、結果は送信確認済み・結果不明・拒否で区別されます。",
+  "upgrade": "stamps.operators に homecare:職員ID 形式で操作者を登録し、mcs_account_user_id を設定してください。常駐画面の起動引数は remote_access の設定から自動で渡されます。",
+  "details": [
+    "ブラウザは対象・操作・理由だけを送り、操作者と証拠はサーバー側で確定する。",
+    "コマンドは ops.mcs_reaction_local として検証され data/cmd_int に登録され、実行時に live 台帳を再検査する。",
+    "取り消しは自分のスタンプが観測されている場合だけ送信できる。",
+    "コマンド取込みが使えない場合、画面のスタンプ操作は理由つきで無効になる。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/stamps/stamp_write.py",
+    "mcs/views/local_chat/app.js"
+  ]
+}

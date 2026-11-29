@@ -445,7 +445,8 @@ def run(out_dir: Path, snapshot: Path) -> dict:
         sig_res = mcs_signals.current_open(view.db, limit=200, excluded_project_ids=lost_pids)
         if sig_res.get("errors"):
             raise ValueError("signal_state_invalid")
-        model = read_model.read_model(view.db, scope="aggregate")
+        model = read_model.read_model(view.db, scope="aggregate",
+                                      excluded_project_ids=lost_pids)
         _write(out_dir, "meta.md", _meta_md(view, excluded=len(lost_pids)))
         _write(out_dir, "health.md", _health_md(view))
         stats_results = {
