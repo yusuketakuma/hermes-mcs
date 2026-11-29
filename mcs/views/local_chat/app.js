@@ -539,7 +539,7 @@ async function sendLocalStamp(row, op, kind, label, button) {
 
 async function pollStampStatus(commandId, status, attempt) {
   if (!commandId || attempt > 5) {
-    if (attempt > 5) status.textContent = "結果不明（更新で最新の状態を確認してください）";
+    if (attempt > 5) status.textContent = "結果不明（この送信結果の確認は終了しました。投稿のスタンプ状態は更新で確認できます）";
     return;
   }
   try {
