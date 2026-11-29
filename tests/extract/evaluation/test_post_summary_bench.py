@@ -1,11 +1,15 @@
 """Synthetic 15-domain post-summary benchmark contracts."""
 import copy
+import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
-import post_summary_bench as bench
+_SPEC = importlib.util.spec_from_file_location(
+    "post_summary_bench", Path(__file__).resolve().parents[3] / "evaluation" / "post_summary_bench.py")
+bench = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(bench)
 
 CASES_PATH = Path('evaluation/post_summary_cases.json')
 
@@ -54,7 +58,7 @@ def test_perfect_outputs_have_full_recall_by_domain_and_directness():
     rows = cases()
     scored = bench.score_stage(rows, perfect_outputs(rows), 'extraction')
     aggregate = scored['aggregate']
-    assert (aggregate['tp'], aggregate['fp'], aggregate['fn']) == (36, 0, 0)
+    assert (aggregate['tp'], aggregate['fp'], aggregate['fn']) == (37, 0, 0)
     assert aggregate['precision'] == aggregate['recall'] == 1.0
     assert len(aggregate['by_domain']) == len(bench.DOMAINS)
     assert aggregate['by_directness']['direct']['recall'] == 1.0
@@ -121,10 +125,54 @@ def test_invalid_output_claim_is_reported_without_crashes_or_false_tp():
 def test_stage_report_scores_extraction_validation_and_display_apart():
     rows = cases()[:3]
     outputs = perfect_outputs(rows)
-    report = {'stages': {'extraction': outputs, 'validation': outputs, 'display': outputs}}
+    display_outputs = {case['id']: [claim for claim in claims if 'summary' in claim['surfaces']]
+                       for case, claims in ((row, outputs[row['id']]) for row in rows)}
+    report = {'stages': {'extraction': outputs, 'validation': outputs, 'display': display_outputs}}
     scored = bench.score_report(rows, report)
     assert set(scored) == {'extraction', 'validation', 'display'}
     assert all(scored[stage]['aggregate']['recall'] == 1.0 for stage in scored)
+
+
+def test_evidence_must_be_grounded_and_overlapping_in_the_same_reference():
+    case = one_case('ps-vitals-measurement')
+    actual = copy.deepcopy(case['claims'])
+    unrelated = case['body'][:5]
+    gold_ref = copy.deepcopy(actual[0]['evidence_refs'][0])
+    actual[0]['evidence_refs'] = [
+        {'surface': 'body', 'quote': unrelated, 'start': 0, 'end': len(unrelated)},
+        dict(gold_ref, quote='根拠にない合成文'),
+    ]
+    row = bench.score_stage([case], {case['id']: actual}, 'validation')['cases'][0]
+    assert row['miss_reasons']['c1'] == ['wrong_evidence']
+    assert row['tp'] == 0
+
+
+def test_unsupported_added_attribute_prevents_a_true_positive():
+    case = one_case('ps-medication-change')
+    actual = copy.deepcopy(case['claims'])
+    actual[0]['fields']['dose'] = '5mg'
+    row = bench.score_stage([case], {case['id']: actual}, 'display')['cases'][0]
+    assert row['miss_reasons']['c1'] == ['unsupported_attribute']
+    assert row['tp'] == len(case['claims']) - 1 and row['fp'] == 1
+
+
+def test_provenance_only_gold_is_not_display_recall_but_showing_it_is_false():
+    case = next(case for case in cases()
+                if any(claim['surfaces'] == ['provenance'] for claim in case['claims']))
+    provenance = copy.deepcopy(next(claim for claim in case['claims']
+                                    if claim['surfaces'] == ['provenance']))
+    row = bench.score_stage([case], {case['id']: [provenance]}, 'display')['cases'][0]
+    assert (row['tp'], row['fp'], row['fn']) == (0, 1, 0)
+    assert row['false_assertions'] == ['unsupported_display']
+
+
+def test_wrong_domain_false_positive_is_counted_in_domain_breakdown():
+    case = one_case('ps-vitals-measurement')
+    actual = copy.deepcopy(case['claims'])
+    actual[0]['domain'] = 'medication_adherence_adverse_effect'
+    row = bench.score_stage([case], {case['id']: actual}, 'validation')['cases'][0]
+    assert row['by_domain']['medication_adherence_adverse_effect']['fp'] == 1
+
 
 
 @pytest.mark.parametrize('change', [

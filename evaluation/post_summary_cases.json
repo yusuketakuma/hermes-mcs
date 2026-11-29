@@ -40,6 +40,41 @@
             "summary"
           ],
           "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "vitals_measurement_labs",
+          "kind": "measurement",
+          "fields": {
+            "name": "体温",
+            "value": "37.1",
+            "unit": "℃"
+          },
+          "subject": "patient",
+          "time": "本日",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "本日の体温は37.1℃です",
+              "start": 30,
+              "end": 43
+            }
+          ],
+          "priority": 80,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
         }
       ]
     },
@@ -1312,7 +1347,7 @@
           },
           "attribution": {
             "directness": "direct",
-            "observer": "訪問看護師",
+            "observer": null,
             "instructor": null
           },
           "evidence_refs": [
@@ -1347,7 +1382,7 @@
           },
           "attribution": {
             "directness": "direct",
-            "observer": "訪問看護師",
+            "observer": null,
             "instructor": null
           },
           "evidence_refs": [

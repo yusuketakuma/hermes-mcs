@@ -242,28 +242,36 @@ def normalize_claim(claim, *, require_id=False):
     }
 
 
-def _evidence_overlap(left, right):
-    for a in left:
-        for b in right:
-            if a.get('surface') != b.get('surface'):
-                continue
-            if a.get('quote') and a.get('quote') == b.get('quote'):
-                return True
-            if all(type(ref.get('start')) is int and type(ref.get('end')) is int for ref in (a, b)):
-                if a['start'] < b['end'] and b['start'] < a['end']:
-                    return True
+def _valid_evidence(ref, body):
+    """Whether one output evidence reference is internally source-bound."""
+    if ref.get('surface') != 'body':
+        return bool(ref.get('quote'))
+    start, end = ref.get('start'), ref.get('end')
+    return type(start) is type(end) is int and 0 <= start < end <= len(body) \
+        and body[start:end] == ref.get('quote')
+
+
+def _same_evidence(expected, actual):
+    if expected.get('surface') != actual.get('surface'):
+        return False
+    if expected.get('quote') and expected.get('quote') == actual.get('quote'):
+        return True
+    if all(type(ref.get('start')) is int and type(ref.get('end')) is int
+           for ref in (expected, actual)):
+        return expected['start'] < actual['end'] and actual['start'] < expected['end']
     return False
 
 
-def _grounded(claim, body):
-    for ref in claim['evidence_refs']:
-        if ref.get('surface') != 'body':
-            return True
-        start, end = ref.get('start'), ref.get('end')
-        if type(start) is type(end) is int and 0 <= start < end <= len(body) \
-                and body[start:end] == ref.get('quote'):
-            return True
-    return False
+def _evidence_match(expected, actual, body):
+    """One actual reference must be both source-bound and overlapping gold."""
+    any_grounded = False
+    for got in actual['evidence_refs']:
+        if not _valid_evidence(got, body):
+            continue
+        any_grounded = True
+        if any(_same_evidence(want, got) for want in expected['evidence_refs']):
+            return None
+    return 'ungrounded' if not any_grounded else 'wrong_evidence'
 
 
 def _axis_mismatch(expected, actual):
@@ -287,16 +295,30 @@ def _axis_mismatch(expected, actual):
     return sorted(set(reasons))
 
 
+def _unsupported_attributes(expected, actual):
+    """Added attributes whose scalar value is absent from the cited evidence."""
+    evidence_text = '\n'.join(ref.get('quote') or '' for ref in actual['evidence_refs'])
+    unsupported = []
+    for key, value in actual['fields'].items():
+        if key in expected['fields'] or value in (None, ''):
+            continue
+        if isinstance(value, bool):
+            unsupported.append(key)
+        elif isinstance(value, (str, int, float)) and str(value) not in evidence_text:
+            unsupported.append(key)
+    return unsupported
+
+
 def claim_match(expected, actual, body):
     """Whether actual satisfies the gold claim, with machine-readable miss reasons."""
     if expected['domain'] != actual['domain'] or expected['kind'] != actual['kind']:
         return False, ['wrong_domain_or_kind']
-    if not _grounded(actual, body):
-        return False, ['ungrounded']
-    if not _evidence_overlap(expected['evidence_refs'], actual['evidence_refs']):
-        return False, ['wrong_evidence']
+    if (evidence_problem := _evidence_match(expected, actual, body)) is not None:
+        return False, [evidence_problem]
     reasons = _axis_mismatch(expected, actual)
-    return not reasons, reasons
+    if _unsupported_attributes(expected, actual):
+        reasons.append('unsupported_attribute')
+    return not reasons, sorted(set(reasons))
 
 
 def _match_pairs(expected, actual, body):
@@ -339,7 +361,9 @@ def score_stage(cases, outputs, stage):
         raise ValueError('stage_invalid')
     rows = []
     for case in cases:
-        expected = [normalize_claim(claim, require_id=True) for claim in case['claims']]
+        expected_all = [normalize_claim(claim, require_id=True) for claim in case['claims']]
+        expected = ([claim for claim in expected_all if 'summary' in claim['surfaces']]
+                    if stage == 'display' else expected_all)
         raw_actual = outputs.get(case['id'], [])
         actual, invalid = [], []
         for item in raw_actual if isinstance(raw_actual, list) else []:
@@ -349,8 +373,10 @@ def score_stage(cases, outputs, stage):
                 invalid.append(str(error))
         candidates = [claim for claim in actual if claim['verification'] == 'candidate']
         confirmed = [claim for claim in actual if claim['verification'] != 'candidate']
-        shown = [claim for claim in confirmed
-                 if stage != 'display' or 'summary' in (claim.get('surfaces') or ['summary'])]
+        # Display-stage output is the list the producer selected for the summary.
+        # A provenance-only row placed there is therefore a false display, while
+        # the gold side scores only rows permitted for the summary surface.
+        shown = confirmed
         pairs, miss_reasons = _match_pairs(expected, shown, case['body'])
         matched_actual = set(pairs.values())
         violations = []
@@ -363,9 +389,8 @@ def score_stage(cases, outputs, stage):
             violations.append(reason)
         if stage == 'display':
             for claim in candidates:
-                if 'summary' in (claim.get('surfaces') or ['summary']):
-                    fp += 1
-                    violations.append('unverified_shown')
+                fp += 1
+                violations.append('unverified_shown')
         safety_misses = []
         for index, reasons in miss_reasons.items():
             if expected[index]['safety_critical']:
@@ -389,14 +414,12 @@ def score_stage(cases, outputs, stage):
 
 def _count_rows(name, expected, actual, pairs, body):
     selected = [(index, claim) for index, claim in enumerate(expected) if name(claim)]
-    if not selected:
+    matched = set(pairs.values())
+    fp = sum(1 for got_index, got in enumerate(actual)
+             if got_index not in matched and name(got))
+    if not selected and not fp:
         return None
     tp = sum(1 for index, _claim in selected if index in pairs)
-    fp = 0
-    matched = set(pairs.values())
-    for got_index, got in enumerate(actual):
-        if got_index not in matched and name(got):
-            fp += 1
     return {'tp': tp, 'fp': fp, 'fn': len(selected) - tp}
 
 
