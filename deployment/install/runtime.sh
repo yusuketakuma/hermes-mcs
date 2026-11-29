@@ -264,7 +264,7 @@ venv_install_mark_valid() {
 $_vmi_info
 EOF
     [ "$_vmi_info" = "$_vmi_dev $_vmi_ino $_vmi_uid $_vmi_mode $_vmi_links" ] \
-        && [ "$_vmi_uid" = "$_lock_uid" ] && [ "$_vmi_mode" = 600 ] && [ "$_vmi_links" = 1 ] || return 1
+        && [ "$_vmi_uid" = "$(/usr/bin/id -u)" ] && [ "$_vmi_mode" = 600 ] && [ "$_vmi_links" = 1 ] || return 1
     "$1" -I "$REPO/mcs/ops/install_venv_mark.py" matches "$VENV_INSTALL_MARK" "$VENV"
 }
 venv_install_mark_begin() {
@@ -728,12 +728,13 @@ RUN_LOG_HELPER="$("$MCS_PY" -I "$REPO/mcs/ops/run_log_install.py" --helper-path 
 wait_llm_serving() {
     _wl_seconds="${MCS_INSTALL_LLM_WAIT_SECONDS:-300}"
     case "$_wl_seconds" in *[!0-9]*|'') _wl_seconds=300 ;; esac
-    _wl_waited=0
-    while [ "$_wl_waited" -le "$_wl_seconds" ]; do
+    # Count real elapsed time: the probe itself can take seconds per pass, so
+    # incrementing only by the sleep would overrun the configured limit.
+    _wl_start="$(date +%s)"
+    while [ $(( $(date +%s) - _wl_start )) -le "$_wl_seconds" ]; do
         if llm_serving; then return 0; fi
-        [ "$_wl_waited" -lt "$_wl_seconds" ] || break
+        [ $(( $(date +%s) - _wl_start )) -lt "$_wl_seconds" ] || break
         sleep 2
-        _wl_waited=$((_wl_waited + 2))
     done
     return 1
 }

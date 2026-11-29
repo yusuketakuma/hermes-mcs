@@ -183,7 +183,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="327c6ce75d9c43d365d903e280b2cb6b117dd94f310b3490ff90fb851395f6c9"
+INSTALL_RUNTIME_SHA256="631c2021b9575de3b232af6cb7dcb4385656b0cf9c78b0a22a94f68d74d31f98"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -1261,7 +1261,7 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     # In install mode an unneeded destination is never probed: a model that is
     # already present or externally owned must not cause any network access.
     if [ "$3" -ne 1 ] && [ "$MODE" = install ]; then return 0; fi
-    if curl -sSfIL -m 10 -o /dev/null "$2" >/dev/null 2>&1; then
+    if curl -sSfI --max-redirs 0 --noproxy '*' -m 10 "$2" >/dev/null 2>&1; then
         pf_ok "通信: $1 に接続できました"
     elif [ "$3" -eq 1 ]; then
         pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -I $2"
@@ -1435,11 +1435,20 @@ preflight() {
     if llm_serving; then
         pf_ok "ポート8080: OpenAI 互換サーバーの応答を確認しました"
     elif command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then
-        if [ "$SKIP_LLM" -eq 1 ]; then
-            pf_warn "ポート8080は使用中ですが /v1/models の応答がありません" ""
-        else
-            pf_ng "ポート8080が AI サーバー以外の処理に使用されています" "lsof -nP -iTCP:8080 -sTCP:LISTEN   # 使用中の処理を確認して停止するか --no-llm を指定してください"
-        fi
+        # Our own llama-server holds the port while it loads the model — a
+        # rerun in that window must not mistake it for a foreign process.
+        _port_pid="$(lsof -nP -iTCP:8080 -sTCP:LISTEN -t 2>/dev/null | head -1)"
+        _port_cmd="$(ps -p "${_port_pid:-0}" -o command= 2>/dev/null)"
+        case "$_port_cmd" in
+        *llama-server*)
+            pf_warn "ポート8080: MCS の AI サーバーが起動中です（モデル読込み完了を段階4で確認します）" "" ;;
+        *)
+            if [ "$SKIP_LLM" -eq 1 ]; then
+                pf_warn "ポート8080は使用中ですが /v1/models の応答がありません" ""
+            else
+                pf_ng "ポート8080が AI サーバー以外の処理に使用されています" "lsof -nP -iTCP:8080 -sTCP:LISTEN   # 使用中の処理を確認して停止するか --no-llm を指定してください"
+            fi ;;
+        esac
     elif [ "$SKIP_LLM" -eq 1 ]; then
         pf_warn "ポート8080の応答がありません。--no-llm の場合はご自身のサーバーを 127.0.0.1:8080 で起動してください" ""
     else pf_ok "ポート8080は使用できます（段階4で AI サーバーを起動します）"; fi
