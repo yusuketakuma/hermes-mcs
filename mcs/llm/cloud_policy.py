@@ -1387,7 +1387,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             matches = result_map.get(previous['reservation_id'], [])
             if not matches:
                 refusal = 'result_missing'   # no result yet: the send's outcome is unknown, not a broken receipt
-                stale = _result_stale(row, previous, now) if prompt_verified and own_unit else False
+                # Staleness is the missing result's own age diagnostic; the prompt
+                # and unit proofs gate only what that age may decide below.
+                stale = _result_stale(row, previous, now)
                 if supersede is not None and prompt_verified and own_unit and stale:
                     supersede.append(_accounting_meta(row['meta']))
                     continue

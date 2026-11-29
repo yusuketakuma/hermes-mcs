@@ -128,6 +128,10 @@ def test_post_merge_failure_survives_early_recovery_hold(
         # The child can advance beyond the parent's post_merge snapshot.
         current["stages"].append({"stage": "reinstall", "at": 123})
         current["applying"]["runtime_snapshot"] = {"synthetic": True}
+        if hold == "provider_migration":
+            # The provider hold is reserved for a failure after the settings
+            # mutation began; a pre-write failure rolls back normally.
+            current["applying"]["provider_settings_migration_started"] = True
         updater.journal_store.save_state(updater.STATE_PATH, current)
         applying_at_failure.append(copy.deepcopy(current["applying"]))
         applying_at_failure.append(copy.deepcopy(current["stages"]))

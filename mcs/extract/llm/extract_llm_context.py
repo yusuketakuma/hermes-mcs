@@ -221,10 +221,16 @@ _PRE_RETIREMENT_CONTEXT_SOURCE = "a955b8fee2701834d7ddccd3f2db991088fdb9cef42163
 _V131_CONTEXT_SOURCE = "2fca462f52232effb33cd993397af193870976efb205f44f522fa5e483269534"
 
 
+# v1.3.2, before binary-body source values digest by content and the approved
+# local rebuild unseals its source; every frame a v1.3.2 writer could persist
+# (binary bodies raise before framing) is byte-identical under this source.
+_V132_CONTEXT_SOURCE = "24eec5b0944c6f7fa0b9734541f1a10898dba8ac68d307619bb81b9a63d46068"
+
+
 def _context_contracts():
     return {_context_contract(), *(_context_contract(source_digest=source) for source in
             (_PRIOR_CONTEXT_SOURCE, _PREPARE_CONTEXT_SOURCE, _PRE_RETIREMENT_CONTEXT_SOURCE,
-             _V131_CONTEXT_SOURCE))}
+             _V131_CONTEXT_SOURCE, _V132_CONTEXT_SOURCE))}
 
 
 def _match_pending_record(db, r, record, witness, content_hash, plain_plan, frames, context_hash):
