@@ -9,6 +9,7 @@ import errno
 import json
 import os
 import re
+import sqlite3
 import time
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from mcs_contract import MCSError, SessionExpired, describe_error, valid_id
 from message_observations import METADATA_SHADOW_BACKOFF_S
 from health_policy import COVERAGE_STALL_S
 from mcs_util import ATTACH_DIR, CHROME_BIN, CHROME_PROFILE, loads_dict
+import attachment_refetch
 import health_report
 from stats_math import finite_number
 import job_ops
@@ -977,10 +979,16 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
     # when flush() posts the event, and accepted events never re-send
     priority = ledger.pending_notify_message_ids()
     due = ledger.attachments_due(limit=30, priority_mids=priority)
+    refetch_waiting = False
+    if hasattr(ledger, "db"):
+        try:
+            refetch_waiting = attachment_refetch.due_candidate(ledger.db) is not None
+        except (sqlite3.Error, ValueError):
+            refetch_waiting = False
     # disk guard: under pressure downloads stay pending (no attempt
     # spent) instead of burning into a permanent 'failed' state
-    if due and health_report.attachment_disk_low(health_report.attachment_free_mb(ATTACH_DIR)):
-        result["attachments_deferred"] = len(due)
+    if (due or refetch_waiting) and health_report.attachment_disk_low(health_report.attachment_free_mb(ATTACH_DIR)):
+        result["attachments_deferred"] = len(due) + int(refetch_waiting)
         return
     for i, a in enumerate(due):
         if time.monotonic() > deadline - 20:
@@ -1016,6 +1024,14 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
                                      semantic=semantic)
             result["errors"].append(
                 f"attach {a['attachment_id']}: {kind}")
+    if hasattr(ledger, "db"):
+        try:
+            outcome = attachment_refetch.run_one(adapter, ledger, ATTACH_DIR, deadline,
+                                                 semantic=semantic)
+        except (OSError, sqlite3.Error, ValueError):
+            outcome = {"refetched": 0, "reason": "unavailable"}
+        if outcome.get("reason") not in (None, "none", "daily_cap"):
+            result["attachment_refetch"] = outcome
 
 
 def stage_karte_summary(adapter, ledger, result, deadline,
