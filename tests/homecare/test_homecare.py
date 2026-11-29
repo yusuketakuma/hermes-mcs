@@ -1023,3 +1023,74 @@ def test_an_existing_ledger_moves_to_resident_mode_after_its_administrator_adds_
     db.close()
     session = json.loads(resident_request(server, "GET", "/api/session", login="admin@example.invalid", cookie=cookie)[1])
     assert session["user"] == {"staff_id": me["staff_id"], "name": me["name"]}
+
+
+def _stamp_snapshot(path):
+    """A minimal published snapshot: one full post of patient 1, observed without any own stamp."""
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE messages (message_id INTEGER PRIMARY KEY, project_id INTEGER, "
+               "content_hash TEXT, body_state TEXT)")
+    db.execute("CREATE TABLE patients (project_id INTEGER PRIMARY KEY, is_archived INTEGER)")
+    db.execute("CREATE TABLE message_metadata (message_id INTEGER, source TEXT, content TEXT, "
+               "checked_at REAL, last_error TEXT)")
+    db.execute("INSERT INTO messages VALUES (100, 1, ?, 'full')", ("ab" * 32,))
+    db.execute("INSERT INTO patients VALUES (1, 0)")
+    observed = json.dumps({"reactions": {"value": [{"type": "viewed", "count": 2, "self_reacted": False}],
+                                         "observed_at": 1700000000.0}})
+    db.execute("INSERT INTO message_metadata VALUES (100, 'capture', ?, 1700000000.0, NULL)", (observed,))
+    db.commit()
+    db.close()
+
+
+def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, tmp_path, monkeypatch):
+    import mcs_util
+    snapshot = tmp_path / "ledger-snapshot.db"
+    _stamp_snapshot(snapshot)
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    server.snapshot = snapshot
+    server.cmd_int = intake
+    server.allowed = None
+    server.access_log_dir = tmp_path
+    server.tailnet_host = TAILNET
+    cookie, staff = enroll_session(server)
+    cfg = {"mcs_account_user_id": 77, "stamps": {"enabled": True, "operators": [f"homecare:{staff['staff_id']}"]}}
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps(cfg))
+    monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+    # No session, bad CSRF, or an operator outside stamps.operators never queues anything.
+    assert resident_request(server, "POST", "/api/hc/stamp", body)[0] == 403
+    bad_csrf = [("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
+                ("Content-Type", "application/json"), ("Content-Length", str(len(json.dumps(body).encode()))),
+                ("X-MCS-CSRF", "wrong")]
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie, headers=bad_csrf)[0] == 403
+    cfg["stamps"]["operators"] = ["homecare:999"]
+    conf.write_text(json.dumps(cfg))
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 403
+    cfg["stamps"]["operators"] = [f"homecare:{staff['staff_id']}"]
+    conf.write_text(json.dumps(cfg))
+    # Extra browser-supplied fields — the actor above all — are refused, never trusted.
+    assert resident_request(server, "POST", "/api/hc/stamp", {**body, "actor": "homecare:1"},
+                            cookie=cookie)[0] == 400
+    assert resident_request(server, "POST", "/api/hc/stamp", {**body, "project_id": 2}, cookie=cookie)[0] == 400
+    assert resident_request(server, "POST", "/api/hc/stamp", {**body, "reason": "  "}, cookie=cookie)[0] == 400
+    # A valid operation queues exactly one validated local command in the explicit intake.
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 200, data
+    answer = json.loads(data)
+    assert answer["outcome"] == "queued"  # never "sent" — the wire result is the ledger's receipt
+    published = list(intake.iterdir())
+    assert len(published) == 1
+    req = json.loads(published[0].read_text())
+    assert req["cmd"] == "ops.mcs_reaction_local" and req["actor"] == f"homecare:{staff['staff_id']}"
+    assert req["mcs_user_id"] == 77 and req["source_hash"] == "ab" * 32
+    assert req["expected_own"] == {"type": None, "observed_at": 1700000000.0}
+    assert req["reaction_type"] == "accepted" and req["reason"] == "確認しました"
+    assert published[0].name == req["command_id"] + ".json"
+    # A cancel against no observed own stamp never reaches the intake.
+    cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消"}
+    assert resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)[0] == 400
+    # An unwritable intake answers unavailable rather than pretending.
+    server.cmd_int = tmp_path / "missing"
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503

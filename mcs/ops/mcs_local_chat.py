@@ -10,6 +10,7 @@ import socket
 import sqlite3
 import stat
 import struct
+import time
 from socketserver import TCPServer
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -239,7 +240,7 @@ class ChatServer(ThreadingHTTPServer):
     and every MCS read is first written to the access log under ``access_log_dir`` (the site's data directory)."""
 
     def __init__(self, snapshot, allowed, port=0, homecare=None, modules=("pharmacy",), route_settings=None,
-                 tailnet_host=None, access_log_dir=None, socket_path=None):
+                 tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None):
         resident = tailnet_host is not None
         if resident and (homecare is None or socket_path is None or not TAILNET_HOST.match(tailnet_host)
                          or access_log_dir is None):
@@ -259,6 +260,7 @@ class ChatServer(ThreadingHTTPServer):
         self.homecare = None if homecare is None else Path(homecare)
         self.homecare_registry = homecare_catalog.registry(modules)
         self.route_settings = route_settings
+        self.cmd_int = None if cmd_int is None else Path(cmd_int)
         if self.homecare is not None:
             homecare_store.connect(self.homecare, self.homecare_registry.modules).close()
         if resident:
@@ -482,6 +484,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             # no CSRF token exists yet.  Success sets the session cookie and nothing else.
             self._enroll(body)
             return
+        if route == "api/hc/stamp":
+            self._stamp_local(body)
+            return
         if self.headers.get("Content-Type") != "application/json" or not hmac.compare_digest(
                 self.headers.get("X-MCS-CSRF", "").encode(), self.server.csrf.encode()):
             self._send(403)
@@ -494,6 +499,104 @@ class ChatHandler(BaseHTTPRequestHandler):
                 # never one the page supplies — the cookie is HttpOnly for a reason
                 body["session"] = _session_cookie(self.headers.get("Cookie"))
         self._homecare("POST", route[7:], body=body)
+
+    def _stamp_local(self, body):
+        """Queue one stamp operation an authenticated staff member approved on the resident screen.
+
+        The browser names only the target, the operation and its reason.  The actor is the
+        session's staff member, the account the configured execution account, and the evidence
+        (source hash, own-stamp observation) is read on the server from the snapshot — never
+        from what the page sends.  The answer is the queued state, never a sent one."""
+        if not self.server.tailnet_host or self.user is None:
+            self._send(403)
+            return
+        if self.headers.get("Content-Type") != "application/json" or not hmac.compare_digest(
+                self.headers.get("X-MCS-CSRF", "").encode(), self.server.csrf.encode()):
+            self._send(403)
+            return
+        if self.server.cmd_int is None or not self.server.cmd_int.is_dir():
+            self._json(503, {"error": "stamp_unavailable"})
+            return
+        if not isinstance(body, dict) or body.keys() - {"project_id", "message_id", "op", "reaction_type", "reason"}:
+            self._json(400, {"error": "bad_request"})
+            return
+        import mcs_util
+        try:
+            cfg = mcs_util.load_config(mcs_util.CONF_PATH)
+        except (OSError, ValueError):
+            cfg = {}
+        import mcs_account
+        import stamp_contract
+        import stamp_write
+        account = mcs_account.account_user_id(cfg) if isinstance(cfg, dict) else None
+        actor = f"homecare:{self.user['staff_id']}"
+        if account is None or not stamp_write.enabled_local(cfg, actor):
+            self._json(403, {"error": "stamp_not_allowed"})
+            return
+        pid, mid, op = body.get("project_id"), body.get("message_id"), body.get("op")
+        kind = body.get("reaction_type")
+        reason = body.get("reason")
+        if (type(pid) is not int or pid <= 0 or type(mid) is not int or mid <= 0
+                or op not in ("add", "cancel") or op == "add" and kind not in stamp_contract.REACTION_LABELS
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > 200):
+            self._json(400, {"error": "bad_request"})
+            return
+        try:
+            snap = sqlite3.connect(f"file:{self.server.snapshot}?mode=ro", uri=True)
+            snap.row_factory = sqlite3.Row
+            try:
+                row = snap.execute("SELECT project_id, content_hash, body_state FROM messages WHERE message_id=?",
+                                   (mid,)).fetchone()
+                patient = snap.execute("SELECT is_archived FROM patients WHERE project_id=?", (pid,)).fetchone()
+                if (row is None or row["project_id"] != pid or patient is None or patient["is_archived"]
+                        or self.server.allowed is not None and pid not in self.server.allowed):
+                    self._json(400, {"error": "stamp_target_invalid"})
+                    return
+                if row["body_state"] != "full" or not isinstance(row["content_hash"], str) \
+                        or len(row["content_hash"]) != 64:
+                    self._json(400, {"error": "stamp_target_invalid"})
+                    return
+                own, error = stamp_write._live_post_state(snap, {"project_id": pid, "message_id": mid})
+                if error is not None or own["state"] != "observed":
+                    self._json(400, {"error": error or "stamp_observation_required"})
+                    return
+                if op == "cancel" and own["type"] is None:
+                    self._json(400, {"error": "stamp_own_changed"})
+                    return
+                import uuid
+                now = time.time()
+                req = {"version": 1, "cmd": "ops.mcs_reaction_local",
+                       "command_id": str(uuid.uuid4()), "actor": actor, "human_confirmed": True,
+                       "project_id": pid, "message_id": mid, "mcs_user_id": account,
+                       "source_hash": row["content_hash"], "reason": reason.strip(), "op": op,
+                       "confirmed_at": now,
+                       "expected_own": {"type": own["type"], "observed_at": own["observed_at"] or now}}
+                if op == "add":
+                    req["reaction_type"] = kind
+                import operation_contract
+                common = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}
+                invalid = operation_contract.validate_ops(req, common)
+                if invalid:
+                    self._json(400, {"error": invalid})
+                    return
+            finally:
+                snap.close()
+        except (OSError, sqlite3.Error):
+            self._send(503, b'{"error":"snapshot_unavailable"}', "application/json")
+            return
+        import notify_spool
+        try:
+            notify_spool.publish_file(str(self.server.cmd_int), req["command_id"] + ".json",
+                                      json.dumps(req, ensure_ascii=False).encode())
+        except OSError:
+            self._json(503, {"error": "stamp_unavailable"})
+            return
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="stamp", kind="ops.mcs_reaction_local", project_id=pid, outcome="queued")
+        except (access_log.AccessLogError, OSError, ValueError):
+            pass
+        self._json(200, {"outcome": "queued", "command_id": req["command_id"]})
 
     def _enroll(self, body):
         if not isinstance(body, dict) or not isinstance(body.get("token"), str):
@@ -546,7 +649,8 @@ def resident_argv(cfg, root):
     argv = ["--snapshot", str(Path(root) / "data" / "snapshots" / "ledger-snapshot.db"), "--all-patients",
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
-            "--access-log-dir", str(Path(root) / "data")]
+            "--access-log-dir", str(Path(root) / "data"),
+            "--cmd-int", str(Path(root) / "data" / "cmd_int")]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
 
 
@@ -582,12 +686,15 @@ def main(argv=None):
     parser.add_argument("--access-log-dir", type=Path,
                         help="The site's data directory, where --tailnet-host records who read which patient "
                              "(the access_log/ that `mcs_compliance.py` reviews)")
+    parser.add_argument("--cmd-int", type=Path,
+                        help="The install's validated command intake (data/cmd_int); resident stamp operations "
+                             "are published here. Given explicitly — never guessed from the snapshot location")
     args = parser.parse_args(argv)
     if args.tailnet_host and (not args.homecare_db or args.socket is None
                               or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
         parser.error("--tailnet-host needs --homecare-db, --socket, a *.ts.net name and --access-log-dir")
-    if (args.access_log_dir or args.socket) and not args.tailnet_host:
-        parser.error("--access-log-dir and --socket are for --tailnet-host")
+    if (args.access_log_dir or args.socket or args.cmd_int) and not args.tailnet_host:
+        parser.error("--access-log-dir, --socket and --cmd-int are for --tailnet-host")
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.error("invalid project or port")
     try:
@@ -605,7 +712,7 @@ def main(argv=None):
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
                             modules=args.homecare_module or ("pharmacy",), route_settings=routes,
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
-                            socket_path=args.socket)
+                            socket_path=args.socket, cmd_int=args.cmd_int)
     except ValueError as exc:
         parser.exit(2, f"Resident socket unavailable ({exc}); no server started.\n")
     except (OSError, sqlite3.Error, RuntimeError):
@@ -615,7 +722,8 @@ def main(argv=None):
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
             print(f"  tailscale serve --bg unix:{server.socket_path}", flush=True)
-            print(f"職員は {server.url} を開いてください。Tailscale のログイン名で職員を識別します。", flush=True)
+            print(f"職員は登録リンク（mcs setup remote-enroll）で {server.url} へ登録してください。"
+                  "セッションを持つ職員だけが使えます。", flush=True)
         else:
             print("この Mac で次の専用 URL を開いてください。この URL は共有しないでください。", flush=True)
             print(server.url, flush=True)

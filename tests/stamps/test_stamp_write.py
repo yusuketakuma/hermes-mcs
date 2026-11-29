@@ -1056,11 +1056,11 @@ def test_allowed_user_ids_alone_never_enable_stamps(scene):
 
 
 def _local_req(**over):
-    req = {"version": 1, "cmd": "ops.mcs_reaction_local", "command_id": "c1", "actor": "homecare:7",
+    req = {"version": 1, "cmd": "ops.mcs_reaction_local", "command_id": _uuid(901), "actor": "homecare:7",
            "human_confirmed": True, "project_id": 1, "message_id": 100, "mcs_user_id": 77,
            "source_hash": "ab" * 32, "reason": "確認しました", "op": "add", "reaction_type": "accepted",
-           "confirmed_at": NOW,
-           "expected_own": {"type": None, "observed_at": NOW - 10}}
+           "confirmed_at": time.time(),
+           "expected_own": {"type": None, "observed_at": time.time() - 10}}
     req.update(over)
     return req
 
@@ -1101,3 +1101,63 @@ def test_enabled_local_requires_operators_listing_and_binding(scene):
     cfg["mcs_account_user_id"] = 0 or cfg.pop("mcs_account_user_id", None)
     cfg["stamps"].pop("account_user_id", None)
     assert stamp_write.enabled_local(cfg, "homecare:7") is False
+
+
+def _local_cfg(cfg):
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77, "operators": ["homecare:7"]}
+    return cfg
+
+
+def test_local_enqueue_accepts_a_valid_operation(scene):
+    ledger, cfg, root, api, _token = scene
+    req = _local_req()
+    error, extra = stamp_write._enqueue_local_tx(ledger.db, req, _local_cfg(cfg), root, NOW)
+    assert error is None and extra["stamp_state"] == "queued"
+    row = ledger.db.execute("SELECT content FROM artifacts WHERE kind=? AND message_id=100",
+                            (stamp_write.KIND,)).fetchone()
+    assert row is not None and json.loads(row[0])["request"]["actor"] == "homecare:7"
+
+
+def test_local_enqueue_refuses_unlisted_operators_archived_patients_and_bad_own(scene):
+    ledger, cfg, root, api, _token = scene
+    cfg = _local_cfg(cfg)
+    cfg["stamps"]["operators"] = ["homecare:8"]
+    assert stamp_write._enqueue_local_tx(ledger.db, _local_req(), cfg, root, NOW)[0] == "stamp_not_allowed"
+    cfg["stamps"]["operators"] = ["homecare:7"]
+    ledger.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    ledger.db.commit()
+    assert stamp_write._enqueue_local_tx(ledger.db, _local_req(), cfg, root, NOW)[0] == "stamp_target_invalid"
+    ledger.db.execute("UPDATE patients SET is_archived=0 WHERE project_id=1")
+    ledger.db.commit()
+    # a cancel against no observed own stamp never queues
+    cancel = _local_req(op="cancel")
+    del cancel["reaction_type"]
+    cancel["expected_own"] = {"type": "accepted", "observed_at": NOW - 10}
+    assert stamp_write._enqueue_local_tx(ledger.db, cancel, cfg, root, NOW)[0] in (
+        "stamp_own_changed", "stamp_observation_required")
+    # an intent older than the window never queues
+    assert stamp_write._enqueue_local_tx(
+        ledger.db, _local_req(confirmed_at=NOW - 7200), cfg, root, NOW)[0] == "stamp_intent_expired"
+    # wrong account never queues
+    assert stamp_write._enqueue_local_tx(
+        ledger.db, _local_req(mcs_user_id=78), cfg, root, NOW)[0] == "stamp_not_allowed"
+
+
+def test_local_execution_posts_once_and_proves_the_readback(scene):
+    ledger, cfg, root, api, _token = scene
+    cfg = _local_cfg(cfg)
+    req = _local_req()
+    out = apply_command(ledger, req, cfg=cfg, data_dir=root)
+    assert out.get("stamp_state") == "queued", out
+    assert api.posts == []
+    assert stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)["confirmed"] == 1
+    assert api.posts and api.posts[0][0] == 100 and api.posts[0][2] is False
+    # the receipt names the local command, distinct from any card-issued one
+    row = ledger.db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
+                            (req["command_id"],)).fetchone()
+    receipt = json.loads(row[0])
+    assert receipt["cmd"] == "ops.mcs_reaction_local" and receipt["stamp_state"] == "confirmed"
+    # a replay answers the recorded outcome instead of posting again
+    assert apply_command(ledger, req, cfg=cfg, data_dir=root)["stamp_state"] == "confirmed"
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert len(api.posts) == 1

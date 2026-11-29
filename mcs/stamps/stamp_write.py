@@ -97,6 +97,15 @@ def _latest(db, mid):
     return json.loads(row[0]) if row else None
 
 
+def _any_local_operator(cfg) -> bool:
+    """Whether any homecare operator is configured, so the drain runs even with no chat operator."""
+    value = cfg.get("stamps")
+    if not isinstance(value, dict) or value.get("enabled", True) is not True \
+            or mcs_account.account_user_id(cfg) is None:
+        return False
+    return any(a.startswith("homecare:") for a in stamp_contract.operator_set(value))
+
+
 def enabled_local(cfg, actor) -> bool:
     """Whether a homecare staff member may send stamps through the resident local screen.
 
@@ -342,14 +351,17 @@ def _live_post_state(db, req):
         return None, "stamp_target_invalid"
     from message_observations import get_message_metadata
     meta = get_message_metadata(db, req["message_id"])
-    rows = normalize_reactions(meta.get("reactions")) if meta.get("reactions") is not None else None
-    if rows is None:
+    try:
+        rows = normalize_reactions(meta["reactions"]) if meta.get("reactions") is not None else None
+    except (ValueError, TypeError, KeyError):
+        rows = None
+    if rows is None or meta.get("reactions_observed_at") is None:
         return {"type": None, "state": "unknown", "observed_at": None}, None
     own = [r["type"] for r in rows if r["self_reacted"]]
     if len(own) > 1 or any(k not in REACTION_LABELS for k in own):
         return {"type": None, "state": "unknown", "observed_at": None}, None
     return {"type": own[0] if own else None, "state": "observed",
-            "observed_at": meta.get("reactions_observed_at") or 0}, None
+            "observed_at": meta["reactions_observed_at"]}, None
 
 
 def _check_live_intent_local(db, req, cfg, root, now, value):
@@ -463,7 +475,8 @@ def _approved(db, req):
             return False
         receipt = parse_command(row["receipt_json"])
         return (isinstance(receipt, dict) and receipt.get("scheduled") is True
-                and receipt.get("cmd") == "ops.mcs_reaction" and receipt.get("outcome") == "applied"
+                and receipt.get("cmd") in ("ops.mcs_reaction", "ops.mcs_reaction_local") \
+                and receipt.get("outcome") == "applied"
                 and receipt.get("command_id") == req["command_id"]
                 and receipt.get("payload_hash") == row["payload_hash"]
                 and receipt.get("actor") == req["actor"] and receipt.get("project_id") == req["project_id"])
@@ -596,9 +609,14 @@ def _fresh_post(adapter, ledger, req):
                             (req["message_id"], req["project_id"])).fetchone()
     if row is None:
         raise StampRefused("source_missing")
-    card = notify_scope.card_row(ledger.db, req["card_id"])
-    if (row["body_state"] != "full" or card is None or card["project_id"] != req["project_id"]
-            or row["parent_id"] != (None if req["message_id"] == card["root_message_id"] else card["root_message_id"])):
+    # Card-issued operations bind the post to its notification card; local-screen ones carry
+    # no card — the live-ledger observation and the expected evidence are their binding instead.
+    if req.get("card_id") is not None:
+        card = notify_scope.card_row(ledger.db, req["card_id"])
+        if card is None or card["project_id"] != req["project_id"] or row["parent_id"] != (
+                None if req["message_id"] == card["root_message_id"] else card["root_message_id"]):
+            raise StampRefused("stamp_target_invalid")
+    if row["body_state"] != "full":
         raise StampRefused("stamp_target_invalid")
     post = adapter.fetch_message_metadata(req["project_id"], req["message_id"], parent_id=row[0])
     if (post.message_id != req["message_id"] or post.project_id != req["project_id"]
@@ -740,7 +758,10 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
             raise StampRefused("stamp_account_mismatch")
         actual = _fresh_post(adapter, ledger, req)
         if prior is None:
-            _check_live_intent(ledger.db, req, cfg, root, time.time(), value)
+            if req["cmd"] == "ops.mcs_reaction_local":
+                _check_live_intent_local(ledger.db, req, cfg, root, time.time(), value)
+            else:
+                _check_live_intent(ledger.db, req, cfg, root, time.time(), value)
     except StampRefused as exc:
         # A pending restore holds the approved intent (drain keeps it queued) instead of ending it.
         if prior is None and str(exc) != "stamp_restore_hold":
@@ -818,7 +839,7 @@ def drain(ledger, adapter, cfg, root, deadline):
     counts = {"confirmed": 0, "unknown": 0, "rejected": 0, "held": 0,
               "publish_pending": 0, "publish_oldest_wait_s": 0,
               "publish_failed": 0, "publish_retry_repaired": 0}
-    if not enabled(cfg):
+    if not enabled(cfg) and not _any_local_operator(cfg):
         return counts
     # Distinct windows stop old unknowns starving newly approved other posts.
     seen = set()
