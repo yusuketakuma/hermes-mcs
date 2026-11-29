@@ -82,7 +82,7 @@ async function api(kind, values = {}) {
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await fetch(`api/${kind}?${params}`, {cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer"});}
+  try {reply = await fetch(`api/${kind}?${params}`, {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
   catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
@@ -464,8 +464,10 @@ function localStampControls(row) {
   if (typeof hc === "undefined" || !hc.resident || !hc.user || row.body_state === "deleted") return null;
   if (hc.stamps !== true) {
     if (hc.stamps === "intake_unavailable") {
-      const note = el("span", "スタンプ送信は現在使えません（コマンド取込みの準備ができていません）", "stamp-unavailable");
-      return note;
+      return el("span", "スタンプ送信は現在使えません（コマンド取込みの準備ができていません）", "stamp-unavailable");
+    }
+    if (hc.stamps === "not_operator") {
+      return el("span", "スタンプの操作者として登録されていないため送信できません", "stamp-unavailable");
     }
     return null;
   }
@@ -500,7 +502,7 @@ async function sendLocalStamp(row, op, kind, label, button) {
   try {
     const body = {project_id: row.project_id, message_id: row.message_id, op, reason: reason.trim()};
     if (op === "add") body.reaction_type = kind;
-    const reply = await fetch("api/hc/stamp", {method: "POST", cache: "no-store", credentials: "omit",
+    const reply = await fetch("api/hc/stamp", {method: "POST", cache: "no-store", credentials: "same-origin",
       referrerPolicy: "no-referrer",
       headers: {"Content-Type": "application/json", "X-MCS-CSRF": hc.csrf}, body: JSON.stringify(body)});
     const data = await reply.json().catch(() => ({}));
@@ -530,7 +532,7 @@ async function pollStampStatus(commandId, status, attempt) {
   }
   try {
     const reply = await fetch(`api/hc/stamp-status?id=${encodeURIComponent(commandId)}`, {cache: "no-store",
-      credentials: "omit", referrerPolicy: "no-referrer"});
+      credentials: "same-origin", referrerPolicy: "no-referrer"});
     const data = await reply.json().catch(() => ({}));
     if (data.state === "confirmed") {status.textContent = stampOutcomes.confirmed; return;}
     if (data.state === "rejected") {status.textContent = stampOutcomes.rejected + (data.error ? `（${data.error}）` : ""); return;}

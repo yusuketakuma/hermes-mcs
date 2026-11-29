@@ -34,7 +34,7 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。"};
 async function hcPost(op, body) {
-  const reply = await fetch(`api/hc/${op}`, {method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+  const reply = await fetch(`api/hc/${op}`, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
     headers: {"Content-Type": "application/json", "X-MCS-CSRF": hc.csrf}, body: JSON.stringify({...body, actor: hc.actor})});
   const data = await reply.json().catch(() => ({}));
   if (!reply.ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
@@ -280,7 +280,29 @@ function showStaff() {
       person.active ? chip("在籍", "done") : chip("退職", "muted")], () => recordForm("staff", STAFF_FORM, person, refresh), 5));
   }
   const intro = firstRun ? [el("p", hc.resident ? `最初に自分を職員として登録してください。今の Tailscale のログイン（${hc.login}）がこの人に結び付き、管理者になります。` : "最初に自分を職員として登録してください。登録した人がそのまま操作者と管理者になります。", "state-note")] : [];
-  hcMain(card(`職員 ${hc.staff.length}人`, [...intro, add.area, ...(firstRun ? [] : [table])], {wide: true, actions: [add.button]}));
+  const sessionActions = [add.button];
+  if (hc.resident && hc.user) {
+    const out = el("button", "サインアウト", "reply-link");
+    out.onclick = async () => {
+      if (!globalThis.confirm("この端末のセッションを終了します。再度使うには登録リンクが必要です。")) return;
+      await hcPost("session.signout", {}).catch(() => {});
+      location.reload();
+    };
+    sessionActions.push(out);
+    const me = hc.staff.find(s => s.staff_id === hc.user.staff_id);
+    if (me?.admin) {
+      for (const person of hc.staff.filter(s => s.active && s.tailscale_login)) {
+        const revoke = el("button", `${person.name}のセッションを失効`, "reply-link");
+        revoke.onclick = async () => {
+          if (!globalThis.confirm(`${person.name}のすべてのセッションを失効します。`)) return;
+          await hcPost("session.revoke_staff", {staff_id: person.staff_id}).catch(error => globalThis.alert(error.message || "失効できませんでした"));
+          location.reload();
+        };
+        sessionActions.push(revoke);
+      }
+    }
+  }
+  hcMain(card(`職員 ${hc.staff.length}人`, [...intro, add.area, ...(firstRun ? [] : [table])], {wide: true, actions: sessionActions}));
 }
 async function loadHcPatients() {
   const request = ++hc.request;
