@@ -24,6 +24,7 @@ import notify_scope
 from safe_io import (STAGING_PREFIXES, STAGING_SUFFIX, atomic_write, fsync_dir,
                      publish_new_bytes, read_private_bytes)
 from stamp_contract import REACTION_LABELS, STAMP_EMOJI, normalize_reactions, options
+import stamp_contract
 import mcs_account
 
 KIND = "mcs_stamp_operation_v1"
@@ -56,15 +57,23 @@ class StampRefused(ValueError):
 
 def enabled(cfg, actor=None):
     value = options(cfg)
-    # On by default once the MCS account and the operator are configured;
-    # `"enabled": false` turns it off. Neither identity is ever guessed.
-    # The execution account resolves through the canonical mcs_account_user_id
-    # binding (legacy stamps.account_user_id alias still counts); a conflicted
-    # binding yields no account and keeps writes off.
-    return (value.get("enabled", True) is True and mcs_account.account_user_id(cfg) is not None
-            and isinstance(value.get("operator"), str) and notify_scope.interactive_enabled(cfg)
-            and value["operator"].split(":", 1)[0] == notify_scope.active_transport(cfg)
-            and (actor is None or actor == value["operator"]))
+    # On by default once the MCS account and at least one operator are
+    # configured; `"enabled": false` turns it off. Neither identity is ever
+    # guessed. The execution account resolves through the canonical
+    # mcs_account_user_id binding (legacy stamps.account_user_id alias still
+    # counts); a conflicted binding yields no account and keeps writes off.
+    # External-chat actors are enabled only for the current interactive
+    # transport; homecare actors belong to the local screen and never
+    # arrive from chat cards.
+    if (value.get("enabled", True) is not True or mcs_account.account_user_id(cfg) is None
+            or not notify_scope.interactive_enabled(cfg)):
+        return False
+    transport = notify_scope.active_transport(cfg)
+    allowed = {a for a in stamp_contract.operator_set(value)
+               if not a.startswith("homecare:") and a.split(":", 1)[0] == transport}
+    if not allowed:
+        return False
+    return actor is None or actor in allowed
 
 
 def _own(metadata):

@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "複数の操作者がスタンプを送れる設定",
+  "summary": "スタンプの操作者を stamps.operators（配列・最大20件）で複数設定できるようになりました。いずれかの操作者が一致すれば操作でき、従来の stamps.operator は1人だけの後方互換として残ります（併用は設定エラー）。ローカル画面の職員を示す homecare:<職員ID> の形式も受理しますが、チャットの対話経路では操作できません。",
+  "upgrade": "複数人で操作する場合は config.json の stamps に operators（配列）を設定してください。operator を設定済みなら同じ要素を含む operators へ移し、operator は消してください。併用したままだと設定エラーになります。",
+  "details": [
+    "外部チャットの操作者は、現在の通知先と接続先が一致する場合だけ操作できます。通知先でない接続の利用者や allowed_user_ids だけではスタンプ操作は許可されません。",
+    "設定から外れた操作者の受付済み操作は、実行時の再照合で拒否されます。確定済みのレシートは変わりません。",
+    "homecare:<職員ID> はローカル画面からの操作のための形式で、この版では形式と検証だけを定めます（画面からの送信は別の変更で扱います）。"
+  ],
+  "refs": [
+    "mcs/stamps/stamp_contract.py",
+    "mcs/stamps/stamp_write.py",
+    "docs/specs/stamp-management.md"
+  ]
+}

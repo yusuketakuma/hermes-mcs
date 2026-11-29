@@ -1006,3 +1006,50 @@ def test_crash_restore_reconciles_from_the_real_attempt_time(scene, monkeypatch)
     assert _drain(scene)["rejected"] == 1   # the kept witness time ends it without a fresh hour
     assert _receipt(scene, request)["stamp_error"] == "stamp_reconcile_expired"
     assert scene[3].posts == [(100, "viewed", False)]
+
+
+def test_operators_any_match_enables_each_configured_actor(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77,
+                     "operators": ["discord:1001", "discord:2002"]}
+    assert stamp_write.enabled(cfg, "discord:1001") is True
+    assert stamp_write.enabled(cfg, "discord:2002") is True
+    assert stamp_write.enabled(cfg, "discord:3003") is False
+
+
+def test_operators_conflicting_with_legacy_operator_is_a_config_error():
+    import stamp_contract
+    bad = {"enabled": True, "operator": "discord:1", "operators": ["discord:1"]}
+    assert stamp_contract.config_error(bad) == "bad_stamps_operator_conflict"
+
+
+def test_operators_validation_rejects_duplicates_overcap_and_bad_shape():
+    import stamp_contract
+    assert stamp_contract.config_error({"operators": ["discord:1", "discord:1"]}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": ["discord:1"] * 21}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": ["homecare:0"]}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": "discord:1"}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": ["discord:1", "homecare:7"]}) is None
+
+
+def test_homecare_actor_never_operates_through_the_chat_transport(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77,
+                     "operators": ["discord:1001", "homecare:7"]}
+    assert stamp_write.enabled(cfg, "homecare:7") is False
+    assert stamp_write.enabled(cfg, "discord:1001") is True
+
+
+def test_operator_of_another_transport_cannot_operate(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77,
+                     "operators": ["slack:T1:U1", "discord:1001"]}
+    # the scene's interactive transport is discord
+    assert stamp_write.enabled(cfg, "slack:T1:U1") is False
+    assert stamp_write.enabled(cfg, "discord:1001") is True
+
+
+def test_allowed_user_ids_alone_never_enable_stamps(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77}
+    assert stamp_write.enabled(cfg, "discord:1001") is False

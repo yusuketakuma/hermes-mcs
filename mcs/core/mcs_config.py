@@ -464,6 +464,9 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
     if isinstance(stamps_cfg, dict) and stamps_cfg.get("enabled") is True \
             and mcs_account.account_user_id(cfg) is None and problem is None:
         errors.append("stamps: 送信にはmcs_account_user_id（薬局共有MCSアカウントのユーザーID）が必要です")
+    if isinstance(stamps_cfg, dict) and isinstance(stamps_cfg.get("operator"), str) \
+            and "operators" not in stamps_cfg:
+        warnings.append("stamps.operator: 後方互換の設定です。複数操作者に対応した stamps.operators（配列）へ移してください")
     from upgrade_scope import config_problems as upgrade_scope_problems
     scope_errors, scope_warnings = upgrade_scope_problems(cfg)
     errors.extend(scope_errors)
