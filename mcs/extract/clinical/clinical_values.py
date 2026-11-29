@@ -532,8 +532,8 @@ def _specimen_sections(quote: str, evidence, starts: list, ends: list,
             # After a bare word or a description (尿：, 便の性状：) only a lab item is a result.
             result = (_LAB_RESULT if bare or suffix in _DESCRIPTIONS else _SECTION_RESULT).match(quote, end, line_end)
             # The item word is one source word: folding joins 淡黄色 白血球 30 into one.
-            if match["blood"] and not (closed or spaced):
-                result = _LAB_RESULT.match(quote, end, line_end)
+            if match["blood"] and not (closed or spaced) and result and result.group(1) in ("混入", "汚染"):
+                result = None
             heading = bool((closed or spaced or match["blood"]) and result and not any(
                 _spaced(evidence, starts, ends, pos) for pos in range(end + 1, result.end(1))))
         if heading:
