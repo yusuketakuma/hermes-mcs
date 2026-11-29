@@ -1,0 +1,11 @@
+{
+  "category": "security",
+  "title": "任意OCRの依存に配布物ハッシュを固定",
+  "summary": "任意OCRを導入・更新するとき、推移依存の版だけでなく取得した配布物のSHA-256も検証します。依存の配布物が固定値と違う場合は導入を失敗として扱います。Yomitoku本体は従来どおりGit commitで固定します。",
+  "upgrade": "追加操作は不要です。既存環境は次回のOCR環境更新時に検証されます。",
+  "details": [
+    "Python 3.13と対象macOS向けのlockに各依存のSHA-256を記録しました。",
+    "モデル重みの取得条件とOCR自体の既定無効は変わりません。"
+  ],
+  "refs": ["deployment/requirements-ocr.lock", "scripts/setup_yomitoku.py"]
+}
