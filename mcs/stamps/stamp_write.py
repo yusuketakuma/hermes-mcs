@@ -112,6 +112,22 @@ def _any_local_operator(cfg) -> bool:
     return any(a.startswith("homecare:") for a in stamp_contract.operator_set(value))
 
 
+def local_send_problem(cfg, actor) -> str | None:
+    """``None`` when the resident-screen operator may send, else the fixed reason:
+    ``unavailable`` (no usable configuration) / ``sending_disabled`` (account unbound or
+    stamps off) / ``not_operator`` (the staff member is not a registered operator)."""
+    if not isinstance(cfg, dict):
+        return "unavailable"
+    value = cfg.get("stamps")
+    bound = mcs_account.account_user_id(cfg) is not None
+    if not isinstance(value, dict) or value.get("enabled", True) is not True or not bound:
+        return "sending_disabled"
+    if isinstance(actor, str) and actor.startswith("homecare:") \
+            and actor in stamp_contract.operator_set(value):
+        return None
+    return "not_operator"
+
+
 def enabled_local(cfg, actor) -> bool:
     """Whether a homecare staff member may send stamps through the resident local screen.
 
@@ -119,13 +135,7 @@ def enabled_local(cfg, actor) -> bool:
     resident screen is its own authenticated surface.  The actor must be an explicit
     ``homecare:<staff_id>`` entry of the configured operators and the execution
     account must be bound."""
-    value = cfg.get("stamps")
-    if not isinstance(value, dict):
-        return False
-    if value.get("enabled", True) is not True or mcs_account.account_user_id(cfg) is None:
-        return False
-    return isinstance(actor, str) and actor.startswith("homecare:") \
-        and actor in stamp_contract.operator_set(value)
+    return local_send_problem(cfg, actor) is None
 
 
 def validate_local_operation(req, base):

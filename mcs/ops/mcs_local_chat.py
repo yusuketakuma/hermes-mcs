@@ -514,17 +514,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             # An unreadable or inconsistent configuration must never cost the session answer
             # itself — the screen depends on it.  Stamps simply stay disabled.
             return "intake_unavailable"
-        if not isinstance(cfg, dict):
-            return "intake_unavailable"
-        import mcs_account
-        import stamp_contract
+        import stamp_write
         actor = f"homecare:{self.user['staff_id']}"
-        value = cfg.get("stamps")
-        bound = mcs_account.account_user_id(cfg) is not None
-        enabled = isinstance(value, dict) and value.get("enabled", True) is True
-        if not bound or not enabled:
-            return "sending_disabled"
-        return True if actor in stamp_contract.operator_set(value) else "not_operator"
+        problem = stamp_write.local_send_problem(cfg, actor)
+        if problem == "unavailable":
+            # a configuration that parses to nothing is a read failure here, not a choice
+            return "intake_unavailable"
+        return problem if problem else True
 
 
     def _stamp_status(self, query):
