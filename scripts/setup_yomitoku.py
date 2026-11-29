@@ -27,7 +27,8 @@ def setup(root: Path, repo: Path, *, packages_only=False):
         raise ValueError('OCR environment must not be a symlink')
     requirements = repo / 'deployment' / 'requirements-ocr.txt'
     lock = requirements.with_suffix('.lock')
-    digest = hashlib.sha256(requirements.read_bytes() + b'\0' + lock.read_bytes()).hexdigest()
+    requirements_digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
+    lock_digest = hashlib.sha256(lock.read_bytes()).hexdigest()
     marker = venv / '.mcs-ocr-requirements'
     python = venv / 'bin' / 'python'
     env = os.environ.copy()
@@ -44,14 +45,18 @@ def setup(root: Path, repo: Path, *, packages_only=False):
         run([uv, 'venv', '--python', '3.13', str(venv)], env=env)
     run([str(python), '-I', '-c',
          'import sys; assert sys.version_info[:2] == (3, 13), "OCR requires Python 3.13"'], env=env)
-    dependencies = (digest + '\n' + VERSION + '\n').encode()
+    dependencies = (f'requirements-sha256={requirements_digest}\n'
+                    f'lock-sha256={lock_digest}\n'
+                    f'engine-version={VERSION}\n').encode()
     expected = dependencies + (MODEL_JSON + '\n').encode()
     if not marker.exists() or not marker.read_bytes().startswith(dependencies):
         uv = shutil.which('uv')
         if not uv:
             raise ValueError('uv is required to install the optional OCR dependencies')
         run([uv, 'pip', 'install', '--python', str(python), '--reinstall', '--no-deps',
-             '-r', str(requirements), '-r', str(lock)], env=env)
+             '-r', str(requirements)], env=env)
+        run([uv, 'pip', 'install', '--python', str(python), '--reinstall', '--no-deps',
+             '--require-hashes', '-r', str(lock)], env=env)
         run([uv, 'pip', 'check', '--python', str(python)], env=env)
     run([str(python), '-I', '-c',
          f'from importlib.metadata import version; assert version("yomitoku") == {VERSION!r}'], env=env)
