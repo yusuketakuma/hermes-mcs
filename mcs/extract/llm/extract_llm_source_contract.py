@@ -297,8 +297,10 @@ def _writer_current(*, full: bool = False) -> bool:
 
 def _unsealed_source_pred(r) -> str:
     """A sealed (v4-adopted) source still admits a required contract-bound
-    cloud write; every other caller keeps the sealed-source fence."""
-    return ("1=1" if isinstance(r, dict) and r.get("_required_cloud_contract")
+    cloud write or an explicitly approved local rebuild; every other caller
+    keeps the sealed-source fence."""
+    return ("1=1" if isinstance(r, dict) and (r.get("_required_cloud_contract")
+            or r.get("_local_rebuild") is not None)
             else f"{current_v4_id()} IS NULL")
 
 

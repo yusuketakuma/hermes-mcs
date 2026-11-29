@@ -49,6 +49,32 @@ def _approved_without_artifact(ledger, monkeypatch, mid=2):
     assert receipt['outcome'] == 'applied'
     return local_rebuild.approved_units(ledger.db)[(1, mid)]
 
+def _seal_v4(ledger, mid):
+    """Seal the source with a current v4 projection, as semantic adoption does."""
+    from semantic_projection import PROJECTION_VERSION
+    import inference_version
+    row = ledger.db.execute(
+        "SELECT project_id,message_id,content_hash FROM messages WHERE message_id=?",
+        (mid,)).fetchone()
+    ledger.artifact_add("semantic_facts_v4", '{"facts":[]}', project_id=row["project_id"],
+                        message_id=mid, meta={
+                            "hash": row["content_hash"], "engine_version": 4,
+                            "projection_version": PROJECTION_VERSION,
+                            inference_version.VERSION_KEY: inference_version.CURRENT_VERSION})
+
+
+def _hold_protected(ledger, mid, reason="protected_loss"):
+    """Hold the previous generation under the current contract, as protected_loss does."""
+    import inference_version
+    prior = ledger.db.execute(
+        "SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
+        (worker.KIND, mid)).fetchone()[0]
+    ledger.artifact_add(worker.UPGRADE_KIND, json.dumps({
+        "state": "held_prior", "reason": reason, "hash": _hash(ledger, mid),
+        "prior_artifact_id": prior, "target_version": worker.EXTRACT_VERSION,
+        "contract": worker._upgrade_contract()}), project_id=1, message_id=mid,
+        meta={inference_version.VERSION_KEY: inference_version.CURRENT_VERSION})
+
 
 def _local_stub(monkeypatch, prompts):
     monkeypatch.setattr(extract_llm_engine, '_llm_call',
@@ -215,6 +241,57 @@ def test_an_admission_set_that_excludes_the_unit_keeps_it_out(routed, monkeypatc
     report = worker.run_pending(ledger, limit=1, budget_s=180, admitted_ids={2},
                                 approved_first=True)
     assert report['done'] == 1 and not _has_current(ledger, 1)
+
+
+
+def test_an_approved_unit_shadowed_by_v4_is_still_selected_and_written(routed, monkeypatch):
+    """A published v4 projection and protected-loss hold keep ordinary legacy extraction closed, but the
+    explicit human-approved rebuild remains executable and writes only its tagged
+    local row; the projection itself is untouched."""
+    ledger, cfg, calls, reserved, results = routed
+    _approved(ledger, monkeypatch, before_paid=lambda: (_seal_v4(ledger, 1), _hold_protected(ledger, 1)))
+    rows, _ = worker._select_pending(ledger, 1, None, None, False)
+    assert rows == []
+    rows, _ = worker._select_pending(ledger, 1, None, None, False,
+                                   approved_first=True)
+    assert [row["message_id"] for row in rows] == [1]
+    before = tuple(ledger.db.execute(
+        "SELECT artifact_id,kind,project_id,message_id,content,model,meta,created_at "
+        "FROM artifacts WHERE kind='semantic_facts_v4'"))
+    _no_cloud_unit(monkeypatch)
+    prompts = []
+    _local_stub(monkeypatch, prompts)
+    report = worker.run_pending(ledger, limit=1, budget_s=180, approved_first=True)
+    assert report['done'] == 1 and len(prompts) == 1
+    assert local_rebuild.permit(ledger, 1, 1) == local_rebuild.ADOPTED
+    after = tuple(ledger.db.execute(
+        "SELECT artifact_id,kind,project_id,message_id,content,model,meta,created_at "
+        "FROM artifacts WHERE kind='semantic_facts_v4'"))
+    assert after == before and calls == [] and reserved == [] and results == []
+
+
+def test_a_qc_hold_is_not_bypassed_by_the_approval(routed, monkeypatch):
+    """The explicit bypass is limited to protected-loss retention, not adverse QC review."""
+    ledger, cfg, calls, reserved, results = routed
+    _approved(ledger, monkeypatch)
+    _hold_protected(ledger, 1, reason='qc_failed')
+    rows, _ = worker._select_pending(ledger, 1, None, None, False, approved_first=True)
+    assert rows == []
+
+
+def test_a_tagged_protected_loss_hold_exhausts_the_approval(routed, monkeypatch):
+    """One failed retention attempt does not loop forever behind the new bypass."""
+    ledger, cfg, calls, reserved, results = routed
+    unit = _approved(ledger, monkeypatch)
+    row = dict(ledger.db.execute("SELECT * FROM messages WHERE project_id=1 AND message_id=1").fetchone())
+    row['_local_rebuild'] = unit
+    prior = dict(ledger.db.execute(
+        "SELECT * FROM artifacts WHERE kind=? AND project_id=1 AND message_id=1 ORDER BY artifact_id DESC LIMIT 1",
+        (worker.KIND,)).fetchone())
+    worker._record_hold_tx(ledger, row, prior, 'protected_loss')
+    assert local_rebuild.permit(ledger, 1, 1) == local_rebuild.PROOF_CHANGED
+    rows, _ = worker._select_pending(ledger, 1, None, None, False, approved_first=True)
+    assert rows == []
 
 
 def test_the_approved_unit_runs_local_only_and_lands_adopted(routed, monkeypatch):

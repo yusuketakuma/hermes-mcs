@@ -229,7 +229,8 @@ def upgrade_status(db, *, model: str | None) -> dict:
 def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    archived: bool | None = None, rehold: bool | None = None,
                    prioritize_patients: bool = False, bounded: bool = True,
-                   cloud_followup: bool = False) -> str:
+                   cloud_followup: bool = False, include_projection: bool = True,
+                   include_protected_holds: bool = True) -> str:
     """run_pending's due-row selection.
 
     Retry state is read through correlated subqueries instead of a
@@ -254,7 +255,8 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                         + "EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
                           " AND COALESCE(p.is_archived,0)!=0)")
     priority = patient_priority.activity_order_sql('m.project_id') + ', ' if prioritize_patients else ''
-    pending = pending_pred(db)
+    pending = pending_pred(db, include_projection=include_projection,
+                           include_protected_holds=include_protected_holds)
     if cloud_followup:
         # A sealed (v4-adopted) source still needs its required cloud pass:
         # the sealed-source fence lives on the write side, not on selection.
@@ -802,13 +804,16 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             raise _CloudSelectionIncomplete('reader_unavailable') from None
         rebuilds = {}   # unreadable approvals grant nothing; prepare decides the rest
 
-    def _select(fresh, n, archived, rehold=None, scope="", scope_params=(), adm=None):
+    def _select(fresh, n, archived, rehold=None, scope="", scope_params=(), adm=None,
+                include_projection=True, include_protected_holds=True):
         if deadline is not None and time.monotonic() >= deadline:
             raise _CloudSelectionIncomplete('deadline')
         sql, params = adm if adm is not None else (adm_sql, adm_params)
         cursor = ledger.db.execute(_selection_sql(ledger.db, order, sql + scope,
                                                fresh, archived, rehold, bounded=not cloud_only,
-                                               prioritize_patients=prioritize_patients, cloud_followup=cloud_only), (
+                                               prioritize_patients=prioritize_patients, cloud_followup=cloud_only,
+                                               include_projection=include_projection,
+                                               include_protected_holds=include_protected_holds), (
             *params, *scope_params,
             shard[1] if shard else None,
             shard[1] if shard else 1,
@@ -1009,7 +1014,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         # the take always uses its own cohort gate — an empty take_sql is an
         # explicit unlimited cohort, not a fall-back to the walk's window
         for cand in _select(None, n * 4, None, scope=scope, scope_params=params,
-                            adm=(take_sql, take_params)):
+                            adm=(take_sql, take_params), include_projection=False,
+                            include_protected_holds=False):
             verdict = local_rebuild.permit(ledger, cand["project_id"],
                                            cand["message_id"], approvals=rebuilds)
             if verdict == local_rebuild.ACTIVE:

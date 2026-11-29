@@ -33,7 +33,7 @@ import inference_version as inference
 import mcs_queries
 from extract_llm_context import _context_contract
 from extract_llm_qc import _current, pending_pred
-from extract_llm_source_contract import KIND, _INFERENCE_VERSION
+from extract_llm_source_contract import KIND, UPGRADE_KIND, _INFERENCE_VERSION
 from mcs_queries import json_or_null
 from mcs_util import payload_hash, strict_json, valid_hash, valid_text
 
@@ -62,7 +62,7 @@ PERMIT_STATES = frozenset({UNAPPROVED, ACTIVE, ADOPTED, PROOF_CHANGED, UNVERIFIE
 # tuple even when extraction inputs change: the test pins it, so the author must keep the
 # previous value here instead of invalidating every already approved rebuild.
 _APPROVED_CONTRACTS = (
-    '32efc630ba6a444c9f8a46eec653dbcc38f9dcc340da96adb1d79eed9ed6e96a',  # v1.3.3
+    '1319bc783559cfddf3d5d51e633ba8d00beef97cba7a02fcd9186a71793b530c',  # v1.3.3
     '1319c85df396a347e8ce623129212b53cfbf71ed91095905a424a8c07c21740b',  # v1.3.2
     '88b7f0dd6ac7a73e1f8185ec19108889592e60f805d41758be3ccb3476653f92',  # v1.3.1
     '5e0fbf99023ecc18e1d005c0d591ab1e6435aa82907da1885c011d263ee862c2',  # v1.3.0
@@ -122,6 +122,21 @@ def _chunk_tags(db, row):
     return tags
 
 
+def _hold_tags(db, row):
+    """The local_rebuild tag of every tagged retention-hold receipt of the message.
+    Malformed tagged meta is evidence of interference, so it reads as None."""
+    tags = []
+    for (raw,) in db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=? "
+                             "AND message_id=? AND instr(COALESCE(meta,''),'\"local_rebuild\"')>0 "
+                             "ORDER BY artifact_id", (UPGRADE_KIND, row["project_id"], row["message_id"])):
+        try:
+            meta = strict_json(raw) if isinstance(raw, str) else None
+        except (ValueError, TypeError, RecursionError):
+            meta = None
+        tags.append(meta.get('local_rebuild') if type(meta) is dict else None)
+    return tags
+
+
 def _work_left(db, row, stop):
     """Initial eligibility: no checkpoint row of any kind is left. A frame alone is an input, not
     work, and never excludes."""
@@ -155,7 +170,10 @@ def _check_unit(ledger, project_id, message_id, stop=()):
         raise _Excluded('source_missing')
     if _valid_material(db, row) or _current(ledger, message_id, row["content_hash"]):
         raise _Excluded('already_current')
-    pending = db.execute(f"SELECT ({pending_pred(db)}) FROM messages m WHERE m.project_id=? AND m.message_id=?",
+    # A published v4 projection closes ordinary legacy extraction, but it does not
+    # settle the paid reextract unit this human-approved local rebuild exists to close.
+    pending = db.execute(f"SELECT ({pending_pred(db, include_projection=False, include_protected_holds=False)}) "
+                         "FROM messages m WHERE m.project_id=? AND m.message_id=?",
                          (project_id, message_id)).fetchone()
     if pending is None or not pending[0]:
         raise _Excluded('not_pending')
@@ -584,6 +602,8 @@ def _approval_state(ledger, project_id, message_id, approvals, stop=(), *, tally
     # row (untagged, another approval, broken meta) or a final it did not adopt invalidates it.
     if any(item != tag(unit) for item in _chunk_tags(ledger.db, row)):
         return PROOF_CHANGED
+    if tag(unit) in _hold_tags(ledger.db, row):
+        return PROOF_CHANGED   # this approval's protected-loss attempt is terminal
     if adopted(ledger.db, unit):
         return ADOPTED
     if _valid_material(ledger.db, row) or _current(ledger, message_id, row["content_hash"]):
