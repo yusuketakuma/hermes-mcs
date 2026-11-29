@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "更新経路とクラウド再送の既知の制限を案内",
+  "summary": "この版で直らない既知の制限を更新時の注意で案内します。v1.3.0の特定の更新経路で残るmarkerには限定的な復旧手順があります。v1.2.xからの直接更新、分割設定での更新失敗、再送上限後のローカル切替、課金済み応答の取りこぼしと応答回収の未決着はv1.3.3で対応します。",
+  "upgrade": "既知の問題: v1.3.0のstandalone apply・Slack承認・旧自動更新で、更新と設定統合がdoneになった後にmarkerが残った場合だけ、[更新ガイド §7](https://github.com/yusuketakuma/hermes-mcs/blob/v1.3.2/docs/guides/UPGRADE_AGENT.md#7-失敗時巻戻し)の条件（recovery_incomplete/after_done・applying=null・最終done）を確認してrecoverで戻せます。#403のv1.2.xからの直接更新が拒否される場合と、#404の分割設定で移行前の失敗でもholdが残る場合は別の状態で、同じrecover手順で戻るとは限りません。再送上限に達した要求は、この版でも自動でこのMacの処理に切り替わりません。ロック待ちで期限を過ぎると課金済み回答を失うことがあります。利用量のない429でも送信ガード側の再送枠を消費し、利用量のない通信失敗・タイムアウト・5xxは応答回収で未決着になり再送判定まで進みません。修正はv1.3.3です。",
+  "details": [
+    "この記録は v1.3.2 で未修正の制限を利用者へ示すための案内です。制限そのものは v1.3.2 で変わらず、修正は v1.3.3 を予定しています。",
+    "marker の復旧案内は #402 の状態だけに限定します。対象は v1.3.0 の standalone apply・Slack 承認・旧自動更新で、更新と設定統合が done になった後に残った marker です。[更新ガイド §7](https://github.com/yusuketakuma/hermes-mcs/blob/v1.3.2/docs/guides/UPGRADE_AGENT.md#7-失敗時巻戻し) の recovery_incomplete/after_done・applying=null・stages の最後が done という条件を確認してから recover を実行します。",
+    "復旧の試験は子の完了済み journal・版3の設定・marker を合成し、外部境界だけをスタブした経路で確認したものです。v1.3.0 の親の実更新プロセスを動かした証明ではありません。",
+    "#403 は別の制限です。更新元として認める正式版に v1.2.0・v1.2.1 が無いため、v1.2.x からの直接更新は拒否され得ます。#404 も別の制限で、分割設定の導入先では設定移行に入る前の失敗でも rollback せず hold が残り得ます。どちらも #402 向けの recover 手順で戻るとは限りません。",
+    "クラウド再送の制限は2つあります。送信ガード側では、利用量のない429を含む失敗が課金済み失敗の再送枠を消費します（mcs/llm/cloud_policy.py:1444）。応答回収側では、利用量のない通信失敗・タイムアウト・5xx を未決着（cloud_result_unsettled）として扱い、再送判定まで進みません（同:2391）。"
+  ],
+  "refs": [
+    "#402",
+    "#403",
+    "#404",
+    "#407",
+    "docs/guides/UPGRADE_AGENT.md",
+    "mcs/llm/cloud_policy.py"
+  ]
+}

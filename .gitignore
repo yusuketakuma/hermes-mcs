@@ -8,6 +8,8 @@ external_transfer.json
 external_transfer.required
 .install-options-migration.pending
 .install-options-migration.reconcile.*
+.install-claim.json
+.install-claim.json.tmp
 # Interrupted private configuration writes may leave these staging files.
 .atomic.*.tmp
 .alias-*.tmp

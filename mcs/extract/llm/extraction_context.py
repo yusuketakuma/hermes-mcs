@@ -301,6 +301,9 @@ _RETIRED_FRAME_CONTRACTS = (
     "c1cd5098eca786d07480f74f4404004003f2926dd95f0a793aec04fdf37cbb65",  # 48b438a5^
     "2f3277d2e2c7e81393ea9de2001809b73de6f4787cd8ce17355a7f4386d3c040",  # 20ee72bc
     "5659ec26c1dbf34d07cbd876c04ae77ea67826aa9b38e862b9a1184ef38c6e46",  # d847fdd3
+    "26ea6f15e4dbeb764ecab49679f5eb64d7aafd8f84cdeca1d83edcff057118fd",  # v1.1.0
+    "7744b4344f53415cd51461db79f57a9c44284ac565b6a20898bf842a647043f5",  # v1.1.1
+    "6afdee22b5b80a2aa7ef3a3ba5b510614db663d828743e5106bf29fe3878cd55",  # 710b1356 (v1.1.1 compatible)
 )
 
 
@@ -412,8 +415,12 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
                     and _prior_source_attempt(doc, meta, target, model=row[3], contract=contract,
                         attempt=attempt, compatible_contracts=compatible_contracts)):
                 continue
-            if (not isinstance(doc, dict) or not isinstance(meta, dict) or doc.get("binding") in bindings
-                    or "medication_hints" in doc and old is None):
+            if not isinstance(doc, dict) or not isinstance(meta, dict):
+                # An unreadable record is no attempt's frame: unlike the
+                # refusals below, which compare this attempt's model, contract
+                # and settings, no change of them can make it readable.
+                raise ValueError("context_snapshot_unreadable")
+            if doc.get("binding") in bindings or "medication_hints" in doc and old is None:
                 raise ValueError("context_snapshot_invalid")
         prefix = (base_context or "") + ("\n" if base_context and not base_context.endswith("\n") else "")
         state, refs = (format_state(history(ledger.db, target, version=version),

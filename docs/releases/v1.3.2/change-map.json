@@ -1,0 +1,85 @@
+{
+  "records": {
+    "00-release-rehold-1.3.2": {
+      "path": "changes/archive/1.3.2/00-release-rehold-1.3.2.json",
+      "sha256": "bf9dc6dc5c915a7f3996a3608618e09a9830fc80f92812813b7ebb14d74c0349",
+      "title": "自動保留の一部が1回解けて抽出し直されます"
+    },
+    "attachment-ocr-pruned-original": {
+      "path": "changes/archive/1.3.2/attachment-ocr-pruned-original.json",
+      "sha256": "c50931b5a1db9196a97fbab3bc053510551fbcfcd221b0f28aa5b3913c11ff01",
+      "title": "OCR前に原本が消えた添付が患者コンテキストを止めないように修正"
+    },
+    "extract-defer-input-stable-hold-416": {
+      "path": "changes/archive/1.3.2/extract-defer-input-stable-hold-416.json",
+      "sha256": "f6a43d900d560c7e6802b4e7e062519c80234ebe97f8157e15ae2b2b03b1ff75",
+      "title": "クラウドからこのMacへの切替で準備が拒否されても、終わった有料の試行を終了として記録"
+    },
+    "extract-rehold-order-426": {
+      "path": "changes/archive/1.3.2/extract-rehold-order-426.json",
+      "sha256": "185af1fc495f91342f63fff7bc9885e58fd163e3994e222fa896574ef3a4065e",
+      "title": "解除済みの保留の再抽出を、結果を残せる再抽出の後ろへ回す"
+    },
+    "extract-retired-frame-contracts-416": {
+      "path": "changes/archive/1.3.2/extract-retired-frame-contracts-416.json",
+      "sha256": "3f182ffd25815852c33565df85d1577c919244fbd75b94de6b3c77fd1c5e4f34",
+      "title": "v1.1.x で保存した抽出の入力記録が、編集後の投稿で拒否され続ける問題を修正"
+    },
+    "install-interrupt-hold-405-20261128": {
+      "path": "changes/archive/1.3.2/install-interrupt-hold-405-20261128.json",
+      "sha256": "6bbab207141b4ee0c06cde68f8629361b419a36f10c90184f371dc936bbaf03c",
+      "title": "初回導入の中断後に施設確認の保留が残らない問題を修正"
+    },
+    "known-limits-input-shape-1.3.2": {
+      "path": "changes/archive/1.3.2/known-limits-input-shape-1.3.2.json",
+      "sha256": "acc9cb3ae17d517374468ac1d07e4ca104e3f86cea161d6b1951a4b404f2c7ad",
+      "title": "投稿値の形に関する既知の制限を案内"
+    },
+    "known-limits-update-retry-1.3.2": {
+      "path": "changes/archive/1.3.2/known-limits-update-retry-1.3.2.json",
+      "sha256": "388144899b66183e3db33b25b42ef3736124cf577cc2654ea35ee671531d7acf",
+      "title": "更新経路とクラウド再送の既知の制限を案内"
+    },
+    "local-rebuild-approved-contract-20261129": {
+      "path": "changes/archive/1.3.2/local-rebuild-approved-contract-20261129.json",
+      "sha256": "1e6ea7b1b1a3884a4530b6f2115eca08abb61b44d178e83622e0fcab68e398bc",
+      "title": "承認済みのローカル作り直しを抽出の文脈契約の変更後も有効なまま扱う"
+    },
+    "local-rebuild-contract-approval-20261128": {
+      "path": "changes/archive/1.3.2/local-rebuild-contract-approval-20261128.json",
+      "sha256": "04c7202349fb9d8d155d32692bd0dab26d7a0f71132df33f5805544e2bf5d57f",
+      "title": "承認済みローカル作り直しが版更新で無効化される問題を修正"
+    },
+    "ocr-ack-backup-cleanup-20261128": {
+      "path": "changes/archive/1.3.2/ocr-ack-backup-cleanup-20261128.json",
+      "sha256": "01555c8d4e74d85259e7d6556ee50d7c05709baeef9634486d7e105f56cd41f6",
+      "title": "OCR失敗確認が途中で失敗したとき台帳複製を残さないように修正"
+    },
+    "publisher-toolchain-gh-2105-20261128": {
+      "path": "changes/archive/1.3.2/publisher-toolchain-gh-2105-20261128.json",
+      "sha256": "4352e26be973424d107f415461a5da1415a57dfe16ebfc34f22a1753e90640cf",
+      "title": "GitHub配布toolchainのgh実測値を更新"
+    },
+    "quality-repair-confidence-419": {
+      "path": "changes/archive/1.3.2/quality-repair-confidence-419.json",
+      "sha256": "4c7c63fe104f2cd6706c33a00bc5477e9b91da812417b48c752c9fe523a8c393",
+      "title": "確信度の低い否定回答で資料が保留のまま残る問題を修正"
+    },
+    "quality-request-seal-424": {
+      "path": "changes/archive/1.3.2/quality-request-seal-424.json",
+      "sha256": "070ebf8fb17b3068fba44ce4b99fddb2ce60c1dd24be15b473d8dc8518495fff",
+      "title": "資料の根拠照合が結果のない予約で「不明」のまま止まる問題を修正"
+    },
+    "semantic-unresolved-free-hold-417": {
+      "path": "changes/archive/1.3.2/semantic-unresolved-free-hold-417.json",
+      "sha256": "370297db8cb53945f76afc11cd93c75a7ed3420dcf4dd13322cdd0e541c8b8b5",
+      "title": "意味解析で、未解決のクラウド要求のため送信されなかった仕事が毎分選び直されて後ろの仕事が遅れる問題を修正"
+    },
+    "slack-sdk-3-48-0": {
+      "path": "changes/archive/1.3.2/slack-sdk-3-48-0.json",
+      "sha256": "0e8d61fd593b8463b071bb34e4573be0585f22d05fd7e207764237ad4e5f4e99",
+      "title": "Slack独立接続のSDKを3.48.0へ更新"
+    }
+  },
+  "version": "1.3.2"
+}

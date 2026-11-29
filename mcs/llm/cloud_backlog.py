@@ -589,7 +589,8 @@ _DEFER_REASONS = {"deadline", "probe_unobserved", "admission", "endpoint_down",
                   "cloud_budget_blocked", "cloud_pricing_unverified",
                   "cloud_not_sent", "cloud_scope_or_budget", "llm_turn_busy", "budget_short",
                   "paused", "mode_off", "out_of_scope", "jev_skip_unverified",
-                  "prepare_deadline", "prepare_source_changed", "prepare_cloud_disabled",
+                  "prepare_deadline", "prepare_source_changed", "prepare_source_unbindable",
+                  "prepare_cloud_disabled",
                   "prepare_profile_unavailable", "prepare_medication_changed",
                   "prepare_context_invalid", "prepare_database_unavailable", "other",
                   "prepare_context_load_superseded",
@@ -621,7 +622,7 @@ _PREPARE_CONTEXT_REJECTION_CODES = frozenset({
     "prepare_context_medication_snapshot_invalid", "prepare_context_prepare_transaction_owned",
     "prepare_context_prepare_options_invalid", "prepare_context_prepare_budget_exceeded",
     "prepare_context_prepare_medication_invalid", "prepare_context_prepare_source_changed",
-    "prepare_context_prepare_snapshot_invalid",
+    "prepare_context_prepare_snapshot_invalid", "prepare_context_prepare_snapshot_unreadable",
 })
 _DEFER_REASONS.update(_PREPARE_CONTEXT_REJECTION_CODES)
 _COMMIT_REJECTION_REASONS = frozenset({
@@ -646,6 +647,55 @@ _FALLBACK_CODES = frozenset({
 _HOLD_DEFER_REASONS = frozenset(
     {"cloud_unit_unresolved", "cloud_source_unverified", "currentness_unverified",
      "prepare_profile_unavailable", "local_rebuild_proof_changed", "local_rebuild_unverified"})
+# Rejections whose outcome cannot change while the row's input stays the same:
+# re-selecting the head without a wait only starves the rows behind it. The
+# bounded commit hold records the row's source binding, so an input that did
+# change (body, sender, revision or another source field) is re-selected
+# without waiting. The hold binds nothing else, so a reason belongs here only
+# when its verdict is the same under every attempt (model, contract, retry)
+# of the same source binding:
+#   prepare_context_medication_input_invalid     the body's type (extraction_medications.build);
+#                                                the only skip of that build resumes a frame of
+#                                                the same binding, and the sole frame writer
+#                                                runs the same build on the same body first
+# No stored row reaches that refusal through run_pending: a selected body is
+# text (TEXT affinity, NULL and '' are not eligible) or a BLOB, which has no
+# source binding and is set aside before the build (_SET_ASIDE_DEFER_REASONS).
+# Prepare refusals that also depend on the attempt or other state keep the
+# short prepare hold:
+#   prepare_context_prepare_snapshot_invalid     a stored frame compared with this attempt's
+#                                                model, contract and settings: another model or
+#                                                attempt prepares a fresh frame
+#   prepare_context_prepare_snapshot_unreadable  a stored record that is no frame at all; it is
+#                                                read only when no newer frame of this attempt
+#                                                matched first (extraction_context.prepare), so
+#                                                another model can reuse its own healthy frame
+#   prepare_context_medication_snapshot_invalid  the active drug dictionary and cfg['drug_map']
+#   prepare_context_prepare_medication_invalid   hints just built from that dictionary
+#   prepare_context_prepare_options_invalid      the configured model and caller options
+#
+# No CloudFallback code is input-stable by itself; each can clear while the
+# input stays the same, so a cloud_fallback defer holds long only when the
+# local re-prepare recorded an input-stable reason above:
+#   cloud_send_blocked            budget windows reset, the circuit closes, admission frees
+#   cloud_unit_failed             transport/client failure of one attempt; endpoint health recovers
+#   cloud_owner_stopped           the owner stop/start is operator-controlled state
+#   cloud_unit_changed            the pinned unit state changed underneath; re-resolution reads the ledger
+#   cloud_profile_invalid         profile resolution is configuration the operator can fix
+#   cloud_incomplete_response     response content differs per attempt
+#   cloud_invalid_response        same
+#   cloud_repair_invalid          same
+#   cloud_validation_failed       same: the validated object is each attempt's response
+#   cloud_local_context_unavailable  the local re-prepare returned nothing without a recorded
+#                                 refusal (e.g. its QC audit was cleaned): cause unknown
+_INPUT_STABLE_DEFER_REASONS = frozenset({
+    "prepare_context_medication_input_invalid",
+})
+# Prepare refusals that set only their own row aside for the rest of the pass.
+# No claim is written or released: a row whose stored values yield no source
+# binding has nothing a wait could be bound to. The local refill then selects
+# the rows behind it in the same pass, and a later pass selects it again.
+_SET_ASIDE_DEFER_REASONS = frozenset({"prepare_source_unbindable"})
 
 
 def _defer(waiting, code):

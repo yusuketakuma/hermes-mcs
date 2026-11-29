@@ -265,6 +265,7 @@ _PREPARE_CONTEXT_REASONS = {
     ("prepare", "context_medication_hints_invalid"): "prepare_context_prepare_medication_invalid",
     ("prepare", "context_source_changed"): "prepare_context_prepare_source_changed",
     ("prepare", "context_snapshot_invalid"): "prepare_context_prepare_snapshot_invalid",
+    ("prepare", "context_snapshot_unreadable"): "prepare_context_prepare_snapshot_unreadable",
 }
 
 
@@ -307,10 +308,20 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             continue
         r = dict(r)
         r.pop("_prefilter_prior", None)
-        binding = inference_dependency_loss.source_binding_from_row(r)
-        if (not isinstance(binding, str) or not binding
-                or r.get('_source_binding', binding) != binding
-                or inference_dependency_loss.source_binding(ledger.db, r['project_id'], r['message_id']) != binding):
+        try:
+            binding = inference_dependency_loss.source_binding_from_row(r)
+            changed = (not isinstance(binding, str) or not binding
+                       or r.get('_source_binding', binding) != binding
+                       or inference_dependency_loss.source_binding(ledger.db, r['project_id'], r['message_id']) != binding)
+        except inference_dependency_loss.UnbindableSource:
+            # A stored source value the occurrence digest cannot encode (a BLOB
+            # body, an infinite timestamp) has no binding, and none is made up:
+            # only this row is set aside for the pass, with no claim written or
+            # released, so the refill reaches the rows behind it. A readable
+            # value lets a later pass select it again.
+            block("prepare_source_unbindable")
+            continue
+        if changed:
             block("prepare_source_changed")
             continue
         r['_source_binding'] = binding
