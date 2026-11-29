@@ -20,6 +20,30 @@ import pytest
 from test_mcs_update import updater  # noqa: F401
 
 
+def test_provider_hold_reports_completed_stop_when_revalidation_fails(updater, monkeypatch):  # noqa: F811
+    with open(updater.DATA + "/../config.json", "w") as stream:
+        json.dump({"runtime_mode": "standalone"}, stream)
+    reports = []
+    modes = iter(("standalone", "standalone", "hermes"))
+    patch_lifecycle_lookup(monkeypatch, updater, "_report",
+                           lambda result, detail, **extra: reports.append((result, detail, extra)))
+    patch_lifecycle_lookup(monkeypatch, update_recovery, "_report", updater._report)
+    patch_lifecycle_lookup(monkeypatch, updater, "_ensure_recovery_marker", lambda: "synthetic-marker")
+    patch_lifecycle_lookup(monkeypatch, update_recovery, "_ensure_recovery_marker", updater._ensure_recovery_marker)
+    patch_lifecycle_lookup(monkeypatch, updater, "_pin_recovery_marker", lambda *_a: nullcontext())
+    patch_lifecycle_lookup(monkeypatch, update_recovery, "_pin_recovery_marker", updater._pin_recovery_marker)
+    patch_lifecycle_lookup(monkeypatch, updater, "_restart_runtime_mode", lambda: next(modes))
+    patch_lifecycle_lookup(monkeypatch, update_recovery, "_restart_runtime_mode", updater._restart_runtime_mode)
+    patch_lifecycle_lookup(monkeypatch, updater, "_quiesce_for_mode", lambda _mode: ["extract-0"])
+    patch_lifecycle_lookup(monkeypatch, update_recovery, "_quiesce_for_mode", updater._quiesce_for_mode)
+    assert update_recovery._provider_migration_recovery_hold() == 1
+    result, detail, extra = reports[-1]
+    assert (result, detail) == ("provider_migration_recovery_blocked", "provider migration is not verified")
+    assert extra["writers_stopped"] is True
+    assert extra["failure_type"] == "ValueError"
+    assert extra["failure_detail"] == "runtime_mode_or_marker_changed"
+
+
 @pytest.mark.parametrize("hold", ["runtime", "stop_unverified", "provider_migration", "journal_unwritable"])
 def test_post_merge_failure_survives_early_recovery_hold(
         updater, monkeypatch, capsys, hold):  # noqa: F811

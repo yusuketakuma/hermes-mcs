@@ -896,7 +896,11 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
         assert parent_effects == []
         assert legacy_entry['marker'].is_file() and final['applying'] is not None
         assert final['applying']['provider_settings_migration_required'] is True
-        assert reports[-1] == ('provider_migration_recovery_blocked', {'writers_stopped': False})
+        result_name, extra = reports[-1]
+        assert result_name == 'provider_migration_recovery_blocked'
+        assert extra['writers_stopped'] is False
+        assert extra['failure_type'] == 'ValueError'
+        assert extra['failure_detail'] == 'runtime_mode_unverifiable'
         assert 'mode-changed' in json.loads((runtime / 'synthetic-events.json').read_text())
         assert not (data / '.provider-settings-authority.json').exists()
         return

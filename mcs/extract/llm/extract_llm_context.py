@@ -2,6 +2,7 @@
 from datetime import datetime
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -43,6 +44,10 @@ from extract_llm_source_contract import (
     _owns_current_source,
 )
 
+def _timestamp_order(value) -> float:
+    return float(value) if type(value) in (int, float) and math.isfinite(value) else 0.0
+
+
 def thread_context_lines(rows, root_id: int, budget: int = _CTX_TOTAL_MAX) -> list[str]:
     """Select + format context lines from earlier-than-target thread
     member mappings (keys: message_id, body_text, posted_at_ts, who).
@@ -57,7 +62,7 @@ def thread_context_lines(rows, root_id: int, budget: int = _CTX_TOTAL_MAX) -> li
                     None)
     replies = sorted(
         (x for x in rows if x["message_id"] != root_id),
-        key=lambda x: (x["posted_at_ts"] or 0, x["message_id"]),
+        key=lambda x: (_timestamp_order(x["posted_at_ts"]), x["message_id"]),
         reverse=True)[:3]
     parts, used = [], 0
     for row in ([root_row] if root_row else []) + replies:
@@ -67,7 +72,7 @@ def thread_context_lines(rows, root_id: int, budget: int = _CTX_TOTAL_MAX) -> li
         cost = len(line) + (1 if parts else 0)
         if used + cost > budget:
             continue
-        parts.append((row["posted_at_ts"] or 0,
+        parts.append((_timestamp_order(row["posted_at_ts"]),
                       row["message_id"], line))
         used += cost
     parts.sort()

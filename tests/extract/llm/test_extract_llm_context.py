@@ -212,6 +212,15 @@ def test_ctx_lines_null_ts_and_who_fallback():
     assert line.startswith("[投稿者] ")
 
 
+def test_ctx_lines_accept_non_numeric_parent_timestamp():
+    rows = [
+        {"message_id": 1, "body_text": "親", "posted_at_ts": b"blob", "who": "看護師"},
+        {"message_id": 2, "body_text": "先の返信", "posted_at_ts": 100, "who": "医師"},
+    ]
+    lines = extract_llm.thread_context_lines(rows, root_id=1)
+    assert lines == ["[看護師] 親", "[医師] 先の返信"]
+
+
 def test_thread_context_skips_snippet_rows(tmp_path):
     """Partial-body (snippet) rows must not leak into context."""
     db = _ledger(tmp_path)

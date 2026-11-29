@@ -69,16 +69,22 @@ class NativeLocks:
         if unknown:
             raise LockAcquireError('LOCK_UNKNOWN:' + ','.join(sorted(unknown)))
         order = [name for name in LOCK_ORDER if name in requested]
+        if 'M' in requested and not self._monitor_root:
+            raise LockAcquireError('LOCK_UNAVAILABLE:M')
         from adapters.sdc.storage import Store
         control = monitor = None
         try:
             if requested & _CONTROL_LOCKS:
                 control = Store(self._control_root)
             if 'M' in requested:
-                if not self._monitor_root:
-                    raise LockAcquireError('LOCK_UNAVAILABLE:M')
                 monitor = Store(self._monitor_root)
         except LockAcquireError:
+            for store in (control, monitor):
+                if store is not None:
+                    try:
+                        store.close()
+                    except Exception:
+                        pass
             raise
         except Exception as e:
             for store in (control, monitor):

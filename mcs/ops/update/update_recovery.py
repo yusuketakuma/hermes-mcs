@@ -242,6 +242,7 @@ def _finish_resumed(state: dict, applying: dict) -> int:
 
 def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None) -> int | str:
     stopped = False
+    failure = None
     try:
         marker = _ensure_recovery_marker()
         with _pin_recovery_marker(marker):
@@ -253,16 +254,19 @@ def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None)
                     or expected_mode is not None and mode != expected_mode):
                 raise ValueError("runtime_mode_unverifiable")
             _quiesce_for_mode(mode)
+            stopped = True
             if (_restart_runtime_mode() != mode or not os.path.lexists(config_path)
                     or _ensure_recovery_marker() != marker):
                 raise ValueError("runtime_mode_or_marker_changed")
-        stopped = True
-    except Exception:
-        pass
+    except Exception as exc:
+        failure = (type(exc).__name__, str(exc)[:120])
     if stopped and allow_resume:
         return mode
+    extra = {"writers_stopped": stopped}
+    if failure is not None:
+        extra["failure_type"], extra["failure_detail"] = failure
     _report("provider_migration_recovery_blocked", "provider migration is not verified",
-            writers_stopped=stopped)
+            **extra)
     return 1
 
 

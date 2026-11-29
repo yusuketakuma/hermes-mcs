@@ -1,5 +1,6 @@
 """Freeze bounded, source-grounded pharmacy references for one extraction attempt."""
 from datetime import datetime
+import hashlib
 import json
 import re
 
@@ -120,6 +121,13 @@ def history(db, target, *, version):
     return reports
 
 
+def _source_json_value(value):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        return {"binary_sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+    return value
+
+
 def _reports(row, version):
     document, meta = loads_dict(row["content"]) or {}, loads_dict(row["meta"]) or {}
     if row["kind"] not in ("extract_llm", "canonical_projection", "semantic_facts_v4"):
@@ -128,7 +136,8 @@ def _reports(row, version):
     occurrence = row.get('source_occurrence')
     source_known = type(occurrence) is int and 0 < occurrence < 2**63
     binding = _digest({'contract': 'pharmacy-reference-source/v1', 'occurrence': occurrence,
-        'source': {key: row.get(key) for key in ('project_id', 'message_id', 'content_hash', 'body_text',
+        'source': {key: _source_json_value(row.get(key)) for key in (
+            'project_id', 'message_id', 'content_hash', 'body_text',
             'body_state', 'parent_id', 'sender_id', 'sender_name', 'sender_type', 'profession',
             'organization', 'posted_at', 'posted_at_ts')}})
     for report in reports:
