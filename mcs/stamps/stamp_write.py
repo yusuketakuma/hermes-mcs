@@ -97,6 +97,12 @@ def _latest(db, mid):
     return json.loads(row[0]) if row else None
 
 
+def configured(cfg) -> bool:
+    """Whether stamp sending has any operator at all — chat-transport or resident-screen —
+    so periodic processing runs the drain for homecare-only setups too."""
+    return enabled(cfg) or _any_local_operator(cfg)
+
+
 def _any_local_operator(cfg) -> bool:
     """Whether any homecare operator is configured, so the drain runs even with no chat operator."""
     value = cfg.get("stamps")
@@ -839,7 +845,7 @@ def drain(ledger, adapter, cfg, root, deadline):
     counts = {"confirmed": 0, "unknown": 0, "rejected": 0, "held": 0,
               "publish_pending": 0, "publish_oldest_wait_s": 0,
               "publish_failed": 0, "publish_retry_repaired": 0}
-    if not enabled(cfg) and not _any_local_operator(cfg):
+    if not configured(cfg):
         return counts
     # Distinct windows stop old unknowns starving newly approved other posts.
     seen = set()

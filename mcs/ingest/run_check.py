@@ -812,7 +812,7 @@ def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
     # Human intent was committed above; external mutations never run in that TX.
     try:
         import stamp_write
-        if stamp_write.enabled(cfg):
+        if stamp_write.configured(cfg):
             result["stamps"] = stamp_write.drain(
                 ledger, adapter, cfg, os.path.join(HOME, "data"), deadline)
     except Exception as e:
