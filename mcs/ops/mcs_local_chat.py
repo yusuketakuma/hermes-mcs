@@ -24,8 +24,8 @@ import access_log
 import local_chat_view
 import homecare_api
 import homecare_catalog
-import homecare_records
 import homecare_route
+import homecare_sessions
 import homecare_store
 
 ASSETS = Path(__file__).resolve().parents[1] / "views" / "local_chat"
@@ -35,8 +35,27 @@ IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
 RESIDENT_SOCKET_NAME = "local-chat.sock"
 UNREGISTERED = "このTailscaleのアカウントは職員として登録されていません。管理者に職員の登録を頼んでください。".encode()
-# What an unregistered login may reach while the register is empty: enough to register the first person.
-FIRST_ROUTES = frozenset({"api/session", "api/hc/meta", "api/hc/staff", "api/hc/staff.create"})
+SESSION_COOKIE = "mcs_staff_session"
+# Without a valid staff session only the enrollment exchange and its page answer at all:
+# the static assets, the APIs and every patient record stay closed.
+UNAUTHENTICATED_ROUTES = frozenset({"enroll", "api/hc/enroll", "api/session"})
+ENROLL_PAGE = """<!doctype html><html lang=ja><head><meta charset=utf-8><title>職員の登録 - MCS</title>
+<meta name=viewport content="width=device-width,initial-scale=1"></head>
+<body style="font-family:sans-serif;max-width:34em;margin:3em auto;padding:0 1em">
+<h1>職員の登録</h1>
+<p>管理者が発行した登録用トークンを入力してください。最初の1人は名前も入力します。</p>
+<form id=f><p>トークン: <input id=t size=50 autocomplete=off></p>
+<p>名前（最初の登録だけ）: <input id=n size=30 autocomplete=off></p>
+<p><button>登録する</button></p></form>
+<p id=m></p>
+<script>
+const q=new URLSearchParams(location.search);if(q.get("t"))document.getElementById("t").value=q.get("t");
+document.getElementById("f").onsubmit=async e=>{e.preventDefault();
+const r=await fetch("api/hc/enroll",{method:"POST",headers:{"Content-Type":"application/json"},
+body:JSON.stringify({token:document.getElementById("t").value.trim(),name:document.getElementById("n").value.trim()})});
+if(r.ok){location.href="./"}else{const j=await r.json().catch(()=>({}));
+document.getElementById("m").textContent="登録できませんでした（"+(j.error||r.status)+"）。トークンの期限・利用回数と、Tailscaleのログイン名を確かめてください。"}};
+</script></body></html>""".encode()
 FILES = {"": ("index.html", "text/html; charset=utf-8"),
          "app.js": ("app.js", "text/javascript; charset=utf-8"),
          "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
@@ -189,14 +208,29 @@ def homecare_response(server, method, route, query=None, body=None):
         db.close()
 
 
-def resident_user(server, login):
-    """``(staff, empty)`` for a resident request: the active staff member of this login, and whether the
-    ledger has no staff yet (then only the first registration may proceed)."""
+def session_user(server, raw_cookie, login):
+    """The active staff member this session cookie authenticates for this Tailscale login, or None.
+
+    A Tailscale header alone never authenticates: the cookie must be a live server-side session
+    whose registered login is this request's login."""
+    if not raw_cookie:
+        return None
     db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
     try:
-        return homecare_records.staff_for_login(db, login), not homecare_records.any_staff(db)
+        return homecare_sessions.resolve(db, raw_cookie, login)
     finally:
         db.close()
+
+
+def _session_cookie(header):
+    """The session token of the Cookie header, never logged or echoed."""
+    if not header:
+        return None
+    for part in header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == SESSION_COOKIE and value:
+            return value
+    return None
 
 
 class ChatServer(ThreadingHTTPServer):
@@ -312,7 +346,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._send(404)
             return None
         route = parts.path[len(prefix):]
-        self.user, self.login, self.first = None, None, False
+        self.user, self.login = None, None
         if resident:
             # The setup probe proves the workspace without clinical data.  Owner-local direct
             # clients may reach only this proof; tailnet traffic arrives through the root-owned
@@ -326,20 +360,33 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return None
             logins = self.headers.get_all(IDENTITY) or []
             if len(logins) != 1 or not logins[0].strip():
+                self._denied(None, "header_invalid")
                 self._send(403)
                 return None
             self.login = logins[0].strip().lower()
             try:
-                self.user, self.first = resident_user(self.server, self.login)
+                self.user = session_user(self.server, _session_cookie(self.headers.get("Cookie")), self.login)
             except (OSError, sqlite3.Error, RuntimeError):
                 self._send(503)
                 return None
-            # Before anyone is registered, only the page and the ledger's own routes answer, so the first person
-            # can register; no MCS record is served to a login that is not staff.
-            if self.user is None and not (self.first and (route in FILES or route in FIRST_ROUTES)):
+            # Without a live session only the enrollment exchange answers.  A Tailscale
+            # login by itself — even one belonging to staff — never opens anything.
+            if self.user is None and route not in UNAUTHENTICATED_ROUTES:
+                self._denied(self.login, "session_required")
                 self._send(403, UNREGISTERED)
                 return None
         return route, parts.query
+
+    def _denied(self, login, reason):
+        """A security audit of a refused resident request: no patient data, only the fixed reason."""
+        if getattr(self.server, "access_log_dir", None) is None:
+            return
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat",
+                              actor=f"tailscale:{login}" if login else "tailscale:unknown",
+                              op="denied", kind=reason, outcome="denied")
+        except (access_log.AccessLogError, OSError, ValueError):
+            pass
 
     def _recorded(self, route, query, result=None, outcome="ok"):
         """Whether this MCS read may be answered: a resident read is first appended to the access log under the
@@ -364,16 +411,23 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         route, query = found
         if route in FILES:
+            if self.server.tailnet_host and self.user is None:
+                # static assets are part of the authenticated surface in resident mode
+                self._send(403)
+                return
             name, mime = FILES[route]
             self._send(200, (ASSETS / name).read_bytes(), mime)
+        elif route == "enroll" and self.server.tailnet_host:
+            self._send(200, ENROLL_PAGE, "text/html; charset=utf-8")
         elif route == "api/session":
-            self._json(200, {"csrf": self.server.csrf, "homecare": self.server.homecare is not None,
-                             "routes": self.server.route_settings is not None,
-                             "resident": bool(self.server.tailnet_host), "login": self.login,
-                             "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}})
-        elif route == "api/hc/staff" and self.server.tailnet_host and self.user is None:
-            # The first registration sees an empty register; staff records are read only by registered staff.
-            self._json(200, {"items": []})
+            if self.server.tailnet_host and self.user is None:
+                # pre-authentication the answer carries neither the CSRF token nor any record
+                self._json(200, {"authenticated": False, "resident": True})
+            else:
+                self._json(200, {"csrf": self.server.csrf, "homecare": self.server.homecare is not None,
+                                 "routes": self.server.route_settings is not None,
+                                 "resident": bool(self.server.tailnet_host), "login": self.login,
+                                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}})
         elif route.startswith("api/hc/"):
             self._homecare("GET", route[7:], query)
         elif route.startswith("api/"):
@@ -418,21 +472,57 @@ class ChatHandler(BaseHTTPRequestHandler):
         if int(length) > MAX_BODY:
             self._send(413)
             return
-        if self.headers.get("Content-Type") != "application/json" or not hmac.compare_digest(
-                self.headers.get("X-MCS-CSRF", "").encode(), self.server.csrf.encode()):
-            self._send(403)
-            return
         try:
             body = json.loads(self.rfile.read(int(length)) or b"null")
         except (ValueError, RecursionError):
             self._json(400, {"error": "bad_request"})
             return
+        if route == "api/hc/enroll" and self.server.tailnet_host:
+            # Pre-authentication by design: the single-use token is the authority here, so
+            # no CSRF token exists yet.  Success sets the session cookie and nothing else.
+            self._enroll(body)
+            return
+        if self.headers.get("Content-Type") != "application/json" or not hmac.compare_digest(
+                self.headers.get("X-MCS-CSRF", "").encode(), self.server.csrf.encode()):
+            self._send(403)
+            return
         if self.server.tailnet_host and isinstance(body, dict):
-            # Who writes is the Tailscale login, never what the page says.
+            # Who writes is the authenticated staff member, never what the page says.
             body = {**body, "actor": self.user and self.user["staff_id"]}
-            if self.first and route == "api/hc/staff.create" and isinstance(body.get("values"), dict):
-                body["values"] = {**body["values"], "tailscale_login": self.login}
+            if route == "api/hc/session.signout":
+                # the token being revoked is the one this request was authenticated with,
+                # never one the page supplies — the cookie is HttpOnly for a reason
+                body["session"] = _session_cookie(self.headers.get("Cookie"))
         self._homecare("POST", route[7:], body=body)
+
+    def _enroll(self, body):
+        if not isinstance(body, dict) or not isinstance(body.get("token"), str):
+            self._json(400, {"error": "bad_request"})
+            return
+        db = homecare_store.connect(self.server.homecare, self.server.homecare_registry.modules)
+        try:
+            try:
+                session, staff = homecare_sessions.redeem(
+                    db, body["token"], self.login, registry=self.server.homecare_registry,
+                    name=body.get("name"))
+            except ValueError as exc:
+                self._denied(self.login, "enrollment_failed")
+                self._json(403, {"error": str(exc)})
+                return
+        except (OSError, sqlite3.Error):
+            self._send(503, b'{"error":"storage_unavailable"}', "application/json")
+            return
+        finally:
+            db.close()
+        cookie = (f"{SESSION_COOKIE}={session}; HttpOnly; Secure; SameSite=Strict; Path=/")
+        payload = json.dumps({"ok": True, "user": {"staff_id": staff["staff_id"], "name": staff["name"]}},
+                             ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def _homecare(self, method, route, query=None, body=None):
         try:

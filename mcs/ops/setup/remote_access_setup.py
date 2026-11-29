@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import sqlite3
 import os
 from pathlib import Path
 import shutil
@@ -279,6 +280,44 @@ def command(args, *, services) -> int:
     return 0
 
 
+def enroll_command(args) -> int:
+    """Issue a single-use enrollment link for the resident screen's staff sessions."""
+    import homecare_catalog
+    import homecare_sessions
+    import homecare_store
+    import mcs_util
+
+    ledger = homecare_store.default_path(mcs_util.HOME)
+    if not ledger.exists():
+        print("訪問記録の台帳がまだありません。先に mcs setup remote で常駐画面を設定してください。")
+        return 1
+    db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+    try:
+        try:
+            if args.first_admin:
+                token = homecare_sessions.issue_enrollment(db, first_admin=True)
+            else:
+                token = homecare_sessions.issue_enrollment(db, staff_id=args.staff_id)
+        except ValueError as exc:
+            problem = {"enrollment_not_first": "職員がすでに登録されているため、初回管理者の登録リンクは発行できません。",
+                       "enrollment_staff_invalid": "その職員IDは登録されている有効な職員ではありません。",
+                       "enrollment_login_unset": "その職員にはTailscaleのログイン名が未登録です。職員の画面でログイン名を登録してから発行してください。"}
+            print(problem.get(str(exc), "登録リンクを発行できませんでした。"))
+            return 1
+    except (OSError, sqlite3.Error):
+        print("台帳を開けませんでした。mcs_setup.py check で確認してください。")
+        return 1
+    finally:
+        db.close()
+    cfg = mcs_util.load_config_checked() or {}
+    host = (remote_access(cfg) or {}).get("tailnet_host")
+    print("登録リンクを発行しました。30分以内・1回だけ使えます。トークンは再表示できません。")
+    if host:
+        print(f"URL: https://{host}/enroll?t={token}")
+    print(f"トークン: {token}")
+    return 0
+
+
 def add_parser(sub, services) -> None:
     description = "MCS 訪問薬剤管理を同じ tailnet の端末から使えるようにします。現時点では利用を推奨していません。"
     p = sub.add_parser("remote", help=description, description=description)
@@ -286,3 +325,10 @@ def add_parser(sub, services) -> None:
     p.add_argument("--route-settings", help="訪問ルートの設定ファイル（所有者だけが読めるJSON）")
     p.add_argument("--off", action="store_true", help="遠隔接続をやめ、常駐サーバーを止めます")
     p.set_defaults(fn=lambda args: command(args, services=services))
+    e = sub.add_parser("remote-enroll",
+                       help="常駐画面で職員が使う登録リンク（単回・30分）を発行します")
+    group = e.add_mutually_exclusive_group(required=True)
+    group.add_argument("--first-admin", action="store_true",
+                       help="職員がまだいない台帳で最初の管理者を登録するリンクを発行します")
+    group.add_argument("--staff-id", type=int, help="登録済み職員へログイン用のリンクを発行します")
+    e.set_defaults(fn=enroll_command)

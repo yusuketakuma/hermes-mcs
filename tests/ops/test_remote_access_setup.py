@@ -444,3 +444,32 @@ def test_off_fails_closed_when_the_handler_survives_a_successful_cli_off(tailnet
     monkeypatch.setattr(remote_mod, "has_publication", lambda cli, host, target: True)
     assert tailnet.run(off=True) == 1
     assert tailnet.saved == []
+
+
+def test_remote_enroll_issues_a_first_admin_link_once(tmp_path, monkeypatch, capsys):
+    import homecare_catalog
+    import homecare_store
+    import mcs_util
+    ledger = tmp_path / "data" / "homecare.db"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules).close()
+    monkeypatch.setattr(homecare_store, "default_path", lambda root: ledger)
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"remote_access": {"tailnet_host": HOST}})
+    args = SimpleNamespace(first_admin=True, staff_id=None)
+    assert remote.enroll_command(args) == 0
+    out = capsys.readouterr().out
+    assert "/enroll?t=" in out
+    # once staff exists the first-admin link is refused
+    db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+    db.execute("INSERT INTO staff(name,tailscale_login,admin,active,version,created_at,updated_at)"
+               " VALUES('合成','admin@example.invalid',1,1,1,0,0)")
+    db.commit()
+    db.close()
+    assert remote.enroll_command(args) == 1
+    # a staff enrollment needs the registered login
+    assert remote.enroll_command(SimpleNamespace(first_admin=False, staff_id=1)) == 0
+    db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+    db.execute("UPDATE staff SET tailscale_login=NULL WHERE staff_id=1")
+    db.commit()
+    db.close()
+    assert remote.enroll_command(SimpleNamespace(first_admin=False, staff_id=1)) == 1
