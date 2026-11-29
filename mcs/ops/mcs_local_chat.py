@@ -427,9 +427,12 @@ class ChatHandler(BaseHTTPRequestHandler):
                 self._json(200, {"authenticated": False, "resident": True})
             else:
                 self._json(200, {"csrf": self.server.csrf, "homecare": self.server.homecare is not None,
+                                 "stamps": self._stamps_available(),
                                  "routes": self.server.route_settings is not None,
                                  "resident": bool(self.server.tailnet_host), "login": self.login,
                                  "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}})
+        elif route == "api/hc/stamp-status":
+            self._stamp_status(query)
         elif route.startswith("api/hc/"):
             self._homecare("GET", route[7:], query)
         elif route.startswith("api/"):
@@ -499,6 +502,59 @@ class ChatHandler(BaseHTTPRequestHandler):
                 # never one the page supplies — the cookie is HttpOnly for a reason
                 body["session"] = _session_cookie(self.headers.get("Cookie"))
         self._homecare("POST", route[7:], body=body)
+
+    def _stamps_available(self):
+        """``True`` when the stamp intake is wired, or the fixed reason the buttons stay disabled."""
+        if self.server.cmd_int is None or not self.server.cmd_int.is_dir():
+            return "intake_unavailable"
+        return True
+
+    def _stamp_status(self, query):
+        """The recorded outcome of one queued local stamp operation.
+
+        The receipt file under cmd_results is the same publication the chat transports
+        consume; reading it never interferes.  ``queued`` is the absence of a result —
+        the intake file may still wait for its drain.  Answers are one of
+        送信確認済み (confirmed) / 結果不明 (unknown) / 拒否 (rejected) / queued."""
+        import re as _re
+        if self.user is None and self.server.tailnet_host:
+            self._send(403)
+            return
+        match = _re.fullmatch(r"id=([0-9a-fA-F-]{36})", query or "")
+        if match is None:
+            self._json(400, {"error": "bad_request"})
+            return
+        import uuid as _uuid
+        try:
+            command_id = str(_uuid.UUID(match.group(1)))
+        except ValueError:
+            self._json(400, {"error": "bad_request"})
+            return
+        if self.server.cmd_int is None:
+            self._json(200, {"state": "unknown"})
+            return
+        results = self.server.cmd_int.parent / "cmd_results"
+        try:
+            raw = (results / (command_id + ".json")).read_bytes()
+        except OSError:
+            self._json(200, {"state": "queued"})
+            return
+        try:
+            receipt = json.loads(raw)
+        except ValueError:
+            self._json(200, {"state": "unknown"})
+            return
+        state = receipt.get("stamp_state")
+        if state == "confirmed":
+            answer = "confirmed"
+        elif state == "rejected":
+            answer = "rejected"
+        else:
+            answer = "unknown"
+        out = {"state": answer}
+        if answer == "rejected" and isinstance(receipt.get("error"), str):
+            out["error"] = receipt["error"]
+        self._json(200, out)
 
     def _stamp_local(self, body):
         """Queue one stamp operation an authenticated staff member approved on the resident screen.

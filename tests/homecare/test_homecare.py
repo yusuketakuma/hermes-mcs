@@ -388,7 +388,8 @@ def server(tmp_path):
     path = tmp_path / "homecare.db"
     homecare_store.connect(path, REGISTRY.modules).close()
     return SimpleNamespace(server_port=8765, token="synthetic-capability", csrf="synthetic-csrf", snapshot="unused",
-                           allowed={1}, homecare=path, homecare_registry=REGISTRY, route_settings=None, tailnet_host=None)
+                           allowed={1}, homecare=path, homecare_registry=REGISTRY, route_settings=None,
+                           tailnet_host=None, cmd_int=None)
 
 
 BODY = {"values": {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]}, "actor": None}
@@ -1094,3 +1095,25 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     # An unwritable intake answers unavailable rather than pretending.
     server.cmd_int = tmp_path / "missing"
     assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+
+
+def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path):
+    import uuid
+    server.tailnet_host = TAILNET
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    results = tmp_path / "cmd_results"
+    results.mkdir()
+    server.cmd_int = intake
+    cookie, _staff = enroll_session(server)
+    command_id = str(uuid.uuid4())
+    # nothing published yet: the operation still waits for its drain
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert status == 200 and json.loads(data)["state"] == "queued"
+    for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown")):
+        (results / (command_id + ".json")).write_text(json.dumps({"stamp_state": outcome, "error": "x"}))
+        status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+        assert json.loads(data)["state"] == expected
+    # a malformed id never reaches the filesystem, and there is no path traversal
+    assert resident_request(server, "GET", "/api/hc/stamp-status?id=../secret", cookie=cookie)[0] == 400
+    assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403

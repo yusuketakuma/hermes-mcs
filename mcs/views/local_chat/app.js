@@ -397,6 +397,8 @@ function post(row, detailed = false) {
   footer.append(...flagChips(row.flags), ...observedChanges(row));
   if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
+  const stampBox = localStampControls(row);
+  if (stampBox) footer.append(stampBox);
   if (!row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
   if (row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
   const viewed = physicianChip(row.physician_viewed, detailed);
@@ -452,6 +454,91 @@ function observedChanges(row) {
   return chips;
 }
 const actorStates = {stale: "古い情報", failed: "取得失敗", not_fetched: "未取得"};
+// Resident-screen stamp sending (#463): the browser names only the target, the operation and
+// its reason; the server derives the actor from the staff session and the evidence from the
+// snapshot.  The answer is the queued state — the outcome arrives later through stamp-status.
+const stampKinds = {viewed: "見ました", accepted: "承知", thanked: "感謝", good: "いいね", completed: "完了"};
+const stampOutcomes = {confirmed: "送信確認済み", unknown: "結果不明", rejected: "拒否", queued: "受理（送信待ち）"};
+
+function localStampControls(row) {
+  if (typeof hc === "undefined" || !hc.resident || !hc.user || row.body_state === "deleted") return null;
+  if (hc.stamps !== true) {
+    if (hc.stamps === "intake_unavailable") {
+      const note = el("span", "スタンプ送信は現在使えません（コマンド取込みの準備ができていません）", "stamp-unavailable");
+      return note;
+    }
+    return null;
+  }
+  const box = el("span", null, "stamp-controls");
+  const self = row.stamps?.self;
+  for (const [kind, label] of Object.entries(stampKinds)) {
+    if (self === label) continue;  // already pressed: only cancelling it makes sense
+    const button = el("button", label, "stamp-button");
+    button.onclick = () => sendLocalStamp(row, "add", kind, label, button);
+    box.append(button);
+  }
+  if (self && stampKinds[reverseStampKind(self)]) {
+    const cancel = el("button", "取り消し", "stamp-button stamp-cancel");
+    cancel.onclick = () => sendLocalStamp(row, "cancel", null, null, cancel);
+    box.append(cancel);
+  }
+  return box;
+}
+
+function reverseStampKind(label) {
+  for (const [kind, value] of Object.entries(stampKinds)) if (value === label) return kind;
+  return null;
+}
+
+async function sendLocalStamp(row, op, kind, label, button) {
+  const reason = globalThis.prompt(op === "cancel" ? "取り消す理由（必須）" : `「${label}」を送る理由（必須）`);
+  if (reason === null) return;
+  if (!reason.trim()) {globalThis.alert("理由は必須です。"); return;}
+  button.disabled = true;
+  const status = el("span", null, "stamp-status");
+  button.after(status);
+  try {
+    const body = {project_id: row.project_id, message_id: row.message_id, op, reason: reason.trim()};
+    if (op === "add") body.reaction_type = kind;
+    const reply = await fetch("api/hc/stamp", {method: "POST", cache: "no-store", credentials: "omit",
+      referrerPolicy: "no-referrer",
+      headers: {"Content-Type": "application/json", "X-MCS-CSRF": hc.csrf}, body: JSON.stringify(body)});
+    const data = await reply.json().catch(() => ({}));
+    if (!reply.ok) {
+      const errors = {stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
+        stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
+        stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
+        stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
+      status.textContent = errors[data.error] || "送信できませんでした";
+      return;
+    }
+    // 受理: queued on the server, never sent yet.  The outcome is polled a few times, then
+    // left to the next screen refresh — the wire proof is the ledger's receipt, not this page.
+    status.textContent = stampOutcomes.queued;
+    pollStampStatus(data.command_id, status, 0);
+  } catch {
+    status.textContent = "サーバーに接続できませんでした";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function pollStampStatus(commandId, status, attempt) {
+  if (!commandId || attempt > 5) {
+    if (attempt > 5) status.textContent = "結果不明（更新で最新の状態を確認してください）";
+    return;
+  }
+  try {
+    const reply = await fetch(`api/hc/stamp-status?id=${encodeURIComponent(commandId)}`, {cache: "no-store",
+      credentials: "omit", referrerPolicy: "no-referrer"});
+    const data = await reply.json().catch(() => ({}));
+    if (data.state === "confirmed") {status.textContent = stampOutcomes.confirmed; return;}
+    if (data.state === "rejected") {status.textContent = stampOutcomes.rejected + (data.error ? `（${data.error}）` : ""); return;}
+    if (data.state === "unknown") {status.textContent = stampOutcomes.unknown; return;}
+  } catch { /* the next attempt decides */ }
+  setTimeout(() => pollStampStatus(commandId, status, attempt + 1), 4000);
+}
+
 function stampDetail(stamps) {
   // Who pressed which stamp, and whether that list is complete, current, failed or not fetched.
   const lines = [];

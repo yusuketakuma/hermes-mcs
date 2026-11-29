@@ -124,3 +124,21 @@ DBを復元して操作が`queued`に戻っても、同じnamespaceの試行記�
 MCSAdapterはこの形式で、既存セッションから1回だけPOSTを試行します。操作のための自動ログイン、セッション再確認による再試行、通信例外後の再送は行いません。公開クライアントのコードだけでは、サーバの置換処理の原子性、冪等性、全ての取消条件、既読・セッションへの影響は保証できません。
 
 完全合成のDB・スタブによるテストは、wire形式、入力・本人照合、受付receipt、単一試行、結果不明時のGET限定、DB復元とnamespace保護を検証するためのものです。実API・通知サービスの実接続試験、ユーザー実データでの確認、性能測定の代わりにはなりません。過去の取得計画と調査履歴は[スタンプ取得計画](../roadmap/stamps.md)に残し、現行の書込み契約は本書と実コードを参照します。
+
+## 常駐画面からの送信（ops.mcs_reaction_local）
+
+Tailscale 常駐モードの職員セッションだけが使える `api/hc/stamp` は、ブラウザが
+対象（project_id/message_id）・操作（op、add 時は reaction_type）・理由だけを送る。
+操作者はセッションの職員から `homecare:<staff_id>` としてサーバーが確定し、MCS
+アカウントは設定の束縛アカウント、証拠（source_hash・expected_own）はサーバーが
+公開スナップショットから読む。ブラウザの送る actor や証拠は一切信頼しない。
+
+検証を通ったコマンドは `ops.mcs_reaction_local` として明示された cmd_int に登録され、
+runner は実行時に live 台帳を再検査する。`stamps.operators` にその homecare 操作者が
+含まれ、アカウントが一致し、観測が expected_own と変わっていない場合だけ送信される。
+receipt の cmd はカード発の `ops.mcs_reaction` と区別される。取り消し（op=cancel）は
+reaction_type を持たず、自分のスタンプが観測されている場合だけ受理される。
+
+画面は受理（queued）を表示し、送信済みとは表示しない。結果は
+`api/hc/stamp-status` が cmd_results の公開 receipt を読み、送信確認済み・結果不明・
+拒否を区別する。cmd_int が使えない場合、画面のスタンプ操作は理由つきで無効になる。
