@@ -922,18 +922,24 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._send(503, b'{"error":"snapshot_unavailable"}', "application/json")
             return
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="stamp", kind="ops.mcs_reaction_local", project_id=pid, outcome="submit")
+        except (access_log.AccessLogError, OSError, ValueError):
+            self._json(503, {"error": "access_log_unavailable"})
+            return
         import notify_spool
         try:
             notify_spool.publish_file(str(self.server.cmd_int), req["command_id"] + ".json",
                                       json.dumps(req, ensure_ascii=False).encode())
         except OSError:
+            try:
+                access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                                  op="stamp", kind="ops.mcs_reaction_local", project_id=pid, outcome="enqueue_failed")
+            except (access_log.AccessLogError, OSError, ValueError):
+                pass
             self._json(503, {"error": "stamp_unavailable"})
             return
-        try:
-            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
-                              op="stamp", kind="ops.mcs_reaction_local", project_id=pid, outcome="queued")
-        except (access_log.AccessLogError, OSError, ValueError):
-            pass
         self._json(200, {"outcome": "queued", "command_id": req["command_id"]})
 
     def _enroll(self, body):

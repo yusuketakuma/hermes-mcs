@@ -1090,12 +1090,30 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     assert req["expected_own"] == {"type": None, "observed_at": 1700000000.0}
     assert req["reaction_type"] == "accepted" and req["reason"] == "確認しました"
     assert published[0].name == req["command_id"] + ".json"
+    import access_log
+    entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
+    assert len(entries) == 1 and entries[0]["outcome"] == "submit"
     # A cancel against no observed own stamp never reaches the intake.
     cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消"}
     assert resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)[0] == 400
     # An unwritable intake answers unavailable rather than pretending.
     server.cmd_int = tmp_path / "missing"
     assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    server.cmd_int = intake
+    import notify_spool
+    publish_file = notify_spool.publish_file
+    monkeypatch.setattr(notify_spool, "publish_file",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("synthetic")))
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    monkeypatch.setattr(notify_spool, "publish_file", publish_file)
+    entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
+    assert [entry["outcome"] for entry in entries[-2:]] == ["submit", "enqueue_failed"]
+    # An operation whose submission cannot be recorded is never published.
+    before = set(intake.iterdir())
+    monkeypatch.setattr(access_log, "record", lambda *a, **k: (_ for _ in ()).throw(OSError("synthetic")))
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+    assert set(intake.iterdir()) == before
 
 
 def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path):
