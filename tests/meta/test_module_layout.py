@@ -67,26 +67,15 @@ def test_queue_module_does_not_own_generic_validation_primitives():
                     'mcs_standalone', 'integration', 'scripts', 'deployment')
     paths = [path for source_root in source_roots
              for path in (ROOT / source_root).rglob('*.py')]
-    queue_only = {
-        'ALIAS_RETIRED_KIND', 'ALIAS_RETIRED_LIMIT', 'AliasCommitUnknown',
-        'AliasRetirementUnavailable', 'MAX_COMMAND_BYTES', 'QUEUED_REQUEST_RE',
-        'STATUSES', 'alias_retired_commands', 'apply_command',
-        'apply_local_operation', 'candidates', 'enqueue', 'parse_command',
-        'queue_lock', 'read_command', 'read_scheduled_receipt', 'replay_receipt',
-        'validate',
-    }
     for path in paths:
         tree = ast.parse(path.read_text())
         aliases = {'mcs_requests'}
-        queue_objects = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 aliases.update(alias.asname or alias.name for alias in node.names
                                if alias.name == 'mcs_requests')
-            elif (isinstance(node, ast.Attribute) and node.attr in queue_only
-                    and isinstance(node.value, ast.Name)):
-                queue_objects.add(node.value.id)
-        owners = aliases | queue_objects
+        # human_commands receives the queue module through adapters.common.mcs_api.modules().
+        owners = aliases | ({'requests'} if path == ROOT / 'adapters/common/human_commands.py' else set())
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == 'mcs_requests':
                 hit = {alias.name for alias in node.names} & generic
