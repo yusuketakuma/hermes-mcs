@@ -7,7 +7,8 @@
     "canonical payload hash・UUID・テキスト・正のrowidの検証をmcs_utilに統一しました。",
     "静止snapshotのhashと世代証拠の読取りをsnapshot_evidenceへ分離しました。",
     "sealed snapshot評価のrun封緘検証を共有契約へ分離しました。",
-    "mcs_utilのソース識別値が変わるため、canonical承認済みの意味解析は再承認までlegacy・offに戻り、患者概況のクラウド生成品質確認も公開可と判定されません。"
+    "初回履歴walkの純粋検証をcoreへ置き、通知route分類とrelease自動化の決定論的UUID生成を共有契約へ分離しました。",
+    "mcs_utilの変更と解釈契約ファイルの配置整理でソース識別値が変わるため、canonical承認済みの意味解析は再承認までlegacy・offに戻り、患者概況のクラウド生成品質確認も公開可と判定されません。"
   ],
   "refs": [
     "mcs/core/",

@@ -41,7 +41,7 @@ WIRED = {
     'release_auto_apply', 'release_auto_backup', 'release_auto_consent',
     'release_auto_contract', 'release_auto_deps', 'release_auto_drain',
     'release_auto_driver', 'release_auto_evidence', 'release_auto_git',
-    'release_auto_health', 'release_auto_holds', 'release_auto_journal',
+    'release_auto_health', 'release_auto_holds', 'release_auto_ids', 'release_auto_journal',
     'release_auto_local', 'release_auto_locks', 'release_auto_offer',
     'release_auto_owner', 'release_auto_revoke', 'release_auto_services',
     'release_auto_stage', 'release_auto_state', 'release_auto_status',
