@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="430" viewBox="0 0 800 430" font-family="Hiragino Sans, Hiragino Kaku Gothic ProN, sans-serif">
+  <rect width="800" height="430" fill="#ffffff"/>
+  <text x="400" y="34" text-anchor="middle" font-size="19" font-weight="bold" fill="#1a1a1a">解除済みの保留の再抽出は、結果を残せる再抽出の後ろへ</text>
+
+  <!-- 以前 -->
+  <text x="40" y="82" font-size="16" font-weight="bold" fill="#8a1f1f">以前</text>
+  <!-- queue boxes row 1 -->
+  <rect x="40" y="98" width="200" height="54" rx="6" fill="#fde8e8" stroke="#c04040" stroke-width="1.5"/>
+  <text x="140" y="121" text-anchor="middle" font-size="13" fill="#7a1d1d">解除済みの保留の再抽出</text>
+  <text x="140" y="140" text-anchor="middle" font-size="12" fill="#7a1d1d">（先頭。また保留で終わる）</text>
+  <rect x="252" y="98" width="150" height="54" rx="6" fill="#eeeeee" stroke="#999999" stroke-width="1.2"/>
+  <text x="327" y="121" text-anchor="middle" font-size="13" fill="#444444">結果を残せる</text>
+  <text x="327" y="140" text-anchor="middle" font-size="13" fill="#444444">再抽出 1</text>
+  <rect x="414" y="98" width="150" height="54" rx="6" fill="#eeeeee" stroke="#999999" stroke-width="1.2"/>
+  <text x="489" y="121" text-anchor="middle" font-size="13" fill="#444444">結果を残せる</text>
+  <text x="489" y="140" text-anchor="middle" font-size="13" fill="#444444">再抽出 2</text>
+  <!-- blocked X marks -->
+  <line x1="262" y1="160" x2="392" y2="160" stroke="#c04040" stroke-width="2.5"/>
+  <line x1="424" y1="160" x2="554" y2="160" stroke="#c04040" stroke-width="2.5"/>
+  <text x="327" y="178" text-anchor="middle" font-size="12" fill="#8a1f1f">待たされる</text>
+  <text x="489" y="178" text-anchor="middle" font-size="12" fill="#8a1f1f">待たされる</text>
+  <text x="590" y="128" font-size="12.5" fill="#8a1f1f">抽出の時間を</text>
+  <text x="590" y="146" font-size="12.5" fill="#8a1f1f">先に消費</text>
+
+  <!-- divider -->
+  <line x1="40" y1="212" x2="760" y2="212" stroke="#cccccc" stroke-width="1"/>
+
+  <!-- 今回 -->
+  <text x="40" y="248" font-size="16" font-weight="bold" fill="#1d5c2e">今回</text>
+  <rect x="40" y="264" width="150" height="54" rx="6" fill="#e4f3e8" stroke="#2e7d46" stroke-width="1.5"/>
+  <text x="115" y="287" text-anchor="middle" font-size="13" fill="#1d5c2e">結果を残せる</text>
+  <text x="115" y="306" text-anchor="middle" font-size="13" fill="#1d5c2e">再抽出 1 ✓</text>
+  <rect x="202" y="264" width="150" height="54" rx="6" fill="#e4f3e8" stroke="#2e7d46" stroke-width="1.5"/>
+  <text x="277" y="287" text-anchor="middle" font-size="13" fill="#1d5c2e">結果を残せる</text>
+  <text x="277" y="306" text-anchor="middle" font-size="13" fill="#1d5c2e">再抽出 2 ✓</text>
+  <rect x="420" y="264" width="200" height="54" rx="6" fill="#fdf6e3" stroke="#b89b4a" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="520" y="287" text-anchor="middle" font-size="13" fill="#7a6420">解除済みの保留の再抽出</text>
+  <text x="520" y="306" text-anchor="middle" font-size="12" fill="#7a6420">（後ろで行う）</text>
+  <!-- flow arrows -->
+  <line x1="352" y1="291" x2="412" y2="291" stroke="#2e7d46" stroke-width="2.5" marker-end="url(#arr)"/>
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 Z" fill="#2e7d46"/>
+    </marker>
+  </defs>
+  <text x="115" y="345" text-anchor="start" font-size="12.5" fill="#1d5c2e">先に進む</text>
+
+  <!-- caption -->
+  <text x="40" y="392" font-size="13" fill="#333333">順番だけの変更。試行回数・課金・品質確認の判定は変わりません。</text>
+  <text x="40" y="414" font-size="12" fill="#777777">説明用の合成図。実画面ではありません。</text>
+</svg>
