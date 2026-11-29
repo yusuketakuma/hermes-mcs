@@ -1085,7 +1085,7 @@ const requestOutcomes = {
   applied: "適用されました",
   rejected: "拒否されました",
   not_processed: "受理（処理待ち）",
-  result_unavailable: "結果不明（台帳を開けません）",
+  result_unavailable: "結果を確認できません",
   unknown: "結果不明",
   queued: "受理（送信待ち）",
 };
