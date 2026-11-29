@@ -36,7 +36,8 @@ from mcs_util import valid_hash
 _RECEIPT_OPS = ("transport_receipt", "thread_receipt", "part_receipt")
 TRANSPORT_OPS = ("transport_begin",) + _RECEIPT_OPS
 NOTIFY_OPS = ("notification", "refresh")
-HUMAN_CMDS = ("request.create", "ops.signal_dismiss", "ops.extract_feedback", "ops.mcs_reaction")
+HUMAN_CMDS = ("request.create", "ops.signal_dismiss", "ops.extract_feedback", "ops.mcs_reaction",
+              "ops.mcs_reaction_local")
 _VALID_OPS = frozenset(TRANSPORT_OPS) | frozenset(NOTIFY_OPS)
 # per-command storage failures that repeat on every retry; busy/locked
 # (OperationalError), a damaged file (DatabaseError) and API misuse such as a
@@ -378,10 +379,15 @@ def dispatch(ledger, req, cfg, root, now=None):
         active = notify_scope.active_transport(cfg)
         actor = req.get("actor")
         origin = actor.split(":", 1)[0] if isinstance(actor, str) else None
-        if (not notify_scope.interactive_enabled(cfg)
-                or notify_spool.restore_pending(root) is not None
-                or origin != active
-                or ("transport" in req and req["transport"] != active)):
+        local_screen = req.get("cmd") == "ops.mcs_reaction_local"
+        # resident-screen commands arrive from the authenticated local session, not a chat
+        # transport: the interactive-transport gate does not apply, the restore hold always does
+        if (local_screen and notify_spool.restore_pending(root) is not None) or (
+                not local_screen
+                and (not notify_scope.interactive_enabled(cfg)
+                     or notify_spool.restore_pending(root) is not None
+                     or origin != active
+                     or ("transport" in req and req["transport"] != active))):
             return {"outcome": "rejected", "error": "interactive_off",
                     "command_id": req.get("command_id")}
         error = _human_cmd_check(req)
@@ -390,7 +396,7 @@ def dispatch(ledger, req, cfg, root, now=None):
                     "command_id": req.get("command_id")}
         out = mcs_requests.apply_command(
             ledger, req, **({"cfg": cfg, "data_dir": root}
-                           if req.get("cmd") == "ops.mcs_reaction" else {}))
+                           if req.get("cmd") in ("ops.mcs_reaction", "ops.mcs_reaction_local") else {}))
         if out.get("outcome") == "applied" \
                 and req.get("cmd") in ("request.create",
                                        "ops.extract_feedback"):
