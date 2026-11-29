@@ -1261,7 +1261,9 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     # In install mode an unneeded destination is never probed: a model that is
     # already present or externally owned must not cause any network access.
     if [ "$3" -ne 1 ] && [ "$MODE" = install ]; then return 0; fi
-    if curl -sSfI --max-redirs 0 --noproxy '*' -m 10 "$2" >/dev/null 2>&1; then
+    # The preflight probes the same way the download itself connects: curl honors
+    # the proxy environment here because the model fetch in runtime.sh does too.
+    if curl -sSfI --max-redirs 0 -m 10 "$2" >/dev/null 2>&1; then
         pf_ok "通信: $1 に接続できました"
     elif [ "$3" -eq 1 ]; then
         pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -I $2"
