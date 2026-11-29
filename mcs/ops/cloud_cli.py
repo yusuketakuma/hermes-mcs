@@ -329,8 +329,10 @@ def _route_counts(db, cfg, settings, deadline):
         lane_sql, lane_params = extract.cloud_lane_sql(now)
         scope += lane_sql + " AND " + policy.history_scope_target_sql('m.message_id')
         params = (*params, *lane_params)
+        # Only the selected column (the first occurrence) is shortened; the
+        # claim filter's source binding still reads the full body.
         query = extract._selection_sql(db, "DESC", scope, cloud_followup=True).replace(
-            "m.body_text,", "length(m.body_text) AS body_length,")
+            "m.body_text,", "length(m.body_text) AS body_length,", 1)
         rows = db.execute(query, (*params, None, None, None, now, now, READ_ROWS + 1))
         with policy.history_selection_check(db) as receipt_check:
             for count, row in enumerate(rows, 1):

@@ -1313,3 +1313,22 @@ def test_unverified_karte_snapshot_cannot_clear_retained_audit_gap(store):
         assert not loss.read(store.db, 1)['complete']
     finally:
         store.db.rollback()
+
+
+@pytest.mark.parametrize('column,unencodable', [('body_text', "x'7861'"), ('posted_at_ts', '9e999')])
+def test_an_unencodable_source_value_raises_unbindable_source(store, column, unencodable):
+    """#416 review: callers that set an unbindable row aside catch only
+    UnbindableSource, so any other failure of a binding read keeps reaching
+    their error path. A BLOB body or an infinite timestamp raises it from
+    the live read, the grouped read and the selected-row form, still as a
+    TypeError and a ValueError for callers that already catch those."""
+    save(store, 1, '合成本文')
+    with store.db:
+        store.db.execute(f'UPDATE messages SET {column}={unencodable} WHERE message_id=1')
+    selected = dict(store.db.execute('SELECT m.message_id,m.project_id,' + loss.SOURCE_BINDING_COLUMNS
+                                     + ' FROM messages m WHERE m.message_id=1').fetchone())
+    for read in (lambda: loss.source_binding(store.db, 1, 1), lambda: loss.source_bindings(store.db, [(1, 1)]),
+                 lambda: loss.source_binding_from_row(selected)):
+        with pytest.raises(loss.UnbindableSource) as raised:
+            read()
+        assert isinstance(raised.value, TypeError) and isinstance(raised.value, ValueError)
