@@ -1,0 +1,305 @@
+"""Evidence-oriented intermediate representation for post summaries."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+
+from mcs_queries import current_message_extract, current_message_facts
+from mcs_util import locate_quote_span
+
+
+DISPLAY_GROUPS = (
+    ('requests', '依頼・指示', ('request_instruction_progress',)),
+    ('measurements', 'バイタル・測定', ('vitals_measurement_labs',)),
+    ('condition', '状態変化', (
+        'symptom_condition_pain', 'diagnosis_history_allergy', 'adl_iadl_rehabilitation',
+        'nutrition_hydration_swallowing_oral', 'excretion',
+        'sleep_cognition_psychological_communication', 'skin_wound_accident',
+        'medical_device_procedure')),
+    ('medication', '薬剤', ('medication_adherence_adverse_effect',)),
+    ('services', 'サービス・予定・移行', ('care_service_plan', 'appointment_schedule_transition')),
+    ('life', '生活・家族・連絡', ('life_family_intention_contact_document',)),
+)
+
+_EVENT_DOMAIN = {
+    'fall': 'skin_wound_accident',
+    'family_contact': 'life_family_intention_contact_document',
+    'prescription_inquiry': 'medication_adherence_adverse_effect',
+    'medication': 'medication_adherence_adverse_effect',
+    'adherence': 'medication_adherence_adverse_effect',
+    'media_ref': 'life_family_intention_contact_document',
+    'care': 'care_service_plan',
+}
+_EVENT_LABEL = {
+    'admission': '入院', 'discharge': '退院', 'exam': '受診/検査', 'visit': '訪問',
+    'medication': '投薬', 'adherence': '服薬', 'care': '介護', 'eol': '看取り',
+    'media_ref': '添付', 'transfer': '転院/移動', 'fall': '転倒', 'family_contact': '家族連絡',
+    'prescription_inquiry': '処方の照会・提案の記載', 'other': 'その他',
+}
+_CANONICAL_DOMAIN = {
+    'allergy_intolerance': 'diagnosis_history_allergy',
+    'adverse_drug_event': 'medication_adherence_adverse_effect',
+    'vital_lab': 'vitals_measurement_labs',
+    'preference': 'life_family_intention_contact_document',
+    'other_observation': 'symptom_condition_pain',
+}
+_VITAL_LABEL = {'bt': '体温', 'hr': '心拍数', 'rr': '呼吸数', 'spo2': 'SpO2', 'bs': '血糖値',
+                'sbp': '収縮期血圧', 'dbp': '拡張期血圧'}
+_VITAL_UNIT = {'bt': '℃', 'hr': '回/分', 'rr': '回/分', 'spo2': '%', 'bs': 'mg/dL',
+               'sbp': 'mmHg', 'dbp': 'mmHg'}
+_RX_LABEL = {'start': '開始', 'stop': '中止', 'change': '変更', 'none': '変更なし',
+             'no_change': '変更なし', 'increase': '増量', 'decrease': '減量'}
+
+
+@dataclass(frozen=True)
+class EvidenceRef:
+    surface: str
+    quote: str
+    start: int | None = None
+    end: int | None = None
+
+
+@dataclass(frozen=True)
+class SummaryRow:
+    id: str
+    domain: str
+    kind: str
+    fields: dict = field(default_factory=dict)
+    subject: str = 'patient'
+    time: str | None = None
+    state: dict = field(default_factory=dict)
+    attribution: dict = field(default_factory=dict)
+    evidence_refs: tuple[EvidenceRef, ...] = ()
+    priority: int = 50
+
+
+@dataclass(frozen=True)
+class SummaryGroup:
+    key: str
+    label: str
+    rows: tuple[SummaryRow, ...]
+
+
+@dataclass(frozen=True)
+class PostSummary:
+    groups: tuple[SummaryGroup, ...]
+    legacy_lines: tuple[str, ...] = ()
+    fits: bool = True
+
+
+def _items(doc, key):
+    value = doc.get(key) if isinstance(doc, dict) else None
+    return value if isinstance(value, list) else []
+
+
+def _refs(body, *quotes):
+    refs = []
+    for quote in quotes:
+        if not isinstance(quote, str) or not quote.strip():
+            continue
+        quote = quote.strip()
+        span = locate_quote_span(body or '', quote)
+        refs.append(EvidenceRef('body', quote, *(span or (None, None))))
+    return tuple(refs)
+
+
+def _state(status=None, negated=False, condition=None, verification='confirmed'):
+    return {'status': status, 'negated': bool(negated), 'condition': condition,
+            'verification': verification}
+
+
+def _row(index, domain, kind, fields, body, quotes, *, subject='patient', time=None,
+         state=None, attribution=None, priority=50, row_id=None):
+    return SummaryRow(row_id or f'{domain}-{kind}-{index}', domain, kind, fields,
+                      subject=subject, time=time, state=state or _state(),
+                      attribution=attribution or {'directness': 'direct', 'observer': None,
+                                                   'instructor': None},
+                      evidence_refs=_refs(body, *quotes), priority=priority)
+
+
+def _request_rows(llm, body):
+    rows = []
+    for index, item in enumerate(_items(llm, 'requests')):
+        if not isinstance(item, dict) or not (item.get('to') or item.get('action')):
+            continue
+        verification = 'candidate' if item.get('unverified') is not False and 'unverified' in item else 'confirmed'
+        fields = {key: item.get(key) for key in ('to', 'from', 'action', 'due', 'due_text', 'condition')
+                  if item.get(key) not in (None, '')}
+        rows.append(_row(index, 'request_instruction_progress', str(item.get('kind') or 'request'),
+                         fields, body, (item.get('action'), item.get('condition'), item.get('due_text')),
+                         time=item.get('due') or item.get('due_text'),
+                         state=_state('requested', False, item.get('condition'), verification),
+                         attribution={'directness': 'direct', 'observer': item.get('from'),
+                                      'instructor': item.get('from')}, priority=90))
+    return rows
+
+
+def _vital_rows(llm, v1, body):
+    source = llm if isinstance(llm.get('vitals'), dict) else v1
+    vitals = source.get('vitals') if isinstance(source.get('vitals'), dict) else {}
+    rows = []
+    for index, (key, value) in enumerate(vitals.items()):
+        if key not in _VITAL_LABEL or type(value) not in (int, float):
+            continue
+        rows.append(_row(index, 'vitals_measurement_labs', 'measurement',
+                         {'name': _VITAL_LABEL[key], 'value': value, 'unit': _VITAL_UNIT[key]},
+                         body, (str(value),), priority=80))
+    return rows
+
+
+def _lab_rows(llm, body):
+    rows = []
+    for index, item in enumerate(_items(llm, 'labs')):
+        if not isinstance(item, dict) or not item.get('name') or type(item.get('value')) not in (int, float, str):
+            continue
+        verification = 'candidate' if item.get('unverified') else 'confirmed'
+        fields = {'name': item['name'], 'value': item['value']}
+        if isinstance(item.get('unit'), str) and item['unit']:
+            fields['unit'] = item['unit']
+        rows.append(_row(index, 'vitals_measurement_labs', 'lab', fields, body,
+                         (item.get('evidence'), item['name']), subject=item.get('subject') or 'patient',
+                         time=item.get('measured_on'),
+                         state=_state(item.get('status'), False, item.get('condition'), verification),
+                         priority=80))
+    return rows
+
+
+def _symptom_rows(llm, body):
+    rows = []
+    for index, item in enumerate(_items(llm, 'symptoms')):
+        if not isinstance(item, dict) or not isinstance(item.get('text'), str) or not item['text']:
+            continue
+        verification = 'candidate' if item.get('unverified') else 'confirmed'
+        fields = {'text': item['text']}
+        for key in ('severity', 'onset', 'duration'):
+            if isinstance(item.get(key), str) and item[key]:
+                fields[key] = item[key]
+        rows.append(_row(index, 'symptom_condition_pain', 'symptom', fields, body, (item['text'],),
+                         subject=item.get('subject') or 'patient', time=item.get('onset'),
+                         state=_state(item.get('status'), bool(item.get('negated')), None, verification),
+                         priority=70))
+    return rows
+
+
+def _med_rows(llm, body):
+    rows = []
+    for index, item in enumerate(_items(llm, 'meds')):
+        if not isinstance(item, dict) or not item.get('name'):
+            continue
+        verification = 'candidate' if item.get('unverified') else 'confirmed'
+        fields = {key: item[key] for key in ('name', 'dose', 'route', 'frequency')
+                  if item.get(key) not in (None, '')}
+        action = item.get('action') if isinstance(item.get('action'), str) else 'none'
+        if action in _RX_LABEL:
+            fields['action'] = action
+        rows.append(_row(index, 'medication_adherence_adverse_effect', 'medication', fields, body,
+                         (item.get('evidence'), item.get('name')), subject=item.get('subject') or 'patient',
+                         state=_state(item.get('status') or action, bool(item.get('negated')),
+                                      item.get('condition'), verification),
+                         priority=75))
+    return rows
+
+
+def _event_rows(llm, body):
+    rows = []
+    for index, event in enumerate(_items(llm, 'events')):
+        if not isinstance(event, str) or event not in _EVENT_LABEL:
+            continue
+        domain = _EVENT_DOMAIN.get(event, 'appointment_schedule_transition')
+        rows.append(_row(index, domain, 'event', {'event': event, 'label': _EVENT_LABEL[event]}, body,
+                         (_EVENT_LABEL[event],), state=_state('mentioned'), priority=45))
+    return rows
+
+
+def _canonical_rows(llm, body):
+    rows = []
+    for index, fact in enumerate(_items(llm, 'canonical_facts')):
+        if not isinstance(fact, dict) or fact.get('kind') not in _CANONICAL_DOMAIN:
+            continue
+        statement, fid = fact.get('statement'), fact.get('fact_id')
+        if not isinstance(statement, str) or not statement.strip() or not isinstance(fid, str) or not fid:
+            continue
+        state = _state(fact.get('workflow_status'), fact.get('polarity') == 'negated', None)
+        rows.append(_row(index, _CANONICAL_DOMAIN[fact['kind']], fact['kind'],
+                         {'statement': statement.strip()}, body, (fact.get('evidence_quote') or statement,),
+                         subject=fact.get('subject') or 'patient', time=fact.get('event_time'),
+                         state=state, priority=65, row_id=fid))
+    return rows
+
+
+def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=()):
+    """Build the grouped summary IR from already selected synthetic or current artifacts."""
+    v1, llm = v1 or {}, llm or {}
+    rows = [*_request_rows(llm, body), *_vital_rows(llm, v1, body), *_lab_rows(llm, body),
+            *_symptom_rows(llm, body), *_med_rows(llm, body), *_event_rows(llm, body),
+            *_canonical_rows(llm, body)]
+    groups = []
+    for key, label, domains in DISPLAY_GROUPS:
+        selected = tuple(row for row in rows if row.domain in domains)
+        if selected:
+            groups.append(SummaryGroup(key, label, selected))
+    return PostSummary(tuple(groups), tuple(legacy_lines), fits=bool(groups))
+
+
+def build_post_summary(db, mid, *, legacy_lines=()):
+    """Build the IR for one message from the same current artifacts as the legacy view."""
+    v1 = current_message_extract(db, 'extract_v1', mid) or {}
+    llm = current_message_facts(db, mid) or {}
+    row = db.execute('SELECT body_text,body_state FROM messages WHERE message_id=?', (mid,)).fetchone()
+    body = row['body_text'] if row and row['body_state'] in (None, 'full') else ''
+    return post_summary_from_documents(v1, llm, body=body or '', legacy_lines=legacy_lines)
+
+
+def _field_text(row):
+    fields = row.fields
+    if row.domain == 'request_instruction_progress':
+        to = fields.get('to')
+        target = '' if to in (None, '', '不明', 'unknown', '-') else f'{to}へ'
+        action = str(fields.get('action') or '')
+        due = fields.get('due') or fields.get('due_text')
+        suffix = f'(期限:{due})' if due else ''
+        if fields.get('condition'):
+            suffix += f"(条件:{fields['condition']})"
+        return target + action + suffix
+    if row.kind in ('measurement', 'lab'):
+        value = f"{fields.get('name')} {fields.get('value')}"
+        if fields.get('unit'):
+            value += str(fields['unit'])
+        return value
+    if row.kind == 'symptom':
+        return str(fields.get('text') or '') + ('なし' if row.state.get('negated') else '')
+    if row.kind == 'medication':
+        value = str(fields.get('name') or '')
+        if fields.get('dose'):
+            value += f" {fields['dose']}"
+        action = _RX_LABEL.get(fields.get('action'))
+        if action and action != '変更なし':
+            value += f"[{action}]"
+        return value
+    if row.kind == 'event':
+        return str(fields.get('label') or '')
+    return str(fields.get('statement') or '')
+
+
+def render_post_summary(frame):
+    """Render grouped rows, falling back to the legacy lines when no frame fits."""
+    if not frame.fits or not frame.groups:
+        return list(frame.legacy_lines)
+    lines = []
+    for group in frame.groups:
+        rows = [_field_text(row) for row in group.rows]
+        rows = [row for row in rows if row]
+        if rows:
+            lines.append(f'{group.label}: ' + ' / '.join(rows))
+    return lines or list(frame.legacy_lines)
+
+
+def frame_json(frame):
+    """Stable JSON representation for adapter tests and future transport contracts."""
+    def default(value):
+        if isinstance(value, (PostSummary, SummaryGroup, SummaryRow, EvidenceRef)):
+            return value.__dict__
+        if isinstance(value, tuple):
+            return list(value)
+        raise TypeError(type(value).__name__)
+    return json.dumps(frame, ensure_ascii=False, sort_keys=True, default=default)
