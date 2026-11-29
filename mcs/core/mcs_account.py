@@ -63,3 +63,26 @@ def binding_warning(cfg) -> str | None:
     if status == "unbound":
         return "mcs_account_user_id_unbound"
     return None
+
+
+def session_account_ok(adapter, cfg) -> bool | None:
+    """Verify the live session against the configured execution account.
+
+    True when the direct /users/self id matches (or nothing is bound),
+    False on a proven mismatch or a conflicted binding, None when the
+    account cannot be proven either way (endpoint failure or no direct
+    id — writes fail their own proof in that state)."""
+    user_id, status = resolve_account(cfg)
+    if status == "alias_conflict":
+        return False
+    if user_id is None:
+        return True
+    try:
+        from self_identity import normalize_sender_id
+        profile = adapter.self_profile()
+    except Exception:
+        return None
+    direct = normalize_sender_id(profile.get("sender_id"))
+    if direct is None:
+        return None
+    return direct == user_id

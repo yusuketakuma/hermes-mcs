@@ -702,19 +702,12 @@ def _collection_account_ok(adapter, cfg, result) -> bool:
     legacy installs keep collecting during the v1.3.3 migration period and
     are surfaced through setup check / health instead."""
     import mcs_account
-    user_id, status = mcs_account.resolve_account(cfg)
+    _user_id, status = mcs_account.resolve_account(cfg)
     if status == "alias_conflict":
         result["errors"].append("config: mcs_account_user_id_conflict")
         return False
-    if user_id is None:
-        return True
-    try:
-        from self_identity import normalize_sender_id
-        profile = adapter.self_profile()
-    except Exception:
-        return True   # unverifiable — writes fail their own proof; collection continues
-    direct = normalize_sender_id(profile.get("sender_id"))
-    if direct is not None and direct != user_id:
+    verdict = mcs_account.session_account_ok(adapter, cfg)
+    if verdict is False:
         result["errors"].append("account_mismatch")
         result["account_mismatch"] = True
         return False
@@ -1744,6 +1737,10 @@ def _main() -> int:
             _require_closed_transaction(ledger, result)
         else:
             result["collection_skipped"] = "account_mismatch"
+            # Command drain still runs: queued stamp operations must reach
+            # their own pre-send proof and be rejected with a receipt —
+            # never stranded as accepted-but-silent.
+            _drain_tick_commands(ledger, cfg, result, deadline)
             _require_closed_transaction(ledger, result)
 
         # -- derived data ----------------------------------------------
@@ -1761,21 +1758,24 @@ def _main() -> int:
         # 連携サマリー GETs sit behind unread collection and notify (spec:
         # 取得段は unread 収集・通知の後) so a late tick spends its tail
         # on sends, not on summaries
-        _run_stage(result, "karte_summary", deadline, collection_stages.with_relogin,
-                   adapter, ledger, result, "karte_summary",
-                   collection_stages.stage_karte_summary, adapter, ledger, result,
-                   deadline, jobs_only=args.jobs_only)
-        _require_closed_transaction(ledger, result)
+        if not result.get("account_mismatch"):
+            _run_stage(result, "karte_summary", deadline, collection_stages.with_relogin,
+                       adapter, ledger, result, "karte_summary",
+                       collection_stages.stage_karte_summary, adapter, ledger, result,
+                       deadline, jobs_only=args.jobs_only)
+            _require_closed_transaction(ledger, result)
         if not _code_changed(result):
             _run_stage(result, "semantic", deadline, _run_semantic,
                        ledger, args, cfg, result, deadline, sem_on,
                        run_lock_fd=lock_fd)
         _require_closed_transaction(ledger, result)
-        _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
-                   adapter, ledger, result, deadline, cfg,
-                   manual=args.metadata_shadow)
-        _require_closed_transaction(ledger, result)
-        if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result):
+        if not result.get("account_mismatch"):
+            _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
+                       adapter, ledger, result, deadline, cfg,
+                       manual=args.metadata_shadow)
+            _require_closed_transaction(ledger, result)
+        if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
+                and not result.get("account_mismatch"):
             import project_metadata
             result["clinical_metadata"] = project_metadata.sync_clinical_metadata(
                 ledger, adapter, enabled=True, deadline=deadline)
