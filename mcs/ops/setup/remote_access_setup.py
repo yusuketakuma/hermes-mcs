@@ -183,6 +183,29 @@ def command(args, *, services) -> int:
     socket_path = workspace_socket()
     cli = tailscale_cli()
     if args.off:
+        # Stop the publications BEFORE erasing the config: the host and port are
+        # the only evidence of what was published, so a failed stop must keep them
+        # for the retry instead of clearing the record and reporting success.
+        unpublished = True
+        if cli is not None:
+            targets = [serve_target(socket_path)]
+            # v1.3.2 and earlier published a loopback TCP port.  Turn off only exact targets this feature used;
+            # never `serve reset`, which would delete unrelated publications.  `target off` alone does not compare
+            # the target in current Tailscale versions, so verify the root proxy before removing it.
+            for port in sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT}):
+                targets.append(legacy_tcp_target(port))
+            host = current.get("tailnet_host")
+            for target in targets:
+                present = bool(host) and has_publication(cli, host, target)
+                if present is None or present and not _serve(cli, target, off=True):
+                    unpublished = False
+        else:
+            unpublished = False
+        if not unpublished:
+            print("tailnet への公開を自動で止められませんでした。設定は保持しました。`tailscale serve status` で公開先を確かめ、"
+                  f"`sudo tailscale serve --bg {serve_target(socket_path)} off` と旧版の TCP 公開を個別に off にしてから再実行してください。"
+                  "`tailscale serve reset` は無関係の公開も消えるため使わないでください。")
+            return 1
         changes = {f"remote_access.{key}": None for key in current}
         if changes:
             try:
@@ -190,32 +213,10 @@ def command(args, *, services) -> int:
             except (config_edit.ConfigConflict, OSError, ValueError):
                 errors = ["config"]
             if errors:
-                print("設定を保存できなかったため、遠隔接続は止めていません。mcs_setup.py check で確認してください。")
+                print("公開は止めましたが設定を保存できませんでした。mcs_setup.py check で確認してください。")
                 return 1
-        unpublished = True
-        if cli is None:
-            unpublished = False
-        else:
-            targets = [serve_target(socket_path)]
-            # v1.3.2 and earlier published a loopback TCP port.  Turn off only exact targets this feature used;
-            # never `serve reset`, which would delete unrelated publications.  `target off` alone does not compare
-            # the target in current Tailscale versions, so verify the root proxy before removing it.
-            for port in sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT}):
-                targets.append(legacy_tcp_target(port))
-            unpublished = True
-            host = current.get("tailnet_host")
-            for target in targets:
-                present = bool(host) and has_publication(cli, host, target)
-                if present is None or present and not _serve(cli, target, off=True):
-                    unpublished = False
         print("遠隔接続をやめました。常駐サーバーを止めます。")
-        status = services(args)
-        if not unpublished:
-            print("tailnet への公開を自動で止められませんでした。`tailscale serve status` で公開先を確かめ、"
-                  f"`sudo tailscale serve --bg {serve_target(socket_path)} off` と旧版の TCP 公開を個別に off にしてください。"
-                  "`tailscale serve reset` は無関係の公開も消えるため使わないでください。")
-            return 1
-        return status
+        return services(args)
     print("MCS 訪問薬剤管理は現時点では利用を推奨していません。")
     if args.port is not None:
         print("--port は使えません。なりすまし防止のため、常駐サーバーは TCP ではなく所有者だけの Unix socket で待ち受けます。")
