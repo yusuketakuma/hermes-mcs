@@ -457,6 +457,9 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         warnings.append("stamps.account_user_id: 後方互換の設定です。正本のmcs_account_user_idへ移してください")
     elif warning == "mcs_account_user_id_duplicate":
         warnings.append("stamps.account_user_id: mcs_account_user_idと重複しています。stamps側を消してください")
+    elif warning == "mcs_account_user_id_unbound":
+        warnings.append("mcs_account_user_id: 未設定です。薬局共有のMCSアカウントでログインし、"
+                        "ユーザーIDを設定してください（現行の移行期間中は収集を止めませんが、スタンプ送信には必要です）")
     stamps_cfg = cfg.get("stamps")
     if isinstance(stamps_cfg, dict) and stamps_cfg.get("enabled") is True \
             and mcs_account.account_user_id(cfg) is None and problem is None:
