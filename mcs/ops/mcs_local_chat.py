@@ -61,7 +61,8 @@ def _peer_uid(connection):
     try:
         raw = connection.getsockopt(0, socket.LOCAL_PEERCRED, struct.calcsize("@II"))
         version, uid = struct.unpack("@II", raw)
-    except (OSError, struct.error, TypeError):
+    except (OSError, struct.error, TypeError, AttributeError):
+        # AttributeError: a platform without LOCAL_PEERCRED is unproven, hence refused.
         return None
     # macOS xucred starts with cr_version==0, then cr_uid.  Any other layout is unproven.
     return uid if version == 0 else None
