@@ -250,6 +250,8 @@ def test_a_specimen_word_that_heads_no_section_does_not_hide_the_blood_item(name
     ("WBC", "30", "/μL", "髄液検査\n蛋白 40\n血液混入 (+)\nWBC 30/μL", "unverified"),
     ("WBC", "30", "/μL", "髄液検査\n蛋白 40\n血液混入量 0.1mL\nWBC 30/μL", "unverified"),
     ("WBC", "5200", "/μL", "尿検査\npH 6.0\n血算赤血球 450万/μL\nWBC 5200/μL", "quote_supported"),
+    ("WBC", "5200", "/μL", "尿検査\npH 6.0\n血液白血球数：5200/μL", "quote_supported"),
+    ("WBC", "30", "/μL", "髄液検査\n蛋白 40\n末梢血混入 (+)\nWBC 30/μL", "unverified"),
     ("カリウム", "4.0", "mEq/L", "カリウム 4.0mEq/L 正常範囲内 服用中", "quote_supported"),
 ])
 def test_specimen_qualitative_results_glued_blood_headings_and_dosing_tails(name, value, unit, body, expected):
