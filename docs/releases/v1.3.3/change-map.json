@@ -1,0 +1,109 @@
+{
+  "records": {
+    "structure-refactor": {
+      "path": "changes/archive/1.3.3/structure-refactor.json",
+      "sha256": "4ff22a4d898e451825e3fc6daf8f25d3c9dff087855d701886dc3186cefeb3dd",
+      "title": "内部モジュールの責務を整理"
+    },
+    "v133-attachment-refetch": {
+      "path": "changes/archive/1.3.3/v133-attachment-refetch.json",
+      "sha256": "2fad1e17fe658a6c3a12ed863097437f5621b801fa09d7eb2a36f418604ff074",
+      "title": "OCR前に消えた添付原本を1日1件まで取り直す"
+    },
+    "v133-cloud-receipt-recovery": {
+      "path": "changes/archive/1.3.3/v133-cloud-receipt-recovery.json",
+      "sha256": "8ccce5085b91199d10a736b5785ebdf32d6ce6e9cb3e36ab457f4da06f55adb5",
+      "title": "cloud応答のない通信失敗で再処理が止まる問題を修正"
+    },
+    "v133-cloud-result-lock-wait": {
+      "path": "changes/archive/1.3.3/v133-cloud-result-lock-wait.json",
+      "sha256": "880d9b6164068c86baeb770df601b348ba03d7f4f650213d392500873f72141d",
+      "title": "DB書込み待ちでcloud応答を失わない"
+    },
+    "v133-cloud-retry-cap-local": {
+      "path": "changes/archive/1.3.3/v133-cloud-retry-cap-local.json",
+      "sha256": "e3b8c08254ee88eaa8e4d8edfe6d666c80b4904b4e08522b6446854df4bece16",
+      "title": "クラウド再送の上限に達した新規抽出をローカル処理へ切り替える"
+    },
+    "v133-context-input-shape": {
+      "path": "changes/archive/1.3.3/v133-context-input-shape.json",
+      "sha256": "8ae33760a883e41c7a9fd48ce580ce4b471a467bbefc8c94c42c3e6460386e1f",
+      "title": "保存値の形が崩れていても抽出準備を続行"
+    },
+    "v133-install-model-readiness": {
+      "path": "changes/archive/1.3.3/v133-install-model-readiness.json",
+      "sha256": "41b3eb9d47f45ca542ccbb16969c47eed817e64d6762e43433bff59f90f116fc",
+      "title": "AIサーバー起動判定をモデル一覧の確認に統一"
+    },
+    "v133-install-three-phase": {
+      "path": "changes/archive/1.3.3/v133-install-three-phase.json",
+      "sha256": "010ddce6a9a804e9a7cc83be5daf0f1333eb43eb02f52099442b3f64daaab48b",
+      "title": "導入処理の中断再開と事前確認を強化"
+    },
+    "v133-local-rebuild-scan-scale": {
+      "path": "changes/archive/1.3.3/v133-local-rebuild-scan-scale.json",
+      "sha256": "37a58643067a4242010cb46699bda9d7b2143bb183b2913253de248d8d07a147",
+      "title": "cloud応答欠落の人手復旧確認が大きな台帳で途中停止する問題を修正"
+    },
+    "v133-local-rebuild-shadowed": {
+      "path": "changes/archive/1.3.3/v133-local-rebuild-shadowed.json",
+      "sha256": "a65f3aee23f9b27ac38502cceaf1ad6718dbdcda88d0f7bb4edfe7fb45f59cc9",
+      "title": "承認済みローカル再構築が保持済み投稿で進まない問題を修正"
+    },
+    "v133-local-request-ops": {
+      "path": "changes/archive/1.3.3/v133-local-request-ops.json",
+      "sha256": "f387409973530517d53c53dc212b6a0bd0ca5717fcfe5b76ebcf0cdbd84d85fc",
+      "title": "ローカル画面からMCS依頼を作成・更新できる"
+    },
+    "v133-local-screen-stamps": {
+      "path": "changes/archive/1.3.3/v133-local-screen-stamps.json",
+      "sha256": "d05885fd8c0bfc6c3e79807e4136c442e84c82c36d5720166751408870e41a77",
+      "title": "常駐画面からスタンプを送信できる"
+    },
+    "v133-mcs-account-binding": {
+      "path": "changes/archive/1.3.3/v133-mcs-account-binding.json",
+      "sha256": "f6ee42d36cfc0fab0c6675b4d90677c707c3ad1b97a31c2b7ba4987e5b63ac4f",
+      "title": "MCSアカウントを薬局共有アカウントとして束縛・照合"
+    },
+    "v133-ocr-lock-hashes": {
+      "path": "changes/archive/1.3.3/v133-ocr-lock-hashes.json",
+      "sha256": "23d2463604dfb66afd48b5a0efa1763be04cba06188ce7332f546430701fdcce",
+      "title": "任意OCRの依存に配布物ハッシュを固定"
+    },
+    "v133-partial-extraction-context": {
+      "path": "changes/archive/1.3.3/v133-partial-extraction-context.json",
+      "sha256": "ad5844127d5f274c070af081facf4e5951bca6a8b1ab5253d4b92df9262f74e9",
+      "title": "確認済み項目だけを未完成の抽出から患者コンテキストへ反映"
+    },
+    "v133-provider-migration-preeffect-rollback": {
+      "path": "changes/archive/1.3.3/v133-provider-migration-preeffect-rollback.json",
+      "sha256": "956a04c66c6dd4eeab3821709306abe91c430ec0550e7a5667a14446f7eb9d29",
+      "title": "設定移行の書込み前に失敗した更新を元の版へ戻す"
+    },
+    "v133-remote-access-serve-boundary": {
+      "path": "changes/archive/1.3.3/v133-remote-access-serve-boundary.json",
+      "sha256": "8e2ab425028b0cc38a82e6ca23dbb7c2444d0ac091b5a90e5dcc73e5fff7b9d3",
+      "title": "遠隔接続をserve経由と証明できるUnix socketに変更"
+    },
+    "v133-resident-staff-sessions": {
+      "path": "changes/archive/1.3.3/v133-resident-staff-sessions.json",
+      "sha256": "a88d2c130a3ae6bcb5e5832e92becb914d0067cae547698f446f42ee95b7dd09",
+      "title": "常駐画面の職員認証を登録済みセッションへ強化"
+    },
+    "v133-scan-fixes": {
+      "path": "changes/archive/1.3.3/v133-scan-fixes.json",
+      "sha256": "504316c8479418fbef9dba3e5caa1c83bdf3f2c69b9e0cc6c1169f1896350ad4",
+      "title": "更新復旧と外部出力の不一致を修正"
+    },
+    "v133-stamp-operators": {
+      "path": "changes/archive/1.3.3/v133-stamp-operators.json",
+      "sha256": "6949ec82d36f01ed9e9a81c2a0918eb7d528717a5b652dc13e65790756c5c65b",
+      "title": "複数の操作者がスタンプを送れる設定"
+    },
+    "v133-update-v12x-direct": {
+      "path": "changes/archive/1.3.3/v133-update-v12x-direct.json",
+      "sha256": "f6785d7c7db249e956da0eaaf950d3a11d16e5b655a8acc6cb06b79b34f533dc",
+      "title": "v1.2.x からの直接更新で設定移行元を検証できるようにする"
+    }
+  }
+}
