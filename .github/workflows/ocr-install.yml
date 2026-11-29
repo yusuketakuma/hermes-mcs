@@ -30,7 +30,7 @@ jobs:
           MCS_ROOT: ${{ runner.temp }}/mcs-ocr
         run: |
           uv run --no-project --python 3.13 scripts/setup_yomitoku.py --root "$MCS_ROOT" --packages-only
-          uv pip sync --check --python "$MCS_ROOT/ocr-venv/bin/python" deployment/requirements-ocr.lock
+          uv pip sync --check --python "$MCS_ROOT/ocr-venv/bin/python" deployment/requirements-ocr.txt deployment/requirements-ocr.lock
           test ! -e "$MCS_ROOT/ocr-venv/.mcs-ocr-requirements"
       - name: Check a previously installed OCR environment after a lock change
         env:
@@ -40,5 +40,36 @@ jobs:
           echo 'previous lock' > "$venv/.mcs-ocr-requirements"
           uv pip uninstall --python "$venv/bin/python" jaconv
           uv run --no-project --python 3.13 scripts/setup_yomitoku.py --root "$MCS_ROOT" --packages-only
-          uv pip sync --check --python "$venv/bin/python" deployment/requirements-ocr.lock
+          uv pip sync --check --python "$venv/bin/python" deployment/requirements-ocr.txt deployment/requirements-ocr.lock
           test "$(cat "$venv/.mcs-ocr-requirements")" = 'previous lock'
+      - name: Reject a distribution whose hash does not match the lock
+        run: |
+          badrepo="$RUNNER_TEMP/ocr-badrepo"
+          mkdir -p "$badrepo/scripts" "$badrepo/deployment"
+          cp scripts/setup_yomitoku.py "$badrepo/scripts/"
+          cp deployment/requirements-ocr.txt deployment/requirements-ocr.lock "$badrepo/deployment/"
+          ln -s "$PWD/mcs" "$badrepo/mcs"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          lock = Path(__import__('os').environ['RUNNER_TEMP']) / 'ocr-badrepo/deployment/requirements-ocr.lock'
+          text = lock.read_text()
+          start = text.index('annotated-types==')
+          end = text.index('\nanyio==', start)
+          lines = text[start:end].splitlines()
+          corrupted = []
+          for line in lines:
+              if '--hash=sha256:' in line:
+                  line = line[:line.index('--hash=sha256:')] + '--hash=sha256:' + '0' * 64 + (' \\' if line.endswith(' \\') else '')
+              corrupted.append(line)
+          lock.write_text(text[:start] + '\n'.join(corrupted) + text[end:])
+          PY
+          if uv run --no-project --python 3.13 "$badrepo/scripts/setup_yomitoku.py" \
+              --root "$RUNNER_TEMP/mcs-ocr-bad" --packages-only >"$RUNNER_TEMP/ocr-bad.log" 2>&1; then
+            cat "$RUNNER_TEMP/ocr-bad.log"
+            echo 'OCR install unexpectedly succeeded with a corrupted lock hash'
+            exit 1
+          fi
+          grep -q 'Hash mismatch' "$RUNNER_TEMP/ocr-bad.log"
+          grep -q 'OCR installation failed' "$RUNNER_TEMP/ocr-bad.log"
+          test ! -e "$RUNNER_TEMP/mcs-ocr-bad/ocr-venv/.mcs-ocr-requirements"

@@ -8,6 +8,7 @@ import update_repository
 import update_restore
 import update_runtime_migration
 import release_apply_checks
+import hashlib
 import json
 import sys
 from types import SimpleNamespace
@@ -86,6 +87,28 @@ def test_setup_separate_python_pinned_source_and_repeatable_cache(monkeypatch, t
     assert not (root / 'config.json').exists()
 
 
+def test_ocr_lock_is_python313_macos_pinned_and_hashed():
+    lock = (REPO / 'deployment/requirements-ocr.lock').read_text()
+    assert '--python-version 3.13' in lock.splitlines()[1]
+    assert '--python-platform aarch64-apple-darwin' in lock.splitlines()[1]
+    entries = []
+    for raw in lock.splitlines():
+        if raw.startswith('    '):
+            entries[-1] += ' ' + raw.strip()
+        elif raw.strip():
+            entries.append(raw.strip())
+    requirements = [entry for entry in entries if not entry.startswith('#')]
+    assert len(requirements) > 40
+    assert '--no-emit-package yomitoku' in lock.splitlines()[1]
+    assert not any(requirement.startswith('yomitoku') for requirement in requirements)
+    assert (REPO / 'deployment/requirements-ocr.txt').read_text().splitlines()[-1] == (
+        'yomitoku @ git+https://github.com/kotaro-kinoshita/yomitoku.git'
+        '@6ba6a7843bc96d2dedbfcc63d1808f929eb0c8e5')
+    for requirement in requirements:
+        assert '==' in requirement
+        assert '--hash=sha256:' in requirement
+
+
 def test_packages_only_uses_lock_without_fetching_models(monkeypatch, tmp_path):
     deploy = tmp_path / 'source/deployment'
     deploy.mkdir(parents=True)
@@ -94,18 +117,25 @@ def test_packages_only_uses_lock_without_fetching_models(monkeypatch, tmp_path):
     root = tmp_path / 'install'
     calls = fake_runtime(monkeypatch, root)
     setup_yomitoku.setup(root, deploy.parent, packages_only=True)
-    install = next(call for call in calls if call[1:3] == ['pip', 'install'])
-    assert '--no-deps' in install and str(deploy / 'requirements-ocr.lock') in install
+    installs = [call for call in calls if call[1:3] == ['pip', 'install']]
+    assert len(installs) == 2
+    source_install, locked_install = installs
+    assert '--no-deps' in source_install and '--require-hashes' not in source_install
+    assert str(deploy / 'requirements-ocr.txt') in source_install
+    assert '--no-deps' in locked_install and '--require-hashes' in locked_install
+    assert str(deploy / 'requirements-ocr.lock') in locked_install
     assert not any('snapshot_download' in str(call) for call in calls)
     marker = root / 'ocr-venv/.mcs-ocr-requirements'
     assert not marker.exists()
     setup_yomitoku.setup(root, deploy.parent)
     original = marker.read_bytes()
     lock = deploy / 'requirements-ocr.lock'
+    lock_digest = hashlib.sha256(lock.read_bytes()).hexdigest().encode()
+    assert b'lock-sha256=' + lock_digest + b'\n' in original
     lock.write_bytes(lock.read_bytes() + b'# changed\n')
     calls.clear()
     setup_yomitoku.setup(root, deploy.parent)
-    assert install in calls and marker.read_bytes() != original
+    assert locked_install in calls and marker.read_bytes() != original
 
 
 def test_dependency_failure_leaves_environment_unready(monkeypatch, tmp_path):
