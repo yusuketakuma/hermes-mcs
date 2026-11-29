@@ -720,7 +720,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         # once the access log has it, and never when the log cannot be written.
         try:
             access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
-                              op="view", kind="api/ops/receipt", outcome="ok")
+                              op="view", kind="ops_receipt", outcome="ok")
         except (access_log.AccessLogError, OSError, ValueError):
             self._json(503, {"error": "access_log_unavailable"})
             return
@@ -762,7 +762,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 view.close()
         try:
             access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
-                              op="view", kind="api/requests", project_id=project, outcome="ok")
+                              op="view", kind="requests", project_id=project, outcome="ok")
         except (access_log.AccessLogError, OSError, ValueError):
             self._json(503, {"error": "access_log_unavailable"})
             return
