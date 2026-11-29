@@ -32,6 +32,7 @@ if [ "$1" = "clone" ]; then
         echo "fatal: destination path '$last' already exists" >&2; exit 128
     fi
     mkdir -p "$last/.git"; echo "$STUB_CLONE_HEAD" > "$last/.git/HEAD"
+    printf '[project]\nrequires-python = ">=3.9"\n' > "$last/pyproject.toml"
     [ -z "$STUB_FAIL_CLONE" ] || exit 128        # partial clone left behind
     exit 0
 fi
@@ -82,6 +83,11 @@ case "$1" in
     if [ -e "$last" ]; then
         echo "error: venv already exists at $last (use --clear)" >&2; exit 2
     fi
+    if [ -n "$STUB_FAIL_VENV_AFTER_CREATE" ] && [ ! -f "$STUB_STATE/venv-create-failed" ]; then
+        mkdir -p "$last/bin"
+        touch "$STUB_STATE/venv-create-failed"
+        echo "error: synthetic interpreter bootstrap failed" >&2; exit 2
+    fi
     mkdir -p "$last/bin"
     cp "$STUB_ROOT/venv-python" "$last/bin/python"
     cp "$STUB_ROOT/venv-python" "$last/bin/python3"; exit 0 ;;
@@ -108,7 +114,9 @@ done
 case "$*" in
   *v1/models*)
     if [ -n "$STUB_LLM_SERVING" ] || [ -f "$STUB_STATE/llm-serving" ]; then
-        if [ -n "$STUB_MODEL_RESPONSE" ]; then printf '%s' "$STUB_MODEL_RESPONSE"
+        # Once the installer's own server is bootstrapped it carries the real
+        # model; a stubbed external response only describes the pre-existing server.
+        if [ -n "$STUB_MODEL_RESPONSE" ] && [ ! -f "$STUB_STATE/llm-serving" ]; then printf '%s' "$STUB_MODEL_RESPONSE"
         else printf '%s' '{"data":[{"id":"synthetic-model"}]}' ; fi
         exit 0
     fi
@@ -179,7 +187,7 @@ fi
 case "$*" in
   *prepare_recovery.py*) exec "$STUB_PARSE_PYTHON" "$@" ;;
   *install_options.py*) exec "$STUB_PARSE_PYTHON" -B "$STUB_ROOT/install-options-runner.py" "$@" ;;
-  *mcs-model-list-probe*|*mcs-runtime-migration-lock*|*mcs-installer-inherited-lock*|*mcs-installer-flock-fallback*|*requires_python_admits.py**) exec "$STUB_PARSE_PYTHON" "$@" ;;
+  *mcs-model-list-probe*|*mcs-runtime-migration-lock*|*mcs-installer-inherited-lock*|*mcs-installer-flock-fallback*|*requires_python_admits.py*|*install_venv_mark.py*) exec "$STUB_PARSE_PYTHON" "$@" ;;
 esac
 if [ "$1" = "-I" ] && [ "$2" = "-B" ] && [ "$3" = "-c" ]; then
     exec "$STUB_PARSE_PYTHON" -I -B "$STUB_ROOT/runtime-check.py" "$@"
@@ -241,7 +249,7 @@ case "$*" in
   *scripts/setup_yomitoku.py*) mkdir -p "$HOME/.mcs/data/huggingface"; exit 0 ;;
   *prepare_recovery.py*) exec "$STUB_PARSE_PYTHON" "$@" ;;
   *install_options.py*) exec "$STUB_PARSE_PYTHON" -B "$STUB_ROOT/install-options-runner.py" "$@" ;;
-  *mcs-model-list-probe*|*mcs-runtime-migration-lock*|*mcs-installer-inherited-lock*|*mcs-installer-flock-fallback*|*requires_python_admits.py**) exec "$STUB_PARSE_PYTHON" "$@" ;;
+  *mcs-model-list-probe*|*mcs-runtime-migration-lock*|*mcs-installer-inherited-lock*|*mcs-installer-flock-fallback*|*requires_python_admits.py*|*install_venv_mark.py*) exec "$STUB_PARSE_PYTHON" "$@" ;;
 esac
 if [ "$1" = "-I" ] && [ "$2" = "-B" ] && [ "$3" = "-c" ]; then
     exec "$STUB_PARSE_PYTHON" -I -B "$STUB_ROOT/runtime-check.py" "$@"
@@ -427,6 +435,10 @@ if sys.argv[1:] == ['--fixture-self-check']:
     raise SystemExit(0)
 import _mcs_path
 import install_options
+if os.environ.get('STUB_FRESH_WORKERS_STATE') in ('clear', 'conflict', 'unknown'):
+    install_options._fresh_workers_state = lambda: os.environ['STUB_FRESH_WORKERS_STATE']
+if os.environ.get('STUB_FRESH_CRON_STATE') in ('clear', 'conflict', 'unknown'):
+    install_options._fresh_cron_state = lambda: os.environ['STUB_FRESH_CRON_STATE']
 index = next(i for i, arg in enumerate(sys.argv) if Path(arg).name == 'install_options.py')
 with open(os.environ['STUB_LOG'], 'a') as log:
     log.write('fresh-runner ' + sys.argv[index + 1] + '\\n')

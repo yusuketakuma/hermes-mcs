@@ -116,7 +116,8 @@ def test_only_a_nonempty_model_list_reuses_external_server(tmp_path, response, s
     result = _run({**env, 'STUB_LLM_SERVING': '1', 'STUB_MODEL_RESPONSE': response},
                   None, '--no-services', '--no-recovery')
     assert result.returncode == 0, result.stdout + result.stderr
-    downloaded = any(c.startswith('curl ') and ' -o ' in c for c in _calls(stub))
+    downloaded = any(c.startswith('curl ') and ' -o ' in c and '-o /dev/null' not in c
+                     for c in _calls(stub))
     assert downloaded is not serving
 
 
@@ -164,9 +165,11 @@ def test_existing_installation_cannot_race_a_scheduled_tick_during_runtime_rebui
     (data / marker).write_text('synthetic established installation')
     result = _run(env, None, '--mode', runtime, *FLAGS)
     assert result.returncode == 1
-    assert 'Python 移行には更新ツールが必要' in result.stderr
+    # install-time preflight fails fast with the same preservation contract
+    assert 'Python 3.14 を使用できません' in result.stdout
+    assert '担当者に復旧を依頼' in result.stdout
+    assert '事前確認で導入を妨げる問題' in result.stderr
     assert 'venv.broken' not in result.stderr
-    assert '担当者に復旧を依頼' in result.stderr
     assert py.read_text() == '#!/bin/sh\nexit 1\n'
     assert not (venv.parent / (venv.name + '.pre-python314')).exists()
     assert not (venv.parent / (venv.name + '.broken')).exists()
