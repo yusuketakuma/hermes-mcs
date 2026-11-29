@@ -172,8 +172,9 @@ def test_failed_ci_on_an_agent_branch_counts_against_the_linked_issue():
 def test_attempts_are_counted_across_agents_and_stop_at_the_limit():
     assert ac.next_attempt(["bug"]) == ([], ["試行:1"], False)
     assert ac.next_attempt(["試行:1", "担当:claude"]) == (["試行:1"], ["試行:2"], False)
-    remove, add, exhausted = ac.next_attempt(["試行:2", "担当:copilot"])
-    assert exhausted and "担当:copilot" in remove and add == ["試行:3", "要オーナー対応"]
+    assert ac.next_attempt(["試行:3", "担当:claude"]) == (["試行:3"], ["試行:4"], False)
+    remove, add, exhausted = ac.next_attempt(["試行:4", "担当:copilot"])
+    assert exhausted and "担当:copilot" in remove and add == ["試行:5", "要オーナー対応"]
 
 
 def test_a_fork_branch_named_like_an_agent_is_not_agent_work():
@@ -197,7 +198,7 @@ def test_repair_needs_every_linked_issue_to_be_claude_s_alone_and_unheld():
     ok = {"5": ["担当:claude", "試行:1"], "6": ["担当:claude"]}
     assert ac.repair_refusal(pr, ok, True) is None
     assert ac.repair_refusal(pr, ok, False)
-    exhausted = {**ok, "5": ["試行:3", "要オーナー対応"]}
+    exhausted = {**ok, "5": ["試行:5", "要オーナー対応"]}
     assert "#5" in ac.repair_refusal(pr, exhausted, True)
     assert "#6" in ac.repair_refusal(pr, {**ok, "6": ["担当:claude", "失敗:利用枠"]}, True)
     assert "#6" in ac.repair_refusal(pr, {**ok, "6": ["担当:copilot"]}, True)
@@ -384,10 +385,10 @@ def test_review_findings_reuse_the_repair_eligibility_and_attempt_limit():
     assert "#5" in _plan([_review(11)], labels={"5": ["担当:dots"]})["reason"]
     assert "#5" in _plan([_review(11)], labels={"5": ["担当:claude", "失敗:不明"]})["reason"]
     assert _plan([_review(11)], pr={**_pr(branch="codex/x"), "state": "open"})["reviews"] == []
-    # the review's attempt is the same 試行:N as a CI failure: the third one hands the issue to the owner
-    remove, add, exhausted = ac.next_attempt(["担当:claude", "試行:2"])
+    # the review's attempt is the same 試行:N as a CI failure: the fifth one hands the issue to the owner
+    remove, add, exhausted = ac.next_attempt(["担当:claude", "試行:4"])
     assert exhausted and ac.OWNER_LABEL in add and "担当:claude" in remove
-    assert _plan([_review(11)], labels={"5": ["試行:3", ac.OWNER_LABEL]})["reviews"] == []
+    assert _plan([_review(11)], labels={"5": ["試行:5", ac.OWNER_LABEL]})["reviews"] == []
 
 
 def test_cli_plans_review_findings(tmp_path, capsys):
@@ -408,8 +409,8 @@ def test_cli_plans_review_findings(tmp_path, capsys):
 def test_review_workflow_never_runs_pr_code_and_hands_findings_as_data():
     review = (ROOT / ".github/workflows/agent-review-fix.yml").read_text()
     head = review.split("jobs:")[0]
-    # only events that run the default branch's definition of this privileged workflow
-    assert "pull_request" not in head and "schedule:" in head and "workflow_dispatch:" in head
+    # manual only (CodeRabbit's Autofix fixes review findings), and only the default branch's definition
+    assert "pull_request" not in head and "schedule:" not in head and "workflow_dispatch:" in head
     assert "github.ref == 'refs/heads/main'" in review
     # the review event runs this file from the PR merge ref: the one checkout names main and only ci/
     assert review.count("ref:") == 1 and "ref: refs/heads/main" in review and "sparse-checkout: ci" in review
