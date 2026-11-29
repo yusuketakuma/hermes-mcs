@@ -237,7 +237,8 @@ class ChatServer(ThreadingHTTPServer):
     and every MCS read is first written to the access log under ``access_log_dir`` (the site's data directory)."""
 
     def __init__(self, snapshot, allowed, port=0, homecare=None, modules=("pharmacy",), route_settings=None,
-                 tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None):
+                 tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None,
+                 command_inbox=None, live_ledger=None):
         resident = tailnet_host is not None
         if resident and (homecare is None or socket_path is None or not TAILNET_HOST.match(tailnet_host)
                          or access_log_dir is None):
@@ -258,6 +259,8 @@ class ChatServer(ThreadingHTTPServer):
         self.homecare_registry = homecare_catalog.registry(modules)
         self.route_settings = route_settings
         self.cmd_int = None if cmd_int is None else Path(cmd_int)
+        self.command_inbox = None if command_inbox is None else Path(command_inbox)
+        self.live_ledger = None if live_ledger is None else Path(live_ledger)
         if self.homecare is not None:
             homecare_store.connect(self.homecare, self.homecare_registry.modules).close()
         if resident:
@@ -430,6 +433,10 @@ class ChatHandler(BaseHTTPRequestHandler):
                                  "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}})
         elif route == "api/hc/stamp-status":
             self._stamp_status(query)
+        elif route == "api/ops/receipt":
+            self._ops_receipt(query)
+        elif route == "api/requests":
+            self._requests_read(query)
         elif route.startswith("api/hc/"):
             self._homecare("GET", route[7:], query)
         elif route.startswith("api/"):
@@ -468,6 +475,23 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         route, _query = found
         length = self.headers.get("Content-Length", "")
+        if route in ("api/ops/request.preview", "api/ops/request.confirm"):
+            if not length.isdigit():
+                self._send(411)
+                return
+            if int(length) > MAX_BODY:
+                self._send(413)
+                return
+            try:
+                ops_body = json.loads(self.rfile.read(int(length)) or b"null")
+            except (ValueError, RecursionError):
+                self._json(400, {"error": "bad_request"})
+                return
+            if route == "api/ops/request.preview":
+                self._ops_preview(ops_body)
+            else:
+                self._ops_confirm(ops_body)
+            return
         if not route.startswith("api/hc/") or not length.isdigit():
             self._send(404 if not route.startswith("api/hc/") else 411)
             return
@@ -499,6 +523,236 @@ class ChatHandler(BaseHTTPRequestHandler):
                 # never one the page supplies — the cookie is HttpOnly for a reason
                 body["session"] = _session_cookie(self.headers.get("Cookie"))
         self._homecare("POST", route[7:], body=body)
+
+
+    # ---- human-approval command operations (#466/#467) -------------------------------
+
+    def _ops_gate(self, write=False):
+        """None when a resident authenticated staff member may use the operations API,
+        else the HTTP status to answer.  Normal launches do not carry the API at all
+        (404 — nothing to probe); the inbox must be explicitly wired."""
+        if not self.server.tailnet_host:
+            return 404
+        if self.user is None or self.server.command_inbox is None \
+                or not self.server.command_inbox.is_dir():
+            return 403
+        if write:
+            if self.headers.get("Content-Type") != "application/json" or not hmac.compare_digest(
+                    self.headers.get("X-MCS-CSRF", "").encode(), self.server.csrf.encode()):
+                return 403
+        return None
+
+    def _ops_preview(self, body):
+        denied = self._ops_gate(write=True)
+        if denied:
+            self._send(denied)
+            return
+        import mcs_view
+        import request_build
+        if not isinstance(body, dict) or "actor" in body:
+            # the actor is always the authenticated staff member, resolved server-side
+            self._json(400, {"error": "bad_request"})
+            return
+        action = body.get("action")
+        create_keys = {"action", "project_id", "source_message_id", "title",
+                       "assignee", "due_date", "reason", "loop_artifact_id", "loop_match_confirmed"}
+        update_keys = {"action", "project_id", "request_id", "patch", "expected_revision",
+                       "expected_source_hash", "reason", "loop_artifact_id", "loop_match_confirmed"}
+        allowed_keys = create_keys if action == "create" else update_keys if action == "update" else None
+        if allowed_keys is None or not set(body) <= allowed_keys:
+            self._json(400, {"error": "bad_request"})
+            return
+        error = self._ops_project(body.get("project_id"))
+        if error is None:
+            error = request_build.reason_error(body)
+        if error is None and action == "create" \
+                and (type(body.get("source_message_id")) is not int or body["source_message_id"] <= 0):
+            error = "bad_source_message_id"
+        if error is None and action == "update" \
+                and (type(body.get("request_id")) is not int or body["request_id"] <= 0):
+            error = "bad_request_id"
+        if error is not None:
+            self._json(400, {"error": error})
+            return
+        project_id = body["project_id"]
+        actor = f"homecare:{self.user['staff_id']}"
+        view = None
+        try:
+            try:
+                view = mcs_view.View(self.server.snapshot)
+                if action == "create":
+                    source = request_build.source_row(view, project_id, body["source_message_id"])
+                    ref, candidate, loop_error = request_build.loop_ref(
+                        body, view, project_id, body["source_message_id"])
+                    if loop_error:
+                        self._json(400, {"error": loop_error})
+                        return
+                    payload = request_build.new_command(
+                        actor, body, project_id, "request.create",
+                        source_hash=source["content_hash"], loop_ref_value=ref)
+                else:
+                    current = request_build.current_request(view, project_id, body["request_id"])
+                    if ("expected_revision" in body
+                            and body["expected_revision"] != current["revision"]):
+                        self._json(400, {"error": "revision_conflict"})
+                        return
+                    if ("expected_source_hash" in body
+                            and body["expected_source_hash"] != current["current_source_hash"]):
+                        self._json(400, {"error": "source_changed"})
+                        return
+                    ref, candidate, loop_error = request_build.loop_ref(
+                        body, view, project_id, current["source_message_id"])
+                    if loop_error:
+                        self._json(400, {"error": loop_error})
+                        return
+                    payload = request_build.new_command(
+                        actor, body, project_id, "request.update",
+                        source_hash=current["current_source_hash"],
+                        revision=current["revision"], loop_ref_value=ref)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc) if str(exc).isascii() and str(exc).isidentifier()
+                                 else "bad_request"})
+                return
+            except (OSError, sqlite3.Error):
+                self._json(503, {"error": "snapshot_unavailable"})
+                return
+        finally:
+            if view is not None:
+                view.close()
+        from mcs_util import payload_hash
+        answer = {"operation": "request", "phase": "preview", "payload": payload,
+                  "payload_hash": payload_hash(payload)}
+        if payload.get("loop_ref") is not None and candidate is not None:
+            answer["loop_candidate"] = candidate
+        self._json(200, answer)
+
+    def _ops_confirm(self, body):
+        denied = self._ops_gate(write=True)
+        if denied:
+            self._send(denied)
+            return
+        import access_log as access_log_module
+        import mcs_requests
+        import mcs_view
+        import request_build
+        if not isinstance(body, dict) or set(body) != {"payload", "payload_hash"} \
+                or not isinstance(body["payload"], dict):
+            self._json(400, {"error": "bad_confirmation"})
+            return
+        payload = body["payload"]
+        from mcs_util import payload_hash, valid_hash
+        supplied = body["payload_hash"]
+        if not valid_hash(supplied) or payload_hash(payload) != supplied:
+            self._json(400, {"error": "payload_hash_mismatch"})
+            return
+        if payload.get("cmd") not in ("request.create", "request.update"):
+            self._json(400, {"error": "invalid_command"})
+            return
+        if payload.get("actor") != f"homecare:{self.user['staff_id']}":
+            self._json(400, {"error": "actor_mismatch"})
+            return
+        if mcs_requests.validate(payload):
+            self._json(400, {"error": "invalid_command"})
+            return
+        error = self._ops_project(payload.get("project_id"))
+        if error is not None:
+            self._json(400, {"error": error})
+            return
+        view = None
+        try:
+            try:
+                view = mcs_view.View(self.server.snapshot)
+                state_error = request_build.verify_request_state(payload, view, payload["project_id"])
+            except (OSError, sqlite3.Error):
+                self._json(503, {"error": "snapshot_unavailable"})
+                return
+        finally:
+            if view is not None:
+                view.close()
+        if state_error:
+            self._json(409, {"error": state_error})
+            return
+        # The operation is first a fact in the access log; an operation that cannot be
+        # recorded is never enqueued.  No title, reason or body — kind and project only.
+        try:
+            access_log_module.record(self.server.access_log_dir, via="local_chat",
+                                     actor=f"tailscale:{self.login}",
+                                     op="command", kind=payload["cmd"],
+                                     project_id=payload.get("project_id"), outcome="submit")
+        except (access_log_module.AccessLogError, OSError, ValueError):
+            self._json(503, {"error": "access_log_unavailable"})
+            return
+        try:
+            receipt = mcs_requests.enqueue(payload, str(self.server.command_inbox))
+        except (OSError, ValueError):
+            try:
+                access_log_module.record(self.server.access_log_dir, via="local_chat",
+                                         actor=f"tailscale:{self.login}",
+                                         op="command", kind=payload["cmd"],
+                                         project_id=payload.get("project_id"), outcome="enqueue_failed")
+            except (access_log_module.AccessLogError, OSError, ValueError):
+                pass
+            self._json(503, {"error": "enqueue_failed"})
+            return
+        self._json(200, {"operation": "request", "phase": "confirm", "receipt": receipt})
+
+    def _ops_project(self, project_id):
+        """None when project_id is an authorized positive int, else the fixed error."""
+        if type(project_id) is not int or project_id <= 0:
+            return "bad_request"
+        if self.server.allowed is not None and project_id not in self.server.allowed:
+            return "project_not_allowed"
+        return None
+
+    def _ops_receipt(self, query):
+        """The authoritative outcome of one enqueued command, from the live ledger only."""
+        denied = self._ops_gate()
+        if denied or self.server.live_ledger is None:
+            self._send(denied or 404)
+            return
+        from urllib.parse import parse_qs
+        parts = parse_qs(query)
+        command_id = (parts.get("command_id") or [""])[0]
+        digest = (parts.get("payload_hash") or [""])[0]
+        import request_build
+        result = request_build.lookup_command_receipt(self.server.live_ledger, command_id, digest)
+        self._json(200, {"receipt": result})
+
+    def _requests_read(self, query):
+        """The requests read model for one authorized project — resident sessions only,
+        recorded in the access log like every other patient-scoped read."""
+        if not self.server.tailnet_host or self.user is None:
+            self._send(404)
+            return
+        from urllib.parse import parse_qs
+        parts = parse_qs(query)
+        try:
+            project = int((parts.get("project") or [""])[0])
+        except ValueError:
+            project = 0
+        error = self._ops_project(project)
+        if error is not None:
+            self._json(400, {"error": error})
+            return
+        status = (parts.get("status") or [None])[0] or None
+        cursor = (parts.get("cursor") or [None])[0] or None
+        import mcs_view
+        view = None
+        try:
+            try:
+                view = mcs_view.View(self.server.snapshot)
+                result = view.read("requests", project=project, status=status, cursor=cursor)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc) if str(exc).isascii() and str(exc).isidentifier()
+                                 else "bad_request"})
+                return
+            except (OSError, sqlite3.Error):
+                self._json(503, {"error": "snapshot_unavailable"})
+                return
+        finally:
+            if view is not None:
+                view.close()
+        self._json(200, result)
 
     def _stamps_available(self):
         """``True`` when this staff member may send stamps, or the fixed reason the buttons
@@ -720,7 +974,9 @@ def resident_argv(cfg, root):
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
             "--access-log-dir", str(Path(root) / "data"),
-            "--cmd-int", str(Path(root) / "data" / "cmd_int")]
+            "--cmd-int", str(Path(root) / "data" / "cmd_int"),
+            "--command-inbox", str(Path(root) / "data" / "cmd"),
+            "--live-ledger", str(Path(root) / "data" / "ledger.db")]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
 
 
@@ -759,11 +1015,17 @@ def main(argv=None):
     parser.add_argument("--cmd-int", type=Path,
                         help="The install's validated command intake (data/cmd_int); resident stamp operations "
                              "are published here. Given explicitly — never guessed from the snapshot location")
+    parser.add_argument("--command-inbox", type=Path,
+                        help="The install's human-command inbox (data/cmd); resident request operations are "
+                             "published here. Given explicitly — never guessed from the snapshot location")
+    parser.add_argument("--live-ledger", type=Path,
+                        help="The install's live ledger.db, opened read-only only for command receipt lookup. "
+                             "Given explicitly — never guessed from the snapshot location")
     args = parser.parse_args(argv)
     if args.tailnet_host and (not args.homecare_db or args.socket is None
                               or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
         parser.error("--tailnet-host needs --homecare-db, --socket, a *.ts.net name and --access-log-dir")
-    if (args.access_log_dir or args.socket or args.cmd_int) and not args.tailnet_host:
+    if (args.access_log_dir or args.socket or args.cmd_int or args.command_inbox or args.live_ledger) and not args.tailnet_host:
         parser.error("--access-log-dir, --socket and --cmd-int are for --tailnet-host")
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.error("invalid project or port")
@@ -782,7 +1044,8 @@ def main(argv=None):
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
                             modules=args.homecare_module or ("pharmacy",), route_settings=routes,
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
-                            socket_path=args.socket, cmd_int=args.cmd_int)
+                            socket_path=args.socket, cmd_int=args.cmd_int,
+                            command_inbox=args.command_inbox, live_ledger=args.live_ledger)
     except ValueError as exc:
         parser.exit(2, f"Resident socket unavailable ({exc}); no server started.\n")
     except (OSError, sqlite3.Error, RuntimeError):
