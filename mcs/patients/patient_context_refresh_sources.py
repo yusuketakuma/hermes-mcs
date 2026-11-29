@@ -430,7 +430,11 @@ def _scan_facts(db, pid, source, route, scan):
         return
     for doc in _source_chunks(db, pid, source, route, scan):
         for fact in context_plan.validated_source_facts(source, doc.get("facts")):
-            yield context_state.with_temporal({**fact, "historical": source.get("historical", False)}, source["body_text"])
+            partial = source.get("extraction_partial")
+            value = {**fact, "historical": source.get("historical", False)}
+            if isinstance(partial, dict):
+                value["extraction_partial"] = partial
+            yield context_state.with_temporal(value, source["body_text"])
 
 
 def _coverage(db, pid, sources, route, facts, *, cfg=None, read_proof=None):

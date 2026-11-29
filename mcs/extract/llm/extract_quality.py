@@ -239,6 +239,25 @@ def completeness_resolved(meta: dict) -> bool:
         for entry in entries)
 
 
+def completeness_repair_exhausted(meta: dict):
+    """Counts for an unresolved completeness proof whose one repair pass already finished.
+
+    ``pending``, ``started``/budget-skip and unknown repair dispatch states are not proof
+    that the retry was used.  Only leaf entries left in ``unresolved`` after the repair
+    decision qualify; a fully resolved proof has no partial row to report.  Returns None
+    when the evidence is malformed, resolved, or not retry-exhausted.
+    """
+    entries = _completeness_entries(meta)
+    if entries is None:
+        return None
+    unresolved = [entry for entry in entries
+                  if entry["state"] != "hint_gaps_resolved" or entry["remaining_hint_candidates"] != 0]
+    if not unresolved or any(entry["state"] != "unresolved" for entry in unresolved):
+        return None
+    return {"chunks": len(unresolved),
+            "remaining_hint_candidates": sum(entry["remaining_hint_candidates"] for entry in unresolved)}
+
+
 def _current_cue(body, surface):
     """A literal patient-current occurrence can invite review without confirming a fact."""
     if not isinstance(surface, str) or not surface:

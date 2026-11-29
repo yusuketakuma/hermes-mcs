@@ -70,7 +70,7 @@ def _local_sources_ready_scoped(db, pid, cfg):
             continue
         root = row['parent_id'] or row['message_id']
         if (semantic_intake_hold.has_held_root(db, pid, root)
-                or not readiness._raw_extraction_current(db, row, cfg)[0]):
+                or not readiness._raw_extraction_current(db, row, cfg, allow_partial=True)[0]):
             return False
         if semantic_policy.primary_verdicts_consumed(policy) and (db.execute(
                 "SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=? AND message_id=? AND state!='done' LIMIT 1",

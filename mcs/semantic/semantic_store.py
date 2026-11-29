@@ -750,7 +750,7 @@ def _raw_extraction_held(db, pid, mid, scfg, cfg) -> bool:
     if (scfg['extract_qc'] == 'annotate'
             and not patient_context_refresh._extraction_qc_ready(db, pid, scfg, message_id=mid)):
         return True
-    complete, selected_meta = patient_context_refresh._raw_extraction_current(db, source, cfg)
+    complete, selected_meta = patient_context_refresh._raw_extraction_current(db, source, cfg, allow_partial=True)
     latest = db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND message_id=? "
                         "AND (project_id IS NULL OR project_id=?) ORDER BY artifact_id DESC LIMIT 1",
                         (extract_llm.KIND, mid, pid)).fetchone()

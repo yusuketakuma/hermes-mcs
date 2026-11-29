@@ -92,7 +92,7 @@ def cloud_completion(db, row, contract):
 
 
 def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, required_contract=None,
-                    material=False, adverse_review=True):
+                    material=False, adverse_review=True, allow_partial=False):
     """Apply the shared progress decision, yielding only independent SQL probes.
 
     ``material`` verifies the exact selected final artifact for adoption:
@@ -251,7 +251,8 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         # The authenticity reader keeps the completeness evidence's shape and claim checks and
         # waives only its resolution, which is quality.
         evidenced = extract_quality.completeness_shaped if authentic_only else extract_quality.completeness_resolved
-        if bound and required_contract is None and not evidenced(meta):
+        if (bound and required_contract is None and not evidenced(meta)
+                and not (allow_partial and extract_quality.completeness_shaped(meta))):
             return out
         if bound and authentic_only and leaf_claims is None:
             return out   # every local-rebuild final is sealed: an unsealed one is not its authentic adoption
@@ -305,14 +306,18 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                     return out
         if required_contract is not None and bound and not meta.get("error") and valid is not None:
             out["execution_verified"] = True
+        quality_clean = (not valid.get("_items_dropped") and not valid.get("_evidence_dropped")
+                         and not any(isinstance(meta.get(key), dict) and meta[key].get("applied") is False
+                                     for key in ("qc_fix", "human_fix"))) if valid is not None else False
         if (bound and not meta.get("error") and valid is not None
-                and (authentic_only or (
-                    extract_quality.completeness_resolved(meta)
-                    and not valid.get("_items_dropped") and not valid.get("_evidence_dropped")
-                    and not any(isinstance(meta.get(key), dict) and meta[key].get("applied") is False
-                                for key in ("qc_fix", "human_fix"))))):
+                and (authentic_only or (extract_quality.completeness_resolved(meta) and quality_clean))):
             out.update(state="complete", completed=out["total"])
             return out
+        if allow_partial and bound and not meta.get("error") and valid is not None and quality_clean:
+            partial = extract_quality.completeness_repair_exhausted(meta)
+            if partial is not None:
+                out["partial"] = partial
+                out["partial_verified"] = True
         if not bound or meta.get("error"):
             if queued:
                 out["state"] = "processing"  # backoff and another worker's lease still mean queued
@@ -369,20 +374,23 @@ def _finish_progress(db, iterator, probe=None):
         return done.value
 
 
-def progress_for_message(db, row, *, model: str | None, expected_artifact_id=None) -> dict:
+def progress_for_message(db, row, *, model: str | None, expected_artifact_id=None,
+                         allow_partial=False) -> dict:
     """Read current bound leaf counts; no source text or payload leaves."""
-    return _finish_progress(db, _progress_steps(db, row, model=model, expected_artifact_id=expected_artifact_id))
+    return _finish_progress(db, _progress_steps(db, row, model=model,
+        expected_artifact_id=expected_artifact_id, allow_partial=allow_partial))
 
 
 def material_proof_for_message(db, row, *, model: str | None, expected_artifact_id=None,
-                               adverse_review=True) -> dict:
+                               adverse_review=True, allow_partial=False) -> dict:
     """Exact-final material validity for adoption: the selected artifact's own
     source binding, frame references, clinical validation and marked inline
     proof — with thin or upgrade scheduling separated out. ``state`` reaches
     ``'complete'`` under the same bound/valid/completeness contract as
     progress, minus the scheduling probes that never invalidate material."""
     return _finish_progress(db, _progress_steps(db, row, model=model,
-        expected_artifact_id=expected_artifact_id, material=True, adverse_review=adverse_review))
+        expected_artifact_id=expected_artifact_id, material=True, adverse_review=adverse_review,
+        allow_partial=allow_partial))
 
 
 def _batch_progress_probes(db, probes):
