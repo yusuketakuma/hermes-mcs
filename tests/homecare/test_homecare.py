@@ -1129,10 +1129,19 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     # nothing published yet: the operation still waits for its drain
     status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
     assert status == 200 and json.loads(data)["state"] == "queued"
-    for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown")):
+    for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown"),
+                              ("queued", "queued")):
         (results / (command_id + ".json")).write_text(json.dumps({"stamp_state": outcome, "error": "x"}))
         status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
         assert json.loads(data)["state"] == expected
+    (results / (command_id + ".json")).write_text(json.dumps(
+        {"outcome": "rejected", "error": "stamp_not_allowed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert json.loads(data) == {"state": "rejected", "error": "stamp_not_allowed"}
+    (results / (command_id + ".json")).write_text(json.dumps(
+        {"outcome": "applied", "stamp_state": "rejected", "stamp_error": "stamp_own_changed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert json.loads(data) == {"state": "rejected", "error": "stamp_own_changed"}
     # a malformed id never reaches the filesystem, and there is no path traversal
     assert resident_request(server, "GET", "/api/hc/stamp-status?id=../secret", cookie=cookie)[0] == 400
     assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403

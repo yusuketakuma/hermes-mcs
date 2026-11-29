@@ -827,15 +827,17 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._json(200, {"state": "unknown"})
             return
         state = receipt.get("stamp_state")
-        if state == "confirmed":
-            answer = "confirmed"
-        elif state == "rejected":
+        if state in ("confirmed", "rejected", "queued"):
+            answer = state
+        elif receipt.get("outcome") == "rejected":
             answer = "rejected"
         else:
             answer = "unknown"
         out = {"state": answer}
-        if answer == "rejected" and isinstance(receipt.get("error"), str):
-            out["error"] = receipt["error"]
+        if answer == "rejected":
+            error = receipt.get("stamp_error") if isinstance(receipt.get("stamp_error"), str) else receipt.get("error")
+            if isinstance(error, str):
+                out["error"] = error
         self._json(200, out)
 
     def _stamp_local(self, body):
