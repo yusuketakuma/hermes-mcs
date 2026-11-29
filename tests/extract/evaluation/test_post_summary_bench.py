@@ -164,6 +164,20 @@ def test_numeric_added_attribute_is_not_grounded_as_a_digit_substring():
     assert row['miss_reasons']['c1'] == ['unsupported_attribute']
 
 
+def test_numeric_added_attribute_cannot_use_a_truncated_quote():
+    case = one_case('ps-request-conditional')
+    claim = next(claim for claim in case['claims'] if claim['domain'] == 'vitals_measurement_labs')
+    actual = copy.deepcopy(case['claims'])
+    target = next(item for item in actual if item['id'] == claim['id'])
+    target['fields']['repeat_value'] = 37.0
+    ref = target['evidence_refs'][0]
+    cut = ref['quote'].index('37') + 2
+    ref['quote'] = ref['quote'][:cut]
+    ref['end'] = ref['start'] + cut
+    row = bench.score_stage([case], {case['id']: actual}, 'display')['cases'][0]
+    assert 'unsupported_attribute' in row['miss_reasons'][claim['id']]
+
+
 def test_numeric_added_attribute_accepts_equivalent_decimal_notation():
     case = one_case('ps-vitals-measurement')
     actual = copy.deepcopy(case['claims'])

@@ -296,7 +296,25 @@ def _axis_mismatch(expected, actual):
     return sorted(set(reasons))
 
 
-def _unsupported_attributes(expected, actual):
+def _numeric_grounded(value, actual, body):
+    """A numeric value must fit inside one cited body span as a complete token."""
+    text = str(value)
+    forms = {text, text.removesuffix('.0')}
+    patterns = [re.compile(rf'(?<![0-9.]){re.escape(form)}(?![0-9.])') for form in forms]
+    for ref in actual['evidence_refs']:
+        if ref.get('surface') == 'body':
+            start, end = ref.get('start'), ref.get('end')
+            if type(start) is type(end) is int and 0 <= start < end <= len(body):
+                for pattern in patterns:
+                    if any(match.start() >= start and match.end() <= end
+                           for match in pattern.finditer(body)):
+                        return True
+        elif any(pattern.search(ref.get('quote') or '') for pattern in patterns):
+            return True
+    return False
+
+
+def _unsupported_attributes(expected, actual, body):
     """Added attributes whose scalar value is absent from the cited evidence."""
     evidence_text = '\n'.join(ref.get('quote') or '' for ref in actual['evidence_refs'])
     unsupported = []
@@ -306,10 +324,7 @@ def _unsupported_attributes(expected, actual):
         if isinstance(value, bool):
             unsupported.append(key)
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
-            text = str(value)
-            forms = {text, text.removesuffix('.0')}
-            if not any(re.search(rf'(?<![0-9.]){re.escape(form)}(?![0-9.])', evidence_text)
-                       for form in forms):
+            if not _numeric_grounded(value, actual, body):
                 unsupported.append(key)
         elif isinstance(value, str) and value not in evidence_text:
             unsupported.append(key)
@@ -323,7 +338,7 @@ def claim_match(expected, actual, body):
     if (evidence_problem := _evidence_match(expected, actual, body)) is not None:
         return False, [evidence_problem]
     reasons = _axis_mismatch(expected, actual)
-    if _unsupported_attributes(expected, actual):
+    if _unsupported_attributes(expected, actual, body):
         reasons.append('unsupported_attribute')
     return not reasons, sorted(set(reasons))
 
