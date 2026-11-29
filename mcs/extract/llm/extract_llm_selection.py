@@ -171,8 +171,15 @@ def _left_estimate_key(ledger) -> str:
         return ""
 
 
-_FRESH_SQL = ("NOT EXISTS (SELECT 1 FROM artifacts x WHERE x.kind='" + KIND
-              + "' AND x.message_id=m.message_id AND (x.project_id IS NULL OR x.project_id=m.project_id))")
+# Never extracted: no extraction of this message scoped to its patient or
+# unscoped. The OR over project_id kept the planner on a kind-only prefix of
+# idx_artifacts_lookup when the ledger has no statistics, so every probe
+# walked every extraction; two exact (kind, project_id, message_id) seeks
+# decide the same rows.
+_FRESH_SQL = ("(NOT EXISTS (SELECT 1 FROM artifacts x WHERE x.kind='" + KIND
+              + "' AND x.project_id=m.project_id AND x.message_id=m.message_id)"
+              " AND NOT EXISTS (SELECT 1 FROM artifacts x WHERE x.kind='" + KIND
+              + "' AND x.project_id IS NULL AND x.message_id=m.message_id))")
 
 
 def _rehold_sql() -> str:
@@ -257,6 +264,11 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    f"SELECT 1 FROM artifacts a WHERE a.kind='{KIND}' AND a.message_id=m.message_id "
                    + current_extract_pred() + f" AND json_extract({json_or_null('a.meta')},'$.extract_version')={EXTRACT_VERSION})))")
         pending = f"({pending}) AND NOT EXISTS ({_hold_sql()})"
+    # A wait hold that recorded its source binding (an input-stable refusal)
+    # lasts only while that binding is current: a changed sender, revision or
+    # other source field re-selects the row even when the body hash is equal.
+    # Live leases and paid-unknown holds carry no binding and keep the hash rule.
+    inference_dependency_loss.register_source_binding_sql(db)
     return f"""
       SELECT m.message_id, m.project_id, {inference_dependency_loss.SOURCE_BINDING_COLUMNS},
              ({_qc_flagged_sql()}) AS qc_src,
@@ -277,6 +289,11 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                                    AND json_extract(claim.payload,'$.hash') IS NOT NULL
                                    AND m.content_hash IS NOT NULL
                               THEN json_extract(claim.payload,'$.hash') IS m.content_hash
+                              ELSE 1 END
+                          AND CASE WHEN json_valid(claim.payload)
+                                   AND json_extract(claim.payload,'$.binding') IS NOT NULL
+                              THEN json_extract(claim.payload,'$.binding')
+                                   IS {inference_dependency_loss.SOURCE_BINDING_SQL}
                               ELSE 1 END)
         AND ({_retry_budget_sql()})
         AND ({pending})
@@ -445,9 +462,15 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                                "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))")
                     if ledger.db.execute('SELECT 1 FROM artifacts WHERE ' + witness, args).fetchone() is None:
                         continue
-                    ledger.db.execute('SAVEPOINT stale_gc_candidate')
                     pid = row['source_project_id']
-                    binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
+                    try:
+                        binding = dependency_loss.source_binding(ledger.db, pid, row['message_id'])
+                    except dependency_loss.UnbindableSource:
+                        # A source value the occurrence digest cannot encode (a BLOB
+                        # body, an infinite timestamp) has no binding to record a loss
+                        # against: keep this result and continue with the page.
+                        continue
+                    ledger.db.execute('SAVEPOINT stale_gc_candidate')
                     footprint = dependency_loss.capture_tx(ledger.db, pid, row['message_id'],
                                                           artifact_ids=[row['artifact_id']])
                     added = dependency_loss.record_tx(ledger.db, footprint)
@@ -518,9 +541,11 @@ def _focus_patients(ledger, scope_sql: str = "") -> list:
             " AND COALESCE(p.is_archived,0)!=0)"
             f" AND {pending_pred(ledger.db)} AND ({_retry_budget_sql()}){scope_sql}"
             f" AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?"
-            # focus selects re-extraction only, so a patient whose rest is all
-            # new arrivals would hold a place it cannot use
-            f" GROUP BY m.project_id HAVING SUM(CASE WHEN {_FRESH_SQL} THEN 0 ELSE 1 END) > 0"
+            # focus selects re-extraction only, and never an update-released
+            # hold, so a patient whose rest is all new arrivals or released
+            # holds would hold a place it cannot use
+            f" GROUP BY m.project_id HAVING SUM(CASE WHEN {_FRESH_SQL} OR {_rehold_sql()}"
+            " THEN 0 ELSE 1 END) > 0"
             " ORDER BY COUNT(*), m.project_id LIMIT ?",
             (time.time(), _FOCUS_PATIENTS))]
         hit = _FOCUS[key] = {"at": time.monotonic(), "pids": pids, "scope": scope_sql}
@@ -531,13 +556,17 @@ def patient_progress_counts(db) -> dict:
     """Counts only: active patients, those with every stored post extracted, and focus candidates.
 
     Completion counts pending posts even after retries are exhausted;
-    only focus eligibility follows the worker's retry budget. The caller bounds time."""
+    only focus eligibility follows the worker's retry budget. The caller bounds time.
+    A patient without a focus row has every row probed (SQLite evaluates
+    correlated terms in written order): pending first rejects the extracted
+    rows of a mature ledger, the index-only fresh test then rejects a new
+    arrival, and only a pending re-extraction reaches the released-hold test."""
     active = db.execute("SELECT COUNT(*) FROM patients WHERE COALESCE(is_archived,0)=0").fetchone()[0]
     pending = pending_pred(db)
     remaining, focus = db.execute(
         f"SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id "
-        f"AND {pending} AND ({_retry_budget_sql()}) AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) "
-        f"{_ERROR_ROWS_SQL}), 0) <= ? AND NOT {_FRESH_SQL})), 0) "
+        f"AND {pending} AND NOT {_FRESH_SQL} AND NOT {_rehold_sql()} AND ({_retry_budget_sql()}) "
+        f"AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?)), 0) "
         "FROM patients p WHERE COALESCE(p.is_archived,0)=0 "
         f"AND EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id AND {pending})",
         (time.time(),)).fetchone()
@@ -578,6 +607,11 @@ def _cloud_priority_discard(ledger, mid):
     state = getattr(ledger, '_cloud_priority_progress', None)
     if isinstance(state, dict):
         state['ready'] = [item for item in state['ready'] if item[0] != mid]
+
+
+def _orderable_time(posted) -> bool:
+    """Whether a stored post time is absent or a finite number the priority walk can order."""
+    return posted is None or type(posted) in (int, float) and math.isfinite(posted)
 
 
 def _select_pending(ledger, limit: int, admitted_ids: set | None,
@@ -829,13 +863,14 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             for mid, pid, posted in page:
                 if time.monotonic() >= deadline:
                     raise _CloudSelectionIncomplete('deadline')
-                if type(mid) is not int or (pid is not None and type(pid) is not int) \
-                        or (posted is not None and (type(posted) not in (int, float) or not math.isfinite(posted))):
+                if type(mid) is not int or (pid is not None and type(pid) is not int):
                     raise _CloudSelectionIncomplete('ordering_unverified')
                 state['after'] = mid
                 if pid is None:
                     continue  # history_target_ready cannot authorize NULL project IDs
                 previous = state['maxima'].setdefault(pid, None)
+                if not _orderable_time(posted):
+                    continue  # a time that cannot be ordered never ranks its patient
                 if posted is not None and (previous is None or posted > previous):
                     state['maxima'][pid] = posted
             if len(page) < _CLOUD_PRIORITY_PAGE:
@@ -845,8 +880,9 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 if time.monotonic() >= deadline:
                     raise _CloudSelectionIncomplete('deadline')
 
+        # each class walks its update-released holds after its other rows
         phases = [(archived, rehold) for archived in ((True, False) if archived_first else (False, True))
-                  for rehold in ((None,) if oldest_first and fair_oldest else (False, True))]
+                  for rehold in (False, True)]
         state['phase_count'] = len(phases)
         selected, ready = [], []
         # Re-read every previously selected ID under this pass's fresh receipt snapshot.
@@ -893,8 +929,11 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             for mid, posted in page:
                 if selected and deadline - time.monotonic() <= 1.0:
                     break
-                if posted is not None and (type(posted) not in (int, float) or not math.isfinite(posted)):
-                    raise _CloudSelectionIncomplete('ordering_unverified')
+                if not _orderable_time(posted):
+                    # Set aside, never selected: the receipt check refuses its thread
+                    # anyway, and the cursor still moves past it to the rows behind.
+                    state['message_after'] = (posted, mid)
+                    continue
                 found = _select(None, 1, archived, rehold, scope=' AND m.message_id=?', scope_params=(mid,))
                 state['message_after'] = (posted, mid)
                 if found:
@@ -998,26 +1037,25 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
             adm_params.append(json.dumps(sorted({r["message_id"] for r in selected})))
     # Active patients normally precede archived ones; the resident's
     # archive fairness turn reverses those classes. Each class keeps its
-    # usual fresh/re-extraction order, except that a fair oldest turn
-    # interleaves update-released holds by source time.
+    # usual fresh/re-extraction order, and on every turn its update-released
+    # holds follow the rest of that class.
     for archived in ((True, False) if archived_first else (False, True)):
         for fresh in ((None,) if oldest_first or prioritize_patients else (True, False)):
             if fresh is False and not archived:
                 # the patients nearest completion re-extract first, one by one;
-                # their released holds too, since the patient completes only
-                # once those re-runs settle under the current contract
+                # their update-released holds wait with everyone else's behind
+                # every re-extraction that can land, since those re-runs
+                # mostly end held again
                 for pid in focus:
-                    for rehold in (False, True):
-                        if len(rows) >= limit:
-                            return rows, fresh_selected
-                        rows += _select(False, limit - len(rows), False, rehold,
-                                        scope=" AND m.project_id=?", scope_params=(pid,))
+                    if len(rows) >= limit:
+                        return rows, fresh_selected
+                    rows += _select(False, limit - len(rows), False, False,
+                                    scope=" AND m.project_id=?", scope_params=(pid,))
             # a never-extracted body has no hold, so fresh needs no split
-            for rehold in ((None,) if fresh or (oldest_first and fair_oldest)
-                           else (False, True)):
+            for rehold in ((None,) if fresh else (False, True)):
                 if len(rows) >= limit:
                     return rows, fresh_selected
-                scoped = fresh is False and not archived and focus
+                scoped = fresh is False and not archived and rehold is False and focus
                 selected = _select(fresh, limit - len(rows), archived, rehold,
                                    scope=rest if scoped else "",
                                    scope_params=focus if scoped else ())

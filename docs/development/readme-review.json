@@ -1,56 +1,62 @@
 {
   "sections": {
     "demos": {
-      "notes": "通知の起動確認と配送記録の違いを説明図に示し、390px幅で文字を確認しました。",
+      "notes": "v1.3.2では通知カードの表示とsource generationが変わらないことを変更記録の技術詳細で確認し、Slack画面9組を generate_slack_gallery.py --check で検証しました（rc=0）。患者コンテキスト状況欄の「原本未取得 N件」は原本が保持期間で削除されOCRの記録が一度も無い添付がある場合だけ出る表示で、完全合成の画面例が描くシナリオと矛盾しないため画像の再生成は不要と判断しました。LINE WORKS・Discordの表示条件、本人向け回答、人承認条件に変更はありません。",
       "sources": [
-        "docs/releases/v1.3.1/visual-source.json",
-        "docs/releases/v1.3.1/notification-observation.png"
+        "docs/screenshots/slack-gallery/README.md",
+        "mcs/notify/notify_views.py",
+        "mcs/notify/notify_render.py",
+        "changes/archive/1.3.2/attachment-ocr-pruned-original.json",
+        "scripts/development/generate_slack_gallery.py"
       ]
     },
     "docs": {
-      "notes": "56件の変更記録の本文と更新時の注意を版別の変更一覧で照合しました。公開用の本文とタイトルを生成し、対応表に各変更記録のファイル名とSHA-256を記録しました。",
+      "notes": "READMEの全ファイルリンクとページ内アンカーの存在を照合し、主要なMarkdownアンカー（USER_GUIDE・LOCAL_CHAT・INSTALLATION・UPGRADE_AGENT）の参照先を確認しました。v1.3.2で移動・廃止したガイドはありません。LOCAL_CHAT.mdのOCR文字記録の状態一覧に、この版で追加された「原本の保持期間が過ぎたため作成できない」（original_pruned）が抜けていたため、実装の表示名に合わせて追記しました。",
       "sources": [
-        "CHANGELOG.md",
-        "docs/releases/v1.3.1/change-map.json",
-        "docs/releases/v1.3.1/release-notes-1.3.1.md",
-        "mcs/notify/notify_cards.py",
-        "mcs/ingest/init_data.py"
+        "README.md",
+        "docs/guides/LOCAL_CHAT.md",
+        "docs/guides/USER_GUIDE.md",
+        "docs/guides/UPGRADE_AGENT.md",
+        "docs/guides/INSTALLATION.md",
+        "mcs/views/local_chat/app.js",
+        "CHANGELOG.md"
       ]
     },
     "features": {
-      "notes": "中断した要約の再開、服薬量と検査値の区別、薬剤照合の持ち越し条件、OpenAIの拒否応答で課金再送しないこと、一時的な履歴読取り失敗の再観測を確認しました。",
+      "notes": "v1.3.2の13件の変更記録を照合しました。新しい機能・既定値の変更・取得範囲の変更はなく、抽出の順番と保留の扱い・導入の再開・契約値の引き継ぎの修正です。OCRの結果が無い原本を14日を過ぎても削除しない変更はローカル保持の延長で、READMEは添付の保持期間を記載していないため矛盾しません。アラートの原因分類・通知条件・人承認の境界に変更はありません。",
       "sources": [
-        "mcs/semantic/semantic_summary_stages.py",
-        "mcs/extract/clinical/clinical_values.py",
-        "mcs/ingest/run_check.py",
-        "mcs/llm/cloud_inference.py"
+        "changes/archive/1.3.2/attachment-ocr-pruned-original.json",
+        "changes/archive/1.3.2/extract-rehold-order-426.json",
+        "changes/archive/1.3.2/extract-defer-input-stable-hold-416.json",
+        "changes/archive/1.3.2/semantic-unresolved-free-hold-417.json",
+        "changes/archive/1.3.2/quality-repair-confidence-419.json",
+        "changes/archive/1.3.2/quality-request-seal-424.json",
+        "README.md",
+        "CHANGELOG.md"
       ]
     },
     "quickstart": {
-      "notes": "OCR導入済みの更新経路、初期設定で1つ前の項目へ戻る操作、導入後の継続確認、AIエージェント向け修正依頼、auto provision経路、standalone移行時のruntime照合を確認しました。 単独接続で設定項目が重複した場合の修正と、意味解析候補の再承認が必要な条件をREADMEに記載しました。",
+      "notes": "初回導入の中断からの再開の修正は、INSTALLATION.mdが示す「install.shは冪等で中断分は再開」の記載に実装を合わせる方向の修正で、READMEの導入手順と矛盾しません。slack-sdk 3.48.0は install.sh・更新経路で入り、deployment/requirements-standalone.txt が slack-sdk==3.48.0 であることを確認しました。更新時の再導入はUPGRADE_AGENT.mdのreinstall経路（standalone_requirements_changed）の記載どおりです。READMEの更新時の案内（config.jsonの重複項目の整理とcanonicalの再承認）はこの版でも有効です。必要環境・preflight・診断コマンドに変更はありません。",
       "sources": [
+        "docs/guides/INSTALLATION.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "docs/guides/EASY_SETUP.md",
-        "mcs/ops/setup/setup_wizard.py",
-        "mcs/ops/setup/postinstall_watch.py",
-        "scripts/mcs_upgrade.py",
-        "README.md",
-        "mcs_standalone/config.py",
-        "changes/archive/1.3.1/standalone-config-parse.json"
+        "deployment/requirements-standalone.txt",
+        "changes/archive/1.3.2/install-interrupt-hold-405-20261128.json",
+        "changes/archive/1.3.2/slack-sdk-3-48-0.json",
+        "README.md"
       ]
     },
     "safety": {
-      "notes": "結果不明の部品は配送記録に従って保留します。クラウド要約は予約と成功記録を照合します。更新後の台帳確認は欠損や0バイトの空ファイルを作成せず、rollback復旧では送信済み・送信中・結果不明の通知を保全することを確認しました。",
+      "notes": "添付ページの抽出し直しはこのMacで処理され、新たな送信や追加課金が発生しないことを変更記録で確認し、READMEの「添付ページの解析は送らない」と一致することを確かめました。クラウドの再抽出は期限付きの再開期間と費用上限の範囲で、READMEの記載どおりです。OCR原本の保持延長はローカル保存内の変更で外部送信に影響しません。OCR確認の台帳複製は未コミットが確認できた場合だけ削除する修正で、不明な場合は復旧用に残ります。承認済みのローカル作り直しの引き継ぎは、データベース・入力・利用履歴の証明が変わっていない場合に限られ、人承認の照合は維持されます。既読化・スタンプ操作・no-redirect/no-proxyの境界に変更はありません。",
       "sources": [
-        "mcs/ingest/health_delivery.py",
-        "mcs/semantic/semantic_summary_stages.py",
-        "docs/releases/v1.3.1/ACCEPTANCE_1.3.1.md",
-        "mcs/ops/release_auto_bridge.py",
-        "mcs/ops/update/update_execution.py",
-        "mcs/ops/update/update_recovery.py",
-        "mcs/notify/notify_transport.py"
+        "changes/archive/1.3.2/ocr-ack-backup-cleanup-20261128.json",
+        "changes/archive/1.3.2/local-rebuild-approved-contract-20261129.json",
+        "changes/archive/1.3.2/local-rebuild-contract-approval-20261128.json",
+        "changes/archive/1.3.2/extract-retired-frame-contracts-416.json",
+        "README.md",
+        "CHANGELOG.md"
       ]
     }
   },
-  "version": "1.3.1"
+  "version": "1.3.2"
 }

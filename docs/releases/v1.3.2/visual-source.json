@@ -1,0 +1,19 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.3.2/rehold-order-v132.svg",
+      "sha256": "96bfc926328dcf5a5eff621d38e3590e7d242414171963c6f9929a87490247c3"
+    },
+    {
+      "path": "docs/releases/v1.3.2/rehold-order-v132.png",
+      "sha256": "e96878f52ddffd62dda9e1ce5e590cb7c4600d28f9e213b707ece580309db10e"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.3.2/rehold-order-v132.svg",
+  "code": [
+    "mcs/extract/llm/extract_llm_selection.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Inspected at 390px width. Title, queue labels and the before/after ordering are legible."
+}
