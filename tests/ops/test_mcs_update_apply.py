@@ -933,3 +933,62 @@ def test_a_stop_failure_before_the_merge_discards_its_home_care_copy(
     monkeypatch.setattr(update_apply, "quiesce", stop_failed)
     assert updater.apply("v1.2.0", sha, "cid-stop-failed") != 0
     assert discarded == ["copy-1"]
+
+
+def test_post_merge_failure_before_settings_migration_rolls_back(updater, monkeypatch):
+    """#404: a post-merge failure before the first settings mutation is not a
+    permanent migration hold. The tree is still the only changed state, so the
+    ordinary surgical rollback restores the previous version."""
+    repo = _apply_env(updater, monkeypatch)
+    _git(repo, "reset", "-q", "--hard", "v1.0.0")
+    before = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    target = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
+    monkeypatch.setattr(updater, "_provider_migration_needed", lambda: True)
+    monkeypatch.setattr(update_apply, "_provider_migration_needed", updater._provider_migration_needed)
+    monkeypatch.setattr(update_apply, "_provider_bridge_verified", lambda *_a, **_k: True)
+    monkeypatch.setattr(update_apply, "_provider_rollback_preflight", lambda *_a, **_k: None)
+    monkeypatch.setattr(update_apply, "_provider_migration_recovery_hold",
+                        lambda **_k: pytest.fail("pre-effect failure must not enter the migration hold"))
+    monkeypatch.setattr(update_apply, "_rollback_tree",
+                        lambda entry, *a, **k: _git(repo, "reset", "--hard", entry["prev_sha"]))
+
+    def child_failed(_sha, *, run_lock_fd):
+        raise updater.UpdateError("post_merge_failed: synthetic")
+
+    monkeypatch.setattr(update_apply, "_run_post_merge", child_failed)
+    assert updater.apply("v1.1.0", target, "cid-provider-preeffect") == 1
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == before
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    assert state["applying"] is None
+    assert "(rolled back)" in state["attempts"]["v1.1.0"]["detail"]
+    assert not Path(updater.MARKER_PATH).exists()
+
+
+def test_post_merge_failure_after_settings_migration_started_holds(updater, monkeypatch):
+    """The pre-effect rollback boundary remains fail-closed once the child
+    journaled the point of no return immediately before settings mutation."""
+    repo = _apply_env(updater, monkeypatch)
+    _git(repo, "reset", "-q", "--hard", "v1.0.0")
+    target = _git(repo, "rev-list", "-n1", "v1.1.0").stdout.strip()
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
+    monkeypatch.setattr(updater, "_provider_migration_needed", lambda: True)
+    monkeypatch.setattr(update_apply, "_provider_migration_needed", updater._provider_migration_needed)
+    monkeypatch.setattr(update_apply, "_provider_bridge_verified", lambda *_a, **_k: True)
+    monkeypatch.setattr(update_apply, "_provider_rollback_preflight", lambda *_a, **_k: None)
+    holds = []
+    monkeypatch.setattr(update_apply, "_provider_migration_recovery_hold",
+                        lambda **kwargs: holds.append(kwargs) or 1)
+
+    def child_failed(_sha, *, run_lock_fd):
+        state = updater.journal_store.load_state(updater.STATE_PATH)
+        state["applying"]["provider_settings_migration_started"] = True
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+        raise updater.UpdateError("post_merge_failed: synthetic")
+
+    monkeypatch.setattr(update_apply, "_run_post_merge", child_failed)
+    assert updater.apply("v1.1.0", target, "cid-provider-started") == 1
+    assert len(holds) == 1
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == target
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    assert state["applying"]["provider_settings_migration_started"] is True

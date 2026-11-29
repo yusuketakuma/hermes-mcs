@@ -443,11 +443,25 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
             if applying.get("runtime_migration"):
                 _use_migrated_runtime(applying["runtime_migration"])
             allow_retire = applying.get("provider_settings_migration_required") is True
+
+            def mark_provider_migration_started():
+                if applying.get("provider_settings_migration_required") is not True:
+                    raise UpdateError("provider_migration_requirement_missing")
+                # This journal write is the point of no return for the parent:
+                # it is strictly before the first settings mutation.  If the
+                # write fails, the mutation is not even attempted; if it is
+                # absent after a child failure, no settings mutation began.
+                applying["provider_settings_migration_started"] = True
+                journal_store.save_state(STATE_PATH, state)
+
             if legacy_provider_migration:
                 update_migrations.migrate_provider_settings(
-                    HOME, before_publication=before_publication, allow_legacy_retire=allow_retire)
+                    HOME, before_publication=before_publication, allow_legacy_retire=allow_retire,
+                    before_effect=mark_provider_migration_started)
             elif native_provider_migration:
-                update_migrations.migrate_provider_settings(HOME, allow_legacy_retire=allow_retire)
+                update_migrations.migrate_provider_settings(
+                    HOME, allow_legacy_retire=allow_retire,
+                    before_effect=mark_provider_migration_started)
     except update_migrations.MigrationError as error:
         raise UpdateError("provider_settings_migration_unverified") from error
     _prepare_run_log(promote=True)

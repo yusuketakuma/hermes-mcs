@@ -38,7 +38,7 @@ def apply(config_path, legacy_path, expected_base, before_publication):
         raise MigrationError('settings_unverified') from None
 
 
-def migrate_provider_settings(root, *, before_publication=None, allow_legacy_retire=False):
+def migrate_provider_settings(root, *, before_publication=None, allow_legacy_retire=False, before_effect=None):
     """Consolidate legacy or split provider settings after the updater has quiesced writers."""
     try:
         import config_edit
@@ -69,6 +69,8 @@ def migrate_provider_settings(root, *, before_publication=None, allow_legacy_ret
                 with config_edit._edit_lock(config):
                     if provider_settings.read(root, **options) != before:
                         raise MigrationError("provider_settings_changed")
+                    if before_effect is not None:
+                        before_effect()
                     install_options.retire_legacy(legacy, legacy_digest)
                 return True
             return False
@@ -91,6 +93,8 @@ def migrate_provider_settings(root, *, before_publication=None, allow_legacy_ret
             if recorded is not None and recorded != central:
                 # The pre-merge receipt must prove the old choice made it to config first.
                 raise MigrationError("settings_migration_unverified")
+            if before_effect is not None:
+                before_effect()
             saved = provider_settings.consolidate_locked(root, before["snapshot"],
                 selected_provider=settings["provider"], lock_fd=lock_fd, **options)
             if recorded is not None:
