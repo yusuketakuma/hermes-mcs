@@ -134,20 +134,21 @@ MCS 訪問薬剤管理は現時点では利用を推奨していません。利�
 
 1. 導入時に `install.sh --with-tailscale`（または `mcs install --with-tailscale`）を実行します。段階1で Tailscale アプリ（Homebrew の `tailscale-app`）を入れます。この選択は保存され、後の更新・再導入でも引き継ぎます。`--with-tailscale` を付けない Mac には入れません。
 2. Tailscale アプリを開き、事業所の Tailscale アカウントでサインインします。管理画面で MagicDNS と HTTPS 証明書を有効にします。
-3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、`tailscale serve --bg http://127.0.0.1:8770` で tailnet に公開し、患者画面を常駐サービス（`ai.mcs.local-chat`）として登録します。公開するのは、その番号でこの常駐サーバーが応答することを確かめてからです。確かめられないとき（常駐サービスがまだ起動していない、別のプログラムがその番号を使っているなど）は公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。待ち受けの番号は `--port`、訪問ルートの設定ファイルは `--route-settings` で指定できます。公開スナップショットがまだ作られていない間は常駐サービスが起動に失敗し、30秒ごとに起動し直します。その間は `mcs setup remote` も公開せずに止まるので、公開スナップショットが作られてから再実行します。
+3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、所有者だけが使える Unix socket（`data/local-chat.sock`）で待ち受ける患者画面を常駐サービス（`ai.mcs.local-chat`）として登録し、`tailscale serve --bg unix:<data>/local-chat.sock` で tailnet に公開します。公開するのは、その socket でこの常駐サーバーが応答することを確かめてからです。確かめられないときは公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。Unix socket の公開には Tailscale を root 権限のデーモンとして動かし、設定コマンドにも管理者権限が必要です。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。訪問ルートの設定ファイルは `--route-settings` で指定できます。v1.3.2までの `--port` と TCP 待ち受けは、同じ Mac の別プロセスが Tailscale のログイン名を偽って直接接続できるため使えません。公開スナップショットがまだ作られていない間は常駐サービスが起動に失敗し、30秒ごとに起動し直します。その間は `mcs setup remote` も公開せずに止まるので、公開スナップショットが作られてから再実行します。
 4. スマホにも Tailscale を入れて同じアカウントでサインインし、表示された `https://<名前>.<tailnet>.ts.net/` を開きます。
 
-やめるときは `mcs setup remote --off` で常駐サービスを止め、`tailscale serve status` を確かめてから `tailscale serve reset` で公開を止めます。
+やめるときは `mcs setup remote --off` で常駐サービスを止め、この機能が公開した Unix socket と旧版の TCP 公開だけを個別に止めます。`tailscale serve reset` は無関係の公開も消えるため使わないでください。
 
 ### 手で起動する
 
-Mac の名前（`<名前>.<tailnet>.ts.net`）を確かめてから、固定のポートで起動します。例の `example-mac.example-tailnet.ts.net` は、この Mac の Tailscale の名前に置き換えてください。
+Mac の名前（`<名前>.<tailnet>.ts.net`）を確かめてから、所有者だけの Unix socket で起動します。例の `example-mac.example-tailnet.ts.net` は、この Mac の Tailscale の名前に置き換えてください。
 
 ```sh
 "$PY" mcs/ops/mcs_local_chat.py \
   --snapshot /path/to/mcs/data/snapshots/ledger-snapshot.db --all-patients \
   --homecare-db /path/to/mcs/data/homecare.db \
-  --port 8770 --tailnet-host example-mac.example-tailnet.ts.net \
+  --socket /path/to/mcs/data/local-chat.sock \
+  --tailnet-host example-mac.example-tailnet.ts.net \
   --access-log-dir /path/to/mcs/data
 ```
 
@@ -156,11 +157,11 @@ Mac の名前（`<名前>.<tailnet>.ts.net`）を確かめてから、固定の�
 サーバーは起動した端末で動き続けます。別の端末で次を一度だけ実行し、tailnet へ公開します（`--bg` の設定は Mac を再起動しても残ります）。
 
 ```sh
-tailscale serve --bg http://127.0.0.1:8770
+sudo tailscale serve --bg unix:/path/to/mcs/data/local-chat.sock
 ```
 
 - `tailscale serve` は tailnet の中だけに HTTPS で公開します。`tailscale funnel` は一般のインターネットに公開するので使いません。
-- 職員はスマホのブラウザで `https://<名前>.<tailnet>.ts.net/` を開きます。秘密の URL はなく、Tailscale のログインで誰かを見分けます。
+- 職員はスマホのブラウザで `https://<名前>.<tailnet>.ts.net/` を開きます。秘密の URL はなく、Tailscale のログインで誰かを見分けます。常駐サーバーは Tailscale のデーモン（root）からの接続だけを tailnet 経由と認め、同じ Mac の利用者や別プロセスが socket に直接つないでログイン名を書いても職員として扱いません。
 - スマホ（幅700px未満）では、上に「患者」ボタンと画面名・患者名・「更新」が並び、画面の下に「MCS」「患者台帳」「訪問予定」「職員」のタブバーが固定されます。左の患者一覧は出ません。「患者」ボタンで、検索欄・患者一覧・操作者を含む一覧が全画面で開き、患者を選ぶか「閉じる」で戻ります。患者台帳で患者を選ぶ前の画面にも「患者の一覧を開く」ボタンがあります。
 - スマホでは本文を1列で表示し、投稿の詳細は全画面で開きます。文字は本文14px・補足12px以上で、入力欄に触れても画面が拡大しません。
 - 職員として登録した Tailscale のログイン名（職員の画面の「Tailscale のログイン名」）と一致し、在籍中の職員だけが使えます。登録のないログインには、MCS の記録も台帳も表示しません。

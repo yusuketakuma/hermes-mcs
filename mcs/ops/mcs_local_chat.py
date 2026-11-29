@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import sqlite3
+import stat
+import struct
 from socketserver import TCPServer
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
-from mcs_config import REMOTE_ACCESS_PORT, TAILNET_HOST, remote_access
+from mcs_config import TAILNET_HOST, remote_access
 from mcs_util import ProviderSettingsUnreadable
 from mcs_view import View
 import access_log
@@ -29,6 +32,8 @@ ASSETS = Path(__file__).resolve().parents[1] / "views" / "local_chat"
 MAX_BODY = 64 * 1024
 # Resident mode sits behind `tailscale serve`, which strips any copy a client sends and sets this for tailnet users.
 IDENTITY = "Tailscale-User-Login"
+SERVE_PROBE_PATH = "mcs-setup-probe"
+RESIDENT_SOCKET_NAME = "local-chat.sock"
 UNREGISTERED = "このTailscaleのアカウントは職員として登録されていません。管理者に職員の登録を頼んでください。".encode()
 # What an unregistered login may reach while the register is empty: enough to register the first person.
 FIRST_ROUTES = frozenset({"api/session", "api/hc/meta", "api/hc/staff", "api/hc/staff.create"})
@@ -44,6 +49,42 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
 # The views of one patient's room; local_chat_view serves the last six through read().
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
+
+
+def resident_socket_path(root):
+    """The private Unix socket Tailscale proxies to in resident mode."""
+    return Path(root) / "data" / RESIDENT_SOCKET_NAME
+
+
+def _peer_uid(connection):
+    """The effective uid of a Unix-domain peer on macOS, or None when unproven."""
+    try:
+        raw = connection.getsockopt(0, socket.LOCAL_PEERCRED, struct.calcsize("@II"))
+        version, uid = struct.unpack("@II", raw)
+    except (OSError, struct.error, TypeError):
+        return None
+    # macOS xucred starts with cr_version==0, then cr_uid.  Any other layout is unproven.
+    return uid if version == 0 else None
+
+
+def _prepare_unix_socket(path):
+    """Make ``path`` available for a private listener without replacing foreign files."""
+    path = Path(path)
+    parent = path.parent
+    try:
+        parent_stat = parent.stat()
+    except OSError:
+        raise ValueError("resident_socket_parent_unavailable") from None
+    if (not stat.S_ISDIR(parent_stat.st_mode) or parent_stat.st_uid != os.getuid()
+            or parent_stat.st_mode & 0o022):
+        raise ValueError("resident_socket_parent_unsafe")
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1:
+        raise ValueError("resident_socket_path_in_use")
+    path.unlink()
 
 
 def _one(params, name, default=None):
@@ -163,12 +204,17 @@ class ChatServer(ThreadingHTTPServer):
     and every MCS read is first written to the access log under ``access_log_dir`` (the site's data directory)."""
 
     def __init__(self, snapshot, allowed, port=0, homecare=None, modules=("pharmacy",), route_settings=None,
-                 tailnet_host=None, access_log_dir=None):
-        if tailnet_host is not None and (homecare is None or not port or not TAILNET_HOST.match(tailnet_host)
-                                         or access_log_dir is None):
-            raise ValueError("resident mode needs a home-care ledger, a fixed port, a *.ts.net name and "
+                 tailnet_host=None, access_log_dir=None, socket_path=None):
+        resident = tailnet_host is not None
+        if resident and (homecare is None or socket_path is None or not TAILNET_HOST.match(tailnet_host)
+                         or access_log_dir is None):
+            raise ValueError("resident mode needs a home-care ledger, a private socket, a *.ts.net name and "
                              "an access log directory")
+        if socket_path is not None and not resident:
+            raise ValueError("socket_path needs resident mode")
         self.tailnet_host = tailnet_host
+        self.socket_path = None if socket_path is None else Path(socket_path)
+        self._socket_identity = None
         self.access_log_dir = None if access_log_dir is None else Path(access_log_dir)
         self.snapshot = Path(snapshot)
         self.allowed = None if allowed is None else frozenset(allowed)
@@ -180,11 +226,32 @@ class ChatServer(ThreadingHTTPServer):
         self.route_settings = route_settings
         if self.homecare is not None:
             homecare_store.connect(self.homecare, self.homecare_registry.modules).close()
-        super().__init__(("127.0.0.1", port), ChatHandler)
+        if resident:
+            self.address_family = socket.AF_UNIX
+            _prepare_unix_socket(self.socket_path)
+            super().__init__(str(self.socket_path), ChatHandler)
+        else:
+            super().__init__(("127.0.0.1", port), ChatHandler)
 
     def server_bind(self):
         TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address
+        if self.socket_path is None:
+            self.server_name, self.server_port = self.server_address
+        else:
+            os.chmod(self.socket_path, 0o600)
+            bound = self.socket_path.stat()
+            self._socket_identity = (bound.st_dev, bound.st_ino)
+            self.server_name, self.server_port = self.tailnet_host, 0
+
+    def server_close(self):
+        super().server_close()
+        if self.socket_path is not None and self._socket_identity is not None:
+            try:
+                current = self.socket_path.lstat()
+                if stat.S_ISSOCK(current.st_mode) and (current.st_dev, current.st_ino) == self._socket_identity:
+                    self.socket_path.unlink()
+            except OSError:
+                pass
 
     @property
     def url(self):
@@ -200,6 +267,7 @@ class ChatServer(ThreadingHTTPServer):
 class ChatHandler(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(10)
+        self.serve_peer = (self.server.tailnet_host is not None and _peer_uid(self.request) == 0)
         super().setup()
 
     # URLs contain a per-launch capability; never write them or clinical queries to logs.
@@ -226,7 +294,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         Resident mode has no capability: the page is the tailnet name's root, and every request must carry one
         Tailscale login that belongs to active staff (``self.user``), except the very first registration."""
         local, resident = f"127.0.0.1:{self.server.server_port}", self.server.tailnet_host
-        hosts, page_origin = ([resident, local], "https://" + resident) if resident else ([local], "http://" + local)
+        hosts, page_origin = ([resident], "https://" + resident) if resident else ([local], "http://" + local)
         origin = self.headers.get("Origin")
         host = self.headers.get_all("Host") or []
         if len(host) != 1 or host[0] not in hosts or origin not in (None, page_origin) \
@@ -245,6 +313,16 @@ class ChatHandler(BaseHTTPRequestHandler):
         route = parts.path[len(prefix):]
         self.user, self.login, self.first = None, None, False
         if resident:
+            # The setup probe proves the workspace without clinical data.  Owner-local direct
+            # clients may reach only this proof; tailnet traffic arrives through the root-owned
+            # Tailscale daemon over the private Unix socket, so a direct process cannot assert
+            # a Tailscale login by choosing headers itself.
+            if route == SERVE_PROBE_PATH:
+                self._send(403, UNREGISTERED)
+                return None
+            if not self.serve_peer:
+                self._send(403)
+                return None
             logins = self.headers.get_all(IDENTITY) or []
             if len(logins) != 1 or not logins[0].strip():
                 self._send(403)
@@ -376,7 +454,7 @@ def resident_argv(cfg, root):
         raise ValueError("remote_access_not_configured")
     argv = ["--snapshot", str(Path(root) / "data" / "snapshots" / "ledger-snapshot.db"), "--all-patients",
             "--homecare-db", str(homecare_store.default_path(root)),
-            "--port", str(remote.get("port", REMOTE_ACCESS_PORT)), "--tailnet-host", remote["tailnet_host"],
+            "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
             "--access-log-dir", str(Path(root) / "data")]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
 
@@ -405,18 +483,20 @@ def main(argv=None):
                         help="Occupation module to enable with --homecare-db; repeatable (default: pharmacy)")
     parser.add_argument("--route-settings", type=Path,
                         help="Private JSON (chmod 600) enabling visit routes; sends addresses only, when asked")
+    parser.add_argument("--socket", type=Path,
+                        help="Private Unix socket for --tailnet-host; only the root-owned Tailscale daemon may proxy to it")
     parser.add_argument("--tailnet-host", metavar="NAME.ts.net",
                         help="Resident mode behind `tailscale serve` on this name: staff sign in with their Tailscale "
-                             "login (needs --homecare-db, a fixed --port and --access-log-dir)")
+                             "login (needs --homecare-db, --socket and --access-log-dir)")
     parser.add_argument("--access-log-dir", type=Path,
                         help="The site's data directory, where --tailnet-host records who read which patient "
                              "(the access_log/ that `mcs_compliance.py` reviews)")
     args = parser.parse_args(argv)
-    if args.tailnet_host and (not args.homecare_db or not args.port or not TAILNET_HOST.match(args.tailnet_host)
-                              or not args.access_log_dir):
-        parser.error("--tailnet-host needs --homecare-db, a fixed --port, a *.ts.net name and --access-log-dir")
-    if args.access_log_dir and not args.tailnet_host:
-        parser.error("--access-log-dir is for --tailnet-host")
+    if args.tailnet_host and (not args.homecare_db or args.socket is None
+                              or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
+        parser.error("--tailnet-host needs --homecare-db, --socket, a *.ts.net name and --access-log-dir")
+    if (args.access_log_dir or args.socket) and not args.tailnet_host:
+        parser.error("--access-log-dir and --socket are for --tailnet-host")
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.error("invalid project or port")
     try:
@@ -433,14 +513,17 @@ def main(argv=None):
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
                             modules=args.homecare_module or ("pharmacy",), route_settings=routes,
-                            tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir)
+                            tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
+                            socket_path=args.socket)
+    except ValueError as exc:
+        parser.exit(2, f"Resident socket unavailable ({exc}); no server started.\n")
     except (OSError, sqlite3.Error, RuntimeError):
         parser.exit(2, "Home-care database unavailable; no server started.\n")
     with server:
         print("MCS 訪問薬剤管理は現時点では利用を推奨していません。", flush=True)
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
-            print(f"  tailscale serve --bg http://127.0.0.1:{server.server_port}", flush=True)
+            print(f"  tailscale serve --bg unix:{server.socket_path}", flush=True)
             print(f"職員は {server.url} を開いてください。Tailscale のログイン名で職員を識別します。", flush=True)
         else:
             print("この Mac で次の専用 URL を開いてください。この URL は共有しないでください。", flush=True)

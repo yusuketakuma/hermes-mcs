@@ -445,9 +445,9 @@ def test_write_without_homecare_database_is_refused(server):
 TAILNET = "synthetic-mac.example-tail.ts.net"
 
 
-def resident_request(server, method, path, body=None, login="nurse@example.invalid", headers=None):
+def resident_request(server, method, path, body=None, login="nurse@example.invalid", headers=None, serve_peer=True):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
-    obj.server, obj.path, obj.headers = server, path, Message()
+    obj.server, obj.path, obj.headers, obj.serve_peer = server, path, Message(), serve_peer
     data = b"" if body is None else json.dumps(body).encode()
     rows = headers if headers is not None else [
         ("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
@@ -463,7 +463,8 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
 
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     server.tailnet_host = TAILNET
-    assert resident_request(server, "GET", "/", login=None)[0] == 403  # no login: tailscale serve was bypassed
+    assert resident_request(server, "GET", "/", login=None)[0] == 403  # no login: serve did not identify anyone
+    assert resident_request(server, "GET", "/", serve_peer=False)[0] == 403  # direct Unix-socket client, not serve
     status, data = resident_request(server, "GET", "/api/session")
     assert status == 200 and json.loads(data)["user"] is None and json.loads(data)["resident"] is True
     assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED  # no MCS record before staff
@@ -499,18 +500,19 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     ([("Host", TAILNET), ("Origin", "http://127.0.0.1:8765")], "/", 403),
     ([("Host", TAILNET), (chat.IDENTITY, "nurse@example.invalid")], "/", 403),  # two logins on one request
     ([("Host", TAILNET)], "/synthetic-capability/", 403),  # no capability URL here; nothing for a non-staff login
-    ([("Host", "127.0.0.1:8765")], "/", 200)])
+    ([("Host", "127.0.0.1:8765")], "/", 403)])
 def test_resident_mode_checks_host_origin_and_one_login(server, headers, path, status):
     server.tailnet_host = TAILNET
     assert resident_request(server, "GET", path, headers=headers)[0] == status
 
 
-@pytest.mark.parametrize("kwargs", [{"homecare": None, "port": 8765}, {"port": 0}, {"port": 8765, "host": "mac.local"},
-                                    {"port": 8765, "access_log_dir": None}])
-def test_resident_mode_needs_a_ledger_a_fixed_port_a_tailnet_name_and_an_access_log(tmp_path, kwargs):
+@pytest.mark.parametrize("kwargs", [{"homecare": None}, {"socket": None}, {"host": "mac.local"},
+                                    {"access_log_dir": None}])
+def test_resident_mode_needs_a_ledger_a_private_socket_a_tailnet_name_and_an_access_log(tmp_path, kwargs):
     with pytest.raises(ValueError, match="resident mode"):
-        chat.ChatServer("unused", None, kwargs["port"], homecare=kwargs.get("homecare", tmp_path / "homecare.db"),
-                        tailnet_host=kwargs.get("host", TAILNET), access_log_dir=kwargs.get("access_log_dir", tmp_path))
+        chat.ChatServer("unused", None, 0, homecare=kwargs.get("homecare", tmp_path / "homecare.db"),
+                        tailnet_host=kwargs.get("host", TAILNET), access_log_dir=kwargs.get("access_log_dir", tmp_path),
+                        socket_path=kwargs.get("socket", tmp_path / "local-chat.sock"))
 
 
 def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_path, monkeypatch):
