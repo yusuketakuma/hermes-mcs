@@ -612,7 +612,10 @@ class CloudInferenceUnit:
                         self.possibly_sent = True
                         if getattr(error, "verified_repeat", False) is True:
                             self._verified_repeat = True
-                        raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved") from None
+                        blocked_error = cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved")
+                        blocked_error.history_refusal = refusal if type(refusal) is str else None
+                        blocked_error.retry_cap_reached = getattr(error, "retry_cap_reached", False) is True
+                        raise blocked_error from None
                 blocked = self.dispatch(send_block_reason, result=True)
                 if blocked:
                     self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")))

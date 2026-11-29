@@ -1290,6 +1290,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     disposition_ids = None
     candidate_occurrence, occurrence_checked = None, False
     failed_sends = 0
+    retry_cap_reached = False
     for row in rows:
         refusal = None
         guard_match = None
@@ -1451,10 +1452,13 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 failed_sends += 1
                 if failed_sends < FAILED_SEND_BILLED_LIMIT:
                     continue
+                retry_cap_reached = True
             raise ValueError('already_sent_or_unknown')
         except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
             error = _classified(AnthropicError('budget_exceeded', 'cloud_unit_unresolved'),
                                 refusal or 'receipt_inconsistent')
+            if retry_cap_reached and refusal == 'repeat_failed':
+                error.retry_cap_reached = True
             if refusal == 'disposition':
                 error.history_superseded = superseded is True
             elif refusal == 'result_missing' and local_fallback:

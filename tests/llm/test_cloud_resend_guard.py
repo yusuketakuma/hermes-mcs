@@ -773,7 +773,14 @@ def test_settled_failure_resends_stop_after_five_retries(tmp_path, monkeypatch):
         cloud_policy.record_result(ledger, sixth, {
             **_result(sixth, 'http_200', 'contract_error'),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
-        assert _refusal_of(ledger, 'synthetic prompt') == 'repeat_failed'
+        cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic'}}
+        client = anthropic_client.AnthropicClient('synthetic')
+        body = client.body('synthetic prompt', 100, None)
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            cloud_policy.usage_reserver(ledger, cfg, route='semantic_backlog', project_id=1,
+                                        message_id=1, unit_key='synthetic-unit')(body, 2)
+        assert caught.value.history_refusal == 'repeat_failed'
+        assert caught.value.retry_cap_reached is True
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
 
 

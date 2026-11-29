@@ -749,6 +749,14 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                 r["_replacement_eligible"] = (provider.replacement_eligible is True
                                               and not saved and not chunks_out and not r.get("_splits")
                                               and not r.get("_work_seen"))
+                if (getattr(error, "retry_cap_reached", False) is True
+                        and getattr(error, "history_refusal", None) == "repeat_failed"
+                        and r["_replacement_eligible"]):
+                    # Every send of this exact unit is a settled failure.  The guard
+                    # refuses only the next billed retry; it does not make local work
+                    # ambiguous, so the runner uses its normal fallback path.
+                    provider.possibly_sent = False
+                    raise cloud_inference.CloudFallback("cloud_retry_cap_reached") from None
                 if _CALL_NOTES.defer_reason == "checkpoint_unverified":
                     meta["_quality_hold"] = True
                 return _DEFERRED
