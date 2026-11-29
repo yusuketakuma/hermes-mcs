@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 DOMAINS = (
@@ -304,7 +305,11 @@ def _unsupported_attributes(expected, actual):
             continue
         if isinstance(value, bool):
             unsupported.append(key)
-        elif isinstance(value, (str, int, float)) and str(value) not in evidence_text:
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            text = str(value)
+            if not re.search(rf'(?<![0-9.]){re.escape(text)}(?![0-9.])', evidence_text):
+                unsupported.append(key)
+        elif isinstance(value, str) and value not in evidence_text:
             unsupported.append(key)
     return unsupported
 

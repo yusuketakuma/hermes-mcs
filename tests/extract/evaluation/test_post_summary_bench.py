@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
-    "post_summary_bench", Path(__file__).resolve().parents[3] / "evaluation" / "post_summary_bench.py")
+    "post_summary_bench", Path(__file__).resolve().parents[3] / "scripts" / "evaluation" / "post_summary_bench.py")
 bench = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(bench)
 
@@ -154,6 +154,14 @@ def test_unsupported_added_attribute_prevents_a_true_positive():
     row = bench.score_stage([case], {case['id']: actual}, 'display')['cases'][0]
     assert row['miss_reasons']['c1'] == ['unsupported_attribute']
     assert row['tp'] == len(case['claims']) - 1 and row['fp'] == 1
+
+
+def test_numeric_added_attribute_is_not_grounded_as_a_digit_substring():
+    case = one_case('ps-vitals-measurement')
+    actual = copy.deepcopy(case['claims'])
+    actual[0]['fields']['threshold'] = 12
+    row = bench.score_stage([case], {case['id']: actual}, 'display')['cases'][0]
+    assert row['miss_reasons']['c1'] == ['unsupported_attribute']
 
 
 def test_provenance_only_gold_is_not_display_recall_but_showing_it_is_false():
