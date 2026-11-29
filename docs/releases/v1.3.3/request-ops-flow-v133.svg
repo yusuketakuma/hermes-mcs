@@ -5,8 +5,8 @@
   <!-- step boxes -->
   <rect x="40" y="80" width="150" height="74" rx="6" fill="#e8f0fd" stroke="#35569c" stroke-width="1.5"/>
   <text x="115" y="104" text-anchor="middle" font-size="13" fill="#22376b">職員の画面</text>
-  <text x="115" y="123" text-anchor="middle" font-size="11.5" fill="#22376b">対象・操作・理由だけ</text>
-  <text x="115" y="140" text-anchor="middle" font-size="11.5" fill="#22376b">を送信（確認つき）</text>
+  <text x="115" y="123" text-anchor="middle" font-size="11.5" fill="#22376b">対象・操作・理由と</text>
+  <text x="115" y="140" text-anchor="middle" font-size="11.5" fill="#22376b">照合用の期待値を送信</text>
 
   <line x1="192" y1="117" x2="228" y2="117" stroke="#35569c" stroke-width="2.5" marker-end="url(#arr)"/>
 
@@ -31,8 +31,8 @@
 
   <!-- annotations -->
   <rect x="40" y="186" width="372" height="52" rx="6" fill="#f4f4f4" stroke="#999999" stroke-width="1"/>
-  <text x="52" y="207" font-size="12.5" fill="#444444">ブラウザが送る actor・ハッシュ・版は信用しない</text>
-  <text x="52" y="226" font-size="12.5" fill="#444444">他職員の先勝ち・起点投稿の訂正は拒否される</text>
+  <text x="52" y="207" font-size="12.5" fill="#444444">ブラウザの版・ハッシュは照合用の期待値</text>
+  <text x="52" y="226" font-size="12.5" fill="#444444">actor・根拠の確定はサーバー側。先勝ち・訂正は拒否</text>
 
   <rect x="440" y="186" width="326" height="52" rx="6" fill="#f4f4f4" stroke="#999999" stroke-width="1"/>
   <text x="452" y="207" font-size="12.5" fill="#444444">「受理」は成功ではない</text>
@@ -50,7 +50,7 @@
   <text x="660" y="328" text-anchor="middle" font-size="13" fill="#7a1d1d">拒否</text>
   <text x="660" y="346" text-anchor="middle" font-size="11.5" fill="#7a1d1d">理由つきで表示</text>
 
-  <text x="400" y="396" text-anchor="middle" font-size="12.5" fill="#555555">依頼の作成・更新とスタンプ送信で共通の経路。操作はアクセスログに op=command として残る</text>
+  <text x="400" y="396" text-anchor="middle" font-size="12.5" fill="#555555">依頼の作成・更新の経路。操作はアクセスログに op=command として残る（スタンプ送信は cmd_int 登録・op=stamp の別経路）</text>
 
   <defs>
     <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
