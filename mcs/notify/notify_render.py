@@ -410,7 +410,7 @@ def _thread_context(db, card, msgs, stored, *, legacy_scope=False) -> str:
     return " · ".join(parts)
 
 
-def structured_block(db, mid, plain=False, request_first=False) -> dict | None:
+def structured_block(db, mid, plain=False, request_first=False, grouped=False) -> dict | None:
     """Per-message 📋 要約 block with dictionary details kept on demand.
 
     Raw medication facts use the shared extractor view. Artifact freshness and the

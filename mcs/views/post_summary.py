@@ -281,8 +281,16 @@ def _field_text(row):
     return str(fields.get('statement') or '')
 
 
-def render_post_summary(frame):
-    """Render grouped rows, falling back to the legacy lines when no frame fits."""
+def _within_budget(lines, *, max_chars=None, max_bytes=None):
+    if max_chars is not None and any(len(line) > max_chars for line in lines):
+        return False
+    if max_bytes is not None and any(len(line.encode('utf-8')) > max_bytes for line in lines):
+        return False
+    return True
+
+
+def render_post_summary(frame, *, max_chars=None, max_bytes=None):
+    """Render grouped rows within a shared budget, falling back when it does not fit."""
     if not frame.fits or not frame.groups:
         return list(frame.legacy_lines)
     lines = []
@@ -291,7 +299,9 @@ def render_post_summary(frame):
         rows = [row for row in rows if row]
         if rows:
             lines.append(f'{group.label}: ' + ' / '.join(rows))
-    return lines or list(frame.legacy_lines)
+    if not lines or not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
+        return list(frame.legacy_lines)
+    return lines
 
 
 def frame_json(frame):

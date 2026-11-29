@@ -46,6 +46,13 @@ def test_frame_json_is_stable_and_machine_readable():
                         'attribution', 'evidence_refs', 'priority'}
 
 
+def test_grouped_render_falls_back_when_the_shared_budget_does_not_fit():
+    frame = post_summary.post_summary_from_documents({}, {
+        'vitals': {'bt': 37.1}}, body='体温は37.1℃', legacy_lines=['legacy'])
+    assert post_summary.render_post_summary(frame, max_chars=5) == ['legacy']
+    assert post_summary.render_post_summary(frame, max_bytes=5) == ['legacy']
+
+
 def test_default_structured_summary_is_unchanged_when_ir_exists(tmp_path):
     store = ledger.Ledger(str(tmp_path / 'ledger.db'))
     try:
@@ -59,5 +66,6 @@ def test_default_structured_summary_is_unchanged_when_ir_exists(tmp_path):
         frame = post_summary.build_post_summary(store.db, 1, legacy_lines=legacy)
         assert legacy == ['バイタル: BT 37.1']
         assert post_summary.render_post_summary(frame) == ['バイタル・測定: 体温 37.1℃']
+        assert structured_view.structured_lines(store.db, 1, grouped=True) == ['バイタル・測定: 体温 37.1℃']
     finally:
         store.close()
