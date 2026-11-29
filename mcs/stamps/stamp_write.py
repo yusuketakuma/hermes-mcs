@@ -331,8 +331,52 @@ def _namespace(db, root, *, create=False):
     return directory, namespace
 
 
+def _live_post_state(db, req):
+    """The live-ledger own-stamp state of the target post, or a refusal code."""
+    row = db.execute("SELECT project_id, body_state, content_hash FROM messages WHERE message_id=?",
+                     (req["message_id"],)).fetchone()
+    if row is None or row["project_id"] != req["project_id"]:
+        return None, "stamp_target_invalid"
+    patient = db.execute("SELECT is_archived FROM patients WHERE project_id=?", (req["project_id"],)).fetchone()
+    if patient is None or patient["is_archived"]:
+        return None, "stamp_target_invalid"
+    from message_observations import get_message_metadata
+    meta = get_message_metadata(db, req["message_id"])
+    rows = normalize_reactions(meta.get("reactions")) if meta.get("reactions") is not None else None
+    if rows is None:
+        return {"type": None, "state": "unknown", "observed_at": None}, None
+    own = [r["type"] for r in rows if r["self_reacted"]]
+    if len(own) > 1 or any(k not in REACTION_LABELS for k in own):
+        return {"type": None, "state": "unknown", "observed_at": None}, None
+    return {"type": own[0] if own else None, "state": "observed",
+            "observed_at": meta.get("reactions_observed_at") or 0}, None
+
+
+def _check_live_intent_local(db, req, cfg, root, now, value):
+    """Live re-verification for the resident-screen command: no card, no token, no form.
+
+    The source hash stays what it was — audit evidence of what the operator saw —
+    while the send decision uses only the live state."""
+    if not enabled_local(cfg, req["actor"]) or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
+        raise StampRefused("stamp_not_allowed")
+    import notify_spool
+    if notify_spool.restore_pending(root) is not None:
+        raise StampRefused("stamp_restore_hold")
+    if now - value["queued_at"] > INTENT_MAX_AGE_S:
+        raise StampRefused("stamp_intent_expired")
+    own, error = _live_post_state(db, req)
+    if error is not None:
+        raise StampRefused(error)
+    if own["state"] != "observed":
+        raise StampRefused("stamp_observation_required")
+    if req["op"] == "cancel" and own["type"] is None:
+        raise StampRefused("stamp_own_changed")
+
+
 def enqueue_tx(db, req, cfg, root, now):
     """Validate and enqueue on the receipt owner's transaction; never perform HTTP."""
+    if req["cmd"] == "ops.mcs_reaction_local":
+        return _enqueue_local_tx(db, req, cfg, root, now)
     if not enabled(cfg, req["actor"]) or root is None:
         return "stamp_not_allowed", {}
     card = notify_scope.card_row(db, req["card_id"])
@@ -570,6 +614,43 @@ def _fresh_post(adapter, ledger, req):
     return own["type"]
 
 
+def _enqueue_local_tx(db, req, cfg, root, now):
+    """Validate and enqueue a resident-screen stamp command on the live ledger; never perform HTTP."""
+    if root is None or not enabled_local(cfg, req["actor"]) \
+            or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
+        return "stamp_not_allowed", {}
+    own, error = _live_post_state(db, req)
+    if error is not None:
+        return error, {}
+    if own["state"] != "observed":
+        return "stamp_observation_required", {}
+    if (req["expected_own"]["type"] != own["type"]
+            or own["observed_at"] < req["expected_own"]["observed_at"]):
+        return "stamp_own_changed", {}
+    if req["op"] == "cancel" and own["type"] is None:
+        return "stamp_own_changed", {}
+    try:
+        directory, namespace = _namespace(db, root, create=True)
+        _, witnesses = _scope_witnesses(directory, req, namespace)
+        if len(witnesses) >= MAX_SCOPE_OPERATIONS:
+            return "stamp_witness_capacity", {}
+        if any(w["state"] not in TERMINAL for w in witnesses.values()):
+            return "stamp_result_unknown", {}
+    except StampRefused as exc:
+        return str(exc), {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return "stamp_restore_hold", {}
+    confirmed = req.get("confirmed_at", now)
+    if not now - INTENT_MAX_AGE_S <= confirmed <= now + 60:
+        return "stamp_intent_expired", {}
+    value = {"request": req, "namespace": namespace, "state": "queued", "queued_at": min(confirmed, now),
+             "frontier": payload_hash(witnesses)}
+    db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+               "VALUES(?,?,?,?,?,?)", (KIND, req["project_id"], req["message_id"],
+               canonical(value).decode(), canonical({"command_id": req["command_id"]}).decode(), now))
+    return None, {"cmd": req["cmd"], "stamp_state": "queued", "scheduled": True, "stamp_op": req["op"]}
+
+
 def _check_authorized(req, cfg, root):
     if not enabled(cfg, req["actor"]) or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
         raise StampRefused("stamp_not_allowed")
@@ -630,9 +711,19 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
         # Reconciliation remains GET-only after intent expiry; authorization and
         # patient scope still apply, but a stale token never grants another POST.
         if prior is None:
-            _check_live_intent(ledger.db, req, cfg, root, now, value)
+            if req["cmd"] == "ops.mcs_reaction_local":
+                _check_live_intent_local(ledger.db, req, cfg, root, now, value)
+            else:
+                _check_live_intent(ledger.db, req, cfg, root, now, value)
             if len(witnesses) >= MAX_SCOPE_OPERATIONS:
                 raise StampRefused("stamp_witness_capacity")
+        elif req["cmd"] == "ops.mcs_reaction_local":
+            if not enabled_local(cfg, req["actor"]) \
+                    or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
+                raise StampRefused("stamp_not_allowed")
+            _, error = _live_post_state(ledger.db, req)
+            if error is not None:
+                raise StampRefused(error)
         else:
             _check_reconciliation(ledger.db, req, cfg, root)
         if any(k != req["command_id"] and w["state"] not in TERMINAL for k, w in witnesses.items()):
