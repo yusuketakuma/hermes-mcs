@@ -341,7 +341,7 @@ def test_retry_preview_reads_bounded_payload_from_readonly_snapshot(tmp_path):
         reader.row_factory = sqlite3.Row
         try:
             reader.execute("BEGIN")
-            row, error, digest = _semantic_job(SimpleNamespace(db=reader), mcs_requests, 1, job_id)
+            row, error, digest = _semantic_job(SimpleNamespace(db=reader), 1, job_id)
             assert error is None and row["attempts"] == 2
             assert digest == mcs_requests.payload_hash(payload)
         finally:
@@ -355,7 +355,7 @@ def test_retry_preview_reads_bounded_payload_from_readonly_snapshot(tmp_path):
         reader.row_factory = sqlite3.Row
         try:
             reader.execute("BEGIN")
-            assert _semantic_job(SimpleNamespace(db=reader), mcs_requests, 1, job_id) == (
+            assert _semantic_job(SimpleNamespace(db=reader), 1, job_id) == (
                 None, "invalid_payload", None)
         finally:
             reader.close()
@@ -377,7 +377,7 @@ def test_retry_preview_rejects_stored_payload_the_writer_cannot_hash(tmp_path, t
                           (raw, job_id))
         db.db.execute("BEGIN")
         try:
-            assert _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id) == (
+            assert _semantic_job(SimpleNamespace(db=db.db), 1, job_id) == (
                 None, "invalid_payload", None)
         finally:
             db.db.rollback()
@@ -399,7 +399,7 @@ def test_retry_preview_accepts_stored_payload_above_command_limit(tmp_path):
         assert len(mcs_requests.canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES
         expected = mcs_requests.payload_hash(payload)
         db.db.execute("BEGIN")
-        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id)
+        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), 1, job_id)
         db.db.rollback()
         assert error is None and digest == expected
         receipt = mcs_requests.apply_command(db, _command(
@@ -451,7 +451,7 @@ def test_retry_distinguishes_missing_bytes_from_legacy_empty_object(tmp_path, ra
                           (raw, job_id))
         before = dict(_job(db, job_id))
         db.db.execute('BEGIN')
-        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id)
+        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), 1, job_id)
         db.db.rollback()
         if allowed:
             assert error is None and row['job_id'] == job_id
@@ -484,7 +484,7 @@ def test_retry_preserves_invalid_target_shape_in_preview_and_writer(tmp_path, ta
             db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=2 WHERE job_id=?", (job_id,))
         before = dict(_job(db, job_id))
         db.db.execute('BEGIN')
-        assert _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id) == (
+        assert _semantic_job(SimpleNamespace(db=db.db), 1, job_id) == (
             None, 'invalid_payload', None)
         db.db.rollback()
         receipt = mcs_requests.apply_command(db, _command(
@@ -520,7 +520,7 @@ def test_retry_preview_and_writer_accept_utf16_sqlite_text(tmp_path, encoding):
         reader.row_factory = sqlite3.Row
         try:
             reader.execute('BEGIN')
-            row, error, digest = _semantic_job(SimpleNamespace(db=reader), mcs_requests, 1, job_id)
+            row, error, digest = _semantic_job(SimpleNamespace(db=reader), 1, job_id)
             assert error is None and row['attempts'] == 2
             assert digest == mcs_requests.payload_hash(payload)
         finally:
@@ -550,7 +550,7 @@ def test_retry_preview_and_writer_share_stored_payload_limit(tmp_path, note_size
             db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=2 WHERE job_id=?",
                           (job_id,))
         db.db.execute('BEGIN')
-        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id)
+        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), 1, job_id)
         db.db.rollback()
         assert error is None and row['attempts'] == 2
         assert digest == mcs_requests.payload_hash(payload)
@@ -578,7 +578,7 @@ def test_retry_preview_matches_writer_on_oversized_stored_payload(tmp_path):
                           "WHERE job_id=?", ('x' * (1024 * 1024 + 1), job_id))
         before = dict(_job(db, job_id))
         db.db.execute('BEGIN')
-        assert _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id) == (
+        assert _semantic_job(SimpleNamespace(db=db.db), 1, job_id) == (
             None, 'invalid_payload', None)
         db.db.rollback()
         receipt = mcs_requests.apply_command(db, _command(
@@ -614,7 +614,7 @@ def test_retry_preview_and_writer_accept_utf16_payload_over_command_limit(tmp_pa
             db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=2 WHERE job_id=?",
                           (job_id,))
         db.db.execute('BEGIN')
-        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id)
+        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), 1, job_id)
         db.db.rollback()
         assert error is None and row['attempts'] == 2
         assert digest == mcs_requests.payload_hash(payload)
@@ -640,7 +640,7 @@ def test_retry_preview_accepts_non_version_duplicate_keys_like_writer(tmp_path):
             db.db.execute("UPDATE fetch_jobs SET payload=?,state='failed',attempts=2 "
                           "WHERE job_id=?", (raw, job_id))
         db.db.execute('BEGIN')
-        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id)
+        row, error, digest = _semantic_job(SimpleNamespace(db=db.db), 1, job_id)
         db.db.rollback()
         assert error is None and row['attempts'] == 2
         assert digest == mcs_requests.payload_hash(json.loads(raw))
@@ -668,7 +668,7 @@ def test_retry_preview_matches_writer_rejections(tmp_path, raw):
                           "WHERE job_id=?", (raw, job_id))
         before = dict(_job(db, job_id))
         db.db.execute('BEGIN')
-        assert _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id) == (
+        assert _semantic_job(SimpleNamespace(db=db.db), 1, job_id) == (
             None, 'invalid_payload', None)
         db.db.rollback()
         receipt = mcs_requests.apply_command(db, _command(
@@ -695,7 +695,7 @@ def test_retry_preview_and_writer_reject_non_finite_numbers(tmp_path, constant):
                           "WHERE job_id=?", (raw, job_id))
         before = dict(_job(db, job_id))
         db.db.execute('BEGIN')
-        assert _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id) == (
+        assert _semantic_job(SimpleNamespace(db=db.db), 1, job_id) == (
             None, 'invalid_payload', None)
         db.db.rollback()
         receipt = mcs_requests.apply_command(db, _command(
@@ -733,7 +733,7 @@ def test_retry_preview_applies_writer_stored_size_limit(tmp_path, additional_att
             request['additional_attempts'] = additional_attempts
             request['reason'] = 'synthetic extension'
         db.db.execute('BEGIN')
-        assert _semantic_job(SimpleNamespace(db=db.db), mcs_requests, 1, job_id,
+        assert _semantic_job(SimpleNamespace(db=db.db), 1, job_id,
                              additional_attempts) == (None, 'invalid_payload', None)
         db.db.rollback()
         receipt = mcs_requests.apply_command(db, request)
@@ -762,7 +762,7 @@ def test_retry_uses_actual_rowid_in_nonstandard_schema(tmp_path, shadow_count):
                    "VALUES(1,100,'semantic',1,42,'failed',2,?)", (json.dumps(payload),))
         db.execute(f'INSERT INTO fetch_jobs({physical},job_id,kind,project_id,message_id,state,attempts,payload) '
                    "VALUES(100,101,'semantic',1,99,'failed',2,?)", (json.dumps(other),))
-        row, error, digest = _semantic_job(SimpleNamespace(db=db), mcs_requests, 1, 100)
+        row, error, digest = _semantic_job(SimpleNamespace(db=db), 1, 100)
         assert error is None and row['retry_rowid'] == 1
         assert digest == mcs_requests.payload_hash(payload)
         request = _command('ops.retry', job_id=100, expected_payload_hash=digest)
@@ -790,7 +790,7 @@ def test_retry_rejects_duplicate_job_identity_without_writes(tmp_path):
                        [(json.dumps(payload),), (json.dumps(payload),)])
         before = [tuple(row) for row in db.execute('SELECT * FROM fetch_jobs')]
         with pytest.raises(sqlite3.DatabaseError, match='retry_job_unique_index_required'):
-            _semantic_job(SimpleNamespace(db=db), mcs_requests, 1, 100)
+            _semantic_job(SimpleNamespace(db=db), 1, 100)
         with pytest.raises(sqlite3.DatabaseError, match='retry_job_unique_index_required'):
             mcs_operations._apply_retry_tx(db, _command(
                 'ops.retry', job_id=100, expected_payload_hash=mcs_requests.payload_hash(payload)), 123.0)
@@ -987,7 +987,7 @@ def test_retry_accepts_released_synthetic_schema_shapes(tmp_path, shape):
         db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,payload) "
                    "VALUES('semantic',1,42,'failed',2,?)", (json.dumps(payload),))
         job_id = db.execute("SELECT job_id FROM fetch_jobs WHERE kind='semantic'").fetchone()[0]
-        _, error, digest = _semantic_job(SimpleNamespace(db=db), mcs_requests, 1, job_id)
+        _, error, digest = _semantic_job(SimpleNamespace(db=db), 1, job_id)
         assert error is None and digest == mcs_requests.payload_hash(payload)
         error, _ = mcs_operations._apply_retry_tx(db, _command(
             'ops.retry', job_id=job_id, expected_payload_hash=digest), 123.0)
