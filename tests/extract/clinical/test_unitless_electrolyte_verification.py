@@ -85,6 +85,7 @@ def _laboratory_rows():
 def test_real_laboratory_values_never_disappear_from_validation_results():
     missing = []
     judgments = {"quote_supported": 0, "unverified": 0}
+    unverified = set()
     for name, value, unit, body in _laboratory_rows():
         raw = {"name": name, "value": value, "evidence": body}
         if unit is not None:
@@ -93,9 +94,18 @@ def test_real_laboratory_values_never_disappear_from_validation_results():
         if len(labs) != 1 or labs[0].get("value") != value:
             missing.append((name, value, unit, body))
         else:
-            judgments[labs[0]["normalized"]["confirmation"]] += 1
+            confirmation = labs[0]["normalized"]["confirmation"]
+            judgments[confirmation] += 1
+            if confirmation == "unverified":
+                unverified.add((name, value, unit, body))
     assert missing == []
-    assert judgments["quote_supported"] + judgments["unverified"] == len(_laboratory_rows())
+    assert judgments == {"quote_supported": 52, "unverified": 13}
+    assert unverified == {
+        *{(name, value, None, f"{name}{sep}{value}")
+          for name, values in (("ナトリウム", ("114", "166")), ("カリウム", ("1.4", "7.1")), ("カルシウム", ("5.9", "12.1")))
+          for value in values for sep in (" ", ": ")},
+        ("カリウム", "4.2", None, "Na 140 K 4.2 Ca 9.2"),
+    }
 
 
 @pytest.mark.parametrize("name,value,body,expected", [
@@ -231,6 +241,15 @@ def test_an_item_not_shared_with_other_specimens_keeps_its_reading(specimen, lay
 ])
 def test_a_specimen_word_that_heads_no_section_does_not_hide_the_blood_item(name, value, unit, body):
     assert _validated(name, value, unit, body)["normalized"]["confirmation"] == "quote_supported", body
+
+
+@pytest.mark.parametrize("name,value,unit,body,expected", [
+    ("WBC", "30", "/μL", "尿沈渣：白血球 多数。\nWBC 30/μL", "unverified"),
+    ("Ca", "9.0", "mg/dL", "尿検査\npH 6.0\n血清Ca 9.0mg/dL", "quote_supported"),
+    ("カリウム", "4.0", "mEq/L", "カリウム 4.0mEq/L 正常値 内服中", "quote_supported"),
+])
+def test_specimen_qualitative_results_glued_blood_headings_and_dosing_tails(name, value, unit, body, expected):
+    assert clinical_values.lab_candidate(name, value, unit, body)["confirmation"] == expected
 
 
 @pytest.mark.parametrize("body", [
