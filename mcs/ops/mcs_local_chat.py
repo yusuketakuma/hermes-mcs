@@ -718,16 +718,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         result = request_build.lookup_command_receipt(self.server.live_ledger, command_id, digest)
         # A result query is a view under the compliance contract: it is answered only
         # once the access log has it, and never when the log cannot be written.
-        # A not_processed answer discloses nothing beyond what polling the requester
-        # already knows, so only terminal answers are logged: the screen polls every
-        # few seconds and logging each empty poll would bury the log in noise.
-        if result.get("outcome") != "not_processed":
-            try:
-                access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
-                                  op="view", kind="ops_receipt", outcome="ok")
-            except (access_log.AccessLogError, OSError, ValueError):
-                self._json(503, {"error": "access_log_unavailable"})
-                return
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="view", kind="ops_receipt", outcome="ok")
+        except (access_log.AccessLogError, OSError, ValueError):
+            self._json(503, {"error": "access_log_unavailable"})
+            return
         self._json(200, {"receipt": result})
 
     def _requests_read(self, query):
