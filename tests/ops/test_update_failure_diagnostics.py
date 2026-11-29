@@ -43,6 +43,9 @@ def test_provider_hold_reports_completed_stop_when_revalidation_fails(updater, m
     assert extra["failure_type"] == "ValueError"
     assert extra["failure_detail"] == "runtime_mode_or_marker_changed"
 
+    modes = iter(("standalone", "standalone", "hermes"))
+    assert update_recovery._provider_migration_recovery_hold(allow_resume=True) == 1
+
 
 @pytest.mark.parametrize("hold", ["runtime", "stop_unverified", "provider_migration", "journal_unwritable"])
 def test_post_merge_failure_survives_early_recovery_hold(
