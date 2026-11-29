@@ -17,7 +17,7 @@
     },
     "extract-rehold-order-426": {
       "path": "changes/archive/1.3.2/extract-rehold-order-426.json",
-      "sha256": "dc98ad6e2816b34dd93575ed67f1349763f23ea22c4c5c33eba0f0334ece3ccb",
+      "sha256": "185af1fc495f91342f63fff7bc9885e58fd163e3994e222fa896574ef3a4065e",
       "title": "解除済みの保留の再抽出を、結果を残せる再抽出の後ろへ回す"
     },
     "extract-retired-frame-contracts-416": {
@@ -37,7 +37,7 @@
     },
     "known-limits-update-retry-1.3.2": {
       "path": "changes/archive/1.3.2/known-limits-update-retry-1.3.2.json",
-      "sha256": "7107c02d0a9252ac13083c1deceafc62ac23d5c108b01d6b8eacb261cdf23b83",
+      "sha256": "3c4f59d84ed73b05d0b83c127da79905618817a8be9e41dc628c70585d1d8411",
       "title": "更新経路とクラウド再送の既知の制限を案内"
     },
     "local-rebuild-approved-contract-20261129": {
@@ -72,7 +72,7 @@
     },
     "semantic-unresolved-free-hold-417": {
       "path": "changes/archive/1.3.2/semantic-unresolved-free-hold-417.json",
-      "sha256": "8bb997270a8d127c40a90539570eee4f973756fa340d5dd1249d376356911d92",
+      "sha256": "370297db8cb53945f76afc11cd93c75a7ed3420dcf4dd13322cdd0e541c8b8b5",
       "title": "意味解析で、未解決のクラウド要求のため送信されなかった仕事が毎分選び直されて後ろの仕事が遅れる問題を修正"
     },
     "slack-sdk-3-48-0": {
