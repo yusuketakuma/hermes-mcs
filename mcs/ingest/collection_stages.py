@@ -258,6 +258,20 @@ def _with_relogin(adapter, ledger, result, where: str, fn, *args,
             raise
         if state != "ok":
             raise SessionExpired(f"auto_login={state}") from e
+        # A relogin can land on a different MCS account than the one the
+        # tick started with. Re-prove the binding before replaying patient
+        # collection; a proven mismatch fails closed and the auto_login=
+        # detail keeps this stage from being retried into the same wall.
+        import mcs_account
+        import mcs_util
+        try:
+            cfg = mcs_util.load_config()
+        except (OSError, ValueError):
+            cfg = {}
+        if mcs_account.session_account_ok(adapter, cfg) is False:
+            result["errors"].append("account_mismatch")
+            result["account_mismatch"] = True
+            raise SessionExpired("auto_login=account_mismatch") from e
         # these stages re-walk everything, so the replay re-records them;
         # drop the aborted attempt's walk records and messages, then put
         # back what the replay cannot observe again. Job drains are
