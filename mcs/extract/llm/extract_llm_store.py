@@ -156,7 +156,7 @@ def _record_hold_tx(ledger, r, prior, reason, *, lost=None, lost_class=None, fee
     raw = json.dumps(receipt, sort_keys=True)
     receipt_meta = {inference.VERSION_KEY: _INFERENCE_VERSION, 'hash': r['content_hash'],
                     'contract': receipt['contract']}
-    rebuild = r.get('_local_rebuild')
+    rebuild = r.get('_local_rebuild') if isinstance(r, dict) else None
     if rebuild is not None:
         import extract_llm_local_rebuild as local_rebuild
         receipt_meta['local_rebuild'] = local_rebuild.tag(rebuild)
