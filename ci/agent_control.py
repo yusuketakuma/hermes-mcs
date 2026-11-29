@@ -56,7 +56,7 @@ HUMAN_PATHS = (
     "deployment/*",
 )
 DOC_SUFFIXES = (".md", ".png", ".svg")
-ATTEMPT_LIMIT = 3
+ATTEMPT_LIMIT = 5
 ATTEMPT_PREFIX = "試行:"
 OWNER_LABEL = "要オーナー対応"
 AGENT_LABEL_PREFIX = "担当:"

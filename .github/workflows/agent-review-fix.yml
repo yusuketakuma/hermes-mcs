@@ -1,14 +1,13 @@
 name: Agent review findings
 
 # agent/claude- の PR に付いたレビューの指摘を、agent-claude-repair.yml（Claude）の修正に回す。
-# 対象は所有者の Request changes と、指摘を報告した CodeRabbit・Devin のレビューだけ。レビューツールの Autofix は使わない。
+# 手動実行だけ。指摘の自動修正は CodeRabbit の Autofix が担う（coderabbit-autofix.yml）。
+# 対象は所有者の Request changes と、指摘を報告した CodeRabbit・Devin のレビューだけ。
 # 試行は CI 失敗と同じ 試行:N で数える（1回の判定で新しい指摘をまとめて1回）。同じレビューは2回数えない。
 # レビューは API で読む（起動はすべて既定ブランチの定義で動くイベントだけ。PR 側の定義では動かない）。
 # 修正の待ちが取り消されたレビューは、次の判定が数え直さずに起動し直す。
 # PR のコードは checkout も実行もしない（main の ci/ だけ）。運用: docs/development/AUTOMATION.md
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions: {}
