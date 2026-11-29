@@ -97,6 +97,55 @@ def _latest(db, mid):
     return json.loads(row[0]) if row else None
 
 
+def enabled_local(cfg, actor) -> bool:
+    """Whether a homecare staff member may send stamps through the resident local screen.
+
+    Unlike the chat-transport path there is no interactive transport to match: the
+    resident screen is its own authenticated surface.  The actor must be an explicit
+    ``homecare:<staff_id>`` entry of the configured operators and the execution
+    account must be bound."""
+    value = cfg.get("stamps")
+    if not isinstance(value, dict):
+        return False
+    if value.get("enabled", True) is not True or mcs_account.account_user_id(cfg) is None:
+        return False
+    return isinstance(actor, str) and actor.startswith("homecare:") \
+        and actor in stamp_contract.operator_set(value)
+
+
+def validate_local_operation(req, base):
+    """The resident-screen stamp command: server-resolved homecare actor, no card or token."""
+    fields = {"message_id", "source_hash", "expected_own", "reason", "mcs_user_id", "op",
+              "reaction_type", "confirmed_at"}
+    if req.keys() - (base | fields):
+        return "unknown_field"
+    if any(not positive(req.get(k)) for k in ("project_id", "message_id", "mcs_user_id")):
+        return "stamp_target_invalid"
+    if not isinstance(req.get("actor"), str) or not stamp_contract.valid_actor(req["actor"]) \
+            or not req["actor"].startswith("homecare:"):
+        return "stamp_not_allowed"
+    if not valid_hash(req.get("source_hash")):
+        return "stamp_target_invalid"
+    if not valid_text(req.get("reason"), 200):
+        return "reason_required"
+    at = req.get("confirmed_at")
+    if type(at) not in (int, float) or not math.isfinite(at) or at <= 0:
+        return "stamp_target_invalid"
+    own = req.get("expected_own")
+    if (not isinstance(own, dict) or set(own) != {"type", "observed_at"}
+            or (own["type"] is not None and (not isinstance(own["type"], str)
+                                             or own["type"] not in REACTION_LABELS))
+            or type(own["observed_at"]) not in (int, float)
+            or not math.isfinite(own["observed_at"]) or own["observed_at"] <= 0):
+        return "stamp_observation_required"
+    if req.get("op") == "add":
+        return (None if isinstance(req.get("reaction_type"), str)
+                and req["reaction_type"] in REACTION_LABELS else "stamp_type_invalid")
+    if req.get("op") == "cancel" and "reaction_type" not in req and own["type"] is not None:
+        return None
+    return "stamp_operation_invalid"
+
+
 def form(db, card, cfg, actor, now, token) -> dict:
     """Read selectable posts from the exact rendered manifest on a borrowed snapshot."""
     if not enabled(cfg, actor):

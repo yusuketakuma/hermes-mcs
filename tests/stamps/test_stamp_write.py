@@ -1053,3 +1053,51 @@ def test_allowed_user_ids_alone_never_enable_stamps(scene):
     _, cfg, _, _, _ = scene
     cfg["stamps"] = {"enabled": True, "account_user_id": 77}
     assert stamp_write.enabled(cfg, "discord:1001") is False
+
+
+def _local_req(**over):
+    req = {"version": 1, "cmd": "ops.mcs_reaction_local", "command_id": "c1", "actor": "homecare:7",
+           "human_confirmed": True, "project_id": 1, "message_id": 100, "mcs_user_id": 77,
+           "source_hash": "ab" * 32, "reason": "確認しました", "op": "add", "reaction_type": "accepted",
+           "confirmed_at": NOW,
+           "expected_own": {"type": None, "observed_at": NOW - 10}}
+    req.update(over)
+    return req
+
+
+def test_validate_local_operation_accepts_a_wellformed_command():
+    base = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}
+    assert stamp_write.validate_local_operation(_local_req(), base) is None
+    cancel = _local_req(op="cancel", expected_own={"type": "accepted", "observed_at": NOW - 10})
+    del cancel["reaction_type"]
+    assert stamp_write.validate_local_operation(cancel, base) is None
+    # a cancel that still names a type, or one against no observed own stamp, is malformed
+    assert stamp_write.validate_local_operation(
+        _local_req(op="cancel", expected_own={"type": "accepted", "observed_at": NOW - 10}),
+        base) == "stamp_operation_invalid"
+    bare = _local_req(op="cancel")
+    del bare["reaction_type"]
+    assert stamp_write.validate_local_operation(bare, base) == "stamp_operation_invalid"
+
+
+def test_validate_local_operation_refuses_chat_actors_cards_and_missing_reason():
+    base = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}
+    assert stamp_write.validate_local_operation(_local_req(actor="discord:1001"), base) == "stamp_not_allowed"
+    assert stamp_write.validate_local_operation(_local_req(card_id=3), base) == "unknown_field"
+    assert stamp_write.validate_local_operation(_local_req(token="x"), base) == "unknown_field"
+    assert stamp_write.validate_local_operation(_local_req(reason=""), base) == "reason_required"
+    assert stamp_write.validate_local_operation(_local_req(actor="homecare:0"), base) == "stamp_not_allowed"
+    assert stamp_write.validate_local_operation(_local_req(reaction_type="不明な種別"), base) == "stamp_type_invalid"
+
+
+def test_enabled_local_requires_operators_listing_and_binding(scene):
+    _, cfg, _, _, _ = scene
+    cfg["stamps"] = {"enabled": True, "account_user_id": 77, "operators": ["homecare:7", "discord:1001"]}
+    assert stamp_write.enabled_local(cfg, "homecare:7") is True
+    assert stamp_write.enabled_local(cfg, "homecare:8") is False
+    assert stamp_write.enabled_local(cfg, "discord:1001") is False
+    cfg["stamps"]["operators"] = ["discord:1001"]
+    assert stamp_write.enabled_local(cfg, "homecare:7") is False
+    cfg["mcs_account_user_id"] = 0 or cfg.pop("mcs_account_user_id", None)
+    cfg["stamps"].pop("account_user_id", None)
+    assert stamp_write.enabled_local(cfg, "homecare:7") is False
