@@ -222,6 +222,16 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
             raise ConfigConflict("config_changed")
         touched = set()
         for dotted, value in changes.items():
+            if "." not in dotted:
+                # a bare key edits the top level of the config (e.g.
+                # mcs_account_user_id — the execution-account binding is
+                # not a sectioned setting)
+                if value is None:
+                    cfg.pop(dotted, None)
+                else:
+                    cfg[dotted] = value
+                touched.add(dotted)
+                continue
             section, key = dotted.split(".", 1)
             block = cfg.get(section, {})
             if not isinstance(block, dict):

@@ -115,3 +115,74 @@ def test_recommended_course_keeps_the_installed_runtime(monkeypatch, capsys):
     asked.clear()
     setup_wizard.wizard({"mcs_login_id": "synthetic"})
     assert "runtime_mode" in asked
+
+
+class _ProfileAdapter(_Adapter):
+    def __init__(self, *states, profile=None):
+        super().__init__(*states)
+        self._profile = profile or {}
+
+    def self_profile(self):
+        if isinstance(self._profile, Exception):
+            raise self._profile
+        return self._profile
+
+
+def _write_config(tmp_path, cfg):
+    import json
+    import mcs_util
+    path = tmp_path / "home" / "config.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg))
+    return path
+
+
+def _patch_config(tmp_path, monkeypatch, cfg):
+    import json
+    import mcs_util
+    path = _write_config(tmp_path, cfg)
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(path))
+    monkeypatch.setattr("config_edit.mcs_util.CONF_PATH", str(path))
+    return path
+
+
+def test_bound_matching_account_finishes(tmp_path, monkeypatch):
+    _patch_config(tmp_path, monkeypatch, {"mcs_account_user_id": 42})
+    adapter = _ProfileAdapter("ok", profile={"sender_id": 42, "name": "shared", "organizations": []})
+    result, _ = _run(tmp_path, adapter)
+    assert result == 0
+
+
+def test_bound_mismatched_account_stops_without_saving(tmp_path, monkeypatch, capsys):
+    path = _patch_config(tmp_path, monkeypatch, {"mcs_account_user_id": 42})
+    adapter = _ProfileAdapter("ok", profile={"sender_id": 7, "name": "personal", "organizations": []})
+    result, _ = _run(tmp_path, adapter)
+    assert result == 1
+    assert "一致しません" in capsys.readouterr().out
+    import json
+    assert json.loads(path.read_text()) == {"mcs_account_user_id": 42}
+
+
+def test_unbound_saves_only_when_confirmed_shared(tmp_path, monkeypatch):
+    path = _patch_config(tmp_path, monkeypatch, {"mcs_login_id": "x", "notify_target": "y"})
+    adapter = _ProfileAdapter("ok", profile={"sender_id": 42, "name": "shared", "organizations": ["s"]})
+    result, _ = _run(tmp_path, adapter, ["y"])
+    assert result == 0
+    import json
+    assert json.loads(path.read_text())["mcs_account_user_id"] == 42
+
+
+def test_unbound_without_confirmation_saves_nothing(tmp_path, monkeypatch):
+    path = _patch_config(tmp_path, monkeypatch, {"mcs_login_id": "x", "notify_target": "y"})
+    adapter = _ProfileAdapter("ok", profile={"sender_id": 42, "name": "personal", "organizations": []})
+    result, _ = _run(tmp_path, adapter, [""])
+    assert result == 0
+    import json
+    assert "mcs_account_user_id" not in json.loads(path.read_text())
+
+
+def test_profile_unreadable_still_finishes_unbound(tmp_path, monkeypatch):
+    _patch_config(tmp_path, monkeypatch, {"mcs_login_id": "x", "notify_target": "y"})
+    adapter = _ProfileAdapter("ok", profile=RuntimeError("synthetic"))
+    result, _ = _run(tmp_path, adapter)
+    assert result == 0
