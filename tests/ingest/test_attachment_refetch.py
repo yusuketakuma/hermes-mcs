@@ -15,11 +15,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _ocr_enabled():
-    import os
-    os.makedirs(os.path.dirname(mcs_util.CONF_PATH), exist_ok=True)
-    with open(mcs_util.CONF_PATH, "w") as stream:
-        json.dump({"attachment_ocr": {"enabled": True}}, stream)
+def _ocr_enabled(tmp_path, monkeypatch):
+    # mcs_util.load_config binds CONF_PATH as a default argument at import
+    # time, so per-test isolation patches the loader itself rather than
+    # writing the session-wide shared config file.
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps({"attachment_ocr": {"enabled": True}}))
+    monkeypatch.setattr(mcs_util, "load_config",
+                        lambda: json.loads(conf.read_text()))
 
 
 def _row(led, attachment_id=1, *, sha256=None, state="pruned", error=None):
@@ -123,9 +126,9 @@ def test_any_ocr_record_makes_the_pruned_original_ineligible(tmp_path):
     led.close()
 
 
-def test_ocr_disabled_never_refetches(tmp_path):
-    with open(mcs_util.CONF_PATH, "w") as stream:
-        json.dump({"attachment_ocr": {"enabled": False}}, stream)
+def test_ocr_disabled_never_refetches(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcs_util, "load_config",
+                        lambda: {"attachment_ocr": {"enabled": False}})
     led = make_ledger(tmp_path)
     attach = tmp_path / "attachments"
     attach.mkdir()
