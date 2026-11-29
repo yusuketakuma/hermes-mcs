@@ -1393,12 +1393,6 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 if supersede is not None and prompt_verified and own_unit and stale:
                     supersede.append(_accounting_meta(row['meta']))
                     continue
-                if not local_fallback and prompt_verified and own_unit and stale:
-                    # A stale missing result is an answerless billed attempt.  It cannot be
-                    # reused, but the bounded failed-send policy can decide one replacement.
-                    failed_sends += 1
-                    if failed_sends < FAILED_SEND_BILLED_LIMIT:
-                        continue
             _, settled = _settled(previous, maximum, matches)
             result = matches[0][0]
             validation_failed = bool(_validation_failures(ledger, previous['reservation_id'], previous))
@@ -2402,14 +2396,7 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
                          _accounting_meta(item['meta']).get('disposition') == SUPERSEDED_LOCAL
                          for item in dispositions) else 'cloud_result_discarded')
             if not results:
-                if dispositions:
-                    raise ValueError(ended)
-                if _result_stale(row, reservation, None):
-                    # The paid request's own timeout and margin have passed: no reusable
-                    # answer exists, so receipt recovery must not wedge the bounded resend guard.
-                    settled_failure = True
-                    continue
-                raise ValueError('cloud_result_missing')
+                raise ValueError(ended if dispositions else 'cloud_result_missing')
             matches = [(_receipt_meta(r['meta']), r) for r in results]
             try:
                 _, settled = _settled(reservation, maximum, matches)

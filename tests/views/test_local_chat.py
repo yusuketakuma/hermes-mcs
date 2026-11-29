@@ -252,6 +252,7 @@ def test_browser_preconnections_do_not_block_other_clients(monkeypatch):
     timeouts = []
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
     obj.request = SimpleNamespace(settimeout=timeouts.append)
+    obj.server = SimpleNamespace(tailnet_host=None)
     monkeypatch.setattr(chat.BaseHTTPRequestHandler, "setup", lambda self: None)
     obj.setup()
     assert timeouts == [10]
@@ -263,6 +264,7 @@ def test_loopback_bind_never_resolves_network_names(monkeypatch):
     monkeypatch.setattr("socket.getfqdn", lambda *_: pytest.fail("loopback server must not trigger DNS or mDNS"))
     server = chat.ChatServer.__new__(chat.ChatServer)
     server.server_address = ("127.0.0.1", 12345)
+    server.socket_path = None
     server.server_bind()
     assert bound == [("127.0.0.1", 12345)]
     assert (server.server_name, server.server_port) == ("127.0.0.1", 12345)

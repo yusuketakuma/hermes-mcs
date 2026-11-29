@@ -107,23 +107,6 @@ def test_answerless_transport_failure_reaches_the_bounded_resend_guard(paid, cap
     assert _events(capsys) == []
 
 
-def test_stale_missing_result_reaches_the_bounded_resend_guard(paid, capsys):
-    path, _cfg, calls, locks, _state, unit, _restart = paid
-    with closing(Ledger(path)) as ledger:
-        with legacy_cloud_routes():
-            _ask(unit(ledger))
-        _damage(ledger, 'missing')
-        stale = time.time() - cloud_client.ATTEMPT_TIMEOUT_CEILING - cloud_policy.RESULT_STALE_MARGIN_S - 1
-        with ledger.db:
-            ledger.db.execute("UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve'", (stale,))
-        assert _recover(ledger) is None
-        with legacy_cloud_routes():
-            retry = _ask(unit(ledger, owner='restart'))
-        assert retry['text'] == '{"synthetic":"answer"}' and 'reused_response' not in retry
-        assert len(calls) == len(locks) == 2
-    assert _events(capsys) == []
-
-
 def test_fresh_missing_result_stays_closed(paid):
     path, _cfg, _calls, _locks, _state, unit, _restart = paid
     with closing(Ledger(path)) as ledger:
