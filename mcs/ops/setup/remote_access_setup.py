@@ -276,9 +276,10 @@ def command(args, *, services) -> int:
               f"Unix socket の公開に必要な権限で `sudo tailscale serve --bg {target}` を実行してください。")
         return 1
     print(f"遠隔接続を設定しました。同じ tailnet の端末から https://{host}/ を開けます。")
-    print("最初の職員の登録には初回管理者用リンクが必要です。この Mac で `mcs setup remote-enroll --first-admin` を実行し、"
+    print("職員の登録にはリンクが必要です。最初の1人はこの Mac で `mcs setup remote-enroll --first-admin` を実行し、"
           "表示された URL を最初に使う端末で開いてください。")
-    print("ほかの職員は職員の画面で Tailscale のログイン名を登録し、管理者に登録リンクを発行してもらってください。")
+    print("登録済みの職員がいる場合は、職員の画面で Tailscale のログイン名を登録し、"
+          "管理者が `mcs setup remote-enroll --staff-id <職員ID>` でリンクを発行してください。")
     return 0
 
 

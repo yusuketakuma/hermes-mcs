@@ -241,6 +241,7 @@ def test_setup_saves_the_name_publishes_to_the_tailnet_only_and_registers_the_ag
     assert tailnet.services == 1
     out = capsys.readouterr().out
     assert f"https://{HOST}/" in out and "mcs setup remote-enroll --first-admin" in out
+    assert "mcs setup remote-enroll --staff-id <職員ID>" in out
     assert "最初に開いた人のログインが最初の職員になります" not in out
 
 
