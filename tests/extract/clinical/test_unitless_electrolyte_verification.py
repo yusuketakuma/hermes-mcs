@@ -248,6 +248,7 @@ def test_a_specimen_word_that_heads_no_section_does_not_hide_the_blood_item(name
     ("Ca", "9.0", "mg/dL", "尿検査\npH 6.0\n血清Ca 9.0mg/dL", "quote_supported"),
     ("カリウム", "4.0", "mEq/L", "カリウム 4.0mEq/L 正常値 内服中", "quote_supported"),
     ("WBC", "30", "/μL", "髄液検査\n蛋白 40\n血液混入 (+)\nWBC 30/μL", "unverified"),
+    ("WBC", "30", "/μL", "髄液検査\n蛋白 40\n血液混入量 0.1mL\nWBC 30/μL", "unverified"),
     ("WBC", "5200", "/μL", "尿検査\npH 6.0\n血算赤血球 450万/μL\nWBC 5200/μL", "quote_supported"),
     ("カリウム", "4.0", "mEq/L", "カリウム 4.0mEq/L 正常範囲内 服用中", "quote_supported"),
 ])
