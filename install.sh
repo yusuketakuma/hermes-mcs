@@ -1436,11 +1436,13 @@ preflight() {
         pf_ok "ポート8080: OpenAI 互換サーバーの応答を確認しました"
     elif command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:8080 -sTCP:LISTEN >/dev/null 2>&1; then
         # Our own llama-server holds the port while it loads the model — a
-        # rerun in that window must not mistake it for a foreign process.
+        # rerun in that window must not mistake it for a foreign process. The
+        # proof is the launch command referencing this install's model path:
+        # a foreign llama-server never does, and stays a hard error.
         _port_pid="$(lsof -nP -iTCP:8080 -sTCP:LISTEN -t 2>/dev/null | head -1)"
         _port_cmd="$(ps -p "${_port_pid:-0}" -o command= 2>/dev/null)"
         case "$_port_cmd" in
-        *llama-server*)
+        *llama-server*"$HERMES_HOME"*)
             pf_warn "ポート8080: MCS の AI サーバーが起動中です（モデル読込み完了を段階4で確認します）" "" ;;
         *)
             if [ "$SKIP_LLM" -eq 1 ]; then
