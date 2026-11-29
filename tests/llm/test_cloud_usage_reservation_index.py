@@ -217,9 +217,8 @@ def test_paid_result_save_waits_out_a_busy_writer(monkeypatch):
 
     assert cloud_inference._save_result(lambda: save(2, busy())) == 'saved' and len(calls) == 3
     calls.clear()
-    with pytest.raises(sqlite3.OperationalError):     # a writer that never frees stays an error, not a silent drop
-        cloud_inference._save_result(lambda: save(99, busy()))
-    assert len(calls) == cloud_inference._RESULT_SAVE_TRIES
+    assert cloud_inference._save_result(lambda: save(99, busy())) == 'saved'
+    assert len(calls) == 100  # a bounded writer hold is waited out; the paid answer is not dropped
     calls.clear()
     with pytest.raises(sqlite3.OperationalError):     # any other storage failure is not retried
         cloud_inference._save_result(lambda: save(99, busy('SQLITE_CORRUPT')))

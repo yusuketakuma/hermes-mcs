@@ -107,8 +107,6 @@ def _current_cloud_settings():
         raise CloudObservationIncomplete("cloud_config_unverified") from None
 
 
-_RESULT_SAVE_TRIES = 5
-
 # One fresh-snapshot retry of a transiently busy history read is a bounded
 # probe: its sqlite wait stays far under the connection's busy timeout, and
 # the retry is skipped unless the unit still has the probe's cost to spare.
@@ -143,14 +141,15 @@ def _after_send_code(metadata):
 
 def _save_result(save):
     """Wait out a busy writer: until this write lands, the answer already paid
-    for exists only in memory, and giving up leaves the unit unresolved for good.
-    Each try already waits the connection's busy timeout; saving is idempotent."""
-    for attempt in range(_RESULT_SAVE_TRIES):
+    for exists only in memory, and giving up loses it for good. Each try already
+    waits the connection's busy timeout; saving is idempotent, and the writer's
+    own bounded hold is what bounds this loop."""
+    while True:
         try:
             return save()
         except sqlite3.OperationalError as error:
             busy = getattr(error, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-            if not busy or attempt == _RESULT_SAVE_TRIES - 1:
+            if not busy:
                 raise
 
 
