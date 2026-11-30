@@ -95,9 +95,12 @@ def test_withdrawn_admission_stops_the_wait_at_the_next_check(runtime, monkeypat
     withdrawn = []
     tries = contended_lock(monkeypatch, clock, grant_after=999,
                            on_try=lambda n: withdrawn.append(1) if n == 3 else None)
+    started = clock.mono
     result = step(runtime, admit=lambda: not withdrawn)
     assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 1,
                       'work_ms': 0}
+    # The withdrawal is seen at the check one second into the wait (step adds a second of its own).
+    assert round(clock.mono - started - 1, 6) == 1.0
     # The lock is tried at the shared interval; the admission is asked once a second.
     assert 3 < len(tries) <= 2 + 1 / writer_lock.RUN_LOCK_POLL_S and document(led) is None
     # An admission already withdrawn when the wait starts ends it before the first sleep.

@@ -322,8 +322,9 @@ def test_poll_stops_at_its_cap_its_deadline_or_a_refusing_fence():
     assert clock[0] == pytest.approx(1.0)
     # A wait shorter than one interval still tries once more, at its end.
     del sleeps[:]
-    assert writer_lock.poll_run_lock(0.1, clock=stub, acquire=lambda: None) == (None, 0.1)
-    assert sleeps == [0.1]
+    start, tried = clock[0], []
+    assert writer_lock.poll_run_lock(0.1, clock=stub, acquire=lambda: tried.append(clock[0])) == (None, 0.1)
+    assert sleeps == [0.1] and tried == [start, start + 0.1]
     before = clock[0]
     fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: None, deadline=before + 0.5)
     # The last sleep is cut to end on the deadline.
@@ -337,6 +338,25 @@ def test_poll_stops_at_its_cap_its_deadline_or_a_refusing_fence():
     assert writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: None,
                                      fence=lambda: False, fence_every_s=0) == (None, 0.0)
     assert clock[0] == before
+
+
+def test_poll_measures_the_pause_from_the_return_of_a_fence_that_took_time():
+    stub, clock, sleeps = _stub_clock()
+    tried = []
+
+    def fence():
+        clock[0] += 0.15   # the check reads files: it takes time of its own
+        return True
+    fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: tried.append(clock[0]),
+                                           deadline=0.1, fence=fence, fence_every_s=0)
+    # The deadline passed inside the fence: no sleep runs past it, and the lock is tried once more.
+    assert (fd, waited) == (None, 0.0) and sleeps == [] and tried == [0.0, 0.15]
+    del tried[:]
+    clock[0] = 0.0
+    fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: tried.append(clock[0]),
+                                           deadline=0.25, fence=fence, fence_every_s=0)
+    # A deadline still ahead cuts the sleep to what is left after the fence.
+    assert fd is None and sleeps == [pytest.approx(0.1)] and tried == [0.0, pytest.approx(0.25)]
 
 
 def test_poll_asks_a_costly_fence_at_its_own_cadence():

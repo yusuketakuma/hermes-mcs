@@ -307,6 +307,12 @@ def poll_run_lock(wait_s: float, *, acquire=None, clock=time, deadline: float | 
             if not fence():
                 return None, waited
             next_fence = polls + fence_polls
+            if deadline is not None:
+                # The fence takes time of its own: the pause is measured from its return, and a
+                # deadline that passed meanwhile leaves one last try without a sleep.
+                now = clock.monotonic()
+                if now >= deadline:
+                    continue
         # The last try falls on the end of the wait or on the deadline, not past it.
         remaining = wait_s - waited
         pause = min(RUN_LOCK_POLL_S, remaining)

@@ -890,8 +890,11 @@ def worker(parent, *, index=None, context_only=False):
                         if result.get("updated"):
                             allow_exit_settle = False
                     else:
-                        lock, _ = writer_lock.poll_run_lock(_SEMANTIC_LOCK_TRY_S, clock=time, fence_every_s=0, fence=lambda: (
-                            os.getppid() == parent and writer_lock.updater_state() == initial))
+                        # The deadline bounds the elapsed time: the fence reads files before every sleep.
+                        lock, _ = writer_lock.poll_run_lock(
+                            _SEMANTIC_LOCK_TRY_S, clock=time,
+                            deadline=time.monotonic() + _SEMANTIC_LOCK_TRY_S, fence_every_s=0,
+                            fence=lambda: os.getppid() == parent and writer_lock.updater_state() == initial)
                         if lock is None:
                             # Give a brief lock contention time to clear, but
                             # do not indefinitely starve the extract turn.
