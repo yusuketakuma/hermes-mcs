@@ -170,12 +170,24 @@ def test_publication_version_reaches_semantic_bundles(freeze, manifest, monkeypa
     assert {'A', 'B', 'E', 'F'} <= _classes_after(freeze, manifest)
 
 
-def test_class_a_is_loaded_sources_without_context_only_plus_versions(freeze, manifest):
-    m = _runtime(freeze)
-    keys = set(manifest['classes']['A'])
-    sources = {k for k in keys if not k.startswith('version:')}
-    assert sources == set(m['extract_llm']._LOADED_SOURCE_DIGESTS) - set(m['attachment_extraction']._CONTEXT_ONLY_SOURCES)
-    assert {k for k in keys if k.startswith('version:')} >= {'version:extract_version'}
+def test_class_a_is_the_attachment_generation_and_the_versions(freeze, manifest):
+    assert set(manifest['classes']['A']) == {
+        'attachment_generation', 'version:inference_version', 'version:extract_version',
+        'version:patient_context_version'}
+
+
+def test_attachment_generation_reports_attachment_pages_only(freeze, manifest, monkeypatch):
+    pages = _runtime(freeze)['attachment_extraction']
+    monkeypatch.setattr(pages, 'GENERATION', pages.GENERATION + 1)
+    report = freeze.check(manifest)
+    assert _only(report) == {'A'} and report[0]['files'] == ['attachment_generation']
+
+
+def test_loaded_source_edit_alone_does_not_report_attachment_pages(freeze, manifest, monkeypatch):
+    loaded = _runtime(freeze)['extract_llm']._LOADED_SOURCE_DIGESTS
+    for name in ('writer_lock', 'cloud_backlog', 'extract_llm_prompts'):
+        monkeypatch.setitem(loaded, name, 'x' * 64)
+    assert 'A' not in _classes_after(freeze, manifest)
 
 
 def test_class_b_holds_hold_sources_and_versions(freeze, manifest):

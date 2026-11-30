@@ -158,35 +158,42 @@ def _spend(db, cfg):
     return _amounts(out)
 
 
-def _scan_fact_keys(db, pid, cfg, reset_fact_key, meta):
+def _scan_fact_keys(db, pid, cfg, reset_fact_key, metas):
     """Keys of the facts in this patient's completed current scans (the selection keeps only some).
 
-    Read with the route the display reads with: a published context is pinned to its own provenance,
-    so a cloud or model setting changed after publication does not hide its scans. None when the
-    scans cannot be read now: the keys decide a display, so this never stops the reset."""
+    ``metas`` are the context rows' (``state._overview_rows``; ``[{}]`` without one). Each is read
+    with the route its reader uses: a published context is pinned to its own provenance, so a cloud
+    or model setting changed after publication does not hide its scans, and a row that is not
+    published reads the configured route, where the scans made since are. A route is read once.
+    Returns ``(keys, unreadable)``: the keys decide a display, so a route whose scans cannot be
+    read now never stops the reset and leaves the other route's keys."""
     import patient_context_refresh_readiness as readiness
     import patient_context_refresh_sources as sources
-    try:
-        route = readiness._publication_route(cfg, meta) if meta.get("published") is True else None
-        current = sources._snapshot(db, pid, cfg, hydrate=False, route=route)
-        scans = sources._scans_from_read(db, pid, current["sources"], current["route"], cfg, None)
-        keys = set()
-        for source in current["sources"]:
-            if not scans.get(sources.context_plan.source_key(source), {}).get("complete"):
+    keys, routes, unreadable = set(), [], False
+    for meta in metas:
+        try:
+            route = readiness._publication_route(cfg, meta) if meta.get("published") is True else None
+            current = sources._snapshot(db, pid, cfg, hydrate=False, route=route)
+            if current["route"] in routes:
                 continue
-            source["body_text"] = sources._hydrate_source_body(db, pid, source)
-            keys.update(reset_fact_key(fact) for fact in
-                        sources._scan_facts(db, pid, source, current["route"],
-                                            scans[sources.context_plan.source_key(source)]))
-        return keys
-    except (ValueError, TypeError, KeyError, OSError, AttributeError, cloud_inference.CloudFallback):
-        return None
+            routes.append(current["route"])
+            scans = sources._scans_from_read(db, pid, current["sources"], current["route"], cfg, None)
+            for source in current["sources"]:
+                if not scans.get(sources.context_plan.source_key(source), {}).get("complete"):
+                    continue
+                source["body_text"] = sources._hydrate_source_body(db, pid, source)
+                keys.update(reset_fact_key(fact) for fact in
+                            sources._scan_facts(db, pid, source, current["route"],
+                                                scans[sources.context_plan.source_key(source)]))
+        except (ValueError, TypeError, KeyError, OSError, AttributeError, cloud_inference.CloudFallback):
+            unreadable = True
+    return keys, unreadable
 
 
 def _record_prior_facts(db, now, cfg):
     """Keep, per patient, the keys of the facts its context and current scans held (no text).
 
-    Newest context row (published or not), completed scan facts and the keys of an earlier reset
+    The context rows (the newest, published or not, and a published one kept beside it), completed scan facts and the keys of an earlier reset
     whose rebuild has not finished are all kept; a patient with none of them gets an empty record.
     Returns how many patients' scan facts could not be read (their other keys are still kept)."""
     from patient_context_view import RESET_PRIOR_KIND, _reset_prior, reset_fact_key
@@ -199,13 +206,15 @@ def _record_prior_facts(db, now, cfg):
             (state.KIND, state.LEGACY_KIND, state.SCAN, RESET_PRIOR_KIND))})
     rows, unreadable = [], 0
     for pid in pids:
-        doc, meta = state._latest(db, state.KIND, pid)
-        facts = doc.get("facts")
         keys = _reset_prior(db, pid) or set()
-        keys |= {reset_fact_key(fact) for fact in facts if isinstance(fact, dict)} if isinstance(facts, list) else set()
-        scanned = _scan_fact_keys(db, pid, cfg, reset_fact_key, meta)
-        unreadable += scanned is None
-        keys |= scanned or set()
+        # The newest row and, while that one waits for its quality check, the published one still shown.
+        overviews = state._overview_rows(db, pid)
+        for _, doc, _ in overviews:
+            facts = doc.get("facts")
+            keys |= {reset_fact_key(fact) for fact in facts if isinstance(fact, dict)} if isinstance(facts, list) else set()
+        scanned, failed = _scan_fact_keys(db, pid, cfg, reset_fact_key, [meta for _, _, meta in overviews] or [{}])
+        unreadable += failed
+        keys |= scanned
         rows.append((RESET_PRIOR_KIND, pid, json.dumps(sorted(keys)), "", "{}", now))
     db.execute("DELETE FROM artifacts WHERE kind=?", (RESET_PRIOR_KIND,))
     db.executemany("INSERT INTO artifacts(kind,project_id,content,model,meta,created_at) VALUES(?,?,?,?,?,?)", rows)

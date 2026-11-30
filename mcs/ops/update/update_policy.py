@@ -7,7 +7,6 @@ import mcs_runtime
 
 # Exact non-Python files read by candidate validation; no directory expansion.
 CANDIDATE_RUNTIME_ASSETS = (
-    "resources/inference-contracts/attachment-refactor-20261105.json",
     "evaluation/g6-criteria-v2.json",
 )
 

@@ -9,6 +9,7 @@ import pytest
 
 import inference_version as inference
 import patient_context_refresh as context_refresh
+import writer_lock
 from test_patient_context_refresh import document, runtime, seed, step
 
 __all__ = ["runtime"]   # the shared fixture is used by name below
@@ -88,15 +89,23 @@ def test_context_published_by_another_process_during_lock_wait_is_not_overwritte
     assert [r[0] for r in rows] == ['{"version": 1}']
 
 
-def test_withdrawn_admission_stops_the_wait_immediately(runtime, monkeypatch):
+def test_withdrawn_admission_stops_the_wait_at_the_next_check(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led)
     withdrawn = []
-    tries = contended_lock(monkeypatch, clock, grant_after=99,
-                           on_try=lambda n: withdrawn.append(1) if n == 2 else None)
+    tries = contended_lock(monkeypatch, clock, grant_after=999,
+                           on_try=lambda n: withdrawn.append(1) if n == 3 else None)
+    started = clock.mono
     result = step(runtime, admit=lambda: not withdrawn)
-    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 1}
-    assert len(tries) == 2 and document(led) is None
+    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 1,
+                      'work_ms': 0}
+    # The withdrawal is seen at the check one second into the wait (step adds a second of its own).
+    assert round(clock.mono - started - 1, 6) == 1.0
+    # The lock is tried at the shared interval; the admission is asked once a second.
+    assert 3 < len(tries) <= 2 + 1 / writer_lock.RUN_LOCK_POLL_S and document(led) is None
+    # An admission already withdrawn when the wait starts ends it before the first sleep.
+    del tries[:]
+    assert step(runtime, admit=lambda: not tries)['lock_wait_s'] == 0 and len(tries) == 2
 
 
 def test_run_lock_is_first_requested_after_inference(runtime, monkeypatch):
@@ -132,10 +141,10 @@ def test_lane_b_cursor_survives_short_contention(runtime, monkeypatch):
     led, clock, calls = runtime
     seed(led, body=TWO_CHUNKS)
     del calls[:]
-    contended_lock(monkeypatch, clock, grant_after=3)
+    contended_lock(monkeypatch, clock, grant_after=12)
     result = step(runtime)
     assert result['status'] == 'progressed' and result['lane'] == 'B'
-    assert result['lock_wait_s'] == 3 and len(calls) == 1
+    assert result['lock_wait_s'] == 2 and len(calls) == 1
     assert document(led, patient_context_refresh_state.SCAN)['cursor'] == 1
     first = calls[0]['source']
     assert step(runtime)['lane'] == 'B' and calls[-1]['source'] != first
@@ -147,7 +156,8 @@ def test_lane_b_result_lost_past_the_cap_is_counted_and_redone(runtime, monkeypa
     del calls[:]
     contended_lock(monkeypatch, clock, grant_after=999)
     result = step(runtime)
-    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 60}
+    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 60,
+                      'work_ms': 0}
     assert document(led, patient_context_refresh_state.SCAN) is None and len(calls) == 1
     # the measured loss: a free lock on the next unit re-sends chunk 0
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
@@ -161,3 +171,19 @@ def test_progressed_result_reports_zero_wait_when_lock_is_free(runtime):
     seed(led)
     result = step(runtime)
     assert result['status'] == 'progressed' and result['lock_wait_s'] == 0
+
+
+def test_progressed_result_reports_where_the_pass_spent_its_time(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led)
+    chat = context_refresh.local_llm.admitted_chat
+
+    def slow_chat(*args, **kwargs):
+        clock.mono += 9
+        return chat(*args, **kwargs)
+
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', slow_chat)
+    result = step(runtime)
+    assert result['status'] == 'progressed'
+    # The inference falls into the work between the selection and the save stage.
+    assert (result['scan_ms'], result['work_ms'], result['save_ms']) == (0, 9000, 0)

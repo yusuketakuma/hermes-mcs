@@ -544,7 +544,7 @@ def test_unknown_lane_is_rejected(monkeypatch, capsys, lane):
 
 
 @pytest.mark.parametrize("night", [False, True])
-def test_night_resident_keeps_carry_guard_and_only_claims_at_night(monkeypatch, tmp_path, night):
+def test_night_resident_keeps_carry_guard_and_only_claims_at_night(monkeypatch, tmp_path, night, capsys):
     import llm_slot_schedule
     module = extract_llm_resident
     now, calls, settlements = [0.0], [], []
@@ -570,12 +570,19 @@ def test_night_resident_keeps_carry_guard_and_only_claims_at_night(monkeypatch, 
     context = []
     # At night lane 1 serves patient context first, on its own slot.
     monkeypatch.setattr(module, "_background_context_refresh", lambda *a, **k: context.append(
-        module.local_llm.request_slot()) or {"status": "deferred", "done": 0})
+        module.local_llm.request_slot()) or {"status": "deferred", "done": 0, "wait_cloud_worker": 64,
+                                             "waiting": 80, "error": "synthetic private text"})
     assert module.main() == 0
     assert bool(calls) is night
     assert all(item == (0, True) for item in calls)
     assert bool(context) is night and all(slot == 0 for slot in context)
     assert settlements and now[0] == 11
+    # The lane logs each pass as the bounded record: fixed codes and counts, no text of the result.
+    logged = [row["patient_context"] for row in map(json.loads, capsys.readouterr().out.splitlines())
+              if "patient_context" in row]
+    assert len(logged) == len(context) and all(row == {
+        "status": "deferred", "done": 0, "reason": "unclassified", "wait_cloud_worker": 64, "waiting": 80}
+        for row in logged)
 
 
 def test_old_slot_option_is_gone(monkeypatch):

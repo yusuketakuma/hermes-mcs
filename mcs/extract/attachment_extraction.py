@@ -3,15 +3,12 @@ from __future__ import annotations
 
 import copy
 from contextlib import closing
-import hashlib
 import json
-from pathlib import Path
 import sqlite3
 
 import attachment_ocr
 import attachment_cloud_identity
 import attachment_feedback
-import attachment_inference_contract
 import cloud_inference
 import cloud_policy
 import extract_llm
@@ -24,28 +21,20 @@ from mcs_util import load_config, loads_dict, payload_hash, positive
 
 KIND = 'attachment_extract_v1'
 SCHEMA = 'attachment-inference/v1'
-_FACADE_CODE = hashlib.sha256(Path(__file__).with_name('attachment_inference.py').read_bytes()).hexdigest()
+# Extraction generation of a stored page result, raised by hand. Raise it when a change alters
+# what page extraction stores for the same page text: the prompt, the output schema, the engine's
+# chunking and merging, the rule and medication hints, the clinical interpretation, validation and
+# quality code, or the way this route calls the engine. An edit that keeps that output keeps the
+# generation, so stored page results stay current across releases.
+# tests/extract/test_attachment_contract_generation.py makes every edit of those sources state
+# which of the two it is.
+GENERATION = 1
 
 
-# Patient-context-only modules: attachment extraction never runs them, so their
-# scan and summary contract changes must not re-extract every attachment page.
-# The extraction inputs ``patient_context`` and ``patient_state_context`` stay.
-_CONTEXT_ONLY_SOURCES = frozenset({
-    "patient_context_artifacts", "patient_context_plan", "patient_context_state", "patient_context_refresh",
-    "patient_context_scan", "patient_context_selection", "patient_context_schedule",
-    "patient_context_refresh_state", "patient_context_quality_receipts", "patient_context_refresh_sources",
-    "patient_context_refresh_readiness", "patient_context_quality_controller",
-    "patient_context_quality_identity"})
-
-
-def contract(cfg, *, code_digest=None):
-    """Extraction input token. ``cfg`` stays for the contract_for seam; no backend is named."""
-    sources = {name: digest for name, digest in extract_llm._LOADED_SOURCE_DIGESTS.items()
-               if name not in _CONTEXT_ONLY_SOURCES}
-    return attachment_inference_contract.contract(code_digest=code_digest or _FACADE_CODE,
-        source_digests=sources,
-        inference_version=inference_version.CURRENT_VERSION, extract_version=extract_llm.EXTRACT_VERSION,
-        context_version=extract_llm.PATIENT_CONTEXT_VERSION)
+def contract():
+    """The token a stored page result must carry to be current; it names no file and no backend."""
+    return payload_hash([SCHEMA, 'generation', GENERATION, inference_version.CURRENT_VERSION,
+                         extract_llm.EXTRACT_VERSION, extract_llm.PATIENT_CONTEXT_VERSION])
 
 
 def local_model(cfg):
@@ -108,8 +97,7 @@ def validated(document, body, quality):
             and not any(document.get(field) for field in ('_items_dropped', '_evidence_dropped')))
 
 
-def stored(db, pid, key, stage, cfg, *, contract_for=None):
-    contract_for = contract_for or contract
+def stored(db, pid, key, stage, cfg):
     source = original_source_keys.source(db, pid, key)
     if source is None:
         return None
@@ -125,7 +113,7 @@ def stored(db, pid, key, stage, cfg, *, contract_for=None):
     proof = value.get('provider_evidence')
     if (value.get('schema') != SCHEMA or value.get('source_key') != key or value.get('stage') != stage
             or value.get('source_binding') != source['_source_binding']
-            or value.get('contract') != contract_for(cfg) or not isinstance(value.get('document'), dict)
+            or value.get('contract') != contract() or not isinstance(value.get('document'), dict)
             or value.get('result_hash') != payload_hash(value['document'])
             or not validated(value['document'], source['body_text'], value.get('quality'))
             or not isinstance(proof, dict) or proof.get('complete') is not True):
@@ -255,7 +243,7 @@ def input_binding(source, local):
     return attachment_cloud_identity.input_binding(source)
 
 
-def save(ledger, source, cfg, stage, document, meta, unit=None, local=None, *, contract_for, write):
+def save(ledger, source, cfg, stage, document, meta, unit=None, local=None, *, write):
     proof = meta.get('_provider_evidence')
     quality = {key: meta.get(key) for key in ('completeness', 'completeness_chunks')}
     if (not isinstance(proof, dict) or proof.get('complete') is not True
@@ -284,7 +272,7 @@ def save(ledger, source, cfg, stage, document, meta, unit=None, local=None, *, c
             return False
         cloud_policy.reservation_evidence_batch(ledger.db, receipts)
     value = {'schema': SCHEMA, 'source_key': source['source_key'], 'source_binding': source['_source_binding'],
-        'stage': stage, 'contract': contract_for(cfg), 'document': document, 'result_hash': payload_hash(document),
+        'stage': stage, 'contract': contract(), 'document': document, 'result_hash': payload_hash(document),
         'quality': quality,
         'provider_evidence': proof, 'provider_contract': unit.contract if unit else None,
         'local_artifact_id': local['artifact_id'] if local else None, 'reservation_artifact_ids': receipts}
@@ -295,7 +283,7 @@ def save(ledger, source, cfg, stage, document, meta, unit=None, local=None, *, c
         with ledger.db:
             if unit is not None and history_snapshot(ledger.db, source) is None:
                 return False
-            if stored(ledger.db, source['project_id'], source['source_key'], stage, cfg, contract_for=contract_for) is not None:
+            if stored(ledger.db, source['project_id'], source['source_key'], stage, cfg) is not None:
                 return False
             ledger.artifact_add_tx(KIND, json.dumps(value, ensure_ascii=False), project_id=source['project_id'],
                 message_id=source['parent_message_id'], model=unit.model if unit else local_model(cfg),

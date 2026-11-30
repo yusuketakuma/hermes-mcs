@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-import attachment_extraction
 import extract_llm
 import inference_dependency_loss as dependency_loss
 import patient_context_artifacts as context_artifacts
@@ -249,28 +248,3 @@ def test_local_fallback_and_pure_local_rows_are_distinct_producers():
                    {**local, 'model': 'synthetic-other'}):
         assert context_artifacts.provenance(broken) is None
         assert not any(context_artifacts.route_accepts(route, broken) for route in (local_route, cloud_route))
-
-
-@pytest.mark.parametrize('name', ['patient_context_plan', 'patient_context_state', 'patient_context_refresh',
-                                  'patient_context_scan', 'patient_context_selection', 'patient_context_schedule',
-                                  'patient_context_artifacts', 'patient_context_refresh_readiness'])
-def test_attachment_extraction_contract_ignores_patient_context_modules(monkeypatch, name):
-    cfg = {'local_llm': {'url': 'http://127.0.0.1:8012', 'model': 'synthetic-local'}}
-    base = attachment_extraction.contract(cfg, code_digest='a' * 64)
-    assert name in extract_llm._LOADED_SOURCE_DIGESTS
-    monkeypatch.setitem(extract_llm._LOADED_SOURCE_DIGESTS, name, '0' * 64)
-    assert attachment_extraction.contract(cfg, code_digest='a' * 64) == base
-
-
-@pytest.mark.parametrize('name', ['patient_context', 'patient_state_context', 'extract_llm'])
-def test_attachment_extraction_contract_keeps_its_own_inputs(monkeypatch, name):
-    cfg = {'local_llm': {'url': 'http://127.0.0.1:8012', 'model': 'synthetic-local'}}
-    base = attachment_extraction.contract(cfg, code_digest='a' * 64)
-    monkeypatch.setitem(extract_llm._LOADED_SOURCE_DIGESTS, name, '0' * 64)
-    assert attachment_extraction.contract(cfg, code_digest='a' * 64) != base
-
-
-def test_context_only_exclusions_name_loaded_patient_context_modules():
-    loaded = set(extract_llm._LOADED_SOURCE_DIGESTS)
-    assert attachment_extraction._CONTEXT_ONLY_SOURCES <= loaded
-    assert {'patient_context', 'patient_state_context'} & attachment_extraction._CONTEXT_ONLY_SOURCES == set()

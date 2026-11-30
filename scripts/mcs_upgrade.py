@@ -41,7 +41,6 @@ SEMVER_RE = re.compile(
     r"^v?([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
 # Self-contained copy of update_policy.CANDIDATE_RUNTIME_ASSETS (pinned by test).
 CANDIDATE_RUNTIME_ASSETS = (
-    "resources/inference-contracts/attachment-refactor-20261105.json",
     "evaluation/g6-criteria-v2.json",
 )
 # Self-contained copy of install_options_contract.OPTIONS (pinned by test).

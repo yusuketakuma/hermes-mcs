@@ -539,8 +539,10 @@ def test_two_simultaneous_probes_never_see_each_other(tmp_path):
 
 
 @pytest.mark.parametrize('rebuilding', [True, False])
-def test_rebuild_finishes_one_patient_before_the_next(runtime, rebuilding):
+def test_rebuild_finishes_one_patient_before_the_next(runtime, rebuilding, monkeypatch):
     ledger, _, calls = runtime
+    # Past the bounded run every worker keeps with a patient: only the rebuild finishes one first.
+    monkeypatch.setattr(refresh, 'CONTINUE_UNITS', 1)
     bodies = {}
     for pid in (1, 2):
         for index in range(3):
@@ -561,7 +563,7 @@ def test_rebuild_finishes_one_patient_before_the_next(runtime, rebuilding):
     assert sorted(order) == [1, 1, 1, 2, 2, 2]
     grouped = order in ([1, 1, 1, 2, 2, 2], [2, 2, 2, 1, 1, 1])
     # A rebuilding patient's sources are scanned together, so it is visible again before the
-    # next starts; without a rebuild the fair turn is unchanged.
+    # next starts; without a rebuild the fair turn decides once the bounded run is used up.
     assert grouped is rebuilding, order
     assert readiness.context_view_input(ledger.db, 1, cfg=CFG) and readiness.context_view_input(ledger.db, 2, cfg=CFG)
     assert all(state._latest(ledger.db, state.PROGRESS, pid)[0].get('rebuild_summary') is None for pid in (1, 2))
@@ -569,18 +571,18 @@ def test_rebuild_finishes_one_patient_before_the_next(runtime, rebuilding):
 
 def test_preference_ends_after_its_unit_limit(runtime, monkeypatch):
     ledger, _, _ = runtime
-    ledger.__dict__[refresh._PREFER] = (1, refresh.PREFER_LIMIT)
+    ledger.__dict__[refresh._PREFER] = (1, refresh.PREFER_LIMIT, state.time.monotonic())
     monkeypatch.setattr(readiness, 'context_view_input', lambda *a, **k: None)
     with ledger.db:
         state._replace(ledger, state.PROGRESS, 1, {'rebuild_summary': True}, {})
     assert refresh._preferred_patient(ledger, CFG) is None and refresh._PREFER not in ledger.__dict__
-    ledger.__dict__[refresh._PREFER] = (1, refresh.PREFER_LIMIT - 1)
+    ledger.__dict__[refresh._PREFER] = (1, refresh.PREFER_LIMIT - 1, state.time.monotonic())
     assert refresh._preferred_patient(ledger, CFG) == 1
 
 
-def _prefer(ledger, pid, units=6):
-    """This worker last progressed ``pid``, whose rebuild hides its context."""
-    ledger.__dict__[refresh._PREFER] = (pid, units)
+def _prefer(ledger, pid, units=refresh.CONTINUE_UNITS):
+    """This worker last progressed ``pid``, whose rebuild hides its context, past the bounded run."""
+    ledger.__dict__[refresh._PREFER] = (pid, units, state.time.monotonic())
     content, meta = state._latest(ledger.db, state.PROGRESS, pid)
     with ledger.db:
         state._replace(ledger, state.PROGRESS, pid, {**content, 'rebuild_summary': True}, meta)
@@ -687,7 +689,7 @@ def test_skipped_patients_write_no_bookmark_and_admission_runs_outside_the_write
 def test_no_preference_while_the_rebuilding_patients_context_is_visible(runtime, monkeypatch):
     ledger, _, _ = runtime
     assert refresh.PREFER_LIMIT == 32
-    ledger.__dict__[refresh._PREFER] = (1, 1)
+    ledger.__dict__[refresh._PREFER] = (1, refresh.CONTINUE_UNITS, state.time.monotonic())
     with ledger.db:
         state._replace(ledger, state.PROGRESS, 1, {'rebuild_summary': True}, {})
     # Hidden (no context yet): preferred.
@@ -697,6 +699,112 @@ def test_no_preference_while_the_rebuilding_patients_context_is_visible(runtime,
     monkeypatch.setattr(readiness, 'context_view_input', lambda *args, **kwargs: {'facts': []})
     assert refresh._preferred_patient(ledger, CFG) is None
     assert refresh._PREFER not in ledger.__dict__
+
+
+# --- a bounded run on one patient ------------------------------------------------------
+
+
+def _selected(monkeypatch):
+    """Record ``(patient, result)`` of every unit a worker selected."""
+    seen, real = [], refresh._remember_patient
+
+    def remember(ledger, pid, result):
+        if pid is not None:
+            seen.append((pid, result))
+        return real(ledger, pid, result)
+
+    monkeypatch.setattr(refresh, '_remember_patient', remember)
+    return seen
+
+
+def test_a_worker_continues_with_the_patient_it_progressed(runtime, monkeypatch):
+    """A patient's next sources are scanned before the fair turn, and the pass says so."""
+    ledger, _, calls = runtime
+    bodies = {}
+    for pid in (1, 2):
+        for index in range(3):
+            body = f'本人は合成の居室{pid}-{index}で生活しています。'
+            bodies[body] = pid
+            seed(ledger, mid=pid * 10 + index, pid=pid, body=body)
+    seen = _selected(monkeypatch)
+    for _ in range(80):
+        if step(runtime)['status'] == 'complete':
+            break
+    order = [bodies[body] for body in _bodies(calls)]
+    assert order in ([1, 1, 1, 2, 2, 2], [2, 2, 2, 1, 1, 1]), order
+    # The first unit of each patient came from the fair turn, every later one from the run.
+    first = {pid: next(result for selected, result in seen if selected == pid) for pid in (1, 2)}
+    assert all('continued' not in result for result in first.values()), first
+    assert sum(result.get('continued', 0) for _, result in seen) >= 4, seen
+    assert readiness.context_view_input(ledger.db, 1, cfg=CFG) and readiness.context_view_input(ledger.db, 2, cfg=CFG)
+
+
+def test_a_pending_quality_page_is_followed_by_the_same_patient(runtime, real_cloud, monkeypatch):
+    """A quality check asks one page per unit: its next page does not wait for a rotation."""
+    ledger, _, _ = runtime
+    cfg, _ = real_cloud
+    cfg['semantic'] = {**cfg['semantic'], 'project_ids': None}
+    # A second patient takes the fair turn (the synthetic wire answers only the first one's source).
+    seed(ledger, mid=2, pid=2, body='本人は合成の施設で生活しています。', posted_at='2026-09-19T00:00:00+09:00')
+    seen = _selected(monkeypatch)
+    for _ in range(12):
+        step(runtime, cfg=cfg, local_admit=lambda: False)
+    pending = [index for index, (_, result) in enumerate(seen[:-1])
+               if result.get('reason') in ('source_quality_pending', 'summary_quality_pending')]
+    assert {seen[index][1]['reason'] for index in pending} == {'source_quality_pending', 'summary_quality_pending'}, seen
+    assert all(seen[index + 1][0] == seen[index][0] and seen[index + 1][1].get('continued') == 1
+               for index in pending), seen
+    assert {pid for pid, _ in seen} == {1, 2} and document(ledger, pid=1) is not None, seen
+
+
+def test_the_run_on_one_patient_is_bounded(monkeypatch):
+    ledger = SimpleNamespace()   # no database: only a rebuild, which reads it, outlasts the bound
+    now = [100.0]
+    monkeypatch.setattr(state.time, 'monotonic', lambda: now[0])
+    scan = {'status': 'progressed', 'done': 1, 'lane': 'B'}
+    page = {'status': 'deferred', 'done': 0, 'lane': 'C', 'reason': 'source_quality_pending'}
+    overview_page = {'status': 'deferred', 'done': 0, 'lane': 'A', 'reason': 'summary_quality_pending'}
+    assert (refresh.CONTINUE_UNITS, refresh.CONTINUE_S) == (8, 120)
+    for count, result in enumerate([scan, page, overview_page, scan, page, scan, scan], 1):
+        now[0] += 1
+        refresh._remember_patient(ledger, 7, result)
+        assert ledger.__dict__[refresh._PREFER] == (7, count, 101.0)
+        assert refresh._preferred_patient(ledger, CFG) == 7
+    # The unit limit: the eighth consecutive unit returns the worker to the fair turn.
+    refresh._remember_patient(ledger, 7, scan)
+    assert refresh._preferred_patient(ledger, CFG) is None and refresh._PREFER not in ledger.__dict__
+    # The time limit counts from the run's first unit, not from its last.
+    refresh._remember_patient(ledger, 7, scan)
+    now[0] += refresh.CONTINUE_S - 1
+    refresh._remember_patient(ledger, 7, scan)
+    assert refresh._preferred_patient(ledger, CFG) == 7
+    now[0] += 1
+    assert refresh._preferred_patient(ledger, CFG) is None and refresh._PREFER not in ledger.__dict__
+
+
+@pytest.mark.parametrize('result', [
+    {'status': 'progressed', 'done': 1, 'lane': 'A'},
+    {'status': 'deferred', 'done': 0, 'lane': 'C', 'reason': 'source_quality_deferred'},
+    {'status': 'deferred', 'done': 0, 'lane': 'C', 'reason': 'source_quality_unknown'},
+    {'status': 'deferred', 'done': 0, 'lane': 'B', 'reason': 'patient_context_cloud_deferred:daily_cost_cap'},
+    {'status': 'deferred', 'done': 0, 'lane': 'B', 'reason': refresh.CHILD_WAIT_REASON},
+    {'status': 'failed', 'done': 0, 'lane': 'B', 'reason': 'patient_context_length_stop'},
+    {'status': 'source_changed', 'done': 0},
+])
+def test_a_unit_that_left_nothing_ready_ends_the_run(monkeypatch, result):
+    ledger = SimpleNamespace()
+    monkeypatch.setattr(state.time, 'monotonic', lambda: 100.0)
+    refresh._remember_patient(ledger, 7, {'status': 'progressed', 'done': 1, 'lane': 'B'})
+    assert refresh._preferred_patient(ledger, CFG) == 7
+    refresh._remember_patient(ledger, 7, result)
+    assert refresh._PREFER not in ledger.__dict__
+    # Another patient's waiting unit leaves this worker's run alone; its progress takes the run over.
+    refresh._remember_patient(ledger, 7, {'status': 'progressed', 'done': 1, 'lane': 'B'})
+    if not (result.get('done') and result.get('lane') == 'A'):
+        refresh._remember_patient(ledger, 8, result)
+        assert ledger.__dict__[refresh._PREFER][0] == 7
+    refresh._remember_patient(ledger, 8, {'status': 'progressed', 'done': 1, 'lane': 'C'})
+    assert ledger.__dict__[refresh._PREFER] == (8, 1, 100.0)
 
 
 def _stuck_patients(lanes, monkeypatch, stuck):
@@ -824,8 +932,10 @@ def test_a_busy_selection_after_a_child_wait_keeps_its_pause(lanes, monkeypatch)
     monkeypatch.setattr(refresh, '_selection_lock', selection_lock)
     started = lanes.clock.mono
     outcome = lanes.lane()
-    assert outcome['reason'] == 'patient_context_selection_busy' and len(calls) == 2, outcome
-    assert lanes.ledger.__dict__[resident._CONTEXT_PAUSE] == (started + 20, 'patient_context_selection_busy')
+    # The second unit found the selection busy for the whole of its short wait.
+    assert outcome['reason'] == 'patient_context_selection_busy' and len(calls) > 2, outcome
+    assert lanes.ledger.__dict__[resident._CONTEXT_PAUSE] == (
+        pytest.approx(started + refresh.SELECTION_WAIT_S + 20), 'patient_context_selection_busy')
     assert 1 in lanes.ledger.__dict__[refresh._CHILD_WAIT]
 
 

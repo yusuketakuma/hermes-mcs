@@ -586,8 +586,7 @@ def test_launcher_uses_the_release_tag_despite_an_ambiguous_ref(tmp_path, capfd)
 
 @pytest.mark.parametrize("mode,kind,path,error", [
     ("120000", "blob", "mcs/link.py", "扱えない種類のファイル"),
-    ("120000", "blob", "resources/inference-contracts/attachment-refactor-20261105.json",
-     "扱えない種類のファイル"),
+    ("120000", "blob", "evaluation/g6-criteria-v2.json", "扱えない種類のファイル"),
     ("100644", "blob", "evaluation/g6-criteria-v2.json/unexpected", "対象外のファイル"),
     ("160000", "commit", "mcs/submodule", "扱えない種類のファイル"),
     ("100644", "blob", "mcs/../escape.py", "安全でないファイルパス"),

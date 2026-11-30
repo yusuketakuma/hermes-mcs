@@ -30,6 +30,7 @@ def observed(monkeypatch):
     monkeypatch.setattr(progress, 'paused', lambda *args: False)
     monkeypatch.setattr(progress.plan, 'source_usable', lambda source: source['body_length'] > 0)
     monkeypatch.setattr(progress.state, '_latest', lambda *args: ({}, {}))
+    monkeypatch.setattr(progress.state, '_shown', lambda *args: ({}, {}))
     monkeypatch.setattr(progress.readiness, '_inference_ready', lambda *args, **kwargs: True)
     monkeypatch.setattr(progress.sources, '_scan_read_owner', owner)
     monkeypatch.setattr(progress.sources, '_scans_from_read', lambda *args: scans)

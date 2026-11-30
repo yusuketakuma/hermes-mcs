@@ -33,7 +33,7 @@ def _arm_on_lane(monkeypatch, lane):
 
 
 def _from_unit():
-    return sys._getframe(2).f_code.co_name == '_run_due_unit'
+    return sys._getframe(2).f_code.co_name == '_work_sources'
 
 
 def _bad_progress(led, pid, scope='bad'):
@@ -152,6 +152,28 @@ def test_failure_after_source_choice_still_backs_off_that_source(runtime, monkey
     assert stored['attempts'] == 1 and stored['next_try'] > clock.wall
     assert meta['source_key'] == 1
     assert '二つ目' not in rows[0][1]
+
+
+def test_body_read_failure_of_one_source_lets_the_next_pass_scan_another(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led, mid=1, body='生活環境: 合成の一つ目の記録。')
+    seed(led, mid=2, body='生活環境: 合成の二つ目の記録。')
+    armed = _arm_on_lane(monkeypatch, 'B')
+    real = context_refresh.context_queries.patient_context_sources
+    read = []
+
+    def hydrate(db, pid, *args, **kwargs):
+        if armed['on'] and db is led.db and 'mid' in kwargs and _from_unit():
+            read.append(kwargs['mid'])
+            if kwargs['mid'] == read[0]:
+                raise ValueError('patient_context_source_changed')
+        return real(db, pid, *args, **kwargs)
+    monkeypatch.setattr(context_refresh.context_queries, 'patient_context_sources', hydrate)
+    first, second = step(runtime), step(runtime)
+    assert (first['status'], first['lane']) == ('failed', 'B'), first
+    # The failure is charged to the chosen post, so the patient is not held on it.
+    assert (second['status'], second['lane']) == ('progressed', 'B'), second
+    assert len(read) == 2 and read[0] != read[1]
 
 
 # S1: one patient's unreadable stored state skips only that patient.

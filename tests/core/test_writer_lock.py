@@ -2,6 +2,7 @@
 import errno
 import os
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -294,3 +295,90 @@ def test_lock_won_as_the_intent_appears_is_given_back(tmp_path, monkeypatch):
     assert diagnostic["writer_reason"] == "restart_intent_active"
     with pytest.raises(OSError):
         os.fstat(fd)
+
+
+def _stub_clock():
+    clock, sleeps = [0.0], []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+    return SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep), clock, sleeps
+
+
+def test_poll_keeps_the_shared_interval_and_wins_a_window_that_opens_mid_wait():
+    stub, clock, sleeps = _stub_clock()
+    polls = []
+    fd, waited = writer_lock.poll_run_lock(
+        10.0, clock=stub, acquire=lambda: polls.append(clock[0]) or (7 if clock[0] >= 1.0 else None))
+    assert fd == 7 and waited == pytest.approx(1.0)
+    assert sleeps and all(s == writer_lock.RUN_LOCK_POLL_S for s in sleeps)
+    assert len(polls) == len(sleeps) + 1
+
+
+def test_poll_stops_at_its_cap_its_deadline_or_a_refusing_fence():
+    stub, clock, sleeps = _stub_clock()
+    assert writer_lock.poll_run_lock(1.0, clock=stub, acquire=lambda: None) == (None, 1.0)
+    assert clock[0] == pytest.approx(1.0)
+    # A wait shorter than one interval still tries once more, at its end.
+    del sleeps[:]
+    start, tried = clock[0], []
+    assert writer_lock.poll_run_lock(0.1, clock=stub, acquire=lambda: tried.append(clock[0])) == (None, 0.1)
+    assert sleeps == [0.1] and tried == [start, start + 0.1]
+    before = clock[0]
+    fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: None, deadline=before + 0.5)
+    # The last sleep is cut to end on the deadline.
+    assert fd is None and waited == pytest.approx(0.5) and clock[0] == pytest.approx(before + 0.5)
+    # A refusing fence ends the wait before its first sleep, at any cadence.
+    before = clock[0]
+    assert writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: None, fence=lambda: False) == (None, 0.0)
+    assert clock[0] == before
+    # fence_every_s=0 asks before every sleep.
+    before = clock[0]
+    assert writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: None,
+                                     fence=lambda: False, fence_every_s=0) == (None, 0.0)
+    assert clock[0] == before
+
+
+def test_poll_measures_the_pause_from_the_return_of_a_fence_that_took_time():
+    stub, clock, sleeps = _stub_clock()
+    tried = []
+
+    def fence():
+        clock[0] += 0.15   # the check reads files: it takes time of its own
+        return True
+    fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: tried.append(clock[0]),
+                                           deadline=0.1, fence=fence, fence_every_s=0)
+    # The deadline passed inside the fence: no sleep runs past it, and the lock is tried once more.
+    assert (fd, waited) == (None, 0.0) and sleeps == [] and tried == [0.0, 0.15]
+    del tried[:]
+    clock[0] = 0.0
+    def acquire_at_deadline():
+        tried.append(clock[0])
+        return 7 if clock[0] >= 0.25 else None
+
+    fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=acquire_at_deadline,
+                                           deadline=0.25, fence=fence, fence_every_s=0)
+    # The remaining time caps the sleep, and acquisition can still win at the deadline.
+    assert fd == 7 and waited == pytest.approx(0.1)
+    assert sleeps == [pytest.approx(0.1)] and tried == [0.0, pytest.approx(0.25)]
+
+
+def test_poll_asks_a_costly_fence_at_its_own_cadence():
+    stub, _, sleeps = _stub_clock()
+    asked = []
+
+    def fence():
+        asked.append(len(sleeps))
+        return len(asked) < 3
+    fd, waited = writer_lock.poll_run_lock(60, clock=stub, acquire=lambda: None, fence=fence)
+    # The lock is tried five times a second; the fence before the first sleep and then once a second.
+    assert fd is None and waited == pytest.approx(2.0) and asked == [0, 5, 10]
+
+
+def test_poll_counts_slept_time_so_a_frozen_clock_cannot_extend_the_wait():
+    slept = []
+    frozen = SimpleNamespace(monotonic=lambda: 0.0, sleep=slept.append)
+    assert writer_lock.poll_run_lock(2.0, clock=frozen, acquire=lambda: None) == (None, 2.0)
+    assert len(slept) == 10
+

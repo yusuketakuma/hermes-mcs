@@ -186,10 +186,7 @@ _LOADED_SOURCE_PATHS.update({
     'attachment_inference': str(Path(__file__).resolve().parents[1] / 'attachment_inference.py'),
     'attachment_extraction': str(Path(__file__).resolve().parents[1] / 'attachment_extraction.py'),
     'attachment_inference_checkpoints': str(Path(__file__).resolve().parents[1] / 'attachment_inference_checkpoints.py'),
-    'attachment_inference_contract': str(Path(__file__).resolve().parents[1] / 'attachment_inference_contract.py'),
     'extraction_provenance': str(Path(__file__).with_name('extraction_provenance.py')),
-    'attachment_refactor_witness': str(Path(__file__).resolve().parents[3] / 'resources' / 'inference-contracts'
-                                       / 'attachment-refactor-20261105.json'),
     'attachment_paid_results': str(Path(__file__).resolve().parents[1] / 'attachment_paid_results.py'),
     'original_source_keys': str(Path(__file__).resolve().parents[2] / 'core' / 'original_source_keys.py')})
 

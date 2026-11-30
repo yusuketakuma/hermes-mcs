@@ -619,7 +619,7 @@ def _main() -> int:
                     break
                 try:
                     # Lane 3 serves patient context always, lane 1 only at night (context first,
-                    # extraction when no context is due). The role hold follows it, so that a
+                    # extraction after a pass that completed no unit). The role hold follows it, so that a
                     # daytime lane 1 never hides local patients from the context children.
                     context_lane = context_lane_active()
                     if context_lane and local_role[0] is None:
@@ -696,7 +696,8 @@ def _main() -> int:
                                       file=sys.stderr, flush=True)
                     if context_lane:
                         # lane 3 serves patient context first; it yields to
-                        # semantic/extraction only when nothing is due. A
+                        # semantic/extraction after every pass that completed no
+                        # unit (nothing due, deferred or failed). A
                         # carried result gets its lock attempt first and its
                         # claim lease renewed, so the context units it waits
                         # through cannot outlive the claim.
@@ -712,8 +713,10 @@ def _main() -> int:
                             continue
                         context_refresh = _background_context_refresh(led, context_state, stop)
                         if context_refresh.get("status") != "off":
-                            print(json.dumps({"patient_context": context_refresh, "ts": time.time()},
-                                             ensure_ascii=False), flush=True)
+                            # The same bounded record as a cloud child's pass: fixed codes and
+                            # counts only, so no text a result may carry reaches the log.
+                            print(json.dumps({"patient_context": cloud_backlog._context_pass_observation(
+                                context_refresh), "ts": time.time()}), flush=True)
                         if context_refresh.get("run_lock_lost") == "updated":
                             _settle_carry(led, carry, write=False)
                             return 0

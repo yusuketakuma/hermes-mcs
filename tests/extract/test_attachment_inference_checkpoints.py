@@ -117,7 +117,7 @@ def test_checkpoint_split_and_pending_candidate_stay_bound_and_pending(page_stor
     assert checkpoint['on_split'](0, smaller)
     restored = worker._local_checkpoints(ledger, source, cfg, generation)
     assert restored['splits_in'] == {0: smaller} and restored['chunks_in'] == {}
-    monkeypatch.setattr(worker, '_contract', lambda cfg: 'changed-contract')
+    monkeypatch.setattr(worker.attachment_extraction, 'contract', lambda: 'changed-contract')
     assert worker._local_checkpoints(ledger, source, cfg, generation)['splits_in'] == {}
 
 

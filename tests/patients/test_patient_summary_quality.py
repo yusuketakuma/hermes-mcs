@@ -19,6 +19,7 @@ import patient_context_refresh_sources
 import patient_context_refresh_state
 import time
 import os
+import writer_lock
 import json
 
 import pytest
@@ -306,8 +307,20 @@ def test_quality_answer_checkpoint_is_claimed_idempotent_and_source_fenced(tmp_p
         assert claim is not None
         assert patient_context_quality_receipts._quality_claim(led, 1, identity['input_key'], time.monotonic() + 60, lambda *_: True) is None
         answers = {'c' * 64: {'choice': 'important_missing', 'confidence': 0.95}}
+        state = patient_context_refresh_state
+        with led.db:
+            published = state._replace(led, state.KIND, 1, {}, {'published': True})
+            newest = state._replace(led, state.KIND, 1, {}, {'published': False}, keep=published)
+        with pytest.raises(ValueError, match='patient_summary_quality_source_changed'):
+            patient_context_quality_receipts._quality_store_answers(
+                led, 1, identity, claim, answers, lambda writes=0: writes == 0, 0.8, set())
+        assert not patient_context_quality_receipts._quality_failed(led.db, 1, identity)
         assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
         assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
+        # The failure record alone leaves the published overview kept beside the newer one: the repair
+        # that needs this record may still pass. The unit drops it when it saves `held` or `failed`.
+        assert [row[0] for row in state._overview_rows(led.db, 1)] == [newest, published]
+        assert state._shown_row(led.db, 1)[0] == published
         assert patient_context_quality_receipts._quality_failed(led.db, 1, identity)
         assert patient_context_quality_receipts._quality_failure_allows_remainder(led.db, 1, identity)
         assert not patient_context_quality_receipts._quality_failure_allows_remainder(led.db, 1, {**identity, 'audit_key': '9' * 64})
@@ -333,20 +346,25 @@ def test_quality_acquire_retries_briefly_then_gives_up(monkeypatch):
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', contended)
     monkeypatch.setattr(patient_context_refresh_state.time, 'sleep', lambda s: sleeps.append(s), raising=False)
     fd = patient_context_quality_receipts._acquire(current=lambda: True)
-    assert fd is not None and len(tries) == 3 and sleeps == [1, 1]
+    assert fd is not None and len(tries) == 3 and sleeps == [writer_lock.RUN_LOCK_POLL_S] * 2
     os.close(fd)
 
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: None)
     sleeps.clear()
     assert patient_context_quality_receipts._acquire(current=lambda: True) is None
-    assert len(sleeps) == patient_context_quality_receipts._QUALITY_LOCK_WAIT_S
+    assert sum(sleeps) == pytest.approx(patient_context_quality_receipts._QUALITY_LOCK_WAIT_S)
 
     checks = []
-    def dead():
+    def lost_while_waiting():
         checks.append(1)
-        return False
-    assert patient_context_quality_receipts._acquire(current=dead) is None
-    assert checks == [1] and len(sleeps) == patient_context_quality_receipts._QUALITY_LOCK_WAIT_S + 10
+        return len(checks) < 2
+    sleeps.clear()
+    assert patient_context_quality_receipts._acquire(current=lost_while_waiting) is None
+    # The ownership check is asked at the start and keeps its ten-second cadence while the lock
+    # is tried at the shared interval.
+    assert checks == [1, 1] and sum(sleeps) == pytest.approx(patient_context_quality_receipts._QUALITY_FENCE_EVERY_S)
+    sleeps.clear()
+    assert patient_context_quality_receipts._acquire(current=lambda: False) is None and not sleeps
 
 
 def test_quality_pass_requires_every_source_bound_question(tmp_path, monkeypatch):
@@ -949,7 +967,7 @@ def test_summary_repair_reservation_refusal_keeps_both_allowances_unspent(repair
                             lambda owner, *_args, **_kwargs: 'daily_cap' if owner.db.in_transaction else None)
         elif refusal == 'run_lock':
             limited.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: None)
-            # The production wait sleeps one second per retry; count the retries instead.
+            # The production wait sleeps between retries; add the sleeps up instead.
             limited.setattr(patient_context_refresh_state.time, 'sleep', lambda s: sleeps.append(s), raising=False)
         else:
             led.db.execute("CREATE TRIGGER synthetic_repair_failure AFTER INSERT ON artifacts "
@@ -958,7 +976,8 @@ def test_summary_repair_reservation_refusal_keeps_both_allowances_unspent(repair
             led.db.commit()
         assert run() == ('deferred', None) and not sent
         # run_lock defers only after the whole retry loop, not through the deadline return.
-        assert len(sleeps) == (patient_context_quality_receipts._QUALITY_LOCK_WAIT_S if refusal == 'run_lock' else 0)
+        assert sum(sleeps) == pytest.approx(
+            patient_context_quality_receipts._QUALITY_LOCK_WAIT_S if refusal == 'run_lock' else 0)
         assert not led.db.in_transaction
         assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR, project_id=1)
         assert not led.artifacts('cloud_usage_reserve', project_id=1)

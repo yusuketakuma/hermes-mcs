@@ -47,18 +47,18 @@ def validated_leaf(value, source, piece):
     return leaf
 
 
-def _identity(source, cfg, *, contract):
+def _identity(source, cfg):
     """One OCR occurrence, extraction token and local model: leaves never cross models."""
     return {'schema': SCHEMA, 'source_key': source['source_key'],
-        'source_binding': source['_source_binding'], 'contract': contract(cfg),
+        'source_binding': source['_source_binding'], 'contract': attachment_extraction.contract(),
         'plan': extract_llm.PLAN_VERSION, 'chunk_size': extract_llm._CHUNK_SIZE,
         'model': attachment_extraction.local_model(cfg)}
 
 
-def local_checkpoints(ledger, source, cfg, *, contract, write):
+def local_checkpoints(ledger, source, cfg, *, write):
     """Bind resumable local leaves and split paths to one exact OCR occurrence."""
     size = extract_llm._CHUNK_SIZE
-    identity = _identity(source, cfg, contract=contract)
+    identity = _identity(source, cfg)
     records = {}
     for row in ledger.db.execute("SELECT CASE WHEN typeof(content)='text' AND length(content)<=4194304 "
             "THEN content END FROM artifacts WHERE kind=? AND project_id=? AND artifact_id>? "

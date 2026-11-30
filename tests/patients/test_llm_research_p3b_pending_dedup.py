@@ -96,8 +96,10 @@ def test_source_edit_during_selection_is_rejected(runtime, monkeypatch, lane):
     assert step(runtime)['status'] == 'progressed'
 
 
-def test_result_reports_scan_size(runtime):
+def test_result_reports_scan_size(runtime, monkeypatch):
     led, _, _ = runtime
+    # The fair turn's scan: without the worker's run on the patient it progressed.
+    monkeypatch.setattr(context_refresh, 'CONTINUE_UNITS', 1)
     posted_at = '2026-09-19T00:00:00+09:00'
     seed_three(led, posted_at=posted_at)
     result = step(runtime)

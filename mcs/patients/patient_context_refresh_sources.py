@@ -30,28 +30,60 @@ def _source_scope(value):
     return tuple(value)
 
 
-def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None):
+def _read_sources(db, pid, cfg):
+    """Read a patient's scope and shallow source rows once, for the snapshots of one observation.
+
+    The read carries the stamp of the committed state it saw; ``_snapshot`` reuses it only while
+    the same connection still sees that state."""
+    stamp = context_queries._message_read_stamp(db)
+    scope = context_queries.patient_context_scope(db, pid)
+    sources = []
+    if scope:
+        for source in context_queries.patient_context_sources(db, pid, hydrate=False, cfg=cfg):
+            _scan_check(db)
+            sources.append(source)
+    return {"db": db, "pid": pid, "cfg": cfg, "stamp": stamp, "scope": scope, "sources": sources}
+
+
+def _reusable_read(db, pid, cfg, hydrate, read):
+    """Whether ``read`` is this connection's shallow read of the patient under the same config
+    and committed state. A recorded observation reads for itself: its witness must see each query."""
+    return (read is not None and not hydrate and read["db"] is db and read["pid"] == pid and read["cfg"] is cfg
+            and getattr(db, "read_witness", None) is None
+            and context_queries._message_read_stamp(db) == read["stamp"])
+
+
+def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None):
+    """Read the patient's sources and sign the selected ones with their dependencies.
+
+    ``read`` (``_read_sources``) replaces the scope and source queries when it is still current;
+    each snapshot gets its own copy of the rows."""
     source_keys = _source_scope(source_keys)
     owns_read = not db.in_transaction
     if owns_read:
         db.execute("BEGIN")
     try:
-        scope = context_queries.patient_context_scope(db, pid)
-        sources = []
-        if scope:
-            for source in context_queries.patient_context_sources(db, pid, hydrate=hydrate, cfg=cfg):
-                _scan_check(db)
-                sources.append(source)
+        if _reusable_read(db, pid, cfg, hydrate, read):
+            scope = dict(read["scope"]) if read["scope"] else read["scope"]
+            sources = [dict(source) for source in read["sources"]]
+        else:
+            scope = context_queries.patient_context_scope(db, pid)
+            sources = []
+            if scope:
+                for source in context_queries.patient_context_sources(db, pid, hydrate=hydrate, cfg=cfg):
+                    _scan_check(db)
+                    sources.append(source)
         observed_count = len(sources)
         if source_keys is not None:
             selected = set(source_keys)
             sources = [source for source in sources if context_plan.source_key(source) in selected]
+        if cutoff is not None:
+            sources = [source for source in sources if (source.get("first_seen") or 0) <= cutoff]
         signed = []
         for source in sources:
             _scan_check(db)
-            if cutoff is None or (source.get("first_seen") or 0) <= cutoff:
-                signed.append((context_plan.source_key(source), context_plan.source_signature(source),
-                               bool(source.get("historical"))))
+            signed.append((context_plan.source_key(source), context_plan.source_signature(source),
+                           bool(source.get("historical"))))
         route = patient_context_refresh_state._route(cfg, pid) if route is None else route
         contract, summary_contract = route["contract"], patient_context_refresh_state._summary_contract()
         dependencies = dependency_loss.read(db, pid, **({'source_keys': source_keys} if source_keys is not None else {}))
@@ -78,10 +110,13 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
                 "acquisition": acquisition, "attachment_coverage": attachment_coverage,
                 "scan_source_sig": scan_source_sig,
                 "source_sig": patient_context_refresh_state._digest([scan_source_sig, summary_contract])}
+        if cutoff is not None:
+            result['publication_cutoff'] = cutoff
         if source_keys is not None:
-            result.update(source_scope=list(source_keys), source_coverage={
-                'included': len(sources), 'observed': observed_count,
-                'unreflected': observed_count - len(sources), 'acquisition_complete': acquisition['complete']})
+            result['source_scope'] = list(source_keys)
+        if source_keys is not None or cutoff is not None:
+            result['source_coverage'] = {'included': len(sources), 'observed': observed_count,
+                'unreflected': observed_count - len(sources), 'acquisition_complete': acquisition['complete']}
         return result
     finally:
         if owns_read:
@@ -338,12 +373,12 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             scan.update(complete=False, audited=False, cursor=0)
             if any(span is None for span in ranges.get(key, [])):
                 scan.update(held=True, failure="patient_context_chunk_proof_invalid")
-        # A negative judgement on these chunks stands until an audit of them passes: a released
+        # A negative judgement on these chunks stands until an audit of them is verified: a released
         # hold or a changed assessment only lets the audit run again. A row that lane C has not
         # rewritten since the marker existed has no marker key and is read by its stored state.
         refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
-                   else scan.get("quality_state") in ("held", "failed"))
-        if scan.get("quality_state") in ("held", "failed", "unknown"):
+                   else patient_context_refresh_state.quality_refused(scan.get("quality_state")))
+        if patient_context_refresh_state.quality_unsettled(scan.get("quality_state")):
             scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
                 _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
                                           unknown=scan["quality_state"] == "unknown"))
@@ -366,7 +401,8 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             # A negative receipt commits before lane C saves its next scan row, and that row
             # may never be saved. Check the selected facts, so an adopted repair has its own
             # verdict, under any assessment: the one that refused them may have changed since.
-            # A verified audit or skip above has already read the same receipts.
+            # An audit or skip verified above under the current assessment takes precedence over a
+            # refusal saved under another one.
             captured = None
             if assessment is not None:
                 try:
@@ -410,7 +446,7 @@ def _scan_usable(scan):
     A refusal (``_quality_block``) is settled only by an audit of the same chunks that passes."""
     return bool(scan.get("complete") and not scan.get("failure") and not scan.get("held")
                 and not scan.get("_quality_block")
-                and (_scan_ready(scan) or scan.get("quality_state") not in ("held", "failed", "unknown")))
+                and (_scan_ready(scan) or not patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))))
 
 
 def _scan_facts_sig(sources, scans):
@@ -703,11 +739,11 @@ def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_cont
                 raw_occurrences])}
 
 
-def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, display_projection, *, route=None, read_proof=None, source_keys=None):
+def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, display_projection, *, route=None, read_proof=None, source_keys=None, cutoff=None):
     """Read and validate quality inputs within an already-open SQLite snapshot."""
     if not db.in_transaction:
         raise RuntimeError("patient_summary_snapshot_required")
-    snapshot = _snapshot(db, pid, cfg, hydrate=True, route=route, source_keys=source_keys)
+    snapshot = _snapshot(db, pid, cfg, hydrate=True, route=route, source_keys=source_keys, cutoff=cutoff)
     scope = snapshot.get("scope") or {}
     if (patient_context_refresh_state._out_of_scope(snapshot) or scope.get("is_archived")
             or source_keys is None and not snapshot["acquisition"]["complete"]

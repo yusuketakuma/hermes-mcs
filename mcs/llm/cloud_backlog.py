@@ -723,19 +723,6 @@ def _note_provider(seen, settings):
 _SEMANTIC_LOCK_TRY_S = 30.0
 
 
-def _poll_run_lock(writer_lock, seconds, fence):
-    """Poll the run lock for up to ``seconds``; None once it expires or ``fence`` fails."""
-    until = time.monotonic() + seconds
-    while True:
-        fd = writer_lock.acquire_run_lock()
-        if fd is not None:
-            return fd
-        remaining = until - time.monotonic()
-        if remaining <= 0 or not fence():
-            return None
-        time.sleep(min(writer_lock.RUN_LOCK_POLL_S, remaining))
-
-
 def worker(parent, *, index=None, context_only=False):
     """Alternate guarded cloud extraction and semantic jobs with an independent ledger."""
     global _parent
@@ -903,8 +890,11 @@ def worker(parent, *, index=None, context_only=False):
                         if result.get("updated"):
                             allow_exit_settle = False
                     else:
-                        lock = _poll_run_lock(writer_lock, _SEMANTIC_LOCK_TRY_S, lambda: (
-                            os.getppid() == parent and writer_lock.updater_state() == initial))
+                        # The deadline bounds the elapsed time: the fence reads files before every sleep.
+                        lock, _ = writer_lock.poll_run_lock(
+                            _SEMANTIC_LOCK_TRY_S, clock=time,
+                            deadline=time.monotonic() + _SEMANTIC_LOCK_TRY_S, fence_every_s=0,
+                            fence=lambda: os.getppid() == parent and writer_lock.updater_state() == initial)
                         if lock is None:
                             # Give a brief lock contention time to clear, but
                             # do not indefinitely starve the extract turn.
@@ -1068,6 +1058,9 @@ def _bounded_pass_code(value):
             and len(value) <= 80)
 
 
+_PASS_MS_LIMIT = 900000
+
+
 def _context_pass_observation(result):
     """Report bounded context progress and fixed reasons without source or exception values."""
     status = result.get("status")
@@ -1085,7 +1078,11 @@ def _context_pass_observation(result):
         record["reason"] = base if base in _CONTEXT_PASS_REASONS or (
                 record["status"] in ("failed", "error") and _bounded_pass_code(base)) \
             else "unclassified"
-    for key, limit in (("done", 1), ("scanned", 8), ("scan_ms", 900000)):
+    # Where a pass spent its time: the selection scan, the work from the selection to the save
+    # stage (preparation, inference, validation, quality step) and the save under the run lock.
+    # ``continued``: the unit's patient is the one this worker stayed with, not the fair turn's.
+    for key, limit in (("done", 1), ("scanned", 8), ("continued", 1), ("scan_ms", _PASS_MS_LIMIT),
+                       ("work_ms", _PASS_MS_LIMIT), ("save_ms", _PASS_MS_LIMIT)):
         value = result.get(key)
         if type(value) is int and 0 <= value <= limit:
             record[key] = value
@@ -1134,11 +1131,10 @@ def _context_pass_observation(result):
     # waiting additions (quota-fail double count or two single-count scopes),
     # and at most 2 pending reads per candidate; at most one skip per candidate.
     # A patient busy with another worker counts once per candidate; patients
-    # of the other worker role have their own budget of 64 per pass. These are
-    # a child's bounds: only a local lane's takeover passes over patients that
-    # wait for a child (up to 64 more ``waiting``), and its passes are not
-    # recorded here.
-    for key, limit in (("waiting", 16), ("scan_reads", 16), ("scan_interrupts", 1),
+    # of the other worker role have their own budget of 64 per pass. A local
+    # lane's takeover also passes over patients that wait for a child: up to 64
+    # of them per pass, each counted in ``waiting`` too.
+    for key, limit in (("waiting", 80), ("wait_cloud_worker", 64), ("scan_reads", 16), ("scan_interrupts", 1),
                        ("skip_patient_invalid", 8), ("unverified_records", 1 << 20),
                        ("wait_no_eligible_sources", 8), ("wait_no_due_lane", 16),
                        ("wait_generation_quota", 8), ("wait_readiness_unverified", 16),
@@ -1168,11 +1164,13 @@ def _context_retry_delay(result):
     base, _, code = reason.partition(":") if type(reason) is str else ("", "", "")
     if base == "patient_context_cloud_deferred":
         return deferral_delay(reason)
-    if reason in ("patient_context_scan_incomplete", "patient_context_waiting") and result.get("covered") is False and not result.get("scan_interrupts"):
+    if (reason in ("patient_context_scan_incomplete", "patient_context_waiting")
+            and result.get("covered") is False and not result.get("scan_interrupts")):
         return 5  # The next page may still contain a due patient.
-    if reason in ("patient_context_waiting", "patient_context_scan_incomplete", "patient_context_cloud_budget", "patient_context_other_role",
-                  "patient_context_nothing_due"):
-        # Every patient the pass reached is served by the other worker role, or none was due.
+    if reason in ("patient_context_waiting", "patient_context_scan_incomplete", "patient_context_cloud_budget",
+                  "patient_context_other_role", "patient_context_nothing_due"):
+        # Nothing startable now: an interrupted scan, a covered scan whose patients all wait, a spent
+        # cloud budget, every reached patient served by the other worker role, or nothing due.
         return 60
     return 5
 
@@ -1218,10 +1216,13 @@ def _context_worker(ledger, initial, index):
                 if role is None:
                     # A hold that failed is retried on every pass, so a live child never stays hidden.
                     role = hold_role(HOME, ROLE_CLOUD)
+                pass_started = time.monotonic()
                 with writer_lock.capture_writer_refusal() as diagnostic:
                     result = extract_llm_resident._background_context_refresh(
                         ledger, initial, cloud_worker=True)
                 record = _context_pass_observation(result)
+                # The whole pass as this child saw it, the time outside the unit included.
+                record["pass_ms"] = min(_PASS_MS_LIMIT, int((time.monotonic() - pass_started) * 1000))
                 if diagnostic["writer_reason"] != "writer_refusal_unclassified":
                     record.update(writer_reason=diagnostic["writer_reason"], writer_stage=diagnostic["writer_stage"])
                 _event("patient_context_pass", **record)

@@ -197,6 +197,49 @@ def test_reset_keeps_scan_facts_the_selection_did_not_publish(built, tmp_path):
     assert expected <= _reset_now(ledger, clock, cfg, tmp_path)[1]
 
 
+def test_reset_keeps_the_facts_of_the_overview_still_shown(built, tmp_path):
+    """A published overview kept beside a newer one that waits for its quality check is what the reader saw."""
+    ledger, clock, cfg, _ = built
+    expected = _published_keys(ledger)
+    assert expected
+    shown_id, doc, meta = state._shown_row(ledger.db, 1)
+    assert meta["published"] is True
+    with ledger.db:   # a newer overview that selected none of those facts and is not published yet
+        state._replace(ledger, state.KIND, 1, {**doc, "facts": [], "summary": []},
+                       {**meta, "published": False}, keep=shown_id)
+        for row in ledger.artifacts(state.SCAN, project_id=1):   # and no scan facts to fall back on
+            scan = json.loads(row["content"])
+            scan["complete"] = False
+            ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                              (json.dumps(scan), row["artifact_id"]))
+    assert len(state._overview_rows(ledger.db, 1)) == 2
+    assert expected <= _reset_now(ledger, clock, cfg, tmp_path)[1]
+
+
+def test_reset_reads_the_configured_route_beside_a_kept_overview(built, tmp_path, monkeypatch):
+    """A kept overview is pinned to the route it was published on; the scans made since are on the
+    configured one, which the newer overview reads. Both are what the reset must not call new."""
+    ledger, clock, cfg, _ = built
+    expected = _published_keys(ledger)
+    assert expected
+    shown_id, doc, meta = state._shown_row(ledger.db, 1)
+    emptied = {**doc, "facts": [], "summary": []}
+    with ledger.db:   # neither overview row selected the scanned facts
+        state._replace(ledger, state.KIND, 1, emptied, {**meta, "published": False}, keep=shown_id)
+        ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(emptied), shown_id))
+    off = _disabled(cfg)
+    configured = state._route(off, 1)
+    switched = {**configured, "provider": {"synthetic": "the provider before the switch"}}
+    monkeypatch.setattr(readiness, "_publication_route", lambda cfg, meta: switched)
+    import patient_context_view as view
+    metas = [row[2] for row in state._overview_rows(ledger.db, 1)]
+    assert [meta["published"] for meta in metas] == [False, True]
+    assert reset._scan_fact_keys(ledger.db, 1, off, view.reset_fact_key, metas[1:]) == (set(), False), \
+        "the pinned route alone reads none of the scans of the configured route"
+    assert expected <= reset._scan_fact_keys(ledger.db, 1, off, view.reset_fact_key, metas)[0]
+    assert expected <= _reset_now(ledger, clock, cfg, tmp_path)[1]
+
+
 def test_reset_keeps_the_facts_of_an_unpublished_context(built, tmp_path):
     ledger, clock, cfg, _ = built
     expected = _published_keys(ledger)
@@ -224,7 +267,8 @@ def test_reset_keeps_scan_facts_for_a_karte_only_patient_without_a_context(built
                           (state.KIND, state.LEGACY_KIND))
     for _ in range(5):
         step(clock_runtime(ledger, clock), cfg=cfg, local_admit=lambda: False)
-        expected = reset._scan_fact_keys(ledger.db, 1, _disabled(cfg), view.reset_fact_key, {})
+        expected, unreadable = reset._scan_fact_keys(ledger.db, 1, _disabled(cfg), view.reset_fact_key, [{}])
+        assert not unreadable
         if expected:
             break
     assert expected, "the completed synthetic karte scan is readable"

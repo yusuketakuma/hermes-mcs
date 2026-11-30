@@ -24,7 +24,7 @@ def inference_coverage(db, pid, cfg):
         return _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)
 
 
-def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, route, *, read_proof=None):
+def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, route, *, read_proof=None, cutoff=None):
     identity = captured['identity']
     rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
         "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.input_key') END=? "
@@ -54,7 +54,7 @@ def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, r
     original_summary = [{'text': context_selection.summary_text(by_id[fid]), 'fact_ids': [fid]} for fid in ids]
     original = patient_context_refresh_sources._quality_capture(db, pid, cfg, proof.get('workday_id') or proof.get('night_id'), original_summary, assessment,
                                 doc['temporal_view'], route=route, read_proof=read_proof,
-                                source_keys=meta.get('source_scope'))['identity']
+                                source_keys=meta.get('source_scope'), cutoff=cutoff)['identity']
     if not patient_context_quality_receipts._quality_failed(db, pid, original):
         return False
     selected, failures, missing, rejected = set(ids), [], set(), set()
@@ -89,7 +89,7 @@ def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, r
     return True
 
 
-def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None):
+def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cutoff=None):
     """Revalidate a cloud summary's receipt and current promotion boundary."""
     import semantic_policy
     import semantic_runtime
@@ -104,12 +104,12 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None):
         if owns_read:
             db.execute("BEGIN")
         try:
-            latest, latest_meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-            if latest != doc or latest_meta != meta:
+            shown, shown_meta = patient_context_refresh_state._shown(db, pid)
+            if shown != doc or shown_meta != meta:
                 return False
             patient_context_quality_receipts._quality_integrity(db, pid)
             captured = patient_context_refresh_sources._quality_capture(db, pid, cfg, meta.get("workday_id") or meta.get("night_id"), doc.get("summary"), assessment,
-                                        doc.get("temporal_view"), route=route, read_proof=read_proof, source_keys=meta.get('source_scope'))
+                                        doc.get("temporal_view"), route=route, read_proof=read_proof, source_keys=meta.get('source_scope'), cutoff=cutoff)
             if not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg, captured["sources"]):
                 return False
             identity = captured["identity"]
@@ -117,7 +117,7 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None):
                     or semantic_runtime.patient_summary_request_problem(db, pid, identity, identity["fact_ids"])
                     or patient_context_quality_receipts._quality_failed(db, pid, identity)
                     or not _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, route,
-                                                       read_proof=read_proof)):
+                                                       read_proof=read_proof, cutoff=cutoff)):
                 return False
             selected = {row["fact_ids"][0] for row in doc["summary"]}
             if meta.get("quality_audit_status") == "SKIPPED":
@@ -143,6 +143,20 @@ def _needs_cloud_scan(scan, cloud_scan):
     """Keep verified local fallback eligibility identical for scheduling and progress."""
     return (cloud_scan and not scan.get('_provider_contract')
             and scan.get('_source_meta', {}).get('local_fallback') is not True)
+
+
+def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
+    """Recover a whole-patient publication's cohort only if its original signature still verifies."""
+    cutoff = doc.get('as_of')
+    if (meta.get('published') is not True or meta.get('source_scope') is not None
+            or snapshot.get('source_scope') is not None or 'publication_cutoff' in snapshot
+            or meta.get('source_sig') == snapshot['source_sig']
+            or type(cutoff) not in (int, float) or not math.isfinite(cutoff)
+            or not any((s.get('first_seen') or 0) > cutoff for s in snapshot['sources'])):
+        return None
+    prior = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False,
+        route=snapshot['route'], cutoff=cutoff)
+    return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
 def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None):
@@ -173,7 +187,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             if not audited and not skipped:
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
-    doc, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
+    doc, meta = patient_context_refresh_state._shown(db, pid)
     progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
     source_keys = snapshot.get('source_scope')
     publication = None
@@ -188,15 +203,25 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                 proof_for=proof_for)
         except (ValueError, TypeError):
             pass
+    else:
+        try:
+            prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot)
+            if prior is not None:
+                publication = _inference_coverage(db, pid, cfg, prior,
+                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for)
+        except (ValueError, TypeError):
+            pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots)
     current = (meta.get("summary_checked") is True and meta.get("source_sig") == snapshot["source_sig"]
                and patient_context_refresh_state.route_accepts(snapshot["route"], meta)
                and (source_keys is None or len(sources) == len(source_keys))
-               and _scans_unchanged(db, pid, meta, sources, scans, source_keys)
+               and _scans_unchanged(db, pid, meta, sources, scans,
+                    [context_plan.source_key(s) for s in sources] if "publication_cutoff" in snapshot else source_keys)
                and patient_context_refresh_sources._summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in sources},
                                   allow_historical=bool(meta.get("quality_audit_key")))
                and (not patient_context_quality_receipts._summary_quality_required(db, pid, snapshot)
-                    or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof)))
+                    or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
+                        cutoff=snapshot.get("publication_cutoff"))))
     if publication is not None:
         current = publication['summary']['current']
     scope = snapshot.get("scope") or {}
@@ -323,7 +348,7 @@ def context_view_read(db, pid, *, cfg=None):
 
 def _context_view_input(db, pid, *, cfg, proof_for):
     """Read published source-current prose; additions are shown as unreflected."""
-    doc, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    doc, meta = patient_context_refresh_state._shown(db, pid)
     if not doc or meta.get("published") is not True:
         return None
     if cfg is not None and not all(patient_context_refresh_state.options(cfg).values()):
@@ -340,7 +365,12 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     except (ValueError, TypeError):
         return None
     if current["source_sig"] != meta.get("source_sig"):
-        return None
+        try:
+            current = _legacy_publication_snapshot(db, pid, cfg or {}, doc, meta, current)
+        except (ValueError, TypeError):
+            return None
+        if current is None:
+            return None
     # The pinned publication route can differ from the runtime route.
     proof = proof_for(current, cfg or {})
     if not _inference_coverage(db, pid, cfg or {}, current, read_proof=proof, proof_for=proof_for)["publication_eligible"]:
@@ -452,7 +482,7 @@ def _cloud_serves_every_patient(ledger, cfg):
     return row is not None and _cloud_scan_for(ledger, cfg)(row[0])
 
 
-def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots):
+def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=None):
     """Compare one source cohort without changing the observer's whole snapshot."""
     recorded_scope = patient_context_refresh_sources._source_scope(record.get('source_scope'))
     selected_scope = patient_context_refresh_sources._source_scope(snapshot.get('source_scope'))
@@ -470,17 +500,23 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots):
     # have to match; a hash-format change alone never re-arms the same retry.
     if recorded_scope not in snapshots:
         snapshots[recorded_scope] = patient_context_refresh_sources._snapshot(
-            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope)
+            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope, read=read)
     bound = snapshots[recorded_scope]
     return (tuple(context_plan.source_key(source) for source in bound['sources']) == keys
             and record.get('source_sig') == bound['source_sig'])
 
 
-def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None, observed_out=None):
-    snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=route, source_keys=source_keys)
+def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
+             observed_out=None, read=None):
+    """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
+
+    ``read`` is the caller's source read of this observation (``_read_sources``), reused by
+    every snapshot made here."""
+    snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=route,
+                                                         source_keys=source_keys, read=read)
     snapshots = {patient_context_refresh_sources._source_scope(snapshot.get('source_scope')): snapshot}
     progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
-    if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots):
+    if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read):
         progress = {**progress, "attempts": 0, "next_try": 0, "failure": None, "held": False,
                     "quality_state": None}
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
@@ -531,7 +567,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         # Planning may conservatively recheck an unchanged PASS after config edits;
         # execution still validates policy and reuses receipts before any request.
         quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._digest([cfg, patient_context_refresh_state._quality_assessment_code()])
-    summary_needed = (not old or not _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots)
+    summary_needed = (not old or not _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read)
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or not patient_context_refresh_state.route_accepts(snapshot["route"], meta)
                     or meta.get("publication_requested", meta.get("published")) != patient_context_refresh_state.options(cfg)["publication"]

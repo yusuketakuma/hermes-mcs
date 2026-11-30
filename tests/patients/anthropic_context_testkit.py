@@ -307,7 +307,9 @@ def source_repair(runtime, cloud, monkeypatch):
             options = question['criteria']
             if target['id'] == 'source_coverage':
                 texts = {fact['text'] for fact in target['candidate_facts']}
-                choice = 'complete' if {_REPAIR_HOME, _REPAIR_BED} <= texts else 'missing'
+                # ``qa_pass`` stands for a judgement that accepts the facts it refused before.
+                choice = ('complete' if control.get('qa_pass') or {_REPAIR_HOME, _REPAIR_BED} <= texts
+                          else 'missing')
             else:
                 choice = 'supports' if 'supports' in options else 'omission_ok'
             if target['id'] == 'source_coverage' and qa_fault == 'ambiguous':

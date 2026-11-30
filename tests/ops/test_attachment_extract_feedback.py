@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from adapters.common import envelopes, human_commands
+import attachment_extraction
 import attachment_feedback
 import attachment_inference as worker
 from anthropic_client import AnthropicClient
@@ -162,10 +163,10 @@ def test_no_feedback_does_not_change_contract_or_unrelated_page(page_store):
     assert run(ledger, cfg, 'local')['done'] == 1
     source = original_source_keys.source(ledger.db, 1, key)
     before = copy.deepcopy(worker.current(ledger.db, 1, key, cfg=cfg))
-    contract = worker._contract(cfg)
+    contract = attachment_extraction.contract()
     ledger.artifact_add(attachment_feedback.KIND, '{}', project_id=1, message_id=1,
         meta={'source_key': key[:-1] + '2', 'source_binding': source['_source_binding']})
-    assert worker._contract(cfg) == contract
+    assert attachment_extraction.contract() == contract
     assert worker.current(ledger.db, 1, key, cfg=cfg) == before
     assert not ledger.artifacts('extract_feedback_v1')
     stored = json.loads(ledger.artifacts(worker.KIND)[-1]['content'])

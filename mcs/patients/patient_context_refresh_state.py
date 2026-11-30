@@ -8,6 +8,7 @@ import math
 import re
 import time as time
 from error_codes import KNOWN_ERROR_CODES
+import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
 import local_llm
 import cloud_inference
@@ -113,6 +114,19 @@ _SUMMARY_CODE = _generation_code("summary", SUMMARY_GENERATION)
 
 
 COMMIT_MARGIN = cloud_inference.COMMIT_MARGIN
+RUN_LOCK_WAIT_S = 60
+
+
+def wait_run_lock(*, deadline=None, fence=None, fence_every_s=1.0):
+    """Wait up to ``RUN_LOCK_WAIT_S`` for the run lock; returns ``(fd, waited)``.
+
+    The tick and lane 2 hold the lock for minutes, so one try almost always
+    loses. ``deadline`` is the unit deadline: the wait stops ``COMMIT_MARGIN``
+    before it. The lock entry and the clock are this module's, which tests replace."""
+    return writer_lock.poll_run_lock(
+        RUN_LOCK_WAIT_S, acquire=lambda: acquire_run_lock(), clock=time,
+        deadline=None if deadline is None else deadline - COMMIT_MARGIN,
+        fence=fence, fence_every_s=fence_every_s)
 
 
 _quality_kind = context_artifacts.quality_kind
@@ -120,6 +134,27 @@ _quality_kind = context_artifacts.quality_kind
 
 def _quality_expected(identity, fid, selected):
     return quality_identity.patient_quality_expected(identity, fid, selected)
+
+
+# The outcome of a quality step that did not pass is kept as ``quality_state``: on the source's
+# scan row for an audit (lane C) and on the patient's progress row for the overview (lane A).
+# It is the deferral reason without the prefix of its purpose.
+SOURCE_QUALITY, SUMMARY_QUALITY = "source_quality_", "summary_quality_"
+
+
+def quality_state(reason, prefix):
+    """The quality state a deferral ``reason`` of one purpose (``prefix``) stands for, else None."""
+    return reason[len(prefix):] if reason and reason.startswith(prefix) else None
+
+
+def quality_refused(state):
+    """The quality step judged against the material: held or failed."""
+    return state in ("held", "failed")
+
+
+def quality_unsettled(state):
+    """A quality state that keeps the material out of use until an audit settles it: refused, or unknown."""
+    return state in ("held", "failed", "unknown")
 
 
 class Deferred(Exception):
@@ -243,6 +278,43 @@ def _latest(db, kind, pid, mid=None):
     return (loads_dict(row[0]) or {}, loads_dict(row[1]) or {}) if row else ({}, {})
 
 
+def _overview_rows(db, pid):
+    """The patient's newest overview rows, newest first, as ``(artifact_id, content, meta)``: at most the
+    newest one and the published one kept beside it."""
+    rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? "
+                      "AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+                      + " ORDER BY artifact_id DESC LIMIT 2", (KIND, LEGACY_KIND, pid)).fetchall()
+    return [(row[0], loads_dict(row[1]) or {}, loads_dict(row[2]) or {}) for row in rows]
+
+
+def _shown_row(db, pid):
+    """The overview the display reads, as ``(artifact_id, content, meta)``.
+
+    It is the newest row, or, while that row is not published, the published row kept beside it
+    (``_replace(keep=...)``). The display's own checks decide whether it is shown; with no row
+    the id is None."""
+    rows = _overview_rows(db, pid)
+    if not rows:
+        return None, {}, {}
+    return next((row for row in rows if row[2].get("published") is True), rows[0])
+
+
+def _shown(db, pid):
+    """The overview the display reads (``_shown_row``), as ``(content, meta)``."""
+    return _shown_row(db, pid)[1:]
+
+
+def _drop_kept_tx(db, pid):
+    """Delete the published overview kept beside a newer one that is not published; returns whether one was."""
+    if not db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    rows = _overview_rows(db, pid)
+    if len(rows) < 2 or rows[0][2].get("published") is True or rows[1][2].get("published") is not True:
+        return False
+    db.execute("DELETE FROM artifacts WHERE artifact_id=?", (rows[1][0],))
+    return True
+
+
 def _published_version(db, pid):
     """Newest context/progress row of this patient: the selection-time
     inputs are stale once it moves."""
@@ -281,19 +353,20 @@ def _stored_unit_key(meta, chunk_span):
                      _local_producer(meta), meta["source_occurrence"])
 
 
-def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None):
+def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
+    """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
     meta = _artifact_meta(kind, meta, mid)
     mid = None if kind in (SCAN, CHUNK) and mid == 0 else mid
     kinds = (kind, LEGACY_KIND) if kind == KIND else (kind,)
     # Keep previous inference generations and distinct original karte records.
-    deleted = ledger.db.execute("DELETE FROM artifacts WHERE kind IN ("
+    deleted = ledger.db.execute("DELETE FROM artifacts WHERE artifact_id IS NOT ? AND kind IN ("
                       + ",".join("?" for _ in kinds) + ") AND project_id=? AND message_id IS ? AND "
                       + current_meta_pred("meta", target=CURRENT_VERSION)
                       + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ?"
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.backend_slot') END=?" if kind == SCAN else "")
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.chunk_key') END=?" if kind == CHUNK else ""),
-                      (*kinds, pid, mid, meta.get("source_key"), *([meta['backend_slot']] if kind == SCAN else []),
+                      (keep, *kinds, pid, mid, meta.get("source_key"), *([meta['backend_slot']] if kind == SCAN else []),
                        *([meta["chunk_key"]] if kind == CHUNK else [])))
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)

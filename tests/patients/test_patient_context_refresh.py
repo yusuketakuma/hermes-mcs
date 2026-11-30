@@ -43,7 +43,9 @@ def runtime(tmp_path, monkeypatch):
     led = _ledger(tmp_path)
     clock = SimpleNamespace(wall=stamp('2026-10-17T23:00:00'), mono=1000)
     monkeypatch.setattr(patient_context_refresh_state, 'time', SimpleNamespace(
-        time=lambda: clock.wall, monotonic=lambda: clock.mono))
+        time=lambda: clock.wall, monotonic=lambda: clock.mono,
+        # A wait for a lock takes no time here: a test that measures one replaces this.
+        sleep=lambda seconds: None))
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic'))
     monkeypatch.setattr(context_refresh.local_llm, 'admission_enabled', lambda: True)
@@ -225,8 +227,10 @@ def _prepare_summary(runtime, *, cfg=CFG):
 
 @pytest.mark.parametrize('offsets', [(0, 0, 0), (0, -1, -2)])
 @pytest.mark.parametrize('new_arrivals', [False, True])
-def test_worker_rotates_ready_patients_despite_clock_and_new_arrivals(runtime, offsets, new_arrivals):
+def test_worker_rotates_ready_patients_despite_clock_and_new_arrivals(runtime, offsets, new_arrivals, monkeypatch):
     led, clock, _ = runtime
+    # The fair turn alone: a worker's bounded run on the patient it progressed is tested with the roles.
+    monkeypatch.setattr(context_refresh, 'CONTINUE_UNITS', 1)
     posted_at = '2026-09-19T00:00:00+09:00'
     for pid in (1, 2, 3):
         seed(led, mid=pid, pid=pid, posted_at=posted_at)
@@ -1342,7 +1346,8 @@ def test_finished_inference_waits_briefly_for_the_run_lock(runtime, monkeypatch)
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: None)
     before = clock.mono
     assert step(runtime)['status'] == 'deferred'
-    assert clock.mono - before <= 61 and document(led, pid=2) is None
+    # (the test clock adds up the short sleeps as floats)
+    assert clock.mono - before <= 61 + 1e-6 and document(led, pid=2) is None
 
 
 PROSE = '本日訪問しました。合成の記録として、ご本人は落ち着いて過ごされていました。' * 60
