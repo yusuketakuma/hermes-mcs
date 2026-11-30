@@ -269,9 +269,13 @@ def native_launchd_drain(labels, *, uid, runtime_generation, boot_id,
         return int(m.group(1)) if m else None
 
     def agent_absent(label):
-        # 113(未検出)のみが不在の証拠 — timeout等はFalse=未証明
-        return _run(['launchctl', 'print',
-                     f'gui/{uid}/{label}']).returncode == 113
+        # 113のみ不在、0のみloadedの証拠。timeout等はNone=照合不能。
+        rc = _run(['launchctl', 'print', f'gui/{uid}/{label}']).returncode
+        if rc == 113:
+            return True
+        if rc == 0:
+            return False
+        return None
 
     def bootout(label):
         r = _run(['launchctl', 'bootout', f'gui/{uid}/{label}'])
@@ -348,6 +352,8 @@ def native_restart_same_version(drain, *, agents_dir, run=None):
                 absent = drain._agent_absent(label)
             except Exception as e:
                 raise ServiceError('SERVICE_RESTART') from e
+            if absent is None:
+                raise ServiceError('SERVICE_RESTART')
             if absent is not True:
                 continue
             if launchd_bootstrap(label, plist, _run) is not None:

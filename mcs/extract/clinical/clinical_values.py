@@ -1063,9 +1063,8 @@ _VITAL_LABELS = {
 # Forward window: only units that sit right after the number. A label
 # word after it (P72 SpO2…) names the NEXT reading, not this one.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
-# Explicit clinical findings whose counts are not measurements. They are
-# labels too: without them a nearby count would pass as an unlabelled vital.
-_NON_MEASURE_LABELS = {"non_measure": re.compile(r"不整脈")}
+# Explicit clinical findings whose counts are not measurements.
+_NON_MEASURE_LABEL = re.compile(r"不整脈")
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
                 "sbp": "bp", "dbp": "bp", "spo2": "spo2", "bs": "bs"}
 _VITAL_WIN_BACK = 14
@@ -1080,7 +1079,7 @@ def _nearest_vital_label(body: str, s: int, e: int):
     # search the window inside the body, not a slice of it: a slice cuts
     # 'BP' to a bare 'P' whose look-behind can no longer see the 'B'
     start = max(0, s - _VITAL_WIN_BACK)
-    for cls, rx in {**_VITAL_LABELS, **_NON_MEASURE_LABELS}.items():
+    for cls, rx in _VITAL_LABELS.items():
         m_end = None
         for m in rx.finditer(body, start, s):
             m_end = m.end()
@@ -1241,10 +1240,29 @@ def grounded_vitals(body: str | None, vit: dict,
             note(f"vitals.{k}={val:g} は本文では本人以外・条件付き・予定・過去の記述です")
             continue
         kcls = _VITAL_CLASS[k]
+        # A count nearest to a clinical finding (不整脈は20回) is not a
+        # measurement; judge hit-by-hit so the same value can still be a real
+        # pulse elsewhere in the body (脈拍72。不整脈が72回…).
+        measure_hits = []
+        for s, e in hits:
+            start = max(0, s - _VITAL_WIN_BACK)
+            finding = None
+            for m in _NON_MEASURE_LABEL.finditer(body, start, s):
+                finding = s - m.end()
+            vital = None
+            for rx in _VITAL_LABELS.values():
+                for m in rx.finditer(body, start, s):
+                    dist = s - m.end()
+                    if vital is None or dist < vital:
+                        vital = dist
+            if finding is None or vital is not None and vital < finding:
+                measure_hits.append((s, e))
+        if len(measure_hits) != len(hits):
+            hits = measure_hits
+            if not hits:
+                note(f"vitals.{k}={val:g} は本文では測定値ではありません")
+                continue
         winners = {_nearest_vital_label(body, s, e) for s, e in hits}
-        if "non_measure" in winners:
-            note(f"vitals.{k}={val:g} は本文では測定値ではありません")
-            continue
         if kcls in winners:
             tgt = k
             if kcls == "bp":

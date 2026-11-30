@@ -262,7 +262,7 @@ def test_native_bootout_and_absent():
     drain2 = native_launchd_drain(
         ['l1'], uid=501, runtime_generation=1, boot_id='a' * 64,
         run=bad_run)
-    assert drain2._agent_absent('l1') is False  # rc!=113は不在の証拠にしない
+    assert drain2._agent_absent('l1') is None  # rc!=0/113は照合不能
     with pytest.raises(ServiceError):
         drain2._bootout('l1')
 

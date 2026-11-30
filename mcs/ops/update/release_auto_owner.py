@@ -949,8 +949,8 @@ def resume(store, deps):
     phase = active['phase']
     if phase == 'PREPARING':
         if deps.now_ms() > active['prepare_deadline']:
-            _defer_active(store, deps, active['operation_id'], 'DEFERRED')
             deps.restart_same_version()
+            _defer_active(store, deps, active['operation_id'], 'DEFERRED')
             return {'phase': phase, 'action': 'deferred'}
         return {'phase': phase, 'action': 'resume_prepare'}
     if phase == 'PREPARED':
