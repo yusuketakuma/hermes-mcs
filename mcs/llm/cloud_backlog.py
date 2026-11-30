@@ -1160,11 +1160,13 @@ def _context_retry_delay(result):
     base, _, code = reason.partition(":") if type(reason) is str else ("", "", "")
     if base == "patient_context_cloud_deferred":
         return deferral_delay(reason)
-    if reason in ("patient_context_scan_incomplete", "patient_context_waiting") and result.get("covered") is False and not result.get("scan_interrupts"):
+    if (reason in ("patient_context_scan_incomplete", "patient_context_waiting")
+            and result.get("covered") is False and not result.get("scan_interrupts")):
         return 5  # The next page may still contain a due patient.
-    if reason in ("patient_context_waiting", "patient_context_scan_incomplete", "patient_context_cloud_budget", "patient_context_other_role",
-                  "patient_context_nothing_due"):
-        # Every patient the pass reached is served by the other worker role, or none was due.
+    if reason in ("patient_context_waiting", "patient_context_scan_incomplete", "patient_context_cloud_budget",
+                  "patient_context_other_role", "patient_context_nothing_due"):
+        # Nothing startable now: an interrupted scan, a covered scan whose patients all wait, a spent
+        # cloud budget, every reached patient served by the other worker role, or nothing due.
         return 60
     return 5
 

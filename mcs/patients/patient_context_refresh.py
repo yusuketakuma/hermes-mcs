@@ -290,7 +290,7 @@ def _advance_patient_scan(ledger, expected, bookmark, deadline, admit, *, observ
         if observed_out is not None:
             observed_out['scan_refusal'] = reason
 
-    # Admission may start external commands (the memory check): never under the write lock.
+    # Admission may start external commands (the memory check): here it runs before the write lock is taken.
     if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline:
         _mark('deadline')
         return None
@@ -2295,8 +2295,8 @@ def _save_unit(u, fd):
         if not u.admit():
             u.discard_if_changed()
             return {"status": "deferred", "done": 0}
-        # BEGIN IMMEDIATE seals the signature check and writes in one brief
-        # transaction; no inference is performed while holding a DB/run lock.
+        # BEGIN IMMEDIATE seals the rechecks and the writes in one transaction. No inference
+        # runs under the DB or run lock, but the rechecks read the patient's sources again.
         ledger.db.execute("BEGIN IMMEDIATE")
         try:
             for step in (_recheck_guards, _recheck_provider, _recheck_inputs, _record_replacements,
