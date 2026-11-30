@@ -228,9 +228,10 @@ Autofix は CodeRabbit の設定では常時オンにできないため、PR ご
 - 止めるときは PR に `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume` と書きます。止めても push 済みの変更は残ります。
 - Autofix の push にもブランチ保護と `merge-gate` が掛かります。Autofix はパッチごとの承認なしに push するので、マージ前に差分を確認します。
 - 所有者が `@claude` と書いた修正指示（`agent-claude.yml`）は従来どおり動きます。Autofix と同じブランチに同時に書かないよう、使う前に Autofix を止めます。
-- CodeRabbit の設定はリポジトリの `.coderabbit.yaml` で管理します（`inheritance: false` なので Web 画面の組織設定は使いません）。
+- CodeRabbit の設定はリポジトリの `.coderabbit.yaml` で管理します。`inheritance: false` なので Web 画面の組織の既定値は引き継ぎません（組織の Global overrides を設定した場合は、そちらが優先されます）。
   日本語・`assertive`、Finishing Touches（Fix comments・Fix CI・テスト生成・競合解決）を有効にし、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
-  レビュー対象は既定ブランチと `group/*` です。
+  レビュー対象は既定ブランチと `group/*` です。CodeRabbit は同じリポジトリの PR では head ブランチの設定を読むので、
+  この設定を取り込む前に分かれた `group/*` や作業ブランチは、main を取り込むまで `group/*` 向けのレビューが付きません。
 
 ### レビュー指摘の Claude 修正（手動実行だけ）
 
@@ -327,8 +328,14 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
   先に止めると、変数を確かめ終えた job があとから `@coderabbitai autofix` を書き、Autofix がまた有効になることがあります。試行の上限や `要オーナー対応` でも Autofix は止まらないので、その PR も同じく止めます。
 
   ```bash
-  while [ "$(gh run list --repo $R --workflow coderabbit-autofix.yml --limit 100 --json status \
-      --jq '[.[] | select(.status != "completed")] | length')" != 0 ]; do sleep 5; done
+  unfinished() {  # 件数は total_count で数えるので、取得件数の上限に左右されない
+    t=0; for st in queued in_progress waiting requested pending; do
+      c=$(gh api "repos/$R/actions/workflows/coderabbit-autofix.yml/runs?status=$st&per_page=1" --jq .total_count) || return 1
+      t=$((t + c)); done; echo "$t"; }
+  until n=$(unfinished) && [ "$n" = 0 ]; do
+    [ -n "$n" ] || echo '実行状況を取得できません（再試行中）。続くときは Ctrl-C で止め、画面で実行の終了を確かめてから次のコマンドを実行します'
+    sleep 5
+  done
   gh pr list --repo $R --state open --limit 1000 --json number --jq '.[].number' |
     xargs -I{} gh pr comment {} --repo $R --body '@coderabbitai autofix stop'
   ```

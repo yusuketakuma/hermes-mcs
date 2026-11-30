@@ -42,7 +42,8 @@ reviews:
         - Lock files must keep pinned versions and hashes.
     - path: ".github/workflows/**"
       instructions: |
-        - Agent workflows must never check out or run PR code; triggers run from the default-branch definition.
+        - Privileged triggers (pull_request_target, workflow_run, schedule) run from the target or default branch definition, not the PR's.
+        - Jobs that judge or route PRs must never check out or run PR code. Only the repair job (agent-claude-repair.yml) may fetch the PR branch, and only after its eligibility check passes.
         - permissions must be explicit and minimal; actions pinned by full SHA; respect vars.AUTOMATION_ENABLED.
 
   # 修正の書き手は CodeRabbit。PR ごとの継続 Autofix は coderabbit-autofix.yml がコメントで有効にする。
