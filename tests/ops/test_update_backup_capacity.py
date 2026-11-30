@@ -157,7 +157,7 @@ def test_plan_and_actual_backup_capacity_gate_are_consistent(capacity, floor, fr
 
 @pytest.mark.parametrize("free_margin,blocked", [(-1, True), (0, False)])
 def test_reinstall_plan_uses_install_preflight_budget(capacity, monkeypatch, free_margin, blocked):
-    need = 6 * 1024 ** 3 + local_backup.backup_need_mb(capacity.updater.LEDGER) * MIB
+    need = 6 * 1024 ** 3 + capacity.size
     capacity.free = need + free_margin
     monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
     monkeypatch.setattr(update_planning, "recorded_install_args", lambda: ["--no-llm"])
@@ -184,6 +184,7 @@ def test_reinstall_budget_follows_the_active_larger_model(capacity, monkeypatch,
     install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
     base = 6 * 1024 ** 3
     cfg = {"runtime_mode": "standalone"}
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
     assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == base + 16_564_259_744
     model.write_text("present")
     assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == base

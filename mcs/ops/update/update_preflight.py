@@ -1,5 +1,6 @@
 """Inspect runtime and backup readiness before approved update effects."""
 from __future__ import annotations
+import http.client
 import json
 import os
 import re
@@ -199,6 +200,19 @@ def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
     agents = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
     if os.path.isfile(os.path.join(agents, "ai.hermes.llamacpp.plist")):
         return need
+    if not os.path.isfile(os.path.join(agents, "ai.mcs.llamaserver.plist")):
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", 8080, timeout=3)
+            conn.request("GET", "/v1/models")
+            response = conn.getresponse()
+            raw = response.read(1048576)
+            conn.close()
+            rows = json.loads(raw.decode("utf-8")).get("data") if raw else None
+            if isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get("id"), str)
+                                              and row["id"].strip() for row in rows):
+                return need
+        except (OSError, ValueError, UnicodeError, RecursionError):
+            pass
     profiles = _install_model_profiles(install_sh)
     key = _selected_model_profile(cfg, profiles)
     specs = profiles.get(key or "", [])

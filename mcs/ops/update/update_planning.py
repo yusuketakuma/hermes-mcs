@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-import local_backup  # noqa: E402
 import mcs_runtime  # noqa: E402
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
@@ -145,10 +144,14 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
                        "target_standalone" if os.environ.get("MCS_UPDATE_TARGET_STANDALONE") == "1"
                        else "external"))
     blockers, reinstall = decision["blockers"], decision["reinstall"]
+    noop = cur_sha == target_sha
     reinstall_disk = None
-    if reinstall:
+    if reinstall and not noop:
         install_sh = _git_out(["show", f"{tag}:install.sh"])
-        backup_reserve = local_backup.backup_need_mb(LEDGER) * 1024 * 1024
+        try:
+            backup_reserve = os.path.getsize(LEDGER)
+        except OSError:
+            backup_reserve = 0
         need = reinstall_disk_requirement(cfg, recorded_install_args(), install_sh,
                                           backup_reserve=backup_reserve)
         free = shutil.disk_usage(DATA).free
@@ -156,7 +159,6 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
                           "backup_reserve_bytes": backup_reserve}
         if free < need:
             blockers.append("insufficient_disk")
-    noop = cur_sha == target_sha
     bridge_needed = False
     if not noop:
         # The same refusal apply makes before writers stop (IA-110): report it here.
