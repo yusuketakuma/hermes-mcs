@@ -93,6 +93,13 @@ def test_context_retry_delay_distinguishes_partial_scans_from_idle_and_cloud_def
                                              "covered": False, "scan_interrupts": 0}) == 5
     for reason in ("patient_context_waiting", "patient_context_scan_incomplete"):
         assert cloud_backlog._context_retry_delay({"done": 0, "reason": reason}) == 60
+    # A partial scan keeps moving; only an interrupted or complete wait backs off.
+    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
+                                               "covered": False, "scan_interrupts": 0}) == 5
+    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
+                                               "covered": False, "scan_interrupts": 1}) == 60
+    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
+                                               "covered": True, "scan_interrupts": 0}) == 60
     assert cloud_backlog._context_retry_delay(
         {"done": 0, "reason": "run_lock"}) == 5
     assert cloud_backlog._context_retry_delay({"done": 0}) == 5
