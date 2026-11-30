@@ -866,6 +866,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         import mcs_util
         try:
             cfg = mcs_util.load_config(mcs_util.CONF_PATH)
+        except ProviderSettingsUnreadable:
+            self._send(503, b'{"error":"config_unreadable"}', "application/json")
+            return
         except (OSError, ValueError):
             cfg = {}
         import mcs_account

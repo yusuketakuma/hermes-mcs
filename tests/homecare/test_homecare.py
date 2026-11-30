@@ -1116,6 +1116,26 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     assert set(intake.iterdir()) == before
 
 
+def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch):
+    """A config write in progress is a temporary 503, not a dropped connection or a permission denial."""
+    import mcs_util
+    snapshot = tmp_path / "ledger-snapshot.db"
+    _stamp_snapshot(snapshot)
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    server.snapshot = snapshot
+    server.cmd_int = intake
+    server.access_log_dir = tmp_path
+    server.tailnet_host = TAILNET
+    cookie, staff = enroll_session(server)
+    monkeypatch.setattr(mcs_util, "load_config",
+                        lambda *a, **k: (_ for _ in ()).throw(mcs_util.ProviderSettingsUnreadable("synthetic")))
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "config_unreadable"
+    assert list(intake.iterdir()) == []
+
+
 def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path):
     import uuid
     server.tailnet_host = TAILNET
