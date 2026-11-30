@@ -109,9 +109,9 @@ def test_context_retry_delay_distinguishes_partial_scans_from_idle_and_cloud_def
     assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_role_changed"}) == 5
     assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent"}) == 5
     assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
-                                             "cloud_refusal": "cloud_result_missing"}) == 60
+                                             "cloud_refusal": "cloud_result_missing"}) == 5
     assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
-                                             "cloud_refusal": "repeat_success"}) == 60
+                                             "cloud_refusal": "repeat_success"}) == 5
     assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
                                              "cloud_refusal": "unknown"}) == 5
     assert cloud_backlog._context_retry_delay({"done": 0, "reason": 7}) == 5

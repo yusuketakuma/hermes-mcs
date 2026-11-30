@@ -25,6 +25,7 @@ import patient_context_schedule as context_schedule
 import patient_context_quota as context_quota
 import mcs_queries as context_queries
 import patient_context_refresh_state
+import cloud_send_admission
 import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
@@ -409,7 +410,7 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
 _WAIT_COUNTER_KEYS = (
     'wait_no_eligible_sources', 'wait_no_due_lane', 'wait_generation_quota',
     'wait_readiness_unverified', 'wait_dependency_incomplete',
-    'wait_other_role', 'wait_patient_busy', 'wait_cloud_worker',
+    'wait_other_role', 'wait_patient_busy', 'wait_cloud_worker', 'wait_paid_history',
 )
 # Patients of the other worker role, and patients passed over while their unit waits for a
 # context child, do not use the pass's candidate budget, up to this many.
@@ -417,6 +418,8 @@ _ROLE_SKIP_LIMIT = 64
 _SCAN_COUNTER_KEYS = _WAIT_COUNTER_KEYS + ('skip_patient_invalid',)
 _DENIAL_KEYS = ('generation_reason', 'unverified_records')
 _GENERATION_UNVERIFIED = 'patient_context_generation_unverified'
+_HISTORY_WAIT = '_patient_context_history_wait'
+HISTORY_WAIT_S = 60
 
 
 def _note_generation_denial(observed_out, quota):
@@ -450,7 +453,7 @@ def _raise_if_systemic(unreadable, scanned):
 
 
 def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out=None, role="any",
-                    patient_lock_out=None, prefer=None, passed_over=()):
+                    patient_lock_out=None, prefer=None, passed_over=(), history_waits=()):
     """Advance a bounded scan before evaluating each patient's current evidence.
 
     ``role`` skips the patients another worker role serves, a patient another worker holds
@@ -481,6 +484,10 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
             return True
         if pid in passed_over:
             count('wait_cloud_worker')
+            waiting += 1
+            return True
+        if pid in history_waits:
+            count('wait_paid_history')
             waiting += 1
             return True
         return False
@@ -772,10 +779,13 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
     returned = []
     patient_lock = []
     prefer = _preferred_patient(ledger, cfg)
+    history_waits = _history_waits(ledger)
+    if prefer in history_waits:
+        prefer = None
     unit = _run_due_unit(ledger, cfg, deadline=deadline, admit=admit, complete=complete,
                          local_admit=local_admit, returned=returned, role=role,
                          patient_lock=patient_lock, prefer=prefer,
-                         passed_over=_child_waits(ledger, role))
+                         passed_over=_child_waits(ledger, role), history_waits=history_waits)
     try:
         try:
             outcome = next(unit)
@@ -846,6 +856,17 @@ def _child_waits(ledger, role):
     return frozenset(waits)
 
 
+def _history_waits(ledger):
+    """Patients this worker paces individually after a proven paid-history conflict."""
+    waits = ledger.__dict__.get(_HISTORY_WAIT)
+    if not waits:
+        return frozenset()
+    now = patient_context_refresh_state.time.monotonic()
+    for pid in [pid for pid, until in waits.items() if until <= now]:
+        del waits[pid]
+    return frozenset(waits)
+
+
 def _remember_patient(ledger, pid, result):
     """Count consecutive source units of one patient selected by this worker, and remember a
     patient whose unit waits for a context child.
@@ -858,6 +879,12 @@ def _remember_patient(ledger, pid, result):
     if result.get("reason") == CHILD_WAIT_REASON:
         ledger.__dict__.setdefault(_CHILD_WAIT, {})[pid] = (
             patient_context_refresh_state.time.monotonic() + CHILD_WAIT_S)
+    history = ledger.__dict__.setdefault(_HISTORY_WAIT, {})
+    if (result.get("reason") == "patient_context_cloud_not_sent"
+            and result.get("cloud_refusal") in cloud_send_admission.HISTORY_CODES):
+        history[pid] = patient_context_refresh_state.time.monotonic() + HISTORY_WAIT_S
+    else:
+        history.pop(pid, None)
     previous = ledger.__dict__.get(_PREFER)
     if not result.get("done"):
         if previous is not None and previous[0] == pid:
@@ -933,7 +960,7 @@ def _selection_lock(db):
 
 
 def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",
-                  patient_lock=None, prefer=None, passed_over=()):
+                  patient_lock=None, prefer=None, passed_over=(), history_waits=()):
     import extract_llm
     import cloud_inference
     import cloud_client
@@ -957,7 +984,8 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
         scan_observed = {}
         best, pid, scan_rotation, scanned, waiting, covered, scan_reads, scan_interrupts = _select_patient(
             ledger, cfg, now, deadline, admit, complete, observed_out=scan_observed, role=role,
-            patient_lock_out=patient_lock, prefer=prefer, passed_over=passed_over)
+            patient_lock_out=patient_lock, prefer=prefer, passed_over=passed_over,
+            history_waits=history_waits)
         stats = {"scanned": scanned, "waiting": waiting, "covered": covered,
                  "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
                  "scan_ms": int((patient_context_refresh_state.time.monotonic() - started) * 1000)}
