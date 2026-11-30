@@ -338,7 +338,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             scan.update(complete=False, audited=False, cursor=0)
             if any(span is None for span in ranges.get(key, [])):
                 scan.update(held=True, failure="patient_context_chunk_proof_invalid")
-        # A negative judgement on these chunks stands until an audit of them passes: a released
+        # A negative judgement on these chunks stands until an audit of them is verified: a released
         # hold or a changed assessment only lets the audit run again. A row that lane C has not
         # rewritten since the marker existed has no marker key and is read by its stored state.
         refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
@@ -366,7 +366,8 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             # A negative receipt commits before lane C saves its next scan row, and that row
             # may never be saved. Check the selected facts, so an adopted repair has its own
             # verdict, under any assessment: the one that refused them may have changed since.
-            # A verified audit or skip above has already read the same receipts.
+            # An audit or skip verified above under the current assessment takes precedence over a
+            # refusal saved under another one.
             captured = None
             if assessment is not None:
                 try:
