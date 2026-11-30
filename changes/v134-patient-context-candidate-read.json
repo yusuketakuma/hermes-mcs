@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストの候補の確認で、同じ患者の資料を読み直さない",
+  "summary": "患者コンテキストが次に処理する患者を選ぶとき、候補1人の投稿と解析結果を1回だけ読むようにしました。これまでは対象範囲ごとに同じ内容を読み直していたため、投稿の多い患者ほど候補の確認に時間がかかっていました。選ばれる患者と処理の内容は変わりません。",
+  "upgrade": "追加操作は不要です。設定項目はありません。Hermes モードは gateway の再起動後に反映されます。",
+  "details": [
+    "再利用するのは、同じ読取り接続が同じ確定済みの状態を見ている間だけ。別の患者、別の設定、本文付きの読取りは読み直す。",
+    "保存時の照合に使う準備状態の確認は、記録にすべての読取りを残すため、これまでどおり自分で読み直す。",
+    "患者の選択にかかった時間は、これまでどおり記録（patient_context_pass）の scan_ms で確認できる。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_sources.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh.py"
+  ]
+}

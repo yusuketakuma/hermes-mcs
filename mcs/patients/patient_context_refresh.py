@@ -690,7 +690,9 @@ def _read_patient(sel, reader, pid):
     whole = None
     try:
         published = patient_context_refresh_state._published_version(reader.db, pid)
-        whole = patient_context_refresh_sources._snapshot(reader.db, pid, sel.cfg, hydrate=False)
+        # One read of the patient's sources serves every snapshot of this candidate.
+        read = patient_context_refresh_sources._read_sources(reader.db, pid, sel.cfg)
+        whole = patient_context_refresh_sources._snapshot(reader.db, pid, sel.cfg, hydrate=False, read=read)
         keys = patient_context_refresh_readiness._eligible_source_keys(reader, pid, sel.cfg, whole,
                                                                        deadline=sel.deadline)
         if not keys and whole['sources']:
@@ -702,10 +704,10 @@ def _read_patient(sel, reader, pid):
         sel.scan_reads += 1
         snapshot, progress, pending = patient_context_refresh_readiness._pending(
             reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid),
-            source_keys=source_keys, observed_out=observed)
+            source_keys=source_keys, observed_out=observed, read=read)
         if patient_context_refresh_state._out_of_scope(snapshot):
             return 'skipped'
-        for scope in _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed):
+        for scope in _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read):
             _judge_scope(sel, reader, pid, published, scope)
     except (ValueError, TypeError, KeyError) as exc:
         # One patient's unreadable stored state skips only that patient;
@@ -728,7 +730,7 @@ def _read_patient(sel, reader, pid):
     return None
 
 
-def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed):
+def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read):
     """The patient's lane scopes: B/C over its eligible sources, and A over the sources a summary may use.
 
     Each is ``(snapshot, progress, pending, source_keys, lanes)``; one scope serves all three
@@ -748,7 +750,8 @@ def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, obs
         else:
             sel.scan_reads += 1
             summary_snapshot, summary_progress, summary_pending = patient_context_refresh_readiness._pending(
-                reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid), source_keys=summary_keys)
+                reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid), source_keys=summary_keys,
+                read=read)
             scopes.append((summary_snapshot, summary_progress, summary_pending, summary_keys, ('A',)))
     return scopes
 

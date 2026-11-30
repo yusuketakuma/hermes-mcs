@@ -452,7 +452,7 @@ def _cloud_serves_every_patient(ledger, cfg):
     return row is not None and _cloud_scan_for(ledger, cfg)(row[0])
 
 
-def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots):
+def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=None):
     """Compare one source cohort without changing the observer's whole snapshot."""
     recorded_scope = patient_context_refresh_sources._source_scope(record.get('source_scope'))
     selected_scope = patient_context_refresh_sources._source_scope(snapshot.get('source_scope'))
@@ -470,17 +470,23 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots):
     # have to match; a hash-format change alone never re-arms the same retry.
     if recorded_scope not in snapshots:
         snapshots[recorded_scope] = patient_context_refresh_sources._snapshot(
-            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope)
+            db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope, read=read)
     bound = snapshots[recorded_scope]
     return (tuple(context_plan.source_key(source) for source in bound['sources']) == keys
             and record.get('source_sig') == bound['source_sig'])
 
 
-def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None, observed_out=None):
-    snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=route, source_keys=source_keys)
+def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
+             observed_out=None, read=None):
+    """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
+
+    ``read`` is the caller's source read of this observation (``_read_sources``), reused by
+    every snapshot made here."""
+    snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=route,
+                                                         source_keys=source_keys, read=read)
     snapshots = {patient_context_refresh_sources._source_scope(snapshot.get('source_scope')): snapshot}
     progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
-    if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots):
+    if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read):
         progress = {**progress, "attempts": 0, "next_try": 0, "failure": None, "held": False,
                     "quality_state": None}
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
@@ -531,7 +537,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         # Planning may conservatively recheck an unchanged PASS after config edits;
         # execution still validates policy and reuses receipts before any request.
         quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._digest([cfg, patient_context_refresh_state._quality_assessment_code()])
-    summary_needed = (not old or not _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots)
+    summary_needed = (not old or not _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read)
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or not patient_context_refresh_state.route_accepts(snapshot["route"], meta)
                     or meta.get("publication_requested", meta.get("published")) != patient_context_refresh_state.options(cfg)["publication"]

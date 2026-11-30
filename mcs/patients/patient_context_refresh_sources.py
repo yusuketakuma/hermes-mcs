@@ -30,18 +30,49 @@ def _source_scope(value):
     return tuple(value)
 
 
-def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None):
+def _read_sources(db, pid, cfg):
+    """Read a patient's scope and shallow source rows once, for the snapshots of one observation.
+
+    The read carries the stamp of the committed state it saw; ``_snapshot`` reuses it only while
+    the same connection still sees that state."""
+    stamp = context_queries._message_read_stamp(db)
+    scope = context_queries.patient_context_scope(db, pid)
+    sources = []
+    if scope:
+        for source in context_queries.patient_context_sources(db, pid, hydrate=False, cfg=cfg):
+            _scan_check(db)
+            sources.append(source)
+    return {"db": db, "pid": pid, "cfg": cfg, "stamp": stamp, "scope": scope, "sources": sources}
+
+
+def _reusable_read(db, pid, cfg, hydrate, read):
+    """Whether ``read`` is this connection's shallow read of the patient under the same config
+    and committed state. A recorded observation reads for itself: its witness must see each query."""
+    return (read is not None and not hydrate and read["db"] is db and read["pid"] == pid and read["cfg"] is cfg
+            and getattr(db, "read_witness", None) is None
+            and context_queries._message_read_stamp(db) == read["stamp"])
+
+
+def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None):
+    """Read the patient's sources and sign the selected ones with their dependencies.
+
+    ``read`` (``_read_sources``) replaces the scope and source queries when it is still current;
+    each snapshot gets its own copy of the rows."""
     source_keys = _source_scope(source_keys)
     owns_read = not db.in_transaction
     if owns_read:
         db.execute("BEGIN")
     try:
-        scope = context_queries.patient_context_scope(db, pid)
-        sources = []
-        if scope:
-            for source in context_queries.patient_context_sources(db, pid, hydrate=hydrate, cfg=cfg):
-                _scan_check(db)
-                sources.append(source)
+        if _reusable_read(db, pid, cfg, hydrate, read):
+            scope = dict(read["scope"]) if read["scope"] else read["scope"]
+            sources = [dict(source) for source in read["sources"]]
+        else:
+            scope = context_queries.patient_context_scope(db, pid)
+            sources = []
+            if scope:
+                for source in context_queries.patient_context_sources(db, pid, hydrate=hydrate, cfg=cfg):
+                    _scan_check(db)
+                    sources.append(source)
         observed_count = len(sources)
         if source_keys is not None:
             selected = set(source_keys)
