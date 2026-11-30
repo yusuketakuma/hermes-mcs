@@ -45,14 +45,43 @@ def test_contracts_hold_code_and_versions_but_no_backend_name():
     assert route['provider'] is None and route['local_model_pinned'] is True
 
 
-def test_scheduling_code_is_in_neither_contract():
-    assert state._SCAN_CODE == _code(context_plan, patient_context_scan)
-    assert state._SUMMARY_CODE == _code(patient_context_selection, context_projection, dependency_loss)
-    schedule = Path(patient_context_schedule.__file__).read_bytes()
-    for modules in ((context_plan, patient_context_scan),
-                    (patient_context_selection, context_projection, dependency_loss)):
-        assert all(Path(module.__file__).read_bytes() != schedule for module in modules)
+# The modules each contract generation stands for, and the bytes of them reviewed for each
+# generation. An edit of a bound module fails the test below until it is classified:
+# - the edit changes what a scan stores or what an overview selects or reads: raise
+#   SCAN_GENERATION / SUMMARY_GENERATION and add an entry for the new generation;
+# - the edit keeps that output (comments, renames, refactors, speed): replace the digest of
+#   the current generation. Stored scans and overviews then stay current after the release.
+BOUND = {'scan': (context_plan, patient_context_scan),
+         'summary': (patient_context_selection, context_projection, dependency_loss)}
+REVIEWED = {
+    'scan': {1: 'ae22b17c9f9ad0ce1f3c230e508a1a981e80ef0442d43855da5ec96cb76e678e'},
+    'summary': {1: 'be58533d66cdb3292212e8c508c58c64472dccbdf378260900e216ce1a8048bc'},
+}
+
+
+@pytest.mark.parametrize('name', ['scan', 'summary'])
+def test_every_edit_of_a_bound_module_is_classified(name):
+    generation = {'scan': state.SCAN_GENERATION, 'summary': state.SUMMARY_GENERATION}[name]
+    assert set(REVIEWED[name]) == set(range(1, generation + 1))
+    assert REVIEWED[name][generation] == _code(*BOUND[name]), (
+        f'{name} contract modules changed: raise the generation if the output changes, '
+        'otherwise record the new digest for the current generation')
+
+
+def test_contract_code_follows_the_generation_not_the_file_bytes(monkeypatch):
+    # Generation 1 is the identity stored artifacts already carry.
+    assert state._SCAN_CODE == state._generation_code('scan', 1) == REVIEWED['scan'][1]
+    assert state._SUMMARY_CODE == state._generation_code('summary', 1) == REVIEWED['summary'][1]
+    codes = {state._generation_code(name, generation)
+             for name in ('scan', 'summary') for generation in (1, 2, 3)}
+    assert len(codes) == 6 and all(len(code) == 64 for code in codes)
     assert state._checks() == state._digest([state._SCAN_CODE, state._SUMMARY_CODE])
+
+
+def test_scheduling_code_is_in_neither_contract():
+    schedule = Path(patient_context_schedule.__file__).read_bytes()
+    for modules in BOUND.values():
+        assert all(Path(module.__file__).read_bytes() != schedule for module in modules)
 
 
 def test_summary_code_change_hides_publication_but_keeps_every_scan(runtime, monkeypatch):

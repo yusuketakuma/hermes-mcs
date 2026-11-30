@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストがリリースのたびに作り直しになる動作を止める",
+  "summary": "関係するコードを整理・修正しただけのリリースでは、作成済みの資料の走査結果と患者コンテキストがそのまま使われ、表示が消えたり作り直しを待ったりしなくなります。作り直しは、走査や要約の出力が変わる変更で世代を上げたときだけ起きます。",
+  "upgrade": "追加操作は不要です。この変更の適用では走査結果も患者コンテキストも失効しません（世代1の識別値は従来の値と同じ）。Hermes モードは gateway の再起動後に反映されます。",
+  "details": [
+    "走査契約と要約契約の識別値を、対象ファイル全体のhashから、手で上げる世代（SCAN_GENERATION・SUMMARY_GENERATION）へ変更。",
+    "対象ファイルを変更すると、世代を上げるか、出力が変わらないと確認して記録を更新するまでテストが失敗する。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_state.py",
+    "tests/patients/test_context_contract_split.py",
+    "docs/specs/patient-context.md"
+  ]
+}
