@@ -1098,7 +1098,7 @@ def test_reinstall_incomplete_escalation_preserves_manual_recovery_steps(updater
     updater._report("runtime_restore_blocked", "provider_rollback_target_unverified",
                     recovery_action="reinstall_incomplete_manual_completion",
                     recovery_steps=steps)
-    updater._report("escalate", "reinstall_incomplete")
+    updater._report("escalate", "apply failed after merge — rollback incomplete")
     report = json.loads(Path(updater.REPORT_PATH).read_text())
     assert report["recovery_action"] == "reinstall_incomplete_manual_completion"
     assert report["recovery_steps"] == steps

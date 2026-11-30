@@ -619,7 +619,7 @@ _STAGING_KEYS = ("dev", "ino", "uid")
 def _report(result: str, detail: str, **extra) -> None:
     """Atomic report write — a torn report must never mislead a human
     checking `status` after a crash."""
-    if result == "escalate" and detail.startswith("reinstall_incomplete"):
+    if result == "escalate" and detail.startswith(("reinstall_incomplete", "apply failed after merge")):
         last = _last_report()
         for key in ("recovery_action", "recovery_steps"):
             if key not in extra and key in last:
