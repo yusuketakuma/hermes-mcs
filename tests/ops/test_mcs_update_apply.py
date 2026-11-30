@@ -1077,6 +1077,7 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         assert report["result"] == "runtime_restore_blocked"
         assert report["writers_stopped"] is True
         assert report["recovery_action"] == "runtime_migration_interrupted_manual_recovery"
+        assert "mcs_recover.py --status" in report["recovery_steps"][0]
         assert "移動・削除せず保持" in report["recovery_steps"][1]
         assert "runtime_migration_pending" in report["recovery_steps"][2]
         assert Path(updater.MARKER_PATH).exists()
@@ -1110,3 +1111,10 @@ def test_reinstall_incomplete_escalation_preserves_manual_recovery_steps(updater
     report = json.loads(Path(updater.REPORT_PATH).read_text())
     assert report["recovery_action"] == "reinstall_incomplete_manual_completion"
     assert report["recovery_steps"] == steps
+
+def test_runtime_migration_steps_use_the_independent_recovery_python(updater):
+    steps = update_apply._runtime_migration_interrupted_steps(
+        {"runtime_migration": {"backup_path": "/synthetic/venv.pre-python314"}},
+        {"recovery_python": "/synthetic/recovery-python"})
+    assert steps[0] == "/synthetic/recovery-python -I -B " + os.path.expanduser("~/.mcs-recovery/mcs_recover.py") + " --status"
+

@@ -139,13 +139,18 @@ def _completed_reinstall_forward_safe(failed_state: dict) -> bool:
     return True
 
 
-def _runtime_migration_interrupted_steps(entry: dict) -> list[str]:
+def _runtime_migration_interrupted_steps(entry: dict, cfg: dict | None = None) -> list[str]:
     """Safe operator instructions when a runtime migration interrupt cannot be rerun."""
     migration = entry.get("runtime_migration") or {}
     backup = migration.get("backup_path") or "<退避先不明>"
-    py = shlex.quote(sys.executable)
-    updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
-    return [f"{py} {updater} status",
+    configured = (cfg or {}).get("recovery_python")
+    # During the migration the interpreter running this updater may itself have
+    # been moved aside. The independent recovery Python is outside the update
+    # tree precisely so this report remains actionable in that window.
+    python = configured if isinstance(configured, str) and os.path.isabs(configured) else sys.executable
+    py = shlex.quote(python)
+    recovery = shlex.quote(os.path.expanduser("~/.mcs-recovery/mcs_recover.py"))
+    return [f"{py} -I -B {recovery} --status",
             f"既存のPython環境と退避候補 {backup} を移動・削除せず保持する",
             "docs/guides/UPGRADE_AGENT.md の runtime_migration_pending を確認し、担当者が復旧方針を決める"]
 
@@ -451,7 +456,7 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                         return 1           # retain journal; stopping was not proven
                     recovery_extra = {}
                     if recovery_action:
-                        steps = (_runtime_migration_interrupted_steps(ran)
+                        steps = (_runtime_migration_interrupted_steps(ran, cfg)
                                  if recovery_action == "runtime_migration_interrupted_manual_recovery"
                                  else _reinstall_manual_completion_steps(ran))
                         recovery_extra = {"recovery_action": recovery_action,
