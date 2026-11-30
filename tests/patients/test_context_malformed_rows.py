@@ -131,7 +131,7 @@ def test_failure_on_later_source_never_writes_earlier_source_record(runtime, mon
     assert not led.db.in_transaction
 
 
-def test_failed_hydration_does_not_bind_the_candidate(runtime, monkeypatch):
+def test_failure_after_source_choice_still_backs_off_that_source(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led, mid=1, body='生活環境: 合成の一つ目の記録。')
     armed = _arm_on_lane(monkeypatch, 'B')
@@ -144,20 +144,6 @@ def test_failed_hydration_does_not_bind_the_candidate(runtime, monkeypatch):
     monkeypatch.setattr(context_refresh.context_queries, 'patient_context_sources', hydrate)
     result = step(runtime)
     assert result['status'] == 'failed' and result['lane'] == 'B', result
-    assert not _scan_rows(led)
-
-
-def test_failure_after_source_choice_still_backs_off_that_source(runtime, monkeypatch):
-    led, clock, _ = runtime
-    seed(led, mid=1, body='生活環境: 合成の一つ目の記録。')
-
-    def fail_scan(unit):
-        assert unit.source['message_id'] == 1
-        raise ValueError('patient_context_source_changed')
-
-    monkeypatch.setattr(context_refresh, '_work_scan', fail_scan)
-    result = step(runtime)
-    assert result['status'] == 'failed' and result['lane'] == 'B', result
     rows = led.db.execute('SELECT message_id,content,meta FROM artifacts WHERE kind=?',
                           (state.SCAN,)).fetchall()
     assert len(rows) == 1 and rows[0][0] == 1
@@ -166,6 +152,28 @@ def test_failure_after_source_choice_still_backs_off_that_source(runtime, monkey
     assert stored['attempts'] == 1 and stored['next_try'] > clock.wall
     assert meta['source_key'] == 1
     assert '二つ目' not in rows[0][1]
+
+
+def test_body_read_failure_of_one_source_lets_the_next_pass_scan_another(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led, mid=1, body='生活環境: 合成の一つ目の記録。')
+    seed(led, mid=2, body='生活環境: 合成の二つ目の記録。')
+    armed = _arm_on_lane(monkeypatch, 'B')
+    real = context_refresh.context_queries.patient_context_sources
+    read = []
+
+    def hydrate(db, pid, *args, **kwargs):
+        if armed['on'] and db is led.db and 'mid' in kwargs and _from_unit():
+            read.append(kwargs['mid'])
+            if kwargs['mid'] == read[0]:
+                raise ValueError('patient_context_source_changed')
+        return real(db, pid, *args, **kwargs)
+    monkeypatch.setattr(context_refresh.context_queries, 'patient_context_sources', hydrate)
+    first, second = step(runtime), step(runtime)
+    assert (first['status'], first['lane']) == ('failed', 'B'), first
+    # The failure is charged to the chosen post, so the patient is not held on it.
+    assert (second['status'], second['lane']) == ('progressed', 'B'), second
+    assert len(read) == 2 and read[0] != read[1]
 
 
 # S1: one patient's unreadable stored state skips only that patient.
