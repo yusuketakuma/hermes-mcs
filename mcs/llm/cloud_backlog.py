@@ -1168,6 +1168,11 @@ def _context_retry_delay(result):
     base, _, code = reason.partition(":") if type(reason) is str else ("", "", "")
     if base == "patient_context_cloud_deferred":
         return deferral_delay(reason)
+    if reason == "patient_context_cloud_not_sent" \
+            and result.get("cloud_refusal") in cloud_send_admission.HISTORY_CODES:
+        # A proven paid-history conflict does not clear seconds later. Keep the
+        # short retry only for unnamed/read-path failures, which may be transient.
+        return 60
     if reason == "patient_context_scan_incomplete" and result.get("covered") is False and not result.get("scan_interrupts"):
         return 5  # The next page may still contain a due patient.
     if reason in ("patient_context_waiting", "patient_context_scan_incomplete", "patient_context_cloud_budget", "patient_context_other_role",
