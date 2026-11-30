@@ -544,6 +544,7 @@ def test_missing_key_with_partial_cloud_cursor_holds(runtime, real_cloud, monkey
         assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_not_sent'), outcome
         assert outcome['cloud_refusal'] == 'repeat_success' and outcome['guard_error'] == 'budget_exceeded'
         clock.wall += 61
+        clock.mono += 61
     assert not local_calls and len(sent) == 1
     assert _usage(ledger) == paid and _scan_rows(ledger) == scans and not _dispositions(ledger)
 
@@ -1164,6 +1165,7 @@ def test_same_prompt_held_by_another_unit_key_stays_held(runtime, real_cloud, mo
         assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_not_sent'), outcome
         assert outcome['cloud_refusal'] == 'repeat_success'
         clock.wall += 61
+        clock.mono += 61
     assert not local_calls and len(sent) == 1 and not _dispositions(ledger) and _usage(ledger) == paid
 
 
@@ -1172,7 +1174,7 @@ _KEPT = "SELECT * FROM artifacts WHERE kind IN (?,?,?,'cloud_usage_disposition')
 
 @pytest.mark.parametrize('fault', ['nothing_recorded', 'another_unit_key'])
 def test_local_result_is_not_saved_unless_every_replaced_request_is_recorded(runtime, real_cloud, monkeypatch, fault):
-    ledger, _, local_calls = runtime
+    ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     sent = _partial_cloud_scan(runtime, cfg, monkeypatch,
                                script=lambda index, payload, limit: 503 if index else None)
@@ -1206,6 +1208,7 @@ def test_local_result_is_not_saved_unless_every_replaced_request_is_recorded(run
         assert not ledger.db.in_transaction and len(_local_sources(local_calls)) == attempt + 1
         assert [tuple(row) for row in ledger.db.execute(_KEPT, kept)] == before
         assert _usage(ledger)[:len(paid)] == paid and _reservations(ledger, 'scan:other') == []
+        clock.mono += 61
     assert len(recorded) == (3 if fault == 'another_unit_key' else 0) and not _dispositions(ledger)
     assert len(sent) == 1 + CLOUD_MAX_ATTEMPTS   # adopted chunk plus the bounded rejected sends; nothing was asked again
 
@@ -1253,6 +1256,7 @@ def test_unreadable_facility_review_holds_and_replaces_nothing(runtime, real_clo
             # Not a review decision: paid progress is neither sent again nor replaced.
             assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_not_sent'), outcome
         clock.wall += 61
+        clock.mono += 61
     assert len(sent) == before and _usage(ledger) == paid and not _dispositions(ledger)
     assert bool(local_calls) == (not progress)
 
@@ -1363,6 +1367,7 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
         outcome = step(runtime, cfg=cfg)
         assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
             'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
+        clock.mono += 61
     assert not local_calls and readiness.context_view_input(ledger.db, 1, cfg=cfg)
     # A new input of the same patient is finished locally like any other.
     seed(ledger, body=CHANGED)
@@ -1729,7 +1734,7 @@ def test_request_that_never_left_does_not_hide_the_sent_one_beside_it(runtime, r
 
 
 def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runtime, real_cloud, monkeypatch):
-    ledger, _, local_calls = runtime
+    ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     seed(ledger, body=BODY)
     sent = _wire(monkeypatch, lambda index, payload, limit: None)
@@ -1757,5 +1762,6 @@ def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runt
         # for the key, and the strict check holds it instead of answering the same prompt again.
         assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
             'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
+        clock.mono += 61
     assert len(sent) == 1 and len(_local_sources(local_calls)) == 1
     assert _usage(ledger) == paid and not _dispositions(ledger) and not _scan_rows(ledger)
