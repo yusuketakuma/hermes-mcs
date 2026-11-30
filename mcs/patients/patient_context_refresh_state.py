@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import math
-from pathlib import Path
 import re
 import time as time
 from error_codes import KNOWN_ERROR_CODES
@@ -19,10 +18,7 @@ from mcs_queries import JST
 from mcs_util import loads_dict, valid_hash
 from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred
 import patient_context_plan as context_plan
-import patient_context_scan as context_scan
-import patient_context_selection as context_selection
 import mcs_queries as context_queries
-import patient_context_projection as context_state
 import patient_context_quality_identity as quality_identity
 
 
@@ -84,18 +80,36 @@ SUMMARY_CONTRACT = "patient-context-summary/1"
 CALL_SECONDS = 300
 
 
-def _code(*modules):
-    return hashlib.sha256(b"".join(Path(module.__file__).read_bytes() for module in modules)).hexdigest()
+# Contract generations, raised by hand. Raise one when a change alters what a
+# scan stores (planning, the scan request, quote validation) or what an overview
+# selects and reads (fact selection, read-time projection, dependency loss). An
+# edit that keeps that output keeps the generation, so stored scans and overviews
+# stay current across releases. tests/patients/test_context_contract_split.py
+# makes every edit of the bound modules state which of the two it is.
+SCAN_GENERATION = 1
+SUMMARY_GENERATION = 1
+
+# Generation 1 keeps the identity stored artifacts already carry.
+_FIRST_GENERATION = {
+    "scan": "ae22b17c9f9ad0ce1f3c230e508a1a981e80ef0442d43855da5ec96cb76e678e",
+    "summary": "be58533d66cdb3292212e8c508c58c64472dccbdf378260900e216ce1a8048bc",
+}
+
+
+def _generation_code(name, generation):
+    if generation == 1:
+        return _FIRST_GENERATION[name]
+    return hashlib.sha256(f"patient-context-code/1:{name}:{generation}".encode()).hexdigest()
 
 
 # Scan contract: the code that plans chunks, asks for and quotes source facts.
 # Facts store no read-time interpretation (temporal is computed on reading).
-_SCAN_CODE = _code(context_plan, context_scan)
+_SCAN_CODE = _generation_code("scan", SCAN_GENERATION)
 
 
 # Summary contract: fact selection, read-time temporal projection and
 # dependency loss. Lane rotation and the bookmark planner only schedule work.
-_SUMMARY_CODE = _code(context_selection, context_state, dependency_loss)
+_SUMMARY_CODE = _generation_code("summary", SUMMARY_GENERATION)
 
 
 COMMIT_MARGIN = cloud_inference.COMMIT_MARGIN

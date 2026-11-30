@@ -8,7 +8,6 @@ import mcs_queries
 import copy
 import hashlib
 import json
-from pathlib import Path
 import re
 import pytest
 
@@ -16,7 +15,6 @@ import extract_llm
 import inference_version
 import patient_context
 import patient_context_plan as context_plan
-import patient_context_scan
 from extract_testkit import _ledger, _message, _hash
 from test_patient_context_refresh import runtime as runtime, seed, finish, document, CFG
 
@@ -194,8 +192,8 @@ def test_detail_key_prompt_invalidates_prior_success_via_existing_checks(runtime
         assert not any(patient_context_refresh_readiness._pending(led.db, 1, CFG, now=clock.wall)[2].values())
     new_route = patient_context_refresh_state._route(CFG, 1)
     # The scan contract covers the planner and the scan transformer only.
-    assert patient_context_refresh_state._SCAN_CODE == hashlib.sha256(b''.join(
-        Path(module.__file__).read_bytes() for module in (context_plan, patient_context_scan))).hexdigest()
+    assert patient_context_refresh_state._SCAN_CODE == patient_context_refresh_state._generation_code(
+        'scan', patient_context_refresh_state.SCAN_GENERATION)
     assert patient_context_refresh_state._SCAN_CODE != LEGACY_PLAN_CHECKS
     assert new_route['contract'] != old_route['contract']
     assert {**old_route['contract'], 'scan_code': patient_context_refresh_state._SCAN_CODE} == new_route['contract']

@@ -4,7 +4,6 @@ import patient_context_refresh_readiness
 import patient_context_refresh_sources
 import patient_context_refresh_state
 import patient_context_plan as context_plan
-import patient_context_selection
 import extract
 import mcs_queries
 import copy
@@ -123,7 +122,6 @@ def test_same_day_symptom_resolution_remains_conflicting_without_event_order_evi
 
 
 def test_deleted_stop_allows_attested_new_revision_and_independent_restart():
-    import hashlib
     a = temporal_fact('a', '本人は本日薬剤Aを5mg服用中です。', '2026-10-01', dose='5mg', mid=1)
     # Independent compact entity oracle; no dose, name or quote in the witness.
     entity = hashlib.sha256(json.dumps(['entity/v1', [1, 'patient', 'medications',
@@ -609,8 +607,8 @@ def test_dependency_rule_code_is_a_real_contract_input_and_invalidates_completio
     # Dependency loss is summary-side: its code is in the summary contract only.
     assert before['summary_contract']['code'] == patient_context_refresh_state._SUMMARY_CODE
     assert 'dependency_code' not in before['contract']
-    assert patient_context_refresh_state._SUMMARY_CODE == hashlib.sha256(b''.join(Path(module.__file__).read_bytes()
-        for module in (patient_context_selection, state, loss))).hexdigest()
+    assert patient_context_refresh_state._SUMMARY_CODE == patient_context_refresh_state._generation_code(
+        'summary', patient_context_refresh_state.SUMMARY_GENERATION)
     monkeypatch.setattr(patient_context_refresh_state,'_SUMMARY_CODE','f'*64 if patient_context_refresh_state._SUMMARY_CODE != 'f'*64 else 'e'*64)
     after = patient_context_refresh_readiness.inference_coverage(led.db,1,CFG)
     assert after['source_sig'] != before['source_sig']
