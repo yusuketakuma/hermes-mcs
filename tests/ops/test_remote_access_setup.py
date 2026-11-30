@@ -200,6 +200,8 @@ def tailnet(monkeypatch):
         state.calls.append(list(argv))
         if argv[:1] == ("status",):
             return SimpleNamespace(returncode=0, stdout=json.dumps(state.status))
+        if argv[:2] == ("serve", "status"):
+            return SimpleNamespace(returncode=0, stdout=json.dumps(state.serve_status))
         rc = state.serve_rc if "serve" in argv else 0
         if rc == 0 and argv[:2] == ("serve", "--bg") and len(argv) >= 3:
             # the real CLI adds or removes the publication it was told about
@@ -213,6 +215,8 @@ def tailnet(monkeypatch):
     monkeypatch.setattr(remote, "_run", run)
     monkeypatch.setattr(remote, "workspace_socket", lambda: Path("/private/local-chat.sock"))
     state.present = set()
+    state.serve_status = {}
+    state.real_has_publication = remote.has_publication
     monkeypatch.setattr(remote, "has_publication", lambda cli, host, target: target in state.present)
     state.answering = True
     monkeypatch.setattr(remote, "workspace_answers", lambda socket_path, host: state.answering)
@@ -245,8 +249,10 @@ def test_setup_saves_the_name_publishes_to_the_tailnet_only_and_registers_the_ag
     assert "最初に開いた人のログインが最初の職員になります" not in out
 
 
-def test_an_existing_exact_publication_is_not_republished(tailnet):
-    tailnet.present = {"unix:/private/local-chat.sock"}
+def test_an_existing_exact_publication_is_not_republished(tailnet, monkeypatch):
+    monkeypatch.setattr(remote, "has_publication", tailnet.real_has_publication)
+    tailnet.serve_status = {"Web": {HOST + ":443": {"Handlers": {
+        "/": {"Proxy": "unix:/private/local-chat.sock"}}}}}
     assert tailnet.run() == 0
     assert not any(call[:2] == ["serve", "--bg"] for call in tailnet.calls)
 
