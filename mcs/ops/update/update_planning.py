@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+import local_backup  # noqa: E402
 import mcs_runtime  # noqa: E402
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
@@ -148,10 +149,12 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
     reinstall_disk = None
     if reinstall and not noop:
         install_sh = _git_out(["show", f"{tag}:install.sh"])
-        try:
-            backup_reserve = os.path.getsize(LEDGER)
-        except OSError:
-            backup_reserve = 0
+        backup_reserve = 0
+        for path in (LEDGER, local_backup.HOMECARE_DB):
+            try:
+                backup_reserve += os.path.getsize(path)
+            except OSError:
+                pass
         need = reinstall_disk_requirement(cfg, recorded_install_args(), install_sh,
                                           backup_reserve=backup_reserve)
         free = shutil.disk_usage(DATA).free
