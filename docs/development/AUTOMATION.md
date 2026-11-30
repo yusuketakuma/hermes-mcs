@@ -218,7 +218,8 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 ### CodeRabbit の Autofix（自動修正の担当）
 
 修正の書き手は CodeRabbit です。`.github/workflows/coderabbit-autofix.yml` が、同じリポジトリの PR が開いたとき（Draft なら Ready にしたとき）に
-`@coderabbitai autofix` とコメントし、その PR の継続 Autofix を有効にします。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
+`@coderabbitai autofix` とコメントし、その PR の継続 Autofix を有効にします。
+`pull_request_target` はマージ先のブランチの定義で動くので、この workflow を取り込む前に分かれた `group/*` 向けの作業 PR では起動しません。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
 Autofix は CodeRabbit の設定では常時オンにできないため、PR ごとにコメントします。
 
 - bot が作った PR は CodeRabbit が自動レビューしないので、先に `@coderabbitai review` を書きます。fork と Dependabot の PR は対象外です。
@@ -253,8 +254,8 @@ Autofix は CodeRabbit の設定では常時オンにできないため、PR ご
 - 修正モードの Claude は、指摘を `agent-review.md`（`.git/info/exclude` で commit されない）からデータとして読み、結ばれた Issue の受入条件の範囲だけを直します。
   範囲外の提案と誤りと判断した指摘は直さず、PR に1回のコメントで挙げます。テストの削除・skip・閾値の緩和はしません。
 - 判定は main の定義と main の `ci/` だけで動き、PR のコードは checkout も実行もしません。main 以外から手動実行しても動きません。
-- CodeRabbit は bot が作った PR を自動ではレビューしません（「Bot user detected」）。`coderabbit-autofix.yml` が PR の作成時に `@coderabbitai review` を書きます。
-  受け付けられなかったときは、所有者が PR に `@coderabbitai review` と書きます。Devin は所有者の設定で bot の PR もレビューします。
+- CodeRabbit は bot が作った PR を自動ではレビューしません（「Bot user detected」）。`coderabbit-autofix.yml` が PR の作成時（Draft なら Ready にしたとき）に `@coderabbitai review` を書きます。
+  停止中・fork・Dependabot の PR では書かないので、そのときと受け付けられなかったときは、所有者が PR に `@coderabbitai review` と書きます。Devin は所有者の設定で bot の PR もレビューします。
 
 ## main の取り込みと生成表（`main-sync`）
 
@@ -324,9 +325,11 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
   開いている PR すべてに `@coderabbitai autofix stop` と書きます（下のコマンド）。試行の上限や `要オーナー対応` でも Autofix は止まらないので、その PR も同じく止めます。
 
   ```bash
-  gh pr list --repo $R --state open --json number --jq '.[].number' |
+  gh pr list --repo $R --state open --limit 1000 --json number --jq '.[].number' |
     xargs -r -I{} gh pr comment {} --repo $R --body '@coderabbitai autofix stop'
   ```
+
+  変数を `true` に戻しても、止めた Autofix は再開しません。再開する PR に `@coderabbitai autofix resume` と書きます。
 
 停止中に遅れて届いた push はゲートを通らないので、マージされません。再開は変数を `true` に戻します。
 
