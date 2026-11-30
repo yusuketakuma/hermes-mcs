@@ -42,7 +42,7 @@ reviews:
         - Lock files must keep pinned versions and hashes.
     - path: ".github/workflows/**"
       instructions: |
-        - Privileged triggers (pull_request_target, workflow_run, schedule) run from the target or default branch definition, not the PR's.
+        - Privileged triggers (pull_request_target, workflow_run, schedule) run from the default branch definition (also for PRs into group/*), not the PR's.
         - Privileged agent/control jobs (pull_request_target, workflow_run, schedule, or with write permissions) that judge or route PRs must never check out or run PR code.
           Exception: the repair job (agent-claude-repair.yml) may fetch the PR branch after its eligibility check passes. Ordinary pull_request CI with read-only permissions may check out PR code.
         - permissions must be explicit and minimal; actions pinned by full SHA; respect vars.AUTOMATION_ENABLED.
