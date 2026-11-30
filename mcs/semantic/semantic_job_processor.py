@@ -255,6 +255,18 @@ def _summary_built_over_current(db, scfg, pid, mid, fp, policy, revision, summar
         db, _fact_kind(scfg), mid, fp, semantic_store.current_row_id(db, KIND_SUMMARY, mid, fp, policy))
 
 
+def _output_overlong_failure(error: dict) -> bool:
+    """Whether this length failure already exhausted the backend's bounded output retry."""
+    failure = error.get("llm_failure")
+    if failure == "long_ceiling":
+        return True
+    if failure != "length_stop":
+        return False
+    detail = error.get("llm_failure_detail") or {}
+    return detail.get("backend") == "cloud" \
+        or detail.get("backend") == "local" and detail.get("length_level", 0) >= 2
+
+
 def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                     facts, verdicts, existing, deadline, *, diagnostics: dict):
     """Stored, candidate, or freshly generated summary for one target, with
@@ -293,6 +305,7 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                     error_out=summary_error)
                 if summary is None and summary_reason == "model" \
                         and summary_error.get("code") \
+                        and summary_error.get("llm_failure") not in ("length_stop", "long_ceiling") \
                         and current_artifact(ledger.db, KIND_SUMMARY_FORMAT_REPAIR,
                                      mid, fp, policy) is None:
                     if diagnostics.get("summary_validation_error") is None:
@@ -305,16 +318,13 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                         model=semantic_transport.llm_model(),
                         meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy,
                               "repair_count": 1})
-                    with semantic_transport.quality_repair():
-                        (summary, summary_reason), producer = _summarize_observed(
-                            llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
-                            format_repair=True,
-                            deadline=deadline, return_reason=True,
-                            error_out=summary_error)
+                    (summary, summary_reason), producer = _summarize_observed(
+                        llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
+                        format_repair=True,
+                        deadline=deadline, return_reason=True,
+                        error_out=summary_error)
                 if summary is None and summary_reason == "model" \
-                        and semantic_transport.last_llm_failure() in ("length_stop", "long_ceiling") \
-                        and current_artifact(ledger.db, KIND_SUMMARY_FORMAT_REPAIR,
-                                     mid, fp, policy) is not None:
+                        and _output_overlong_failure(summary_error):
                     import semantic_llm
                     summary = semantic_llm._output_overlong_stub(bundle, mid)
             except runtime.RuntimeGuardError as e:

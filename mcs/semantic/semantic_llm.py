@@ -257,6 +257,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
 
     if error_out is not None:
         error_out.pop("code", None)
+        error_out.pop("llm_failure", None)
+        error_out.pop("llm_failure_detail", None)
 
     answered = [False]
 
@@ -290,8 +292,15 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         return result(None, "deadline")
     if len(prompt) > PROMPT_CHAR_LIMIT:
         return result(_oversize_stub(bundle, target_id))
+    import semantic_transport
+    failure_before = semantic_transport.llm_failure_state()
     try:
         response = llm_fn(prompt)
+        failure_after = semantic_transport.llm_failure_state()
+        if error_out is not None and response is None \
+                and failure_after[0] != failure_before[0]:
+            error_out["llm_failure"] = failure_after[1]
+            error_out["llm_failure_detail"] = failure_after[2]
     except runtime.LLMRejected:
         # the backend refused the prompt (context window) — same
         # terminal oversize outcome as the local char gate, reached

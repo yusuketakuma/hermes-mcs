@@ -273,14 +273,14 @@ def test_completed_cloud_summary_is_reused_from_receipt_without_new_send(cloud, 
 
 
 @pytest.mark.parametrize("kind", ["thinking", "redacted_thinking"])
-def test_thinking_only_length_holds_summary_without_format_repair_or_paid_resend(cloud, monkeypatch, kind):
+def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud, monkeypatch, kind):
     import semantic_runtime
     import semantic_store
     led, cfg, job, calls = cloud
 
     def request(self, method, body, timeout, **kwargs):
         calls.append(body)
-        return 200, {}, json.dumps({"model": anthropic_client.MODEL, "stop_reason": "max_tokens",
+        return 200, {}, json.dumps({"model": body["model"], "stop_reason": "max_tokens",
             "content": [{"type": kind, "thinking" if kind == "thinking" else "data": "synthetic-hidden"}],
             "usage": {"input_tokens": 10, "output_tokens": 10}}).encode()
 
@@ -294,7 +294,8 @@ def test_thinking_only_length_holds_summary_without_format_repair_or_paid_resend
             summary, reason, error, sent_error, _ = semantic_drain._obtain_summary(
                 led, scfg, bundle, chat, lambda *args: None, 1, 1, bundle["source_fingerprint"],
                 "synthetic-policy", [], {}, None, deadline, diagnostics={})
-            assert summary is None and reason == "model" and sent_error is None
+            assert summary is not None and summary["_output_overlong"] is True
+            assert reason == "model" and sent_error is None
             assert error["code"] == "json_object_invalid" and transport.last_llm_failure() == "length_stop"
             assert not rows(led, semantic_drain.KIND_SUMMARY_FORMAT_REPAIR)
             assert len(calls) == 1
@@ -321,7 +322,7 @@ def test_invalid_json_paid_answer_is_annotated_and_retried(cloud, monkeypatch):
 
     def request(self, method, body, timeout, **kwargs):
         calls.append(body)
-        return 200, {}, json.dumps({"model": anthropic_client.MODEL, "stop_reason": "end_turn",
+        return 200, {}, json.dumps({"model": body["model"], "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "not json"}],
             "usage": {"input_tokens": 10, "output_tokens": 10}}).encode()
 

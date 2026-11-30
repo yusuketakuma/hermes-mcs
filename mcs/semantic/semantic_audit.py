@@ -581,7 +581,7 @@ def audit_facts_v2(jev_client, doc: dict, source_text: str,
 
 def audit_status_for(code_findings: list, jev_findings: list,
                      evaluated: bool, repaired: bool) -> str:
-    if any(f["code"] == "input_oversize" for f in code_findings):
+    if any(f["code"] in ("input_oversize", "output_overlong") for f in code_findings):
         return "NEEDS_REVIEW"
     if not evaluated or any(f["code"] == "input_incomplete"
                             for f in code_findings):
