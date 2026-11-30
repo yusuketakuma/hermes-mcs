@@ -32,7 +32,7 @@
 
 ### 1. 契約の世代（実装済み）
 
-`patient_context_refresh_state.SCAN_GENERATION`・`SUMMARY_GENERATION` を識別値の元にした。世代1の識別値はこれまで保存していた hash と同じ値で、適用しても何も失効しない。
+`patient_context_refresh_state.SCAN_GENERATION`・`SUMMARY_GENERATION` を識別値の元にした。世代1の識別値はこれまで保存していた hash と同じ値で、適用しても走査と概況は失効しない（`shadow`・`canonical` の `candidate_fingerprint` に結び付いた品質確認は、コードの変更なので取り直しになる）。
 対象ファイルを変えると `tests/patients/test_context_contract_split.py` が失敗し、「出力が変わるので世代を上げる」か「出力は変わらないので記録を更新する」かを変更者が選ぶ。
 
 ### 2. 見送りの2種類（調査済み）
