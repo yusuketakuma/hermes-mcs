@@ -106,6 +106,8 @@ def thread_stamp_line(metadata, summary=None, *, observed_time=True) -> str:
     state = summary.get("state")
     if counts and (state == "failed" or (state == "stale" and observed_time)):
         text += " · 押した人 " + ("取得失敗" if state == "failed" else "古い情報")
+    elif counts and state == "not_fetched":
+        text += " · 押した人 未取得"
     if observed_time:
         when = datetime.fromtimestamp(metadata["reactions_observed_at"], JST)
         text += f" · {when:%m-%d %H:%M}時点"

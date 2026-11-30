@@ -253,7 +253,7 @@ def test_targets_change_expiry_backoff_and_retention(db, monkeypatch):
     for mid in (1, 2, 3):
         save(db, message(mid, reactions=reactions(viewed=1) if mid != 3 else []))
     now = time.time() + 10
-    assert [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, now=now)] == [1, 2]
+    assert [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, now=now)] == [2, 1]
     db.save_reaction_actors(1, [], True, now=now)
     db.save_reaction_actors(2, [], False, error="http_error", now=now)
     assert stamp_read.reaction_actor_targets(db.db, now=now + 1) == []
@@ -285,7 +285,7 @@ def test_actor_watch_activity_excludes_future_and_deleted_replies(db, reply_stat
         with db.db:
             db.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=1", (now,))
         assert [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, now=now)] == [1]
-        assert [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, now=now + 1)] == [1, 2]
+        assert [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, now=now + 1)] == [2, 1]
 
 
 def test_thread_activity_index_is_added_on_reopen_without_changing_targets(db):
@@ -521,13 +521,14 @@ def test_stage_caps_four_per_tick_and_detects_swap_on_expiry(db, monkeypatch):
     calls, adapter = actor_stage_adapter([ok(5)] * 4)
     result = {}
     stage_metadata_shadow(adapter, db, result, time.monotonic() + 60, actors=True)
-    assert calls == [1, 2, 3, 4] and result["metadata_shadow"]["actors"]["complete"] == 4
+    assert calls == [5, 4, 3, 2] and result["metadata_shadow"]["actors"]["complete"] == 4
+    db.save_reaction_actors(1, ok(5)["actors"], True, now=time.time() - 1)
     # same counts, different actor: only the 24h expiry refetch can see it
     later = time.time() + 86400 + 60
     monkeypatch.setattr(ledger_mod.time, "time", lambda: later)
-    calls, adapter = actor_stage_adapter([ok(6), ok(7), ok(7), ok(7)])
+    calls, adapter = actor_stage_adapter([ok(7), ok(6), ok(7), ok(7)])
     stage_metadata_shadow(adapter, db, {}, time.monotonic() + 60, actors=True)
-    assert calls == [5, 1, 2, 3]
+    assert calls == [1, 5, 4, 3]
     # the swap is seen: 7 is current, 5 stays in the history as removed
     assert db.db.execute("SELECT actor_id FROM message_reaction_actors WHERE message_id=1 "
                          "AND removed_at IS NULL").fetchall()[0][0] == 7
@@ -539,6 +540,10 @@ def test_stage_caps_four_per_tick_and_detects_swap_on_expiry(db, monkeypatch):
 def test_actor_failure_keeps_old_set_and_layers_0_1(db, error):
     save(db, message(1, reactions=reactions(viewed=1)))
     save(db, message(2, reactions=reactions(viewed=1)))
+    observed = time.time() - 86400 - 20
+    with db.db:
+        db.db.execute("UPDATE message_metadata SET content=json_set(content,"
+                      "'$.reactions.observed_at',?) WHERE source='capture'", (observed,))
     db.save_reaction_actors(1, ok(5)["actors"], True, now=time.time() - 86400 - 10)
     db.save_reaction_actors(2, ok(5)["actors"], True, now=time.time() - 86400 - 5)
     capture = db.db.execute("SELECT content FROM message_metadata WHERE source='capture' "
@@ -552,9 +557,9 @@ def test_actor_failure_keeps_old_set_and_layers_0_1(db, error):
     assert db.db.execute("SELECT content FROM message_metadata WHERE source='capture' "
                          "ORDER BY message_id").fetchall() == capture
     assert [r[0] for r in db.db.execute(
-        "SELECT actor_id FROM message_reaction_actors WHERE message_id=1")] == [5]
-    assert reaction_actor_summary(db.db, 1)["state"] == "failed"
-    assert calls == ([1] if error == "session_expired" else [1, 2])
+        "SELECT actor_id FROM message_reaction_actors WHERE message_id=2")] == [5]
+    assert reaction_actor_summary(db.db, 2)["state"] == "failed"
+    assert calls == ([2] if error == "session_expired" else [2, 1])
 
 
 def test_actors_skipped_when_shadow_stopped_or_budget_spent(db, monkeypatch):
@@ -605,11 +610,11 @@ def test_complete_walk_rerenders_thread_card_only_with_cfg(db, monkeypatch):
     partial = {"complete": False, "actors": [], "error": "http_error"}
     _calls, adapter = actor_stage_adapter([ok(5), partial])
     stage_metadata_shadow(adapter, db, {}, time.monotonic() + 60, actors=True, cfg={})
-    assert rerendered == [(1, 1)]           # the incomplete walk changes nothing
+    assert rerendered == [(1, 2)]           # the incomplete walk changes nothing
     db.save_reaction_actors(1, ok(5)["actors"], True, now=time.time() - 86400 - 10)
     _calls, adapter = actor_stage_adapter([ok(6), ok(6)])
     stage_metadata_shadow(adapter, db, {}, time.monotonic() + 60, actors=True)
-    assert rerendered == [(1, 1)]           # no cfg: no card side effects
+    assert rerendered == [(1, 2)]           # no cfg: no card side effects
 
 
 def test_batch_summaries_equal_the_single_form(db):

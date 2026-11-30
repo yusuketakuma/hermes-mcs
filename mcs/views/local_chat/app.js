@@ -567,7 +567,7 @@ function stampDetail(stamps) {
   return lines;
 }
 // Every non-complete wording of stamp_format.thread_stamp_line / actor_line (not actor names such as 氏名不明).
-const stampIncomplete = /^スタンプ 未取得|再取得失敗|押した人 (?:取得失敗|古い情報)|取得状態不明/;
+const stampIncomplete = /^スタンプ 未取得|再取得失敗|押した人 (?:未取得|取得失敗|古い情報)|取得状態不明/;
 function postBody(row) {
   // A complete post with no text (a file-only post) has no body; only an incomplete one is 未取得.
   if (row.body_state === "deleted") return el("p", "削除された投稿", "post-body post-body-missing");
