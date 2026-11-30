@@ -221,7 +221,8 @@ def test_queue_warnings_distinguish_stall_from_lag(monkeypatch,
         db.db.commit()
         assert not mcs_setup._queue_warnings({})
         assert not mcs_setup._queue_warnings({"semantic": {**cfg["semantic"], "project_ids": [2]}})
-        assert any("進捗がありません" in w for w in mcs_setup._queue_warnings(cfg))
+        stalled = [w for w in mcs_setup._queue_warnings(cfg) if "進捗がありません" in w]
+        assert stalled and "semantic_drain_run" in stalled[0]
         db.db.execute("UPDATE fetch_jobs SET state='done',updated_at=?", (now,))
         db.db.commit()
         db.job_add("extract_qc", 1, 1)

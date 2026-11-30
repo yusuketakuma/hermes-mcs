@@ -99,6 +99,32 @@ def _fresh_rollback_state(expected: dict) -> tuple[dict, dict]:
     return state, current
 
 
+INSTALL_REINSTALL_BASELINE_BYTES = 6 * 1024 ** 3
+DEFAULT_MODEL_DOWNLOAD_BYTES = 5_680_522_464
+
+
+def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None) -> int:
+    """Conservative byte budget install.sh checks before a reinstall."""
+    need = INSTALL_REINSTALL_BASELINE_BYTES
+    args = install_args or []
+    if "--no-llm" in args or sys.platform != "darwin":
+        return need
+    model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
+    model = os.path.join(model_dir, "Qwen3.5-9B-Q4_K_M.gguf")
+    missing = DEFAULT_MODEL_DOWNLOAD_BYTES
+    try:
+        if os.path.getsize(model) == DEFAULT_MODEL_DOWNLOAD_BYTES:
+            missing = 0
+        else:
+            part = model + ".part"
+            if os.path.isfile(part) and not os.path.islink(part):
+                missing = max(0, missing - os.path.getsize(part))
+    except OSError:
+        missing = DEFAULT_MODEL_DOWNLOAD_BYTES
+    need += missing
+    return need
+
+
 def precheck_local(cfg: dict, *, deadline=None) -> list[str]:
     """Local-only gates (no tag objects needed yet)."""
     errors = []

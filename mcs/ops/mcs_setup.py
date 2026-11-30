@@ -751,12 +751,25 @@ def _semantic_queue_warnings(db, sem: dict, now: float):
             "AND state='done' AND updated_at>?" + scope,
             (kind, now - 86400, *params)).fetchone()[0]
         age_d = (now - oldest) / 86400 if oldest else 0
+        try:
+            latest_run = db.execute(
+                "SELECT MAX(created_at) FROM artifacts WHERE kind='semantic_drain_run'"
+            ).fetchone()[0]
+        except sqlite3.Error:
+            latest_run = None
+        if latest_run:
+            observed = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest_run))
+            progress = (f"最終実行記録は{observed}、直近24時間の完了は{done_24h}件です。"
+                        "詳細は python3 mcs/ops/semantic_observe.py で確認してください")
+        else:
+            progress = ("semantic_drain_run の実行記録がなく、進捗を確認できません。"
+                        "drain の進捗は extract_drain*.log ではなく実行記録に保存されます")
         if done_24h == 0 and age_d >= 1:
             yield (f"{kind}: 待機{pending}件、"
-                   f"{age_d:.1f}日間進捗がありません。解析処理の稼働を確認してください")
+                   f"{age_d:.1f}日間進捗がありません。{progress}")
         elif age_d > 3:
             yield (f"{kind}: 待機{pending}件、実行可能な処理の最長待ち時間は"
-                   f"{age_d:.1f}日です。解析処理の処理能力を確認してください")
+                   f"{age_d:.1f}日です。{progress}")
 
 
 def _extract_queue_warnings(db, cfg):

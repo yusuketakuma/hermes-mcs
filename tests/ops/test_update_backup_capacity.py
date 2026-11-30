@@ -152,3 +152,15 @@ def test_plan_and_actual_backup_capacity_gate_are_consistent(capacity, floor, fr
         # An additional precheck rejection is correct when the old 64 MiB
         # updater margin is stricter than the configured maintenance floor.
         assert blocked == (free_margin < max(floor, 64) * MIB)
+
+
+@pytest.mark.parametrize("free_margin,blocked", [(-1, True), (0, False)])
+def test_reinstall_plan_uses_install_preflight_budget(capacity, monkeypatch, free_margin, blocked):
+    need = 6 * 1024 ** 3
+    capacity.free = need + free_margin
+    monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
+    monkeypatch.setattr(update_planning, "recorded_install_args", lambda: ["--no-llm"])
+    result = capacity.updater.plan("v1.0.1")
+    assert result["reinstall"] == ["install_sh_changed"]
+    assert result["reinstall_disk"] == {"required_bytes": need, "free_bytes": capacity.free}
+    assert ("insufficient_disk" in result["blockers"]) is blocked

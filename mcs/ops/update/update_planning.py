@@ -1,6 +1,7 @@
 """Plan bounded version changes from current release and settings evidence."""
 from __future__ import annotations
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -43,6 +44,7 @@ from update_preflight import (
     precheck_local,
     precheck_tag,
     recorded_install_args,
+    reinstall_disk_requirement,
 )
 from update_repository import (
     _current_version,
@@ -142,6 +144,13 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
                        "target_standalone" if os.environ.get("MCS_UPDATE_TARGET_STANDALONE") == "1"
                        else "external"))
     blockers, reinstall = decision["blockers"], decision["reinstall"]
+    reinstall_disk = None
+    if reinstall:
+        need = reinstall_disk_requirement(cfg, recorded_install_args())
+        free = shutil.disk_usage(DATA).free
+        reinstall_disk = {"required_bytes": need, "free_bytes": free}
+        if free < need:
+            blockers.append("insufficient_disk")
     noop = cur_sha == target_sha
     bridge_needed = False
     if not noop:
@@ -196,6 +205,7 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         "restarts": restarts,
         "recovery_tool_changed": recovery_changed,
         "install_args": recorded_install_args(),
+        **({"reinstall_disk": reinstall_disk} if reinstall_disk else {}),
         "settings_migration": migration_status,
         "provider_settings_migration": ("unverified" if "provider_settings_unverified" in blockers else
                                         "required" if bridge_needed else "none"),
