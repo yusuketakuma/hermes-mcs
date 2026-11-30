@@ -1,4 +1,6 @@
 """A scanned source reaches the overview before its audit; the audit result follows it."""
+import json
+
 import pytest
 
 import patient_context_quality_controller
@@ -8,6 +10,7 @@ import patient_context_refresh_sources as sources
 import patient_context_schedule
 from anthropic_context_testkit import CFG, _REPAIR_BED, cloud, drain, runtime, source_repair, step
 from test_patient_context_refresh import document, seed
+from test_patient_context_refresh import step as base_step
 
 __all__ = ['runtime', 'cloud', 'source_repair']
 
@@ -124,3 +127,122 @@ def test_saved_source_rejection_hides_overview_until_repair_is_adopted(
     assert repaired["accepted_candidate_ref"] and sources._scan_usable(repaired)
     overview = readiness.context_view_input(led.db, 1, cfg=CFG)
     assert overview is not None and _REPAIR_BED in {fact["text"] for fact in overview["facts"]}
+
+
+def test_saved_source_failure_checks_each_unaudited_source_of_the_patient(
+        runtime, source_repair, overview_before_audit, monkeypatch):
+    led = _publish_before_audit(runtime)
+    failure_kind = state._quality_kind(state.QUALITY_FAIL, {"purpose": "source"})
+    for _ in range(8):
+        step(runtime)
+        if led.artifacts(failure_kind, project_id=1):
+            break
+    assert led.artifacts(failure_kind, project_id=1)
+
+    def scans():
+        snapshot = sources._snapshot(led.db, 1, CFG, hydrate=False)
+        return sources._current_scans(led.db, 1, snapshot["sources"], snapshot["route"], cfg=CFG)
+
+    seed(led, mid=2, body='完全合成の連絡事項。')
+    for _ in range(8):
+        if scans().get(2, {}).get("complete"):
+            break
+        step(runtime)
+    current = scans()
+    # The failure is the first source's: a source that can be checked against it stays usable.
+    assert current[1]["_quality_block"] == "rejected" and not sources._scan_usable(current[1])
+    assert current[2]["_quality_block"] is None and sources._scan_usable(current[2])
+    capture = sources._source_quality_capture
+
+    def cannot_bind_second(db, pid, cfg, source_key, *args, **kwargs):
+        if source_key == 2:
+            raise ValueError("patient_source_quality_scope")
+        return capture(db, pid, cfg, source_key, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "_source_quality_capture", cannot_bind_second)
+    current = scans()
+    # One that cannot be checked is left out until it can be.
+    assert current[2]["_quality_block"] == "unverified" and not sources._scan_usable(current[2])
+    assert current[1]["_quality_block"] == "rejected"
+
+
+@pytest.mark.parametrize('outcome', ['held', 'failed'])
+def test_released_hold_keeps_the_source_out_until_an_audit_passes(
+        runtime, cloud, overview_before_audit, monkeypatch, outcome):
+    seed(runtime[0], body='本人の生活環境: 完全合成の居住記録。')
+    led = _publish_before_audit(runtime)
+    original = patient_context_quality_controller._quality_step
+
+    def refuse(*args, **kwargs):
+        if kwargs.get('source') is not None:
+            return outcome, None
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as refused:
+        refused.setattr(patient_context_quality_controller, '_quality_step', refuse)
+        for _ in range(4):
+            step(runtime)
+            if readiness.context_view_input(led.db, 1, cfg=CFG) is None:
+                break
+    assert document(led, state.SCAN)['quality_state'] == outcome
+
+    def scan_under(cfg):
+        snapshot = sources._snapshot(led.db, 1, cfg, hydrate=False)
+        return sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=cfg)[1]
+
+    assert scan_under(CFG)['_quality_held']
+    # Any changed setting releases the hold, so the audit may run again ...
+    changed = {**CFG, 'synthetic_unrelated_setting': True}
+    released = scan_under(changed)
+    assert not released['_quality_held'] and released['quality_state'] is None
+    # ... and the source stays out of the overview until that audit has passed.
+    assert not sources._scan_usable(released)
+    assert readiness.context_view_input(led.db, 1, cfg=changed) is None
+    runtime[1].wall += 61   # past the wait a refused audit leaves on its source
+    for _ in range(8):
+        base_step(runtime, cfg=changed)
+        if document(led, state.SCAN).get('audited'):
+            break
+    passed = scan_under(changed)
+    assert passed['audited'] and sources._scan_usable(passed)
+    assert 'quality_refused_sig' not in document(led, state.SCAN)
+
+
+def test_later_source_joins_the_overview_and_a_refused_one_leaves_it(
+        runtime, cloud, overview_before_audit, monkeypatch):
+    led, clock, _ = runtime
+    seed(led, mid=1, body='本人の生活環境: 完全合成の居住記録。')
+    _publish_before_audit(runtime)
+
+    def shown():
+        view = readiness.context_view_input(led.db, 1, cfg=CFG)
+        return None if view is None else sorted({fact['source_key'] for fact in view['facts']})
+
+    def run_until(done):
+        for _ in range(30):
+            if done():
+                return True
+            result = step(runtime)
+            if result.get('status') != 'progressed':
+                clock.wall += 3 * 3600 + 61   # past the generation interval
+        return done()
+
+    assert shown() == [1]
+    original = patient_context_quality_controller._quality_step
+    audits = {'answer': ('pending', None)}
+
+    def source_audit(*args, **kwargs):
+        if kwargs.get('source') is not None and kwargs['source']['message_id'] == 2:
+            return audits['answer']
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', source_audit)
+    # A source scanned after the first overview joins it while its own audit has not passed.
+    seed(led, mid=2, body='本人の生活環境: 完全合成の居住記録二。')
+    assert run_until(lambda: shown() == [1, 2])
+    scans = {json.loads(row['meta'])['source_key']: json.loads(row['content'])
+             for row in led.artifacts(state.SCAN, project_id=1)}
+    assert scans[2]['complete'] and not scans[2].get('audited')
+    # Its audit then refuses it: the overview is made again from the source that remains.
+    audits['answer'] = ('held', None)
+    assert run_until(lambda: shown() == [1])

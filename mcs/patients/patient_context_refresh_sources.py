@@ -272,9 +272,12 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
     # mismatches and duplicate JSON keys, without reading chunk bodies here.
     hydrate_ids = {}
     quality_required = bool(route["provider"] or prior_failure)
-    if (check_quality and quality_required and cfg is not None
+    # With a saved source failure every completed scan is checked against the receipts below,
+    # so the chunk ids are listed once here instead of once per source.
+    hydrated = bool(check_quality and quality_required and cfg is not None
             and any(scan.get("audited") or scan.get("source_quality_state") == "skipped"
-                    for scan in result.values())):
+                    or prior_failure and scan.get("complete") for scan in result.values()))
+    if hydrated:
         with closing(db.execute("SELECT artifact_id,meta,CASE WHEN json_valid(meta) "
                               "THEN json_extract(meta,'$.source_key') END FROM artifacts "
                               "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
@@ -332,19 +335,11 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             scan.update(complete=False, audited=False, cursor=0)
             if any(span is None for span in ranges.get(key, [])):
                 scan.update(held=True, failure="patient_context_chunk_proof_invalid")
-        if assessment is not None and scan.get("complete") and not scan.get("failure"):
-            # A negative receipt commits before lane C saves its next scan row.
-            # Check the selected facts, so an adopted repair has its own verdict.
-            try:
-                captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
-                    scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan, None))
-            except (ValueError, TypeError, KeyError):
-                # Without an identity we cannot rule out a saved rejection.
-                # Keep the scan available to lane C for another verification attempt.
-                scan.update(_quality_block="unverified", audited=False)
-            else:
-                if patient_context_quality_receipts._quality_failed(db, pid, captured["identity"]):
-                    scan.update(_quality_block="rejected", audited=False)
+        # A negative judgement on these chunks stands until an audit of them passes: a released
+        # hold or a changed assessment only lets the audit run again. A row that lane C has not
+        # rewritten since the marker existed has no marker key and is read by its stored state.
+        refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
+                   else scan.get("quality_state") in ("held", "failed"))
         if scan.get("quality_state") in ("held", "failed", "unknown"):
             scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
                 _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
@@ -363,6 +358,23 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 db, pid, by_key[key], route, cfg, scan,
                 scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route,
                             changes, scan, hydrate_ids.get(key, [])))
+        if (not refused and assessment is not None and scan.get("complete") and not scan.get("failure")
+                and not scan.get("audited") and not scan["_audit_skipped"]):
+            # A negative receipt commits before lane C saves its next scan row. Check the
+            # selected facts, so an adopted repair has its own verdict. A verified audit or
+            # skip above has already read the same receipts.
+            try:
+                captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
+                    scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan,
+                                hydrate_ids.get(key, []) if hydrated else None))
+            except (ValueError, TypeError, KeyError):
+                # Without an identity we cannot rule out a saved rejection.
+                # Keep the scan available to lane C for another verification attempt.
+                scan.update(_quality_block="unverified", audited=False)
+            else:
+                refused = patient_context_quality_receipts._quality_failed(db, pid, captured["identity"])
+        if refused:
+            scan.update(_quality_block="rejected", audited=False)
     return result
 
 
@@ -386,7 +398,8 @@ def _scan_ready(scan):
 
 def _scan_usable(scan):
     """A completed scan the overview may read. Its audit may still be due; an audit that
-    refused it, is held, or whose outcome is unknown keeps it out until that is settled."""
+    refused it, is held, or whose outcome is unknown keeps it out until that is settled.
+    A refusal (``_quality_block``) is settled only by an audit of the same chunks that passes."""
     return bool(scan.get("complete") and not scan.get("failure") and not scan.get("held")
                 and not scan.get("_quality_block")
                 and (_scan_ready(scan) or scan.get("quality_state") not in ("held", "failed", "unknown")))
@@ -395,8 +408,8 @@ def _scan_usable(scan):
 def _scan_facts_sig(sources, scans):
     """Digest of the stored facts an overview reads from these sources' scans.
 
-    It names each completed scan's selected chunks, accepted repair and any quality block on
-    the selected facts. A passing audit leaves the signature unchanged."""
+    It names each completed scan's selected chunks and accepted repair, and whether an audit
+    keeps the scan out of the overview. A passing audit leaves the signature unchanged."""
     selected = []
     for source in sources:
         if not context_plan.source_usable(source):
@@ -404,8 +417,8 @@ def _scan_facts_sig(sources, scans):
         key = context_plan.source_key(source)
         scan = scans.get(key, {})
         entry = [key, bool(scan.get("complete")), scan.get("_chunks_sig"), scan.get("accepted_candidate_ref")]
-        if scan.get("_quality_block"):
-            entry.append(scan["_quality_block"])
+        if scan.get("complete") and not _scan_usable(scan):
+            entry.append("refused")
         selected.append(entry)
     return patient_context_refresh_state._digest(selected)
 

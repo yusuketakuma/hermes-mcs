@@ -1875,6 +1875,7 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
                                 result.pop("source_quality_state", None)
                             result.pop("quality_state", None)
                             result.pop("quality_hold_key", None)
+                            result.pop("quality_refused_sig", None)
                     break
     except patient_context_refresh_state.Deferred as exc:
         deferred_reason = str(exc) or "patient_context_waiting"
@@ -2152,8 +2153,15 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
             if failure and chosen:
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid, {**{k: v for k, v in saved.items() if not k.startswith("_")}, **retry}, meta, source["message_id"])
             if lane == "C" and chosen and deferred_reason and deferred_reason.startswith("source_quality_"):
+                # A hold, a failure and a negative receipt of this attempt stay with the row's chunks
+                # until an audit of them passes; releasing the hold only lets that audit run.
+                refused = patient_context_refresh_sources._current_scans(
+                    ledger.db, pid, [source], snapshot["route"], cfg=cfg).get(
+                        context_plan.source_key(source), {}).get("_quality_block") == "rejected"
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid, {**{k: v for k, v in saved.items() if not k.startswith("_")},
                     "audited": False, "quality_state": deferred_reason[len("source_quality_"):],
+                    "quality_refused_sig": (saved["_chunks_sig"] if refused or deferred_reason in (
+                        "source_quality_held", "source_quality_failed") else None),
                     "quality_hold_key": patient_context_refresh_sources._source_quality_state_key(
                         ledger.db, pid, cfg, source, saved["_chunks_sig"],
                         unknown=deferred_reason == "source_quality_unknown" and source_quality_unknown_held),
