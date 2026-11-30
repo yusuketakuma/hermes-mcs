@@ -307,8 +307,18 @@ def test_quality_answer_checkpoint_is_claimed_idempotent_and_source_fenced(tmp_p
         assert claim is not None
         assert patient_context_quality_receipts._quality_claim(led, 1, identity['input_key'], time.monotonic() + 60, lambda *_: True) is None
         answers = {'c' * 64: {'choice': 'important_missing', 'confidence': 0.95}}
+        state = patient_context_refresh_state
+        with led.db:
+            published = state._replace(led, state.KIND, 1, {}, {'published': True})
+            newest = state._replace(led, state.KIND, 1, {}, {'published': False}, keep=published)
+        with pytest.raises(ValueError, match='patient_summary_quality_source_changed'):
+            patient_context_quality_receipts._quality_store_answers(
+                led, 1, identity, claim, answers, lambda writes=0: writes == 0, 0.8, set())
+        assert not patient_context_quality_receipts._quality_failed(led.db, 1, identity)
+        assert state._shown_row(led.db, 1)[0] == published
         assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
         assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
+        assert [row[0] for row in state._overview_rows(led.db, 1)] == [newest]
         assert patient_context_quality_receipts._quality_failed(led.db, 1, identity)
         assert patient_context_quality_receipts._quality_failure_allows_remainder(led.db, 1, identity)
         assert not patient_context_quality_receipts._quality_failure_allows_remainder(led.db, 1, {**identity, 'audit_key': '9' * 64})

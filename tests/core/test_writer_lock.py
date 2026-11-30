@@ -353,10 +353,15 @@ def test_poll_measures_the_pause_from_the_return_of_a_fence_that_took_time():
     assert (fd, waited) == (None, 0.0) and sleeps == [] and tried == [0.0, 0.15]
     del tried[:]
     clock[0] = 0.0
-    fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=lambda: tried.append(clock[0]),
+    def acquire_at_deadline():
+        tried.append(clock[0])
+        return 7 if clock[0] >= 0.25 else None
+
+    fd, waited = writer_lock.poll_run_lock(10.0, clock=stub, acquire=acquire_at_deadline,
                                            deadline=0.25, fence=fence, fence_every_s=0)
-    # A deadline still ahead cuts the sleep to what is left after the fence.
-    assert fd is None and sleeps == [pytest.approx(0.1)] and tried == [0.0, pytest.approx(0.25)]
+    # The remaining time caps the sleep, and acquisition can still win at the deadline.
+    assert fd == 7 and waited == pytest.approx(0.1)
+    assert sleeps == [pytest.approx(0.1)] and tried == [0.0, pytest.approx(0.25)]
 
 
 def test_poll_asks_a_costly_fence_at_its_own_cadence():
