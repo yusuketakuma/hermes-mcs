@@ -197,6 +197,17 @@ def test_saved_source_failure_outlives_a_changed_assessment_and_an_unreadable_po
                            lambda *args, **kwargs: ({}, ["synthetic_policy_error"]))
         current = scan()
         assert current["_quality_block"] == "unverified" and not sources._scan_usable(current)
+    # A pass of the same facts saved after the refusal answers it: the next changed assessment
+    # leaves the source in the overview while its audit is taken again.
+    with led.db:
+        led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                       "SELECT ?,project_id,message_id,content,meta,created_at FROM artifacts "
+                       "WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                       (state._quality_kind(state.QUALITY_PASS, {"purpose": "source"}), failure_kind))
+    with monkeypatch.context() as changed:
+        changed.setattr(state, "_quality_assessment", lambda policy: {"code": "e" * 64, "policy": "f" * 64})
+        current = scan()
+        assert current["_quality_block"] is None and sources._scan_usable(current)
 
 
 @pytest.mark.parametrize('outcome', ['held', 'failed'])
