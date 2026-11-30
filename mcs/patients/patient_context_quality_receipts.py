@@ -236,6 +236,11 @@ def _quality_claim(ledger, pid, input_key, deadline, current):
             if not current():
                 raise ValueError("patient_summary_quality_source_changed")
             now = patient_context_refresh_state.time.time()
+            # Expired leases have no owner that may still commit. Remove them in
+            # this writer transaction so crashed or superseded quality work does
+            # not remain as an unstarted pending job forever.
+            ledger.db.execute("DELETE FROM fetch_jobs WHERE kind=? AND next_try<=?",
+                              (patient_context_refresh_state.QUALITY_CLAIM, now))
             token = os.urandom(16).hex()
             lease = now + max(1.0, deadline - patient_context_refresh_state.time.monotonic()) + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN
             payload = json.dumps({"token": token, "input_key": input_key}, separators=(",", ":"))
