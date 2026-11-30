@@ -20,6 +20,15 @@ def branch(cfg: dict, requested: str | None = None) -> str:
     return "local-staff" if local_staff_path(cfg) else "mcs-only"
 
 
+def stamp_actor_guidance(cfg: dict) -> str | None:
+    """Exact opt-in guidance when reaction actors are not fully enabled."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if cfg.get("metadata_shadow") is True and cfg.get("metadata_actors") is True:
+        return None
+    return ("スタンプを押した人の氏名・所属・職種は無期限保持されます。利用する場合だけ "
+            "`mcs setup init --set metadata_shadow=true --set metadata_actors=true` で明示的に有効化してください。")
+
+
 def flow_lines(mode: str) -> list[str]:
     if mode == "local-staff":
         return ["MCSアカウント（薬局共有）を専用Chromeで束縛する",
@@ -59,6 +68,9 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
     out("\nアカウント初期設定の分岐:")
     for index, line in enumerate(flow_lines(mode), 1):
         out(f"  {index}. {line}")
+    guidance = stamp_actor_guidance(cfg)
+    if guidance is not None:
+        out(guidance)
     result = 0
     mcs_result = 0
     if not getattr(args, "skip_mcs", False):

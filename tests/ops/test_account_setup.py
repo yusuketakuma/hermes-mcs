@@ -79,3 +79,11 @@ def test_incomplete_mcs_confirmation_is_not_hidden_by_a_successful_staff_step(tm
     assert result == 1
     assert events == ["remote", {"first_admin": True, "staff_id": None}]
 
+
+
+def test_stamp_actor_guidance_is_explicit_until_both_settings_are_true():
+    text = account_setup.stamp_actor_guidance({"metadata_shadow": True})
+    assert "metadata_shadow=true" in text and "metadata_actors=true" in text
+    assert "無期限保持" in text
+    assert account_setup.stamp_actor_guidance(
+        {"metadata_shadow": True, "metadata_actors": True}) is None

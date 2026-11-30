@@ -471,6 +471,9 @@ def _offer_account_flow(cfg: dict) -> None:
     print("\nアカウント初期設定の分岐:")
     for index, line in enumerate(account_setup.flow_lines(mode), 1):
         print(f"  {index}. {line}")
+    guidance = account_setup.stamp_actor_guidance(cfg)
+    if guidance is not None:
+        print("  " + guidance)
     if mode == "local-staff":
         print("  職員アカウントは常駐画面の公開後すぐに登録できます。MCSの閲覧は初回収集のsnapshot後に使えます。"
               "\n  コマンド: mcs setup accounts --local-staff")
