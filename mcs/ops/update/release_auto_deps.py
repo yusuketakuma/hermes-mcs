@@ -429,6 +429,8 @@ def build_deps(*, store, cfg=None, runtime_home=None, paths=None,
         await_retirement=service_drain.await_retirement,
         retirement_complete=service_drain.retirement_complete,
         restart_same_version=service_drain.restart_same_version,
+        clear_stopped_services=(drain_impl.clear_stopped_labels
+                                if drain_impl is not None else lambda: None),
         # locks/evidence/witness
         acquire_locks=locks.acquire_locks, q_exclusive=locks.q_exclusive,
         evidence_store=lambda raw: _store_evidence(home, raw),

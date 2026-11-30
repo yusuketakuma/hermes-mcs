@@ -139,6 +139,9 @@ def _collect_service_proofs(store, deps, owner, active):
         a['runtime_proof'] = proof
 
     _mutate(store, ready)
+    clear = getattr(deps, 'clear_stopped_services', None)
+    if callable(clear):
+        clear()
     return {'phase': 'CANDIDATE_READY'}
 
 
