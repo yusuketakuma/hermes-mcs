@@ -231,7 +231,7 @@ Autofix は CodeRabbit の設定では常時オンにできないため、PR ご
 - 所有者が `@claude` と書いた修正指示（`agent-claude.yml`）は従来どおり動きます。Autofix と同じブランチに同時に書かないよう、使う前に Autofix を止めます。
 - CodeRabbit の設定はリポジトリの `.coderabbit.yaml` で管理します。`inheritance: false` なので Web 画面の組織の既定値は引き継ぎません（組織の Global overrides を設定した場合は、そちらが優先されます）。
   日本語・`assertive`、Finishing Touches（Fix comments・Fix CI・テスト生成・競合解決）を有効にし、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
-  レビュー対象は既定ブランチと `group/*` です。CodeRabbit は同じリポジトリの PR では head ブランチの設定を読むので、
+  レビュー対象は既定ブランチと `group/*` です。CodeRabbit の設定元（Configuration source）が既定の Auto なら、同じリポジトリの PR では head ブランチの設定を読むので、
   この設定を取り込む前に分かれた `group/*` や作業ブランチは、main を取り込むまで `group/*` 向けのレビューが付きません。
 
 ### レビュー指摘の Claude 修正（手動実行だけ）
@@ -333,7 +333,8 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
     t=0; for st in queued in_progress waiting requested pending; do
       c=$(gh api "repos/$R/actions/workflows/coderabbit-autofix.yml/runs?status=$st&per_page=1" --jq .total_count) || return 1
       t=$((t + c)); done; echo "$t"; }
-  until n=$(unfinished) && [ "$n" = 0 ]; do
+  # 状態の移り変わりの間で数え漏らさないよう、10秒あけて2回続けて0件なら終わりとする
+  until n=$(unfinished) && [ "$n" = 0 ] && sleep 10 && n=$(unfinished) && [ "$n" = 0 ]; do
     [ -n "$n" ] || echo '実行状況を取得できません（再試行中）。続くときは Ctrl-C で止め、画面で実行の終了を確かめてから次のコマンドを実行します'
     sleep 5
   done
@@ -345,7 +346,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
     new=0
     for n in $prs; do
       case "$stopped$failed" in *" $n "*) continue ;; esac
-      if gh pr comment "$n" --repo $R --body '@coderabbitai autofix stop'; then stopped="$stopped$n "; new=1
+      if gh pr comment "$n" --repo $R --body '@coderabbitai autofix stop'; then stopped="$stopped$n "; new=1; echo "$n" >> autofix-stopped.txt
       else failed="$failed$n "; fi
     done
     [ "$new" = 0 ] && break
@@ -353,7 +354,8 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
   echo "止めた PR:$stopped"; [ "$failed" = ' ' ] || echo "書けなかった PR（手で止める）:$failed"
   ```
 
-  変数を `true` に戻しても、止めた Autofix は再開しません。最後に表示した「止めた PR」にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
+  停止コメントを書けたことは、CodeRabbit が停止したことまでは示しません。各 PR で CodeRabbit の応答を見て、止まったことを確かめます。
+  変数を `true` に戻しても、止めた Autofix は再開しません。「止めた PR」（途中で終わっても `autofix-stopped.txt` に残ります）と、「書けなかった PR」のうち手で止めた PR にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
 
 停止中に遅れて届いた push はゲートを通らないので、マージされません。再開は変数を `true` に戻します。
 
