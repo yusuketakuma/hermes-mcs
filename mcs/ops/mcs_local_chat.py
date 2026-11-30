@@ -448,6 +448,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             result = response(self.server.snapshot, self.server.allowed, route, query)
         except ValueError as exc:
+            if str(exc) in {"snapshot_upgrade_required", "published_snapshot_required"}:
+                self._send(503, b'{"error":"snapshot_unavailable"}', "application/json")
+                return
             code = str(exc)
             # Only fixed, non-clinical codes reach the browser.
             code = code if code in {"cursor_scope_or_generation_changed", "project_not_allowed",
