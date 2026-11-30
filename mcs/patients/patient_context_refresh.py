@@ -502,7 +502,7 @@ class _Selection:
         return False
 
     def persist(self, value):
-        """Write ``value`` as this role's scan bookmark over the row last read; a lost race interrupts the scan."""
+        """Write ``value`` as this role's scan bookmark if ``rotation`` is still the live row; any refusal interrupts the scan."""
         self.rotation = _advance_patient_scan(self.ledger, self.rotation, value, self.deadline, self.admit,
                                               observed_out=self.observed_out, key=self.scan_key)
         if self.rotation is None:
