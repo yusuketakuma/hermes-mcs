@@ -178,7 +178,7 @@ def _code_changed(result: dict) -> bool:
 
 def _run_metadata_shadow(adapter, ledger, result, deadline, cfg, *, manual=False):
     """Select off, storage-only shadow, or publish mode for scheduled and manual runs."""
-    enabled = cfg.get("metadata_shadow", True)
+    enabled = cfg.get("metadata_shadow", False)
     reason = ("config_invalid" if type(enabled) is not bool else
               "code_changed" if _code_changed(result) else
               "disabled" if not (enabled or manual) else None)
@@ -188,7 +188,7 @@ def _run_metadata_shadow(adapter, ledger, result, deadline, cfg, *, manual=False
     # a non-bool switch is off: publishing or actor walks need an explicit true
     collection_stages.stage_metadata_shadow(adapter, ledger, result, deadline,
                           publish=cfg.get("metadata_refresh_publish") is True,
-                          actors=cfg.get("metadata_actors", True) is True, cfg=cfg)
+                          actors=cfg.get("metadata_actors") is True, cfg=cfg)
 
 class TickTransactionOpen(RuntimeError):
     """A tick stage left a transaction open that later stages must not commit."""
