@@ -1128,12 +1128,11 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
 class _Unit:
     """One claimed unit: its frozen inputs, the cloud mode it runs under and the state its stages share."""
 
-    def __init__(self, ledger, cfg, claim, *, now, workday_id, deadline, admit, complete, local_admit, role,
+    def __init__(self, ledger, cfg, claim, *, now, workday_id, deadline, admit, complete, local_admit,
                  snapshot, frozen_scan_sig, meta, mode, off_reason, takeover, cloud_requested, quality_required,
                  cloud_settings, cloud_selection, cloud_input):
         self.ledger = ledger
         self.cfg = cfg
-        self.role = role
         self.now = now
         self.workday_id = workday_id
         # A completed unit that resumes after its run-lock wait rebinds these three.
@@ -1207,6 +1206,7 @@ class _Unit:
         # before that writes no source record (and never another source's).
         self.saved = self.source = None
         self.facts = None
+        # What the save checks again under the run lock, read before it (and again on resume).
         self.quality_current = None
         self.source_pass_content = None
         self.refreshed_quality = None
@@ -1789,7 +1789,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     cloud_input = (patient_context_refresh_state._cloud_input_binding(ledger.db, pid, snapshot)
                    if cloud_settings is not None and lane != "B" else None)
     return _Unit(ledger, cfg, claim, now=now, workday_id=workday_id, deadline=deadline, admit=admit,
-                 complete=complete, local_admit=local_admit, role=role, snapshot=snapshot,
+                 complete=complete, local_admit=local_admit, snapshot=snapshot,
                  frozen_scan_sig=frozen_scan_sig, meta=meta, mode=mode, off_reason=off_reason, takeover=takeover,
                  cloud_requested=cloud_requested, quality_required=quality_required,
                  cloud_settings=cloud_settings, cloud_selection=cloud_selection, cloud_input=cloud_input), None
@@ -2612,11 +2612,80 @@ def _save_accounting(u):
     return None
 
 
-def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",
-                  patient_lock=None, prefer=None, passed_over=(), history_waits=()):
+def _shadow_compare(u):
+    """After a saved shadow-mode unit, ask the cloud the same question and record the comparison with the local answer."""
     import extract_llm
     import cloud_inference
     import cloud_client
+    ledger, pid, lane, snapshot, facts = u.ledger, u.pid, u.lane, u.snapshot, u.facts
+    if u.failure or u.shadow_call is None:
+        return
+    if not (patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS
+            + patient_context_refresh_state.COMMIT_MARGIN < u.deadline):
+        return
+    fn, unit_key, mid, local_value, prefix_ids = u.shadow_call
+    cloud_value = None
+    measured = {}
+    comparison = None
+    try:
+        if lane == 'A':
+            u.begin_generation(after_commit=True)
+        comparison = u.cloud_for(unit_key, mid, after_commit=True)
+        cloud_value = fn(comparison, False, measured, True)
+        u.guard_provider(comparison)
+    except cloud_client.CloudNotSent:
+        cloud_value = None
+    except cloud_inference.CloudObservationIncomplete:
+        cloud_value = None
+    except cloud_inference.CloudFallback as error:
+        if comparison is not None and str(error) == "cloud_unit_changed":
+            comparison.discard()
+        cloud_value = None
+    except (ValueError, patient_context_refresh_state.Deferred):
+        cloud_value = None
+    sources = [u.source] if lane != "A" else snapshot["sources"]
+    try:
+        local_comparison = patient_context_refresh_state._comparison_context(local_value, sources, facts=facts if lane == "A" else None,
+                                               prefix_ids=prefix_ids)
+    except ValueError:
+        local_comparison = None
+    try:
+        cloud_comparison = None if cloud_value is None else patient_context_refresh_state._comparison_context(
+            cloud_value, sources, facts=facts if lane == "A" else None)
+    except ValueError:
+        cloud_comparison = None
+    if patient_context_refresh_state.time.monotonic() < u.deadline:
+        audit_fd = patient_context_refresh_state.acquire_run_lock()
+        if audit_fd is not None:
+            try:
+                if patient_context_refresh_state.time.monotonic() < u.deadline:
+                    extract_llm._cloud_compare(ledger, route="patient_context", project_id=pid,
+                        local_facts=local_comparison, cloud_facts=cloud_comparison, unit=u.shadow_unit,
+                        rejected=measured.get("rejected"), repairs=measured.get("repairs"))
+            finally:
+                os.close(audit_fd)
+    if lane == 'A' and u.generation_claim is not None:
+        u.return_generation('complete' if cloud_value is not None else 'unknown')
+
+
+def _unit_result(u):
+    """The result of a pass whose unit reached its save: progressed, deferred or failed, with what stopped it."""
+    failure, deferred_reason = u.failure, u.deferred_reason
+    return {"status": "failed" if failure else "deferred" if deferred_reason else "progressed",
+            "done": int(not failure and deferred_reason is None), "lane": u.lane,
+            # A repair waiting for a child keeps its quality state above; the pass reports the wait.
+            **({"reason": failure or (CHILD_WAIT_REASON if u.repair_waits else deferred_reason)}
+               if failure or deferred_reason else {}),
+            # The gate that stopped a quality deferral this pass reports (observation only).
+            **_quality_detail_field(u.quality_detail, deferred_reason, failure=failure,
+                                    child_wait=u.repair_waits),
+            **({"guard_error": u.guard_error} if u.guard_error is not None else {}),
+            **({"cloud_refusal": u.cloud_refusal} if u.cloud_refusal is not None else {}),
+            "lock_wait_s": u.waited, **u.stats}
+
+
+def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",
+                  patient_lock=None, prefer=None, passed_over=(), history_waits=()):
     if ledger.db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
     local_admit = local_admit or admit
@@ -2652,60 +2721,5 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
     stopped = _save_unit(u, fd)
     if stopped is not None:
         return stopped
-    pid, lane, snapshot, stats = u.pid, u.lane, u.snapshot, u.stats
-    failure, deferred_reason, source, facts = u.failure, u.deferred_reason, u.source, u.facts
-    if not failure and u.shadow_call is not None and patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN < u.deadline:
-        fn, unit_key, mid, local_value, prefix_ids = u.shadow_call
-        cloud_value = None
-        measured = {}
-        comparison = None
-        try:
-            if lane == 'A':
-                u.begin_generation(after_commit=True)
-            comparison = u.cloud_for(unit_key, mid, after_commit=True)
-            cloud_value = fn(comparison, False, measured, True)
-            u.guard_provider(comparison)
-        except cloud_client.CloudNotSent:
-            cloud_value = None
-        except cloud_inference.CloudObservationIncomplete:
-            cloud_value = None
-        except cloud_inference.CloudFallback as error:
-            if comparison is not None and str(error) == "cloud_unit_changed":
-                comparison.discard()
-            cloud_value = None
-        except (ValueError, patient_context_refresh_state.Deferred):
-            cloud_value = None
-        sources = [source] if lane != "A" else snapshot["sources"]
-        try:
-            local_comparison = patient_context_refresh_state._comparison_context(local_value, sources, facts=facts if lane == "A" else None,
-                                                   prefix_ids=prefix_ids)
-        except ValueError:
-            local_comparison = None
-        try:
-            cloud_comparison = None if cloud_value is None else patient_context_refresh_state._comparison_context(
-                cloud_value, sources, facts=facts if lane == "A" else None)
-        except ValueError:
-            cloud_comparison = None
-        if patient_context_refresh_state.time.monotonic() < u.deadline:
-            audit_fd = patient_context_refresh_state.acquire_run_lock()
-            if audit_fd is not None:
-                try:
-                    if patient_context_refresh_state.time.monotonic() < u.deadline:
-                        extract_llm._cloud_compare(ledger, route="patient_context", project_id=pid,
-                            local_facts=local_comparison, cloud_facts=cloud_comparison, unit=u.shadow_unit,
-                            rejected=measured.get("rejected"), repairs=measured.get("repairs"))
-                finally:
-                    os.close(audit_fd)
-        if lane == 'A' and u.generation_claim is not None:
-            u.return_generation('complete' if cloud_value is not None else 'unknown')
-    return {"status": "failed" if failure else "deferred" if deferred_reason else "progressed",
-            "done": int(not failure and deferred_reason is None), "lane": lane,
-            # A repair waiting for a child keeps its quality state above; the pass reports the wait.
-            **({"reason": failure or (CHILD_WAIT_REASON if u.repair_waits else deferred_reason)}
-               if failure or deferred_reason else {}),
-            # The gate that stopped a quality deferral this pass reports (observation only).
-            **_quality_detail_field(u.quality_detail, deferred_reason, failure=failure,
-                                    child_wait=u.repair_waits),
-            **({"guard_error": u.guard_error} if u.guard_error is not None else {}),
-            **({"cloud_refusal": u.cloud_refusal} if u.cloud_refusal is not None else {}),
-            "lock_wait_s": u.waited, **stats}
+    _shadow_compare(u)
+    return _unit_result(u)
