@@ -4,6 +4,7 @@ import json
 import pytest
 
 import patient_context_quality_controller
+import patient_context_quality_identity
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import patient_context_refresh_sources as sources
@@ -208,6 +209,42 @@ def test_saved_source_failure_outlives_a_changed_assessment_and_an_unreadable_po
         changed.setattr(state, "_quality_assessment", lambda policy: {"code": "e" * 64, "policy": "f" * 64})
         current = scan()
         assert current["_quality_block"] is None and sources._scan_usable(current)
+
+
+def test_source_refused_then_passed_stays_usable_when_the_assessment_changes_again(
+        runtime, source_repair, overview_before_audit, monkeypatch):
+    """One assessment refuses the source, the next passes the same facts through the save path,
+    and under a third, while the audit is due again, the earlier refusal does not take it out."""
+    led = _publish_before_audit(runtime)
+    failure_kind = state._quality_kind(state.QUALITY_FAIL, {"purpose": "source"})
+    pass_kind = state._quality_kind(state.QUALITY_PASS, {"purpose": "source"})
+
+    def scan():
+        snapshot = sources._snapshot(led.db, 1, CFG, hydrate=False)
+        return sources._current_scans(led.db, 1, snapshot["sources"], snapshot["route"], cfg=CFG)[1]
+
+    def run_until(kind):
+        for _ in range(8):
+            if led.artifacts(kind, project_id=1):
+                break
+            step(runtime)
+        return led.artifacts(kind, project_id=1)
+
+    assert run_until(failure_kind) and not led.artifacts(pass_kind, project_id=1)
+    assert scan()["_quality_block"] == "rejected"
+    refused = {json.loads(row["meta"])["candidate_key"] for row in led.artifacts(failure_kind, project_id=1)}
+    # The next assessment accepts the facts as they are: the audit runs again and saves its pass.
+    source_repair["qa_pass"] = True
+    monkeypatch.setattr(patient_context_quality_identity, "QA_VERSION", patient_context_quality_identity.QA_VERSION + 1)
+    passed = run_until(pass_kind)
+    assert passed and {json.loads(row["meta"])["candidate_key"] for row in passed} <= refused
+    current = scan()
+    assert current["audited"] and current["_quality_block"] is None
+    # A third assessment makes the audit due again. The refusal is older than the pass of the
+    # same facts, so the source stays in the overview while it waits.
+    monkeypatch.setattr(patient_context_quality_identity, "QA_VERSION", patient_context_quality_identity.QA_VERSION + 1)
+    current = scan()
+    assert not current.get("audited") and current["_quality_block"] is None and sources._scan_usable(current)
 
 
 @pytest.mark.parametrize('outcome', ['held', 'failed'])
