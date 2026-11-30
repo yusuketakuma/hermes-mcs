@@ -958,22 +958,18 @@ class _QualityStep:
         return True
 
 
-def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc=None, base_meta=None,
-                  source=None, source_candidate_ref=None):
-    """Audit one bounded page of the current candidate outside DB and run locks.
+def _quality_scope(st):
+    """Read the Jev key, the semantic config and the route, and decide whether this check is optional.
 
-    ``cloud_mode`` is the cloud mode the caller's unit runs under; a repair, which only the cloud
-    makes, is sent only while it is ``on`` and is ``cloud_off`` otherwise."""
+    A check is optional for a locally produced input, or for a cloud one whose origin is verified
+    while Jev cannot be asked. Returns the step's result when the step cannot run now, else None."""
     import extract_llm
     import cloud_policy
     import cloud_client
-    import semantic_audit
     import semantic_jev
     import semantic_policy
-    import semantic_runtime
 
-    st = _QualityStep(ledger, pid, cfg, workday_id, doc, deadline, admit, cloud_mode=cloud_mode, base_doc=base_doc,
-                      base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref)
+    ledger, pid, cfg, deadline, base_meta, source = st.ledger, st.pid, st.cfg, st.deadline, st.base_meta, st.source
     st.source_keys = patient_context_refresh_sources._source_scope((base_meta or {}).get('source_scope')) if source is None else None
 
     if ledger.db.in_transaction:
@@ -1022,6 +1018,18 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     if not st.cloud_key and not st.optional_quality or jev_off and not st.optional_quality:
         _note("jev_unavailable")
         return "deferred", None
+    return None
+
+
+def _quality_skip(st):
+    """Decide why Jev is not asked, if it is not: Jev out of use, its review hold, budget or open circuit.
+
+    Returns the step's result when the window, the usage or the circuit cannot be read, else None."""
+    import semantic_jev
+    import semantic_policy
+    import semantic_runtime
+
+    ledger = st.ledger
     from semantic_store import jev_usage_today
     # Jev is never asked here (semantic off, or the patient outside Jev's scope):
     # no send deadline, budget or circuit decides, as on an install without Jev.
@@ -1051,18 +1059,26 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             _note("jev_circuit_unclassified")
             return "deferred", None
         st.skip_reason = st.skip_reason or "circuit_open"
+    return None
+
+
+def _quality_capture(st):
+    """Capture the input identity this step checks in a read transaction, and check its sources are in scope.
+
+    Returns the step's result when they are not, else None."""
+    ledger, pid, cfg, source = st.ledger, st.pid, st.cfg, st.source
     st.assessment = patient_context_refresh_state._quality_assessment(st.scfg)
-    st.summary = doc.get("summary")
-    st.display_projection = doc.get("temporal_view")
+    st.summary = st.doc.get("summary")
+    st.display_projection = st.doc.get("temporal_view")
     ledger.db.execute("BEGIN")
     try:
         patient_context_quality_receipts._quality_integrity(ledger.db, pid)
         st.initial = (patient_context_refresh_sources._source_quality_capture(
                           ledger.db, pid, cfg, context_plan.source_key(source), st.assessment,
-                          candidate_ref=source_candidate_ref)
+                          candidate_ref=st.source_candidate_ref)
                       if source is not None else
                       patient_context_refresh_sources._quality_capture(
-                          ledger.db, pid, cfg, workday_id, st.summary, st.assessment, st.display_projection,
+                          ledger.db, pid, cfg, st.workday_id, st.summary, st.assessment, st.display_projection,
                           source_keys=st.source_keys))
         if not patient_context_quality_receipts._quality_scope_allowed(ledger.db, pid, cfg, st.initial["sources"]):
             _note("scope_excluded")
@@ -1070,6 +1086,208 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     finally:
         ledger.db.rollback()
     st.identity = st.initial["identity"]
+    return None
+
+
+def _quality_settled(st):
+    """Return the result already settled for the claimed input: a recorded failure, a PASS or a skip; else None.
+
+    Also fixes the purpose and the selected facts the later stages read."""
+    import semantic_runtime
+
+    ledger, pid, identity, claim, scfg, initial = st.ledger, st.pid, st.identity, st.claim, st.scfg, st.initial
+    deadline, source_candidate_ref = st.deadline, st.source_candidate_ref
+    current = st.current
+    if not patient_context_quality_receipts._quality_failure_allows_remainder(ledger.db, pid, identity):
+        _note("failure_recorded")
+        return ("held" if source_candidate_ref is not None else "failed"), identity
+    purpose = st.purpose = identity.get("purpose", "summary")
+    selected = st.selected = set() if st.source is not None else {row["fact_ids"][0] for row in st.summary}
+
+    if patient_context_quality_receipts._quality_pass_present(ledger.db, pid, identity):
+        # A PASS marker cannot survive missing or altered answer evidence.
+        if purpose == "source":
+            problem = semantic_runtime.patient_summary_request_problem(
+                ledger.db, pid, identity, identity["fact_ids"], purpose=purpose)
+            if problem:
+                _note("request_problem")
+                return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
+        patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, selected, current, scfg["match_threshold"], deadline=deadline,
+            descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
+                        if purpose == "source" else None))
+        return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+            **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
+               if purpose == "source" else {})}
+    if st.skip_reason is not None:
+        if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
+            return st.skip_blocked_status(), identity
+        patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
+                              scfg["match_threshold"], st.skip_reason, deadline=deadline)
+        return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+            "_skip_reason": st.skip_reason,
+            **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
+               if purpose == "source" else {})}
+    return None
+
+
+def _quality_bind_client(st):
+    """Bind a one-send Jev client to this step's guard, its usage reservation and the seal of a request never sent.
+
+    Returns the step's result when the client cannot report its attempts, else None."""
+    import semantic_jev
+    import semantic_runtime
+
+    scfg = st.scfg
+    st.reserve = semantic_runtime.patient_summary_usage_reserver(
+        st.ledger, project_id=st.pid, guard=st.reserve_guard, daily_request_budget=scfg["daily_request_budget"],
+        identity=st.identity, purpose=st.purpose)
+
+    # In-band retries stay pinned to one send here: this path's usage
+    # reserver cannot distinguish a retried send from an unresolved
+    # unknown-outcome send, so retrying inside one operation would weaken
+    # the duplicate-billing contract. Cross-tick retries remain bounded by
+    # the quality failure backoff; unifying this path needs logical-request
+    # accounting in semantic_usage first.
+    client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
+        attempt_timeout=scfg["attempt_timeout_seconds"], job_budget=scfg["job_budget_seconds"],
+        max_attempts=1)
+    if not getattr(client, "supports_attempt_hooks", False):
+        _note("jev_client_hooks")
+        return "deferred", None
+    st.client = semantic_runtime.bind_jev(client, st.guard, st.reserve_locked, st.deadline, not_sent=st.seal_not_sent)
+    return None
+
+
+def _quality_pages(st):
+    """Ask Jev about the first page not fully answered; one bounded page per tick.
+
+    Answers stored earlier that no longer meet the expectation are stored again first. Returns the
+    step's result, or None once every page is answered."""
+    import semantic_audit
+    import semantic_runtime
+
+    ledger, pid, identity, claim, scfg, initial = st.ledger, st.pid, st.identity, st.claim, st.scfg, st.initial
+    deadline, purpose, selected, client = st.deadline, st.purpose, st.selected, st.client
+    current = st.current
+    by_id = {fact["id"]: fact for fact in initial["facts"]}
+    by_source = {(source["source"], context_plan.source_key(source)): source for source in initial["sources"]}
+    pages = initial["pages"] if st.source is not None else [None] * math.ceil(len(identity["fact_ids"]) / 12)
+    for page_index, page in enumerate(pages):
+        ids = page["fact_ids"] if page is not None else identity["fact_ids"][page_index * 12:page_index * 12 + 12]
+        page_key = patient_context_refresh_state._digest(ids)
+        prior = patient_context_quality_receipts._quality_answers(
+            ledger.db, pid, identity["audit_key"], ids, purpose=purpose, identity=identity)
+        if any(answer["choice"] != patient_context_refresh_state._quality_expected(identity, fid, selected)
+               for fid, answer in prior.items()):
+            patient_context_quality_receipts._quality_store_answers(ledger, pid, identity, claim, prior, current,
+                                   scfg["match_threshold"], selected)
+        if len(prior) == len(ids):
+            continue
+        problem = semantic_runtime.patient_summary_request_problem(ledger.db, pid, identity, ids, purpose=purpose)
+        if problem:
+            _note("request_problem")
+        if problem == "patient_summary_invalid_exhausted":
+            patient_context_quality_receipts._quality_record_failure(ledger, pid, identity, claim, page_key, "failed", current)
+            return "held", identity
+        if problem:
+            return "unknown", identity
+        retry = patient_context_quality_receipts._quality_retry(ledger.db, pid, identity["audit_key"], page_key, purpose=purpose)
+        if retry["held"] or retry["next_try"] > patient_context_refresh_state.time.time():
+            _note("retry_wait")
+            return "deferred", identity
+        candidates = [by_id[fid] for fid in ids] if page is None else None
+        sources = ({ (fact["source"], fact["source_key"]): by_source[(fact["source"], fact["source_key"])]
+                    for fact in candidates } if candidates is not None else None)
+        outcome = (semantic_audit.audit_patient_quality_page(client, page, deadline, scfg["match_threshold"],
+                   prior_answers=prior, on_attempt_result=st.persist) if page is not None else
+                   semantic_audit.audit_patient_summary_chunk(client, st.summary, candidates,
+                   list(sources.values()), deadline, scfg["match_threshold"], prior_answers=prior,
+                   on_attempt_result=st.persist))
+        if not outcome["evaluated"]:
+            return _quality_not_evaluated(st, outcome, page_key)
+        return "pending", identity  # one bounded page per tick
+    return None
+
+
+def _quality_not_evaluated(st, outcome, page_key):
+    """Settle a page Jev did not evaluate: record the skip Jev's error names, else its failure; returns the step's result."""
+    import semantic_audit
+
+    ledger, pid, identity, claim, scfg, initial = st.ledger, st.pid, st.identity, st.claim, st.scfg, st.initial
+    purpose, source_candidate_ref = st.purpose, st.source_candidate_ref
+    current = st.current
+    reason = semantic_audit.jev_skip_reason(getattr(st.client, "last_error", None))
+    if reason is not None:
+        if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
+            return st.skip_blocked_status(), identity
+        st.skip_reason = reason
+        try:
+            patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, st.selected, current,
+                                  scfg["match_threshold"], reason, deadline=st.deadline)
+        except (ValueError, patient_context_refresh_state.Deferred):
+            _note("skip_unrecorded")
+            return "unknown", identity
+        return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+            "_skip_reason": reason,
+            **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
+               if purpose == "source" else {})}
+    failure_class = outcome.get("failure_class", "failed")
+    _note("jev_not_evaluated")
+    if failure_class in ("retry", "failed"):
+        patient_context_quality_receipts._quality_record_failure(ledger, pid, identity, claim, page_key, failure_class, current)
+    return "deferred", identity
+
+
+def _quality_outcome(st):
+    """Settle a fully answered input: repair it when its answers failed, else mark its PASS; returns the step's result."""
+    import semantic_runtime
+
+    ledger, pid, cfg, identity, claim, scfg, initial = st.ledger, st.pid, st.cfg, st.identity, st.claim, st.scfg, st.initial
+    deadline, admit, purpose, source_candidate_ref = st.deadline, st.admit, st.purpose, st.source_candidate_ref
+    current = st.current
+    if patient_context_quality_receipts._quality_failed(ledger.db, pid, identity):
+        if purpose == "source":
+            if source_candidate_ref is not None:
+                _note("candidate_failed")
+                return "held", identity
+            repair_status, ref = _source_quality_repair_step(ledger, pid, cfg, st.workday_id, initial,
+                claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=st.cloud_mode)
+            if repair_status in _REPAIR_STOPS:
+                _note(_REPAIR_STOPS[repair_status])
+            return repair_status, ref
+        if not current():
+            return "deferred", None
+        repair_status, candidate = _quality_repair_candidate(
+            ledger, pid, cfg, st.workday_id, st.doc, identity, claim, current, deadline, admit,
+            initial["facts"], st.assessment, scfg["match_threshold"], initial["state"],
+            cloud_mode=st.cloud_mode, source_keys=st.source_keys)
+        if repair_status == "candidate":
+            return "candidate", {**candidate, "facts": initial["facts"], "state": initial["state"]}
+        if repair_status in _REPAIR_STOPS:
+            _note(_REPAIR_STOPS[repair_status])
+        return repair_status, identity
+    patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, st.selected, current, scfg["match_threshold"], deadline=deadline,
+            descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
+                        if purpose == "source" else None))
+    return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+            **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
+               if purpose == "source" else {})}
+
+
+def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc=None, base_meta=None,
+                  source=None, source_candidate_ref=None):
+    """Audit one bounded page of the current candidate outside DB and run locks.
+
+    ``cloud_mode`` is the cloud mode the caller's unit runs under; a repair, which only the cloud
+    makes, is sent only while it is ``on`` and is ``cloud_off`` otherwise. The stages run in
+    order and the first that returns a result ends the step; from the claim on, the claim is
+    released however the step ends."""
+    st = _QualityStep(ledger, pid, cfg, workday_id, doc, deadline, admit, cloud_mode=cloud_mode, base_doc=base_doc,
+                      base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref)
+    for stage in (_quality_scope, _quality_skip, _quality_capture):
+        stopped = stage(st)
+        if stopped is not None:
+            return stopped
 
     # Before any source question is judged unknown, earlier unresolved source
     # reservations get their one-time disposition (its own commit, outside every fence).
@@ -1080,141 +1298,11 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         _note("claim_unavailable")
         return "deferred", None
     try:
-        identity, claim, scfg, initial = st.identity, st.claim, st.scfg, st.initial
-        current = st.current
-        if not patient_context_quality_receipts._quality_failure_allows_remainder(ledger.db, pid, identity):
-            _note("failure_recorded")
-            return ("held" if source_candidate_ref is not None else "failed"), identity
-        purpose = st.purpose = identity.get("purpose", "summary")
-        selected = st.selected = set() if source is not None else {row["fact_ids"][0] for row in st.summary}
-
-        if patient_context_quality_receipts._quality_pass_present(ledger.db, pid, identity):
-            # A PASS marker cannot survive missing or altered answer evidence.
-            if purpose == "source":
-                problem = semantic_runtime.patient_summary_request_problem(
-                    ledger.db, pid, identity, identity["fact_ids"], purpose=purpose)
-                if problem:
-                    _note("request_problem")
-                    return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
-            patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, selected, current, scfg["match_threshold"], deadline=deadline,
-                descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
-                            if purpose == "source" else None))
-            return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
-                **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
-                   if purpose == "source" else {})}
-        if st.skip_reason is not None:
-            if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
-                return st.skip_blocked_status(), identity
-            patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
-                                  scfg["match_threshold"], st.skip_reason, deadline=deadline)
-            return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
-                "_skip_reason": st.skip_reason,
-                **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
-                   if purpose == "source" else {})}
-
-        st.reserve = semantic_runtime.patient_summary_usage_reserver(
-            ledger, project_id=pid, guard=st.reserve_guard, daily_request_budget=scfg["daily_request_budget"],
-            identity=identity, purpose=purpose)
-
-        # In-band retries stay pinned to one send here: this path's usage
-        # reserver cannot distinguish a retried send from an unresolved
-        # unknown-outcome send, so retrying inside one operation would weaken
-        # the duplicate-billing contract. Cross-tick retries remain bounded by
-        # the quality failure backoff; unifying this path needs logical-request
-        # accounting in semantic_usage first.
-        client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
-            attempt_timeout=scfg["attempt_timeout_seconds"], job_budget=scfg["job_budget_seconds"],
-            max_attempts=1)
-        if not getattr(client, "supports_attempt_hooks", False):
-            _note("jev_client_hooks")
-            return "deferred", None
-        st.client = semantic_runtime.bind_jev(client, st.guard, st.reserve_locked, deadline, not_sent=st.seal_not_sent)
-
-        client = st.client
-        by_id = {fact["id"]: fact for fact in initial["facts"]}
-        by_source = {(source["source"], context_plan.source_key(source)): source for source in initial["sources"]}
-        pages = initial["pages"] if source is not None else [None] * math.ceil(len(identity["fact_ids"]) / 12)
-        for page_index, page in enumerate(pages):
-            ids = page["fact_ids"] if page is not None else identity["fact_ids"][page_index * 12:page_index * 12 + 12]
-            page_key = patient_context_refresh_state._digest(ids)
-            prior = patient_context_quality_receipts._quality_answers(
-                ledger.db, pid, identity["audit_key"], ids, purpose=purpose, identity=identity)
-            if any(answer["choice"] != patient_context_refresh_state._quality_expected(identity, fid, selected)
-                   for fid, answer in prior.items()):
-                patient_context_quality_receipts._quality_store_answers(ledger, pid, identity, claim, prior, current,
-                                       scfg["match_threshold"], selected)
-            if len(prior) == len(ids):
-                continue
-            problem = semantic_runtime.patient_summary_request_problem(ledger.db, pid, identity, ids, purpose=purpose)
-            if problem:
-                _note("request_problem")
-            if problem == "patient_summary_invalid_exhausted":
-                patient_context_quality_receipts._quality_record_failure(ledger, pid, identity, claim, page_key, "failed", current)
-                return "held", identity
-            if problem:
-                return "unknown", identity
-            retry = patient_context_quality_receipts._quality_retry(ledger.db, pid, identity["audit_key"], page_key, purpose=purpose)
-            if retry["held"] or retry["next_try"] > patient_context_refresh_state.time.time():
-                _note("retry_wait")
-                return "deferred", identity
-            candidates = [by_id[fid] for fid in ids] if page is None else None
-            sources = ({ (fact["source"], fact["source_key"]): by_source[(fact["source"], fact["source_key"])]
-                        for fact in candidates } if candidates is not None else None)
-            outcome = (semantic_audit.audit_patient_quality_page(client, page, deadline, scfg["match_threshold"],
-                       prior_answers=prior, on_attempt_result=st.persist) if page is not None else
-                       semantic_audit.audit_patient_summary_chunk(client, st.summary, candidates,
-                       list(sources.values()), deadline, scfg["match_threshold"], prior_answers=prior,
-                       on_attempt_result=st.persist))
-            if not outcome["evaluated"]:
-                reason = semantic_audit.jev_skip_reason(getattr(client, "last_error", None))
-                if reason is not None:
-                    if patient_context_quality_receipts._has_prior_quality_failure(
-                            ledger.db, pid, purpose='source' if purpose == 'source' else None):
-                        return st.skip_blocked_status(), identity
-                    st.skip_reason = reason
-                    try:
-                        patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
-                                              scfg["match_threshold"], reason, deadline=deadline)
-                    except (ValueError, patient_context_refresh_state.Deferred):
-                        _note("skip_unrecorded")
-                        return "unknown", identity
-                    return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
-                        "_skip_reason": reason,
-                        **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
-                           if purpose == "source" else {})}
-                failure_class = outcome.get("failure_class", "failed")
-                _note("jev_not_evaluated")
-                if failure_class in ("retry", "failed"):
-                    patient_context_quality_receipts._quality_record_failure(ledger, pid, identity, claim, page_key, failure_class, current)
-                return "deferred", identity
-            return "pending", identity  # one bounded page per tick
-        if patient_context_quality_receipts._quality_failed(ledger.db, pid, identity):
-            if purpose == "source":
-                if source_candidate_ref is not None:
-                    _note("candidate_failed")
-                    return "held", identity
-                repair_status, ref = _source_quality_repair_step(ledger, pid, cfg, workday_id, initial,
-                    claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=cloud_mode)
-                if repair_status in _REPAIR_STOPS:
-                    _note(_REPAIR_STOPS[repair_status])
-                return repair_status, ref
-            if not current():
-                return "deferred", None
-            repair_status, candidate = _quality_repair_candidate(
-                ledger, pid, cfg, workday_id, doc, identity, claim, current, deadline, admit,
-                initial["facts"], st.assessment, scfg["match_threshold"], initial["state"],
-                cloud_mode=cloud_mode, source_keys=st.source_keys)
-            if repair_status == "candidate":
-                return "candidate", {**candidate, "facts": initial["facts"], "state": initial["state"]}
-            if repair_status in _REPAIR_STOPS:
-                _note(_REPAIR_STOPS[repair_status])
-            return repair_status, identity
-        patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, selected, current, scfg["match_threshold"], deadline=deadline,
-                descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
-                            if purpose == "source" else None))
-        return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
-                **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
-                   if purpose == "source" else {})}
+        for stage in (_quality_settled, _quality_bind_client, _quality_pages):
+            stopped = stage(st)
+            if stopped is not None:
+                return stopped
+        return _quality_outcome(st)
     finally:
         patient_context_quality_receipts._quality_release(ledger, pid, st.identity["input_key"], st.claim)
 
