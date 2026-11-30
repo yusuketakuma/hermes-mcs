@@ -557,18 +557,44 @@ def gate_writer_lock() -> list[str]:
         for callee in callees:
             callers[callee].add(caller)
 
-    def reaches_lock(identity, seen):
-        return identity not in seen and (identity in locks or any(
-            reaches_lock(callee, seen | {identity}) for callee in calls[identity]))
+    reach_cache = {}
 
-    def protected(identity, seen):
-        if identity in seen:
+    def reaches_lock(identity):
+        if identity in reach_cache:
+            return reach_cache[identity]
+        seen = set()
+        stack = [identity]
+        while stack:
+            current = stack.pop()
+            if current in locks:
+                reach_cache[identity] = True
+                return True
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(calls[current] - seen)
+        reach_cache[identity] = False
+        return False
+
+    protected_cache = {}
+    protected_active = set()
+
+    def protected(identity):
+        if identity in protected_cache:
+            return protected_cache[identity]
+        if identity in protected_active:
             return False
-        return reaches_lock(identity, set()) or bool(callers[identity]) and all(
-            protected(caller, seen | {identity}) for caller in callers[identity])
+        protected_active.add(identity)
+        try:
+            result = reaches_lock(identity) or bool(callers[identity]) and all(
+                protected(caller) for caller in callers[identity])
+        finally:
+            protected_active.remove(identity)
+        protected_cache[identity] = result
+        return result
 
     return [f"{path.name}:{line} write-mode Ledger without acquire_run_lock on every caller path"
-            for path, identity, line in sites if identity is None or not protected(identity, set())]
+            for path, identity, line in sites if identity is None or not protected(identity)]
 
 
 _CHANNEL_LITERAL = re.compile(r"discord:\d{10,}|\b\d{17,20}\b")
