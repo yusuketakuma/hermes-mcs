@@ -996,6 +996,7 @@ def test_post_merge_failure_after_settings_migration_started_holds(updater, monk
 
 @pytest.mark.parametrize("completed,migration_stage", [
     (True, None), (False, None), (True, "pending"), (True, "services"),
+    (True, "before_services"),
 ])
 def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recovery(
         updater, monkeypatch, completed, migration_stage):
@@ -1018,11 +1019,11 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         state["applying"]["install_args"] = ["--no-llm"]
         state["applying"]["reinstall_started"] = True
         state["applying"]["reinstall_done"] = completed
-        if migration_stage:
+        if migration_stage in ("pending", "services"):
             state["applying"]["runtime_migration"] = {"venv": "/synthetic/venv",
                                                        "backup_path": "/synthetic/backup"}
-            if migration_stage == "services":
-                state["stages"].append({"stage": "services", "at": 123})
+        if migration_stage in (None, "services"):
+            state["stages"].append({"stage": "services", "at": 123})
         updater.journal_store.save_state(updater.STATE_PATH, state)
         updater._remove_marker()
         events.append("child_restarted")

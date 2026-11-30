@@ -128,14 +128,14 @@ from update_services import (
 
 
 def _completed_reinstall_forward_safe(failed_state: dict) -> bool:
-    """A finished installer is a stable runtime only after any runtime migration is in use."""
+    """A finished installer is stable only after service rendering has succeeded."""
     applying = failed_state.get("applying") or {}
     if not applying.get("reinstall_done"):
         return False
-    if not applying.get("runtime_migration"):
-        return True
-    migrated = {"services", "restart", "postcheck", "done"}
-    return any(stage.get("stage") in migrated for stage in failed_state.get("stages") or [])
+    rendered = {"services", "restart", "postcheck", "done"}
+    if not any(stage.get("stage") in rendered for stage in failed_state.get("stages") or []):
+        return False
+    return True
 
 
 def _reinstall_manual_completion_steps(entry: dict) -> list[str]:
