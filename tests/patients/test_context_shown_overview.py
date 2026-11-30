@@ -68,6 +68,31 @@ def test_the_published_overview_stays_shown_until_the_next_one_is_published(runt
     assert _texts(final) == sorted([FIRST, SECOND]) and final['coverage']['unreflected'] == 0
 
 
+def test_legacy_whole_signature_accepts_only_additions(runtime):
+    from test_patient_context_refresh import CFG, finish as finish_local
+
+    ledger, clock, _ = runtime
+    seed(ledger, body=FIRST)
+    finish_local(runtime)
+    row_id, doc, meta = state._shown_row(ledger.db, 1)
+    whole = readiness.patient_context_refresh_sources._snapshot(ledger.db, 1, CFG, hydrate=False)
+    meta.pop('source_scope')
+    meta.pop('source_coverage')
+    doc['source_sig'] = meta['source_sig'] = whole['source_sig']
+    with ledger.db:
+        ledger.db.execute('UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?',
+                          (json.dumps(doc), json.dumps(meta), row_id))
+    assert _texts(readiness.context_view_input(ledger.db, 1, cfg=CFG)) == [FIRST]
+    seed(ledger, mid=2, body=SECOND)
+    with ledger.db:
+        ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=2', (clock.wall + 1,))
+    view, coverage = readiness.context_view_read(ledger.db, 1, cfg=CFG)
+    assert _texts(view) == [FIRST] and view['coverage']['unreflected'] == 1
+    assert coverage['publication_eligible'] and not coverage['complete']
+    seed(ledger, body='本人は合成の集合住宅へ転居しました。')
+    assert readiness.context_view_input(ledger.db, 1, cfg=CFG) is None
+
+
 def _waiting_overview(runtime, cfg):
     """A published overview and a newer one that still waits for its quality check."""
     ledger, _, _ = runtime

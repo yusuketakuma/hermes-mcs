@@ -77,12 +77,13 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
         if source_keys is not None:
             selected = set(source_keys)
             sources = [source for source in sources if context_plan.source_key(source) in selected]
+        if cutoff is not None:
+            sources = [source for source in sources if (source.get("first_seen") or 0) <= cutoff]
         signed = []
         for source in sources:
             _scan_check(db)
-            if cutoff is None or (source.get("first_seen") or 0) <= cutoff:
-                signed.append((context_plan.source_key(source), context_plan.source_signature(source),
-                               bool(source.get("historical"))))
+            signed.append((context_plan.source_key(source), context_plan.source_signature(source),
+                           bool(source.get("historical"))))
         route = patient_context_refresh_state._route(cfg, pid) if route is None else route
         contract, summary_contract = route["contract"], patient_context_refresh_state._summary_contract()
         dependencies = dependency_loss.read(db, pid, **({'source_keys': source_keys} if source_keys is not None else {}))
@@ -109,10 +110,13 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
                 "acquisition": acquisition, "attachment_coverage": attachment_coverage,
                 "scan_source_sig": scan_source_sig,
                 "source_sig": patient_context_refresh_state._digest([scan_source_sig, summary_contract])}
+        if cutoff is not None:
+            result['publication_cutoff'] = cutoff
         if source_keys is not None:
-            result.update(source_scope=list(source_keys), source_coverage={
-                'included': len(sources), 'observed': observed_count,
-                'unreflected': observed_count - len(sources), 'acquisition_complete': acquisition['complete']})
+            result['source_scope'] = list(source_keys)
+        if source_keys is not None or cutoff is not None:
+            result['source_coverage'] = {'included': len(sources), 'observed': observed_count,
+                'unreflected': observed_count - len(sources), 'acquisition_complete': acquisition['complete']}
         return result
     finally:
         if owns_read:
@@ -735,11 +739,11 @@ def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_cont
                 raw_occurrences])}
 
 
-def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, display_projection, *, route=None, read_proof=None, source_keys=None):
+def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, display_projection, *, route=None, read_proof=None, source_keys=None, cutoff=None):
     """Read and validate quality inputs within an already-open SQLite snapshot."""
     if not db.in_transaction:
         raise RuntimeError("patient_summary_snapshot_required")
-    snapshot = _snapshot(db, pid, cfg, hydrate=True, route=route, source_keys=source_keys)
+    snapshot = _snapshot(db, pid, cfg, hydrate=True, route=route, source_keys=source_keys, cutoff=cutoff)
     scope = snapshot.get("scope") or {}
     if (patient_context_refresh_state._out_of_scope(snapshot) or scope.get("is_archived")
             or source_keys is None and not snapshot["acquisition"]["complete"]

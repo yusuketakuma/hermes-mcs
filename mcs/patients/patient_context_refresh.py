@@ -2055,7 +2055,7 @@ def _work_sources(u):
             meta["source_sig"] = context_plan.source_signature(candidate)
             meta["original_source_sig"] = context_plan.original_source_signature(candidate)
             meta["source_key"] = context_plan.source_key(candidate)
-            u.saved, u.source = stored, candidate
+            u.saved = stored
             u.source = next(context_queries.patient_context_sources(
                 ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
             if u.source is None:

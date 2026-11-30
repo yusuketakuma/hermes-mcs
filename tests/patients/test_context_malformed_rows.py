@@ -131,7 +131,7 @@ def test_failure_on_later_source_never_writes_earlier_source_record(runtime, mon
     assert not led.db.in_transaction
 
 
-def test_failure_after_source_choice_still_backs_off_that_source(runtime, monkeypatch):
+def test_failed_hydration_does_not_bind_the_candidate(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led, mid=1, body='生活環境: 合成の一つ目の記録。')
     armed = _arm_on_lane(monkeypatch, 'B')
@@ -142,6 +142,20 @@ def test_failure_after_source_choice_still_backs_off_that_source(runtime, monkey
             raise ValueError('patient_context_source_changed')
         return real(db, pid, *args, **kwargs)
     monkeypatch.setattr(context_refresh.context_queries, 'patient_context_sources', hydrate)
+    result = step(runtime)
+    assert result['status'] == 'failed' and result['lane'] == 'B', result
+    assert not _scan_rows(led)
+
+
+def test_failure_after_source_choice_still_backs_off_that_source(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led, mid=1, body='生活環境: 合成の一つ目の記録。')
+
+    def fail_scan(unit):
+        assert unit.source['message_id'] == 1
+        raise ValueError('patient_context_source_changed')
+
+    monkeypatch.setattr(context_refresh, '_work_scan', fail_scan)
     result = step(runtime)
     assert result['status'] == 'failed' and result['lane'] == 'B', result
     rows = led.db.execute('SELECT message_id,content,meta FROM artifacts WHERE kind=?',
