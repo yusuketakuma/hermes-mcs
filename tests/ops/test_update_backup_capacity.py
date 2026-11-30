@@ -189,3 +189,17 @@ def test_reinstall_budget_follows_the_active_larger_model(capacity, monkeypatch,
     model.write_text("present")
     assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == base
     assert update_preflight.reinstall_disk_requirement(cfg, ["--no-llm"], install_sh) == base
+
+
+@pytest.mark.parametrize("free_margin,blocked", [(-1, True), (0, False)])
+def test_reinstall_budget_includes_homecare_backup_copy(capacity, monkeypatch, tmp_path, free_margin, blocked):
+    homecare = tmp_path / "synthetic-homecare.db"
+    homecare.write_bytes(b"homecare" * 113)
+    monkeypatch.setattr(local_backup, "HOMECARE_DB", str(homecare))
+    need = 6 * 1024 ** 3 + capacity.size + homecare.stat().st_size
+    capacity.free = need + free_margin
+    monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
+    monkeypatch.setattr(update_planning, "recorded_install_args", lambda: ["--no-llm"])
+    result = capacity.updater.plan("v1.0.1")
+    assert result["reinstall_disk"]["backup_reserve_bytes"] == capacity.size + homecare.stat().st_size
+    assert ("insufficient_disk" in result["blockers"]) is blocked
