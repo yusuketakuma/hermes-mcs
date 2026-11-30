@@ -509,13 +509,11 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     shard_count = 1 if split else max(1, math.ceil(len(result['facts']) / context_plan.MAX_SOURCE_FACTS))
     content = {'phase':'split' if split else 'complete','chunk_span':span,
                'receipt_sig':evidence['witness'], 'part':0,'parts':shard_count,'facts':[]}
-    fd, waited = None, 0
-    while (fd := patient_context_refresh_state.acquire_run_lock()) is None:
-        # A live gateway-restart intent ends the wait before the 60s cap.
-        if waited >= 60 or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline or not admit() or writer_lock.restart_intent_active():
-            return 'unknown', None
-        patient_context_refresh_state.time.sleep(1)
-        waited += 1
+    # A withdrawn admission or a live gateway-restart intent ends the wait before its cap.
+    fd, _ = patient_context_refresh_state.wait_run_lock(
+        deadline=deadline, fence=lambda: admit() and not writer_lock.restart_intent_active())
+    if fd is None:
+        return 'unknown', None
     try:
         if not current():
             return 'unknown', None

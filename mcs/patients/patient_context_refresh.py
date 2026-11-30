@@ -1937,7 +1937,8 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
     waited = 0
     completed_receipts = None
     completed_cfg = None
-    while (fd := patient_context_refresh_state.acquire_run_lock()) is None:
+    fd = patient_context_refresh_state.acquire_run_lock()
+    while fd is None:
         retainable = (lane in ("A", "B") and failure is None and deferred_reason is None
                       and result is not None and provider is not None
                       and bool(getattr(provider, "completed_reservations", ())))
@@ -1947,46 +1948,48 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
             except ValueError:
                 return {"status": "source_changed", "done": 0}
             completed_cfg = copy.deepcopy(cfg)
-        # the cap, the unit deadline and a withdrawn
-        # admission (updater, config, breaker, disk) all end the wait
-        # A live gateway-restart intent ends the wait early too, so the
-        # cron frees the session before its 60s cap.
-        if waited >= 60 or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline or not admit() or writer_lock.restart_intent_active():
-            if (retainable and waited >= 60 and patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline
-                    and admit()):
-                resume_cfg, resume_deadline, admit, complete = yield {
-                    "status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited}
-                # A new tick grants time to save, never more time to keep this
-                # old response. Expiry drops only the in-memory body; its paid
-                # receipt remains and cannot authorize another POST.
-                deadline = min(deadline, resume_deadline)
-                if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline:
-                    return {"status": "deferred", "done": 0, "reason": "patient_context_completed_expired"}
-                import notify_spool
-                if (not admit() or not extract_llm._writer_current(full=True)
-                        or not extract_llm._same_but_operating_limits(resume_cfg, completed_cfg)
-                        or notify_spool.restore_writer_hold(notify_spool.data_root(ledger)) is not None):
-                    return {"status": "source_changed", "done": 0}
-                try:
-                    guard_provider(provider)
-                    if _completed_cloud_receipts(ledger, provider) != completed_receipts:
-                        raise ValueError("patient_context_cloud_receipt_changed")
-                except cloud_inference.CloudObservationIncomplete:
-                    return {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
-                except cloud_inference.CloudFallback:
-                    discard_if_changed()
-                    return {"status": "source_changed", "done": 0}
-                except ValueError:
-                    return {"status": "source_changed", "done": 0}
-                version = ledger.db.execute("PRAGMA data_version").fetchone()[0]
-                fresh = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
-                scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
-                waited = 0
-                continue
-            discard_if_changed()
-            return {"status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited}
-        patient_context_refresh_state.time.sleep(1)
-        waited += 1
+        # The cap, the unit deadline, a withdrawn admission (updater, config, breaker, disk)
+        # and a live gateway-restart intent all end the wait, so the cron frees the
+        # session before the cap.
+        fd, lock_wait = patient_context_refresh_state.wait_run_lock(
+            deadline=deadline, fence=lambda: admit() and not writer_lock.restart_intent_active())
+        waited = round(lock_wait)
+        if fd is not None:
+            break
+        if (retainable and waited >= patient_context_refresh_state.RUN_LOCK_WAIT_S
+                and patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline
+                and admit()):
+            resume_cfg, resume_deadline, admit, complete = yield {
+                "status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited}
+            # A new tick grants time to save, never more time to keep this
+            # old response. Expiry drops only the in-memory body; its paid
+            # receipt remains and cannot authorize another POST.
+            deadline = min(deadline, resume_deadline)
+            if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline:
+                return {"status": "deferred", "done": 0, "reason": "patient_context_completed_expired"}
+            import notify_spool
+            if (not admit() or not extract_llm._writer_current(full=True)
+                    or not extract_llm._same_but_operating_limits(resume_cfg, completed_cfg)
+                    or notify_spool.restore_writer_hold(notify_spool.data_root(ledger)) is not None):
+                return {"status": "source_changed", "done": 0}
+            try:
+                guard_provider(provider)
+                if _completed_cloud_receipts(ledger, provider) != completed_receipts:
+                    raise ValueError("patient_context_cloud_receipt_changed")
+            except cloud_inference.CloudObservationIncomplete:
+                return {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
+            except cloud_inference.CloudFallback:
+                discard_if_changed()
+                return {"status": "source_changed", "done": 0}
+            except ValueError:
+                return {"status": "source_changed", "done": 0}
+            version = ledger.db.execute("PRAGMA data_version").fetchone()[0]
+            fresh = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
+            scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
+            waited = 0
+            continue
+        discard_if_changed()
+        return {"status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited}
     shadow_unit = None
     try:
         if not admit():

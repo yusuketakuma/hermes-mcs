@@ -195,7 +195,7 @@ def _quality_read(ledger, deadline, read):
     return value, matches
 
 
-_QUALITY_LOCK_WAIT_S = 60
+_QUALITY_LOCK_WAIT_S = patient_context_refresh_state.RUN_LOCK_WAIT_S
 _QUALITY_FENCE_EVERY_S = 10
 
 
@@ -204,19 +204,8 @@ def _acquire(current=None, deadline=None):
     non-blocking try almost always loses. Ownership and freshness are
     re-checked inside the writer transaction, so a stale wait still fails
     closed."""
-    fd = patient_context_refresh_state.acquire_run_lock()
-    waited = 0
-    while fd is None and waited < _QUALITY_LOCK_WAIT_S:
-        if (deadline is not None
-                and patient_context_refresh_state.time.monotonic()
-                + patient_context_refresh_state.COMMIT_MARGIN >= deadline):
-            return None
-        if waited and waited % _QUALITY_FENCE_EVERY_S == 0 and current is not None and not current():
-            return None
-        patient_context_refresh_state.time.sleep(1)
-        waited += 1
-        fd = patient_context_refresh_state.acquire_run_lock()
-    return fd
+    return patient_context_refresh_state.wait_run_lock(
+        deadline=deadline, fence=current, fence_every_s=_QUALITY_FENCE_EVERY_S)[0]
 
 
 def _quality_claim(ledger, pid, input_key, deadline, current):

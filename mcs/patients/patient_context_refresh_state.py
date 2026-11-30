@@ -8,6 +8,7 @@ import math
 import re
 import time as time
 from error_codes import KNOWN_ERROR_CODES
+import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
 import local_llm
 import cloud_inference
@@ -113,6 +114,19 @@ _SUMMARY_CODE = _generation_code("summary", SUMMARY_GENERATION)
 
 
 COMMIT_MARGIN = cloud_inference.COMMIT_MARGIN
+RUN_LOCK_WAIT_S = 60
+
+
+def wait_run_lock(*, deadline=None, fence=None, fence_every_s=1.0):
+    """Wait up to ``RUN_LOCK_WAIT_S`` for the run lock; returns ``(fd, waited)``.
+
+    The tick and lane 2 hold the lock for minutes, so one try almost always
+    loses. ``deadline`` is the unit deadline: the wait stops ``COMMIT_MARGIN``
+    before it. The lock entry and the clock are this module's, which tests replace."""
+    return writer_lock.poll_run_lock(
+        RUN_LOCK_WAIT_S, acquire=lambda: acquire_run_lock(), clock=time,
+        deadline=None if deadline is None else deadline - COMMIT_MARGIN,
+        fence=fence, fence_every_s=fence_every_s)
 
 
 _quality_kind = context_artifacts.quality_kind

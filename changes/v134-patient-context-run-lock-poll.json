@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストの保存待ちを、ほかの処理と同じ間隔で試す",
+  "summary": "患者コンテキストの処理が結果を保存するときの書込みロック待ちを、1秒おきの確認から、ほかの処理と同じ0.2秒おきの確認に変えました。ロックが短い時間だけ空いたときに、患者コンテキストがほかの処理に先を越されにくくなります。待つ上限（60秒）、処理の期限、取りやめの条件は変わりません。",
+  "upgrade": "追加操作は不要です。Hermes モードは gateway の再起動後に反映されます。",
+  "details": [
+    "書込みロックを待つ処理を writer_lock.poll_run_lock にまとめた。患者コンテキストの保存（走査・概況）、品質確認の記録、資料の修復の保存、クラウドの意味解析、抽出結果の保存が同じ関数を使う。",
+    "実行許可の確認（admit）と再起動予告の確認は、これまでどおり待ち始めと、その後は約1秒に1回。品質確認の担当の再確認は約10秒に1回で、待ち始めにも1回行う（これまでは10秒後から）。",
+    "記録の lock_wait_s は待った秒数を四捨五入した整数。1秒未満の待ちは0になる。"
+  ],
+  "refs": [
+    "mcs/core/writer_lock.py",
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_refresh_state.py",
+    "mcs/patients/patient_context_quality_receipts.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/llm/cloud_backlog.py",
+    "mcs/extract/llm/extract_llm_errors.py"
+  ]
+}

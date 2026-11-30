@@ -278,6 +278,47 @@ def restart_intent_active(data_dir: str | None = None, *, now: float | None = No
                                  deadline=deadline)
 
 
+def poll_run_lock(wait_s: float, *, acquire=None, clock=time, deadline: float | None = None,
+                  fence=None, fence_every_s: float = 1.0) -> tuple[int | None, float]:
+    """Try the run lock every ``RUN_LOCK_POLL_S`` for up to ``wait_s`` seconds of waiting.
+
+    Returns ``(fd, waited)``: the open lock fd or None, and the seconds slept.
+    The wait ends without the lock after ``wait_s``, at ``deadline`` (a
+    ``clock.monotonic()`` value) or when ``fence`` answers false. ``fence`` is
+    asked before the first sleep and then once per ``fence_every_s`` of waiting
+    (0: before every sleep), so a wait that is no longer allowed ends at once and
+    a costly check (an admission, a snapshot comparison) keeps its own cadence
+    while the lock is tried at the interval every other waiter uses.
+    ``acquire`` and ``clock`` let a caller keep its own replaceable lock entry
+    and clock."""
+    if acquire is None:
+        def acquire():
+            return acquire_run_lock()
+    wait_s = max(0.0, wait_s)
+    fence_polls = round(fence_every_s / RUN_LOCK_POLL_S)
+    polls = next_fence = 0
+    waited = 0.0
+    while True:
+        fd = acquire()
+        now = clock.monotonic() if deadline is not None else None
+        if fd is not None or waited >= wait_s or deadline is not None and now >= deadline:
+            return fd, waited
+        if fence is not None and polls >= next_fence:
+            if not fence():
+                return None, waited
+            next_fence = polls + fence_polls
+        # The last try falls on the end of the wait or on the deadline, not past it.
+        remaining = wait_s - waited
+        pause = min(RUN_LOCK_POLL_S, remaining)
+        if deadline is not None:
+            pause = min(pause, deadline - now)
+        clock.sleep(pause)
+        polls += 1
+        # Whole intervals are counted, so that a sum of floats neither stretches nor cuts the wait.
+        waited = (wait_s if pause == remaining else
+                  polls * RUN_LOCK_POLL_S if pause == RUN_LOCK_POLL_S else waited + pause)
+
+
 def wait_run_lock(path: str, *, wait_s: float, expected_code_stamp: int,
                   marker_path: str) -> int | None:
     """Poll the run lock until ``wait_s`` elapses — short polls so a

@@ -1342,7 +1342,8 @@ def test_finished_inference_waits_briefly_for_the_run_lock(runtime, monkeypatch)
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: None)
     before = clock.mono
     assert step(runtime)['status'] == 'deferred'
-    assert clock.mono - before <= 61 and document(led, pid=2) is None
+    # (the test clock adds up the short sleeps as floats)
+    assert clock.mono - before <= 61 + 1e-6 and document(led, pid=2) is None
 
 
 PROSE = '本日訪問しました。合成の記録として、ご本人は落ち着いて過ごされていました。' * 60

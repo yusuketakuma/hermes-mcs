@@ -344,15 +344,8 @@ def _write_lock(enabled: bool, wait_s: float = 60, *, deadline=None):
         # Poll at the shared RUN_LOCK_POLL_S like every other run-lock
         # waiter: a holder of a finished (often paid) result must not lose
         # each released window to faster-polling waiters.
-        until = time.monotonic() + max(0.0, wait_s)
-        if deadline is not None:
-            until = min(until, deadline)
-        while True:
-            fd = acquire_run_lock()
-            remaining = until - time.monotonic()
-            if fd is not None or remaining <= 0:
-                break
-            time.sleep(min(writer_lock.RUN_LOCK_POLL_S, remaining))
+        fd, _ = writer_lock.poll_run_lock(wait_s, acquire=lambda: acquire_run_lock(), clock=time,
+                                          deadline=deadline)
     try:
         if enabled and fd is None:
             writer_lock.record_writer_refusal("run_lock_not_acquired", "write_lock")
