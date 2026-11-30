@@ -33,7 +33,7 @@ def _arm_on_lane(monkeypatch, lane):
 
 
 def _from_unit():
-    return sys._getframe(2).f_code.co_name == '_run_due_unit'
+    return sys._getframe(2).f_code.co_name == '_work_sources'
 
 
 def _bad_progress(led, pid, scope='bad'):
