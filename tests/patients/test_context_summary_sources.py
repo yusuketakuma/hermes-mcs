@@ -130,7 +130,7 @@ def _ocr_local(led, key, cfg, text):
     assert attachment_extraction.validated(document, source["body_text"], quality)
     value = {"schema": attachment_extraction.SCHEMA, "source_key": key,
         "source_binding": source["_source_binding"], "stage": "local",
-        "contract": attachment_extraction.contract(cfg), "document": document,
+        "contract": attachment_extraction.contract(), "document": document,
         "result_hash": payload_hash(document), "quality": quality,
         "provider_evidence": {"complete": True, "providers": ["local"]},
         "provider_contract": None, "local_artifact_id": None, "reservation_artifact_ids": []}

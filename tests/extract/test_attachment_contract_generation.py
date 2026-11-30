@@ -1,0 +1,154 @@
+"""The OCR page extraction token follows a hand-raised generation, not file bytes (fully synthetic)."""
+import hashlib
+import importlib
+import inspect
+
+import pytest
+
+import attachment_extraction
+import extract_llm
+import extract_llm_source_contract
+import inference_version
+
+# Sources whose edit can change what page extraction stores for the same page text. The shared
+# engine's part is the set that already decides when a held post is tried again (the prompt, schema
+# and engine, the rule and medication hints, the frozen context frame, the clinical interpretation,
+# validation and quality code); this route adds its own call of the engine, its validation of a
+# stored result and the correction notes it puts into the prompt.
+OWN = frozenset({'attachment_inference', 'attachment_extraction', 'attachment_feedback'})
+BOUND = extract_llm_source_contract._HOLD_SOURCES | OWN
+
+# Every other loaded source: an edit of one of these is not asked about, apart from the definitions in
+# PINNED below. A change there that does alter the stored result raises GENERATION by hand all the
+# same. A source added to the loaded set fails the test below until it is placed in one of the two.
+UNBOUND = frozenset({
+    # extraction scheduling, selection, storage, leases, provenance, transport and limits
+    'extract_llm', 'extract_llm_admission', 'extract_llm_call_context', 'extract_llm_carry',
+    'extract_llm_context', 'extract_llm_errors', 'extract_llm_prepare', 'extract_llm_progress',
+    'extract_llm_proofs', 'extract_llm_provider', 'extract_llm_qc', 'extract_llm_resident',
+    'extract_llm_runner', 'extract_llm_selection', 'extract_llm_source_contract', 'extract_llm_store',
+    'extraction_provenance', 'extraction_refresh', 'drug_map',
+    # OCR text and its identity (the page text is bound by its own source binding), paid-response
+    # bookkeeping, resumable leaves and the readers of stored page results
+    'attachment_ocr', 'ocr_model_contract', 'original_source_keys', 'attachment_cloud_identity',
+    'attachment_paid_results', 'attachment_inference_checkpoints', 'attachment_observation_seeds',
+    # local and cloud transport, admission, accounting (a cloud result carries its provider contract)
+    'local_llm', 'llm_retry', 'llm_availability', 'cloud_client', 'anthropic_client', 'openai_client',
+    'cloud_inference', 'cloud_policy', 'cloud_backlog', 'cloud_history_scope', 'cloud_send_admission',
+    'cloud_usage_accounting',
+    # storage, configuration, locks and collection state
+    'bounded_http', 'history_walk', 'initial_import_state', 'mcs_config', 'mcs_queries', 'mcs_util',
+    'patient_read_scope', 'safe_io', 'self_identity', 'writer_lock', 'inference_dependency_loss',
+    # patient context, rollup and measurements: they read page results
+    'patient_context_artifacts', 'patient_context_plan', 'patient_context_quality_controller',
+    'patient_context_quality_identity', 'patient_context_quality_receipts', 'patient_context_refresh',
+    'patient_context_refresh_readiness', 'patient_context_refresh_sources', 'patient_context_refresh_state',
+    'patient_context_scan', 'patient_context_schedule', 'patient_context_selection', 'patient_context_state',
+    'patient_priority', 'patient_readiness_witness', 'rollup_builder', 'measurement_sources',
+    'measurement_timeline',
+    # semantic analysis of posts
+    'semantic_assembly', 'semantic_assessment', 'semantic_audit', 'semantic_candidate',
+    'semantic_drain_accounting', 'semantic_due_selection', 'semantic_fact_stages', 'semantic_jev',
+    'semantic_job_processor', 'semantic_loops', 'semantic_notice', 'semantic_projection', 'semantic_render',
+    'semantic_reprocess', 'semantic_runtime', 'semantic_scheduler_state', 'semantic_send_gate',
+    'semantic_store', 'semantic_summary_stages', 'semantic_transport', 'semantic_usage_receipts',
+    'semantic_v4', 'semantic_v4_cohort',
+})
+
+# The bytes of every bound source reviewed for the current generation. An edit of a bound source
+# fails the test below until it is classified:
+# - the edit changes what page extraction stores: raise attachment_extraction.GENERATION and
+#   REVIEWED_GENERATION, and record the new digest. Every stored page is then extracted again;
+# - the edit keeps that output (comments, renames, refactors, scheduling, speed): record the new
+#   digest only. Stored page results stay current after the release.
+REVIEWED_GENERATION = 1
+REVIEWED = {
+    'attachment_extraction': '2016284e17bd612ff00108e3fd599e9603617ab8a4a48cefd79a1338989d1af5',
+    'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
+    'attachment_inference': 'd02b4b5b8fec0816917381c47da466d51c1d167b36f380ed2b8da7d90e1fe810',
+    'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
+    'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
+    'clinical_events': '34bfcc5dbc32aea5d09d84d25ec41f42a9b831c83a27a07b95c33d102c1df8cf',
+    'clinical_scope': '38d945e1be68f497de7be115dc1294dafd5de6dabed1d3acc3684c61451b1e35',
+    'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
+    'clinical_values': '26403422c399253c8eeb7776e07ab99a9ffbdecfcfdbc53551f592e352ede213',
+    'drug_mentions': '897ab56243bc7285deef27a61f5627246db9ef552f8c1b7f6f663da0a2f8e3c8',
+    'extract': '49e80e0228032f7df2dc84cf91bc92b7ab4c05aca797089579b7d11495d4ff71',
+    'extract_llm_engine': '1b7c34ada867347037d465ee3f1ff8bac4ac18c4a834c21046ff14058c2ac3af',
+    'extract_llm_prompts': 'a892ae4d1e218220ee84ba724adfb4987af3b6a511a400b5706f54fee3e168c5',
+    'extract_quality': 'a5ddae2a0b70de1fe90930f0778f56413fefcb3c14f1505a7f6d2d121b46c068',
+    'extract_schema': 'f471ea75569d2c878ad149064c4ac96e163dcec92d1566e4876aa266cbf085be',
+    'extract_validation': 'd3ced97f7843615601dc0c9e4cfcbfe23744a4da6b9bde2c91f030142e0dae9e',
+    'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
+    'inference_version': '11642404f30a83d2162a9e1f8203b4f1442aa8b09558e8e54ebe308970fc1068',
+    'intervention_schedule': '72711b1cb1cba0d7a9f0d91b3fb82bf136bc925719742163fca3f78e82eddf3b',
+    'patient_context': 'b245edb70fba2bcd200feed6e93c7dd0c0ae76f39a8c6e563d35887764823622',
+    'patient_state_context': '36f3dc62d290bcc91ae767a56188403a6900ee4e15afb208fec253d495d9cf8a',
+    'semantic_facts': '1c7fde30f2c2f4e5025e600fa815e45d50cf98778ccdda7d2869823e51024d07',
+    'semantic_quantities': 'bb67a814f3eafd36801c5756ab03b58d5726a417468c72af4280d4086cfb324e',
+}
+
+# Definitions that shape the stored result but live in unbound sources, because the rest of their
+# file is transport, storage or the path list: the request the local model receives (sampling,
+# thinking, response format), the parse of its answer, the rule hints put into the prompt and the
+# chunk size. An edit of one is classified like an edit of a bound source.
+PINNED = {
+    ('local_llm', 'chat'): '89188a3cf79c0c255c4cac3280cc17227656296727369ec71460f82c82fb31c8',
+    ('extract_llm_provider', '_llm_call'): 'e31f6756c3eecde4ef05b184d966c7f8bb8dd86e732318d4876c383c64468681',
+    ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
+    ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',
+}
+PINNED_VALUES = {('extract_llm_source_contract', '_CHUNK_SIZE'): 3000}
+
+
+def _text_digest(module, name):
+    source = inspect.getsource(getattr(importlib.import_module(module), name))
+    return hashlib.sha256(source.encode('utf-8')).hexdigest()
+
+
+def test_every_loaded_source_is_classified():
+    loaded = set(extract_llm._LOADED_SOURCE_DIGESTS)
+    assert not BOUND & UNBOUND
+    assert loaded - BOUND - UNBOUND == set(), 'new loaded sources: place each in BOUND (OWN) or UNBOUND'
+    assert (BOUND | UNBOUND) - loaded == set(), 'sources that are no longer loaded'
+
+
+def test_every_edit_of_a_bound_source_is_classified():
+    assert REVIEWED_GENERATION == attachment_extraction.GENERATION
+    assert set(REVIEWED) == BOUND
+    changed = sorted(name for name in BOUND if extract_llm._LOADED_SOURCE_DIGESTS[name] != REVIEWED[name])
+    assert not changed, (
+        f'page extraction sources changed: {changed}. Raise attachment_extraction.GENERATION if the stored '
+        'result changes, otherwise record the new digest for the current generation')
+
+
+def test_every_edit_of_a_pinned_definition_is_classified():
+    assert REVIEWED_GENERATION == attachment_extraction.GENERATION
+    assert not {module for module, _ in (*PINNED, *PINNED_VALUES)} & BOUND
+    changed = sorted(f'{module}.{name}' for (module, name), digest in PINNED.items()
+                     if _text_digest(module, name) != digest)
+    changed += sorted(f'{module}.{name}' for (module, name), value in PINNED_VALUES.items()
+                      if getattr(importlib.import_module(module), name) != value)
+    assert not changed, (
+        f'page extraction definitions changed: {changed}. Raise attachment_extraction.GENERATION if the '
+        'stored result changes, otherwise record the new text digest or value for the current generation')
+
+
+def test_token_ignores_the_bytes_of_every_loaded_source(monkeypatch):
+    token = attachment_extraction.contract()
+    for name in extract_llm._LOADED_SOURCE_DIGESTS:
+        monkeypatch.setitem(extract_llm._LOADED_SOURCE_DIGESTS, name, '0' * 64)
+    assert attachment_extraction.contract() == token
+
+
+@pytest.mark.parametrize('module,name,value', [
+    (attachment_extraction, 'GENERATION', attachment_extraction.GENERATION + 1),
+    (inference_version, 'CURRENT_VERSION', '9.9'),
+    (extract_llm, 'EXTRACT_VERSION', extract_llm.EXTRACT_VERSION + 1),
+    (extract_llm, 'PATIENT_CONTEXT_VERSION', extract_llm.PATIENT_CONTEXT_VERSION + 1),
+])
+def test_token_follows_the_generation_and_the_versions(monkeypatch, module, name, value):
+    token = attachment_extraction.contract()
+    monkeypatch.setattr(module, name, value)
+    changed = attachment_extraction.contract()
+    assert changed != token and len(changed) == len(token) == 64

@@ -74,11 +74,11 @@ def snapshot():
     m = _runtime()
     ext, state, jev = m['extract_llm'], m['patient_context_refresh_state'], m['semantic_jev']
     loaded = dict(ext._LOADED_SOURCE_DIGESTS)
-    context_only = m['attachment_extraction']._CONTEXT_ONLY_SOURCES
     versions = {'inference_version': m['inference_version'].CURRENT_VERSION,
                 'extract_version': ext.EXTRACT_VERSION,
                 'patient_context_version': ext.PATIENT_CONTEXT_VERSION}
-    a = {name: digest for name, digest in loaded.items() if name not in context_only}
+    # Page results follow the hand-raised generation and the versions, not file bytes.
+    a = {'attachment_generation': _text(m['attachment_extraction'].GENERATION)}
     a.update({f'version:{key}': _text(value) for key, value in versions.items()})
     b = {name: loaded[name] for name in sorted(m['extract_llm_source_contract']._HOLD_SOURCES)}
     b.update({f'version:{key}': _text(value) for key, value in versions.items()})

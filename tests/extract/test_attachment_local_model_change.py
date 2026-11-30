@@ -3,29 +3,12 @@ import pytest
 
 import attachment_extraction
 import attachment_inference as worker
-import attachment_inference_contract as contract
 from test_attachment_inference import page_store, run
 from test_anthropic_runtime import routed
 from test_cloud_after_local import local_then_cloud
 from test_cloud_response_recovery import legacy_cloud_routes
 
 __all__ = ['page_store', 'routed', 'local_then_cloud']
-
-_SOURCES = {'attachment_inference': 'a' * 64}
-
-
-def _token_without_cfg():
-    return contract.contract(code_digest='b' * 64, source_digests=_SOURCES,
-                             inference_version='1.0', extract_version=11, context_version=4)
-
-
-def test_contract_ignores_local_endpoint_and_model():
-    token = _token_without_cfg()
-    for cfg in ({}, {'local_llm': {'model': 'synthetic-other'}},
-                {'local_llm': {'url': 'http://127.0.0.1:9999/v1/chat/completions'}}):
-        assert worker._contract(cfg) == worker._contract({})
-    assert token == _token_without_cfg()
-
 
 def _local_model(cfg, name):
     cfg['local_llm'] = {**cfg.get('local_llm', {}), 'model': name}
@@ -51,19 +34,27 @@ def test_cloud_page_result_survives_local_model_change_without_calls(page_store)
     assert len(ledger.artifacts('cloud_usage_reserve')) == 1
 
 
-def test_patient_quality_changes_keep_the_stored_page_result(page_store, monkeypatch):
+def test_source_edits_keep_the_stored_page_result_and_a_raised_generation_redoes_it(page_store, monkeypatch):
     ledger, cfg, key, local_calls, cloud_calls, _ = page_store
     assert run(ledger, cfg, 'local')['done'] == 1
     stored = worker.current(ledger.db, 1, key, cfg=cfg)
     calls = len(local_calls)
     loaded = worker.extract_llm._LOADED_SOURCE_DIGESTS
-    for name in ('patient_context_refresh', 'patient_context_quality_receipts', 'patient_context_quality_controller'):
+    # A release that edits loaded sources (scheduling, patient context, even the prompt file)
+    # without raising the generation keeps the page: no file byte is in the token.
+    for name in ('cloud_backlog', 'writer_lock', 'patient_context_refresh', 'extract_llm_prompts',
+                 'attachment_inference'):
         monkeypatch.setitem(loaded, name, 'a' * 64)
     assert worker.current(ledger.db, 1, key, cfg=cfg)['artifact_id'] == stored['artifact_id']
     assert run(ledger, cfg, 'local')['done'] == 0
     assert len(local_calls) == calls and not cloud_calls
-    monkeypatch.setitem(loaded, 'cloud_backlog', 'b' * 64)
+    monkeypatch.setattr(attachment_extraction, 'GENERATION', attachment_extraction.GENERATION + 1)
     assert worker.current(ledger.db, 1, key, cfg=cfg) is None
+    assert attachment_extraction.source(ledger.db, 1, key, cfg=cfg) is None
+    assert run(ledger, cfg, 'local')['done'] == 1
+    redone = worker.current(ledger.db, 1, key, cfg=cfg)
+    assert len(local_calls) > calls and redone['artifact_id'] != stored['artifact_id']
+    assert redone['contract'] == attachment_extraction.contract() != stored['contract']
 
 
 def test_local_page_result_is_redone_after_local_model_change(page_store):
@@ -100,10 +91,10 @@ def test_local_checkpoints_never_resume_across_models(page_store):
     rows = []
     for model in ('synthetic-a', 'synthetic-b'):
         _local_model(cfg, model)
-        rows.append(checkpoints._identity(source, cfg, contract=worker._contract))
+        rows.append(checkpoints._identity(source, cfg))
     assert rows[0] != rows[1]
     cfg['local_llm']['url'] = 'http://127.0.0.1:8099/v1/chat/completions'
-    assert checkpoints._identity(source, cfg, contract=worker._contract) == rows[1]
+    assert checkpoints._identity(source, cfg) == rows[1]
 
 
 @pytest.mark.parametrize('field', ['contract', 'source_key'])

@@ -244,14 +244,14 @@ def _rule_counts(db, scope):
 
 def _attachment_counts(db, cfg, scope):
     """Live OCR pages whose only results carry another extraction contract."""
+    import attachment_extraction
     import attachment_feedback
-    import attachment_inference
     import attachment_ocr
     import original_source_keys
     if isinstance(cfg, dict) and (attachment_ocr.config_error(cfg)
                                   or not cfg.get("attachment_ocr", {}).get("enabled", False)):
         return 0, 0  # readers use no attachment result while OCR is off
-    contract = attachment_inference._contract(cfg if isinstance(cfg, dict) else {})
+    contract = attachment_extraction.contract()
     total = outside = 0
     for row in db.execute(
             "SELECT artifact_id, project_id, CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "

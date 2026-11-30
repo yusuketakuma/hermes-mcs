@@ -1,11 +1,9 @@
 """Infer clinical facts from retained OCR pages without changing their parent chat."""
 from __future__ import annotations
 
-import hashlib
 from contextlib import nullcontext
 import json
 import os
-from pathlib import Path
 import sqlite3
 import time
 
@@ -28,15 +26,7 @@ from mcs_util import payload_hash as payload_hash
 
 KIND = attachment_extraction.KIND
 SCHEMA = attachment_extraction.SCHEMA
-_CODE = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-
-
-def _contract(cfg):
-    return attachment_extraction.contract(cfg, code_digest=_CODE)
-
-
-def _stored(db, pid, key, stage, cfg):
-    return attachment_extraction.stored(db, pid, key, stage, cfg, contract_for=_contract)
+_stored = attachment_extraction.stored
 
 
 def current(db, pid, source_key, *, cfg=None):
@@ -52,13 +42,11 @@ _input_binding = attachment_extraction.input_binding
 
 def _save(ledger, source, cfg, generation, stage, document, meta, unit=None, local=None, deadline=None):
     return attachment_extraction.save(ledger, source, cfg, stage, document, meta, unit, local,
-        contract_for=_contract,
         write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline))
 
 
 def _local_checkpoints(ledger, source, cfg, generation, deadline=None):
     return attachment_inference_checkpoints.local_checkpoints(ledger, source, cfg,
-        contract=_contract,
         write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline))
 
 
@@ -114,7 +102,7 @@ def _guard(ledger, source, cfg, generation):
     if (attachment_ocr.config_error(live)
             or not live.get('attachment_ocr', {}).get('enabled', False)
             or original_source_keys.binding(ledger.db, source['project_id'], source['source_key'])
-            != source['_source_binding'] or _contract(cfg) != _contract(live)
+            != source['_source_binding']
             or attachment_feedback.revision(ledger.db, source['project_id'], source['source_key'],
                                             source['_source_binding']) != source.get('_feedback_revision', 0)):
         raise ValueError('attachment_inference_source_changed')
@@ -312,7 +300,7 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                 source['_feedback_revision'] = attachment_feedback.revision(
                     ledger.db, row['project_id'], key, source['_source_binding'])
                 if not upgrade_scope.attachment_admitted(ledger.db, scope, row['project_id'], key,
-                        source['_source_binding'], _contract(cfg), source['_feedback_revision']):
+                        source['_source_binding'], attachment_extraction.contract(), source['_feedback_revision']):
                     continue  # a closed upgrade scope keeps this earlier-contract page
                 if used >= limit or time.monotonic() >= deadline:
                     finished = False
