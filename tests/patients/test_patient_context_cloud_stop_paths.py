@@ -1075,7 +1075,7 @@ def test_a_key_read_that_fails_once_waits_instead_of_holding(runtime, real_cloud
         stack = [frame.function for frame in inspect.stack()]
         callers = [name for name in stack[stack.index('_cloud_route_state') + 1:]
                    if name not in ('_cloud_mode', 'cloud_route_mode', 'cloud_off_reason', 'route_mode')]
-        unit = callers[:1] == ['_run_due_unit']
+        unit = callers[:1] == ['_open_unit']
         reads.append('unit' if unit else 'other')
         return None if unit and reads.count('unit') == 1 else real_key(root, cfg)
 
