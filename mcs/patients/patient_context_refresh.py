@@ -2539,6 +2539,11 @@ def _save_records(u):
         progress["next_try"] = ((u.generation_wait.get('next_at') or now + wait) if u.generation_wait is not None
             else now if quality == "pending" else now + wait)
         progress["quality_state"] = quality
+        if (patient_context_refresh_state.quality_refused(quality)
+                and patient_context_refresh_state._drop_kept_tx(ledger.db, pid)):
+            # The quality check refused the newer overview: the published one kept beside it is no
+            # longer shown either, as when the newer one replaced it.
+            ledger.bump_inference_analysis_epoch_tx()
     elif lane == "A":
         progress.pop("quality_state", None)
     if failure and chosen:
@@ -2630,13 +2635,21 @@ def _save_overview(u):
     prior_failure = patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid)
     quality_ok = (not (u.quality_required or prior_failure) or u.quality_identity is not None
                   and (not u.quality_skipped or not prior_failure))
+    ready = bool(patient_context_refresh_state.options(cfg)["publication"] and usable and intact
+                 and snapshot["dependencies"]["complete"]
+                 and (u.source_keys is not None or snapshot["acquisition"]["complete"]))
+    published = ready and quality_ok
+    # An overview that only waits for its quality check does not take the published one away: the
+    # display keeps reading that row, under its own checks, until this one is published or refused
+    # (``_save_records``). Any other reason it is not published replaces the published row as before.
+    shown_id, _, shown_meta = patient_context_refresh_state._shown_row(ledger.db, pid)
+    waits_for_quality = ready and u.quality_required and u.quality_identity is None
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.KIND, pid, result, {**u.meta, "summary_checked": True,
         "scan_sig": u.frozen_scan_sig,
         "scan_facts_sig": patient_context_refresh_sources._scan_facts_sig(snapshot["sources"], saved_scans),
         "publication_requested": patient_context_refresh_state.options(cfg)["publication"],
-        "published": bool(patient_context_refresh_state.options(cfg)["publication"] and usable and intact
-                          and snapshot["dependencies"]["complete"]
-                          and (u.source_keys is not None or snapshot["acquisition"]["complete"]) and quality_ok)})
+        "published": published},
+        keep=shown_id if waits_for_quality and shown_meta.get("published") is True else None)
     progress["summary_pending"] = bool(u.quality_required and u.quality_identity is None)
     if u.generation_plan.get("rebuilt"):
         progress.pop("rebuild_summary", None)   # the rebuilt sources have their overview

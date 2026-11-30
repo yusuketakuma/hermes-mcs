@@ -104,8 +104,8 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None):
         if owns_read:
             db.execute("BEGIN")
         try:
-            latest, latest_meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-            if latest != doc or latest_meta != meta:
+            shown, shown_meta = patient_context_refresh_state._shown(db, pid)
+            if shown != doc or shown_meta != meta:
                 return False
             patient_context_quality_receipts._quality_integrity(db, pid)
             captured = patient_context_refresh_sources._quality_capture(db, pid, cfg, meta.get("workday_id") or meta.get("night_id"), doc.get("summary"), assessment,
@@ -173,7 +173,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             if not audited and not skipped:
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
-    doc, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
+    doc, meta = patient_context_refresh_state._shown(db, pid)
     progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
     source_keys = snapshot.get('source_scope')
     publication = None
@@ -323,7 +324,7 @@ def context_view_read(db, pid, *, cfg=None):
 
 def _context_view_input(db, pid, *, cfg, proof_for):
     """Read published source-current prose; additions are shown as unreflected."""
-    doc, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    doc, meta = patient_context_refresh_state._shown(db, pid)
     if not doc or meta.get("published") is not True:
         return None
     if cfg is not None and not all(patient_context_refresh_state.options(cfg).values()):

@@ -115,7 +115,7 @@ def _read(db, pid, cfg):
                 or progress.get('quality_state') == 'held'))
     def result(percent, stage):
         return observation(percent, stage, held=held, source_sig=signature)
-    _, meta = state._latest(db, state.KIND, pid)
+    _, meta = state._shown(db, pid)
     partial_scope = None
     partial_checked = False
 

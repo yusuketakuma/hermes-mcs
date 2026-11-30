@@ -186,7 +186,7 @@ def _scan_fact_keys(db, pid, cfg, reset_fact_key, meta):
 def _record_prior_facts(db, now, cfg):
     """Keep, per patient, the keys of the facts its context and current scans held (no text).
 
-    Newest context row (published or not), completed scan facts and the keys of an earlier reset
+    The context rows (the newest, published or not, and a published one kept beside it), completed scan facts and the keys of an earlier reset
     whose rebuild has not finished are all kept; a patient with none of them gets an empty record.
     Returns how many patients' scan facts could not be read (their other keys are still kept)."""
     from patient_context_view import RESET_PRIOR_KIND, _reset_prior, reset_fact_key
@@ -199,11 +199,12 @@ def _record_prior_facts(db, now, cfg):
             (state.KIND, state.LEGACY_KIND, state.SCAN, RESET_PRIOR_KIND))})
     rows, unreadable = [], 0
     for pid in pids:
-        doc, meta = state._latest(db, state.KIND, pid)
-        facts = doc.get("facts")
         keys = _reset_prior(db, pid) or set()
-        keys |= {reset_fact_key(fact) for fact in facts if isinstance(fact, dict)} if isinstance(facts, list) else set()
-        scanned = _scan_fact_keys(db, pid, cfg, reset_fact_key, meta)
+        # The newest row and, while that one waits for its quality check, the published one still shown.
+        for _, doc, _ in state._overview_rows(db, pid):
+            facts = doc.get("facts")
+            keys |= {reset_fact_key(fact) for fact in facts if isinstance(fact, dict)} if isinstance(facts, list) else set()
+        scanned = _scan_fact_keys(db, pid, cfg, reset_fact_key, state._shown(db, pid)[1])
         unreadable += scanned is None
         keys |= scanned or set()
         rows.append((RESET_PRIOR_KIND, pid, json.dumps(sorted(keys)), "", "{}", now))
