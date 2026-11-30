@@ -337,11 +337,23 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
     [ -n "$n" ] || echo '実行状況を取得できません（再試行中）。続くときは Ctrl-C で止め、画面で実行の終了を確かめてから次のコマンドを実行します'
     sleep 5
   done
-  gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq '.[].number' |
-    xargs -I{} gh pr comment {} --repo $R --body '@coderabbitai autofix stop'
+  # 一覧の取得に成功してから書く。取得中の開閉でページがずれても漏れないよう、新しく書く PR がなくなるまで取り直す
+  stopped=' '; failed=' '
+  while :; do
+    prs=$(gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq '.[].number') ||
+      { echo 'PR の一覧を取得できません（再試行中）'; sleep 5; continue; }
+    new=0
+    for n in $prs; do
+      case "$stopped$failed" in *" $n "*) continue ;; esac
+      if gh pr comment "$n" --repo $R --body '@coderabbitai autofix stop'; then stopped="$stopped$n "; new=1
+      else failed="$failed$n "; fi
+    done
+    [ "$new" = 0 ] && break
+  done
+  echo "止めた PR:$stopped"; [ "$failed" = ' ' ] || echo "書けなかった PR（手で止める）:$failed"
   ```
 
-  変数を `true` に戻しても、止めた Autofix は再開しません。止めた PR にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
+  変数を `true` に戻しても、止めた Autofix は再開しません。最後に表示した「止めた PR」にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
 
 停止中に遅れて届いた push はゲートを通らないので、マージされません。再開は変数を `true` に戻します。
 
