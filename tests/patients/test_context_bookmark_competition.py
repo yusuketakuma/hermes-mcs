@@ -29,6 +29,8 @@ def test_other_patient_bookmark_does_not_reject_selected_source(runtime, monkeyp
     # Start this selection at patient 1; preserve the real B/C lane rotation.
     state._replace(led, state.PROGRESS, 0, {**content, 'patient_scan': None}, meta)
     led.db.commit()
+    # The fair turn reserves patient 1 from the bookmark; the worker's own run on it would not move it.
+    led.__dict__.pop(refresh._PREFER, None)
     before = document(led, state.PROGRESS), document(led, state.SCAN), len(calls)
     select = refresh._select_patient
     write_readiness = readiness._readiness_for_write

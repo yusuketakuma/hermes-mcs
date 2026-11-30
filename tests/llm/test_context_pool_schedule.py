@@ -143,10 +143,12 @@ def test_context_pass_reports_only_a_declared_cloud_refusal_code(stop, expected)
 def test_context_pass_reports_only_fixed_bounded_diagnostics():
     result = {"status": "deferred", "done": 0, "reason": "patient_context_waiting",
               "scanned": 8, "scan_ms": 900000, "work_ms": 46000, "save_ms": 0, "lane": "B", "project_id": 123,
-              "error": "synthetic private source", "patient": "synthetic private patient"}
+              "continued": 1, "error": "synthetic private source", "patient": "synthetic private patient"}
     assert cloud_backlog._context_pass_observation(result) == {
-        "status": "deferred", "done": 0, "reason": "patient_context_waiting",
+        "status": "deferred", "done": 0, "reason": "patient_context_waiting", "continued": 1,
         "scanned": 8, "scan_ms": 900000, "work_ms": 46000, "save_ms": 0, "lane": "B"}
+    # The patient the worker stayed with is reported as a flag, never as an id.
+    assert "continued" not in cloud_backlog._context_pass_observation({**result, "continued": 123})
     # A time outside its bound or of another type is left out, like every other field.
     for key in ("scan_ms", "work_ms", "save_ms"):
         for invalid in (900001, -1, 1.5, True, "12"):

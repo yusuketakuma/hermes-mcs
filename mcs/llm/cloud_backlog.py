@@ -1077,7 +1077,8 @@ def _context_pass_observation(result):
             else "unclassified"
     # Where a pass spent its time: the selection scan, the work from the selection to the save
     # stage (preparation, inference, validation, quality step) and the save under the run lock.
-    for key, limit in (("done", 1), ("scanned", 8), ("scan_ms", _PASS_MS_LIMIT),
+    # ``continued``: the unit's patient is the one this worker stayed with, not the fair turn's.
+    for key, limit in (("done", 1), ("scanned", 8), ("continued", 1), ("scan_ms", _PASS_MS_LIMIT),
                        ("work_ms", _PASS_MS_LIMIT), ("save_ms", _PASS_MS_LIMIT)):
         value = result.get(key)
         if type(value) is int and 0 <= value <= limit:

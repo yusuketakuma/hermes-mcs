@@ -227,8 +227,10 @@ def _prepare_summary(runtime, *, cfg=CFG):
 
 @pytest.mark.parametrize('offsets', [(0, 0, 0), (0, -1, -2)])
 @pytest.mark.parametrize('new_arrivals', [False, True])
-def test_worker_rotates_ready_patients_despite_clock_and_new_arrivals(runtime, offsets, new_arrivals):
+def test_worker_rotates_ready_patients_despite_clock_and_new_arrivals(runtime, offsets, new_arrivals, monkeypatch):
     led, clock, _ = runtime
+    # The fair turn alone: a worker's bounded run on the patient it progressed is tested with the roles.
+    monkeypatch.setattr(context_refresh, 'CONTINUE_UNITS', 1)
     posted_at = '2026-09-19T00:00:00+09:00'
     for pid in (1, 2, 3):
         seed(led, mid=pid, pid=pid, posted_at=posted_at)

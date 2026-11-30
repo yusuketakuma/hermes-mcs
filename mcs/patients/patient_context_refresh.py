@@ -231,8 +231,13 @@ def _quality_source_changed(code):
 ROLES = ("any", "cloud", "local", "local_takeover")
 # Each role family keeps its own patient-scan bookmark in the shared progress row.
 _SCAN_KEYS = ("patient_scan", "patient_scan_local")
-# A worker that progressed a patient whose rebuild hides its context finishes it first, for
-# at most this many consecutive units.
+# A worker continues with the patient it just progressed: that patient's next unit (the next chunk
+# or source of its scan, the next step of a quality check) is evaluated before the fair turn, for at
+# most CONTINUE_UNITS consecutive units, each started within CONTINUE_S of the end of the first.
+CONTINUE_UNITS = 8
+CONTINUE_S = 120
+# A patient whose rebuild hides its context is finished first for up to this many consecutive
+# units, with no time bound.
 PREFER_LIMIT = 32
 _PREFER = "_patient_context_prefer"
 # Under ``local_takeover`` a unit that holds cloud work waits for a context child with this
@@ -897,17 +902,20 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
 
 
 def _preferred_patient(ledger, cfg):
-    """The patient this worker last progressed while that patient's rebuild hides its context.
+    """The patient this worker continues with before the fair turn, else None.
 
-    Local work that replaces paid cloud scans marks the patient's rebuild (progress
-    ``rebuild_summary``) until its overview publishes, and the context is hidden from the
-    first local commit until then. A worker finishes such a patient before it starts the
-    next. Every other patient, and a rebuild whose context is still visible, keeps the fair
-    turn."""
+    A worker stays with the patient it last progressed for a bounded run of units
+    (``CONTINUE_UNITS``, ``CONTINUE_S``), so that the patient's remaining chunks and pages do not
+    each wait for a full rotation. Past that bound it stays only with a patient whose rebuild
+    hides its context: local work that replaces paid cloud scans marks the patient's rebuild
+    (progress ``rebuild_summary``) until its overview publishes, and the context is hidden from
+    the first local commit until then. Every other patient returns to the fair turn."""
     remembered = ledger.__dict__.get(_PREFER)
     if remembered is None:
         return None
-    pid, units = remembered
+    pid, units, since = remembered
+    if units < CONTINUE_UNITS and patient_context_refresh_state.time.monotonic() - since < CONTINUE_S:
+        return pid
     try:
         rebuilding = (units < PREFER_LIMIT and patient_context_refresh_state._latest(
             ledger.db, patient_context_refresh_state.PROGRESS, pid)[0].get("rebuild_summary") is True
@@ -947,13 +955,24 @@ def _history_waits(ledger):
     return frozenset(waits)
 
 
+def _next_unit_ready(result):
+    """Whether the unit left its patient's next unit ready now: a completed scan or audit unit, or
+    a quality check that saved one step (a page's answers, a repair unit) and has more to do."""
+    if result.get("done"):
+        return result.get("lane") in ("B", "C")
+    reason = result.get("reason")
+    return "pending" in (
+        patient_context_refresh_state.quality_state(reason, patient_context_refresh_state.SOURCE_QUALITY),
+        patient_context_refresh_state.quality_state(reason, patient_context_refresh_state.SUMMARY_QUALITY))
+
+
 def _remember_patient(ledger, pid, result):
-    """Count consecutive source units of one patient selected by this worker, and remember a
+    """Count the consecutive units of one patient that left its next unit ready, and remember a
     patient whose unit waits for a context child.
 
-    Its overview, another patient's unit, or a selected unit of it that did not complete ends
-    the count: such a wait (a cloud cap until the next day, an absent child) must not hold
-    other patients' ready work."""
+    Its overview, another patient's unit, or a selected unit of it that neither completed nor
+    left a quality check's next page ends the count: such a wait (a cloud cap until the next
+    day, an absent child) must not hold other patients' ready work."""
     if pid is None or not isinstance(result, dict):
         return
     if result.get("reason") == CHILD_WAIT_REASON:
@@ -966,14 +985,11 @@ def _remember_patient(ledger, pid, result):
     else:
         history.pop(pid, None)
     previous = ledger.__dict__.get(_PREFER)
-    if not result.get("done"):
-        if previous is not None and previous[0] == pid:
-            ledger.__dict__.pop(_PREFER, None)
-        return
-    if result.get("lane") in ("B", "C"):
-        units = previous[1] + 1 if previous is not None and previous[0] == pid else 1
-        ledger.__dict__[_PREFER] = (pid, units)
-    elif result.get("lane") == "A":
+    if _next_unit_ready(result):
+        units, since = ((previous[1] + 1, previous[2]) if previous is not None and previous[0] == pid
+                        else (1, patient_context_refresh_state.time.monotonic()))
+        ledger.__dict__[_PREFER] = (pid, units, since)
+    elif result.get("done") and result.get("lane") == "A" or previous is not None and previous[0] == pid:
         ledger.__dict__.pop(_PREFER, None)
 
 
@@ -1102,6 +1118,8 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                  "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
                  "scan_ms": _elapsed_ms(started)}
         stats.update({key: scan_observed[key] for key in _SCAN_COUNTER_KEYS if key in scan_observed})
+        if pid is not None and pid == prefer:
+            stats["continued"] = 1   # the patient this worker stayed with, not the fair turn's
         selected_at = patient_context_refresh_state.time.monotonic()
         for key in ('scan_refusal', 'scan_sqlite_error', 'skip_patient_code', 'generation_reason',
                     'unverified_records'):
