@@ -1082,7 +1082,7 @@ def pending_health(db, now, seconds=None):
             "pending_by_reason": {**breakdown, "status": "recorded", "observed_at": now}}
 
 
-PATIENT_CONTEXT_S = 2.0     # one bounded count per COVERAGE_COUNT_S, like coverage
+PATIENT_CONTEXT_S = 10.0    # one bounded count per COVERAGE_COUNT_S; production-scale correlated counts exceed 2s
 _PATIENT_CONTEXT_COUNTS = ("published", "active_patients", "extraction_complete",
                            "focus_eligible", "focus_targets", "invalid_rows")
 

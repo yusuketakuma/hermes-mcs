@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "本番規模でpatient context healthが欠測になる問題を修正",
+  "summary": "patient context healthの1時間ごとの集計上限を2秒から10秒へ拡大し、本番規模の抽出・品質集計でもstatus=recordedを維持しやすくします。",
+  "upgrade": "追加操作は不要です。上限を超える場合は従来どおり欠測を明示します。",
+  "details": [
+    "集計は引き続き1時間ごとの再利用と上限付き読取りで行い、患者や本文を出力しません。",
+    "抽出・patient contextの処理条件や公開条件は変更しません。"
+  ],
+  "refs": [
+    "mcs/ingest/health_report.py"
+  ]
+}
