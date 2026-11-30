@@ -1162,3 +1162,28 @@ def test_legacy_source_pass_is_enriched_only_with_original_evidence(runtime, clo
         assert json.loads(after[0][1]) == {**original, 'descriptor': descriptor}
     else:
         assert after[0][1] == legacy_content
+
+
+def test_unanswerable_source_audit_leaves_the_turn_to_the_patients_other_sources(runtime, cloud):
+    led, clock, _ = runtime
+    seed(led, body='見出しのない完全合成の居住記録です。')
+    drain(runtime)
+    row = led.db.execute("SELECT artifact_id FROM artifacts WHERE kind='semantic_usage' "
+        "AND json_extract(meta,'$.operation')='patient_source_quality' ORDER BY artifact_id LIMIT 1").fetchone()
+    with led.db:
+        led.db.execute('DELETE FROM artifacts WHERE artifact_id=?', (row[0],))
+    assert step(runtime).get('reason') == 'source_quality_unknown'
+    seed(led, mid=2, body='完全合成の別の居住記録です。')
+    outcomes = []
+    for _ in range(12):
+        clock.wall += 61
+        clock.mono += 61
+        outcomes.append(step(runtime))
+        snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG)
+        scans = patient_context_refresh_sources._current_scans(
+            led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+        if scans.get(2, {}).get('audited'):
+            break
+    # The first source waits for a changed input; the second is still audited.
+    assert scans.get(2, {}).get('audited'), [(o.get('lane'), o.get('reason')) for o in outcomes]
+    assert not scans.get(1, {}).get('audited')
