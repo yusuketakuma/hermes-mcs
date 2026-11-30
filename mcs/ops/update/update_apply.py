@@ -54,6 +54,7 @@ from update_lifecycle_context import (
     _POST_MERGE_UPDATE_FD,
     _PROVIDER_SETTINGS_ONLY,
     _TRANSIENT_BAIL,
+    INSTALL_ARGS,
     _NETWORK_BAIL,
     _PRE_CHANGE_STAGES,
     _acquire_run_lock_wait,
@@ -140,7 +141,11 @@ def _completed_reinstall_forward_safe(failed_state: dict) -> bool:
 
 def _reinstall_manual_completion_steps(entry: dict) -> list[str]:
     """Operator commands for an installer interrupted before its first durable completion."""
-    args = [shlex.quote(str(arg)) for arg in entry.get("install_args") or []]
+    saved_args = install_options.recorded(mcs_util.CONF_PATH,
+                                          os.path.join(DATA, "install_options.json")) or []
+    merged = list(dict.fromkeys([*saved_args,
+                                 *[a for a in entry.get("install_args") or [] if a in INSTALL_ARGS]]))
+    args = [shlex.quote(str(arg)) for arg in merged]
     installer = "cd " + shlex.quote(REPO) + " && ./install.sh"
     if args:
         installer += " " + " ".join(args)
@@ -388,7 +393,16 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                                         use_run_lock=run_fd is None, notice_code="rollback_failed", tag=tag)
                     recovery_action = None
                     if isinstance(e, ProviderRollbackUnverified):
-                        if _completed_reinstall_forward_safe(failed_state):
+                        forward = False
+                        if str(e).startswith("provider_rollback_target_unverified") \
+                                and _completed_reinstall_forward_safe(failed_state):
+                            try:
+                                _provider_rollback_preflight(_PROVIDER_SETTINGS_ONLY)
+                            except UpdateError:
+                                forward = False
+                            else:
+                                forward = True
+                        if forward:
                             # A completed reinstall leaves the current tree and runtime
                             # internally consistent even when the old provider-settings
                             # reader makes rollback impossible. Resume that version and
@@ -406,7 +420,8 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                                 _enqueue_notice(f"[MCS] 更新 {tag or ''} を元の版へ戻せないため、現在版で復旧を続けます",
                                                 use_run_lock=run_fd is None, notice_code="rollback_failed", tag=tag)
                                 return 1
-                        elif ran.get("reinstall_started") and not ran.get("reinstall_done"):
+                        elif ran.get("reinstall_started") and not ran.get("reinstall_done") \
+                                and not ran.get("runtime_migration"):
                             recovery_action = "reinstall_incomplete_manual_completion"
                     try:
                         marker = _ensure_recovery_marker()

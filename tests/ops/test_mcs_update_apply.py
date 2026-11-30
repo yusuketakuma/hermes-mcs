@@ -996,7 +996,7 @@ def test_post_merge_failure_after_settings_migration_started_holds(updater, monk
 
 @pytest.mark.parametrize("completed,migration_stage", [
     (True, None), (False, None), (True, "pending"), (True, "services"),
-    (True, "before_services"),
+    (True, "before_services"), (False, "pending"),
 ])
 def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recovery(
         updater, monkeypatch, completed, migration_stage):
@@ -1029,9 +1029,11 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         events.append("child_restarted")
         raise updater.UpdateError("post_merge_failed: postcheck_failed: synthetic")
 
-    def preflight(_target):
+    def preflight(target):
         events.append("provider_preflight")
-        raise updater.ProviderRollbackUnverified("provider_rollback_settings_unverified")
+        if target is updater._PROVIDER_SETTINGS_ONLY:
+            return True
+        raise updater.ProviderRollbackUnverified("provider_rollback_target_unverified")
 
     def restart():
         events.append("restart")
@@ -1059,12 +1061,12 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
     report = json.loads(Path(updater.REPORT_PATH).read_text())
     assert notices == ["rollback_failed"]
     if completed and migration_stage in (None, "services"):
-        assert events == ["initial_stop", "child_restarted", "provider_preflight", "restart"]
+        assert events == ["initial_stop", "child_restarted", "provider_preflight", "provider_preflight", "restart"]
         assert report["result"] == "provider_rollback_blocked"
         assert report["writers_stopped"] is False
         assert report["recovery_action"] == "forward_recovery_after_completed_reinstall"
         assert not Path(updater.MARKER_PATH).exists()
-    elif completed:
+    elif completed or migration_stage == "pending":
         assert events == ["initial_stop", "child_restarted", "provider_preflight", "stop:standalone"]
         assert report["result"] == "runtime_restore_blocked"
         assert report["writers_stopped"] is True
@@ -1083,3 +1085,20 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         assert steps[4].endswith("mcs/ops/mcs_update.py reinstall-done")
         assert steps[5].endswith("mcs/ops/mcs_setup.py check")
         assert Path(updater.MARKER_PATH).exists()
+
+
+def test_reinstall_manual_steps_include_the_verified_saved_install_args(updater):
+    Path(mcs_util.CONF_PATH).write_text(json.dumps({"install_args": ["--no-brew"]}))
+    steps = update_apply._reinstall_manual_completion_steps({"install_args": ["--no-llm"]})
+    assert "./install.sh --no-brew --no-llm --no-services" in steps[2]
+
+
+def test_reinstall_incomplete_escalation_preserves_manual_recovery_steps(updater):
+    steps = ["synthetic-step"]
+    updater._report("runtime_restore_blocked", "provider_rollback_target_unverified",
+                    recovery_action="reinstall_incomplete_manual_completion",
+                    recovery_steps=steps)
+    updater._report("escalate", "reinstall_incomplete")
+    report = json.loads(Path(updater.REPORT_PATH).read_text())
+    assert report["recovery_action"] == "reinstall_incomplete_manual_completion"
+    assert report["recovery_steps"] == steps
