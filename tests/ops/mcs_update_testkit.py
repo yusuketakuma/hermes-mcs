@@ -77,6 +77,8 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
     monkeypatch.setattr(update_services, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: _facts())
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("synthetic no LLM")))
     monkeypatch.setattr(mcs_update, "REPO", str(tmp_path / "repo"))
     monkeypatch.setattr(update_apply, 'REPO', mcs_update.REPO)
     monkeypatch.setattr(update_cli, 'REPO', mcs_update.REPO)
