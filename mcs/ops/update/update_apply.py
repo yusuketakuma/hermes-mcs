@@ -139,6 +139,17 @@ def _completed_reinstall_forward_safe(failed_state: dict) -> bool:
     return True
 
 
+def _runtime_migration_interrupted_steps(entry: dict) -> list[str]:
+    """Safe operator instructions when a runtime migration interrupt cannot be rerun."""
+    migration = entry.get("runtime_migration") or {}
+    backup = migration.get("backup_path") or "<退避先不明>"
+    py = shlex.quote(sys.executable)
+    updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
+    return [f"{py} {updater} status",
+            f"既存のPython環境と退避候補 {backup} を移動・削除せず保持する",
+            "docs/guides/UPGRADE_AGENT.md の runtime_migration_pending を確認し、担当者が復旧方針を決める"]
+
+
 def _reinstall_manual_completion_steps(entry: dict) -> list[str]:
     """Operator commands for an installer interrupted before its first durable completion."""
     saved_args = install_options.recorded(mcs_util.CONF_PATH,
@@ -420,9 +431,10 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                                 _enqueue_notice(f"[MCS] 更新 {tag or ''} を元の版へ戻せないため、現在版で復旧を続けます",
                                                 use_run_lock=run_fd is None, notice_code="rollback_failed", tag=tag)
                                 return 1
-                        elif ran.get("reinstall_started") and not ran.get("reinstall_done") \
-                                and not ran.get("runtime_migration"):
-                            recovery_action = "reinstall_incomplete_manual_completion"
+                        elif ran.get("reinstall_started") and not ran.get("reinstall_done"):
+                            recovery_action = ("runtime_migration_interrupted_manual_recovery"
+                                               if ran.get("runtime_migration") else
+                                               "reinstall_incomplete_manual_completion")
                     try:
                         marker = _ensure_recovery_marker()
                         if hold_mode is None:
@@ -437,11 +449,15 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                                 apply_failure=reason)
                         tell_held()
                         return 1           # retain journal; stopping was not proven
+                    recovery_extra = {}
+                    if recovery_action:
+                        steps = (_runtime_migration_interrupted_steps(ran)
+                                 if recovery_action == "runtime_migration_interrupted_manual_recovery"
+                                 else _reinstall_manual_completion_steps(ran))
+                        recovery_extra = {"recovery_action": recovery_action,
+                                          "recovery_steps": steps}
                     _report("runtime_restore_blocked", str(e), writers_stopped=True,
-                            apply_failure=reason,
-                            **({"recovery_action": recovery_action,
-                                "recovery_steps": _reinstall_manual_completion_steps(ran)}
-                               if recovery_action else {}))
+                            apply_failure=reason, **recovery_extra)
                     tell_held()
                     return 1               # retain the original journal and marker
                 try:

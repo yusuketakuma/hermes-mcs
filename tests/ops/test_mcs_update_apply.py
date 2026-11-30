@@ -1066,11 +1066,19 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         assert report["writers_stopped"] is False
         assert report["recovery_action"] == "forward_recovery_after_completed_reinstall"
         assert not Path(updater.MARKER_PATH).exists()
-    elif completed or migration_stage == "pending":
+    elif completed or (migration_stage == "pending" and completed):
         assert events == ["initial_stop", "child_restarted", "provider_preflight", "stop:standalone"]
         assert report["result"] == "runtime_restore_blocked"
         assert report["writers_stopped"] is True
         assert "recovery_action" not in report
+        assert Path(updater.MARKER_PATH).exists()
+    elif migration_stage == "pending":
+        assert events == ["initial_stop", "child_restarted", "provider_preflight", "stop:standalone"]
+        assert report["result"] == "runtime_restore_blocked"
+        assert report["writers_stopped"] is True
+        assert report["recovery_action"] == "runtime_migration_interrupted_manual_recovery"
+        assert "移動・削除せず保持" in report["recovery_steps"][1]
+        assert "runtime_migration_pending" in report["recovery_steps"][2]
         assert Path(updater.MARKER_PATH).exists()
     else:
         assert events == ["initial_stop", "child_restarted", "provider_preflight", "stop:standalone"]
