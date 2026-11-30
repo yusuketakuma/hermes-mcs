@@ -601,6 +601,40 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     assert access_log.failure(tmp_path) is not None
 
 
+def test_resident_homecare_mcs_references_are_recorded_before_answers(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    target = patient(db, me["staff_id"])
+    db.close()
+    monkeypatch.setattr(chat, "mcs_patients",
+                        lambda snapshot, allowed: [{"project_id": 1, "patient_name": "合成 花子"}])
+
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["candidates"] == [{"project_id": 1, "patient_name": "合成 花子"}]
+    status, data = resident_request(server, "POST", "/api/hc/link",
+                                    {"patient": target["patient_id"], "project": 1, "reason": "合成確認"}, cookie=cookie)
+    assert status == 200, data
+    for path in (f"/api/hc/sheet?patient={target['patient_id']}", "/api/hc/linked?project=1"):
+        status, data = resident_request(server, "GET", path, cookie=cookie)
+        assert status == 200, data
+
+    entries = list(access_log.read(tmp_path))
+    seen = [(entry["op"], entry["kind"], entry["project_id"], entry["patients"], entry["outcome"]) for entry in entries]
+    assert seen == [("view", "homecare.patient", 1, [1], "ok"),
+                    ("command", "homecare.link", 1, [1], "ok"),
+                    ("view", "homecare.sheet", 1, [1], "ok"),
+                    ("view", "homecare.linked", 1, [1], "ok")]
+    assert access_log.verify(tmp_path)["ok"] is True
+
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "GET", f"/api/hc/sheet?patient={target['patient_id']}", cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+
+
 def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
     js = (chat.ASSETS / "homecare.js").read_text()

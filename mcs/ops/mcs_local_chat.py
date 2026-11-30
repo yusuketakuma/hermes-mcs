@@ -187,6 +187,36 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
+def homecare_mcs_subject(method, route, query, body, result):
+    """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
+
+    Only the routes that resolve MCS rooms are recorded here; pure ledger lists do not
+    become MCS reads merely because they sit under api/hc/.
+    """
+    if method == "GET" and route in ("patient", "sheet"):
+        mcs = (result or {}).get("mcs") or {}
+        ids = []
+        project = mcs.get("project_id")
+        if mcs.get("patient_name") is not None and type(project) is int:
+            ids.append(project)
+        for row in (result or {}).get("candidates") or ():
+            if row.get("patient_name") is not None and type(row.get("project_id")) is int:
+                ids.append(row["project_id"])
+        ids = list(dict.fromkeys(ids))
+        return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
+    if method == "GET" and route == "linked":
+        values = parse_qs(query or "", max_num_fields=5).get("project") or []
+        if len(values) == 1 and values[0].isascii() and values[0].isdigit():
+            project = int(values[0])
+            return project, [project]
+        return None
+    if method == "POST" and route == "link":
+        project = (body or {}).get("project") if isinstance(body, dict) else None
+        if type(project) is int and project > 0:
+            return project, [project]
+    return None
+
+
 def homecare_response(server, method, route, query=None, body=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart."""
     if server.homecare is None:
@@ -980,6 +1010,19 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _homecare(self, method, route, query=None, body=None):
+        pre_recorded = False
+        if method == "POST" and route == "link":
+            # The write validates against MCS rooms before it mutates the ledger.  Record
+            # that access before the mutation: if the log is unavailable nothing is written.
+            subject = homecare_mcs_subject(method, route, query, body, None)
+            if subject is not None:
+                project, patients = subject
+                outcome = ("project_not_allowed" if self.server.allowed is not None and project not in self.server.allowed
+                           else "ok")
+                pre_recorded = self._record_homecare_subject(method, route, project, patients, outcome)
+                if not pre_recorded:
+                    self._send(503, b'{"error":"access_log_unavailable"}', "application/json")
+                    return
         try:
             result = homecare_response(self.server, method, route, query, body)
         except homecare_store.Conflict as exc:
@@ -989,7 +1032,29 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._send(503, b'{"error":"storage_unavailable"}', "application/json")
         else:
-            self._json(200, result)
+            if pre_recorded or self._homecare_recorded(method, route, query, body, result):
+                self._json(200, result)
+            else:
+                self._send(503, b'{"error":"access_log_unavailable"}', "application/json")
+
+    def _homecare_recorded(self, method, route, query, body, result):
+        """Whether a home-care answer involving MCS rooms may be returned."""
+        subject = homecare_mcs_subject(method, route, query, body, result)
+        if subject is None:
+            return True
+        project, patients = subject
+        return self._record_homecare_subject(method, route, project, patients, "ok")
+
+    def _record_homecare_subject(self, method, route, project, patients, outcome):
+        if not self.server.tailnet_host:
+            return True
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="view" if method == "GET" else "command", kind="homecare." + route,
+                              project_id=project, patients=patients, outcome=outcome)
+        except (access_log.AccessLogError, OSError, ValueError):
+            return False
+        return True
 
 
 def resident_argv(cfg, root):
