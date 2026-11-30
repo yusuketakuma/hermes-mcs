@@ -203,3 +203,31 @@ def test_reinstall_budget_includes_homecare_backup_copy(capacity, monkeypatch, t
     result = capacity.updater.plan("v1.0.1")
     assert result["reinstall_disk"]["backup_reserve_bytes"] == capacity.size + homecare.stat().st_size
     assert ("insufficient_disk" in result["blockers"]) is blocked
+
+
+def test_reinstall_budget_reuses_a_running_openai_compatible_model(monkeypatch, tmp_path):
+    import json
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return SimpleNamespace(read=lambda _limit: json.dumps(
+                {"data": [{"id": "synthetic-local-model"}]}).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", Connection)
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    assert update_preflight.reinstall_disk_requirement(
+        {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3
