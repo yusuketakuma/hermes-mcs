@@ -323,14 +323,17 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - Claude: 必要なら Claude GitHub App を一時停止します（Settings → GitHub Apps → Configure → Suspend）。
 - Dots: Dots を一時停止したうえで、Scheduled の定期タスクと、委任した Codex のタスクを個別に取り消します。Dots の一時停止だけでは止まりません。
 - CodeRabbit: 停止スイッチは新しい有効化のコメントを止めるだけで、有効化済みの Autofix は修正と push を続けます。
-  開いている PR すべてに `@coderabbitai autofix stop` と書きます（下のコマンド）。試行の上限や `要オーナー対応` でも Autofix は止まらないので、その PR も同じく止めます。
+  変数を `false` にしたあと、実行中の有効化 job（`coderabbit-autofix.yml`）が終わるのを待ってから、開いている PR すべてに `@coderabbitai autofix stop` と書きます（下のコマンド）。
+  先に止めると、変数を確かめ終えた job があとから `@coderabbitai autofix` を書き、Autofix がまた有効になることがあります。試行の上限や `要オーナー対応` でも Autofix は止まらないので、その PR も同じく止めます。
 
   ```bash
+  while [ "$(gh run list --repo $R --workflow coderabbit-autofix.yml --limit 100 --json status \
+      --jq '[.[] | select(.status != "completed")] | length')" != 0 ]; do sleep 5; done
   gh pr list --repo $R --state open --limit 1000 --json number --jq '.[].number' |
-    xargs -r -I{} gh pr comment {} --repo $R --body '@coderabbitai autofix stop'
+    xargs -I{} gh pr comment {} --repo $R --body '@coderabbitai autofix stop'
   ```
 
-  変数を `true` に戻しても、止めた Autofix は再開しません。再開する PR に `@coderabbitai autofix resume` と書きます。
+  変数を `true` に戻しても、止めた Autofix は再開しません。止めた PR にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
 
 停止中に遅れて届いた push はゲートを通らないので、マージされません。再開は変数を `true` に戻します。
 
