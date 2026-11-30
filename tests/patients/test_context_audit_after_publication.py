@@ -98,6 +98,18 @@ def test_saved_source_rejection_hides_overview_until_repair_is_adopted(
     assert sources._scan_facts_sig(scoped_sources, scans) != overview_meta["scan_facts_sig"]
     assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
+    with monkeypatch.context() as unavailable:
+        def cannot_bind(*args, **kwargs):
+            raise ValueError("patient_source_quality_scope")
+
+        unavailable.setattr(sources, "_source_quality_capture", cannot_bind)
+        scoped_sources, scans = scan_state()
+        assert not sources._scan_usable(scans[1])
+        assert sources._scan_facts_sig(scoped_sources, scans) != overview_meta["scan_facts_sig"]
+        snapshot = sources._snapshot(led.db, 1, CFG)
+        assert sources._all_facts(led.db, 1, snapshot, "synthetic", cfg=CFG) == ([], 0)
+        assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
     with monkeypatch.context() as blocked:
         blocked.setattr(patient_context_quality_controller, "_source_quality_repair_step",
                         lambda *args, **kwargs: ("deferred", None))
