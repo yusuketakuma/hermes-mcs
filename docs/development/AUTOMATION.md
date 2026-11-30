@@ -228,8 +228,9 @@ Autofix は CodeRabbit の設定では常時オンにできないため、PR ご
 - 止めるときは PR に `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume` と書きます。止めても push 済みの変更は残ります。
 - Autofix の push にもブランチ保護と `merge-gate` が掛かります。Autofix はパッチごとの承認なしに push するので、マージ前に差分を確認します。
 - 所有者が `@claude` と書いた修正指示（`agent-claude.yml`）は従来どおり動きます。Autofix と同じブランチに同時に書かないよう、使う前に Autofix を止めます。
-- CodeRabbit の設定（言語・厳しさ・レビュー対象のブランチ・Finishing Touches）は CodeRabbit の Web 画面で管理します。リポジトリに `.coderabbit.yaml` は置きません。
-  置くと画面の設定より優先されます。`group/*` 向けの作業 PR もレビューするには、画面でレビュー対象のブランチに加えます。
+- CodeRabbit の設定はリポジトリの `.coderabbit.yaml` で管理します（`inheritance: false` なので Web 画面の組織設定は使いません）。
+  日本語・`assertive`、Finishing Touches（Fix comments・Fix CI・テスト生成・競合解決）を有効にし、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
+  レビュー対象は既定ブランチと `group/*` です。
 
 ### レビュー指摘の Claude 修正（手動実行だけ）
 
@@ -238,7 +239,7 @@ Autofix は CodeRabbit の設定では常時オンにできないため、PR ご
 レビューの投稿をきっかけには起動しません。そのイベントは PR 側のワークフロー定義で動き、ブランチから書き換えられるためです。
 
 - 数える指摘は、所有者の Request changes のレビューと、CodeRabbit（`Actionable comments posted: N` が1以上）・Devin（`Devin Review found N potential issue` が1以上）のレビューだけです。
-  CodeRabbit の言語を日本語にして見出しが訳されると、CodeRabbit の指摘は数えられません（訳されるかは未確認）。
+  `.coderabbit.yaml` は日本語なので、CodeRabbit の見出しが訳されると CodeRabbit の指摘は数えられません（訳されるかは未確認）。
   指摘0件・nitpick だけ・「No Issues Found」・PR に載らない flag・スレッドへの返信・Codex など他のレビューは数えません。取り下げ（dismiss）たレビューも数えません。
   数えるのは現在の head へのレビューと、その後に main の取り込み（merge commit）だけが重なった head へのレビューです。
   修正の push で head が替わった後のレビューは数えません。所有者の Request changes がこれに当たったときは、PR に1回だけ知らせます。
