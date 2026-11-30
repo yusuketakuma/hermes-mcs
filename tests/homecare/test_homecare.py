@@ -644,14 +644,16 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     target = patient(db, me["staff_id"])
     links.link(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成確認")
+    links.unlink(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成修正")
+    links.link(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成確認")
     db.close()
     # The linked room has left the current snapshot scope: no name is returned, but its id is.
     monkeypatch.setattr(chat, "mcs_patients", lambda snapshot, allowed: [])
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
-    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 1, "patient_name": None}
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None}
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
-        ("homecare.patient", 1, [1])]
+        ("homecare.patient", None, [1, 2])]
 
 
 def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection_success(server, tmp_path, monkeypatch):

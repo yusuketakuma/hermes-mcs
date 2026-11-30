@@ -214,6 +214,11 @@ def homecare_mcs_subject(method, route, query, body, result):
             candidate = _homecare_id(row.get("project_id"))
             if candidate is not None:
                 ids.append(candidate)
+        if route == "patient":
+            for row in (result or {}).get("history") or ():
+                historical = _homecare_id(row.get("project_id"))
+                if historical is not None:
+                    ids.append(historical)
         ids = list(dict.fromkeys(ids))
         return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
     if method == "GET" and route == "linked":
