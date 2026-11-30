@@ -414,7 +414,7 @@ _WAIT_COUNTER_KEYS = (
     'wait_other_role', 'wait_patient_busy', 'wait_cloud_worker', 'wait_paid_history',
 )
 # Patients of the other worker role, and patients passed over while their unit waits for a
-# context child, do not use the pass's candidate budget, up to this many.
+# context child or are paced after a paid-history conflict, do not use the pass's candidate budget, up to this many.
 _ROLE_SKIP_LIMIT = 64
 _SCAN_COUNTER_KEYS = _WAIT_COUNTER_KEYS + ('skip_patient_invalid',)
 _DENIAL_KEYS = ('generation_reason', 'unverified_records')
@@ -515,8 +515,9 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
 
     ``role`` skips the patients another worker role serves, a patient another worker holds
     is skipped as busy, and a patient in ``passed_over`` (its unit waits for a context child)
-    is skipped as waiting. The selected patient's lock is appended to ``patient_lock_out`` as
-    ``(pid, fd)``; without that list no lock outlives the selection. ``prefer`` is evaluated
+    or in ``history_waits`` (paced after a paid-history conflict) is skipped as waiting. The selected
+    patient's lock is appended to ``patient_lock_out`` as ``(pid, fd)``; without that list no
+    lock outlives the selection. ``prefer`` is evaluated
     first, without moving the scan bookmark."""
     if observed_out is not None:
         observed_out.update(dict.fromkeys(_SCAN_COUNTER_KEYS, 0))
@@ -643,7 +644,7 @@ def _reserve_candidate(sel, reader):
 
 
 def _consider_patient(sel, reader, pid):
-    """Evaluate one patient: ``selected``, ``checked`` (then test coverage) or ``skipped``."""
+    """Evaluate one patient: ``selected``, ``checked`` (then test coverage), ``skipped`` or ``other_role``."""
     sel.seen.add(pid)
     if sel.passed(pid):
         return 'other_role'
