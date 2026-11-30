@@ -293,8 +293,11 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                         and _binding(meta) == scan.get("_binding")
                         and _source_chunk_marker_matches(meta, scan)):
                     hydrate_ids.setdefault(context_plan.source_key(source), []).append(row[0])
+    # With a saved source failure, a completed scan that no audit has passed is shown only
+    # after the receipts rule a refusal of its facts out.
+    check_receipts = bool(check_quality and prior_failure)
     assessment = None
-    if check_quality and prior_failure:
+    if check_receipts:
         import semantic_policy
         policy, errors = semantic_policy.semantic_config(cfg or {}, key_present=True)
         if not errors:
@@ -358,21 +361,24 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 db, pid, by_key[key], route, cfg, scan,
                 scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route,
                             changes, scan, hydrate_ids.get(key, [])))
-        if (not refused and assessment is not None and scan.get("complete") and not scan.get("failure")
+        if (not refused and check_receipts and scan.get("complete") and not scan.get("failure")
                 and not scan.get("audited") and not scan["_audit_skipped"]):
-            # A negative receipt commits before lane C saves its next scan row. Check the
-            # selected facts, so an adopted repair has its own verdict. A verified audit or
-            # skip above has already read the same receipts.
+            # A negative receipt commits before lane C saves its next scan row, and that row
+            # may never be saved. Check the selected facts, so an adopted repair has its own
+            # verdict, under any assessment: the one that refused them may have changed since.
+            # A verified audit or skip above has already read the same receipts.
             try:
+                if assessment is None:
+                    raise ValueError("patient_source_quality_policy")
                 captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
                     scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan,
                                 hydrate_ids.get(key, []) if hydrated else None))
             except (ValueError, TypeError, KeyError):
-                # Without an identity we cannot rule out a saved rejection.
+                # Without a readable policy or an identity we cannot rule out a saved rejection.
                 # Keep the scan available to lane C for another verification attempt.
                 scan.update(_quality_block="unverified", audited=False)
             else:
-                refused = patient_context_quality_receipts._quality_failed(db, pid, captured["identity"])
+                refused = context_artifacts.quality_refused(db, pid, captured["identity"])
         if refused:
             scan.update(_quality_block="rejected", audited=False)
     return result

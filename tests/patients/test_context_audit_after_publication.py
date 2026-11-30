@@ -8,6 +8,7 @@ import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import patient_context_refresh_sources as sources
 import patient_context_schedule
+import semantic_policy
 from anthropic_context_testkit import CFG, _REPAIR_BED, cloud, drain, runtime, source_repair, step
 from test_patient_context_refresh import document, seed
 from test_patient_context_refresh import step as base_step
@@ -164,6 +165,38 @@ def test_saved_source_failure_checks_each_unaudited_source_of_the_patient(
     # One that cannot be checked is left out until it can be.
     assert current[2]["_quality_block"] == "unverified" and not sources._scan_usable(current[2])
     assert current[1]["_quality_block"] == "rejected"
+
+
+def test_saved_source_failure_outlives_a_changed_assessment_and_an_unreadable_policy(
+        runtime, source_repair, overview_before_audit, monkeypatch):
+    led = _publish_before_audit(runtime)
+    failure_kind = state._quality_kind(state.QUALITY_FAIL, {"purpose": "source"})
+    for _ in range(8):
+        step(runtime)
+        if led.artifacts(failure_kind, project_id=1):
+            break
+    assert led.artifacts(failure_kind, project_id=1)
+
+    def scan():
+        snapshot = sources._snapshot(led.db, 1, CFG, hydrate=False)
+        return sources._current_scans(led.db, 1, snapshot["sources"], snapshot["route"], cfg=CFG)[1]
+
+    # A process that stopped after the receipt was saved left no mark of the refusal on the scan row.
+    with led.db:
+        led.db.execute("UPDATE artifacts SET content=json_remove(content,'$.quality_refused_sig') "
+                       "WHERE kind=? AND project_id=1", (state.SCAN,))
+    assert "quality_refused_sig" not in document(led, state.SCAN)
+    assert scan()["_quality_block"] == "rejected"
+    # The receipt names the assessment that refused: a changed one does not readmit the same facts.
+    with monkeypatch.context() as changed:
+        changed.setattr(state, "_quality_assessment", lambda policy: {"code": "c" * 64, "policy": "d" * 64})
+        assert scan()["_quality_block"] == "rejected"
+    # A policy that cannot be read cannot rule the refusal out.
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(semantic_policy, "semantic_config",
+                           lambda *args, **kwargs: ({}, ["synthetic_policy_error"]))
+        current = scan()
+        assert current["_quality_block"] == "unverified" and not sources._scan_usable(current)
 
 
 @pytest.mark.parametrize('outcome', ['held', 'failed'])
