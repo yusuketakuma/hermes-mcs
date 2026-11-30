@@ -712,8 +712,10 @@ def _main() -> int:
                             continue
                         context_refresh = _background_context_refresh(led, context_state, stop)
                         if context_refresh.get("status") != "off":
-                            print(json.dumps({"patient_context": context_refresh, "ts": time.time()},
-                                             ensure_ascii=False), flush=True)
+                            # The same bounded record as a cloud child's pass: fixed codes and
+                            # counts only, so no text a result may carry reaches the log.
+                            print(json.dumps({"patient_context": cloud_backlog._context_pass_observation(
+                                context_refresh), "ts": time.time()}), flush=True)
                         if context_refresh.get("run_lock_lost") == "updated":
                             _settle_carry(led, carry, write=False)
                             return 0

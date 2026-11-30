@@ -272,6 +272,16 @@ def test_context_pass_reports_scan_refusal_and_bounded_scan_stats():
         "waiting": 3, "scan_reads": 2, "scan_interrupts": 1}
 
 
+def test_context_pass_reports_a_takeover_lane_passed_over_patients_within_their_budget():
+    """A local lane's takeover passes over up to 64 patients that wait for a child, on top of the
+    16 a pass counts as waiting."""
+    record = cloud_backlog._context_pass_observation(
+        {"status": "deferred", "reason": "patient_context_waiting", "waiting": 80, "wait_cloud_worker": 64})
+    assert (record["waiting"], record["wait_cloud_worker"]) == (80, 64)
+    beyond = cloud_backlog._context_pass_observation({"status": "deferred", "waiting": 81, "wait_cloud_worker": 65})
+    assert "waiting" not in beyond and "wait_cloud_worker" not in beyond
+
+
 @pytest.mark.parametrize("value", ["synthetic-private", "合成の未知理由", 1, True, ["bookmark_cas"], {"x": 1}])
 def test_context_pass_rejects_arbitrary_scan_refusals(value):
     record = cloud_backlog._context_pass_observation({"status": "deferred", "scan_refusal": value})
@@ -313,7 +323,7 @@ def test_context_pass_omits_an_absent_scan_sqlite_error():
 
 
 @pytest.mark.parametrize("key,value", [
-    ("waiting", 17), ("waiting", -1), ("waiting", True), ("waiting", 1.5), ("waiting", "3"),
+    ("waiting", 81), ("waiting", -1), ("waiting", True), ("waiting", 1.5), ("waiting", "3"),
     ("scan_reads", 17), ("scan_reads", -1), ("scan_interrupts", 2), ("scan_interrupts", True),
     ("covered", 1), ("covered", "true"), ("covered", 0),
 ])
