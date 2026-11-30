@@ -1055,6 +1055,9 @@ def _bounded_pass_code(value):
             and len(value) <= 80)
 
 
+_PASS_MS_LIMIT = 900000
+
+
 def _context_pass_observation(result):
     """Report bounded context progress and fixed reasons without source or exception values."""
     status = result.get("status")
@@ -1072,7 +1075,10 @@ def _context_pass_observation(result):
         record["reason"] = base if base in _CONTEXT_PASS_REASONS or (
                 record["status"] in ("failed", "error") and _bounded_pass_code(base)) \
             else "unclassified"
-    for key, limit in (("done", 1), ("scanned", 8), ("scan_ms", 900000)):
+    # Where a pass spent its time: the selection scan, the work from the selection to the save
+    # stage (preparation, inference, validation, quality step) and the save under the run lock.
+    for key, limit in (("done", 1), ("scanned", 8), ("scan_ms", _PASS_MS_LIMIT),
+                       ("work_ms", _PASS_MS_LIMIT), ("save_ms", _PASS_MS_LIMIT)):
         value = result.get(key)
         if type(value) is int and 0 <= value <= limit:
             record[key] = value
@@ -1205,10 +1211,13 @@ def _context_worker(ledger, initial, index):
                 if role is None:
                     # A hold that failed is retried on every pass, so a live child never stays hidden.
                     role = hold_role(HOME, ROLE_CLOUD)
+                pass_started = time.monotonic()
                 with writer_lock.capture_writer_refusal() as diagnostic:
                     result = extract_llm_resident._background_context_refresh(
                         ledger, initial, cloud_worker=True)
                 record = _context_pass_observation(result)
+                # The whole pass as this child saw it, the time outside the unit included.
+                record["pass_ms"] = min(_PASS_MS_LIMIT, int((time.monotonic() - pass_started) * 1000))
                 if diagnostic["writer_reason"] != "writer_refusal_unclassified":
                     record.update(writer_reason=diagnostic["writer_reason"], writer_stage=diagnostic["writer_stage"])
                 _event("patient_context_pass", **record)

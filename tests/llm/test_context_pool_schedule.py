@@ -142,11 +142,15 @@ def test_context_pass_reports_only_a_declared_cloud_refusal_code(stop, expected)
 
 def test_context_pass_reports_only_fixed_bounded_diagnostics():
     result = {"status": "deferred", "done": 0, "reason": "patient_context_waiting",
-              "scanned": 8, "scan_ms": 900000, "lane": "B", "project_id": 123,
+              "scanned": 8, "scan_ms": 900000, "work_ms": 46000, "save_ms": 0, "lane": "B", "project_id": 123,
               "error": "synthetic private source", "patient": "synthetic private patient"}
     assert cloud_backlog._context_pass_observation(result) == {
         "status": "deferred", "done": 0, "reason": "patient_context_waiting",
-        "scanned": 8, "scan_ms": 900000, "lane": "B"}
+        "scanned": 8, "scan_ms": 900000, "work_ms": 46000, "save_ms": 0, "lane": "B"}
+    # A time outside its bound or of another type is left out, like every other field.
+    for key in ("scan_ms", "work_ms", "save_ms"):
+        for invalid in (900001, -1, 1.5, True, "12"):
+            assert key not in cloud_backlog._context_pass_observation({"status": "deferred", key: invalid})
     assert cloud_backlog._context_pass_observation({"status": "complete", "done": 0}) == {
         "status": "complete", "done": 0}
 
@@ -347,9 +351,9 @@ def test_context_child_captures_only_this_pass_validated_writer_refusal(monkeypa
         return {"status": "deferred", "done": 0, "reason": "synthetic-private", "error": "synthetic-private"}
     monkeypatch.setattr(resident, "_background_context_refresh", refresh)
     cloud_backlog._context_worker(object(), initial, 0)
-    assert events[0][1] == {"status": "deferred", "done": 0, "reason": "unclassified",
+    assert events[0][1] == {"status": "deferred", "done": 0, "reason": "unclassified", "pass_ms": 0,
                             "writer_reason": "source_generation_changed", "writer_stage": "generation_fence"}
-    assert events[1][1] == {"status": "deferred", "done": 0, "reason": "unclassified"}
+    assert events[1][1] == {"status": "deferred", "done": 0, "reason": "unclassified", "pass_ms": 0}
     assert "synthetic-private" not in json.dumps(events)
 
 
@@ -412,7 +416,7 @@ def test_context_child_exits_before_engine_when_import_fence_is_stale(runtime, r
     assert sleeps == []
     assert events == [("patient_context_pass", {
         "status": "source_changed", "done": 0, "writer_reason": "source_generation_changed",
-        "writer_stage": "generation_fence"})]
+        "writer_stage": "generation_fence", "pass_ms": 0})]
     assert not posts and not document(ledger)
     assert not ledger.artifacts("cloud_usage_reserve") and not ledger.artifacts("cloud_usage_result")
     assert "synthetic-prior-generation" not in json.dumps(events)

@@ -936,6 +936,11 @@ def _guard_refusal_code(error):
         else type(error).__name__
 
 
+def _elapsed_ms(since):
+    """Whole milliseconds on this module's clock since ``since`` (pass timing, observation only)."""
+    return int((patient_context_refresh_state.time.monotonic() - since) * 1000)
+
+
 class _SelectionUnavailable(Exception):
     """The next bookmark could not be reserved by this pass."""
 
@@ -988,8 +993,9 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
             history_waits=history_waits)
         stats = {"scanned": scanned, "waiting": waiting, "covered": covered,
                  "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
-                 "scan_ms": int((patient_context_refresh_state.time.monotonic() - started) * 1000)}
+                 "scan_ms": _elapsed_ms(started)}
         stats.update({key: scan_observed[key] for key in _SCAN_COUNTER_KEYS if key in scan_observed})
+        selected_at = patient_context_refresh_state.time.monotonic()
         for key in ('scan_refusal', 'scan_sqlite_error', 'skip_patient_code', 'generation_reason',
                     'unverified_records'):
             if scan_observed.get(key) is not None:
@@ -1937,6 +1943,8 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
     waited = 0
     completed_receipts = None
     completed_cfg = None
+    # Selection to the save stage: preparation, inference, validation and the quality step.
+    stats["work_ms"] = _elapsed_ms(selected_at)
     fd = patient_context_refresh_state.acquire_run_lock()
     while fd is None:
         retainable = (lane in ("A", "B") and failure is None and deferred_reason is None
@@ -1960,7 +1968,8 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
                 and patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline
                 and admit()):
             resume_cfg, resume_deadline, admit, complete = yield {
-                "status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited}
+                "status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited,
+                "work_ms": stats["work_ms"]}
             # A new tick grants time to save, never more time to keep this
             # old response. Expiry drops only the in-memory body; its paid
             # receipt remains and cannot authorize another POST.
@@ -1989,8 +1998,10 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
             waited = 0
             continue
         discard_if_changed()
-        return {"status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited}
+        return {"status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": waited,
+                "work_ms": stats["work_ms"]}
     shadow_unit = None
+    saving_at = patient_context_refresh_state.time.monotonic()
     try:
         if not admit():
             discard_if_changed()
@@ -2287,6 +2298,8 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
             raise
     finally:
         os.close(fd)
+    # The save stage under the run lock, to its commit.
+    stats["save_ms"] = _elapsed_ms(saving_at)
     if not failure and shadow_call is not None and patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN < deadline:
         fn, unit_key, mid, local_value, prefix_ids = shadow_call
         cloud_value = None

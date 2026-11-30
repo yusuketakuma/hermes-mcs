@@ -96,7 +96,8 @@ def test_withdrawn_admission_stops_the_wait_at_the_next_check(runtime, monkeypat
     tries = contended_lock(monkeypatch, clock, grant_after=999,
                            on_try=lambda n: withdrawn.append(1) if n == 3 else None)
     result = step(runtime, admit=lambda: not withdrawn)
-    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 1}
+    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 1,
+                      'work_ms': 0}
     # The lock is tried at the shared interval; the admission is asked once a second.
     assert 3 < len(tries) <= 2 + 1 / writer_lock.RUN_LOCK_POLL_S and document(led) is None
     # An admission already withdrawn when the wait starts ends it before the first sleep.
@@ -152,7 +153,8 @@ def test_lane_b_result_lost_past_the_cap_is_counted_and_redone(runtime, monkeypa
     del calls[:]
     contended_lock(monkeypatch, clock, grant_after=999)
     result = step(runtime)
-    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 60}
+    assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 60,
+                      'work_ms': 0}
     assert document(led, patient_context_refresh_state.SCAN) is None and len(calls) == 1
     # the measured loss: a free lock on the next unit re-sends chunk 0
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
@@ -166,3 +168,19 @@ def test_progressed_result_reports_zero_wait_when_lock_is_free(runtime):
     seed(led)
     result = step(runtime)
     assert result['status'] == 'progressed' and result['lock_wait_s'] == 0
+
+
+def test_progressed_result_reports_where_the_pass_spent_its_time(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led)
+    chat = context_refresh.local_llm.admitted_chat
+
+    def slow_chat(*args, **kwargs):
+        clock.mono += 9
+        return chat(*args, **kwargs)
+
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', slow_chat)
+    result = step(runtime)
+    assert result['status'] == 'progressed'
+    # The inference falls into the work between the selection and the save stage.
+    assert (result['scan_ms'], result['work_ms'], result['save_ms']) == (0, 9000, 0)
