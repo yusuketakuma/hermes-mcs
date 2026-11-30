@@ -1051,11 +1051,17 @@ def main(argv=None):
         parser.error("--access-log-dir, --socket and --cmd-int are for --tailnet-host")
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.error("invalid project or port")
+    snapshot_ready = True
     try:
         view = View(args.snapshot)
         view.close()
     except (ValueError, OSError, sqlite3.Error):
-        parser.exit(2, "Published snapshot unavailable; no server started.\n")
+        if not args.tailnet_host:
+            parser.exit(2, "Published snapshot unavailable; no server started.\n")
+        # Resident enrollment and the staff register do not depend on the first
+        # collection snapshot. Every MCS read still fails closed with 503 until
+        # the published snapshot exists, while home-care enrollment can finish.
+        snapshot_ready = False
     if args.route_settings and not args.homecare_db:
         parser.error("--route-settings needs --homecare-db")
     try:
@@ -1076,6 +1082,8 @@ def main(argv=None):
         print("MCS 訪問薬剤管理は現時点では利用を推奨していません。", flush=True)
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
+            if not snapshot_ready:
+                print("初回収集のsnapshotができるまでMCSの閲覧APIは503を返しますが、職員登録は進められます。", flush=True)
             print(f"  tailscale serve --bg unix:{server.socket_path}", flush=True)
             print(f"職員は登録リンク（mcs setup remote-enroll）で {server.url} へ登録してください。"
                   "セッションを持つ職員だけが使えます。", flush=True)

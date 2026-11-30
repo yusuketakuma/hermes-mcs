@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "MCS・管理者・スタッフのアカウント初期設定を分岐",
+  "summary": "初期設定では、Slackなどの通知だけの構成では薬局共有のMCSアカウントだけを案内し、ローカル常駐画面を使う構成ではMCSアカウント・最初の管理者・薬局スタッフの登録を順に案内します。`mcs setup accounts` で後から同じ分岐を実行できます。",
+  "upgrade": "追加操作は不要です。ローカル常駐画面を導入済みでアカウント登録が未完了の場合は `mcs setup accounts --local-staff` を実行してください。Slack・Discord・LINE WORKSだけの構成ではローカルアカウントを作りません。",
+  "details": [
+    "`mcs setup accounts` は `--mcs-only` / `--local-staff` で構成を明示でき、未指定では導入時の `--with-tailscale` または remote_access 設定から分岐します。",
+    "ローカル常駐画面では最初の職員登録リンクを発行し、登録済みでは `--staff-id` に対する30分・1回限りのリンクを発行します。",
+    "初回の公開スナップショットがまだない間も常駐画面の職員登録を開始できます。MCSの閲覧APIはスナップショット公開まで従来どおり503を返します。"
+  ],
+  "refs": ["mcs/ops/setup/account_setup.py", "mcs/ops/mcs_setup.py", "mcs/ops/mcs_local_chat.py", "docs/guides/EASY_SETUP.md", "docs/guides/INSTALLATION.md", "docs/guides/LOCAL_CHAT.md"]
+}

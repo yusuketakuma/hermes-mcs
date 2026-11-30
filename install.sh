@@ -25,7 +25,7 @@
 #   --with-yomitoku           非商用OCR専用 Python 3.13 環境とモデルを導入。
 #                             OCRの利用開始は attachment_ocr の別途設定が必要です。
 #   --with-tailscale          Mac mini 以外の端末（スマホなど）から患者画面を使う場合に
-#                             Tailscale を導入。サインイン後に mcs setup remote で設定します。
+#                             Tailscale を導入。サインイン後に mcs setup accounts --local-staff で公開と職員アカウントを設定します。
 #   --no-brew                 基本ソフトの導入を省略（導入済みの場合）。
 #   --no-llm                  段階4（ローカル AI のモデルと常駐サーバー）を省略。
 #                             llama.cpp 本体は段階1で導入されます。別途 OpenAI 互換

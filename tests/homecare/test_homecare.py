@@ -1145,3 +1145,36 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     # a malformed id never reaches the filesystem, and there is no path traversal
     assert resident_request(server, "GET", "/api/hc/stamp-status?id=../secret", cookie=cookie)[0] == 400
     assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403
+
+
+def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeypatch):
+    """The resident server may start for enrollment while every MCS read still fails closed."""
+    created = {}
+
+    class FakeServer:
+        def __init__(self, snapshot, allowed, *args, **kwargs):
+            created["snapshot"] = snapshot
+            created["kwargs"] = kwargs
+            self.tailnet_host = kwargs.get("tailnet_host")
+            self.url = "https://example.invalid/"
+            self.socket_path = kwargs.get("socket_path")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setattr(chat, "ChatServer", FakeServer)
+    missing = tmp_path / "missing-snapshot.db"
+    socket_path = tmp_path / "local-chat.sock"
+    chat.main([
+        "--snapshot", str(missing), "--all-patients",
+        "--homecare-db", str(tmp_path / "homecare.db"),
+        "--socket", str(socket_path), "--tailnet-host", "mac-mini.example-tailnet.ts.net",
+        "--access-log-dir", str(tmp_path)])
+    assert created["snapshot"] == missing
+    assert created["kwargs"]["tailnet_host"] == "mac-mini.example-tailnet.ts.net"
