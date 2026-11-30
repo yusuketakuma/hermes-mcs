@@ -290,7 +290,14 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                         and _binding(meta) == scan.get("_binding")
                         and _source_chunk_marker_matches(meta, scan)):
                     hydrate_ids.setdefault(context_plan.source_key(source), []).append(row[0])
+    assessment = None
+    if check_quality and prior_failure:
+        import semantic_policy
+        policy, errors = semantic_policy.semantic_config(cfg or {}, key_present=True)
+        if not errors:
+            assessment = patient_context_refresh_state._quality_assessment(policy)
     for key, scan in result.items():
+        scan["_quality_rejected"] = False
         # This flag is a freshly verified read-side property, never trust a
         # persisted flag as evidence that an unavailable Jev was run.
         scan["_audit_skipped"] = False
@@ -325,6 +332,18 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             scan.update(complete=False, audited=False, cursor=0)
             if any(span is None for span in ranges.get(key, [])):
                 scan.update(held=True, failure="patient_context_chunk_proof_invalid")
+        if assessment is not None and scan.get("complete") and not scan.get("failure"):
+            # A negative receipt commits before lane C saves its next scan row.
+            # Check the selected facts, so an adopted repair has its own verdict.
+            try:
+                captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
+                    scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan, None))
+            except (ValueError, TypeError, KeyError):
+                # No source QA identity can be formed (e.g. a scan with no facts).
+                pass
+            else:
+                if patient_context_quality_receipts._quality_failed(db, pid, captured["identity"]):
+                    scan.update(_quality_rejected=True, audited=False)
         if scan.get("quality_state") in ("held", "failed", "unknown"):
             scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
                 _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
@@ -360,6 +379,7 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
 def _scan_ready(scan):
     """A completed scan whose audit is settled: audited, or its audit verifiably skipped."""
     return bool(scan.get("complete") and not scan.get("failure")
+                and not scan.get("_quality_rejected")
                 and (scan.get("audited") or scan.get("_audit_skipped") is True))
 
 
@@ -367,22 +387,25 @@ def _scan_usable(scan):
     """A completed scan the overview may read. Its audit may still be due; an audit that
     refused it, is held, or whose outcome is unknown keeps it out until that is settled."""
     return bool(scan.get("complete") and not scan.get("failure") and not scan.get("held")
+                and not scan.get("_quality_rejected")
                 and (_scan_ready(scan) or scan.get("quality_state") not in ("held", "failed", "unknown")))
 
 
 def _scan_facts_sig(sources, scans):
     """Digest of the stored facts an overview reads from these sources' scans.
 
-    It names each completed scan's selected chunks and accepted repair, and none of the audit
-    bookkeeping, so an audit that passes without changing a fact keeps it."""
+    It names each completed scan's selected chunks, accepted repair and any rejection of the
+    selected facts. A passing audit leaves the signature unchanged."""
     selected = []
     for source in sources:
         if not context_plan.source_usable(source):
             continue
         key = context_plan.source_key(source)
         scan = scans.get(key, {})
-        selected.append([key, bool(scan.get("complete")), scan.get("_chunks_sig"),
-                         scan.get("accepted_candidate_ref")])
+        entry = [key, bool(scan.get("complete")), scan.get("_chunks_sig"), scan.get("accepted_candidate_ref")]
+        if scan.get("_quality_rejected"):
+            entry.append("rejected")
+        selected.append(entry)
     return patient_context_refresh_state._digest(selected)
 
 
@@ -535,13 +558,16 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
     for source in snapshot["sources"]:
         if not context_plan.source_usable(source) or (source.get("historical") and not include_all):
             continue
+        scan = scans.get(context_plan.source_key(source), {})
+        if scan.get("_quality_rejected"):
+            continue
         dest = historical if source.get("historical") else facts
         # Cloud C audits the selected chunk set. Rejected source.items must
         # not re-enter A through a union outside that accepted set.
         if not snapshot["route"]["provider"]:
             for fact in context_plan.source_facts(source, source["items"], workday_id=workday_id, discovery="new_report", found_at=patient_context_refresh_state.time.time()):
                 dest[fact["id"]] = context_state.with_temporal(fact, source["body_text"])
-        for fact in _scan_facts(db, pid, source, snapshot["route"], scans.get(context_plan.source_key(source), {})):
+        for fact in _scan_facts(db, pid, source, snapshot["route"], scan):
             dest[fact["id"]] = fact
     state = context_state.project(dependency_loss.bind_facts(db, facts.values()),
                                   dependency_losses=snapshot["dependencies"]["losses"])
