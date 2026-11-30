@@ -1,8 +1,8 @@
 {
   "category": "fixed",
   "title": "スタンプを押した人の未取得を明示し、新しい反応を優先取得",
-  "summary": "スタンプ件数だけ表示されるときは「押した人 未取得」を明示します。押した人の一覧を取得する順番は、新しく観測された反応と未取得の投稿を優先するため、利用中のスレッドで氏名が表示されるまでの遅れを抑えます。",
-  "upgrade": "追加操作は不要です。押した人の取得には従来どおり metadata_shadow=true と metadata_actors=true が必要です。",
+  "summary": "スタンプ件数だけ表示されるときは「押した人 未取得」を明示します。押した人の取得を既定で有効にし、新しく観測された反応と未取得の投稿を優先するため、利用中のスレッドで氏名が表示されるまでの遅れを抑えます。",
+  "upgrade": "追加操作は不要です。v1.3.4から押した人の取得は既定で有効です。無効にする場合は metadata_shadow=false または metadata_actors=false を設定してください。",
   "details": [
     "Slack・Discord・LINE WORKS・常駐画面の投稿行で、件数はあるのに押した人の一覧を一度も取得できていない状態を黙って省略しません。",
     "取得対象が多いときに古い投稿へ順番を消費せず、直近に反応が変わった投稿から取得します。"
@@ -10,6 +10,8 @@
   "refs": [
     "mcs/stamps/stamp_format.py",
     "mcs/stamps/stamp_read.py",
-    "mcs/views/local_chat/app.js"
+    "mcs/views/local_chat/app.js",
+    "mcs/core/mcs_config.py",
+    "mcs/ops/setup/setup_wizard.py"
   ]
 }

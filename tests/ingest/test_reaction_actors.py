@@ -477,11 +477,12 @@ def test_publish_stage_counts_field_only_errors(db):
 
 
 @pytest.mark.parametrize(("cfg", "publish", "actors"), [
-    ({"metadata_shadow": True}, False, False),
-    ({"metadata_shadow": True, "metadata_refresh_publish": True}, True, False),
+    ({"metadata_shadow": True}, False, True),
+    ({"metadata_shadow": True, "metadata_refresh_publish": True}, True, True),
     ({"metadata_shadow": True, "metadata_refresh_publish": "true",
       "metadata_actors": 1}, False, False),
-    ({"metadata_shadow": True, "metadata_actors": True}, False, True),
+    ({"metadata_shadow": True, "metadata_actors": False}, False, False),
+        ({"metadata_shadow": True, "metadata_actors": True}, False, True),
 ])
 def test_config_gates(monkeypatch, cfg, publish, actors):
     monkeypatch.setattr(run_check, "_code_changed", lambda result: False)
