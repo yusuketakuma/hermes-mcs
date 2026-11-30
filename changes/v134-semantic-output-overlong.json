@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "長大なsemantic要約の出力切れで失敗が繰り返される問題を修正",
+  "summary": "要約出力が上限に達した場合は未確認の概況として明示して停止します。同じ失敗を繰り返してjobを失効させません。",
+  "upgrade": "追加操作は不要です。出力切れに対する追加の課金再送は行いません。出力上限を超えた概況は自動公開されず、確認が必要な状態として残ります。",
+  "details": [
+    "事実候補の省略や本文の切り詰めは行いません。",
+    "出力上限を超えた場合はclaimを作らず、監査結果をNEEDS_REVIEWとして記録します。"
+  ],
+  "refs": ["mcs/semantic/semantic_job_processor.py", "mcs/semantic/semantic_llm.py"]
+}

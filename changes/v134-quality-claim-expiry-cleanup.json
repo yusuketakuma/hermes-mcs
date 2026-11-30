@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "期限切れの患者quality claimが滞留し続ける問題を修正",
+  "summary": "患者コンテキストのquality処理で使う期限切れclaimを、次のclaim取得時にwriter transaction内で除去し、healthの未開始job集計からも外します。処理が中断した患者のclaimが、期限切れ後も未開始jobとして残り続けるのを防ぎます。",
+  "upgrade": "追加操作は不要です。期限前のclaimは従来どおり所有者だけが更新・解放し、期限切れclaimだけが除去されます。",
+  "details": [
+    "claimの所有確認と同じwriter transaction内で除去するため、実行中の処理とは競合しません。",
+    "quality判定やcloud送信の条件は変更しません。",
+    "extract claimと同様に、quality claimは稼働中の作業権を表すleaseであって未処理jobではないため、期限切れ後はhealthの未開始job警告に数えません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_receipts.py"
+  ]
+}

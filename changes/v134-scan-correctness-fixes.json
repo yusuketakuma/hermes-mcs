@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "全コード監査で見つかった4件の停止・誤記録を修正",
+  "summary": "不整脈の回数を心拍数として採用しないようにし、訪問前メモの保留記録を一括保存し、自動更新の中断後に常駐処理が停止したまま残る経路と、更新結果が不明なまま固まる経路を修正しました。",
+  "upgrade": "追加操作は不要です。自動更新の中断後は、停止した管理サービスを同一版で再起動してから更新を延期し、再起動に失敗した場合は停止対象の記録を保持して次回再試行します。",
+  "details": [
+    "不整脈は発作回数など測定値でない数値を伴うため、近くの数値を脈拍として採用しません。",
+    "訪問前メモの送信保留は、失敗状態と保留理由を同じ更新で記録します。",
+    "ff-only merge後の再測定に失敗した場合は、自動巻戻しせず結果不明として終端記録し、Outcome unknownを残します。",
+    "launchd管理サービスの停止対象を永続化し、prepare中断後の別processでも同一版再起動できるようにしました。"
+  ],
+  "refs": [
+    "mcs/extract/clinical/clinical_values.py",
+    "mcs/notify/private_previsit.py",
+    "mcs/ops/update/release_auto_apply.py",
+    "mcs/ops/update/release_auto_drain.py",
+    "mcs/ops/update/release_auto_owner.py"
+  ]
+}

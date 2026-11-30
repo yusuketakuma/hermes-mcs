@@ -1082,7 +1082,7 @@ def pending_health(db, now, seconds=None):
             "pending_by_reason": {**breakdown, "status": "recorded", "observed_at": now}}
 
 
-PATIENT_CONTEXT_S = 2.0     # one bounded count per COVERAGE_COUNT_S, like coverage
+PATIENT_CONTEXT_S = 10.0    # one bounded count per COVERAGE_COUNT_S; production-scale correlated counts exceed 2s
 _PATIENT_CONTEXT_COUNTS = ("published", "active_patients", "extraction_complete",
                            "focus_eligible", "focus_targets", "invalid_rows")
 
@@ -1456,9 +1456,9 @@ def build_health(db, result: dict, status: str,
             db.execute(
                 "SELECT kind,COUNT(*) c,MIN(created_at) o "
                 "FROM fetch_jobs WHERE state='pending' "
-                # extract_claim rows are leases, not work — an expired
-                # one is a released claim awaiting the daily sweep
-                "AND kind!='extract_claim' "
+                # extract_claim and patient quality claim rows are leases,
+                # not work — an expired one is a released claim awaiting sweep
+                "AND kind NOT IN ('extract_claim','patient_context_summary_quality_claim') "
                 "AND COALESCE(attempts,0)=0 AND updated_at<=created_at "
                 "AND next_try<=? GROUP BY kind", (now,)).fetchall()),
             seconds=remaining())

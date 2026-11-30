@@ -42,6 +42,34 @@ REQUEST_BODY = {'state': {'target': {'facts': [{'id': 'q0', 'fact': {'id': 'a' *
                 'questions': {'q0': {}}}
 
 
+def test_expired_quality_claim_is_reclaimed_and_removed(tmp_path, monkeypatch):
+    led = _ledger(tmp_path)
+    lock = tmp_path / 'quality-lock'
+    lock.write_text('x')
+    fd = os.open(lock, os.O_RDONLY)
+    monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: os.dup(fd))
+    try:
+        now = time.time()
+        stale = json.dumps({'token': 'stale', 'input_key': '0' * 64})
+        with led.db:
+            led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
+                           "VALUES(?,?,0,?,'pending',?,?,?)",
+                           (patient_context_refresh_state.QUALITY_CLAIM, 1, stale, now - 1, now - 100, now - 100))
+        current_calls = []
+        def current(*args):
+            current_calls.append(args)
+            return True
+        claim = patient_context_quality_receipts._quality_claim(
+            led, 2, '1' * 64, time.monotonic() + 60, current)
+        assert claim is not None and (2,) in current_calls
+        rows = led.db.execute("SELECT project_id FROM fetch_jobs WHERE kind=? ORDER BY project_id",
+                              (patient_context_refresh_state.QUALITY_CLAIM,)).fetchall()
+        assert [row[0] for row in rows] == [2]
+    finally:
+        os.close(fd)
+        led.close()
+
+
 def test_context_refuses_borrowed_transaction_without_touching_it(tmp_path):
     led = _ledger(tmp_path)
     try:

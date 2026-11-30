@@ -40,9 +40,9 @@ from mcs_util import HOME, loads_dict  # noqa: E402 — honours MCS_ROOT
 DB = os.path.join(HOME, "data", "ledger.db")
 
 
-OBSERVE_BUDGET_S = 10.0
-OBSERVE_MAX_ITEMS = 200_000
-OBSERVE_MAX_TEXT = 64 * 1024 * 1024
+OBSERVE_BUDGET_S = 30.0
+OBSERVE_MAX_ITEMS = 500_000
+OBSERVE_MAX_TEXT = 128 * 1024 * 1024
 OBSERVE_MAX_CELL = 1024 * 1024
 
 

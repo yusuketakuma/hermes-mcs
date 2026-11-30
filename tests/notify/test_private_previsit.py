@@ -154,6 +154,34 @@ def test_default_off_and_utc_host_jst_0759_0800_and_success_no_resend(ctx, monke
     assert len(sender.calls) == 1
 
 
+def test_write_hold_commits_terminal_state_and_reason_atomically(ctx, monkeypatch):
+    _prepare(ctx, monkeypatch)
+    event_id = _event(ctx.db)["event_id"]
+
+    class CommitProof:
+        def __init__(self, db):
+            self.db = db
+            self.statements = []
+            self.commits = 0
+
+        def execute(self, sql, params=()):
+            self.statements.append(sql)
+            return self.db.execute(sql, params)
+
+        def commit(self):
+            self.commits += 1
+            self.db.commit()
+
+    proof = CommitProof(ctx.db.db)
+    private_previsit._write_hold(proof, event_id, "private_send_unknown", 123.0)
+    assert proof.commits == 1 and len(proof.statements) == 1
+    assert "hold_reason" in proof.statements[0] and "next_try=NULL" in proof.statements[0]
+    row = ctx.db.db.execute("SELECT state,next_try,progress FROM notify_outbox WHERE event_id=?",
+                            (event_id,)).fetchone()
+    assert row[:2] == ("failed", None)
+    assert json.loads(row[2])["hold_reason"] == "private_send_unknown"
+
+
 def test_registered_date_precedes_ambiguous_source_schedule(ctx, monkeypatch):
     ambiguous = _schedule([{"role": "pharmacist", "state": "schedule_mention_unconfirmed"}])
     result = _prepare(ctx, monkeypatch, registered=True, schedule=ambiguous)

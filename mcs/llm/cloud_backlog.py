@@ -1143,7 +1143,7 @@ def _context_pass_observation(result):
                        ("wait_no_eligible_sources", 8), ("wait_no_due_lane", 16),
                        ("wait_generation_quota", 8), ("wait_readiness_unverified", 16),
                        ("wait_dependency_incomplete", 16), ("wait_patient_busy", 8),
-                       ("wait_other_role", 64)):
+                       ("wait_other_role", 64), ("wait_paid_history", 64)):
         value = result.get(key)
         if type(value) is int and 0 <= value <= limit:
             record[key] = value
@@ -1168,7 +1168,7 @@ def _context_retry_delay(result):
     base, _, code = reason.partition(":") if type(reason) is str else ("", "", "")
     if base == "patient_context_cloud_deferred":
         return deferral_delay(reason)
-    if reason == "patient_context_scan_incomplete" and result.get("covered") is False and not result.get("scan_interrupts"):
+    if reason in ("patient_context_scan_incomplete", "patient_context_waiting") and result.get("covered") is False and not result.get("scan_interrupts"):
         return 5  # The next page may still contain a due patient.
     if reason in ("patient_context_waiting", "patient_context_scan_incomplete", "patient_context_cloud_budget", "patient_context_other_role",
                   "patient_context_nothing_due"):

@@ -881,3 +881,31 @@ def test_the_takeover_start_is_recorded_once_per_absence(monkeypatch, capsys):
     alive[0] = False
     assert probes(4)[-1] == 'local_takeover'
     assert capsys.readouterr().err.count('"context_local_takeover"') == 1   # the next absence
+
+
+def test_paid_history_conflict_is_remembered_per_patient(monkeypatch):
+    import patient_context_refresh
+    import patient_context_refresh_state
+
+    ledger = SimpleNamespace()
+    monkeypatch.setattr(patient_context_refresh_state.time, 'monotonic', lambda: 100.0)
+    result = {"done": 0, "reason": "patient_context_cloud_not_sent",
+              "cloud_refusal": "cloud_result_missing"}
+    patient_context_refresh._remember_patient(ledger, 7, result)
+    assert patient_context_refresh._history_waits(ledger) == frozenset({7})
+    assert 7 in ledger.__dict__[patient_context_refresh._HISTORY_WAIT]
+    patient_context_refresh._remember_patient(ledger, 7, {"done": 1, "lane": "A"})
+    assert patient_context_refresh._history_waits(ledger) == frozenset()
+
+
+def test_paid_history_wait_expires(monkeypatch):
+    import patient_context_refresh
+    import patient_context_refresh_state
+
+    ledger = SimpleNamespace()
+    monkeypatch.setattr(patient_context_refresh_state.time, 'monotonic', lambda: 100.0)
+    patient_context_refresh._remember_patient(ledger, 7, {
+        "done": 0, "reason": "patient_context_cloud_not_sent", "cloud_refusal": "repeat_success"})
+    monkeypatch.setattr(patient_context_refresh_state.time, 'monotonic',
+                        lambda: 100.0 + patient_context_refresh.HISTORY_WAIT_S)
+    assert patient_context_refresh._history_waits(ledger) == frozenset()

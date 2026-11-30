@@ -158,7 +158,8 @@ def test_truncated_output_preserves_format_repair_for_a_real_format_error(
     def model(prompt):
         if '要約器' in prompt:
             calls.append(prompt)
-            semantic_transport._failed(failure if len(calls) == 1 else None)
+            detail = {"backend": "local", "length_level": 1} if failure else None
+            semantic_transport._failed(failure if len(calls) == 1 else None, detail)
             if len(calls) == 1:
                 return None
         return _llm(prompt)
@@ -192,6 +193,32 @@ def test_an_unsent_initial_summary_never_reserves_format_repair(tmp_path):
     try:
         out = _run(db, model)
         assert out['deferred'] == 1
+        assert not db.artifacts('semantic_summary_format_repair', message_id=1)
+    finally:
+        db.close()
+
+
+def test_length_stop_becomes_terminal_output_overlong(tmp_path):
+    db = _db(tmp_path)
+
+    def model(prompt):
+        if '要約器' in prompt:
+            semantic_transport._failed('length_stop', {"backend": "local", "length_level": 2})
+            return None
+        return _llm(prompt)
+
+    try:
+        out = _run(db, model)
+        assert out['done'] == 1
+        summaries = db.artifacts('semantic_summary', message_id=1)
+        assert len(summaries) == 1
+        assert json.loads(summaries[0]['content'])['claims'] == []
+        audits = db.artifacts('semantic_audit', message_id=1)
+        audit = json.loads(audits[-1]['content'])
+        assert audit['status'] == 'NEEDS_REVIEW'
+        assert any(item['code'] == 'output_overlong' for item in audit['findings'])
+        assert semantic_audit.audit_status_for(
+            [{'code': 'output_overlong'}], [], True, False) == 'NEEDS_REVIEW'
         assert not db.artifacts('semantic_summary_format_repair', message_id=1)
     finally:
         db.close()

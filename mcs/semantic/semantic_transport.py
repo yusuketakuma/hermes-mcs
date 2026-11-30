@@ -523,7 +523,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         error = local_llm.acceptance_error(response)
         if error:
             record_cloud_validation_failure(error)
-            return _failed(error)
+            return _failed(error, {"backend": "cloud"})
         _record_inference(provider.selection['provider'])
         return response["text"]
 
@@ -741,6 +741,13 @@ def _long_mark(key: str, level: int) -> None:
 
 
 _LLM_FAILURE: str | None = None
+_LLM_FAILURE_DETAIL: dict | None = None
+_LLM_FAILURE_SEQ = 0
+
+
+def llm_failure_state() -> tuple[int, str | None, dict | None]:
+    """Monotonic failure-write generation, fixed code, and fixed backend detail."""
+    return _LLM_FAILURE_SEQ, _LLM_FAILURE, _LLM_FAILURE_DETAIL
 
 
 def last_llm_failure() -> str | None:
@@ -750,9 +757,11 @@ def last_llm_failure() -> str | None:
     return _LLM_FAILURE
 
 
-def _failed(code: str | None):
-    global _LLM_FAILURE
+def _failed(code: str | None, detail: dict | None = None):
+    global _LLM_FAILURE, _LLM_FAILURE_DETAIL, _LLM_FAILURE_SEQ
+    _LLM_FAILURE_SEQ += 1
     _LLM_FAILURE = code
+    _LLM_FAILURE_DETAIL = detail
     return None
 
 
@@ -928,6 +937,9 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     # happens to parse (C05)
     acceptance = local_llm.acceptance_error(response)
     if acceptance is not None:
-        return _failed(acceptance)
+        detail = {"backend": "local"}
+        if acceptance == "length_stop":
+            detail["length_level"] = level
+        return _failed(acceptance, detail)
     _record_inference("local")
     return response["text"]

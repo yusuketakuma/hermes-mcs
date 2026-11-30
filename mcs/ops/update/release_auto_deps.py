@@ -312,7 +312,8 @@ def build_deps(*, store, cfg=None, runtime_home=None, paths=None,
             drain_labels,
             uid=os.getuid() if uid is None else uid,
             runtime_generation=_runtime_generation(store),
-            boot_id=local.boot_id, run=run)
+            boot_id=local.boot_id, run=run,
+            state_path=os.path.join(control_root, 'release-auto-drain.json'))
         service_drain = ServiceDrain(
             services=drain_impl.services, stoppers=drain_impl.stopper,
             probers=drain_impl.prober,
@@ -428,6 +429,8 @@ def build_deps(*, store, cfg=None, runtime_home=None, paths=None,
         await_retirement=service_drain.await_retirement,
         retirement_complete=service_drain.retirement_complete,
         restart_same_version=service_drain.restart_same_version,
+        clear_stopped_services=(drain_impl.clear_stopped_labels
+                                if drain_impl is not None else lambda: None),
         # locks/evidence/witness
         acquire_locks=locks.acquire_locks, q_exclusive=locks.q_exclusive,
         evidence_store=lambda raw: _store_evidence(home, raw),

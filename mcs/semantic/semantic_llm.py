@@ -209,6 +209,7 @@ def _verdicts_brief(verdicts: dict) -> str:
 # prompt under the slot window with headroom for the output budget.
 PROMPT_CHAR_LIMIT = 12000
 OVERSIZE_LIMITATION = "対象投稿または文脈が大きすぎるため要約を生成できませんでした"
+OUTPUT_OVERLONG_LIMITATION = "要約の出力が長すぎるため要約を生成できませんでした"
 
 
 def _oversize_stub(bundle: dict, target_id: int) -> dict:
@@ -223,6 +224,18 @@ def _oversize_stub(bundle: dict, target_id: int) -> dict:
             "limitations": [OVERSIZE_LIMITATION],
             "code_limitations": [OVERSIZE_LIMITATION],
             "audit_status": "pending", "_input_oversize": True}
+
+
+def _output_overlong_stub(bundle: dict, target_id: int) -> dict:
+    """Terminal no-claims summary after the bounded output budget is exhausted."""
+    return {"summary_id": f"sum_{bundle['bundle_id']}",
+            "input_bundle_id": bundle["bundle_id"],
+            "schema_version": SCHEMA_VERSION,
+            "target_message_id": target_id,
+            "claims": [],
+            "limitations": [OUTPUT_OVERLONG_LIMITATION],
+            "code_limitations": [OUTPUT_OVERLONG_LIMITATION],
+            "audit_status": "pending", "_output_overlong": True}
 
 
 def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
@@ -244,6 +257,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
 
     if error_out is not None:
         error_out.pop("code", None)
+        error_out.pop("llm_failure", None)
+        error_out.pop("llm_failure_detail", None)
 
     answered = [False]
 
@@ -277,8 +292,15 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         return result(None, "deadline")
     if len(prompt) > PROMPT_CHAR_LIMIT:
         return result(_oversize_stub(bundle, target_id))
+    import semantic_transport
+    failure_before = semantic_transport.llm_failure_state()
     try:
         response = llm_fn(prompt)
+        failure_after = semantic_transport.llm_failure_state()
+        if error_out is not None and response is None \
+                and failure_after[0] != failure_before[0]:
+            error_out["llm_failure"] = failure_after[1]
+            error_out["llm_failure_detail"] = failure_after[2]
     except runtime.LLMRejected:
         # the backend refused the prompt (context window) — same
         # terminal oversize outcome as the local char gate, reached

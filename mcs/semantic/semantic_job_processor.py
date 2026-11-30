@@ -255,6 +255,18 @@ def _summary_built_over_current(db, scfg, pid, mid, fp, policy, revision, summar
         db, _fact_kind(scfg), mid, fp, semantic_store.current_row_id(db, KIND_SUMMARY, mid, fp, policy))
 
 
+def _output_overlong_failure(error: dict) -> bool:
+    """Whether this length failure already exhausted the backend's bounded output retry."""
+    failure = error.get("llm_failure")
+    if failure == "long_ceiling":
+        return True
+    if failure != "length_stop":
+        return False
+    detail = error.get("llm_failure_detail") or {}
+    return detail.get("backend") == "cloud" \
+        or detail.get("backend") == "local" and detail.get("length_level", 0) >= 2
+
+
 def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                     facts, verdicts, existing, deadline, *, diagnostics: dict):
     """Stored, candidate, or freshly generated summary for one target, with
@@ -275,6 +287,8 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                                      generation=functools.partial(runtime.execution_generation, scfg))
         if existing["meta"].get("input_oversize"):
             summary["_input_oversize"] = True
+        if existing["meta"].get("output_overlong"):
+            summary["_output_overlong"] = True
     else:
         candidate = _bound_candidate(ledger.db, scfg, pid, mid, fp, policy, revision, facts)
         if candidate and candidate["meta"].get("publication_mode") == scfg["summary_mode"]:
@@ -291,7 +305,7 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                     error_out=summary_error)
                 if summary is None and summary_reason == "model" \
                         and summary_error.get("code") \
-                        and semantic_transport.last_llm_failure() != "length_stop" \
+                        and summary_error.get("llm_failure") not in ("length_stop", "long_ceiling") \
                         and current_artifact(ledger.db, KIND_SUMMARY_FORMAT_REPAIR,
                                      mid, fp, policy) is None:
                     if diagnostics.get("summary_validation_error") is None:
@@ -309,6 +323,10 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                         format_repair=True,
                         deadline=deadline, return_reason=True,
                         error_out=summary_error)
+                if summary is None and summary_reason == "model" \
+                        and _output_overlong_failure(summary_error):
+                    import semantic_llm
+                    summary = semantic_llm._output_overlong_stub(bundle, mid)
             except runtime.RuntimeGuardError as e:
                 if format_repair_id is not None and not runtime.llm_request_was_dispatched(e):
                     with ledger.db:
@@ -870,7 +888,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
         empty_prior = recovered['meta']['prior'] if recovered else None
         empty_repair_id = recovered['meta']['repair_artifact_id'] if recovered else None
         for _attempt in range(2):      # initial + at most one repair
-            if summary.get("_input_oversize") is True:
+            if summary.get("_input_oversize") is True or summary.get("_output_overlong") is True:
                 findings = audit_code(bundle, facts, summary)
                 status = "NEEDS_REVIEW"
                 break

@@ -1053,7 +1053,7 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
 _VITAL_LABELS = {
     "bt":   re.compile(r"体温|BT|Bt|bt|℃"),
     # Bare P (BT36.5 P72) — not the P of BP/SpO2/PM.
-    "hr":   re.compile(r"脈拍|(?<!静)(?<!動)脈|心拍|HR|Hr|hr"
+    "hr":   re.compile(r"脈拍|(?<!静)(?<!動)(?<!整)脈|心拍|HR|Hr|hr"
                        r"|(?<![A-Za-z])P(?![A-Za-z])"),
     "rr":   re.compile(r"呼吸|RR|Rr|rr"),
     "bp":   re.compile(r"血圧|BP|Bp|bp|収縮|拡張|mmHg"),
@@ -1063,6 +1063,8 @@ _VITAL_LABELS = {
 # Forward window: only units that sit right after the number. A label
 # word after it (P72 SpO2…) names the NEXT reading, not this one.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
+# Explicit clinical findings whose counts are not measurements.
+_NON_MEASURE_LABEL = re.compile(r"不整脈")
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
                 "sbp": "bp", "dbp": "bp", "spo2": "spo2", "bs": "bs"}
 _VITAL_WIN_BACK = 14
@@ -1173,6 +1175,33 @@ def _vital_current(body: str, pos: int) -> bool:
     return last is not None and clinical_scope.CURRENT_MARK.fullmatch(last[0]) is not None
 
 
+def _non_measure_hit(body: str, s: int, e: int) -> bool:
+    """Whether a clinical finding count label is nearer than any vital label."""
+    start = max(0, s - _VITAL_WIN_BACK)
+    finding = None
+    finding_end = None
+    for m in _NON_MEASURE_LABEL.finditer(body, start, s):
+        finding = s - m.end()
+        finding_end = m.end()
+    if finding is None:
+        return False
+    # An explicit measurement unit after the number is stronger evidence than
+    # the finding word before it (不整脈あり、120/80mmHg).
+    if any(rx.search(body[e:e + _VITAL_WIN_FWD]) for rx in _VITAL_UNITS.values()):
+        return False
+    # Sentence-final punctuation ends the finding's noun phrase. A newline does
+    # not: clinical notes often write 「不整脈:」 and its count on the next line.
+    if re.search(r"[。！？!?]", body[finding_end:s]):
+        return False
+    vital = None
+    for rx in _VITAL_LABELS.values():
+        for m in rx.finditer(body, start, s):
+            dist = s - m.end()
+            if vital is None or dist < vital:
+                vital = dist
+    return vital is None or finding < vital
+
+
 def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:
     """True when the patient's same vital is explicitly reported as current and none of spans is that report."""
 
@@ -1186,7 +1215,9 @@ def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:
         return False
     # The patient's current report: a current reading (血圧は現在90/60), or a current
     # mention without one (現在の血圧は測定できませんでした).
-    return (any(_nearest_vital_label(body, *m.span()) == cls and _vital_current(body, m.start()) and patient(*m.span())
+    return (any(not _non_measure_hit(body, *m.span())
+                and _nearest_vital_label(body, *m.span()) == cls
+                and _vital_current(body, m.start()) and patient(*m.span())
                 for m in _vital_numbers(body))
             or any(_vital_current(body, m.start()) and patient(*m.span())
                    for m in _VITAL_LABELS[cls].finditer(body)))
@@ -1238,6 +1269,18 @@ def grounded_vitals(body: str | None, vit: dict,
             note(f"vitals.{k}={val:g} は本文では本人以外・条件付き・予定・過去の記述です")
             continue
         kcls = _VITAL_CLASS[k]
+        # A count nearest to a clinical finding (不整脈は20回) is not a
+        # measurement; judge hit-by-hit so the same value can still be a real
+        # pulse elsewhere in the body (脈拍72。不整脈が72回…).
+        measure_hits = []
+        for s, e in hits:
+            if not _non_measure_hit(body, s, e):
+                measure_hits.append((s, e))
+        if len(measure_hits) != len(hits):
+            hits = measure_hits
+            if not hits:
+                note(f"vitals.{k}={val:g} は本文では測定値ではありません")
+                continue
         winners = {_nearest_vital_label(body, s, e) for s, e in hits}
         if kcls in winners:
             tgt = k
