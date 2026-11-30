@@ -68,10 +68,11 @@ def test_the_published_overview_stays_shown_until_the_next_one_is_published(runt
     assert _texts(final) == sorted([FIRST, SECOND]) and final['coverage']['unreflected'] == 0
 
 
-def test_legacy_whole_signature_accepts_only_additions(runtime):
+def _unscoped_overview(runtime, *, whole_scan_sig=False):
+    """A published overview bound to the whole patient, as stored before overviews recorded their sources."""
     from test_patient_context_refresh import CFG, finish as finish_local
 
-    ledger, clock, _ = runtime
+    ledger, _, _ = runtime
     seed(ledger, body=FIRST)
     finish_local(runtime)
     row_id, doc, meta = state._shown_row(ledger.db, 1)
@@ -79,18 +80,62 @@ def test_legacy_whole_signature_accepts_only_additions(runtime):
     meta.pop('source_scope')
     meta.pop('source_coverage')
     doc['source_sig'] = meta['source_sig'] = whole['source_sig']
+    if whole_scan_sig:
+        # Older still: no record of the facts it read, only the digest of every scan row.
+        meta.pop('scan_facts_sig')
+        meta['scan_sig'] = state._scan_sig(ledger.db, 1)
     with ledger.db:
         ledger.db.execute('UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?',
                           (json.dumps(doc), json.dumps(meta), row_id))
     assert _texts(readiness.context_view_input(ledger.db, 1, cfg=CFG)) == [FIRST]
+    return CFG
+
+
+def _add_later_record(runtime):
+    ledger, clock, _ = runtime
     seed(ledger, mid=2, body=SECOND)
     with ledger.db:
         ledger.db.execute('UPDATE messages SET first_seen=? WHERE message_id=2', (clock.wall + 1,))
-    view, coverage = readiness.context_view_read(ledger.db, 1, cfg=CFG)
+
+
+def test_legacy_whole_signature_accepts_only_additions(runtime):
+    ledger, _, _ = runtime
+    cfg = _unscoped_overview(runtime)
+    _add_later_record(runtime)
+    view, coverage = readiness.context_view_read(ledger.db, 1, cfg=cfg)
     assert _texts(view) == [FIRST] and view['coverage']['unreflected'] == 1
     assert coverage['publication_eligible'] and not coverage['complete']
     seed(ledger, body='本人は合成の集合住宅へ転居しました。')
-    assert readiness.context_view_input(ledger.db, 1, cfg=CFG) is None
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg) is None
+
+
+def test_legacy_whole_scan_digest_follows_only_the_scans_it_read(runtime):
+    ledger, _, _ = runtime
+    cfg = _unscoped_overview(runtime, whole_scan_sig=True)
+    _add_later_record(runtime)
+    assert _texts(readiness.context_view_input(ledger.db, 1, cfg=cfg)) == [FIRST]
+    # The scan of the added record is not one the overview read.
+    with ledger.db:
+        state._replace(ledger, state.SCAN, 1, {'complete': False}, {'source_key': 2}, 2)
+    assert state._scan_sig(ledger.db, 1) != state._shown(ledger.db, 1)[1]['scan_sig']
+    assert _texts(readiness.context_view_input(ledger.db, 1, cfg=cfg)) == [FIRST]
+    # A scan it read has changed.
+    with ledger.db:
+        row_id, content = ledger.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=? AND message_id=1',
+                                            (state.SCAN,)).fetchone()
+        ledger.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
+                          (json.dumps({**json.loads(content), 'checks': 'changed'}), row_id))
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg) is None
+
+
+def test_legacy_overview_is_hidden_when_a_record_time_cannot_be_compared(runtime):
+    ledger, _, _ = runtime
+    cfg = _unscoped_overview(runtime)
+    _add_later_record(runtime)
+    with ledger.db:
+        ledger.db.execute("UPDATE messages SET first_seen='later' WHERE message_id=2")
+    view, coverage = readiness.context_view_read(ledger.db, 1, cfg=cfg)
+    assert view is None and not coverage['publication_eligible']
 
 
 def _waiting_overview(runtime, cfg):

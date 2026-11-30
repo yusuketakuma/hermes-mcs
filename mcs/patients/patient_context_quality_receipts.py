@@ -510,9 +510,6 @@ def _quality_store_answers(ledger, pid, identity, claim, answers, current, thres
                 writes += 1
                 if not _quality_failed(ledger.db, pid, identity):
                     raise ValueError("patient_summary_quality_failure_unverified")
-                # A rejected summary and withdrawal of its predecessor become visible together.
-                if purpose == "summary":
-                    writes += int(patient_context_refresh_state._drop_kept_tx(ledger.db, pid))
                 # Negative evidence also invalidates an earlier accepted skip.
                 epoch = ledger.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='semantic_sched' "
                                           "AND project_id=0 AND message_id=0").fetchone()

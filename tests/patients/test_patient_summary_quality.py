@@ -315,10 +315,12 @@ def test_quality_answer_checkpoint_is_claimed_idempotent_and_source_fenced(tmp_p
             patient_context_quality_receipts._quality_store_answers(
                 led, 1, identity, claim, answers, lambda writes=0: writes == 0, 0.8, set())
         assert not patient_context_quality_receipts._quality_failed(led.db, 1, identity)
+        assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
+        assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
+        # The failure record alone leaves the published overview kept beside the newer one: the repair
+        # that needs this record may still pass. The unit drops it when it saves `held` or `failed`.
+        assert [row[0] for row in state._overview_rows(led.db, 1)] == [newest, published]
         assert state._shown_row(led.db, 1)[0] == published
-        assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
-        assert patient_context_quality_receipts._quality_store_answers(led, 1, identity, claim, answers, lambda *_: True, 0.8, set())
-        assert [row[0] for row in state._overview_rows(led.db, 1)] == [newest]
         assert patient_context_quality_receipts._quality_failed(led.db, 1, identity)
         assert patient_context_quality_receipts._quality_failure_allows_remainder(led.db, 1, identity)
         assert not patient_context_quality_receipts._quality_failure_allows_remainder(led.db, 1, {**identity, 'audit_key': '9' * 64})

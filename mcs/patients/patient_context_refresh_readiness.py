@@ -204,10 +204,13 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         except (ValueError, TypeError):
             pass
     else:
-        prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot)
-        if prior is not None:
-            publication = _inference_coverage(db, pid, cfg, prior,
-                read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for)
+        try:
+            prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot)
+            if prior is not None:
+                publication = _inference_coverage(db, pid, cfg, prior,
+                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for)
+        except (ValueError, TypeError):
+            pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots)
     current = (meta.get("summary_checked") is True and meta.get("source_sig") == snapshot["source_sig"]
                and patient_context_refresh_state.route_accepts(snapshot["route"], meta)
@@ -362,7 +365,10 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     except (ValueError, TypeError):
         return None
     if current["source_sig"] != meta.get("source_sig"):
-        current = _legacy_publication_snapshot(db, pid, cfg or {}, doc, meta, current)
+        try:
+            current = _legacy_publication_snapshot(db, pid, cfg or {}, doc, meta, current)
+        except (ValueError, TypeError):
+            return None
         if current is None:
             return None
     # The pinned publication route can differ from the runtime route.
