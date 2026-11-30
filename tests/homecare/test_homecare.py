@@ -661,6 +661,11 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     assert [(entry["kind"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", [1, 2]), ("homecare.patients", [2])]
 
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+    (tmp_path / "access_log").chmod(0o700)
+
     # A past link is still MCS linkage even when no current link or candidate remains.
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     links.unlink(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成修正")
@@ -695,6 +700,19 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["outcome"]) for entry in entries] == [
         ("homecare.link", 1, "submit"), ("homecare.unlink", 1, "submit")]
+
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    links.link(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成確認")
+    db.close()
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "POST", "/api/hc/unlink",
+                                    {"patient": target["patient_id"], "project": "1", "reason": "合成修正"}, cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    assert links.project_of(db, target["patient_id"]) == 1
+    db.close()
+    (tmp_path / "access_log").chmod(0o700)
+
     # A room outside the snapshot is rejected; the access record remains a submission,
     # never a successful application.
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
