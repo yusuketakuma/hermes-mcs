@@ -453,6 +453,62 @@ def _raise_if_systemic(unreadable, scanned):
         raise unreadable[0]
 
 
+class _Selection:
+    """One selection pass: its inputs, the scan bookmark it holds and the counters its stages share."""
+
+    def __init__(self, ledger, cfg, now, deadline, admit, complete, *, observed_out, role, patient_lock_out,
+                 prefer, passed_over, history_waits):
+        self.ledger = ledger
+        self.cfg = cfg
+        self.now = now
+        self.deadline = deadline
+        self.admit = admit
+        self.complete = complete
+        self.observed_out = observed_out
+        self.role = role
+        self.patient_lock_out = patient_lock_out
+        # Taken (set to None) by the first reservation.
+        self.prefer = prefer
+        self.passed_over = passed_over
+        self.history_waits = history_waits
+        self.cloud_scan = patient_context_refresh_readiness._cloud_scan_for(ledger, cfg)
+        self.scan_key = _scan_key(role)
+        self.scanned, self.waiting, self.seen = 0, 0, set()
+        self.scan_reads, self.scan_interrupts = 0, 0
+        self.unreadable = []
+        self.best, self.selected = {}, None
+        # The live PROGRESS row (content, meta) the scan bookmark was last read from or written to.
+        self.rotation = None
+        self.covered = False
+        self.role_skips = 0
+
+    def count(self, key):
+        if self.observed_out is not None:
+            self.observed_out[key] += 1
+
+    def passed(self, pid):
+        """Count a patient another role serves, or whose unit waits for a context child."""
+        if self.role in ("local", "cloud") and self.cloud_scan(pid) != (self.role == "cloud"):
+            self.count('wait_other_role')
+            return True
+        if pid in self.passed_over:
+            self.count('wait_cloud_worker')
+            self.waiting += 1
+            return True
+        if pid in self.history_waits:
+            self.count('wait_paid_history')
+            self.waiting += 1
+            return True
+        return False
+
+    def persist(self, value):
+        """Write ``value`` as this role's scan bookmark over the row last read; a lost race interrupts the scan."""
+        self.rotation = _advance_patient_scan(self.ledger, self.rotation, value, self.deadline, self.admit,
+                                              observed_out=self.observed_out, key=self.scan_key)
+        if self.rotation is None:
+            raise patient_context_refresh_sources._ScanInterrupted('patient_context_scan_changed')
+
+
 def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out=None, role="any",
                     patient_lock_out=None, prefer=None, passed_over=(), history_waits=()):
     """Advance a bounded scan before evaluating each patient's current evidence.
@@ -464,264 +520,30 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
     first, without moving the scan bookmark."""
     if observed_out is not None:
         observed_out.update(dict.fromkeys(_SCAN_COUNTER_KEYS, 0))
-    cloud_scan = patient_context_refresh_readiness._cloud_scan_for(ledger, cfg)
-    scan_key = _scan_key(role)
-    scanned, waiting, seen = 0, 0, set()
-    scan_reads, scan_interrupts = 0, 0
-    unreadable = []
-    best, selected = {}, None
-    rotation = None
-    covered = False
-
-    def count(key):
-        if observed_out is not None:
-            observed_out[key] += 1
-
-    def passed(pid):
-        """Count a patient another role serves, or whose unit waits for a context child."""
-        nonlocal waiting
-        if role in ("local", "cloud") and cloud_scan(pid) != (role == "cloud"):
-            count('wait_other_role')
-            return True
-        if pid in passed_over:
-            count('wait_cloud_worker')
-            waiting += 1
-            return True
-        if pid in history_waits:
-            count('wait_paid_history')
-            waiting += 1
-            return True
-        return False
-
-    def consider(reader, pid):
-        """Evaluate one patient: ``selected``, ``checked`` (then test coverage) or ``skipped``."""
-        nonlocal scanned, waiting, scan_reads
-        seen.add(pid)
-        if passed(pid):
-            return 'other_role'
-        scanned += 1
-        lock = _patient_lock(reader.db, pid)
-        if lock is None:
-            # Another worker is on this patient (or its lock cannot be taken): not this pass's.
-            count('wait_patient_busy')
-            waiting += 1
-            return 'checked'
-        kept = False
-        try:
-            waiting_before = waiting
-            counters_before = ({key: observed_out[key] for key in _WAIT_COUNTER_KEYS}
-                               if observed_out is not None else None)
-            denial_before = ({key: observed_out.get(key) for key in _DENIAL_KEYS}
-                             if observed_out is not None else None)
-            whole = None
-            try:
-                published = patient_context_refresh_state._published_version(reader.db, pid)
-                whole = patient_context_refresh_sources._snapshot(reader.db, pid, cfg, hydrate=False)
-                keys = patient_context_refresh_readiness._eligible_source_keys(reader, pid, cfg, whole, deadline=deadline)
-                if not keys and whole['sources']:
-                    count('wait_no_eligible_sources')
-                    waiting += 1
-                    return 'skipped'
-                source_keys = list(keys) if keys else None
-                observed = {}
-                scan_reads += 1
-                snapshot, progress, pending = patient_context_refresh_readiness._pending(
-                    reader.db, pid, cfg, now=now, cloud_scan=cloud_scan(pid),
-                    source_keys=source_keys, observed_out=observed)
-                if patient_context_refresh_state._out_of_scope(snapshot):
-                    return 'skipped'
-                scopes = [(snapshot, progress, pending, source_keys, ('B', 'C'))]
-                # Same candidate, connection, read transaction, scope,
-                # contract, cfg and estimate: reuse the stored read
-                # _pending just made instead of reading it again.
-                scans = observed["scans"]
-                summary_keys = [context_plan.source_key(source) for source in snapshot['sources']
-                    if not context_plan.source_usable(source)
-                    or patient_context_refresh_sources._scan_usable(scans.get(context_plan.source_key(source), {}))]
-                if summary_keys or not snapshot['sources']:
-                    summary_keys = summary_keys or None
-                    if summary_keys == source_keys:
-                        scopes[0] = (snapshot, progress, pending, source_keys, ('A', 'B', 'C'))
-                    else:
-                        scan_reads += 1
-                        summary_snapshot, summary_progress, summary_pending = patient_context_refresh_readiness._pending(
-                            reader.db, pid, cfg, now=now, cloud_scan=cloud_scan(pid), source_keys=summary_keys)
-                        scopes.append((summary_snapshot, summary_progress, summary_pending, summary_keys, ('A',)))
-                for candidate, state, due, scope_keys, lanes in scopes:
-                    if ('A' in lanes and due['A']
-                            and (candidate.get('source_coverage', {}).get('unreflected')
-                                 or not candidate['acquisition']['complete'])
-                            and not any(context_plan.source_usable(source) for source in candidate['sources'])):
-                        due['A'] = False
-                    if not any(due[lane] for lane in lanes):
-                        count('wait_no_due_lane')
-                        waiting += int(candidate['unfinished'])
-                        continue
-                    if 'A' in lanes and due['A']:
-                        try:
-                            generation = _generation_plan(reader.db, pid, cfg, candidate, now,
-                                                          cohort=lanes != ('A',))
-                            quota = (context_quota.inspect(reader.db, pid, generation['input_key'],
-                                now=now, catchup=generation['catchup']) if generation['needed'] else {'allowed': True})
-                        except ValueError as exc:
-                            generation, quota = None, {'allowed': False}
-                            if exc.args == (_GENERATION_UNVERIFIED,):
-                                quota['reason'] = _GENERATION_UNVERIFIED
-                        candidate['_generation_plan'] = generation
-                        if not quota['allowed']:
-                            if observed_out is not None:
-                                observed_out['wait_generation_quota'] += 1
-                                _note_generation_denial(observed_out, quota)
-                            due['A'] = False
-                            waiting += 1
-                            if not any(due[lane] for lane in lanes):
-                                continue
-                    changes = ledger.db.total_changes
-                    ready, proof, _ = patient_context_refresh_readiness._observe_readiness(reader, pid, cfg,
-                        deadline=deadline, complete=complete, allow_dependency_repair=lanes != ('A',), source_keys=scope_keys)
-                    if ledger.db.total_changes != changes:
-                        proof = None
-                    if proof is not None:
-                        proof['writer'] = ledger.db
-                        proof['writer_changes'] = ledger.db.total_changes
-                    candidate['_readiness_proof'] = proof
-                    patient_context_refresh_sources._scan_check(reader.db)
-                    if not candidate['dependencies']['complete']:
-                        count('wait_dependency_incomplete')
-                        due['A'] = False
-                    if not ready:
-                        count('wait_readiness_unverified')
-                    waiting += int(candidate['unfinished'] or not ready)
-                    if ready:
-                        best.update({lane: (candidate, state, published) for lane in lanes if due[lane]})
-            except (ValueError, TypeError, KeyError) as exc:
-                # One patient's unreadable stored state skips only that patient;
-                # SQLite, I/O and scan interruptions still abort the whole pass.
-                unreadable.append(exc)
-                best.clear()
-                waiting = waiting_before
-                if observed_out is not None:
-                    observed_out.update(counters_before)
-                    for key, value in denial_before.items():
-                        if value is None:
-                            observed_out.pop(key, None)
-                        else:
-                            observed_out[key] = value
-                if patient_context_refresh_readiness._unreadable_in_scope(reader.db, pid, cfg, whole):
-                    waiting += 1
-                    count('skip_patient_invalid')
-                    if observed_out is not None:
-                        observed_out.setdefault('skip_patient_code', safe_error_code(exc))
-            if best:
-                if patient_lock_out is not None:
-                    patient_lock_out.append((pid, lock))
-                    kept = True
-                return 'selected'
-            return 'checked'
-        finally:
-            if not kept:
-                os.close(lock)
-
-    def persist(value):
-        nonlocal rotation
-        rotation = _advance_patient_scan(ledger, rotation, value, deadline, admit,
-                                         observed_out=observed_out, key=scan_key)
-        if rotation is None:
-            raise patient_context_refresh_sources._ScanInterrupted('patient_context_scan_changed')
-
-    def reserve(reader):
-        """Reserve the next candidate from the live bookmark before reading its evidence."""
-        nonlocal rotation, covered, role_skips, prefer
-        rotation = patient_context_refresh_state._latest(reader.db, patient_context_refresh_state.PROGRESS, 0)
-        if prefer is not None:
-            pid, prefer = prefer, None
-            return pid
-        bookmark = rotation[0].get(scan_key)
-        yield_after = patient_context_refresh_state.time.monotonic() + 1.0
-        while True:
-            patient_context_refresh_sources._scan_check(reader.db)
-            # Expensive activity ordering must not consume the fair turn's chance.
-            reader.db.scan_until = min(deadline - patient_context_refresh_state.COMMIT_MARGIN,
-                                       patient_context_refresh_state.time.monotonic() + 1.0)
-            try:
-                plan = context_schedule.plan(reader.db, bookmark)
-            except Exception:
-                # A cancelled candidate query still uses its turn; retain the query error.
-                try:
-                    persist(context_schedule.advance_turn(bookmark))
-                except Exception:
-                    pass
-                raise
-            finally:
-                reader.db.scan_until = deadline - patient_context_refresh_state.COMMIT_MARGIN
-            bookmark, pid = plan['next'], plan['project_id']
-            if pid is None or pid in seen or not passed(pid):
-                persist(bookmark)
-                return pid
-            # Fold consecutive other-role patients into one bookmark write.
-            seen.add(pid)
-            role_skips += 1
-            if role_skips >= _ROLE_SKIP_LIMIT or _scan_covered(reader.db, seen):
-                covered = role_skips < _ROLE_SKIP_LIMIT
-                persist(bookmark)
-                return None
-            if patient_context_refresh_state.time.monotonic() >= yield_after:
-                persist(bookmark)
-                return None
-
+    sel = _Selection(ledger, cfg, now, deadline, admit, complete, observed_out=observed_out, role=role,
+                     patient_lock_out=patient_lock_out, prefer=prefer, passed_over=passed_over,
+                     history_waits=history_waits)
     try:
-        candidates, role_skips = 0, 0
-        while candidates < 8 and not covered and role_skips < _ROLE_SKIP_LIMIT:
-            fd, reason = _wait_selection_lock(ledger.db, deadline)
-            if fd is None:
-                if not candidates and not role_skips:
-                    raise _SelectionUnavailable(reason)
-                if observed_out is not None:
-                    observed_out['selection_refusal'] = reason
-                scan_interrupts += 1
-                break
-            with ExitStack() as scan:
-                try:
-                    reader = scan.enter_context(patient_context_refresh_sources._candidate_reader(ledger, deadline))
-                    patient_context_refresh_sources._scan_check(reader.db)
-                    skipped_before = role_skips
-                    preferred = prefer is not None
-                    pid = reserve(reader)
-                finally:
-                    os.close(fd)
-                if pid is None and role_skips > skipped_before:
-                    continue   # a batch of other-role skips uses no candidate
-                candidates += 1
-                if pid is not None and pid not in seen:
-                    outcome = consider(reader, pid)
-                    if outcome == 'selected':
-                        selected = pid
-                        # Peers may have claimed a different patient's lane during this read.
-                        rotation = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.PROGRESS, 0)
-                        break
-                    if preferred or outcome in ('skipped', 'other_role'):
-                        continue
-                if role_skips < _ROLE_SKIP_LIMIT and _scan_covered(reader.db, seen):
-                    covered = True
-        _raise_if_systemic(unreadable, scanned)
+        _scan_candidates(sel)
+        _raise_if_systemic(sel.unreadable, sel.scanned)
     # scan_interrupts counts every early abort (contention, deadline or
     # read failure) — finite-slice completion keeps it at 0.
     except patient_context_refresh_sources._ScanInterrupted:
-        scan_interrupts += 1
+        sel.scan_interrupts += 1
         if observed_out is not None and 'scan_refusal' not in observed_out:
             observed_out['scan_refusal'] = 'scan_interrupted'
-        best, selected, covered = {}, None, False
+        sel.best, sel.selected, sel.covered = {}, None, False
     except sqlite3.Error as exc:
-        scan_interrupts += 1
+        sel.scan_interrupts += 1
         if observed_out is not None:
             observed_out['scan_refusal'] = 'scan_interrupted' if _locked_sqlite(exc) else 'read_sqlite'
             observed_out['scan_sqlite_error'] = _sqlite_error_name(exc)
-        best, selected, covered = {}, None, False
+        sel.best, sel.selected, sel.covered = {}, None, False
     except OSError:
-        scan_interrupts += 1
+        sel.scan_interrupts += 1
         if observed_out is not None:
             observed_out['scan_refusal'] = 'read_io'
-        best, selected, covered = {}, None, False
+        sel.best, sel.selected, sel.covered = {}, None, False
     except ValueError as exc:
         if exc.args == ('patient_scan_bookmark_invalid',):
             refusal = 'invalid_bookmark'
@@ -729,15 +551,227 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
             refusal = 'invalid_source'
         else:
             raise
-        scan_interrupts += 1
+        sel.scan_interrupts += 1
         if observed_out is not None:
             observed_out['scan_refusal'] = refusal
-        best, selected, covered = {}, None, False
-    if selected is None and patient_lock_out:
+        sel.best, sel.selected, sel.covered = {}, None, False
+    if sel.selected is None and patient_lock_out:
         # An aborted pass keeps no patient.
         while patient_lock_out:
             _release_patient_lock(patient_lock_out.pop())
-    return best, selected, rotation, scanned, waiting, covered, scan_reads, scan_interrupts
+    return (sel.best, sel.selected, sel.rotation, sel.scanned, sel.waiting, sel.covered, sel.scan_reads,
+            sel.scan_interrupts)
+
+
+def _scan_candidates(sel):
+    """Reserve and evaluate up to eight candidates, each reserved under the selection lock,
+    until one is selected or the scan covers every patient."""
+    candidates = 0
+    while candidates < 8 and not sel.covered and sel.role_skips < _ROLE_SKIP_LIMIT:
+        fd, reason = _wait_selection_lock(sel.ledger.db, sel.deadline)
+        if fd is None:
+            if not candidates and not sel.role_skips:
+                raise _SelectionUnavailable(reason)
+            if sel.observed_out is not None:
+                sel.observed_out['selection_refusal'] = reason
+            sel.scan_interrupts += 1
+            break
+        with ExitStack() as scan:
+            try:
+                reader = scan.enter_context(patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline))
+                patient_context_refresh_sources._scan_check(reader.db)
+                skipped_before = sel.role_skips
+                preferred = sel.prefer is not None
+                pid = _reserve_candidate(sel, reader)
+            finally:
+                os.close(fd)
+            if pid is None and sel.role_skips > skipped_before:
+                continue   # a batch of other-role skips uses no candidate
+            candidates += 1
+            if pid is not None and pid not in sel.seen:
+                outcome = _consider_patient(sel, reader, pid)
+                if outcome == 'selected':
+                    sel.selected = pid
+                    # Peers may have claimed a different patient's lane during this read.
+                    sel.rotation = patient_context_refresh_state._latest(
+                        sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+                    break
+                if preferred or outcome in ('skipped', 'other_role'):
+                    continue
+            if sel.role_skips < _ROLE_SKIP_LIMIT and _scan_covered(reader.db, sel.seen):
+                sel.covered = True
+
+
+def _reserve_candidate(sel, reader):
+    """Reserve the next candidate from the live bookmark before reading its evidence."""
+    sel.rotation = patient_context_refresh_state._latest(reader.db, patient_context_refresh_state.PROGRESS, 0)
+    if sel.prefer is not None:
+        pid, sel.prefer = sel.prefer, None
+        return pid
+    bookmark = sel.rotation[0].get(sel.scan_key)
+    yield_after = patient_context_refresh_state.time.monotonic() + 1.0
+    while True:
+        patient_context_refresh_sources._scan_check(reader.db)
+        # Expensive activity ordering must not consume the fair turn's chance.
+        reader.db.scan_until = min(sel.deadline - patient_context_refresh_state.COMMIT_MARGIN,
+                                   patient_context_refresh_state.time.monotonic() + 1.0)
+        try:
+            plan = context_schedule.plan(reader.db, bookmark)
+        except Exception:
+            # A cancelled candidate query still uses its turn; retain the query error.
+            try:
+                sel.persist(context_schedule.advance_turn(bookmark))
+            except Exception:
+                pass
+            raise
+        finally:
+            reader.db.scan_until = sel.deadline - patient_context_refresh_state.COMMIT_MARGIN
+        bookmark, pid = plan['next'], plan['project_id']
+        if pid is None or pid in sel.seen or not sel.passed(pid):
+            sel.persist(bookmark)
+            return pid
+        # Fold consecutive other-role patients into one bookmark write.
+        sel.seen.add(pid)
+        sel.role_skips += 1
+        if sel.role_skips >= _ROLE_SKIP_LIMIT or _scan_covered(reader.db, sel.seen):
+            sel.covered = sel.role_skips < _ROLE_SKIP_LIMIT
+            sel.persist(bookmark)
+            return None
+        if patient_context_refresh_state.time.monotonic() >= yield_after:
+            sel.persist(bookmark)
+            return None
+
+
+def _consider_patient(sel, reader, pid):
+    """Evaluate one patient: ``selected``, ``checked`` (then test coverage) or ``skipped``."""
+    observed_out = sel.observed_out
+    sel.seen.add(pid)
+    if sel.passed(pid):
+        return 'other_role'
+    sel.scanned += 1
+    lock = _patient_lock(reader.db, pid)
+    if lock is None:
+        # Another worker is on this patient (or its lock cannot be taken): not this pass's.
+        sel.count('wait_patient_busy')
+        sel.waiting += 1
+        return 'checked'
+    kept = False
+    try:
+        waiting_before = sel.waiting
+        counters_before = ({key: observed_out[key] for key in _WAIT_COUNTER_KEYS}
+                           if observed_out is not None else None)
+        denial_before = ({key: observed_out.get(key) for key in _DENIAL_KEYS}
+                         if observed_out is not None else None)
+        whole = None
+        try:
+            published = patient_context_refresh_state._published_version(reader.db, pid)
+            whole = patient_context_refresh_sources._snapshot(reader.db, pid, sel.cfg, hydrate=False)
+            keys = patient_context_refresh_readiness._eligible_source_keys(reader, pid, sel.cfg, whole,
+                                                                           deadline=sel.deadline)
+            if not keys and whole['sources']:
+                sel.count('wait_no_eligible_sources')
+                sel.waiting += 1
+                return 'skipped'
+            source_keys = list(keys) if keys else None
+            observed = {}
+            sel.scan_reads += 1
+            snapshot, progress, pending = patient_context_refresh_readiness._pending(
+                reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid),
+                source_keys=source_keys, observed_out=observed)
+            if patient_context_refresh_state._out_of_scope(snapshot):
+                return 'skipped'
+            scopes = [(snapshot, progress, pending, source_keys, ('B', 'C'))]
+            # Same candidate, connection, read transaction, scope,
+            # contract, cfg and estimate: reuse the stored read
+            # _pending just made instead of reading it again.
+            scans = observed["scans"]
+            summary_keys = [context_plan.source_key(source) for source in snapshot['sources']
+                if not context_plan.source_usable(source)
+                or patient_context_refresh_sources._scan_usable(scans.get(context_plan.source_key(source), {}))]
+            if summary_keys or not snapshot['sources']:
+                summary_keys = summary_keys or None
+                if summary_keys == source_keys:
+                    scopes[0] = (snapshot, progress, pending, source_keys, ('A', 'B', 'C'))
+                else:
+                    sel.scan_reads += 1
+                    summary_snapshot, summary_progress, summary_pending = patient_context_refresh_readiness._pending(
+                        reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid), source_keys=summary_keys)
+                    scopes.append((summary_snapshot, summary_progress, summary_pending, summary_keys, ('A',)))
+            for candidate, state, due, scope_keys, lanes in scopes:
+                if ('A' in lanes and due['A']
+                        and (candidate.get('source_coverage', {}).get('unreflected')
+                             or not candidate['acquisition']['complete'])
+                        and not any(context_plan.source_usable(source) for source in candidate['sources'])):
+                    due['A'] = False
+                if not any(due[lane] for lane in lanes):
+                    sel.count('wait_no_due_lane')
+                    sel.waiting += int(candidate['unfinished'])
+                    continue
+                if 'A' in lanes and due['A']:
+                    try:
+                        generation = _generation_plan(reader.db, pid, sel.cfg, candidate, sel.now,
+                                                      cohort=lanes != ('A',))
+                        quota = (context_quota.inspect(reader.db, pid, generation['input_key'],
+                            now=sel.now, catchup=generation['catchup']) if generation['needed'] else {'allowed': True})
+                    except ValueError as exc:
+                        generation, quota = None, {'allowed': False}
+                        if exc.args == (_GENERATION_UNVERIFIED,):
+                            quota['reason'] = _GENERATION_UNVERIFIED
+                    candidate['_generation_plan'] = generation
+                    if not quota['allowed']:
+                        if observed_out is not None:
+                            observed_out['wait_generation_quota'] += 1
+                            _note_generation_denial(observed_out, quota)
+                        due['A'] = False
+                        sel.waiting += 1
+                        if not any(due[lane] for lane in lanes):
+                            continue
+                changes = sel.ledger.db.total_changes
+                ready, proof, _ = patient_context_refresh_readiness._observe_readiness(reader, pid, sel.cfg,
+                    deadline=sel.deadline, complete=sel.complete, allow_dependency_repair=lanes != ('A',),
+                    source_keys=scope_keys)
+                if sel.ledger.db.total_changes != changes:
+                    proof = None
+                if proof is not None:
+                    proof['writer'] = sel.ledger.db
+                    proof['writer_changes'] = sel.ledger.db.total_changes
+                candidate['_readiness_proof'] = proof
+                patient_context_refresh_sources._scan_check(reader.db)
+                if not candidate['dependencies']['complete']:
+                    sel.count('wait_dependency_incomplete')
+                    due['A'] = False
+                if not ready:
+                    sel.count('wait_readiness_unverified')
+                sel.waiting += int(candidate['unfinished'] or not ready)
+                if ready:
+                    sel.best.update({lane: (candidate, state, published) for lane in lanes if due[lane]})
+        except (ValueError, TypeError, KeyError) as exc:
+            # One patient's unreadable stored state skips only that patient;
+            # SQLite, I/O and scan interruptions still abort the whole pass.
+            sel.unreadable.append(exc)
+            sel.best.clear()
+            sel.waiting = waiting_before
+            if observed_out is not None:
+                observed_out.update(counters_before)
+                for key, value in denial_before.items():
+                    if value is None:
+                        observed_out.pop(key, None)
+                    else:
+                        observed_out[key] = value
+            if patient_context_refresh_readiness._unreadable_in_scope(reader.db, pid, sel.cfg, whole):
+                sel.waiting += 1
+                sel.count('skip_patient_invalid')
+                if observed_out is not None:
+                    observed_out.setdefault('skip_patient_code', safe_error_code(exc))
+        if sel.best:
+            if sel.patient_lock_out is not None:
+                sel.patient_lock_out.append((pid, lock))
+                kept = True
+            return 'selected'
+        return 'checked'
+    finally:
+        if not kept:
+            os.close(lock)
 
 
 def _run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, role="any"):
