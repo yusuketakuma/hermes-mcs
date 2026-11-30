@@ -228,6 +228,8 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 - Autofix の push にもブランチ保護と `merge-gate` が掛かります。Autofix はパッチごとの承認なしに push するので、マージ前に差分を確認します。
 - 所有者が `@claude` と書いた修正指示（`agent-claude.yml`）は従来どおり動きます。Autofix と同じブランチに同時に書かないよう、使う前に Autofix を止めます。
 - `.coderabbit.yaml` は日本語・`assertive` で、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
+  全ファイル共通の `path_instructions`（`**`）に、PR でのやり取りで合意したレビューの扱いを書いています。PR より前からある挙動は別 Issue に回す、文面だけの指摘はマージを止めない、
+  fail-closed の待機を不具合にしない、再確認で見つけた新しい場合は元の指摘と分けて出す、などです。
 
 ### レビュー指摘の Claude 修正（手動実行だけ）
 
