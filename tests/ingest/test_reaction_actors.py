@@ -270,6 +270,19 @@ def test_targets_change_expiry_backoff_and_retention(db, monkeypatch):
 
 
 
+def test_recently_changed_complete_actor_set_competes_with_first_fetches(db):
+    save(db, message(1, reactions=reactions(viewed=1)))
+    save(db, message(2, reactions=reactions(viewed=1)))
+    now = time.time() + 10
+    db.save_reaction_actors(1, ok(5)["actors"], True, now=now)
+    with db.db:
+        db.db.execute("UPDATE message_metadata SET content=json_set(content,"
+                      "'$.reactions.observed_at',?) WHERE message_id=1", (now + 1,))
+        db.db.execute("UPDATE message_metadata SET content=json_set(content,"
+                      "'$.reactions.observed_at',?) WHERE message_id=2", (now - 100,))
+    assert [r["message_id"] for r in stamp_read.reaction_actor_targets(db.db, now=now + 2)] == [1, 2]
+
+
 @pytest.mark.parametrize("reply_state", ["future", "deleted"])
 def test_actor_watch_activity_excludes_future_and_deleted_replies(db, reply_state):
     now = time.time()

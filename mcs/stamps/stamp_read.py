@@ -42,9 +42,9 @@ def reaction_actor_targets(db, limit=4, *, now=None):
                                       '$.count')>0)
                  ELSE json_extract(md.content,'$.reactions.observed_at')>f.complete_at
                    OR f.complete_at<=? END)
-          ORDER BY CASE WHEN f.complete_at IS NULL THEN 0
-                        WHEN json_extract(md.content,'$.reactions.observed_at')>f.complete_at
-                             THEN 1 ELSE 2 END,
+          ORDER BY CASE WHEN f.complete_at IS NOT NULL
+                        AND NOT json_extract(md.content,'$.reactions.observed_at')>f.complete_at
+                        THEN 1 ELSE 0 END,
                    CASE WHEN f.complete_at IS NULL
                            OR json_extract(md.content,'$.reactions.observed_at')>f.complete_at
                         THEN json_extract(md.content,'$.reactions.observed_at') END DESC,
