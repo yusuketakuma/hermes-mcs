@@ -6,6 +6,7 @@ import hashlib as hashlib
 import json as json
 import os as os
 from pathlib import Path as Path
+from typing import NamedTuple
 import re as re
 import sqlite3 as sqlite3
 import local_llm as local_llm
@@ -988,6 +989,142 @@ def _wait_selection_lock(db, deadline):
     return fd, None if fd is not None else reason[0]
 
 
+class _Claim(NamedTuple):
+    """A unit the pass selected and claimed with its scheduling write."""
+    pid: int
+    lane: str
+    snapshot: dict
+    progress: dict
+    frozen_ver: object
+    source_keys: object
+    generation_plan: object
+    selected_proof: object
+    rotation: dict
+    stats: dict
+    selected_at: float
+
+
+def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role, patient_lock, prefer,
+                passed_over, history_waits):
+    """Select the pass's unit and claim it: the lane's turn and the attempt are written under the
+    writer fence, after the selection is checked again.
+
+    Returns the claim and None, or None and the pass's result when no unit was claimed."""
+    import extract_llm
+    scan_key = _scan_key(role)
+    try:
+        started = patient_context_refresh_state.time.monotonic()
+        scan_observed = {}
+        best, pid, scan_rotation, scanned, waiting, covered, scan_reads, scan_interrupts = _select_patient(
+            ledger, cfg, now, deadline, admit, complete, observed_out=scan_observed, role=role,
+            patient_lock_out=patient_lock, prefer=prefer, passed_over=passed_over,
+            history_waits=history_waits)
+        stats = {"scanned": scanned, "waiting": waiting, "covered": covered,
+                 "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
+                 "scan_ms": _elapsed_ms(started)}
+        stats.update({key: scan_observed[key] for key in _SCAN_COUNTER_KEYS if key in scan_observed})
+        selected_at = patient_context_refresh_state.time.monotonic()
+        for key in ('scan_refusal', 'scan_sqlite_error', 'skip_patient_code', 'generation_reason',
+                    'unverified_records'):
+            if scan_observed.get(key) is not None:
+                stats[key] = scan_observed[key]
+        if 'selection_refusal' in scan_observed:
+            return None, {"status": "deferred", "done": 0, "reason": scan_observed['selection_refusal'], **stats}
+        if scan_rotation is None:
+            return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
+        rotation = scan_rotation[0]
+        lane, index, next_cursor = context_schedule.lane_rotation(best, rotation)
+        if lane is None:
+            # A skipped patient keeps waiting >= 1, so a pass that skipped is never
+            # complete; an interrupted pass reports the interruption, not the skip.
+            skipped = scan_observed.get('skip_patient_invalid')
+            if covered and not scanned and not scan_interrupts and scan_observed.get('wait_other_role'):
+                # Every patient belongs to the other worker role. A pass that ended on its
+                # budget first reports an incomplete scan, which keeps the caller's pacing.
+                return None, {"status": "deferred", "done": 0, "reason": "patient_context_other_role", **stats}
+            # A pass that covered every patient with nothing due or waiting and no interruption is a
+            # full rotation with nothing to do, so callers back off. A partial slice never does: the
+            # patients it did not reach may be due.
+            idle = scanned and covered and not scan_interrupts and not waiting
+            reason = ("patient_context_scan_incomplete" if skipped and scan_interrupts
+                      else "patient_context_patient_invalid" if skipped
+                      else "patient_context_waiting" if waiting
+                      else NOTHING_DUE_REASON if idle else "patient_context_scan_incomplete")
+            return None, {"status": "deferred" if waiting or not covered else "complete", "done": 0,
+                          **({"reason": reason} if waiting or not covered or idle else {}), **stats}
+        snapshot, progress, frozen_ver = best[lane]
+        source_keys = snapshot.get('source_scope')
+        generation_plan = snapshot.pop('_generation_plan', None) if lane == 'A' else None
+        selected_proof = snapshot.pop("_readiness_proof", None)
+        # Like extraction claims, scheduling is fenced by SQLite, not the tick's run lock.
+        try:
+            with patient_context_refresh_sources._scan_writer_wait(ledger.db, deadline):
+                ledger.db.execute("BEGIN IMMEDIATE")
+                ready, actual, _ = patient_context_refresh_readiness._readiness_for_write(ledger, pid, cfg, selected_proof,
+                    deadline=deadline, complete=complete, allow_dependency_repair=lane != "A", source_keys=source_keys)
+                latest_rotation = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.PROGRESS, 0)
+                try:
+                    context_schedule._bookmark(latest_rotation[0].get(scan_key))
+                except ValueError:
+                    ledger.db.rollback()
+                    return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
+                # Another patient's scan, of either role, may advance without consuming this lane's turn.
+                same_rotation = (latest_rotation[1] == scan_rotation[1]
+                    and {k: v for k, v in latest_rotation[0].items() if k not in _SCAN_KEYS}
+                        == {k: v for k, v in scan_rotation[0].items() if k not in _SCAN_KEYS})
+                current = (patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline and admit()
+                    and extract_llm._writer_current(full=True)
+                    and patient_context_refresh_state._published_version(ledger.db, pid) == frozen_ver
+                    and same_rotation
+                    and ready == "verified" and actual is not None and actual['source_sig'] == snapshot['source_sig'])
+                if not current:
+                    ledger.db.rollback()
+                    changed = actual is not None and actual['source_sig'] != snapshot['source_sig']
+                    return None, {"status": "source_changed" if changed else "deferred", "done": 0,
+                                  **({"reason": "patient_context_readiness_unverified"} if not changed else {}), **stats}
+                rotation = latest_rotation[0]
+                if lane != "A":
+                    # B/C may use a wider cohort than the last overview attempt.
+                    # Keep that attempt's retry state bound to its original input.
+                    progress, _ = patient_context_refresh_state._latest(
+                        ledger.db, patient_context_refresh_state.PROGRESS, pid)
+                progress = {**progress, "last_attempt": now,
+                            "last_attempt_unit": rotation.get("units", 0) + 1,
+                            "workday_id": workday_id,
+                            **({"source_sig": snapshot["source_sig"], "source_scope": source_keys} if lane == "A" else {})}
+                patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, pid, progress, {})
+                patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, 0, {**rotation, "cursor": next_cursor, "units": rotation.get("units", 0) + 1}, scan_rotation[1])
+                if not extract_llm._writer_current(full=True):
+                    ledger.db.rollback()
+                    return None, {"status": "source_changed", "done": 0, **stats}
+                ledger.db.commit()
+            # Our scheduling write participates in the same publisher fence as later work.
+            frozen_ver = patient_context_refresh_state._published_version(ledger.db, pid)
+        except patient_context_refresh_sources._ScanInterrupted:
+            ledger.db.rollback()
+            stats['scan_refusal'] = 'scan_interrupted'
+            return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
+        except sqlite3.Error as exc:
+            ledger.db.rollback()
+            # Lock waits and deadline aborts are interrupted scans, not read faults.
+            stats['scan_refusal'] = ('read_sqlite'
+                                     if not _locked_sqlite(exc)
+                                     and getattr(exc, 'sqlite_errorcode', 0) & 0xFF != sqlite3.SQLITE_INTERRUPT
+                                     else 'scan_interrupted')
+            return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
+        except OSError:
+            ledger.db.rollback()
+            stats['scan_refusal'] = 'read_io'
+            return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
+        except BaseException:
+            ledger.db.rollback()
+            raise
+        return _Claim(pid, lane, snapshot, progress, frozen_ver, source_keys, generation_plan,
+                      selected_proof, rotation, stats, selected_at), None
+    except _SelectionUnavailable as conflict:
+        return None, {"status": "deferred", "done": 0, "reason": conflict.args[0]}
+
+
 def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",
                   patient_lock=None, prefer=None, passed_over=(), history_waits=()):
     import extract_llm
@@ -1007,116 +1144,14 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
     if role == "local" and patient_context_refresh_readiness._cloud_serves_every_patient(ledger, cfg):
         # Nothing is left for a local lane while the cloud lane serves every patient: no scan.
         return {"status": "deferred", "done": 0, "reason": "patient_context_other_role"}
-    scan_key = _scan_key(role)
-    try:
-        started = patient_context_refresh_state.time.monotonic()
-        scan_observed = {}
-        best, pid, scan_rotation, scanned, waiting, covered, scan_reads, scan_interrupts = _select_patient(
-            ledger, cfg, now, deadline, admit, complete, observed_out=scan_observed, role=role,
-            patient_lock_out=patient_lock, prefer=prefer, passed_over=passed_over,
-            history_waits=history_waits)
-        stats = {"scanned": scanned, "waiting": waiting, "covered": covered,
-                 "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
-                 "scan_ms": _elapsed_ms(started)}
-        stats.update({key: scan_observed[key] for key in _SCAN_COUNTER_KEYS if key in scan_observed})
-        selected_at = patient_context_refresh_state.time.monotonic()
-        for key in ('scan_refusal', 'scan_sqlite_error', 'skip_patient_code', 'generation_reason',
-                    'unverified_records'):
-            if scan_observed.get(key) is not None:
-                stats[key] = scan_observed[key]
-        if 'selection_refusal' in scan_observed:
-            return {"status": "deferred", "done": 0, "reason": scan_observed['selection_refusal'], **stats}
-        if scan_rotation is None:
-            return {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
-        rotation = scan_rotation[0]
-        lane, index, next_cursor = context_schedule.lane_rotation(best, rotation)
-        if lane is None:
-            # A skipped patient keeps waiting >= 1, so a pass that skipped is never
-            # complete; an interrupted pass reports the interruption, not the skip.
-            skipped = scan_observed.get('skip_patient_invalid')
-            if covered and not scanned and not scan_interrupts and scan_observed.get('wait_other_role'):
-                # Every patient belongs to the other worker role. A pass that ended on its
-                # budget first reports an incomplete scan, which keeps the caller's pacing.
-                return {"status": "deferred", "done": 0, "reason": "patient_context_other_role", **stats}
-            # A pass that covered every patient with nothing due or waiting and no interruption is a
-            # full rotation with nothing to do, so callers back off. A partial slice never does: the
-            # patients it did not reach may be due.
-            idle = scanned and covered and not scan_interrupts and not waiting
-            reason = ("patient_context_scan_incomplete" if skipped and scan_interrupts
-                      else "patient_context_patient_invalid" if skipped
-                      else "patient_context_waiting" if waiting
-                      else NOTHING_DUE_REASON if idle else "patient_context_scan_incomplete")
-            return {"status": "deferred" if waiting or not covered else "complete", "done": 0,
-                    **({"reason": reason} if waiting or not covered or idle else {}), **stats}
-        snapshot, progress, frozen_ver = best[lane]
-        source_keys = snapshot.get('source_scope')
-        generation_plan = snapshot.pop('_generation_plan', None) if lane == 'A' else None
-        selected_proof = snapshot.pop("_readiness_proof", None)
-        # Like extraction claims, scheduling is fenced by SQLite, not the tick's run lock.
-        try:
-            with patient_context_refresh_sources._scan_writer_wait(ledger.db, deadline):
-                ledger.db.execute("BEGIN IMMEDIATE")
-                ready, actual, _ = patient_context_refresh_readiness._readiness_for_write(ledger, pid, cfg, selected_proof,
-                    deadline=deadline, complete=complete, allow_dependency_repair=lane != "A", source_keys=source_keys)
-                latest_rotation = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.PROGRESS, 0)
-                try:
-                    context_schedule._bookmark(latest_rotation[0].get(scan_key))
-                except ValueError:
-                    ledger.db.rollback()
-                    return {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
-                # Another patient's scan, of either role, may advance without consuming this lane's turn.
-                same_rotation = (latest_rotation[1] == scan_rotation[1]
-                    and {k: v for k, v in latest_rotation[0].items() if k not in _SCAN_KEYS}
-                        == {k: v for k, v in scan_rotation[0].items() if k not in _SCAN_KEYS})
-                current = (patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline and admit()
-                    and extract_llm._writer_current(full=True)
-                    and patient_context_refresh_state._published_version(ledger.db, pid) == frozen_ver
-                    and same_rotation
-                    and ready == "verified" and actual is not None and actual['source_sig'] == snapshot['source_sig'])
-                if not current:
-                    ledger.db.rollback()
-                    changed = actual is not None and actual['source_sig'] != snapshot['source_sig']
-                    return {"status": "source_changed" if changed else "deferred", "done": 0,
-                            **({"reason": "patient_context_readiness_unverified"} if not changed else {}), **stats}
-                rotation = latest_rotation[0]
-                if lane != "A":
-                    # B/C may use a wider cohort than the last overview attempt.
-                    # Keep that attempt's retry state bound to its original input.
-                    progress, _ = patient_context_refresh_state._latest(
-                        ledger.db, patient_context_refresh_state.PROGRESS, pid)
-                progress = {**progress, "last_attempt": now,
-                            "last_attempt_unit": rotation.get("units", 0) + 1,
-                            "workday_id": workday_id,
-                            **({"source_sig": snapshot["source_sig"], "source_scope": source_keys} if lane == "A" else {})}
-                patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, pid, progress, {})
-                patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, 0, {**rotation, "cursor": next_cursor, "units": rotation.get("units", 0) + 1}, scan_rotation[1])
-                if not extract_llm._writer_current(full=True):
-                    ledger.db.rollback()
-                    return {"status": "source_changed", "done": 0, **stats}
-                ledger.db.commit()
-            # Our scheduling write participates in the same publisher fence as later work.
-            frozen_ver = patient_context_refresh_state._published_version(ledger.db, pid)
-        except patient_context_refresh_sources._ScanInterrupted:
-            ledger.db.rollback()
-            stats['scan_refusal'] = 'scan_interrupted'
-            return {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
-        except sqlite3.Error as exc:
-            ledger.db.rollback()
-            # Lock waits and deadline aborts are interrupted scans, not read faults.
-            stats['scan_refusal'] = ('read_sqlite'
-                                     if not _locked_sqlite(exc)
-                                     and getattr(exc, 'sqlite_errorcode', 0) & 0xFF != sqlite3.SQLITE_INTERRUPT
-                                     else 'scan_interrupted')
-            return {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
-        except OSError:
-            ledger.db.rollback()
-            stats['scan_refusal'] = 'read_io'
-            return {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
-        except BaseException:
-            ledger.db.rollback()
-            raise
-    except _SelectionUnavailable as conflict:
-        return {"status": "deferred", "done": 0, "reason": conflict.args[0]}
+    claim, unclaimed = _claim_unit(
+        ledger, cfg, now=now, workday_id=workday_id, deadline=deadline, admit=admit, complete=complete,
+        role=role, patient_lock=patient_lock, prefer=prefer, passed_over=passed_over,
+        history_waits=history_waits)
+    if claim is None:
+        return unclaimed
+    (pid, lane, snapshot, progress, frozen_ver, source_keys, generation_plan, selected_proof, rotation,
+     stats, selected_at) = claim
     if lane == "A":
         # Facts need hydrated items; the hydrated read must still match the
         # selection-time signature the reused progress reset came from.
