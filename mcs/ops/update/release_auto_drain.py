@@ -57,7 +57,7 @@ class LaunchdDrain:
 
     def __init__(self, *, labels, agent_pid, agent_absent, bootout,
                  process_started_at, stray_drainer_pids,
-                 runtime_generation, boot_id):
+                 runtime_generation, boot_id, state_path=None):
         if (not isinstance(labels, (list, tuple)) or not labels
                 or len(set(labels)) != len(labels)
                 or any(type(x) is not str or not x for x in labels)):
@@ -75,6 +75,7 @@ class LaunchdDrain:
         self._generation = runtime_generation
         self._boot_id = boot_id  # callable -> Sha256 (deps.boot_id相当)
         self._captured = {}
+        self._state_path = state_path
 
     # --- ServiceDrainへ渡す面 ------------------------------------------
 
@@ -113,6 +114,10 @@ class LaunchdDrain:
         if birth != service.get('birth'):
             raise ServiceError('SERVICE_STOP')
         try:
+            self._record_stop_candidate(label)
+        except Exception as e:
+            raise ServiceError('SERVICE_STOP') from e
+        try:
             self._bootout(label)
         except Exception as e:
             raise ServiceError('SERVICE_STOP') from e
@@ -140,9 +145,41 @@ class LaunchdDrain:
         except Exception:
             return None
 
+    def _persistent_stopped(self):
+        """bootout候補として保存したlabel。破損時は全labelを保守的に再起動対象へ含める。"""
+        if not self._state_path or not os.path.exists(self._state_path):
+            return set()
+        try:
+            with open(self._state_path, encoding='utf-8') as f:
+                data = json.load(f)
+        except Exception:
+            return set(self._labels)
+        if (not isinstance(data, list)
+                or any(type(x) is not str for x in data)):
+            return set(self._labels)
+        return {x for x in data if x in self._labels}
+
+    def _record_stop_candidate(self, label):
+        """bootout前に永続化する — bootout成功直後のcrashでも再起動対象が残る。"""
+        if not self._state_path:
+            return
+        labels = sorted(self._persistent_stopped() | set(self._captured) | {label})
+        directory = os.path.dirname(self._state_path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp = self._state_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(labels, f, separators=(',', ':'))
+        os.replace(tmp, self._state_path)
+
+    def clear_stopped_labels(self):
+        self._captured.clear()
+        if self._state_path and os.path.lexists(self._state_path):
+            os.unlink(self._state_path)
+
     def stopped_labels(self):
-        """request_stopが実際にbootoutしたlabel(sorted)。"""
-        return sorted(self._captured)
+        """停止対象として記録したlabel(sorted)。別processでも永続記録から復元する。"""
+        return sorted(set(self._captured) | self._persistent_stopped())
 
     # --- PrivateWitness.retired_processes provider ---------------------
 
@@ -204,7 +241,7 @@ _LAUNCHCTL_TIMEOUT_S = 10
 
 
 def native_launchd_drain(labels, *, uid, runtime_generation, boot_id,
-                         run=None):
+                         run=None, state_path=None):
     """実launchd/ps/pgrep primitive結線のLaunchdDrainを返す。
 
     uid: launchd gui domainのuid。runtime_generation/boot_idは
@@ -261,7 +298,8 @@ def native_launchd_drain(labels, *, uid, runtime_generation, boot_id,
         labels=labels, agent_pid=agent_pid, agent_absent=agent_absent,
         bootout=bootout, process_started_at=process_started_at,
         stray_drainer_pids=stray_drainer_pids,
-        runtime_generation=runtime_generation, boot_id=boot_id)
+        runtime_generation=runtime_generation, boot_id=boot_id,
+        state_path=state_path)
 
 
 def native_intake_stop():
@@ -323,5 +361,6 @@ def native_restart_same_version(drain, *, agents_dir, run=None):
             raise
         except Exception as e:
             raise ServiceError('SERVICE_RESTART') from e
+        drain.clear_stopped_labels()
 
     return restart

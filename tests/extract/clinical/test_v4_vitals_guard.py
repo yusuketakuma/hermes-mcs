@@ -54,6 +54,11 @@ def test_pulse_not_relabelled_as_temperature():
     assert clinical_values.grounded_vitals('BT36.5 P72', {'hr': 72}) == {'hr': 72}
 
 
+def test_arrhythmia_count_is_not_pulse_rate():
+    assert clinical_values.grounded_vitals('不整脈は20回程度', {'hr': 20}) == {}
+    assert clinical_values.grounded_vitals('本日不整脈は20回程度みられた', {'hr': 20}) == {}
+
+
 def test_reply_counts_as_fact_in_sql_thin_check(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     try:

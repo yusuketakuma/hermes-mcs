@@ -312,7 +312,8 @@ def build_deps(*, store, cfg=None, runtime_home=None, paths=None,
             drain_labels,
             uid=os.getuid() if uid is None else uid,
             runtime_generation=_runtime_generation(store),
-            boot_id=local.boot_id, run=run)
+            boot_id=local.boot_id, run=run,
+            state_path=os.path.join(control_root, 'release-auto-drain.json'))
         service_drain = ServiceDrain(
             services=drain_impl.services, stoppers=drain_impl.stopper,
             probers=drain_impl.prober,

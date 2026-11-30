@@ -293,6 +293,20 @@ def test_apply_invariant_violation_marks_unknown(store):
     _assert_unknown(store, deps, 'INVARIANT_CONTROL_CLOSURE_SHA256')
 
 
+def test_apply_post_merge_measure_owner_error_marks_unknown(store):
+    seed(store)
+    _, deps = started(store)
+
+    def failed_measure():
+        raise owner_mod.OwnerError('MEASURE_FAILED')
+    deps.measure_state = failed_measure
+    with pytest.raises(owner_mod.OwnerError) as e:
+        apply_mod.apply_code_only_v3(store, _capability(store), deps)
+    assert e.value.code == 'MEASURE_FAILED'
+    assert deps.head == COMMIT   # merge自体は完了している
+    _assert_unknown(store, deps, 'MEASURE_FAILED')
+
+
 def test_apply_rejects_revoked_and_holds(store):
     seed(store)
     _, deps = started(store)

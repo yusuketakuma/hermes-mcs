@@ -1053,7 +1053,7 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
 _VITAL_LABELS = {
     "bt":   re.compile(r"体温|BT|Bt|bt|℃"),
     # Bare P (BT36.5 P72) — not the P of BP/SpO2/PM.
-    "hr":   re.compile(r"脈拍|(?<!静)(?<!動)脈|心拍|HR|Hr|hr"
+    "hr":   re.compile(r"脈拍|(?<!静)(?<!動)(?<!整)脈|心拍|HR|Hr|hr"
                        r"|(?<![A-Za-z])P(?![A-Za-z])"),
     "rr":   re.compile(r"呼吸|RR|Rr|rr"),
     "bp":   re.compile(r"血圧|BP|Bp|bp|収縮|拡張|mmHg"),
@@ -1063,6 +1063,9 @@ _VITAL_LABELS = {
 # Forward window: only units that sit right after the number. A label
 # word after it (P72 SpO2…) names the NEXT reading, not this one.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
+# Explicit clinical findings whose counts are not measurements. They are
+# labels too: without them a nearby count would pass as an unlabelled vital.
+_NON_MEASURE_LABELS = {"non_measure": re.compile(r"不整脈")}
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
                 "sbp": "bp", "dbp": "bp", "spo2": "spo2", "bs": "bs"}
 _VITAL_WIN_BACK = 14
@@ -1077,7 +1080,7 @@ def _nearest_vital_label(body: str, s: int, e: int):
     # search the window inside the body, not a slice of it: a slice cuts
     # 'BP' to a bare 'P' whose look-behind can no longer see the 'B'
     start = max(0, s - _VITAL_WIN_BACK)
-    for cls, rx in _VITAL_LABELS.items():
+    for cls, rx in {**_VITAL_LABELS, **_NON_MEASURE_LABELS}.items():
         m_end = None
         for m in rx.finditer(body, start, s):
             m_end = m.end()
@@ -1239,6 +1242,9 @@ def grounded_vitals(body: str | None, vit: dict,
             continue
         kcls = _VITAL_CLASS[k]
         winners = {_nearest_vital_label(body, s, e) for s, e in hits}
+        if "non_measure" in winners:
+            note(f"vitals.{k}={val:g} は本文では測定値ではありません")
+            continue
         if kcls in winners:
             tgt = k
             if kcls == "bp":

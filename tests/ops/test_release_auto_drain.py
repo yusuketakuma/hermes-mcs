@@ -344,6 +344,29 @@ def test_native_restart_bootstraps_stopped_and_removes_marker():
             os.unlink(MARKER_PATH)
 
 
+def test_native_restart_uses_persisted_stopped_labels_in_later_process(tmp_path):
+    state_path = tmp_path / 'drain-state.json'
+    drain, state = make_drain(state_path=str(state_path))
+    running(state, LABELS[0], 101, 1000.5)
+    drain.stopper(drain.services()[0])
+
+    # bootout直後にowner processが落ち、別processがrestartだけを引き継ぐ。
+    drain2, _ = make_drain(state_path=str(state_path))
+    assert drain2.stopped_labels() == [LABELS[0]]
+    agents = tmp_path / 'agents'
+    agents.mkdir()
+    (agents / (LABELS[0] + '.plist')).write_text('plist')
+    bootstrapped = []
+
+    def run(argv):
+        if 'bootstrap' in argv:
+            bootstrapped.append(argv)
+        return _R(0)
+
+    native_restart_same_version(drain2, agents_dir=str(agents), run=run)()
+    assert bootstrapped and not state_path.exists()
+
+
 def test_native_restart_fail_closed():
     drain, state = make_drain()
     running(state, LABELS[0], 101, 1000.5)

@@ -272,6 +272,14 @@ def apply_code_only_v3(store, capability, deps):
         except _ApplyMismatch as e:
             _mark_unknown(store, deps, active['operation_id'], e.code)
             raise OwnerError(e.code) from None
+        except Exception as e:
+            # Once the effect begins, an unexpected measurement/deps failure
+            # leaves the merge outcome uncertain. Terminalize it the same way:
+            # never roll back, but never leave STARTED stuck without Outcome.
+            code = getattr(e, 'code', None)
+            code = code if isinstance(code, str) else 'APPLY_FAILED'
+            _mark_unknown(store, deps, active['operation_id'], code)
+            raise OwnerError(code) from None
 
         def applied(new):
             a = new['active']

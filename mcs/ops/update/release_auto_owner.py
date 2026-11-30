@@ -385,17 +385,19 @@ def prepare_runtime(store, deps, operation_id):
         active = owner['active']
     elif phase == 'PREPARING':
         if deps.now_ms() > active['prepare_deadline']:
-            _defer_active(store, deps, operation_id, 'DEFERRED')
+            # activeを終端する前に同一版復帰を確定する。復帰失敗時は
+            # PREPARINGを残し、次tickが永続化した停止対象で再試行する。
             deps.restart_same_version()
+            _defer_active(store, deps, operation_id, 'DEFERRED')
             raise OwnerError('PREPARE_EXPIRED')
     else:
         raise OwnerError('PHASE_MISMATCH')
 
-    deps.stop_new_intake()
-    services = deps.managed_services()
-    for service in services:
-        deps.request_stop(service)
     try:
+        deps.stop_new_intake()
+        services = deps.managed_services()
+        for service in services:
+            deps.request_stop(service)
         evidence = deps.await_retirement(active['prepare_deadline'])
         if deps.now_ms() > active['prepare_deadline']:
             raise OwnerError('DRAIN_INCOMPLETE')
@@ -425,12 +427,12 @@ def prepare_runtime(store, deps, operation_id):
 
             _mutate(store, ready)
     except OwnerError:
-        _defer_active(store, deps, operation_id, 'DEFERRED')
         deps.restart_same_version()
+        _defer_active(store, deps, operation_id, 'DEFERRED')
         raise
     except Exception:
-        _defer_active(store, deps, operation_id, 'DEFERRED')
         deps.restart_same_version()
+        _defer_active(store, deps, operation_id, 'DEFERRED')
         raise OwnerError('PREPARE_UNKNOWN') from None
     return witness
 
