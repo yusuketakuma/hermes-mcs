@@ -90,15 +90,21 @@ REVIEWED = {
 
 # Definitions that shape the stored result but live in unbound sources, because the rest of their
 # file is transport, storage or the path list: the request the local model receives (sampling,
-# thinking, response format), the parse of its answer, the rule hints put into the prompt and the
-# chunk size. An edit of one is classified like an edit of a bound source.
+# thinking, response format), the choice of that response format (the probe ladder and the
+# downgrade order), the parse of its answer, the rule hints put into the prompt and the chunk size.
+# An edit of one is classified like an edit of a bound source.
 PINNED = {
     ('local_llm', 'chat'): '89188a3cf79c0c255c4cac3280cc17227656296727369ec71460f82c82fb31c8',
+    ('local_llm', 'probe_format'): 'b7906fa2f594974f1e930a2e289da7d0ed4041d55927d846d9d6fc2ca2925419',
     ('extract_llm_provider', '_llm_call'): 'e31f6756c3eecde4ef05b184d966c7f8bb8dd86e732318d4876c383c64468681',
+    ('extract_llm_provider', '_probe_format'): '56cf8e0502bbdc4b7ca16ec648d80209937ae5f101f5865ffa482f9a2efe394e',
     ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',
 }
-PINNED_VALUES = {('extract_llm_source_contract', '_CHUNK_SIZE'): 3000}
+PINNED_VALUES = {
+    ('extract_llm_source_contract', '_CHUNK_SIZE'): 3000,
+    ('extract_llm_provider', '_NEXT_FMT'): {'schema': 'object', 'object': 'plain'},
+}
 
 
 def _text_digest(module, name):
