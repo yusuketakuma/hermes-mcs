@@ -19,6 +19,9 @@ from anthropic_context_testkit import cloud, runtime
 from test_context_cloud_update_identity import finish, real_cloud, receipts
 from test_patient_context_refresh import CFG as BASE_CFG, _raw_proof, _semantic_proof, seed, step
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ['cloud', 'runtime', 'real_cloud']
 
 OCR_TEXT = '完全合成の添付原文です。\n' + '合成資料' * 550 + '添付の末尾です。'

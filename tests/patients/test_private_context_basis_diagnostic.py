@@ -1,4 +1,5 @@
 """Private synthetic observation; no product gates are replaced."""
+import pytest
 import hashlib
 import json
 
@@ -10,6 +11,9 @@ import patient_context_refresh_state as state
 import semantic_policy
 import test_context_fallback_cloud_progress as scenario
 from test_context_cloud_update_identity import cloud, real_cloud, runtime
+
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 __all__ = ['cloud', 'real_cloud', 'runtime']
 

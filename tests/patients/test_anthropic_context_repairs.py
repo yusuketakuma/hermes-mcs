@@ -30,6 +30,9 @@ from anthropic_context_testkit import (
     CFG, _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, _SOURCE_REPAIR_JEV, _SOURCE_REPAIR_PROVIDER, cloud, drain, runtime, source_repair, step
 )
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ["runtime", "cloud", "source_repair"]
 
 

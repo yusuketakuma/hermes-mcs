@@ -19,6 +19,9 @@ import extract_llm_store
 import patient_context_refresh as context_refresh
 from test_patient_context_refresh import CFG, _raw_proof, finish, runtime, seed, step
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ["runtime"]
 
 

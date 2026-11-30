@@ -31,6 +31,9 @@ from anthropic_context_testkit import (
     CFG, cloud, drain, runtime, source_repair, step
 )
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ["runtime", "cloud", "source_repair"]
 
 
@@ -709,7 +712,9 @@ def test_pending_estimate_nonlegacy_does_not_read_provider_key(runtime, cloud, m
     with monkeypatch.context() as patch:
         patch.setattr(worker.cloud_policy, 'api_key', lambda *_: pytest.fail('estimate read a credential'))
         estimate = patient_context_refresh_readiness.pending_estimate(led.db, 1, cfg, route=route)
-    assert estimate['targets'] == 1 and estimate['summary_units'] == 0
+    # The changed quality policy requeues the source audits and the overview check together:
+    # the overview no longer waits for the audits.
+    assert estimate['targets'] == 1 and estimate['summary_units'] == 1
     if fact_source == 'canonical':
         cfg['semantic']['match_threshold'] = 0.99
         assert semantic_policy.semantic_config(cfg, key_present=True)[1]
@@ -1025,7 +1030,7 @@ def test_quality_policy_change_requeues_audit_without_resending_source_or_draft(
     _semantic_proof(led, 1, 1, CFG)
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
     _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
-    assert pending == {'A': False, 'B': False, 'C': True}
+    assert pending == {'A': True, 'B': False, 'C': True}
     drain(runtime)
     requests = led.synthetic_jev_requests[judged:]
     assert [request['state']['target']['id'] for request in requests] == [

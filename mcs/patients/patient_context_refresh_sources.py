@@ -358,8 +358,32 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
 
 
 def _scan_ready(scan):
+    """A completed scan whose audit is settled: audited, or its audit verifiably skipped."""
     return bool(scan.get("complete") and not scan.get("failure")
                 and (scan.get("audited") or scan.get("_audit_skipped") is True))
+
+
+def _scan_usable(scan):
+    """A completed scan the overview may read. Its audit may still be due; an audit that
+    refused it, is held, or whose outcome is unknown keeps it out until that is settled."""
+    return bool(scan.get("complete") and not scan.get("failure") and not scan.get("held")
+                and (_scan_ready(scan) or scan.get("quality_state") not in ("held", "failed", "unknown")))
+
+
+def _scan_facts_sig(sources, scans):
+    """Digest of the stored facts an overview reads from these sources' scans.
+
+    It names each completed scan's selected chunks and accepted repair, and none of the audit
+    bookkeeping, so an audit that passes without changing a fact keeps it."""
+    selected = []
+    for source in sources:
+        if not context_plan.source_usable(source):
+            continue
+        key = context_plan.source_key(source)
+        scan = scans.get(key, {})
+        selected.append([key, bool(scan.get("complete")), scan.get("_chunks_sig"),
+                         scan.get("accepted_candidate_ref")])
+    return patient_context_refresh_state._digest(selected)
 
 
 def _source_chunks(db, pid, source, route, scan, *, artifact_ids=None):
@@ -651,7 +675,7 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
             raise ValueError("patient_summary_quality_source_incomplete")
         if context_plan.source_usable(source):
             scan = scans.get(context_plan.source_key(source), {})
-            if not _scan_ready(scan):
+            if not _scan_usable(scan):
                 raise ValueError("patient_summary_quality_source_incomplete")
     _, _, _, facts, state = _all_facts(db, pid, snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
     identity = _quality_input(db, pid, snapshot, facts, state, summary, assessment_contract, display_projection)

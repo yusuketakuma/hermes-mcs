@@ -21,6 +21,9 @@ from test_context_cloud_update_identity import cloud, finish, real_cloud, runtim
 from test_patient_context_golden import _normalized
 from test_patient_context_refresh import stamp
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "patient_context_golden" / "cloud_one_post.json"
 
 

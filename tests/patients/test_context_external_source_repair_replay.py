@@ -19,6 +19,9 @@ from test_context_summary_sources import _ocr_local
 import test_ocr_local_context_pipeline as ocr_testkit
 from test_patient_context_refresh import _raw_proof, _semantic_proof, seed
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ['cloud', 'runtime', 'source_repair', 'real_cloud']
 
 

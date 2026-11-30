@@ -17,6 +17,9 @@ import cloud_inference
 import pytest
 import time
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 
 def _recent_posted_at():
     # QC covers only posts inside the last 60 days (qc_scope_sql), so the

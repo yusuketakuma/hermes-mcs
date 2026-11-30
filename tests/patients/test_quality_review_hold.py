@@ -12,6 +12,9 @@ import semantic_runtime
 from test_patient_summary_quality import quality_owner as quality_owner
 from test_patient_context_refresh import runtime as runtime
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 
 def _local_meta(led):
     _doc, meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)

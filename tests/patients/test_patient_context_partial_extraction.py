@@ -1,4 +1,5 @@
 """Verified items of a retry-exhausted incomplete extraction are patient-context inputs."""
+import pytest
 import copy
 import json
 
@@ -9,6 +10,9 @@ import mcs_queries
 from completeness_quality_testkit import OBSERVATIONS, PREFIX
 from extract_testkit import _ledger, _message
 from mcs_queries import selected_artifact_proof_valid
+
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 
 def _unresolved_extraction(tmp_path, monkeypatch):
