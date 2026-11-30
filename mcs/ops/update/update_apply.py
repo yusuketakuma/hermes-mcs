@@ -149,8 +149,12 @@ def _runtime_migration_interrupted_steps(entry: dict, cfg: dict | None = None) -
     # tree precisely so this report remains actionable in that window.
     python = configured if isinstance(configured, str) and os.path.isabs(configured) else sys.executable
     py = shlex.quote(python)
-    recovery = shlex.quote(os.path.expanduser("~/.mcs-recovery/mcs_recover.py"))
-    return [f"{py} -I -B {recovery} --status",
+    updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
+    if isinstance(configured, str) and os.path.isabs(configured):
+        status = f"{py} {updater} status"
+    else:
+        status = f"checkout外のPython 3.10以上で {updater} status を実行する"
+    return [status,
             f"既存のPython環境と退避候補 {backup} を移動・削除せず保持する",
             "docs/guides/UPGRADE_AGENT.md の runtime_migration_pending を確認し、担当者が復旧方針を決める"]
 
