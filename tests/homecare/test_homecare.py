@@ -1178,3 +1178,16 @@ def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeyp
         "--access-log-dir", str(tmp_path)])
     assert created["snapshot"] == missing
     assert created["kwargs"]["tailnet_host"] == "mac-mini.example-tailnet.ts.net"
+
+def test_unpublished_snapshot_reads_fail_closed_as_unavailable(tmp_path):
+    """A present but unpublished snapshot is a 503, not a request-shape error."""
+    unpublished = tmp_path / "unpublished.db"
+    sqlite3.connect(unpublished).close()
+    handler = chat.ChatHandler.__new__(chat.ChatHandler)
+    handler.server = SimpleNamespace(snapshot=unpublished, allowed=None)
+    sent = []
+    handler._send = lambda *args: sent.append(args)
+    handler._mcs("patients", "")
+    assert sent[0][0] == 503
+    assert sent[0][1] == b'{"error":"snapshot_unavailable"}'
+

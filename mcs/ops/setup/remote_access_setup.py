@@ -271,7 +271,9 @@ def command(args, *, services) -> int:
             return 1
     # `serve` publishes to this tailnet only. `funnel` would publish to the internet and is never used.
     target = serve_target(socket_path)
-    if not _serve(cli, target):
+    # Re-running setup for account enrollment must not need the privilege to
+    # publish again when the exact handler is already in place.
+    if has_publication(cli, host, target) is not True and not _serve(cli, target):
         print("tailnet への公開を設定できませんでした。Tailscale の管理画面で HTTPS 証明書を有効にし、"
               f"Unix socket の公開に必要な権限で `sudo tailscale serve --bg {target}` を実行してください。")
         return 1

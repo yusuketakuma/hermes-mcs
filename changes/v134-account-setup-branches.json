@@ -6,7 +6,8 @@
   "details": [
     "`mcs setup accounts` は `--mcs-only` / `--local-staff` で構成を明示でき、未指定では導入時の `--with-tailscale` または remote_access 設定から分岐します。",
     "ローカル常駐画面では最初の職員登録リンクを発行し、登録済みでは `--staff-id` に対する30分・1回限りのリンクを発行します。",
-    "初回の公開スナップショットがまだない間も常駐画面の職員登録を開始できます。MCSの閲覧APIはスナップショット公開まで従来どおり503を返します。"
+    "初回の公開スナップショットがまだない間も常駐画面の職員登録を開始できます。MCSの閲覧APIはスナップショット公開まで従来どおり503を返します。",
+    "すでに同じUnix socket公開がある場合は再公開せず、公開済みの環境では追加の管理者権限なしで職員登録リンクを発行できます。"
   ],
   "refs": ["mcs/ops/setup/account_setup.py", "mcs/ops/mcs_setup.py", "mcs/ops/mcs_local_chat.py", "docs/guides/EASY_SETUP.md", "docs/guides/INSTALLATION.md", "docs/guides/LOCAL_CHAT.md"]
 }

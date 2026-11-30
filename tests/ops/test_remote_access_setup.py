@@ -245,6 +245,12 @@ def test_setup_saves_the_name_publishes_to_the_tailnet_only_and_registers_the_ag
     assert "最初に開いた人のログインが最初の職員になります" not in out
 
 
+def test_an_existing_exact_publication_is_not_republished(tailnet):
+    tailnet.present = {"unix:/private/local-chat.sock"}
+    assert tailnet.run() == 0
+    assert not any(call[:2] == ["serve", "--bg"] for call in tailnet.calls)
+
+
 def test_setup_stops_before_saving_until_tailscale_is_signed_in(tailnet, capsys):
     tailnet.status = {"BackendState": "NeedsLogin"}
     assert tailnet.run() == 1
