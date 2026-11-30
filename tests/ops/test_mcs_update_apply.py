@@ -1076,8 +1076,10 @@ def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recov
         assert report["writers_stopped"] is True
         assert report["recovery_action"] == "reinstall_incomplete_manual_completion"
         steps = report["recovery_steps"]
-        assert "./install.sh --no-llm --no-services" in steps[0]
-        assert steps[1].endswith("mcs/ops/mcs_setup.py services")
-        assert steps[2].endswith("mcs/ops/mcs_update.py reinstall-done")
-        assert steps[3].endswith("mcs/ops/mcs_setup.py check")
+        assert steps[0].endswith("mcs/ops/mcs_update.py status")
+        assert "失敗原因" in steps[1]
+        assert "./install.sh --no-llm --no-services" in steps[2]
+        assert steps[3].endswith("mcs/ops/mcs_setup.py services")
+        assert steps[4].endswith("mcs/ops/mcs_update.py reinstall-done")
+        assert steps[5].endswith("mcs/ops/mcs_setup.py check")
         assert Path(updater.MARKER_PATH).exists()

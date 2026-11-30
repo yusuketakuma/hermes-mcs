@@ -148,7 +148,9 @@ def _reinstall_manual_completion_steps(entry: dict) -> list[str]:
     py = shlex.quote(sys.executable)
     setup = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_setup.py"))
     updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
-    return [installer,
+    return [f"{py} {updater} status",
+            "install.sh の失敗原因（空き容量不足を含む）を解消したことを担当者が確認する",
+            installer,
             f"{py} {setup} services",
             f"{py} {updater} reinstall-done",
             f"{py} {setup} check"]
