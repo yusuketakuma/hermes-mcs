@@ -202,6 +202,14 @@ def homecare_mcs_subject(method, route, query, body, result):
     Only the routes that resolve MCS rooms are recorded here; pure ledger lists do not
     become MCS reads merely because they sit under api/hc/.
     """
+    if method == "GET" and route == "patients":
+        ids = []
+        for row in (result or {}).get("items") or ():
+            project = _homecare_id(row.get("project_id"))
+            if project is not None:
+                ids.append(project)
+        ids = list(dict.fromkeys(ids))
+        return (None, ids) if ids else None
     if method == "GET" and route in ("patient", "sheet"):
         mcs = (result or {}).get("mcs") or {}
         ids = []
@@ -225,7 +233,7 @@ def homecare_mcs_subject(method, route, query, body, result):
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
         return (project, [project]) if project is not None else None
-    if method == "POST" and route == "link":
+    if method == "POST" and route in ("link", "unlink"):
         project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
         if project is not None:
             return project, [project]
@@ -1026,7 +1034,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _homecare(self, method, route, query=None, body=None):
         pre_recorded = False
-        if method == "POST" and route == "link":
+        if method == "POST" and route in ("link", "unlink"):
             # The write validates against MCS rooms before it mutates the ledger.  Record
             # that access before the mutation: if the log is unavailable nothing is written.
             subject = homecare_mcs_subject(method, route, query, body, None)

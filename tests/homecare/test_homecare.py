@@ -655,6 +655,12 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", None, [1, 2])]
 
+    status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
+    assert status == 200
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["patients"]) for entry in entries] == [
+        ("homecare.patient", [1, 2]), ("homecare.patients", [2])]
+
     # A past link is still MCS linkage even when no current link or candidate remains.
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     links.unlink(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成修正")
@@ -662,7 +668,8 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
     assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None}
     entries = list(access_log.read(tmp_path))
-    assert [(entry["project_id"], entry["patients"]) for entry in entries] == [(None, [1, 2]), (None, [1, 2])]
+    assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries[-2:]] == [
+        ("homecare.patients", None, [2]), ("homecare.patient", None, [1, 2])]
 
 
 def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection_success(server, tmp_path, monkeypatch):
@@ -682,6 +689,12 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["outcome"]) for entry in entries] == [
         ("homecare.link", 1, "submit")]
+    status, data = resident_request(server, "POST", "/api/hc/unlink",
+                                    {"patient": target["patient_id"], "project": "1", "reason": "合成修正"}, cookie=cookie)
+    assert status == 200 and json.loads(data) == {"ok": True}
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["project_id"], entry["outcome"]) for entry in entries] == [
+        ("homecare.link", 1, "submit"), ("homecare.unlink", 1, "submit")]
     # A room outside the snapshot is rejected; the access record remains a submission,
     # never a successful application.
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
@@ -692,7 +705,7 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
                                     {"patient": second["patient_id"], "project": 2, "reason": "合成確認"}, cookie=cookie)
     assert status == 400 and json.loads(data)["error"] == "project_not_allowed"
     entries = list(access_log.read(tmp_path))
-    assert [(entry["project_id"], entry["outcome"]) for entry in entries] == [(1, "submit"), (2, "submit")]
+    assert [(entry["project_id"], entry["outcome"]) for entry in entries] == [(1, "submit"), (1, "submit"), (2, "submit")]
 
 
 def test_register_script_is_served_and_never_builds_html():
