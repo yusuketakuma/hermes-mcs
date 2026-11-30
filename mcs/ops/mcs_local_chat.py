@@ -187,6 +187,15 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
+def _homecare_id(value):
+    """The same positive-id interpretation as the ledger routes, or None."""
+    from homecare_records import record_id
+    try:
+        return record_id(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def homecare_mcs_subject(method, route, query, body, result):
     """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
 
@@ -196,23 +205,24 @@ def homecare_mcs_subject(method, route, query, body, result):
     if method == "GET" and route in ("patient", "sheet"):
         mcs = (result or {}).get("mcs") or {}
         ids = []
-        project = mcs.get("project_id")
-        if mcs.get("patient_name") is not None and type(project) is int:
+        project = _homecare_id(mcs.get("project_id"))
+        # A linked room outside the current MCS scope carries no name, but the link itself
+        # still tells the reader which MCS room belongs to this patient.
+        if project is not None:
             ids.append(project)
         for row in (result or {}).get("candidates") or ():
-            if row.get("patient_name") is not None and type(row.get("project_id")) is int:
-                ids.append(row["project_id"])
+            candidate = _homecare_id(row.get("project_id"))
+            if candidate is not None:
+                ids.append(candidate)
         ids = list(dict.fromkeys(ids))
         return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
-        if len(values) == 1 and values[0].isascii() and values[0].isdigit():
-            project = int(values[0])
-            return project, [project]
-        return None
+        project = _homecare_id(values[0]) if len(values) == 1 else None
+        return (project, [project]) if project is not None else None
     if method == "POST" and route == "link":
-        project = (body or {}).get("project") if isinstance(body, dict) else None
-        if type(project) is int and project > 0:
+        project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
+        if project is not None:
             return project, [project]
     return None
 
@@ -1018,7 +1028,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             if subject is not None:
                 project, patients = subject
                 outcome = ("project_not_allowed" if self.server.allowed is not None and project not in self.server.allowed
-                           else "ok")
+                           else "submit")
                 pre_recorded = self._record_homecare_subject(method, route, project, patients, outcome)
                 if not pre_recorded:
                     self._send(503, b'{"error":"access_log_unavailable"}', "application/json")

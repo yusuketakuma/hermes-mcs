@@ -625,7 +625,7 @@ def test_resident_homecare_mcs_references_are_recorded_before_answers(server, tm
     entries = list(access_log.read(tmp_path))
     seen = [(entry["op"], entry["kind"], entry["project_id"], entry["patients"], entry["outcome"]) for entry in entries]
     assert seen == [("view", "homecare.patient", 1, [1], "ok"),
-                    ("command", "homecare.link", 1, [1], "ok"),
+                    ("command", "homecare.link", 1, [1], "submit"),
                     ("view", "homecare.sheet", 1, [1], "ok"),
                     ("view", "homecare.linked", 1, [1], "ok")]
     assert access_log.verify(tmp_path)["ok"] is True
@@ -633,6 +633,55 @@ def test_resident_homecare_mcs_references_are_recorded_before_answers(server, tm
     (tmp_path / "access_log").chmod(0o755)
     status, data = resident_request(server, "GET", f"/api/hc/sheet?patient={target['patient_id']}", cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+
+
+def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope_links(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    target = patient(db, me["staff_id"])
+    links.link(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成確認")
+    db.close()
+    # The linked room has left the current snapshot scope: no name is returned, but its id is.
+    monkeypatch.setattr(chat, "mcs_patients", lambda snapshot, allowed: [])
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 1, "patient_name": None}
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
+        ("homecare.patient", 1, [1])]
+
+
+def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection_success(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    target = patient(db, me["staff_id"])
+    db.close()
+    monkeypatch.setattr(chat, "mcs_patients",
+                        lambda snapshot, allowed: [{"project_id": 1, "patient_name": "合成 花子"}])
+    status, data = resident_request(server, "POST", "/api/hc/link",
+                                    {"patient": target["patient_id"], "project": "1", "reason": "合成確認"}, cookie=cookie)
+    assert status == 200, data
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["project_id"], entry["outcome"]) for entry in entries] == [
+        ("homecare.link", 1, "submit")]
+    # A room outside the snapshot is rejected; the access record remains a submission,
+    # never a successful application.
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    second = patient(db, me["staff_id"], name="合成 次郎")
+    db.close()
+    server.allowed = None
+    status, data = resident_request(server, "POST", "/api/hc/link",
+                                    {"patient": second["patient_id"], "project": 2, "reason": "合成確認"}, cookie=cookie)
+    assert status == 400 and json.loads(data)["error"] == "project_not_allowed"
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["project_id"], entry["outcome"]) for entry in entries] == [(1, "submit"), (2, "submit")]
 
 
 def test_register_script_is_served_and_never_builds_html():
