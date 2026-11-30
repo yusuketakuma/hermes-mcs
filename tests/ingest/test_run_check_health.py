@@ -622,10 +622,15 @@ def test_health_attention_splits_failures_unstarted_and_unsettled(tmp_path):
     db.db.execute(
         "UPDATE fetch_jobs SET created_at=? WHERE kind='reconcile'",
         (now - 1000,))
-    # nor is an expired extract claim lease (a lease, not work)
+    # nor are expired extract/quality claim leases (leases, not work)
     db.db.execute(
         "INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,"
         "next_try,created_at,updated_at) VALUES('extract_claim',1,3,"
+        "'pending',0,?,?,?)", (now - 100, now - 1000, now - 1000))
+    db.db.execute(
+        "INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,"
+        "next_try,created_at,updated_at) VALUES"
+        "('patient_context_summary_quality_claim',1,4,"
         "'pending',0,?,?,?)", (now - 100, now - 1000, now - 1000))
     db.db.commit()
     att = health_report.build_health(db.db, {"notify": {}, "errors": []}, "ok")["attention"]
