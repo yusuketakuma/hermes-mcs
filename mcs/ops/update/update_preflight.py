@@ -197,6 +197,11 @@ def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
     args = install_args or []
     if "--no-llm" in args or sys.platform != "darwin":
         return need
+    profiles = _install_model_profiles(install_sh)
+    key = _selected_model_profile(cfg, profiles)
+    specs = profiles.get(key or "", [])
+    if not specs:
+        return need
     agents = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
     if os.path.isfile(os.path.join(agents, "ai.hermes.llamacpp.plist")):
         return need
@@ -213,12 +218,8 @@ def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
                 return need
         except (OSError, ValueError, UnicodeError, RecursionError):
             pass
-    profiles = _install_model_profiles(install_sh)
-    key = _selected_model_profile(cfg, profiles)
-    specs = profiles.get(key or "", [])
-    if specs:
-        model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
-        need += _missing_model_bytes(model_dir, specs)
+    model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
+    need += _missing_model_bytes(model_dir, specs)
     return need
 
 
