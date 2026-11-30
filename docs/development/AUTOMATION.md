@@ -339,6 +339,8 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
     sleep 5
   done
   # 一覧の取得に成功してから書く。取得中の開閉でページがずれても漏れないよう、新しく書く PR がなくなるまで取り直す
+  # 記録は停止操作ごとに別ファイル。中断後にやり直すときは、前回表示された F を指定して同じファイルに追記する
+  F=${F:-autofix-stopped-$(date +%Y%m%d-%H%M%S).txt}; echo "記録先: $F"
   stopped=' '; failed=' '
   while :; do
     prs=$(gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq '.[].number') ||
@@ -346,7 +348,8 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
     new=0
     for n in $prs; do
       case "$stopped$failed" in *" $n "*) continue ;; esac
-      if gh pr comment "$n" --repo $R --body '@coderabbitai autofix stop'; then stopped="$stopped$n "; new=1; echo "$n" >> autofix-stopped.txt
+      if gh pr comment "$n" --repo $R --body '@coderabbitai autofix stop'; then stopped="$stopped$n "; new=1
+        echo "$n" >> "$F" || echo "記録に失敗しました（#$n は止めたので別に控える）"
       else failed="$failed$n "; fi
     done
     [ "$new" = 0 ] && break
@@ -355,7 +358,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
   ```
 
   停止コメントを書けたことは、CodeRabbit が停止したことまでは示しません。各 PR で CodeRabbit の応答を見て、止まったことを確かめます。
-  変数を `true` に戻しても、止めた Autofix は再開しません。「止めた PR」（途中で終わっても `autofix-stopped.txt` に残ります）と、「書けなかった PR」のうち手で止めた PR にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
+  変数を `true` に戻しても、止めた Autofix は再開しません。「止めた PR」（途中で終わっても記録ファイル `$F` に残ります）と、「書けなかった PR」のうち手で止めた PR のうち、CodeRabbit の応答で止まったと確かめた PR にだけ `@coderabbitai autofix resume` と書きます（止めていない PR には書きません）。
 
 停止中に遅れて届いた push はゲートを通らないので、マージされません。再開は変数を `true` に戻します。
 
