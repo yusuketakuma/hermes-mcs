@@ -1175,8 +1175,10 @@ def _vital_current(body: str, pos: int) -> bool:
     return last is not None and clinical_scope.CURRENT_MARK.fullmatch(last[0]) is not None
 
 
-def _non_measure_hit(body: str, s: int) -> bool:
-    """Whether a clinical finding label is nearer to this number than any vital label."""
+def _non_measure_hit(body: str, s: int, e: int) -> bool:
+    """Whether a clinical finding count label is nearer than any vital label."""
+    if not re.match(r"[ \t　]*回", body[e:]):
+        return False
     start = max(0, s - _VITAL_WIN_BACK)
     finding = None
     for m in _NON_MEASURE_LABEL.finditer(body, start, s):
@@ -1205,7 +1207,7 @@ def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:
         return False
     # The patient's current report: a current reading (血圧は現在90/60), or a current
     # mention without one (現在の血圧は測定できませんでした).
-    return (any(not _non_measure_hit(body, m.start())
+    return (any(not _non_measure_hit(body, *m.span())
                 and _nearest_vital_label(body, *m.span()) == cls
                 and _vital_current(body, m.start()) and patient(*m.span())
                 for m in _vital_numbers(body))
@@ -1264,7 +1266,7 @@ def grounded_vitals(body: str | None, vit: dict,
         # pulse elsewhere in the body (脈拍72。不整脈が72回…).
         measure_hits = []
         for s, e in hits:
-            if not _non_measure_hit(body, s):
+            if not _non_measure_hit(body, s, e):
                 measure_hits.append((s, e))
         if len(measure_hits) != len(hits):
             hits = measure_hits
