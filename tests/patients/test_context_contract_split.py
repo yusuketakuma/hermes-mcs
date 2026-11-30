@@ -68,10 +68,19 @@ def test_every_edit_of_a_bound_module_is_classified(name):
         'otherwise record the new digest for the current generation')
 
 
-def test_contract_code_follows_the_generation_not_the_file_bytes(monkeypatch):
-    # Generation 1 is the identity stored artifacts already carry.
-    assert state._SCAN_CODE == state._generation_code('scan', 1) == REVIEWED['scan'][1]
-    assert state._SUMMARY_CODE == state._generation_code('summary', 1) == REVIEWED['summary'][1]
+# The identity stored artifacts carried when generations replaced the file digests. It never
+# changes: REVIEWED above follows the files, this follows the stored artifacts.
+FIRST_GENERATION = {
+    'scan': 'ae22b17c9f9ad0ce1f3c230e508a1a981e80ef0442d43855da5ec96cb76e678e',
+    'summary': 'be58533d66cdb3292212e8c508c58c64472dccbdf378260900e216ce1a8048bc',
+}
+
+
+def test_contract_code_follows_the_generation_not_the_file_bytes():
+    assert state._SCAN_CODE == state._generation_code('scan', state.SCAN_GENERATION)
+    assert state._SUMMARY_CODE == state._generation_code('summary', state.SUMMARY_GENERATION)
+    for name in ('scan', 'summary'):
+        assert state._generation_code(name, 1) == FIRST_GENERATION[name]
     codes = {state._generation_code(name, generation)
              for name in ('scan', 'summary') for generation in (1, 2, 3)}
     assert len(codes) == 6 and all(len(code) == 64 for code in codes)
