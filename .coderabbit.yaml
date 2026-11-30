@@ -3,7 +3,7 @@
 inheritance: false
 
 language: "ja-JP"
-tone_instructions: "根拠としてファイル:行と AGENTS.md のルールか規格を示す。事実と推測を分ける。修正案はそのまま適用できるコードで示す。"
+tone_instructions: "指摘も返信も日本語で書く（相手が英語でも。識別子とコードは原文）。根拠はファイル:行と AGENTS.md のルールか規格で示す。事実と推測を分け、テストを実行していなければそう書く。修正案はそのまま適用できるコードで示す。返信での再確認は示された commit の差分を先に見て、直っていれば解決とし、新しく見つけた問題は別の指摘として出す。"
 
 reviews:
   profile: assertive
@@ -20,6 +20,16 @@ reviews:
     - "!adapters/sdc/contracts/**"   # CSDC契約のbyte一致固定コピー(手修正不可)
 
   path_instructions:
+    # 全ファイル共通。PR でのやり取り（#320・#332・#345・#372・#384）で合意した扱い
+    - path: "**"
+      instructions: |
+        - Review what this PR changes. If the behavior already existed before this PR and the PR neither introduces it nor widens its reach (for example, a new caller or path that now hits the existing defect), label it pre-existing, suggest a separate issue, and do not treat it as a blocker for this PR. If the PR widens its reach, it is a finding for this PR.
+        - Wording-only suggestions for release notes, CHANGELOG or docs are nitpicks, not merge blockers. A text that misstates runtime behavior, defaults, upgrade steps, applicability conditions or safety conditions (including changes/*.json) is a real finding.
+        - When the behavior is already verified by another test, ask for an extra end-to-end test as a coverage improvement, not as a correctness defect. Name the existing test and the concrete untested scenario.
+        - Fail-closed states are intentional: a "waiting" state that neither sends nor closes and resumes once settings or eligibility allow it is not a defect. Do not propose loosening a shared integrity check, or adding a per-path exception or bypass, to improve availability; prefer the existing common path.
+        - When a reply documents a residual risk that needs several unlikely preconditions together and the PR documents it, accept it or suggest a follow-up issue instead of keeping the thread open.
+        - On follow-up replies (this rule is also in tone_instructions, which applies to chat replies), first check the diff of the commit the reply cites. If the original point is fixed, say so and resolve it. Raise any new edge case found while rechecking as a separate finding with its own severity, instead of keeping the original finding open.
+        - You cannot run tests. When a reply names tests and their results, do not ask for a re-run; ask for a test only for a concrete scenario that no test covers.
     - path: "{mcs,hermes_plugin,adapters,lineworks_adapter,mcs_standalone}/**/*.py"
       instructions: |
         - Core is stdlib-only. Flag any new third-party import; the only allowed exceptions are listed in ci/gates.py.

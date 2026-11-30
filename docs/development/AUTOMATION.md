@@ -233,6 +233,9 @@ Autofix は CodeRabbit の設定では常時オンにできないため、PR ご
   日本語・`assertive`、Finishing Touches（Fix comments・Fix CI・テスト生成・競合解決）を有効にし、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
   レビュー対象は既定ブランチと `group/*` です。CodeRabbit の設定元（Configuration source）が既定の Auto なら、同じリポジトリの PR では head ブランチの設定を読むので、
   この設定を取り込む前に分かれた `group/*` や作業ブランチは、main を取り込むまで `group/*` 向けのレビューが付きません。
+- 全ファイル共通の `path_instructions`（`**`）に、PR でのやり取りで合意したレビューの扱いを書いています。PR より前からある挙動は（PR が影響を広げていなければ）別 Issue に回す、文面だけの指摘はマージを止めない、
+  fail-closed の待機を不具合にしない、再確認で見つけた新しい場合は元の指摘と分けて出す、などです。
+  指摘への返信は CodeRabbit ではチャットとして扱われ `path_instructions` が渡らないため、再確認の扱いと日本語の指定は `tone_instructions`（250字以内）にも書いています。
 
 ### レビュー指摘の Claude 修正（手動実行だけ）
 
