@@ -217,8 +217,9 @@ def _summarize_observed(*args, **kwargs):
         value = summarize(*args, **kwargs)
     result = value[0] if isinstance(value, tuple) else value
     producer = {"providers": [observed[-1]] if observed and isinstance(result, dict)
-                and not result.get("_input_oversize") else [],
-                "complete": bool(observed and isinstance(result, dict) and not result.get("_input_oversize"))}
+                and not result.get("_input_oversize") and not result.get("_output_overlong") else [],
+                "complete": bool(observed and isinstance(result, dict) and not result.get("_input_oversize")
+                                 and not result.get("_output_overlong"))}
     if producer["complete"] and producer["providers"][0] in provider_registry.CLOUD_PROVIDERS:
         receipt = semantic_transport.inference_receipt()
         if receipt is not None:
@@ -843,7 +844,8 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
                     # the stored content drops _-keys — the oversize marker
                     # must survive storage so a later re-audit of the stub
                     # keeps its blocking finding
-                    "input_oversize": bool(r["summary"].get("_input_oversize")), **skip_meta}
+                    "input_oversize": bool(r["summary"].get("_input_oversize")),
+                    "output_overlong": bool(r["summary"].get("_output_overlong")), **skip_meta}
     audit_content = {"status": final_status, "findings": r["findings"], "target_message_id": mid}
     audit_meta = {VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
                   "audit_status": final_status, "publication_mode": publication_mode,

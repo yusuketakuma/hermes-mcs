@@ -209,6 +209,7 @@ def _verdicts_brief(verdicts: dict) -> str:
 # prompt under the slot window with headroom for the output budget.
 PROMPT_CHAR_LIMIT = 12000
 OVERSIZE_LIMITATION = "対象投稿または文脈が大きすぎるため要約を生成できませんでした"
+OUTPUT_OVERLONG_LIMITATION = "要約の出力が長すぎるため要約を生成できませんでした"
 
 
 def _oversize_stub(bundle: dict, target_id: int) -> dict:
@@ -223,6 +224,18 @@ def _oversize_stub(bundle: dict, target_id: int) -> dict:
             "limitations": [OVERSIZE_LIMITATION],
             "code_limitations": [OVERSIZE_LIMITATION],
             "audit_status": "pending", "_input_oversize": True}
+
+
+def _output_overlong_stub(bundle: dict, target_id: int) -> dict:
+    """Terminal no-claims summary after the bounded output budget is exhausted."""
+    return {"summary_id": f"sum_{bundle['bundle_id']}",
+            "input_bundle_id": bundle["bundle_id"],
+            "schema_version": SCHEMA_VERSION,
+            "target_message_id": target_id,
+            "claims": [],
+            "limitations": [OUTPUT_OVERLONG_LIMITATION],
+            "code_limitations": [OUTPUT_OVERLONG_LIMITATION],
+            "audit_status": "pending", "_output_overlong": True}
 
 
 def summarize(llm_fn, bundle: dict, target_id: int, facts: list,

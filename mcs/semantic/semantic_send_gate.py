@@ -174,7 +174,7 @@ def _paired_summary(db, project_id, message_id, fingerprint, policy, revision, m
             or meta.get("audit_content_hash") != payload_hash(verdict)
             or not valid_hash(meta.get("claim_input_binding"))):
         return None
-    blocked = {"input_oversize", "input_incomplete", "support_unevaluated", "evidence_missing",
+    blocked = {"input_oversize", "output_overlong", "input_incomplete", "support_unevaluated", "evidence_missing",
                "evidence_revision_mismatch", "evidence_span_mismatch", "source_fact_coverage_missing",
                "source_fact_coverage_ambiguous", "source_fact_coverage_low_confidence", "fact_dropped",
                "claim_not_supported", "quantity_untraced", "claim_without_evidence", "claim_contradicts",

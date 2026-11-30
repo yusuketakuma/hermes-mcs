@@ -44,6 +44,8 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
         findings.append({"code": "input_incomplete"})
     if summary.get("_input_oversize"):
         findings.append({"code": "input_oversize"})
+    if summary.get("_output_overlong"):
+        findings.append({"code": "output_overlong"})
     members = {m["message_id"]: m for m in bundle["members"]}
     for f in facts:
         ev = f.get("_evidence")

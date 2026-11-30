@@ -15,7 +15,7 @@ import semantic_facts as sf
 import semantic_send_gate
 import semantic_transport
 from semantic_send_gate import enforce_block_reason
-from semantic_llm import OVERSIZE_LIMITATION
+from semantic_llm import OVERSIZE_LIMITATION, OUTPUT_OVERLONG_LIMITATION
 
 _SECTION_LABEL = {"medication": "薬剤・処方に関する情報",
                   "status": "現在の状況（対象投稿時点）",
@@ -40,6 +40,7 @@ def summary_limitations(summary: dict) -> list[str]:
     allowed = {f"{label}の判定が未確定のため要約対象外（原文確認）"
                for label in _CATEGORY_LABEL.values()}
     allowed.add(OVERSIZE_LIMITATION)
+    allowed.add(OUTPUT_OVERLONG_LIMITATION)
     lines = []
     for item in summary.get("code_limitations") or []:
         if isinstance(item, str) and (item in allowed or re.fullmatch(

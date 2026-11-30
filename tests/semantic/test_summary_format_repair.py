@@ -165,17 +165,9 @@ def test_truncated_output_preserves_format_repair_for_a_real_format_error(
 
     try:
         first = _run(db, model)
-        truncated = failure == 'length_stop'
-        assert len(calls) == (1 if truncated else 2)
-        assert bool(db.artifacts('semantic_summary_format_repair', message_id=1)) == (not truncated)
-        if truncated:
-            assert first['job_metrics'][0]['status'] == 'retry'
-            assert not db.artifacts('semantic_summary', message_id=1)
-            assert _run(db, model)['done'] == 1
-            assert len(calls) == 2
-            assert not db.artifacts('semantic_summary_format_repair', message_id=1)
-        else:
-            assert first['done'] == 1
+        assert len(calls) == 2
+        assert len(db.artifacts('semantic_summary_format_repair', message_id=1)) == 1
+        assert first['done'] == 1
         assert db.artifacts('semantic_summary', message_id=1)
     finally:
         db.close()
@@ -193,5 +185,29 @@ def test_an_unsent_initial_summary_never_reserves_format_repair(tmp_path):
         out = _run(db, model)
         assert out['deferred'] == 1
         assert not db.artifacts('semantic_summary_format_repair', message_id=1)
+    finally:
+        db.close()
+
+
+def test_repeated_length_stop_becomes_terminal_output_overlong(tmp_path):
+    db = _db(tmp_path)
+
+    def model(prompt):
+        if '要約器' in prompt:
+            semantic_transport._failed('length_stop')
+            return None
+        return _llm(prompt)
+
+    try:
+        out = _run(db, model)
+        assert out['done'] == 1
+        summaries = db.artifacts('semantic_summary', message_id=1)
+        assert len(summaries) == 1
+        assert json.loads(summaries[0]['content'])['claims'] == []
+        audits = db.artifacts('semantic_audit', message_id=1)
+        audit = json.loads(audits[-1]['content'])
+        assert audit['status'] == 'NEEDS_REVIEW'
+        assert any(item['code'] == 'output_overlong' for item in audit['findings'])
+        assert len(db.artifacts('semantic_summary_format_repair', message_id=1)) == 1
     finally:
         db.close()
