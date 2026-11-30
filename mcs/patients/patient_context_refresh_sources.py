@@ -367,13 +367,15 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             # may never be saved. Check the selected facts, so an adopted repair has its own
             # verdict, under any assessment: the one that refused them may have changed since.
             # A verified audit or skip above has already read the same receipts.
-            try:
-                if assessment is None:
-                    raise ValueError("patient_source_quality_policy")
-                captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
-                    scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan,
-                                hydrate_ids.get(key, []) if hydrated else None))
-            except (ValueError, TypeError, KeyError):
+            captured = None
+            if assessment is not None:
+                try:
+                    captured = _source_quality_capture(db, pid, cfg or {}, key, assessment, route=route,
+                        scan_proof=(db, pid, context_plan.source_signature(by_key[key]), route, changes, scan,
+                                    hydrate_ids.get(key, []) if hydrated else None))
+                except (ValueError, TypeError, KeyError):
+                    pass
+            if captured is None:
                 # Without a readable policy or an identity we cannot rule out a saved rejection.
                 # Keep the scan available to lane C for another verification attempt.
                 scan.update(_quality_block="unverified", audited=False)
