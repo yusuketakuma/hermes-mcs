@@ -671,7 +671,7 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
     try:
         candidates, role_skips = 0, 0
         while candidates < 8 and not covered and role_skips < _ROLE_SKIP_LIMIT:
-            fd, reason = _selection_lock(ledger.db)
+            fd, reason = _wait_selection_lock(ledger.db, deadline)
             if fd is None:
                 if not candidates and not role_skips:
                     raise _SelectionUnavailable(reason)
@@ -962,6 +962,30 @@ def _selection_lock(db):
     except (OSError, sqlite3.Error):
         return None, "patient_context_selection_unavailable"
     return (fd, None) if fd is not None else (None, "patient_context_selection_busy")
+
+
+# A peer holds the selection lock only while it reserves its next patient (a read, one ordering
+# query of at most a second and one bookmark write), so a busy lock is usually free again within
+# this wait. A pass that still finds it busy reports it and is paced by its caller.
+SELECTION_WAIT_S = 2.0
+
+
+def _wait_selection_lock(db, deadline):
+    """``_selection_lock``, waited for up to ``SELECTION_WAIT_S`` while another worker holds it.
+
+    A lock that cannot be established is not waited for; the wait stops ``COMMIT_MARGIN``
+    before the unit deadline."""
+    reason = [None]
+
+    def acquire():
+        fd, reason[0] = _selection_lock(db)
+        return fd
+
+    fd, _ = writer_lock.poll_run_lock(
+        SELECTION_WAIT_S, acquire=acquire, clock=patient_context_refresh_state.time,
+        deadline=deadline - patient_context_refresh_state.COMMIT_MARGIN,
+        fence=lambda: reason[0] == "patient_context_selection_busy", fence_every_s=0)
+    return fd, None if fd is not None else reason[0]
 
 
 def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",

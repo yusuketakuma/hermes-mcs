@@ -237,7 +237,7 @@ canonical v3/v4の既存事実にもoptional patient_contextを同じ事実引�
 
 役割は共有ロックで示す（`cloud_backlog.ROLE_CLOUD`＝`data/cloud_locks/context_workers.lock`、`ROLE_LOCAL`＝`context_local_workers.lock`）。各専用子はROLE_CLOUDを、患者コンテキストを担当している間のローカルのレーンはROLE_LOCALを共有ロックとして持ち、取れなかった場合は次の周回で取り直す。相手の役割だけを確認し、自分の役割は確認しない。保持と確認は役割ごとの短い排他（`<名前>.probe`）の中で行い、2つの確認が互いを生存と見誤らない。確認できない場合（`None`）は、専用子からはローカルのレーンがいないもの、レーンからは専用子がいるものとして扱い、レーンは `context_role_probe_unavailable` を記録する。不在の開始時刻と最後の確認時刻はレーンの ledger に持ち、子を確認できた場合とクラウドが on でない場合に消す。引継ぎを始めたレーンは `context_local_takeover`（不在だった秒数 `absent_s` を含む）を1回記録し、子が戻るか不在を数え直すまで再び記録しない。
 
-選択のロックは次の候補を決めて巡回位置を保存する間だけ持つ。候補の原文や解析結果を確認する間、別の worker は次の候補へ進める。
+選択のロックは次の候補を決めて巡回位置を保存する間だけ持つ。候補の原文や解析結果を確認する間、別の worker は次の候補へ進める。別の worker がロックを持っている間は、0.2秒おきに最大2秒（`SELECTION_WAIT_S`）待つ。それでも取れない周回は `patient_context_selection_busy` で終わり、次の周回まで20秒空ける（これまでどおり）。ロックを作れない場合（`patient_context_selection_unavailable`）は待たない。
 
 同じ患者を2つの worker が同時に処理しない。候補の確認の前に、データベースと同じ場所の `.patient_context_patient_NN.lock`（`NN` は患者IDを64で割った余り）を待たずに取り、取れない患者は `wait_patient_busy` に数えて飛ばす。選んだ患者のロックは処理単位の終わりまで持ち、処理を終えた有料の単位が書込みロックを待って中断している間は外し、再開時に待たずに取り直す（取れなくても保存の照合は公開版で行う）。別の役割の患者は候補8件の枠を使わず、1周回64件までを `wait_other_role` に数える（`scanned` にも数えない）。
 

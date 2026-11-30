@@ -101,6 +101,48 @@ def test_busy_pass_defers_without_consumption_then_proceeds(runtime):
     assert after['status'] == 'progressed' and after['done'] == 1, after
 
 
+def test_pass_waits_briefly_for_a_peer_that_is_reserving_its_patient(runtime, monkeypatch):
+    led, _, calls = runtime
+    seed(led, mid=1, pid=1)
+    held = [writer_lock.acquire_run_lock(lock_path(led))]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 3:   # the peer has reserved its patient and lets go
+            os.close(held.pop())
+
+    monkeypatch.setattr(state.time, 'sleep', sleep)
+    try:
+        result = step(runtime)
+    finally:
+        for fd in held:
+            os.close(fd)
+    assert result['status'] == 'progressed' and result['done'] == 1 and calls, result
+    assert sleeps == [writer_lock.RUN_LOCK_POLL_S] * 3
+
+
+def test_selection_wait_is_bounded_and_skips_a_lock_that_cannot_be_made(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led, mid=1, pid=1)
+    sleeps = []
+    monkeypatch.setattr(state.time, 'sleep', sleeps.append)
+    held = writer_lock.acquire_run_lock(lock_path(led))
+    try:
+        assert refresh._wait_selection_lock(led.db, clock.mono + 600) == (None, 'patient_context_selection_busy')
+        assert sum(sleeps) == pytest.approx(refresh.SELECTION_WAIT_S)
+        del sleeps[:]
+        # The wait ends where the unit could no longer commit.
+        assert refresh._wait_selection_lock(led.db, clock.mono + state.COMMIT_MARGIN) == (
+            None, 'patient_context_selection_busy')
+        assert not sleeps
+    finally:
+        os.close(held)
+    monkeypatch.setattr(refresh, '_selection_lock', lambda db: (None, 'patient_context_selection_unavailable'))
+    assert refresh._wait_selection_lock(led.db, clock.mono + 600) == (None, 'patient_context_selection_unavailable')
+    assert not sleeps
+
+
 def test_all_waiting_stays_waiting_not_busy(runtime):
     led, _, _ = runtime
     seed(led, mid=1, pid=1, proof=False)

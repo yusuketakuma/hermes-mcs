@@ -43,7 +43,9 @@ def runtime(tmp_path, monkeypatch):
     led = _ledger(tmp_path)
     clock = SimpleNamespace(wall=stamp('2026-10-17T23:00:00'), mono=1000)
     monkeypatch.setattr(patient_context_refresh_state, 'time', SimpleNamespace(
-        time=lambda: clock.wall, monotonic=lambda: clock.mono))
+        time=lambda: clock.wall, monotonic=lambda: clock.mono,
+        # A wait for a lock takes no time here: a test that measures one replaces this.
+        sleep=lambda seconds: None))
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic'))
     monkeypatch.setattr(context_refresh.local_llm, 'admission_enabled', lambda: True)

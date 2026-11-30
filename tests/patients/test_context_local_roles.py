@@ -824,8 +824,10 @@ def test_a_busy_selection_after_a_child_wait_keeps_its_pause(lanes, monkeypatch)
     monkeypatch.setattr(refresh, '_selection_lock', selection_lock)
     started = lanes.clock.mono
     outcome = lanes.lane()
-    assert outcome['reason'] == 'patient_context_selection_busy' and len(calls) == 2, outcome
-    assert lanes.ledger.__dict__[resident._CONTEXT_PAUSE] == (started + 20, 'patient_context_selection_busy')
+    # The second unit found the selection busy for the whole of its short wait.
+    assert outcome['reason'] == 'patient_context_selection_busy' and len(calls) > 2, outcome
+    assert lanes.ledger.__dict__[resident._CONTEXT_PAUSE] == (
+        pytest.approx(started + refresh.SELECTION_WAIT_S + 20), 'patient_context_selection_busy')
     assert 1 in lanes.ledger.__dict__[refresh._CHILD_WAIT]
 
 
