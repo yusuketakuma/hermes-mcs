@@ -9,6 +9,7 @@ import update_repository
 import update_restore
 import update_runtime_migration
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import local_backup
@@ -152,3 +153,81 @@ def test_plan_and_actual_backup_capacity_gate_are_consistent(capacity, floor, fr
         # An additional precheck rejection is correct when the old 64 MiB
         # updater margin is stricter than the configured maintenance floor.
         assert blocked == (free_margin < max(floor, 64) * MIB)
+
+
+@pytest.mark.parametrize("free_margin,blocked", [(-1, True), (0, False)])
+def test_reinstall_plan_uses_install_preflight_budget(capacity, monkeypatch, free_margin, blocked):
+    need = 6 * 1024 ** 3 + capacity.size
+    capacity.free = need + free_margin
+    monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
+    monkeypatch.setattr(update_planning, "recorded_install_args", lambda: ["--no-llm"])
+    result = capacity.updater.plan("v1.0.1")
+    assert result["reinstall"] == ["install_sh_changed"]
+    assert result["reinstall_disk"] == {"required_bytes": need, "free_bytes": capacity.free,
+                                        "backup_reserve_bytes": need - 6 * 1024 ** 3}
+    assert ("insufficient_disk" in result["blockers"]) is blocked
+    assert result["route"] == ("blocked" if blocked else "reinstall")
+
+
+def test_reinstall_budget_follows_the_active_larger_model(capacity, monkeypatch, tmp_path):
+    import update_preflight
+    home = tmp_path / "home"
+    model_dir = home / "models"
+    model_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    model = model_dir / "Qwen3.8-27B-UD-Q4_K_M.gguf"
+    (agents / "ai.mcs.llamaserver.plist").write_text(
+        f"<string>-m</string><string>{model}</string>")
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    base = 6 * 1024 ** 3
+    cfg = {"runtime_mode": "standalone"}
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == base + 16_564_259_744
+    model.write_text("present")
+    assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == base
+    assert update_preflight.reinstall_disk_requirement(cfg, ["--no-llm"], install_sh) == base
+
+
+@pytest.mark.parametrize("free_margin,blocked", [(-1, True), (0, False)])
+def test_reinstall_budget_includes_homecare_backup_copy(capacity, monkeypatch, tmp_path, free_margin, blocked):
+    homecare = tmp_path / "synthetic-homecare.db"
+    homecare.write_bytes(b"homecare" * 113)
+    monkeypatch.setattr(local_backup, "HOMECARE_DB", str(homecare))
+    need = 6 * 1024 ** 3 + capacity.size + homecare.stat().st_size
+    capacity.free = need + free_margin
+    monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
+    monkeypatch.setattr(update_planning, "recorded_install_args", lambda: ["--no-llm"])
+    result = capacity.updater.plan("v1.0.1")
+    assert result["reinstall_disk"]["backup_reserve_bytes"] == capacity.size + homecare.stat().st_size
+    assert ("insufficient_disk" in result["blockers"]) is blocked
+
+
+def test_reinstall_budget_reuses_a_running_openai_compatible_model(monkeypatch, tmp_path):
+    import json
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return SimpleNamespace(read=lambda _limit: json.dumps(
+                {"data": [{"id": "synthetic-local-model"}]}).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", Connection)
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    assert update_preflight.reinstall_disk_requirement(
+        {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3

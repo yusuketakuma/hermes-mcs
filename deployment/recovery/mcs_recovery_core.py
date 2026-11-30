@@ -464,6 +464,11 @@ def _ensure_recovery_marker():
 
 def _report(result, detail, **extra):
     _check_recovery_root()
+    if result == "escalate" and detail.startswith(("reinstall_incomplete", "apply failed after merge")):
+        last = _last_report()
+        for key in ("recovery_action", "recovery_steps"):
+            if key not in extra and key in last:
+                extra[key] = last[key]
     with suppress(OSError):
         mcs_recovery_gateway._atomic_json(REPORT_PATH, dict({"result": result, "detail": detail,
                                         "at": time.time()}, **extra), ".rpt.")

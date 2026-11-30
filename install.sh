@@ -25,7 +25,7 @@
 #   --with-yomitoku           非商用OCR専用 Python 3.13 環境とモデルを導入。
 #                             OCRの利用開始は attachment_ocr の別途設定が必要です。
 #   --with-tailscale          Mac mini 以外の端末（スマホなど）から患者画面を使う場合に
-#                             Tailscale を導入。サインイン後に mcs setup remote で設定します。
+#                             Tailscale を導入。サインイン後に mcs setup accounts --local-staff で公開と職員アカウントを設定します。
 #   --no-brew                 基本ソフトの導入を省略（導入済みの場合）。
 #   --no-llm                  段階4（ローカル AI のモデルと常駐サーバー）を省略。
 #                             llama.cpp 本体は段階1で導入されます。別途 OpenAI 互換
@@ -965,6 +965,15 @@ $MODEL_SPECS
 EOF_MODEL_SPECS
     printf '%s\n' "$_mmb_total"
 }
+# Stage 4 never downloads the bundled model when Hermes owns the AI agent or
+# another OpenAI-compatible server already owns port 8080. Preflight budgets
+# and probes follow that same decision.
+llm_reused_without_model_fetch() {
+    [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] || return 1
+    if [ -f "$HERMES_LLAMA_PLIST" ]; then return 0; fi
+    if llm_serving && [ ! -f "$LLAMA_PLIST" ] && ! loaded ai.mcs.llamaserver; then return 0; fi
+    return 1
+}
 AGENTS_DIR="$HOME/Library/LaunchAgents"
 LLAMA_PLIST="$AGENTS_DIR/ai.mcs.llamaserver.plist"
 HERMES_LLAMA_PLIST="$AGENTS_DIR/ai.hermes.llamacpp.plist"
@@ -1346,7 +1355,9 @@ preflight() {
     # Binary KiB end to end: present files cost nothing and a .part only its
     # remainder, so a resumed or partial model is not charged twice.
     _need_kb=$((6 * 1024 * 1024))
-    if [ "$SKIP_LLM" -eq 0 ] && [ -z "$MODEL_SHA256_OVERRIDE" ]; then
+    _llm_reused=0
+    if llm_reused_without_model_fetch; then _llm_reused=1; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ -z "$MODEL_SHA256_OVERRIDE" ] && [ "$_llm_reused" -eq 0 ]; then
         # With a checksum override the runtime budgets per file instead of the
         # whole set (test/verification path); mirror that here.
         _need_kb=$((_need_kb + ($(model_missing_bytes) + 1023) / 1024))
@@ -1363,7 +1374,7 @@ preflight() {
     esac
     pf_net github.com https://github.com "$_need_clone"
     _need_hf=0
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present; then _need_hf=1; fi
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && [ "$_llm_reused" -eq 0 ] && ! model_files_present; then _need_hf=1; fi
     pf_net huggingface.co "$MODEL_URL" "$_need_hf"
 
     _venv_established=0
@@ -1585,7 +1596,8 @@ if [ -t 0 ] && [ -t 1 ]; then
     printf '  必要なソフト、通知連携、この Mac で動く AI、自動実行、復旧ツールを準備します。\n'
     printf '  指定した省略オプションは維持します。連携方式: %s\n' "$RUNTIME_MODE"
     printf '  初回はインターネット接続が必要です。\n'
-    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present; then
+    if [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ] && ! model_files_present \
+            && ! llm_reused_without_model_fetch; then
         printf '  AI の取得は%sで時間がかかります。\n' "$MODEL_SIZE_TEXT"
     fi
     printf '  準備後に、MCS のログイン情報と通知先を画面に沿って設定します。\n'

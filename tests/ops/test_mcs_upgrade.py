@@ -28,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 import time
 from pathlib import Path
 import uuid
@@ -710,7 +711,8 @@ def _plan_env(updater, monkeypatch, tmp_path, tag_errors, *, legacy=False,
         _git(repo, "add", ".")
         _git(repo, "commit", "-qm", "updater")
     _release(tmp_path / "remote-work", bare, "v1.2.0",
-             {"CHANGELOG.md": CHANGELOG})
+             {"CHANGELOG.md": CHANGELOG,
+              "install.sh": "#!/bin/sh\n# synthetic installer\n"})
     _git(repo, "fetch", "-q", "--tags")
     monkeypatch.setattr(mcs_util, 'load_config', lambda: cfg or {})
     monkeypatch.setattr(updater, "precheck_local", lambda c: [])
@@ -719,6 +721,8 @@ def _plan_env(updater, monkeypatch, tmp_path, tag_errors, *, legacy=False,
     monkeypatch.setattr(updater, "precheck_tag", lambda t: list(tag_errors))
     monkeypatch.setattr(update_execution, 'precheck_tag', updater.precheck_tag)
     monkeypatch.setattr(update_planning, 'precheck_tag', updater.precheck_tag)
+    monkeypatch.setattr(update_planning.shutil, 'disk_usage',
+                        lambda _path: SimpleNamespace(free=64 * 1024 ** 3))
     return repo
 
 

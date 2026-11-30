@@ -33,6 +33,7 @@ def _candidate_env(updater, monkeypatch, *, errors=()):
     entry = repo / "mcs/ops/mcs_update.py"
     entry.parent.mkdir(parents=True)
     entry.write_text("# synthetic installed updater\n")
+    (repo / "install.sh").write_text("#!/bin/sh\n# synthetic installer\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "synthetic base updater")
     base = _git(repo, "rev-parse", "HEAD").stdout.strip()

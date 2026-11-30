@@ -310,6 +310,8 @@ def test_historical_routes_classified_without_claiming_old_binary_execution(
 @pytest.mark.parametrize("path", PATHS, ids=_id)
 def test_current_plan_is_readonly_and_names_manual_or_host_prerequisites(
         tmp_path, monkeypatch, updater, path, install):
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("synthetic no LLM")))
     objects, source, config, _, _ = _world(tmp_path, monkeypatch, updater, path, install=install)
     before = (_sha(source), _sha(Path(updater.LEDGER)), config.read_bytes())
     result = updater.plan(objects.target)

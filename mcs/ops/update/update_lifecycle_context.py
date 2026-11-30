@@ -382,6 +382,9 @@ _PROVIDER_ROLLBACK_SOURCE_WITNESSES = frozenset({
     "d1c890c28b38d2c438251529b8f4be25f0301b7e5d13d5fc10cc69cbfd0436f9",
     # v1.1.0 2b3ecd02: identical split-settings reader/validator and provider models.
     "f24fcf80fb80afad4ad302fef3b76869c3238ec8143b535ee459e4276a601099",
+    # v1.3.3 release runtime source tree. The rollback verifier still requires
+    # the settings reader files to match exactly before accepting a witness.
+    "df1655bfc3f00be0da30a5ca8b3125efa16935c4bebd1379fb0d54d54320c028",  # v1.3.3
 })
 
 
@@ -616,6 +619,11 @@ _STAGING_KEYS = ("dev", "ino", "uid")
 def _report(result: str, detail: str, **extra) -> None:
     """Atomic report write — a torn report must never mislead a human
     checking `status` after a crash."""
+    if result == "escalate" and detail.startswith(("reinstall_incomplete", "apply failed after merge")):
+        last = _last_report()
+        for key in ("recovery_action", "recovery_steps"):
+            if key not in extra and key in last:
+                extra[key] = last[key]
     with suppress(OSError):
         atomic_write(REPORT_PATH,
                      lambda f: json.dump({"result": result,

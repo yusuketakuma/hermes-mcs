@@ -260,7 +260,7 @@ def _provider_migration_recovery_hold(*, allow_resume=False, expected_mode=None)
                 raise ValueError("runtime_mode_or_marker_changed")
     except Exception as exc:
         failure = (type(exc).__name__, str(exc)[:120])
-    if stopped and allow_resume:
+    if stopped and allow_resume and failure is None:
         return mode
     extra = {"writers_stopped": stopped}
     if failure is not None:

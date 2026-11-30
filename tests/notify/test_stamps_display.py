@@ -424,7 +424,7 @@ def test_thread_post_names_who_pressed(led, monkeypatch):
     def stamp():
         return next(ln for ln in body().split("\n") if ln.startswith("スタンプ "))
     # never walked yet: counts only, one line
-    assert stamp() == "スタンプ 👀2 · 09-21 23:12時点"
+    assert stamp() == "スタンプ 👀2 · 押した人 未取得 · 09-21 23:12時点"
     led.save_reaction_actors(100, [
         {"actor_id": OTHER, "reaction_type": "viewed", "name": "合成 一郎", "profession": "医師"},
         {"actor_id": 9, "reaction_type": "viewed", "name": "合成 花子"},

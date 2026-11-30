@@ -410,7 +410,7 @@ def _thread_context(db, card, msgs, stored, *, legacy_scope=False) -> str:
     return " · ".join(parts)
 
 
-def structured_block(db, mid, plain=False, request_first=False) -> dict | None:
+def structured_block(db, mid, plain=False, request_first=False, grouped=False) -> dict | None:
     """Per-message 📋 要約 block with dictionary details kept on demand.
 
     Raw medication facts use the shared extractor view. Artifact freshness and the
@@ -481,7 +481,7 @@ def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
     """📋 要約 of one post, or its visible empty state — a post with no
     usable extraction says whether it is still queued or exhausted its
     retries instead of silently showing nothing."""
-    block = structured_block(db, mid, plain=not label, request_first=request_first)
+    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True)
     if block and not label:
         # layout 2: the post line above already heads the summary
         block = dict(block, text=block["text"].removeprefix("📋 要約\n"))

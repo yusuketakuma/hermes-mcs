@@ -1,9 +1,11 @@
 """Plan bounded version changes from current release and settings evidence."""
 from __future__ import annotations
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+import local_backup  # noqa: E402
 import mcs_runtime  # noqa: E402
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
@@ -43,6 +45,7 @@ from update_preflight import (
     precheck_local,
     precheck_tag,
     recorded_install_args,
+    reinstall_disk_requirement,
 )
 from update_repository import (
     _current_version,
@@ -143,6 +146,22 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
                        else "external"))
     blockers, reinstall = decision["blockers"], decision["reinstall"]
     noop = cur_sha == target_sha
+    reinstall_disk = None
+    if reinstall and not noop:
+        install_sh = _git_out(["show", f"{tag}:install.sh"])
+        backup_reserve = 0
+        for path in (LEDGER, local_backup.HOMECARE_DB):
+            try:
+                backup_reserve += os.path.getsize(path)
+            except OSError:
+                pass
+        need = reinstall_disk_requirement(cfg, recorded_install_args(), install_sh,
+                                          backup_reserve=backup_reserve)
+        free = shutil.disk_usage(DATA).free
+        reinstall_disk = {"required_bytes": need, "free_bytes": free,
+                          "backup_reserve_bytes": backup_reserve}
+        if free < need:
+            blockers.append("insufficient_disk")
     bridge_needed = False
     if not noop:
         # The same refusal apply makes before writers stop (IA-110): report it here.
@@ -165,7 +184,8 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         migration_status = "unverified"
         blockers.append("settings_migration_unverified")
     route = decision["route"]
-    if {"provider_settings_unverified", "provider_update_bridge_required"} & set(blockers):
+    if "insufficient_disk" in blockers \
+            or {"provider_settings_unverified", "provider_update_bridge_required"} & set(blockers):
         route = "blocked"
     if noop and migration_status == "required" and not blockers:
         if reinstall:
@@ -196,6 +216,7 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         "restarts": restarts,
         "recovery_tool_changed": recovery_changed,
         "install_args": recorded_install_args(),
+        **({"reinstall_disk": reinstall_disk} if reinstall_disk else {}),
         "settings_migration": migration_status,
         "provider_settings_migration": ("unverified" if "provider_settings_unverified" in blockers else
                                         "required" if bridge_needed else "none"),

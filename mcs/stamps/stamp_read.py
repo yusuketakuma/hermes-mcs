@@ -42,7 +42,13 @@ def reaction_actor_targets(db, limit=4, *, now=None):
                                       '$.count')>0)
                  ELSE json_extract(md.content,'$.reactions.observed_at')>f.complete_at
                    OR f.complete_at<=? END)
-          ORDER BY COALESCE(f.complete_at,0),m.message_id LIMIT ?
+          ORDER BY CASE WHEN f.complete_at IS NOT NULL
+                        AND NOT json_extract(md.content,'$.reactions.observed_at')>f.complete_at
+                        THEN 1 ELSE 0 END,
+                   CASE WHEN f.complete_at IS NULL
+                           OR json_extract(md.content,'$.reactions.observed_at')>f.complete_at
+                        THEN json_extract(md.content,'$.reactions.observed_at') END DESC,
+                   f.complete_at,m.message_id DESC LIMIT ?
         """, (now, now, now - 7*86400, now - METADATA_SHADOW_BACKOFF_S,
           now - REACTION_ACTORS_TTL_S, limit)).fetchall()
 

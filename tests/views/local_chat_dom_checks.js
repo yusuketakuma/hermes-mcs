@@ -794,5 +794,24 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成一の患者/);
 }
 
-async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
+function checkPostSummaryFrame() {
+  // The summary is a collapsible block between body and footer; the fixed
+  // surrounding frame carries sender, original text, stamps, and state chips.
+  const row = {message_id: 10, sender_name: "合成 看護師", profession: "看護師", organization: "合成事業所", posted_at_ts: 1759270800, body_text: "合成本文", body_state: "full", body_complete: true, summary_lines: ["合成要約A", "合成要約B"], summary_state: "done", summary_state_label: "要約済", stamp_line: "スタンプ 👍1"};
+  const node = vm.runInContext("post", sandbox)(row, false);
+  const contentBox = find(node, child => child.className === "post-content");
+  const summary = find(contentBox, child => child.className === "post-summary");
+  const footer = find(contentBox, child => child.className === "post-footer");
+  assert.equal(contentBox.children[0].className, "post-heading");
+  assert.match(content(contentBox.children[0]), /合成 看護師/);
+  assert.equal(content(contentBox.children[1]), "合成本文");
+  assert.equal(summary.tagName, "details");
+  assert.deepEqual(summary.children.map(child => [child.tagName, child.textContent]), [["summary", "記録の要約"], ["p", "合成要約A"], ["p", "合成要約B"]]);
+  assert.ok(contentBox.children.indexOf(summary) > 0);
+  assert.ok(contentBox.children.indexOf(summary) < contentBox.children.indexOf(footer));
+  assert.match(content(footer), /要約済/);
+  assert.match(content(footer), /スタンプ 👍1/);
+}
+
+async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

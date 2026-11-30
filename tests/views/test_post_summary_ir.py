@@ -1,0 +1,296 @@
+"""Synthetic contracts for the grouped post-summary IR."""
+import json
+
+import ledger
+import post_summary
+import structured_view
+from inference_version import CURRENT_VERSION, VERSION_KEY
+
+
+def test_grouped_ir_preserves_axes_and_omits_empty_groups():
+    body = '看護師へ血圧が160を超えるようなら連絡。体温は37.1℃。アムロジピンを中止。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'summary': '根拠範囲のない自由文',
+        'points': ['同じく自由文'],
+        'requests': [{'to': '看護師', 'action': '連絡', 'condition': '血圧が160を超えるようなら'}],
+        'vitals': {'bt': 37.1},
+        'meds': [{'name': 'アムロジピン', 'action': 'stop', 'evidence': 'アムロジピンを中止'}],
+    }, body=body, legacy_lines=['legacy'])
+    assert [group.label for group in frame.groups] == ['依頼・指示', 'バイタル・測定', '薬剤']
+    request = frame.groups[0].rows[0]
+    assert request.fields['condition'] == '血圧が160を超えるようなら'
+    assert request.evidence_refs[0].quote == '連絡'
+    vital = frame.groups[1].rows[0]
+    assert vital.fields['value'] == 37.1 and vital.fields['unit'] == '℃'
+    med = frame.groups[2].rows[0]
+    assert med.state['status'] == 'stop' and med.fields['action'] == 'stop'
+    rendered = post_summary.render_post_summary(frame)
+    assert rendered[0].startswith('依頼・指示: 看護師へ連絡(条件:血圧が160を超えるようなら)')
+    assert '根拠範囲のない自由文' not in '\n'.join(rendered)
+    assert '同じく自由文' not in '\n'.join(rendered)
+
+
+def test_free_text_only_extraction_falls_back_to_legacy_summary():
+    frame = post_summary.post_summary_from_documents({}, {'summary': '自由文', 'points': ['要点']},
+                                                     body='合成', legacy_lines=['自由文', '要点: 要点'])
+    assert not frame.fits and frame.groups == ()
+    assert post_summary.render_post_summary(frame) == ['自由文', '要点: 要点']
+
+
+def test_frame_json_is_stable_and_machine_readable():
+    frame = post_summary.post_summary_from_documents({}, {
+        'requests': [{'to': '医師', 'action': '確認'}]}, body='確認', legacy_lines=[])
+    data = json.loads(post_summary.frame_json(frame))
+    row = data['groups'][0]['rows'][0]
+    assert set(row) >= {'id', 'domain', 'kind', 'fields', 'subject', 'time', 'state',
+                        'attribution', 'evidence_refs', 'priority'}
+
+
+def test_grouped_render_falls_back_when_the_shared_budget_does_not_fit():
+    frame = post_summary.post_summary_from_documents({}, {
+        'vitals': {'bt': 37.1}}, body='体温は37.1℃', legacy_lines=['legacy'])
+    assert post_summary.render_post_summary(frame, max_chars=5) == ['legacy']
+    assert post_summary.render_post_summary(frame, max_bytes=5) == ['legacy']
+
+
+def test_ir_preserves_subject_planning_kind_and_source_evidence():
+    body = 'CRP 0.4mg/dL。アムロジピン増量予定。ケアマネは明日訪問予定。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 0.4, 'unit': 'mg/dL', 'subject': 'family', 'evidence': 'CRP 0.4mg/dL'}],
+        'meds': [{'name': 'アムロジピン', 'action': 'increase', 'status': 'planned'}],
+        'requests': [{'kind': 'self_plan', 'from': 'ケアマネ', 'action': '明日訪問',
+                      'evidence': 'ケアマネは明日訪問予定'}],
+    }, body=body)
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert 'CRP 0.4mg/dL（未確認）(対象:家族)' in text
+    assert 'アムロジピン[増量][予定]' in text
+    assert '予定:ケアマネ→明日訪問' in text
+    request = frame.groups[0].rows[0]
+    assert request.evidence_refs[0].quote == 'ケアマネは明日訪問予定'
+
+
+def test_lab_subject_heading_marks_the_row_family_and_unverified():
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 0.4, 'unit': 'mg/dL', 'evidence': 'CRP 0.4mg/dL'}]},
+        body='家族の検査。CRP 0.4mg/dL。')
+    row = frame.groups[0].rows[0]
+    assert row.subject == 'family' and row.state['verification'] == 'candidate'
+
+
+def test_selected_empty_facts_do_not_restore_rule_vitals_or_events():
+    frame = post_summary.post_summary_from_documents(
+        {'vitals': {'bt': 37.1}, 'events': ['fall']}, {'vitals': {}, 'events': []},
+        body='体温37.1 転倒', selected_facts=True)
+    assert frame.groups == ()
+
+
+def test_normalized_evidence_quote_is_the_verbatim_body_slice():
+    frame = post_summary.post_summary_from_documents({}, {'vitals': {'bt': 37.1}},
+                                                     body='体温は３７．１℃')
+    row = frame.groups[0].rows[0]
+    assert row.evidence_refs[0].quote == '３７．１'
+
+
+def test_default_structured_summary_is_unchanged_when_ir_exists(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','体温は37.1℃')")
+        content = {'vitals': {'bt': 37.1}}
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        legacy = structured_view.structured_lines(store.db, 1)
+        frame = post_summary.build_post_summary(store.db, 1, legacy_lines=legacy)
+        assert legacy == ['バイタル: BT 37.1']
+        assert post_summary.render_post_summary(frame) == ['バイタル・測定: 体温 37.1℃']
+        assert structured_view.structured_lines(store.db, 1, grouped=True) == ['バイタル・測定: 体温 37.1℃']
+    finally:
+        store.close()
+
+
+def test_grouped_rows_preserve_dose_uncertainty_prn_symptom_resolution_and_lab_time():
+    body = 'アムロジピン錠5mgを必要時。発熱は消失。昨日CRP 5.2mg/dL高値。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'meds': [{'name': 'アムロジピン錠5mg', 'dose': '5mg', 'prn': True,
+                  'evidence': 'アムロジピン錠5mgを必要時'}],
+        'symptoms': [{'text': '発熱', 'status': 'resolved', 'evidence': '発熱は消失'}],
+        'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'flag': 'high',
+                  'measured_on': '昨日', 'status': 'past', 'evidence': '昨日CRP 5.2mg/dL高値'}],
+    }, body=body)
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert 'アムロジピン錠5mg（用量要確認: 5mg）（頓服）' in text
+    assert '発熱(消失)' in text
+    assert 'CRP 5.2mg/dL(高)(測定時期:昨日)(過去の報告)' in text
+
+
+def test_canonical_findings_preserve_polarity_certainty_time_and_evidence():
+    frame = post_summary.post_summary_from_documents({}, {
+        'canonical_facts': [{
+            'fact_id': 'f1', 'kind': 'other_observation', 'statement': '胸痛',
+            'polarity': 'negated', 'epistemic': 'reported', 'event_time': '昨夜',
+            'evidence_quote': '胸痛はない'}]}, body='胸痛はない。')
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '所見｜（極性:negated、確度:reported、時点:昨夜）胸痛（根拠:胸痛はない）' in text
+
+
+def test_grouped_structured_summary_preserves_free_text_above_detail_rows(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','体温は37.1℃')")
+        content = {'summary': '自由文概要', 'points': ['自由文要点'], 'vitals': {'bt': 37.1}}
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        assert structured_view.structured_lines(store.db, 1, grouped=True) == [
+            '自由文概要', '要点: 自由文要点', 'バイタル・測定: 体温 37.1℃']
+    finally:
+        store.close()
+
+
+def test_rule_medication_fallback_keeps_dose_and_report_time_is_not_measurement_time():
+    frame = post_summary.post_summary_from_documents(
+        {'medications': [{'name': '合成薬エス錠5mg', 'dose': '1錠'}]}, {},
+        body='合成薬エス錠5mgを1錠服用。')
+    assert '合成薬エス錠5mg 1錠' in '\n'.join(post_summary.render_post_summary(frame))
+
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'measured_on': '本日',
+                  'evidence': '昨日採血。本日報告。CRP 5.2mg/dL。'}]},
+        body='昨日採血。本日報告。CRP 5.2mg/dL。')
+    assert '測定時期' not in '\n'.join(post_summary.render_post_summary(frame))
+
+
+def test_grouped_summary_does_not_repeat_the_legacy_event_category(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','転倒しました。')")
+        content = {'events': ['fall']}
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        lines = structured_view.structured_lines(store.db, 1, grouped=True)
+        assert '状態変化: 転倒' in lines
+        assert not any(line.startswith('区分:') for line in lines)
+    finally:
+        store.close()
+
+
+def test_event_records_preserve_workflow_time_actor_subject_and_polarity():
+    body = '6月1日から訪問看護を開始。7月1日の退院前カンファレンスは中止。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'event_records': [
+            {'kind': 'visit', 'subject': 'patient', 'status': 'current', 'negated': False,
+             'evidence': '6月1日から訪問看護を開始。', 'span': {'start': 0, 'end': 16},
+             'date_text': '6月1日', 'actor': '訪問看護',
+             'care_detail': {'event_type': 'intervention_start', 'workflow_status': 'done',
+                              'date_text': '6月1日', 'service_actor': '訪問看護'}},
+            {'kind': 'other', 'subject': 'patient', 'status': 'planned', 'negated': True,
+             'evidence': '7月1日の退院前カンファレンスは中止。', 'span': {'start': 16, 'end': 38},
+             'care_detail': {'event_type': 'pre_discharge_conference', 'workflow_status': 'cancelled',
+                              'date_text': '7月1日', 'service_actor': '病院'}},
+        ]}, body=body)
+    rows = [row for group in frame.groups for row in group.rows if row.kind == 'event_record']
+    assert rows[0].subject == 'patient'
+    assert rows[0].state == {'status': 'current', 'negated': False, 'condition': None,
+                             'verification': 'confirmed'}
+    assert rows[0].evidence_refs[0].start == 0
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '訪問(介入開始)[実施済み](6月1日)(訪問看護)' in text
+    assert 'その他(退院前カンファレンス)[取消](7月1日)' in text
+
+
+def test_patient_context_rows_use_verified_evidence_details_subject_time_and_negation():
+    body = 'ペニシリンアレルギーはない。昼食は半分程度。食形態は刻み食。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'patient_context': [
+            {'category': 'allergies', 'text': 'ペニシリンアレルギー', 'subject': 'patient',
+             'evidence': 'ペニシリンアレルギーはない。'},
+            {'category': 'nutrition', 'text': '昼食は半分程度。食形態は刻み食。', 'subject': 'patient',
+             'evidence': '昼食は半分程度。食形態は刻み食。',
+             'details': [{'key': 'food_texture', 'value': '刻み食', 'evidence': '食形態は刻み食。'}]},
+        ]}, body=body)
+    rows = [row for group in frame.groups for row in group.rows if row.kind == 'patient_context']
+    by_category = {row.fields['category']: row for row in rows}
+    assert by_category['allergies'].domain == 'diagnosis_history_allergy'
+    assert by_category['allergies'].state['negated'] is True
+    assert by_category['allergies'].state['verification'] == 'confirmed'
+    assert by_category['nutrition'].domain == 'nutrition_hydration_swallowing_oral'
+    assert by_category['nutrition'].evidence_refs[0].quote == '昼食は半分程度。食形態は刻み食。'
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert 'ペニシリンアレルギーはない。' in text
+    assert '昼食は半分程度。食形態は刻み食。（食形態:刻み食）' in text
+
+
+def test_reported_lab_date_without_sampling_date_is_not_measurement_time():
+    frame = post_summary.post_summary_from_documents({}, {
+        'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'measured_on': '11月29日',
+                  'evidence': '11月29日に報告された採血結果。CRP 5.2mg/dL。'}]},
+        body='11月29日に報告された採血結果。CRP 5.2mg/dL。')
+    assert '測定時期' not in '\n'.join(post_summary.render_post_summary(frame))
+
+
+
+def test_medication_fields_preserve_form_timing_days_and_period():
+    body = '合成薬A 5mg錠剤を朝食後に7日分、7日間服用。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'meds': [{'name': '合成薬A', 'dose': '5mg', 'action': 'start', 'status': 'planned',
+                  'subject': 'patient', 'form': '錠剤', 'timing': '朝食後', 'days': '7日分',
+                  'period': '7日間', 'evidence': '合成薬A 5mg錠剤を朝食後に7日分、7日間服用。'}]}, body=body)
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '錠剤' in text and '朝食後' in text and '7日分' in text and '7日間' in text
+
+
+def test_sender_attribution_and_duplicate_detail_evidence_are_normalized():
+    body = '家族からの連絡。昨夜は4時間程度眠れたそうです。食形態は刻み食。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'patient_context': [
+            {'category': 'living', 'text': '昨夜は4時間程度眠れたそうです。', 'subject': 'patient',
+             'evidence': '昨夜は4時間程度眠れたそうです。'},
+            {'category': 'nutrition', 'text': '食形態は刻み食。', 'subject': 'patient',
+             'evidence': '食形態は刻み食。',
+             'details': [{'key': 'food_texture', 'value': '刻み食', 'evidence': '食形態は刻み食。'}]},
+        ]}, body=body, sender='訪問看護師')
+    rows = [row for group in frame.groups for row in group.rows if row.kind == 'patient_context']
+    living = next(row for row in rows if row.fields['category'] == 'living')
+    nutrition = next(row for row in rows if row.fields['category'] == 'nutrition')
+    assert living.attribution == {'directness': 'hearsay', 'observer': '訪問看護師', 'instructor': None}
+    assert nutrition.attribution['directness'] == 'direct'
+    assert len(nutrition.evidence_refs) == 1
+
+
+def test_cancelled_event_followup_and_family_medication_management_are_not_misstated():
+    body = '本人は明日の入院を中止しました。家族が本人の服薬を管理しています。残薬は来週看護師が再確認。'
+    frame = post_summary.post_summary_from_documents({}, {
+        'event_records': [{'kind': 'admission', 'subject': 'patient', 'status': 'planned', 'negated': True,
+                           'evidence': '本人は明日の入院を中止しました。'}],
+        'patient_context': [
+            {'category': 'medication_management', 'text': '家族が本人の服薬を管理しています。', 'subject': 'patient',
+             'evidence': '家族が本人の服薬を管理しています。'},
+            {'category': 'followup', 'text': '残薬は来週看護師が再確認。', 'subject': 'patient',
+             'evidence': '残薬は来週看護師が再確認。',
+             'details': [{'key': 'assignee', 'value': '看護師', 'evidence': '残薬は来週看護師が再確認。'},
+                         {'key': 'due_text', 'value': '来週', 'evidence': '残薬は来週看護師が再確認。'}]},
+        ]}, body=body)
+    rows = [row for group in frame.groups for row in group.rows]
+    med = next(row for row in rows if row.fields.get('category') == 'medication_management')
+    assert med.subject == 'patient'
+    assert med.state['verification'] == 'confirmed'
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '入院(取消)' in text
+    assert '残薬は来週看護師が再確認。（確認担当:看護師、確認期限:来週）' in text
+
+
+def test_event_record_keeps_validated_span_and_media_ref_is_not_dropped():
+    body = '本人:入院。\n家族:入院。\n写真を添付します。'
+    frame = post_summary.post_summary_from_documents(
+        {'events': ['media_ref']},
+        {'event_records': [{'kind': 'admission', 'subject': 'patient', 'status': 'current', 'negated': False,
+                            'evidence': '入院。', 'span': {'start': 3, 'end': 6}}]},
+        body=body, selected_facts=True)
+    rows = [row for group in frame.groups for row in group.rows]
+    record = next(row for row in rows if row.kind == 'event_record')
+    assert (record.evidence_refs[0].start, record.evidence_refs[0].end) == (3, 6)
+    assert any(row.fields.get('event') == 'media_ref' for row in rows)

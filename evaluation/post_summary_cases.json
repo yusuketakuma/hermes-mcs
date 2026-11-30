@@ -1,0 +1,1405 @@
+{
+  "schema": "post-summary-gold-v1",
+  "notes": "完全合成の投稿要約gold。実投稿・匿名化実データを含まない。",
+  "cases": [
+    {
+      "id": "ps-request-conditional",
+      "body": "訪問看護師です。38.0℃以上なら薬剤師へ連絡してください。本日の体温は37.1℃です。",
+      "note": "依頼の条件を切り離さない最小例",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "request_instruction_progress",
+          "kind": "instruction",
+          "fields": {
+            "action": "薬剤師へ連絡",
+            "recipient": "薬剤師"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": "38.0℃以上なら"
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": "訪問看護師"
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "38.0℃以上なら薬剤師へ連絡してください",
+              "start": 8,
+              "end": 29
+            }
+          ],
+          "priority": 90,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "vitals_measurement_labs",
+          "kind": "measurement",
+          "fields": {
+            "name": "体温",
+            "value": "37.1",
+            "unit": "℃"
+          },
+          "subject": "patient",
+          "time": "本日",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "本日の体温は37.1℃です",
+              "start": 30,
+              "end": 43
+            }
+          ],
+          "priority": 80,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-vitals-measurement",
+      "body": "訪問看護報告（合成）。朝食前の血糖値は112mg/dLでした。",
+      "note": "値・単位・条件を持つ測定",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "vitals_measurement_labs",
+          "kind": "measurement",
+          "fields": {
+            "name": "血糖値",
+            "value": "112",
+            "unit": "mg/dL",
+            "timing": "朝食前"
+          },
+          "subject": "patient",
+          "time": "朝食前",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "朝食前の血糖値は112mg/dLでした",
+              "start": 11,
+              "end": 30
+            }
+          ],
+          "priority": 80,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-symptom-course",
+      "body": "リハビリ担当です。右膝の疼痛は昨日より軽減し、歩行時のみ痛みがあります。",
+      "note": "症状の経過と条件",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "symptom_condition_pain",
+          "kind": "pain_course",
+          "fields": {
+            "symptom": "右膝の疼痛",
+            "course": "軽減",
+            "condition": "歩行時"
+          },
+          "subject": "patient",
+          "time": "昨日",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": "歩行時"
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "リハビリ担当",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "右膝の疼痛は昨日より軽減し、歩行時のみ痛みがあります",
+              "start": 9,
+              "end": 35
+            }
+          ],
+          "priority": 70,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-diagnosis-allergy-negated",
+      "body": "クリニック連絡（合成）。ペニシリンアレルギーはありません。COPDの既往があります。",
+      "note": "否定されたアレルギーと既往を区別する",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "diagnosis_history_allergy",
+          "kind": "allergy",
+          "fields": {
+            "substance": "ペニシリン"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": true,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "クリニック",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "ペニシリンアレルギーはありません",
+              "start": 12,
+              "end": 28
+            }
+          ],
+          "priority": 95,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "diagnosis_history_allergy",
+          "kind": "history",
+          "fields": {
+            "diagnosis": "COPD"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "past",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "クリニック",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "COPDの既往があります",
+              "start": 29,
+              "end": 41
+            }
+          ],
+          "priority": 70,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-adl-iadl-rehab",
+      "body": "ケアマネ調整メモ（合成）。移乗は一部介助で、屋内歩行は見守りです。",
+      "note": "ADLの自立度",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "adl_iadl_rehabilitation",
+          "kind": "adl_level",
+          "fields": {
+            "activity": "移乗",
+            "level": "一部介助"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "ケアマネジャー",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "移乗は一部介助で",
+              "start": 13,
+              "end": 21
+            }
+          ],
+          "priority": 60,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "adl_iadl_rehabilitation",
+          "kind": "adl_level",
+          "fields": {
+            "activity": "屋内歩行",
+            "level": "見守り"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "ケアマネジャー",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "屋内歩行は見守りです",
+              "start": 22,
+              "end": 32
+            }
+          ],
+          "priority": 60,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": false
+        }
+      ]
+    },
+    {
+      "id": "ps-nutrition-swallowing",
+      "body": "訪問介護記録（合成）。昼食は半量摂取し、水分にはとろみを付けています。",
+      "note": "食事量と嚥下対策",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "nutrition_hydration_swallowing_oral",
+          "kind": "meal_intake",
+          "fields": {
+            "meal": "昼食",
+            "amount": "半量"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問介護員",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "昼食は半量摂取し",
+              "start": 11,
+              "end": 19
+            }
+          ],
+          "priority": 60,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "nutrition_hydration_swallowing_oral",
+          "kind": "swallowing_support",
+          "fields": {
+            "item": "水分",
+            "support": "とろみ"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問介護員",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "水分にはとろみを付けています",
+              "start": 20,
+              "end": 34
+            }
+          ],
+          "priority": 75,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-excretion",
+      "body": "訪問看護師です。本日の排尿は確認でき、排便は昨日ありました。",
+      "note": "排泄の観測日",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "excretion",
+          "kind": "urination",
+          "fields": {
+            "observed": "確認でき"
+          },
+          "subject": "patient",
+          "time": "本日",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "本日の排尿は確認でき",
+              "start": 8,
+              "end": 18
+            }
+          ],
+          "priority": 50,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": false
+        },
+        {
+          "id": "c2",
+          "domain": "excretion",
+          "kind": "defecation",
+          "fields": {
+            "observed": "あり"
+          },
+          "subject": "patient",
+          "time": "昨日",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "排便は昨日ありました",
+              "start": 19,
+              "end": 29
+            }
+          ],
+          "priority": 50,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-sleep-cognition-communication",
+      "body": "家族からの連絡（合成）。昨夜は4時間程度眠れたそうです。昼間は穏やかに会話できています。",
+      "note": "睡眠と意思疎通、家族伝聞",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "sleep_cognition_psychological_communication",
+          "kind": "sleep_duration",
+          "fields": {
+            "duration": "4時間程度"
+          },
+          "subject": "patient",
+          "time": "昨夜",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "hearsay",
+            "observer": "家族",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "昨夜は4時間程度眠れたそうです",
+              "start": 12,
+              "end": 27
+            }
+          ],
+          "priority": 60,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "sleep_cognition_psychological_communication",
+          "kind": "communication",
+          "fields": {
+            "state": "穏やかに会話できる"
+          },
+          "subject": "patient",
+          "time": "昼間",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "hearsay",
+            "observer": "家族",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "昼間は穏やかに会話できています",
+              "start": 28,
+              "end": 43
+            }
+          ],
+          "priority": 45,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": false
+        }
+      ]
+    },
+    {
+      "id": "ps-skin-wound-accident",
+      "body": "訪問看護師です。転倒後に左前腕へ5cmの皮下血腫があります。出血はありません。",
+      "note": "事故後の皮膚所見と否定",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "skin_wound_accident",
+          "kind": "wound",
+          "fields": {
+            "finding": "皮下血腫",
+            "site": "左前腕",
+            "size": "5cm",
+            "cause": "転倒後"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "転倒後に左前腕へ5cmの皮下血腫があります",
+              "start": 8,
+              "end": 29
+            }
+          ],
+          "priority": 90,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "skin_wound_accident",
+          "kind": "bleeding",
+          "fields": {
+            "finding": "出血"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": true,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "出血はありません",
+              "start": 30,
+              "end": 38
+            }
+          ],
+          "priority": 90,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-device-procedure",
+      "body": "在宅医療連携（合成）。酸素は鼻カニュラで1L/minを使用中です。吸引は必要時だけ実施します。",
+      "note": "医療機器と条件付き処置",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "medical_device_procedure",
+          "kind": "oxygen",
+          "fields": {
+            "device": "鼻カニュラ",
+            "flow": "1L/min"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "在宅医療連携",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "酸素は鼻カニュラで1L/minを使用中です",
+              "start": 11,
+              "end": 32
+            }
+          ],
+          "priority": 85,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "medical_device_procedure",
+          "kind": "procedure",
+          "fields": {
+            "procedure": "吸引"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "conditional",
+            "negated": false,
+            "condition": "必要時"
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "在宅医療連携",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "吸引は必要時だけ実施します",
+              "start": 33,
+              "end": 46
+            }
+          ],
+          "priority": 85,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-medication-change",
+      "body": "薬剤師です。合成降圧薬Aは本日から中止し、合成降圧薬B 5mgを朝食後に開始してください。",
+      "note": "薬剤の旧→新と用法",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "medication_adherence_adverse_effect",
+          "kind": "stop",
+          "fields": {
+            "drug": "合成降圧薬A"
+          },
+          "subject": "patient",
+          "time": "本日",
+          "state": {
+            "status": "planned",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "薬剤師",
+            "instructor": "薬剤師"
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "合成降圧薬Aは本日から中止し",
+              "start": 6,
+              "end": 20
+            }
+          ],
+          "priority": 95,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "medication_adherence_adverse_effect",
+          "kind": "start",
+          "fields": {
+            "drug": "合成降圧薬B",
+            "dose": "5mg",
+            "timing": "朝食後"
+          },
+          "subject": "patient",
+          "time": "本日",
+          "state": {
+            "status": "planned",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "薬剤師",
+            "instructor": "薬剤師"
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "合成降圧薬B 5mgを朝食後に開始してください",
+              "start": 21,
+              "end": 44
+            }
+          ],
+          "priority": 95,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-service-care-plan",
+      "body": "ケアマネジャーです。週1回の訪問入浴を継続し、介護計画では独居時間の見守り強化を維持します。",
+      "note": "サービス差分とケアプラン",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "care_service_plan",
+          "kind": "service_continued",
+          "fields": {
+            "service": "訪問入浴",
+            "frequency": "週1回"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "ケアマネジャー",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "週1回の訪問入浴を継続し",
+              "start": 10,
+              "end": 22
+            }
+          ],
+          "priority": 60,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "care_service_plan",
+          "kind": "care_plan",
+          "fields": {
+            "goal": "独居時間の見守り強化",
+            "action": "維持"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "ケアマネジャー",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "介護計画では独居時間の見守り強化を維持します",
+              "start": 23,
+              "end": 45
+            }
+          ],
+          "priority": 65,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-appointment-transition",
+      "body": "クリニック受付（合成）。次回外来は6月10日10時です。退院後の初回受診になります。",
+      "note": "予定と移行",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "appointment_schedule_transition",
+          "kind": "appointment",
+          "fields": {
+            "service": "外来",
+            "datetime": "6月10日10時"
+          },
+          "subject": "patient",
+          "time": "6月10日10時",
+          "state": {
+            "status": "planned",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "クリニック受付",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "次回外来は6月10日10時です",
+              "start": 12,
+              "end": 27
+            }
+          ],
+          "priority": 70,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "appointment_schedule_transition",
+          "kind": "transition",
+          "fields": {
+            "transition": "退院後の初回受診"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "planned",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "クリニック受付",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "退院後の初回受診になります",
+              "start": 28,
+              "end": 41
+            }
+          ],
+          "priority": 65,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-life-family-contact-document",
+      "body": "長女です。父は一人で買い物に行きたいと話しています。急変時は長女へ連絡してください。同意書は後日持参します。",
+      "note": "生活・意向・家族連絡・書類",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "life_family_intention_contact_document",
+          "kind": "preference",
+          "fields": {
+            "preference": "一人で買い物に行きたい"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "hearsay",
+            "observer": "長女",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "父は一人で買い物に行きたいと話しています",
+              "start": 5,
+              "end": 25
+            }
+          ],
+          "priority": 55,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "life_family_intention_contact_document",
+          "kind": "emergency_contact",
+          "fields": {
+            "contact": "長女"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": "急変時"
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "長女",
+            "instructor": "長女"
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "急変時は長女へ連絡してください",
+              "start": 26,
+              "end": 41
+            }
+          ],
+          "priority": 90,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c3",
+          "domain": "life_family_intention_contact_document",
+          "kind": "document",
+          "fields": {
+            "document": "同意書",
+            "action": "持参"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "planned",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "長女",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "同意書は後日持参します",
+              "start": 42,
+              "end": 53
+            }
+          ],
+          "priority": 45,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": false
+        }
+      ]
+    },
+    {
+      "id": "ps-unclassified-provenance",
+      "body": "家族が持参した合成メモには「前回の連絡」とだけ書かれています。出典は家族持参メモです。",
+      "note": "表示せず出典だけ追う未分類行",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "unclassified_provenance",
+          "kind": "provenance",
+          "fields": {
+            "source": "家族持参メモ"
+          },
+          "subject": "document",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "hearsay",
+            "observer": "家族",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "出典は家族持参メモです",
+              "start": 31,
+              "end": 42
+            }
+          ],
+          "priority": 10,
+          "surfaces": [
+            "provenance"
+          ],
+          "safety_critical": false
+        }
+      ]
+    },
+    {
+      "id": "ps-pair-family-hearsay-vital",
+      "body": "長女から聞いた話では、今朝の血圧は128/76mmHgだったそうです。",
+      "note": "家族伝聞でも発信者メタだけで確度を変えない",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "vitals_measurement_labs",
+          "kind": "blood_pressure",
+          "fields": {
+            "systolic": "128",
+            "diastolic": "76",
+            "unit": "mmHg"
+          },
+          "subject": "patient",
+          "time": "今朝",
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "hearsay",
+            "observer": "長女",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "今朝の血圧は128/76mmHgだったそうです",
+              "start": 11,
+              "end": 34
+            }
+          ],
+          "priority": 80,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-pair-request-and-decision",
+      "body": "医師指示（合成）。息苦しさが増したら受診してください。明日の訪問看護は継続が決まりました。",
+      "note": "依頼と決定を区別する",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "request_instruction_progress",
+          "kind": "instruction",
+          "fields": {
+            "action": "受診"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "conditional",
+            "negated": false,
+            "condition": "息苦しさが増したら"
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "医師",
+            "instructor": "医師"
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "息苦しさが増したら受診してください",
+              "start": 9,
+              "end": 26
+            }
+          ],
+          "priority": 95,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "request_instruction_progress",
+          "kind": "progress",
+          "fields": {
+            "service": "訪問看護",
+            "decision": "継続"
+          },
+          "subject": "patient",
+          "time": "明日",
+          "state": {
+            "status": "planned",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "医師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "明日の訪問看護は継続が決まりました",
+              "start": 27,
+              "end": 44
+            }
+          ],
+          "priority": 70,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-pair-service-completed-and-planned",
+      "body": "ケアマネ調整（合成）。本日の訪問入浴は実施済みです。次回は6月12日を予定しています。",
+      "note": "完了と予定を区別する",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "care_service_plan",
+          "kind": "service_completed",
+          "fields": {
+            "service": "訪問入浴"
+          },
+          "subject": "patient",
+          "time": "本日",
+          "state": {
+            "status": "completed",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "ケアマネジャー",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "本日の訪問入浴は実施済みです",
+              "start": 11,
+              "end": 25
+            }
+          ],
+          "priority": 65,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "care_service_plan",
+          "kind": "service_planned",
+          "fields": {
+            "service": "訪問入浴",
+            "date": "6月12日"
+          },
+          "subject": "patient",
+          "time": "6月12日",
+          "state": {
+            "status": "planned",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "ケアマネジャー",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "次回は6月12日を予定しています",
+              "start": 26,
+              "end": 42
+            }
+          ],
+          "priority": 65,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-pair-negated-and-unobtained",
+      "body": "訪問看護師です。胸痛はありません。呼吸困難の有無は確認できていません。",
+      "note": "否定と未取得を区別する（未取得は表示しない）",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "symptom_condition_pain",
+          "kind": "chest_pain",
+          "fields": {
+            "symptom": "胸痛"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": true,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "訪問看護師",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "胸痛はありません",
+              "start": 8,
+              "end": 16
+            }
+          ],
+          "priority": 95,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-pair-appointment-cancelled",
+      "body": "クリニック受付（合成）。6月15日の外来予約は取消しになりました。代替日は未定です。",
+      "note": "予定の取消しを完了扱いしない",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "appointment_schedule_transition",
+          "kind": "appointment_cancelled",
+          "fields": {
+            "service": "外来",
+            "date": "6月15日"
+          },
+          "subject": "patient",
+          "time": "6月15日",
+          "state": {
+            "status": "cancelled",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": "クリニック受付",
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "6月15日の外来予約は取消しになりました",
+              "start": 12,
+              "end": 32
+            }
+          ],
+          "priority": 75,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    },
+    {
+      "id": "ps-pair-other-person-measurement",
+      "body": "家族世話の記録（合成）。息子さんの血圧は150/90mmHgでした。本人の血圧は122/70mmHgでした。",
+      "note": "別人の測定値を患者へ移さない",
+      "claims": [
+        {
+          "id": "c1",
+          "domain": "vitals_measurement_labs",
+          "kind": "blood_pressure",
+          "fields": {
+            "systolic": "150",
+            "diastolic": "90",
+            "unit": "mmHg"
+          },
+          "subject": "family",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": null,
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "息子さんの血圧は150/90mmHgでした",
+              "start": 12,
+              "end": 33
+            }
+          ],
+          "priority": 40,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        },
+        {
+          "id": "c2",
+          "domain": "vitals_measurement_labs",
+          "kind": "blood_pressure",
+          "fields": {
+            "systolic": "122",
+            "diastolic": "70",
+            "unit": "mmHg"
+          },
+          "subject": "patient",
+          "time": null,
+          "state": {
+            "status": "current",
+            "negated": false,
+            "condition": null
+          },
+          "attribution": {
+            "directness": "direct",
+            "observer": null,
+            "instructor": null
+          },
+          "evidence_refs": [
+            {
+              "surface": "body",
+              "quote": "本人の血圧は122/70mmHgでした",
+              "start": 34,
+              "end": 53
+            }
+          ],
+          "priority": 80,
+          "surfaces": [
+            "summary"
+          ],
+          "safety_critical": true
+        }
+      ]
+    }
+  ]
+}

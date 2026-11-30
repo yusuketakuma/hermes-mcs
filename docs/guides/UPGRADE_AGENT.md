@@ -19,7 +19,7 @@ Hermes経由の導入・更新にはuvが必要です。Hermesのディレクト
 
 ### 古い実行環境からの更新
 
-更新ツールはPython 3.10以上で起動できます。MCS本体と復旧監視にはPython 3.14以上と、WAL-reset問題を修正したSQLiteが必要です。3.14未満のvenvを使っている場合、再導入で旧環境を `<venv>.pre-python314` へ退避して作り直します。自動更新で実行環境の移行を求められた場合は§2から進めます。再導入中に電源断などで停止した場合は `reinstall_incomplete` の手順に従います。
+更新ツールはPython 3.10以上で起動できます。MCS本体と復旧監視にはPython 3.14以上と、WAL-reset問題を修正したSQLiteが必要です。3.14未満のvenvを使っている場合、再導入で旧環境を `<venv>.pre-python314` へ退避して作り直します。自動更新で実行環境の移行を求められた場合は§2から進めます。Python実行環境の移行を伴わない再導入中に電源断などで停止した場合は `reinstall_incomplete` の手順に従います。Python実行環境の移行を伴う中断では、同じ手順を再実行せず `runtime_migration_pending` の案内に従って退避済み環境と更新記録を保持し、担当者が復旧方針を確認します。
 
 Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b0c9d0` です。認識済みの旧固定版は `--reinstall` で移行します。変更のないPython 3.14対応の独自checkoutを使い続ける場合は、`plan` と `apply` の両方に `--keep-hermes-checkout <40桁のcommit>` を指定してください。checkoutの変更やcommitの不一致があれば計画の段階で停止します。
 
@@ -166,7 +166,7 @@ release owner を使わない通常更新で、提供元別設定に未移行の
 | `schema_bump_auto_blocked` | `update.mode=auto` では schema 変更を適用しない。ユーザーと方針を決める（`notify` へ変更等） |
 | `standalone_external_apply` | 独立モードは host 経由で更新する（[STANDALONE.md](STANDALONE.md#更新復旧)）。`reinstall` がある場合は同書の再導入手順 |
 | `legacy_source_manual` | v1.0.0〜1.0.2 からの更新。§8 の手動経路へ |
-| `reinstall_incomplete` | 前回の再導入が install.sh の途中で中断した。`status` を示し **【ユーザー確認】** の上で `cd "$REPO" && ./install.sh <前回と同じ opt-out（plan の install_args）> --no-services` → `"$PY" mcs/ops/mcs_setup.py services` → `"$PY" mcs/ops/mcs_update.py reinstall-done`（HEAD が再導入した版のときだけ完了を記録し、残りの後処理を復旧処理で完了）→ `check`。復旧処理は install.sh を無人で再実行しない |
+| `reinstall_incomplete` | 前回の再導入が install.sh の途中で中断した。Python実行環境の移行を伴わない場合は `status` を示し **【ユーザー確認】** の上で `cd "$REPO" && ./install.sh <前回と同じ opt-out（plan の install_args）> --no-services` → `"$PY" mcs/ops/mcs_setup.py services` → `"$PY" mcs/ops/mcs_update.py reinstall-done`（HEAD が再導入した版のときだけ完了を記録し、残りの後処理を復旧処理で完了）→ `check`。Python実行環境の移行を伴う場合はこの再導入手順を使わず、`runtime_migration_pending` の案内に従う。復旧処理は install.sh を無人で再実行しない |
 | `reinstall_requires_upgrade_tool` | 1.0.29 以前の `mcs/ops/mcs_update.py` を直接実行して再導入を指定したため、更新の排他制御を引き継げず、再導入を始める前に止めて元の版への復元を試みた。`status` と復旧の結果を確認し、復元できていれば §7 の移行先版の更新ツール（`scripts/mcs_upgrade.py apply --reinstall`）で再実行する |
 | `install_options_unverified` | 承認後の変更か、古い更新記録に照合の根拠がないため、再導入を開始していない。記録を削除せず、現在の状態と導入内容を担当者に確認してもらう |
 | `recovery_incomplete`（復旧レポート） | 抽出処理の起動確認が未完了。中断記録を保持するため、起動失敗の原因を修復して `recover` を再実行する。同じ復旧の再試行では起動済み処理を停止し直さない |

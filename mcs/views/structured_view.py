@@ -29,18 +29,16 @@ from __future__ import annotations
 import hashlib
 from itertools import islice
 import json
-import re
 import sqlite3
 
 from drug_map import KIND as REF_KIND, candidate_note, current_refs, generation_signature
 import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
-from mcs_util import loads_dict, search_fold
-from clinical_display import item_scope, scoped_vitals, vital_line
+from mcs_util import loads_dict
+from clinical_display import item_scope, medication_display_name, scoped_vitals, vital_line
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
-import clinical_values
 import mcs_queries
 
 
@@ -374,24 +372,7 @@ def _symptom_line(llm: dict, v1: dict, *, context=(None, None, "patient")):
     return line
 
 
-def _med_display_name(item, *, body=None):
-    name, dose = str(item["name"]), item.get("dose")
-    if not isinstance(dose, str) or not dose.strip():
-        return name + (f" {dose}" if dose else "")
-    span = item.get("evidence_span")
-    if isinstance(item.get("span"), dict):
-        span = [item["span"].get("start"), item["span"].get("end")]
-    if clinical_values.medication_source_dose_unrecorded(
-            body, name, evidence=item.get("evidence"), evidence_span=span):
-        return f"{name}（用量要確認: {dose}）"
-    folded_name, folded_dose = search_fold(name), search_fold(dose)
-    if not re.search(r"(?<![0-9.])" + re.escape(folded_dose) + r"(?![0-9.a-z])", folded_name):
-        return f"{name} {dose}"
-
-    # Product strength does not prove dose; a short quote also cannot
-    # disprove a separate dose elsewhere in the original message.
-    return f"{name}（用量要確認: {dose}）"
-
+_med_display_name = medication_display_name
 
 NOT_DICTIONARY_MATCHED = {"status": "not_matched"}
 
@@ -653,18 +634,19 @@ URGENCY_REVIEW_RAISED_LINE = "緊急度: 要確認（対象人物・時点の根
 
 
 def structured_lines(db, mid: int, *, drug_candidates: bool = True,
-                     plain: bool = False, request_first: bool = False) -> list[str]:
+                     plain: bool = False, request_first: bool = False,
+                     grouped: bool = False) -> list[str]:
     """Compact structured summary from extract_v1 + the current fact
     artifact (canonical_projection shadows extract_llm).  Returns []
     when nothing usable exists (caller falls back to raw only).
     ``request_first`` (plain only) is the layout-6 card order: 📌 依頼 and
     薬剤 read before the summary."""
     return structured_summary(db, mid, drug_candidates=drug_candidates, plain=plain,
-                              request_first=request_first)[0]
+                              request_first=request_first, grouped=grouped)[0]
 
 
 def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: bool = False,
-                       request_first: bool = False) -> tuple[list[str], dict | None]:
+                       request_first: bool = False, grouped: bool = False) -> tuple[list[str], dict | None]:
     """``(structured_lines, urgency)``: the summary lines and the urgency reading they word
     (clinical_urgency.message_urgency_details plus ``qc_note``), or None when nothing usable exists."""
     v1 = mcs_queries.current_message_extract(db, "extract_v1", mid) or {}
@@ -737,6 +719,18 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
             lines = [REQUEST_MARK + line if at >= len(head) and line.startswith("依頼:") else line
                      for at, line in enumerate(lines)]
         lines = [line for _, line in sorted(zip(ranks, lines), key=lambda pair: pair[0])]
+    if grouped:
+        import post_summary
+        # Urgency is outside the grouped clinical detail frame.  Detail lines
+        # the IR cannot represent yet keep the whole post on the legacy path.
+        head_lines = {line for rank, line in head if rank <= 1}
+        preserved = [line for line in lines
+                     if line in head_lines or line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
+        unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
+        frame = post_summary.build_post_summary(db, mid, legacy_lines=lines)
+        grouped_lines = post_summary.render_post_summary(frame, max_chars=1000)
+        if not unsupported and grouped_lines != lines:
+            lines = preserved + grouped_lines
     return lines, details
 
 

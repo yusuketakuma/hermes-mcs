@@ -187,6 +187,59 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
+def _homecare_id(value):
+    """The same positive-id interpretation as the ledger routes, or None."""
+    from homecare_records import record_id
+    try:
+        return record_id(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def homecare_mcs_subject(method, route, query, body, result):
+    """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
+
+    Only the routes that resolve MCS rooms are recorded here; pure ledger lists do not
+    become MCS reads merely because they sit under api/hc/.
+    """
+    if method == "GET" and route == "patients":
+        ids = []
+        for row in (result or {}).get("items") or ():
+            project = _homecare_id(row.get("project_id"))
+            if project is not None:
+                ids.append(project)
+        ids = list(dict.fromkeys(ids))
+        return (None, ids) if ids else None
+    if method == "GET" and route in ("patient", "sheet"):
+        mcs = (result or {}).get("mcs") or {}
+        ids = []
+        project = _homecare_id(mcs.get("project_id"))
+        # A linked room outside the current MCS scope carries no name, but the link itself
+        # still tells the reader which MCS room belongs to this patient.
+        if project is not None:
+            ids.append(project)
+        for row in (result or {}).get("candidates") or ():
+            candidate = _homecare_id(row.get("project_id"))
+            if candidate is not None:
+                ids.append(candidate)
+        if route == "patient":
+            for row in (result or {}).get("history") or ():
+                historical = _homecare_id(row.get("project_id"))
+                if historical is not None:
+                    ids.append(historical)
+        ids = list(dict.fromkeys(ids))
+        return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
+    if method == "GET" and route == "linked":
+        values = parse_qs(query or "", max_num_fields=5).get("project") or []
+        project = _homecare_id(values[0]) if len(values) == 1 else None
+        return (project, [project]) if project is not None else None
+    if method == "POST" and route in ("link", "unlink"):
+        project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
+        if project is not None:
+            return project, [project]
+    return None
+
+
 def homecare_response(server, method, route, query=None, body=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart."""
     if server.homecare is None:
@@ -448,6 +501,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             result = response(self.server.snapshot, self.server.allowed, route, query)
         except ValueError as exc:
+            if str(exc) in {"snapshot_upgrade_required", "published_snapshot_required"}:
+                self._send(503, b'{"error":"snapshot_unavailable"}', "application/json")
+                return
             code = str(exc)
             # Only fixed, non-clinical codes reach the browser.
             code = code if code in {"cursor_scope_or_generation_changed", "project_not_allowed",
@@ -827,15 +883,17 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._json(200, {"state": "unknown"})
             return
         state = receipt.get("stamp_state")
-        if state == "confirmed":
-            answer = "confirmed"
-        elif state == "rejected":
+        if state in ("confirmed", "rejected", "queued"):
+            answer = state
+        elif receipt.get("outcome") == "rejected":
             answer = "rejected"
         else:
             answer = "unknown"
         out = {"state": answer}
-        if answer == "rejected" and isinstance(receipt.get("error"), str):
-            out["error"] = receipt["error"]
+        if answer == "rejected":
+            error = receipt.get("stamp_error") if isinstance(receipt.get("stamp_error"), str) else receipt.get("error")
+            if isinstance(error, str):
+                out["error"] = error
         self._json(200, out)
 
     def _stamp_local(self, body):
@@ -861,6 +919,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         import mcs_util
         try:
             cfg = mcs_util.load_config(mcs_util.CONF_PATH)
+        except ProviderSettingsUnreadable:
+            self._send(503, b'{"error":"config_unreadable"}', "application/json")
+            return
         except (OSError, ValueError):
             cfg = {}
         import mcs_account
@@ -922,18 +983,24 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._send(503, b'{"error":"snapshot_unavailable"}', "application/json")
             return
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="stamp", kind="ops.mcs_reaction_local", project_id=pid, outcome="submit")
+        except (access_log.AccessLogError, OSError, ValueError):
+            self._json(503, {"error": "access_log_unavailable"})
+            return
         import notify_spool
         try:
             notify_spool.publish_file(str(self.server.cmd_int), req["command_id"] + ".json",
                                       json.dumps(req, ensure_ascii=False).encode())
         except OSError:
+            try:
+                access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                                  op="stamp", kind="ops.mcs_reaction_local", project_id=pid, outcome="enqueue_failed")
+            except (access_log.AccessLogError, OSError, ValueError):
+                pass
             self._json(503, {"error": "stamp_unavailable"})
             return
-        try:
-            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
-                              op="stamp", kind="ops.mcs_reaction_local", project_id=pid, outcome="queued")
-        except (access_log.AccessLogError, OSError, ValueError):
-            pass
         self._json(200, {"outcome": "queued", "command_id": req["command_id"]})
 
     def _enroll(self, body):
@@ -966,6 +1033,19 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _homecare(self, method, route, query=None, body=None):
+        pre_recorded = False
+        if method == "POST" and route in ("link", "unlink"):
+            # The write validates against MCS rooms before it mutates the ledger.  Record
+            # that access before the mutation: if the log is unavailable nothing is written.
+            subject = homecare_mcs_subject(method, route, query, body, None)
+            if subject is not None:
+                project, patients = subject
+                outcome = ("project_not_allowed" if self.server.allowed is not None and project not in self.server.allowed
+                           else "submit")
+                pre_recorded = self._record_homecare_subject(method, route, project, patients, outcome)
+                if not pre_recorded:
+                    self._send(503, b'{"error":"access_log_unavailable"}', "application/json")
+                    return
         try:
             result = homecare_response(self.server, method, route, query, body)
         except homecare_store.Conflict as exc:
@@ -975,7 +1055,29 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._send(503, b'{"error":"storage_unavailable"}', "application/json")
         else:
-            self._json(200, result)
+            if pre_recorded or self._homecare_recorded(method, route, query, body, result):
+                self._json(200, result)
+            else:
+                self._send(503, b'{"error":"access_log_unavailable"}', "application/json")
+
+    def _homecare_recorded(self, method, route, query, body, result):
+        """Whether a home-care answer involving MCS rooms may be returned."""
+        subject = homecare_mcs_subject(method, route, query, body, result)
+        if subject is None:
+            return True
+        project, patients = subject
+        return self._record_homecare_subject(method, route, project, patients, "ok")
+
+    def _record_homecare_subject(self, method, route, project, patients, outcome):
+        if not self.server.tailnet_host:
+            return True
+        try:
+            access_log.record(self.server.access_log_dir, via="local_chat", actor=f"tailscale:{self.login}",
+                              op="view" if method == "GET" else "command", kind="homecare." + route,
+                              project_id=project, patients=patients, outcome=outcome)
+        except (access_log.AccessLogError, OSError, ValueError):
+            return False
+        return True
 
 
 def resident_argv(cfg, root):
@@ -1043,11 +1145,17 @@ def main(argv=None):
         parser.error("--access-log-dir, --socket and --cmd-int are for --tailnet-host")
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.error("invalid project or port")
+    snapshot_ready = True
     try:
         view = View(args.snapshot)
         view.close()
     except (ValueError, OSError, sqlite3.Error):
-        parser.exit(2, "Published snapshot unavailable; no server started.\n")
+        if not args.tailnet_host:
+            parser.exit(2, "Published snapshot unavailable; no server started.\n")
+        # Resident enrollment and the staff register do not depend on the first
+        # collection snapshot. Every MCS read still fails closed with 503 until
+        # the published snapshot exists, while home-care enrollment can finish.
+        snapshot_ready = False
     if args.route_settings and not args.homecare_db:
         parser.error("--route-settings needs --homecare-db")
     try:
@@ -1068,6 +1176,8 @@ def main(argv=None):
         print("MCS 訪問薬剤管理は現時点では利用を推奨していません。", flush=True)
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
+            if not snapshot_ready:
+                print("初回収集のsnapshotができるまでMCSの閲覧APIは503を返しますが、職員登録は進められます。", flush=True)
             print(f"  tailscale serve --bg unix:{server.socket_path}", flush=True)
             print(f"職員は登録リンク（mcs setup remote-enroll）で {server.url} へ登録してください。"
                   "セッションを持つ職員だけが使えます。", flush=True)

@@ -1,7 +1,12 @@
 """Synthetic install sh models contracts; shared helpers preserve isolated runtime state."""
 import hashlib
 import json
+import os
+import pty
 import re
+import select
+import subprocess
+import time
 import pytest
 from install_sh_testkit import INSTALL as INSTALL, _bootstraps as _bootstraps, _calls as _calls, _run as _run, _world as _world
 
@@ -324,6 +329,71 @@ def test_non_mcs_model_ownership_does_not_inspect_or_replace_existing_model(tmp_
     assert not _bootstraps(stub_root, "ai.mcs.llamaserver")
     assert not (home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist").exists()
     assert not any(c.startswith("curl") and "huggingface.co" in c for c in _calls(stub_root))
+
+
+@pytest.mark.parametrize("owner", ["hermes", "external"])
+def test_reused_ai_does_not_require_bundled_model_space_or_distribution_access(tmp_path, owner):
+    """A server stage 4 will reuse is not blocked by requirements for a model it never fetches."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    del env["MCS_MODEL_SHA256"]
+    env["STUB_DF_KB"] = str(7 * 1024 * 1024)  # enough for the install, not the bundled GGUF
+    env["STUB_CURL_FAIL"] = "huggingface.co"
+    if owner == "hermes":
+        agents = home / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        (agents / "ai.hermes.llamacpp.plist").write_text("<plist/>")
+    else:
+        env["STUB_LLM_SERVING"] = "1"
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert "huggingface.co に接続できません" not in r.stderr
+    assert "空きは 7 GB" not in r.stderr
+
+
+def _run_interactive(env, hermes_home):
+    """Run the installer on a pseudo-terminal and stop at its confirmation prompt."""
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(["sh", str(INSTALL), str(hermes_home)], stdin=slave, stdout=slave, stderr=slave,
+                            env=env, close_fds=True)
+    os.close(slave)
+    out, deadline = b"", time.time() + 20
+    try:
+        os.write(master, b"2\n")
+        while time.time() < deadline:
+            ready, _w, _x = select.select([master], [], [], 0.1)
+            if ready:
+                try:
+                    part = os.read(master, 4096)
+                except OSError:
+                    break
+                if not part:
+                    break
+                out += part
+            if proc.poll() is not None and not ready:
+                break
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise AssertionError("interactive install did not reach its confirmation prompt:\n" + out.decode(errors="replace"))
+        return proc.returncode, out.decode(errors="replace")
+    finally:
+        os.close(master)
+
+
+@pytest.mark.parametrize(("serving", "expected"), [(True, False), (False, True)])
+def test_confirmation_download_notice_follows_the_same_reuse_decision(tmp_path, serving, expected):
+    """The interactive confirmation announces a download only when stage 4 will perform one."""
+    _home, hermes_home, _stub_root, env = _world(tmp_path)
+    del env["MCS_MODEL_SHA256"]
+    if serving:
+        env["STUB_LLM_SERVING"] = "1"
+    returncode, out = _run_interactive(env, hermes_home)
+    assert "選択 [1・推奨 / 2 / 0・中止]:" in out
+    assert returncode == 130
+    assert ("AI の取得は" in out) is expected
 
 
 def test_fresh_install_disk_check_creates_model_dir_in_production_mode(tmp_path):

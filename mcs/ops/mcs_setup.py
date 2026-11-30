@@ -43,6 +43,7 @@ import os
 import re
 import sqlite3
 import sys
+import shlex
 import time
 from contextlib import closing
 from pathlib import Path
@@ -411,6 +412,7 @@ def cmd_init(args) -> int:
               "\n次は専用ChromeでMCSへログインします。ログインを確認できるまで、定期収集はMCSへ接続できません。")
         if not args.yes:
             _offer_browser_sign_in()
+            _offer_account_flow(cfg)
             from mcs_config import feature_enabled
             # the CSDC guidance is optional; its registration stays a separate consent
             if feature_enabled(cfg, "csdc"):
@@ -438,6 +440,45 @@ def cmd_browser(_args) -> int:
     """Open the dedicated Chrome and confirm the user's own MCS sign-in."""
     import browser_setup
     return browser_setup.run()
+
+
+def cmd_accounts(args) -> int:
+    """Guide the MCS / administrator / staff account setup branches."""
+    cfg = mcs_util.load_config_checked(missing_ok=True)
+    if cfg is None:
+        print("アカウント初期設定: config.json を読み取れないため進めません。mcs_setup.py check で確認してください")
+        return 1
+    import remote_access_setup
+
+    def remote():
+        return remote_access_setup.command(
+            argparse.Namespace(port=None, route_settings=None, off=False), services=cmd_services)
+
+    def enroll(*, first_admin, staff_id):
+        return remote_access_setup.enroll_command(
+            argparse.Namespace(first_admin=first_admin, staff_id=staff_id))
+
+    import account_setup
+    args.reload_config = lambda: mcs_util.load_config_checked(missing_ok=True) or {}
+    return account_setup.run(args, cfg=cfg, home=HOME,
+                             browser=lambda: cmd_browser(None), remote=remote, enroll=enroll)
+
+
+def _offer_account_flow(cfg: dict) -> None:
+    """Show which account path the completed configuration takes."""
+    import account_setup
+    mode = account_setup.branch(cfg or {})
+    print("\nアカウント初期設定の分岐:")
+    for index, line in enumerate(account_setup.flow_lines(mode), 1):
+        print(f"  {index}. {line}")
+    guidance = account_setup.stamp_actor_guidance(cfg)
+    if guidance is not None:
+        print("  " + guidance)
+    if mode == "local-staff":
+        print("  職員アカウントは常駐画面の公開後すぐに登録できます。MCSの閲覧は初回収集のsnapshot後に使えます。"
+              "\n  コマンド: mcs setup accounts --local-staff")
+    else:
+        print("  確認・やり直しのコマンド: mcs setup accounts --mcs-only")
 
 
 def cmd_slack_channels(args):
@@ -751,12 +792,27 @@ def _semantic_queue_warnings(db, sem: dict, now: float):
             "AND state='done' AND updated_at>?" + scope,
             (kind, now - 86400, *params)).fetchone()[0]
         age_d = (now - oldest) / 86400 if oldest else 0
+        try:
+            latest_run = db.execute(
+                "SELECT MAX(created_at) FROM artifacts WHERE kind='semantic_drain_run'"
+            ).fetchone()[0]
+        except sqlite3.Error:
+            latest_run = None
+        if latest_run:
+            observed = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest_run))
+            observer = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                "semantic_observe.py"))
+            progress = (f"最終実行記録は{observed}、直近24時間の完了は{done_24h}件です。"
+                        f"詳細は python3 {observer} で確認してください")
+        else:
+            progress = ("semantic_drain_run の実行記録がなく、進捗を確認できません。"
+                        "drain の進捗は extract_drain*.log ではなく実行記録に保存されます")
         if done_24h == 0 and age_d >= 1:
             yield (f"{kind}: 待機{pending}件、"
-                   f"{age_d:.1f}日間進捗がありません。解析処理の稼働を確認してください")
+                   f"{age_d:.1f}日間進捗がありません。{progress}")
         elif age_d > 3:
             yield (f"{kind}: 待機{pending}件、実行可能な処理の最長待ち時間は"
-                   f"{age_d:.1f}日です。解析処理の処理能力を確認してください")
+                   f"{age_d:.1f}日です。{progress}")
 
 
 def _extract_queue_warnings(db, cfg):
@@ -1626,6 +1682,15 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_features, yes=False)
     p = sub.add_parser("browser", help='専用Chromeを開き、本人がMCSへログインしたことを確認します')
     p.set_defaults(fn=cmd_browser, yes=True)
+    p = sub.add_parser("accounts", help='MCSアカウント・管理者アカウント・スタッフアカウントの初期設定を案内します')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--mcs-only", dest="account_mode", action="store_const", const="mcs-only",
+                      help='Slackなどの通知だけの構成として、MCSアカウントだけを設定します')
+    mode.add_argument("--local-staff", dest="account_mode", action="store_const", const="local-staff",
+                      help='ローカル常駐画面の管理者・スタッフアカウントも設定します')
+    p.add_argument("--staff-id", type=int, help='ログインリンクを発行する登録済み職員ID')
+    p.add_argument("--skip-mcs", action="store_true", help='MCSアカウントの確認を省略します')
+    p.set_defaults(fn=cmd_accounts, yes=False)
     p = sub.add_parser("check", help='必要な設定と動作条件を確認し、問題と対処方法を表示します')
     p.add_argument("--offline", action="store_true", help='外部サービスへ新しく問い合わせず、保存済みの結果だけで確認します')
     p.set_defaults(fn=cmd_check, yes=True)

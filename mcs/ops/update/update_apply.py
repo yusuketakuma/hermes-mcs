@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shlex
+import sys
 import time
 import uuid
 from contextlib import ExitStack
@@ -30,6 +32,7 @@ import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
 import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
 from mcs_util import HOME, REPO
 
+
 from update_execution import (
     _apply_record_success,
     _apply_runtime_gate_errors,
@@ -51,6 +54,7 @@ from update_lifecycle_context import (
     _POST_MERGE_UPDATE_FD,
     _PROVIDER_SETTINGS_ONLY,
     _TRANSIENT_BAIL,
+    INSTALL_ARGS,
     _NETWORK_BAIL,
     _PRE_CHANGE_STAGES,
     _acquire_run_lock_wait,
@@ -122,6 +126,60 @@ from update_services import (
     restart_agents,
     restart_services,
 )
+
+
+def _completed_reinstall_forward_safe(failed_state: dict) -> bool:
+    """A finished installer is stable only after service rendering has succeeded."""
+    applying = failed_state.get("applying") or {}
+    if not applying.get("reinstall_done"):
+        return False
+    rendered = {"services", "restart", "postcheck", "done"}
+    if not any(stage.get("stage") in rendered for stage in failed_state.get("stages") or []):
+        return False
+    return True
+
+
+def _runtime_migration_interrupted_steps(entry: dict, cfg: dict | None = None) -> list[str]:
+    """Safe operator instructions when a runtime migration interrupt cannot be rerun."""
+    migration = entry.get("runtime_migration") or {}
+    backup = migration.get("backup_path") or "<退避先不明>"
+    configured = (cfg or {}).get("recovery_python")
+    # During the migration the interpreter running this updater may itself have
+    # been moved aside. The independent recovery Python is outside the update
+    # tree precisely so this report remains actionable in that window.
+    python = configured if isinstance(configured, str) and os.path.isabs(configured) else sys.executable
+    py = shlex.quote(python)
+    updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
+    if isinstance(configured, str) and os.path.isabs(configured):
+        status = f"{py} {updater} status"
+    else:
+        status = f"checkout外のPython 3.10以上で {updater} status を実行する"
+    return [status,
+            f"既存のPython環境と退避候補 {backup} を移動・削除せず保持する",
+            "docs/guides/UPGRADE_AGENT.md の runtime_migration_pending を確認し、担当者が復旧方針を決める"]
+
+
+def _reinstall_manual_completion_steps(entry: dict) -> list[str]:
+    """Operator commands for an installer interrupted before its first durable completion."""
+    saved_args = install_options.recorded(mcs_util.CONF_PATH,
+                                          os.path.join(DATA, "install_options.json")) or []
+    merged = list(dict.fromkeys([*saved_args,
+                                 *[a for a in entry.get("install_args") or [] if a in INSTALL_ARGS]]))
+    args = [shlex.quote(str(arg)) for arg in merged]
+    installer = "cd " + shlex.quote(REPO) + " && ./install.sh"
+    if args:
+        installer += " " + " ".join(args)
+    installer += " --no-services"
+    py = shlex.quote(sys.executable)
+    setup = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_setup.py"))
+    updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
+    return [f"{py} {updater} status",
+            "install.sh の失敗原因（空き容量不足を含む）を解消したことを担当者が確認する",
+            installer,
+            f"{py} {setup} services",
+            f"{py} {updater} reinstall-done",
+            f"{py} {setup} check"]
+
 
 def _recover_first() -> int:
     """An open journal belongs to recovery; say the requested change did not run."""
@@ -331,6 +389,7 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                         and entry.get("provider_settings_migration_started") is not None):
                     rollback_failed = True
                     return _provider_migration_recovery_hold(expected_mode=hold_mode or "")
+                ran = failed_state.get("applying") or {}
                 try:
                     if entry.get("schema_bump") and _adopted_marker():
                         # before any journal rewrite, like rollback()
@@ -338,7 +397,6 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                     _provider_rollback_preflight(entry.get("prev_sha"))
                     _check_runtime_restore(entry)
                     # only install.sh changes the venv's SDK pins
-                    ran = failed_state.get("applying") or {}
                     sdk_error = (_standalone_sdk_rollback_error(entry, cfg)
                                  if ran.get("reinstall_started") or ran.get("reinstall_done") else None)
                     if sdk_error:
@@ -353,6 +411,39 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                               "mcs_update.py status と recovery_report.json を確認し、管理者に連絡してください。")
                         _enqueue_notice(f"[MCS] 更新 {tag or ''} を元の版へ戻せないため保留しました（要手動対応）",
                                         use_run_lock=run_fd is None, notice_code="rollback_failed", tag=tag)
+                    recovery_action = None
+                    if isinstance(e, ProviderRollbackUnverified):
+                        forward = False
+                        if str(e).startswith("provider_rollback_target_unverified") \
+                                and _completed_reinstall_forward_safe(failed_state):
+                            try:
+                                _provider_rollback_preflight(_PROVIDER_SETTINGS_ONLY)
+                            except UpdateError:
+                                forward = False
+                            else:
+                                forward = True
+                        if forward:
+                            # A completed reinstall leaves the current tree and runtime
+                            # internally consistent even when the old provider-settings
+                            # reader makes rollback impossible. Resume that version and
+                            # let the existing forward recovery finish its journal.
+                            try:
+                                problems = restart_agents()
+                            except Exception as restart_error:
+                                problems = [type(restart_error).__name__]
+                            if not problems:
+                                _report("provider_rollback_blocked", str(e), writers_stopped=False,
+                                        apply_failure=reason,
+                                        recovery_action="forward_recovery_after_completed_reinstall")
+                                print("元の版へ戻せませんが、再導入済みの現在版を再開しました。"
+                                      "mcs_update.py recover で更新の後処理を確認してください。")
+                                _enqueue_notice(f"[MCS] 更新 {tag or ''} を元の版へ戻せないため、現在版で復旧を続けます",
+                                                use_run_lock=run_fd is None, notice_code="rollback_failed", tag=tag)
+                                return 1
+                        elif ran.get("reinstall_started") and not ran.get("reinstall_done"):
+                            recovery_action = ("runtime_migration_interrupted_manual_recovery"
+                                               if ran.get("runtime_migration") else
+                                               "reinstall_incomplete_manual_completion")
                     try:
                         marker = _ensure_recovery_marker()
                         if hold_mode is None:
@@ -367,8 +458,15 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                                 apply_failure=reason)
                         tell_held()
                         return 1           # retain journal; stopping was not proven
+                    recovery_extra = {}
+                    if recovery_action:
+                        steps = (_runtime_migration_interrupted_steps(ran, cfg)
+                                 if recovery_action == "runtime_migration_interrupted_manual_recovery"
+                                 else _reinstall_manual_completion_steps(ran))
+                        recovery_extra = {"recovery_action": recovery_action,
+                                          "recovery_steps": steps}
                     _report("runtime_restore_blocked", str(e), writers_stopped=True,
-                            apply_failure=reason)
+                            apply_failure=reason, **recovery_extra)
                     tell_held()
                     return 1               # retain the original journal and marker
                 try:

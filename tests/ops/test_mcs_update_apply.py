@@ -992,3 +992,136 @@ def test_post_merge_failure_after_settings_migration_started_holds(updater, monk
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == target
     state = updater.journal_store.load_state(updater.STATE_PATH)
     assert state["applying"]["provider_settings_migration_started"] is True
+
+
+@pytest.mark.parametrize("completed,migration_stage", [
+    (True, None), (False, None), (True, "pending"), (True, "services"),
+    (True, "before_services"), (False, "pending"),
+])
+def test_provider_rollback_block_after_reinstall_reports_forward_or_manual_recovery(
+        updater, monkeypatch, completed, migration_stage):
+    """A completed reinstall may resume forward; an interrupted one gets exact completion steps."""
+    repo = _apply_env(updater, monkeypatch, cfg={"runtime_mode": "standalone"})
+    _git(repo, "reset", "-q", "--hard", "v1.0.0")
+    target = _git(repo, "rev-parse", "v1.1.0^{commit}").stdout.strip()
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: target)
+    monkeypatch.setattr(update_apply, '_plan_runtime_migration', lambda *_args: None)
+    monkeypatch.setattr(update_runtime_migration, '_plan_runtime_migration', update_apply._plan_runtime_migration)
+    events = []
+
+    def initial_quiesce():
+        updater._write_marker()
+        events.append("initial_stop")
+        return []
+
+    def child(_sha, *, run_lock_fd):
+        state = updater.journal_store.load_state(updater.STATE_PATH)
+        state["applying"]["install_args"] = ["--no-llm"]
+        state["applying"]["reinstall_started"] = True
+        state["applying"]["reinstall_done"] = completed
+        if migration_stage in ("pending", "services"):
+            state["applying"]["runtime_migration"] = {"venv": "/synthetic/venv",
+                                                       "backup_path": "/synthetic/backup"}
+        if migration_stage in (None, "services"):
+            state["stages"].append({"stage": "services", "at": 123})
+        updater.journal_store.save_state(updater.STATE_PATH, state)
+        updater._remove_marker()
+        events.append("child_restarted")
+        raise updater.UpdateError("post_merge_failed: postcheck_failed: synthetic")
+
+    def preflight(target):
+        events.append("provider_preflight")
+        if target is updater._PROVIDER_SETTINGS_ONLY:
+            return True
+        raise updater.ProviderRollbackUnverified("provider_rollback_target_unverified")
+
+    def restart():
+        events.append("restart")
+        updater._remove_marker()
+        return []
+
+    def stop(selected):
+        events.append("stop:" + selected)
+        return []
+
+    monkeypatch.setattr(update_apply, 'quiesce', initial_quiesce)
+    monkeypatch.setattr(update_recovery, 'quiesce', initial_quiesce)
+    monkeypatch.setattr(update_apply, '_run_post_merge', child)
+    monkeypatch.setattr(update_apply, '_provider_rollback_preflight', preflight)
+    monkeypatch.setattr(update_apply, 'restart_agents', restart)
+    monkeypatch.setattr(update_apply, '_quiesce_for_mode', stop)
+    monkeypatch.setattr(update_services, '_quiesce_for_mode', stop)
+    monkeypatch.setattr(update_apply, '_rollback_tree',
+                        lambda *_a, **_k: pytest.fail("provider rollback must stay blocked"))
+    notices = []
+    monkeypatch.setattr(update_apply, '_enqueue_notice',
+                        lambda *_a, **kwargs: notices.append(kwargs.get("notice_code")) or True)
+
+    assert updater.apply("v1.1.0", target, "synthetic-command") == 1
+    report = json.loads(Path(updater.REPORT_PATH).read_text())
+    assert notices == ["rollback_failed"]
+    if completed and migration_stage in (None, "services"):
+        assert events == ["initial_stop", "child_restarted", "provider_preflight", "provider_preflight", "restart"]
+        assert report["result"] == "provider_rollback_blocked"
+        assert report["writers_stopped"] is False
+        assert report["recovery_action"] == "forward_recovery_after_completed_reinstall"
+        assert not Path(updater.MARKER_PATH).exists()
+    elif completed or (migration_stage == "pending" and completed):
+        assert events == ["initial_stop", "child_restarted", "provider_preflight", "stop:standalone"]
+        assert report["result"] == "runtime_restore_blocked"
+        assert report["writers_stopped"] is True
+        assert "recovery_action" not in report
+        assert Path(updater.MARKER_PATH).exists()
+    elif migration_stage == "pending":
+        assert events == ["initial_stop", "child_restarted", "provider_preflight", "stop:standalone"]
+        assert report["result"] == "runtime_restore_blocked"
+        assert report["writers_stopped"] is True
+        assert report["recovery_action"] == "runtime_migration_interrupted_manual_recovery"
+        assert "mcs_update.py" in report["recovery_steps"][0] and " status" in report["recovery_steps"][0]
+        assert "移動・削除せず保持" in report["recovery_steps"][1]
+        assert "runtime_migration_pending" in report["recovery_steps"][2]
+        assert Path(updater.MARKER_PATH).exists()
+    else:
+        assert events == ["initial_stop", "child_restarted", "provider_preflight", "stop:standalone"]
+        assert report["result"] == "runtime_restore_blocked"
+        assert report["writers_stopped"] is True
+        assert report["recovery_action"] == "reinstall_incomplete_manual_completion"
+        steps = report["recovery_steps"]
+        assert steps[0].endswith("mcs/ops/mcs_update.py status")
+        assert "失敗原因" in steps[1]
+        assert "./install.sh --no-llm --no-services" in steps[2]
+        assert steps[3].endswith("mcs/ops/mcs_setup.py services")
+        assert steps[4].endswith("mcs/ops/mcs_update.py reinstall-done")
+        assert steps[5].endswith("mcs/ops/mcs_setup.py check")
+        assert Path(updater.MARKER_PATH).exists()
+
+
+def test_reinstall_manual_steps_include_the_verified_saved_install_args(updater):
+    Path(mcs_util.CONF_PATH).write_text(json.dumps({"install_args": ["--no-brew"]}))
+    steps = update_apply._reinstall_manual_completion_steps({"install_args": ["--no-llm"]})
+    assert "./install.sh --no-brew --no-llm --no-services" in steps[2]
+
+
+def test_reinstall_incomplete_escalation_preserves_manual_recovery_steps(updater):
+    steps = ["synthetic-step"]
+    updater._report("runtime_restore_blocked", "provider_rollback_target_unverified",
+                    recovery_action="reinstall_incomplete_manual_completion",
+                    recovery_steps=steps)
+    updater._report("escalate", "apply failed after merge — rollback incomplete")
+    report = json.loads(Path(updater.REPORT_PATH).read_text())
+    assert report["recovery_action"] == "reinstall_incomplete_manual_completion"
+    assert report["recovery_steps"] == steps
+
+def test_runtime_migration_steps_use_the_independent_recovery_python(updater):
+    steps = update_apply._runtime_migration_interrupted_steps(
+        {"runtime_migration": {"backup_path": "/synthetic/venv.pre-python314"}},
+        {"recovery_python": "/synthetic/recovery-python"})
+    assert steps[0].startswith("/synthetic/recovery-python ")
+    assert steps[0].endswith("/mcs/ops/mcs_update.py status")
+
+def test_runtime_migration_steps_do_not_assume_the_recovery_tool_is_deployed(updater):
+    steps = update_apply._runtime_migration_interrupted_steps(
+        {"runtime_migration": {"backup_path": "/synthetic/venv.pre-python314"}}, {})
+    assert "checkout外のPython 3.10以上" in steps[0]
+    assert "~/.mcs-recovery" not in steps[0]
+

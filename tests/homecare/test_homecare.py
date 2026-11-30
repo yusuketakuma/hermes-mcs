@@ -601,6 +601,131 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     assert access_log.failure(tmp_path) is not None
 
 
+def test_resident_homecare_mcs_references_are_recorded_before_answers(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    target = patient(db, me["staff_id"])
+    db.close()
+    monkeypatch.setattr(chat, "mcs_patients",
+                        lambda snapshot, allowed: [{"project_id": 1, "patient_name": "合成 花子"}])
+
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["candidates"] == [{"project_id": 1, "patient_name": "合成 花子"}]
+    status, data = resident_request(server, "POST", "/api/hc/link",
+                                    {"patient": target["patient_id"], "project": 1, "reason": "合成確認"}, cookie=cookie)
+    assert status == 200, data
+    for path in (f"/api/hc/sheet?patient={target['patient_id']}", "/api/hc/linked?project=1"):
+        status, data = resident_request(server, "GET", path, cookie=cookie)
+        assert status == 200, data
+
+    entries = list(access_log.read(tmp_path))
+    seen = [(entry["op"], entry["kind"], entry["project_id"], entry["patients"], entry["outcome"]) for entry in entries]
+    assert seen == [("view", "homecare.patient", 1, [1], "ok"),
+                    ("command", "homecare.link", 1, [1], "submit"),
+                    ("view", "homecare.sheet", 1, [1], "ok"),
+                    ("view", "homecare.linked", 1, [1], "ok")]
+    assert access_log.verify(tmp_path)["ok"] is True
+
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "GET", f"/api/hc/sheet?patient={target['patient_id']}", cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+
+
+def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope_links(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    target = patient(db, me["staff_id"])
+    links.link(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成確認")
+    links.unlink(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成修正")
+    links.link(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成確認")
+    db.close()
+    # The linked room has left the current snapshot scope: no name is returned, but its id is.
+    monkeypatch.setattr(chat, "mcs_patients", lambda snapshot, allowed: [])
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None}
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
+        ("homecare.patient", None, [1, 2])]
+
+    status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
+    assert status == 200
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["patients"]) for entry in entries] == [
+        ("homecare.patient", [1, 2]), ("homecare.patients", [2])]
+
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "GET", "/api/hc/patients", cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+    (tmp_path / "access_log").chmod(0o700)
+
+    # A past link is still MCS linkage even when no current link or candidate remains.
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    links.unlink(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成修正")
+    db.close()
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None}
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries[-2:]] == [
+        ("homecare.patients", None, [2]), ("homecare.patient", None, [1, 2])]
+
+
+def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection_success(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    target = patient(db, me["staff_id"])
+    db.close()
+    monkeypatch.setattr(chat, "mcs_patients",
+                        lambda snapshot, allowed: [{"project_id": 1, "patient_name": "合成 花子"}])
+    status, data = resident_request(server, "POST", "/api/hc/link",
+                                    {"patient": target["patient_id"], "project": "1", "reason": "合成確認"}, cookie=cookie)
+    assert status == 200, data
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["project_id"], entry["outcome"]) for entry in entries] == [
+        ("homecare.link", 1, "submit")]
+    status, data = resident_request(server, "POST", "/api/hc/unlink",
+                                    {"patient": target["patient_id"], "project": "1", "reason": "合成修正"}, cookie=cookie)
+    assert status == 200 and json.loads(data) == {"ok": True}
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["project_id"], entry["outcome"]) for entry in entries] == [
+        ("homecare.link", 1, "submit"), ("homecare.unlink", 1, "submit")]
+
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    links.link(db, target["patient_id"], 1, actor=me["staff_id"], reason="合成確認")
+    db.close()
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "POST", "/api/hc/unlink",
+                                    {"patient": target["patient_id"], "project": "1", "reason": "合成修正"}, cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    assert links.project_of(db, target["patient_id"]) == 1
+    db.close()
+    (tmp_path / "access_log").chmod(0o700)
+
+    # A room outside the snapshot is rejected; the access record remains a submission,
+    # never a successful application.
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    second = patient(db, me["staff_id"], name="合成 次郎")
+    db.close()
+    server.allowed = None
+    status, data = resident_request(server, "POST", "/api/hc/link",
+                                    {"patient": second["patient_id"], "project": 2, "reason": "合成確認"}, cookie=cookie)
+    assert status == 400 and json.loads(data)["error"] == "project_not_allowed"
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["project_id"], entry["outcome"]) for entry in entries] == [(1, "submit"), (1, "submit"), (2, "submit")]
+
+
 def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
     js = (chat.ASSETS / "homecare.js").read_text()
@@ -1090,12 +1215,50 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     assert req["expected_own"] == {"type": None, "observed_at": 1700000000.0}
     assert req["reaction_type"] == "accepted" and req["reason"] == "確認しました"
     assert published[0].name == req["command_id"] + ".json"
+    import access_log
+    entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
+    assert len(entries) == 1 and entries[0]["outcome"] == "submit"
     # A cancel against no observed own stamp never reaches the intake.
     cancel = {"project_id": 1, "message_id": 100, "op": "cancel", "reason": "取消"}
     assert resident_request(server, "POST", "/api/hc/stamp", cancel, cookie=cookie)[0] == 400
     # An unwritable intake answers unavailable rather than pretending.
     server.cmd_int = tmp_path / "missing"
     assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    server.cmd_int = intake
+    import notify_spool
+    publish_file = notify_spool.publish_file
+    monkeypatch.setattr(notify_spool, "publish_file",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("synthetic")))
+    assert resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)[0] == 503
+    monkeypatch.setattr(notify_spool, "publish_file", publish_file)
+    entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
+    assert [entry["outcome"] for entry in entries[-2:]] == ["submit", "enqueue_failed"]
+    # An operation whose submission cannot be recorded is never published.
+    before = set(intake.iterdir())
+    monkeypatch.setattr(access_log, "record", lambda *a, **k: (_ for _ in ()).throw(OSError("synthetic")))
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+    assert set(intake.iterdir()) == before
+
+
+def test_resident_stamp_reports_unreadable_provider_settings(server, tmp_path, monkeypatch):
+    """A config write in progress is a temporary 503, not a dropped connection or a permission denial."""
+    import mcs_util
+    snapshot = tmp_path / "ledger-snapshot.db"
+    _stamp_snapshot(snapshot)
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    server.snapshot = snapshot
+    server.cmd_int = intake
+    server.access_log_dir = tmp_path
+    server.tailnet_host = TAILNET
+    cookie, staff = enroll_session(server)
+    monkeypatch.setattr(mcs_util, "load_config",
+                        lambda *a, **k: (_ for _ in ()).throw(mcs_util.ProviderSettingsUnreadable("synthetic")))
+    body = {"project_id": 1, "message_id": 100, "op": "add", "reaction_type": "accepted", "reason": "確認しました"}
+    status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "config_unreadable"
+    assert list(intake.iterdir()) == []
 
 
 def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path):
@@ -1111,10 +1274,65 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     # nothing published yet: the operation still waits for its drain
     status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
     assert status == 200 and json.loads(data)["state"] == "queued"
-    for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown")):
+    for outcome, expected in (("confirmed", "confirmed"), ("rejected", "rejected"), ("unknown", "unknown"),
+                              ("queued", "queued")):
         (results / (command_id + ".json")).write_text(json.dumps({"stamp_state": outcome, "error": "x"}))
         status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
         assert json.loads(data)["state"] == expected
+    (results / (command_id + ".json")).write_text(json.dumps(
+        {"outcome": "rejected", "error": "stamp_not_allowed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert json.loads(data) == {"state": "rejected", "error": "stamp_not_allowed"}
+    (results / (command_id + ".json")).write_text(json.dumps(
+        {"outcome": "applied", "stamp_state": "rejected", "stamp_error": "stamp_own_changed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=cookie)
+    assert json.loads(data) == {"state": "rejected", "error": "stamp_own_changed"}
     # a malformed id never reaches the filesystem, and there is no path traversal
     assert resident_request(server, "GET", "/api/hc/stamp-status?id=../secret", cookie=cookie)[0] == 400
     assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403
+
+
+def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeypatch):
+    """The resident server may start for enrollment while every MCS read still fails closed."""
+    created = {}
+
+    class FakeServer:
+        def __init__(self, snapshot, allowed, *args, **kwargs):
+            created["snapshot"] = snapshot
+            created["kwargs"] = kwargs
+            self.tailnet_host = kwargs.get("tailnet_host")
+            self.url = "https://example.invalid/"
+            self.socket_path = kwargs.get("socket_path")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setattr(chat, "ChatServer", FakeServer)
+    missing = tmp_path / "missing-snapshot.db"
+    socket_path = tmp_path / "local-chat.sock"
+    chat.main([
+        "--snapshot", str(missing), "--all-patients",
+        "--homecare-db", str(tmp_path / "homecare.db"),
+        "--socket", str(socket_path), "--tailnet-host", "mac-mini.example-tailnet.ts.net",
+        "--access-log-dir", str(tmp_path)])
+    assert created["snapshot"] == missing
+    assert created["kwargs"]["tailnet_host"] == "mac-mini.example-tailnet.ts.net"
+
+def test_unpublished_snapshot_reads_fail_closed_as_unavailable(tmp_path):
+    """A present but unpublished snapshot is a 503, not a request-shape error."""
+    unpublished = tmp_path / "unpublished.db"
+    sqlite3.connect(unpublished).close()
+    handler = chat.ChatHandler.__new__(chat.ChatHandler)
+    handler.server = SimpleNamespace(snapshot=unpublished, allowed=None)
+    sent = []
+    handler._send = lambda *args: sent.append(args)
+    handler._mcs("patients", "")
+    assert sent[0][0] == 503
+    assert sent[0][1] == b'{"error":"snapshot_unavailable"}'
+

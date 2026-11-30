@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "遠隔接続の初回登録手順を案内",
+  "summary": "遠隔接続の設定完了時に、最初の職員が使う初回管理者用リンクの発行コマンドを表示します。トップページを開くだけでは登録できないことが分かるようになりました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "最初の職員は `mcs setup remote-enroll --first-admin` で発行したリンクから登録します。"
+  ],
+  "refs": [
+    "mcs/ops/setup/remote_access_setup.py"
+  ]
+}

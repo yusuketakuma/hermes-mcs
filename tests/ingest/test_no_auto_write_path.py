@@ -321,20 +321,28 @@ def _enclosing_function(tree, target):
 DOM_ACTION = re.compile(r"\.click\(|\.submit\(|\.requestSubmit\(|dispatchEvent\(")
 BROWSER_NETWORK = re.compile(
     r"\bfetch\(|XMLHttpRequest|sendBeacon|new WebSocket|\.open\(['\"]POST")
+LOCAL_CHAT = Path("mcs/ops/mcs_local_chat.py")
+
+
+def _is_named_assignment(tree, node, name):
+    return any(isinstance(parent, ast.Assign)
+               and any(isinstance(target, ast.Name) and target.id == name for target in parent.targets)
+               and parent.value is node
+               for parent in ast.walk(tree))
 
 
 def test_injected_scripts_use_no_browser_networking():
     """An injected script cannot write through the page's own network
-    stack (fetch/XHR/beacon/socket) either."""
-    # mcs_local_chat.py is the first-party resident screen: the staff-enrollment
-    # form's fetch goes to the same server that served the page, never to MCS, so
-    # it is not an injected write path into MCS. The exception names that exact
-    # self-route, so any other browser networking in the file still fails here.
-    local_chat = Path("mcs/ops/mcs_local_chat.py")
-    hits = [f"{rel}:{node.lineno}" for rel in _production_files()
-            for node, text in _string_constants(_parse(rel))
-            if BROWSER_NETWORK.search(text)
-            and not (rel == local_chat and "api/hc/enroll" in text)]
+    stack (fetch/XHR/beacon/socket) either. ENROLL_SCRIPT is not an injected
+    script: it is the first-party enrollment page served by the resident UI,
+    and its same-server staff enrollment route never reaches MCS."""
+    hits = []
+    for rel in _production_files():
+        tree = _parse(rel)
+        for node, text in _string_constants(tree):
+            if BROWSER_NETWORK.search(text) \
+                    and not (rel == LOCAL_CHAT and _is_named_assignment(tree, node, "ENROLL_SCRIPT")):
+                hits.append(f"{rel}:{node.lineno}")
     assert not hits, hits
 
 
