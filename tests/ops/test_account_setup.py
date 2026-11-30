@@ -48,7 +48,7 @@ def test_local_branch_issues_the_first_admin_enrollment_when_the_register_is_emp
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff"), cfg, tmp_path, events)
     assert result == 0
-    assert events == [{"first_admin": True, "staff_id": None}]
+    assert events == ["remote", {"first_admin": True, "staff_id": None}]
     assert "最初の管理者" in "".join(lines)
 
 
@@ -61,7 +61,7 @@ def test_local_branch_issues_a_staff_link_for_a_registered_staff_id(tmp_path):
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff", staff_id=1), cfg, tmp_path, events)
     assert result == 0
-    assert events == [{"first_admin": False, "staff_id": 1}]
+    assert events == ["remote", {"first_admin": False, "staff_id": 1}]
     assert "30分以内・1回だけ" in "".join(lines)
 
 
@@ -77,5 +77,5 @@ def test_incomplete_mcs_confirmation_is_not_hidden_by_a_successful_staff_step(tm
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff", skip_mcs=False), cfg, tmp_path, events)
     assert result == 1
-    assert events == [{"first_admin": True, "staff_id": None}]
+    assert events == ["remote", {"first_admin": True, "staff_id": None}]
 

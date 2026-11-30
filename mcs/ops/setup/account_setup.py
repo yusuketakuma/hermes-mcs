@@ -72,6 +72,13 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
             if mcs_result:
                 out("MCSアカウントの確認が完了していません。後で `mcs setup accounts` を再実行できます。")
                 return mcs_result
+            reload_cfg = getattr(args, "reload_config", None)
+            if reload_cfg is not None:
+                cfg = reload_cfg()
+            if mcs_account.account_user_id(cfg or {}) is None:
+                out("専用Chromeのログインは確認できましたが、薬局共有のMCSアカウントは登録されていません。"
+                    "ログイン中アカウントを確認して `mcs setup browser` をやり直してください。")
+                mcs_result = 1
         else:
             out("MCSアカウントは未確認です。後で `mcs setup browser` を実行してください。")
             mcs_result = 1
@@ -80,20 +87,19 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
         return mcs_result
 
     current = cfg or {}
+    out("職員が開けることを確認するため、常駐画面の公開と応答を先に確認します。")
+    if not getattr(args, "yes", False) and not _confirm(ask, "続けて `mcs setup remote` で公開を確認しますか？"):
+        out("後で `mcs setup remote` を実行し、正常に公開できてから `mcs setup accounts --local-staff` を再実行してください。")
+        return 1
+    result = remote()
+    if result:
+        out("常駐画面の公開設定が完了していません。常駐画面の状態を `mcs setup check` で確認し、`mcs setup accounts --local-staff` を再実行してください。")
+        return result or mcs_result
+    reload_cfg = getattr(args, "reload_config", None)
+    current = reload_cfg() if reload_cfg is not None else current
     if remote_access(current) is None:
-        out("ローカル常駐画面はまだ公開設定されていません。最初に tailnet への公開と常駐画面を設定します。")
-        if not getattr(args, "yes", False) and not _confirm(ask, "続けて `mcs setup remote` を実行しますか？"):
-            out("後で `mcs setup remote` を実行し、正常に公開できてから `mcs setup accounts --local-staff` を再実行してください。")
-            return 1
-        result = remote()
-        if result:
-            out("常駐画面の公開設定が完了していません。常駐画面の状態を `mcs setup check` で確認し、`mcs setup accounts --local-staff` を再実行してください。")
-            return result or mcs_result
-        reload_cfg = getattr(args, "reload_config", None)
-        current = reload_cfg() if reload_cfg is not None else current
-        if remote_access(current) is None:
-            out("公開設定を確認できませんでした。`mcs setup remote` の結果を確認してください。")
-            return 1
+        out("公開設定を確認できませんでした。`mcs setup remote` の結果を確認してください。")
+        return 1
 
     ledger = homecare_store.default_path(home)
     try:
