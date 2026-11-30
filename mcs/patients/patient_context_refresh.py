@@ -194,7 +194,8 @@ def _quality_unavailable_detail(exc):
 def _quality_detail_field(code, deferred_reason, *, failure, child_wait):
     """The ``quality_detail`` a pass result carries: only for a quality deferral, never for a failure or a child wait."""
     if (code is None or failure or child_wait or not deferred_reason
-            or not deferred_reason.startswith(("summary_quality_", "source_quality_"))):
+            or not deferred_reason.startswith((patient_context_refresh_state.SUMMARY_QUALITY,
+                                               patient_context_refresh_state.SOURCE_QUALITY))):
         return {}
     return {"quality_detail": patient_context_refresh_state.bounded_quality_detail(code)}
 
@@ -2512,16 +2513,18 @@ def _save_records(u):
                              **(retry if lane == "A" and deferred_reason is None else {})}
     if lane == "A" and deferred_reason is not None:
         wait = cloud_backlog.deferral_delay(deferred_reason)
+        quality = patient_context_refresh_state.quality_state(
+            deferred_reason, patient_context_refresh_state.SUMMARY_QUALITY)
         progress["next_try"] = ((u.generation_wait.get('next_at') or now + wait) if u.generation_wait is not None
-            else now if deferred_reason == "summary_quality_pending" else now + wait)
-        progress["quality_state"] = (deferred_reason[len("summary_quality_"):]
-            if deferred_reason.startswith("summary_quality_") else None)
+            else now if quality == "pending" else now + wait)
+        progress["quality_state"] = quality
     elif lane == "A":
         progress.pop("quality_state", None)
     if failure and chosen:
         patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
             {**{k: v for k, v in saved.items() if not k.startswith("_")}, **retry}, meta, source["message_id"])
-    if lane == "C" and chosen and deferred_reason and deferred_reason.startswith("source_quality_"):
+    if lane == "C" and chosen and patient_context_refresh_state.quality_state(
+            deferred_reason, patient_context_refresh_state.SOURCE_QUALITY) is not None:
         _save_audit_hold(u)
     if not failure and result is not None:
         if lane == "A":
@@ -2569,7 +2572,9 @@ def _save_records(u):
 
 def _save_audit_hold(u):
     """Lane C: keep a held or refused audit with the source's row, with when it may run again."""
-    ledger, cfg, pid, saved, source, deferred_reason = u.ledger, u.cfg, u.pid, u.saved, u.source, u.deferred_reason
+    ledger, cfg, pid, saved, source = u.ledger, u.cfg, u.pid, u.saved, u.source
+    quality = patient_context_refresh_state.quality_state(
+        u.deferred_reason, patient_context_refresh_state.SOURCE_QUALITY)
     # A hold, a failure and a negative receipt of this attempt stay with the row's chunks
     # until an audit of them passes; releasing the hold only lets that audit run.
     refused = patient_context_refresh_sources._current_scans(
@@ -2577,13 +2582,14 @@ def _save_audit_hold(u):
             context_plan.source_key(source), {}).get("_quality_block") == "rejected"
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
         {**{k: v for k, v in saved.items() if not k.startswith("_")},
-         "audited": False, "quality_state": deferred_reason[len("source_quality_"):],
-         "quality_refused_sig": (saved["_chunks_sig"] if refused or deferred_reason in (
-             "source_quality_held", "source_quality_failed") else None),
+         "audited": False, "quality_state": quality,
+         "quality_refused_sig": (saved["_chunks_sig"] if refused
+                                 or patient_context_refresh_state.quality_refused(quality) else None),
          "quality_hold_key": patient_context_refresh_sources._source_quality_state_key(
              ledger.db, pid, cfg, source, saved["_chunks_sig"],
-             unknown=deferred_reason == "source_quality_unknown" and u.source_quality_unknown_held),
-         "next_try": u.now + (0 if deferred_reason == "source_quality_pending" else 60)}, u.meta, source["message_id"])
+             unknown=quality == "unknown" and u.source_quality_unknown_held),
+         "next_try": u.now + (0 if quality == "pending" else 60)},
+        u.meta, source["message_id"])
 
 
 def _save_overview(u):

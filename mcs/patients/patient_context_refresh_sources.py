@@ -342,8 +342,8 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         # hold or a changed assessment only lets the audit run again. A row that lane C has not
         # rewritten since the marker existed has no marker key and is read by its stored state.
         refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
-                   else scan.get("quality_state") in ("held", "failed"))
-        if scan.get("quality_state") in ("held", "failed", "unknown"):
+                   else patient_context_refresh_state.quality_refused(scan.get("quality_state")))
+        if patient_context_refresh_state.quality_unsettled(scan.get("quality_state")):
             scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
                 _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
                                           unknown=scan["quality_state"] == "unknown"))
@@ -411,7 +411,7 @@ def _scan_usable(scan):
     A refusal (``_quality_block``) is settled only by an audit of the same chunks that passes."""
     return bool(scan.get("complete") and not scan.get("failure") and not scan.get("held")
                 and not scan.get("_quality_block")
-                and (_scan_ready(scan) or scan.get("quality_state") not in ("held", "failed", "unknown")))
+                and (_scan_ready(scan) or not patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))))
 
 
 def _scan_facts_sig(sources, scans):

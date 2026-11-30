@@ -136,6 +136,27 @@ def _quality_expected(identity, fid, selected):
     return quality_identity.patient_quality_expected(identity, fid, selected)
 
 
+# The outcome of a quality step that did not pass is kept as ``quality_state``: on the source's
+# scan row for an audit (lane C) and on the patient's progress row for the overview (lane A).
+# It is the deferral reason without the prefix of its purpose.
+SOURCE_QUALITY, SUMMARY_QUALITY = "source_quality_", "summary_quality_"
+
+
+def quality_state(reason, prefix):
+    """The quality state a deferral ``reason`` of one purpose (``prefix``) stands for, else None."""
+    return reason[len(prefix):] if reason and reason.startswith(prefix) else None
+
+
+def quality_refused(state):
+    """The quality step judged against the material: held or failed."""
+    return state in ("held", "failed")
+
+
+def quality_unsettled(state):
+    """A quality state that keeps the material out of use until an audit settles it: refused, or unknown."""
+    return state in ("held", "failed", "unknown")
+
+
 class Deferred(Exception):
     """Admission or remaining time is unavailable; no attempt is charged to the unit."""
 
