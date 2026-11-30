@@ -655,6 +655,15 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", None, [1, 2])]
 
+    # A past link is still MCS linkage even when no current link or candidate remains.
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    links.unlink(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成修正")
+    db.close()
+    status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None}
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["project_id"], entry["patients"]) for entry in entries] == [(None, [1, 2]), (None, [1, 2])]
+
 
 def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection_success(server, tmp_path, monkeypatch):
     import access_log
