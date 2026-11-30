@@ -43,6 +43,7 @@ import os
 import re
 import sqlite3
 import sys
+import shlex
 import time
 from contextlib import closing
 from pathlib import Path
@@ -759,8 +760,10 @@ def _semantic_queue_warnings(db, sem: dict, now: float):
             latest_run = None
         if latest_run:
             observed = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest_run))
+            observer = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                "semantic_observe.py"))
             progress = (f"最終実行記録は{observed}、直近24時間の完了は{done_24h}件です。"
-                        "詳細は python3 mcs/ops/semantic_observe.py で確認してください")
+                        f"詳細は python3 {observer} で確認してください")
         else:
             progress = ("semantic_drain_run の実行記録がなく、進捗を確認できません。"
                         "drain の進捗は extract_drain*.log ではなく実行記録に保存されます")

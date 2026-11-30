@@ -9,6 +9,7 @@ import update_repository
 import update_restore
 import update_runtime_migration
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import local_backup
@@ -156,11 +157,34 @@ def test_plan_and_actual_backup_capacity_gate_are_consistent(capacity, floor, fr
 
 @pytest.mark.parametrize("free_margin,blocked", [(-1, True), (0, False)])
 def test_reinstall_plan_uses_install_preflight_budget(capacity, monkeypatch, free_margin, blocked):
-    need = 6 * 1024 ** 3
+    need = 6 * 1024 ** 3 + local_backup.backup_need_mb(capacity.updater.LEDGER) * MIB
     capacity.free = need + free_margin
     monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
     monkeypatch.setattr(update_planning, "recorded_install_args", lambda: ["--no-llm"])
     result = capacity.updater.plan("v1.0.1")
     assert result["reinstall"] == ["install_sh_changed"]
-    assert result["reinstall_disk"] == {"required_bytes": need, "free_bytes": capacity.free}
+    assert result["reinstall_disk"] == {"required_bytes": need, "free_bytes": capacity.free,
+                                        "backup_reserve_bytes": need - 6 * 1024 ** 3}
     assert ("insufficient_disk" in result["blockers"]) is blocked
+    assert result["route"] == ("blocked" if blocked else "reinstall")
+
+
+def test_reinstall_budget_follows_the_active_larger_model(capacity, monkeypatch, tmp_path):
+    import update_preflight
+    home = tmp_path / "home"
+    model_dir = home / "models"
+    model_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    model = model_dir / "Qwen3.8-27B-UD-Q4_K_M.gguf"
+    (agents / "ai.mcs.llamaserver.plist").write_text(
+        f"<string>-m</string><string>{model}</string>")
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    base = 6 * 1024 ** 3
+    cfg = {"runtime_mode": "standalone"}
+    assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == base + 16_564_259_744
+    model.write_text("present")
+    assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == base
+    assert update_preflight.reinstall_disk_requirement(cfg, ["--no-llm"], install_sh) == base

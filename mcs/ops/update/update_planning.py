@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+import local_backup  # noqa: E402
 import mcs_runtime  # noqa: E402
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
@@ -146,9 +147,13 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
     blockers, reinstall = decision["blockers"], decision["reinstall"]
     reinstall_disk = None
     if reinstall:
-        need = reinstall_disk_requirement(cfg, recorded_install_args())
+        install_sh = _git_out(["show", f"{tag}:install.sh"])
+        backup_reserve = local_backup.backup_need_mb(LEDGER) * 1024 * 1024
+        need = reinstall_disk_requirement(cfg, recorded_install_args(), install_sh,
+                                          backup_reserve=backup_reserve)
         free = shutil.disk_usage(DATA).free
-        reinstall_disk = {"required_bytes": need, "free_bytes": free}
+        reinstall_disk = {"required_bytes": need, "free_bytes": free,
+                          "backup_reserve_bytes": backup_reserve}
         if free < need:
             blockers.append("insufficient_disk")
     noop = cur_sha == target_sha
@@ -174,7 +179,8 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         migration_status = "unverified"
         blockers.append("settings_migration_unverified")
     route = decision["route"]
-    if {"provider_settings_unverified", "provider_update_bridge_required"} & set(blockers):
+    if "insufficient_disk" in blockers \
+            or {"provider_settings_unverified", "provider_update_bridge_required"} & set(blockers):
         route = "blocked"
     if noop and migration_status == "required" and not blockers:
         if reinstall:

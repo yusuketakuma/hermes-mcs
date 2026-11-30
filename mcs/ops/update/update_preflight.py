@@ -100,28 +100,111 @@ def _fresh_rollback_state(expected: dict) -> tuple[dict, dict]:
 
 
 INSTALL_REINSTALL_BASELINE_BYTES = 6 * 1024 ** 3
-DEFAULT_MODEL_DOWNLOAD_BYTES = 5_680_522_464
+_MODEL_BLOCK_RE = {
+    "qwen3.5-9b": r"qwen3\.5-9b\|9b",
+    "qwen3.8-27b": r"qwen3\.8-27b\|27b",
+    "qwen3.6-35b-a3b": r"qwen3\.6-35b-a3b\|35b-a3b",
+    "qwen3.5-122b-a10b": r"qwen3\.5-122b-a10b\|122b-a10b",
+    "qwen3.5-397b-a17b": r"qwen3\.5-397b-a17b\|397b-a17b",
+}
+_MODEL_ORDER = ["qwen3.5-397b-a17b", "qwen3.5-122b-a10b", "qwen3.6-35b-a3b",
+                "qwen3.8-27b", "qwen3.5-9b"]
+_MODEL_SPEC_RE = re.compile(r"(Qwen[^\s|]+\.gguf)\|[^|\s]+\|[0-9a-f]{64}\|(\d+)")
 
 
-def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None) -> int:
-    """Conservative byte budget install.sh checks before a reinstall."""
-    need = INSTALL_REINSTALL_BASELINE_BYTES
+def _install_model_profiles(install_sh: str) -> dict[str, list[tuple[str, int]]]:
+    profiles = {}
+    for key, marker in _MODEL_BLOCK_RE.items():
+        match = re.search(marker + r"\).*?MODEL_SPECS='(.*?)'\n\s*;;", install_sh, re.S)
+        if match:
+            profiles[key] = [(name, int(size)) for name, size in _MODEL_SPEC_RE.findall(match.group(1))]
+    return profiles
+
+
+def _complete_model_set(model_dir: str, specs: list[tuple[str, int]]) -> bool:
+    try:
+        return all(os.path.isfile(os.path.join(model_dir, name))
+                   and os.path.getsize(os.path.join(model_dir, name)) == size
+                   for name, size in specs)
+    except OSError:
+        return False
+
+
+def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]]) -> str | None:
+    if not profiles:
+        return None
+    model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
+    plist = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "ai.mcs.llamaserver.plist")
+    try:
+        with open(plist, encoding="utf-8") as stream:
+            match = re.search(r"<string>-m</string><string>([^<]+)</string>", stream.read(65536))
+        if match and os.path.dirname(match.group(1)) == model_dir:
+            active = os.path.basename(match.group(1))
+            for key, specs in profiles.items():
+                if specs and specs[0][0] == active:
+                    return key
+    except (OSError, UnicodeError):
+        pass
+    for key in _MODEL_ORDER:
+        specs = profiles.get(key)
+        if specs and _complete_model_set(model_dir, specs):
+            return key
+    try:
+        mem = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True,
+                                          stderr=subprocess.DEVNULL).strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        mem = 0
+    gib = mem // (1024 ** 3)
+    try:
+        chip = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.SubprocessError):
+        chip = ""
+    if gib >= 512:
+        return "qwen3.5-397b-a17b" if "Ultra" in chip else \
+            "qwen3.5-122b-a10b" if "Max" in chip else "qwen3.6-35b-a3b"
+    if gib >= 128:
+        return "qwen3.5-122b-a10b" if "Max" in chip or "Ultra" in chip else "qwen3.6-35b-a3b"
+    if gib >= 48:
+        return "qwen3.6-35b-a3b"
+    if gib >= 32:
+        return "qwen3.8-27b"
+    return "qwen3.5-9b"
+
+
+def _missing_model_bytes(model_dir: str, specs: list[tuple[str, int]]) -> int:
+    missing = 0
+    for name, size in specs:
+        path = os.path.join(model_dir, name)
+        try:
+            if os.path.isfile(path):
+                continue
+            have = 0
+            part = path + ".part"
+            if os.path.isfile(part) and not os.path.islink(part):
+                have = max(0, os.path.getsize(part))
+            missing += max(0, size - have)
+        except OSError:
+            missing += size
+    return missing
+
+
+def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
+                               install_sh: str = "", backup_reserve: int = 0) -> int:
+    """Byte budget install.sh checks before a reinstall, plus the pre-update backup."""
+    need = INSTALL_REINSTALL_BASELINE_BYTES + backup_reserve
     args = install_args or []
     if "--no-llm" in args or sys.platform != "darwin":
         return need
-    model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
-    model = os.path.join(model_dir, "Qwen3.5-9B-Q4_K_M.gguf")
-    missing = DEFAULT_MODEL_DOWNLOAD_BYTES
-    try:
-        if os.path.getsize(model) == DEFAULT_MODEL_DOWNLOAD_BYTES:
-            missing = 0
-        else:
-            part = model + ".part"
-            if os.path.isfile(part) and not os.path.islink(part):
-                missing = max(0, missing - os.path.getsize(part))
-    except OSError:
-        missing = DEFAULT_MODEL_DOWNLOAD_BYTES
-    need += missing
+    agents = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
+    if os.path.isfile(os.path.join(agents, "ai.hermes.llamacpp.plist")):
+        return need
+    profiles = _install_model_profiles(install_sh)
+    key = _selected_model_profile(cfg, profiles)
+    specs = profiles.get(key or "", [])
+    if specs:
+        model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
+        need += _missing_model_bytes(model_dir, specs)
     return need
 
 
