@@ -1,12 +1,12 @@
 name: CodeRabbit autofix
 
-# PR ごとに CodeRabbit の継続 Autofix を有効にする（.coderabbit.yaml では常時オンにできず、PR へのコメントで有効になる）。
+# PR ごとに CodeRabbit の継続 Autofix を有効にする（CodeRabbit の設定では常時オンにできず、PR へのコメントで有効になる）。
 # Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続ける。止めるには PR に
 # `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume`。
 # bot が作った PR は CodeRabbit が自動レビューしない（Bot user detected）ので、先に `@coderabbitai review` を書く。
 # コメントの書き手は secrets.CODERABBIT_COMMENT_TOKEN（所有者の fine-grained PAT、このリポジトリの Pull requests: write）。
 # 無ければ GITHUB_TOKEN（github-actions[bot]）で書くが、CodeRabbit が bot のコメントを受け付けるかは未確認。
-# 起動は既定ブランチの定義で動く pull_request_target だけ。PR のコードは checkout も実行もしない。
+# 起動は既定ブランチの定義で動く pull_request_target だけ（Actions event policy の許可が要る。AUTOMATION.md）。PR のコードは checkout も実行もしない。
 # 停止スイッチ vars.AUTOMATION_ENABLED が true でなければ起動しない。運用: docs/development/AUTOMATION.md
 on:
   pull_request_target:

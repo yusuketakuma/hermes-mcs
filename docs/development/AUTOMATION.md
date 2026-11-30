@@ -219,7 +219,7 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 
 修正の書き手は CodeRabbit です。`.github/workflows/coderabbit-autofix.yml` が、同じリポジトリの PR が開いたとき（Draft なら Ready にしたとき）に
 `@coderabbitai autofix` とコメントし、その PR の継続 Autofix を有効にします。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
-`.coderabbit.yaml` の設定だけでは常時オンにできないため、PR ごとにコメントします。
+Autofix は CodeRabbit の設定では常時オンにできないため、PR ごとにコメントします。
 
 - bot が作った PR は CodeRabbit が自動レビューしないので、先に `@coderabbitai review` を書きます。fork と Dependabot の PR は対象外です。
 - コメントの書き手は `secrets.CODERABBIT_COMMENT_TOKEN`（所有者の fine-grained PAT、このリポジトリの Pull requests: write）です。
@@ -227,7 +227,8 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 - 止めるときは PR に `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume` と書きます。止めても push 済みの変更は残ります。
 - Autofix の push にもブランチ保護と `merge-gate` が掛かります。Autofix はパッチごとの承認なしに push するので、マージ前に差分を確認します。
 - 所有者が `@claude` と書いた修正指示（`agent-claude.yml`）は従来どおり動きます。Autofix と同じブランチに同時に書かないよう、使う前に Autofix を止めます。
-- `.coderabbit.yaml` は日本語・`assertive` で、自動レビューの一時停止は20コミットまで引き上げています（既定5）。
+- CodeRabbit の設定（言語・厳しさ・レビュー対象のブランチ・Finishing Touches）は CodeRabbit の Web 画面で管理します。リポジトリに `.coderabbit.yaml` は置きません。
+  置くと画面の設定より優先されます。`group/*` 向けの作業 PR もレビューするには、画面でレビュー対象のブランチに加えます。
 
 ### レビュー指摘の Claude 修正（手動実行だけ）
 
@@ -236,7 +237,7 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 レビューの投稿をきっかけには起動しません。そのイベントは PR 側のワークフロー定義で動き、ブランチから書き換えられるためです。
 
 - 数える指摘は、所有者の Request changes のレビューと、CodeRabbit（`Actionable comments posted: N` が1以上）・Devin（`Devin Review found N potential issue` が1以上）のレビューだけです。
-  `.coderabbit.yaml` を日本語にしたため、CodeRabbit の見出しが訳されると数えられません（訳されるかは未確認）。
+  CodeRabbit の言語を日本語にして見出しが訳されると、CodeRabbit の指摘は数えられません（訳されるかは未確認）。
   指摘0件・nitpick だけ・「No Issues Found」・PR に載らない flag・スレッドへの返信・Codex など他のレビューは数えません。取り下げ（dismiss）たレビューも数えません。
   数えるのは現在の head へのレビューと、その後に main の取り込み（merge commit）だけが重なった head へのレビューです。
   修正の push で head が替わった後のレビューは数えません。所有者の Request changes がこれに当たったときは、PR に1回だけ知らせます。
@@ -252,8 +253,8 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 - 修正モードの Claude は、指摘を `agent-review.md`（`.git/info/exclude` で commit されない）からデータとして読み、結ばれた Issue の受入条件の範囲だけを直します。
   範囲外の提案と誤りと判断した指摘は直さず、PR に1回のコメントで挙げます。テストの削除・skip・閾値の緩和はしません。
 - 判定は main の定義と main の `ci/` だけで動き、PR のコードは checkout も実行もしません。main 以外から手動実行しても動きません。
-- CodeRabbit は bot が作った PR を自動ではレビューしません（「Bot user detected」）。`github-actions[bot]` の `@coderabbitai review` が受け付けられるかは確かめていないので、自動では書きません。
-  CodeRabbit の指摘を回すときは、所有者が PR に `@coderabbitai review` と書きます。Devin は所有者の設定で bot の PR もレビューします。
+- CodeRabbit は bot が作った PR を自動ではレビューしません（「Bot user detected」）。`coderabbit-autofix.yml` が PR の作成時に `@coderabbitai review` を書きます。
+  受け付けられなかったときは、所有者が PR に `@coderabbitai review` と書きます。Devin は所有者の設定で bot の PR もレビューします。
 
 ## main の取り込みと生成表（`main-sync`）
 
@@ -319,6 +320,13 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
 - Copilot: 担当中の Issue の割当を外し、実行中のセッションを止めます。
 - Claude: 必要なら Claude GitHub App を一時停止します（Settings → GitHub Apps → Configure → Suspend）。
 - Dots: Dots を一時停止したうえで、Scheduled の定期タスクと、委任した Codex のタスクを個別に取り消します。Dots の一時停止だけでは止まりません。
+- CodeRabbit: 停止スイッチは新しい有効化のコメントを止めるだけで、有効化済みの Autofix は修正と push を続けます。
+  開いている PR すべてに `@coderabbitai autofix stop` と書きます（下のコマンド）。試行の上限や `要オーナー対応` でも Autofix は止まらないので、その PR も同じく止めます。
+
+  ```bash
+  gh pr list --repo $R --state open --json number --jq '.[].number' |
+    xargs -r -I{} gh pr comment {} --repo $R --body '@coderabbitai autofix stop'
+  ```
 
 停止中に遅れて届いた push はゲートを通らないので、マージされません。再開は変数を `true` に戻します。
 
@@ -373,7 +381,7 @@ gh secret set OPENAI_API_KEY --repo $R
   `agent-review.yml` の自動の起動には `workflow_run` も要ります（`agent-control.yml` がすでに使っています）。
 - GitHub は 2026-12-02 から、公開リポジトリの `pull_request_target` で起動するワークフローを既定で止めます。
   このため Settings → Actions → Policies に、Actions event policy（`allow-pull-request-target-for-control-workflows`）を1つ作成済みです。
-  対象は `agent-control.yml` と `labeler.yml` の2本です。Issue #121 の記載では、作成時点の許可イベントは `pull_request_target`・`workflow_run`・`issues` でした。
+  対象は `agent-control.yml` と `labeler.yml` の2本です。`coderabbit-autofix.yml` も `pull_request_target` を使うので、所有者がこの policy の対象に加えます。加えないと 2026-12-02 以降は起動しません。Issue #121 の記載では、作成時点の許可イベントは `pull_request_target`・`workflow_run`・`issues` でした。
 - この policy が無いと、2本が起動時に失敗（startup failure）します。push 直後の `merge-gate` の「実行待ち」表示、担当ラベルの整理、
   PR ラベルの自動付与が止まります。CI 完了後の `merge-gate` の判定は止まりません。
 - `pull_request_target` を使うワークフローを増やすとき、または `agent-control.yml` の起動イベントを増やすときは、この policy も合わせて更新します。
