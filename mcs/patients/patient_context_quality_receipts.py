@@ -239,8 +239,8 @@ def _quality_claim(ledger, pid, input_key, deadline, current):
             # Expired leases have no owner that may still commit. Remove them in
             # this writer transaction so crashed or superseded quality work does
             # not remain as an unstarted pending job forever.
-            ledger.db.execute("DELETE FROM fetch_jobs WHERE kind=? AND next_try<=?",
-                              (patient_context_refresh_state.QUALITY_CLAIM, now))
+            deleted = ledger.db.execute("DELETE FROM fetch_jobs WHERE kind=? AND next_try<=?",
+                                        (patient_context_refresh_state.QUALITY_CLAIM, now)).rowcount
             token = os.urandom(16).hex()
             lease = now + max(1.0, deadline - patient_context_refresh_state.time.monotonic()) + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN
             payload = json.dumps({"token": token, "input_key": input_key}, separators=(",", ":"))
@@ -251,7 +251,7 @@ def _quality_claim(ledger, pid, input_key, deadline, current):
                   payload=excluded.payload,state='pending',next_try=excluded.next_try,updated_at=excluded.updated_at
                 WHERE fetch_jobs.next_try<=?
                 """, (patient_context_refresh_state.QUALITY_CLAIM, pid, payload, lease, now, now, now))
-            if row.rowcount == 1 and not current(1):
+            if row.rowcount == 1 and not current(deleted + row.rowcount):
                 raise ValueError("patient_summary_quality_source_changed")
             ledger.db.commit()
             return (token, lease) if row.rowcount == 1 else None

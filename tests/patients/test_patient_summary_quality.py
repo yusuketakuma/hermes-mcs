@@ -55,9 +55,13 @@ def test_expired_quality_claim_is_reclaimed_and_removed(tmp_path, monkeypatch):
             led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
                            "VALUES(?,?,0,?,'pending',?,?,?)",
                            (patient_context_refresh_state.QUALITY_CLAIM, 1, stale, now - 1, now - 100, now - 100))
+        current_calls = []
+        def current(*args):
+            current_calls.append(args)
+            return True
         claim = patient_context_quality_receipts._quality_claim(
-            led, 2, '1' * 64, time.monotonic() + 60, lambda *_args: True)
-        assert claim is not None
+            led, 2, '1' * 64, time.monotonic() + 60, current)
+        assert claim is not None and (2,) in current_calls
         rows = led.db.execute("SELECT project_id FROM fetch_jobs WHERE kind=? ORDER BY project_id",
                               (patient_context_refresh_state.QUALITY_CLAIM,)).fetchall()
         assert [row[0] for row in rows] == [2]
