@@ -43,7 +43,8 @@ reviews:
     - path: ".github/workflows/**"
       instructions: |
         - Privileged triggers (pull_request_target, workflow_run, schedule) run from the target or default branch definition, not the PR's.
-        - Jobs that judge or route PRs must never check out or run PR code. Only the repair job (agent-claude-repair.yml) may fetch the PR branch, and only after its eligibility check passes.
+        - Privileged agent/control jobs (pull_request_target, workflow_run, schedule, or with write permissions) that judge or route PRs must never check out or run PR code.
+          Exception: the repair job (agent-claude-repair.yml) may fetch the PR branch after its eligibility check passes. Ordinary pull_request CI with read-only permissions may check out PR code.
         - permissions must be explicit and minimal; actions pinned by full SHA; respect vars.AUTOMATION_ENABLED.
 
   # 修正の書き手は CodeRabbit。PR ごとの継続 Autofix は coderabbit-autofix.yml がコメントで有効にする。
