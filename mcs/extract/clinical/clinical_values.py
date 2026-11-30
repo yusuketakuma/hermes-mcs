@@ -1185,10 +1185,13 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
         finding_end = m.end()
     if finding is None:
         return False
-    # A sentence boundary ends the finding's noun phrase: 「不整脈あり。現在120/80」
-    # does not make the blood pressure a non-measurement, while ranges/durations in
-    # the same phrase (60～70回, 20秒持続) do.
-    if re.search(r"[。！？!?\n]", body[finding_end:s]):
+    # An explicit measurement unit after the number is stronger evidence than
+    # the finding word before it (不整脈あり、120/80mmHg).
+    if any(rx.search(body[e:e + _VITAL_WIN_FWD]) for rx in _VITAL_UNITS.values()):
+        return False
+    # Sentence-final punctuation ends the finding's noun phrase. A newline does
+    # not: clinical notes often write 「不整脈:」 and its count on the next line.
+    if re.search(r"[。！？!?]", body[finding_end:s]):
         return False
     vital = None
     for rx in _VITAL_LABELS.values():
