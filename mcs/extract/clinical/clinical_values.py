@@ -1177,13 +1177,18 @@ def _vital_current(body: str, pos: int) -> bool:
 
 def _non_measure_hit(body: str, s: int, e: int) -> bool:
     """Whether a clinical finding count label is nearer than any vital label."""
-    if not re.match(r"[ \t　]*回", body[e:]):
-        return False
     start = max(0, s - _VITAL_WIN_BACK)
     finding = None
+    finding_end = None
     for m in _NON_MEASURE_LABEL.finditer(body, start, s):
         finding = s - m.end()
+        finding_end = m.end()
     if finding is None:
+        return False
+    # A sentence boundary ends the finding's noun phrase: 「不整脈あり。現在120/80」
+    # does not make the blood pressure a non-measurement, while ranges/durations in
+    # the same phrase (60～70回, 20秒持続) do.
+    if re.search(r"[。！？!?\n]", body[finding_end:s]):
         return False
     vital = None
     for rx in _VITAL_LABELS.values():
