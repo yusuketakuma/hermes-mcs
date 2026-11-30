@@ -220,7 +220,7 @@ CI 失敗とレビュー指摘の自動修正は CodeRabbit の Autofix が担�
 修正の書き手は CodeRabbit です。`.github/workflows/coderabbit-autofix.yml` が、同じリポジトリの PR が開いたとき（Draft なら Ready にしたとき）に
 `@coderabbitai autofix` とコメントし、その PR の継続 Autofix を有効にします。
 `pull_request_target` は PR のマージ先にかかわらず既定ブランチの定義で動くので、`group/*` 向けの作業 PR でも起動します（GitHub 2025-11-07 の変更）。
-ただし、この workflow を取り込む前から開いている PR では `opened` が起きないので、遡って起動しません。その PR では所有者が `@coderabbitai autofix` と書きます。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
+ただし、この workflow を取り込む前から開いている PR では `opened` が起きないので、遡って起動しません。その PR では所有者が `@coderabbitai autofix` と書きます（その時点で Draft だった PR は、Ready にしたときに起動します）。Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続けます。
 Autofix は CodeRabbit の設定では常時オンにできないため、PR ごとにコメントします。
 
 - bot が作った PR は CodeRabbit が自動レビューしないので、先に `@coderabbitai review` を書きます。fork と Dependabot の PR は対象外です。
@@ -337,7 +337,7 @@ gh pr list --repo $R --search "is:open auto-merge:enabled" --json number --jq '.
     [ -n "$n" ] || echo '実行状況を取得できません（再試行中）。続くときは Ctrl-C で止め、画面で実行の終了を確かめてから次のコマンドを実行します'
     sleep 5
   done
-  gh pr list --repo $R --state open --limit 1000 --json number --jq '.[].number' |
+  gh api --paginate "repos/$R/pulls?state=open&per_page=100" --jq '.[].number' |
     xargs -I{} gh pr comment {} --repo $R --body '@coderabbitai autofix stop'
   ```
 
