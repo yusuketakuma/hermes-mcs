@@ -27,6 +27,9 @@ from test_anthropic_context_refresh import cloud
 from test_patient_context_refresh import CFG, document, runtime, seed, stamp, step
 from common_testkit import follow_cloud_mode
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ['runtime', 'cloud']
 
 _REAL_PROVIDER = cloud_inference.CloudInferenceUnit

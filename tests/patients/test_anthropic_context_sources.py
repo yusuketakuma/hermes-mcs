@@ -32,6 +32,9 @@ from anthropic_context_testkit import (
     runtime, source_repair, step
 )
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ["runtime", "cloud", "source_repair"]
 
 
@@ -705,11 +708,12 @@ def test_missing_original_source_reservation_cannot_become_an_unasked_question(r
     before = len(led.synthetic_jev_requests)
     with led.db:
         led.db.execute('DELETE FROM artifacts WHERE artifact_id=?', (row[0],))
-    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
     assert not patient_context_refresh_readiness.inference_coverage(led.db, 1, CFG)['complete']
     result = step(runtime)
     assert result['status'] == 'deferred' and result.get('reason') == 'source_quality_unknown'
     assert len(led.synthetic_jev_requests) == before
+    # A source whose audit outcome is unknown leaves the overview until it is settled.
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
 @pytest.mark.parametrize('changed', ['first_seen', 'scope'])

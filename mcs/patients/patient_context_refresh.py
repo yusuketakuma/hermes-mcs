@@ -387,7 +387,7 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
     if partial and full:
         scans = patient_context_refresh_sources._current_scans(
             db, pid, snapshot['sources'], snapshot['route'], cfg=cfg)
-        full = all(patient_context_refresh_sources._scan_ready(scans.get(context_plan.source_key(source), {}))
+        full = all(patient_context_refresh_sources._scan_usable(scans.get(context_plan.source_key(source), {}))
                    for source in snapshot['sources'] if context_plan.source_usable(source))
         taken = db.execute("SELECT json_extract(content,'$.catchup_generation') FROM artifacts WHERE kind=? "
             "AND project_id=? AND CASE WHEN json_valid(content) THEN json_extract(content,'$.catchup_generation') "
@@ -536,7 +536,7 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
                 scans = observed["scans"]
                 summary_keys = [context_plan.source_key(source) for source in snapshot['sources']
                     if not context_plan.source_usable(source)
-                    or patient_context_refresh_sources._scan_ready(scans.get(context_plan.source_key(source), {}))]
+                    or patient_context_refresh_sources._scan_usable(scans.get(context_plan.source_key(source), {}))]
                 if summary_keys or not snapshot['sources']:
                     summary_keys = summary_keys or None
                     if summary_keys == source_keys:
@@ -1875,6 +1875,7 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
                                 result.pop("source_quality_state", None)
                             result.pop("quality_state", None)
                             result.pop("quality_hold_key", None)
+                            result.pop("quality_refused_sig", None)
                     break
     except patient_context_refresh_state.Deferred as exc:
         deferred_reason = str(exc) or "patient_context_waiting"
@@ -2152,8 +2153,15 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
             if failure and chosen:
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid, {**{k: v for k, v in saved.items() if not k.startswith("_")}, **retry}, meta, source["message_id"])
             if lane == "C" and chosen and deferred_reason and deferred_reason.startswith("source_quality_"):
+                # A hold, a failure and a negative receipt of this attempt stay with the row's chunks
+                # until an audit of them passes; releasing the hold only lets that audit run.
+                refused = patient_context_refresh_sources._current_scans(
+                    ledger.db, pid, [source], snapshot["route"], cfg=cfg).get(
+                        context_plan.source_key(source), {}).get("_quality_block") == "rejected"
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid, {**{k: v for k, v in saved.items() if not k.startswith("_")},
                     "audited": False, "quality_state": deferred_reason[len("source_quality_"):],
+                    "quality_refused_sig": (saved["_chunks_sig"] if refused or deferred_reason in (
+                        "source_quality_held", "source_quality_failed") else None),
                     "quality_hold_key": patient_context_refresh_sources._source_quality_state_key(
                         ledger.db, pid, cfg, source, saved["_chunks_sig"],
                         unknown=deferred_reason == "source_quality_unknown" and source_quality_unknown_held),
@@ -2169,15 +2177,17 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
                         or prior_doc.get("facts_sig") != result.get("facts_sig")
                         or prior_doc.get("summary") != result.get("summary"))
                     saved_scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
-                    audited = all(patient_context_refresh_sources._scan_ready(saved_scans.get(context_plan.source_key(s), {}))
-                                  for s in snapshot["sources"] if context_plan.source_usable(s))
+                    usable = all(patient_context_refresh_sources._scan_usable(saved_scans.get(context_plan.source_key(s), {}))
+                                 for s in snapshot["sources"] if context_plan.source_usable(s))
                     intact = patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
                     prior_failure = patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid)
                     quality_ok = (not (quality_required or prior_failure) or quality_identity is not None
                                   and (not quality_skipped or not prior_failure))
                     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.KIND, pid, result, {**meta, "summary_checked": True,
-                        "scan_sig": frozen_scan_sig, "publication_requested": patient_context_refresh_state.options(cfg)["publication"],
-                        "published": bool(patient_context_refresh_state.options(cfg)["publication"] and audited and intact
+                        "scan_sig": frozen_scan_sig,
+                        "scan_facts_sig": patient_context_refresh_sources._scan_facts_sig(snapshot["sources"], saved_scans),
+                        "publication_requested": patient_context_refresh_state.options(cfg)["publication"],
+                        "published": bool(patient_context_refresh_state.options(cfg)["publication"] and usable and intact
                                           and snapshot["dependencies"]["complete"]
                                           and (source_keys is not None or snapshot["acquisition"]["complete"]) and quality_ok)})
                     progress["summary_pending"] = bool(quality_required and quality_identity is None)
@@ -2206,7 +2216,10 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
                         # once; an earlier one-time skip no longer binds it.
                         progress["rebuild_summary"] = True
                         progress.pop("catchup_generation", None)
-                    if lane == "C" or lane == "B" and result["complete"]:
+                    # A completed scan is new material for the overview. An audit is, only when it
+                    # adopted a repair: one that passes the stored facts leaves the overview current.
+                    if (lane == "B" and result["complete"] or lane == "C"
+                            and result.get("accepted_candidate_ref") != saved.get("accepted_candidate_ref")):
                         progress["summary_pending"] = True
                         if any(f.get("discovery") == "backfill_found" for f in result.get("facts", [])):
                             progress.update(attempts=0, next_try=0, failure=None)

@@ -20,6 +20,9 @@ from test_context_cloud_update_identity import real_cloud, runtime, cloud, finis
 from test_keyless_context_paid_history import _finish_sources
 from test_patient_context_refresh import seed, step
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ['real_cloud', 'runtime', 'cloud']
 
 

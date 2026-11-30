@@ -72,7 +72,7 @@ def cloud_schedule(runtime, monkeypatch):
     return runtime, cfg
 
 
-def test_partial_cloud_draft_uses_only_audited_sources_then_expands(cloud_schedule, monkeypatch):
+def test_cloud_draft_reads_scanned_sources_before_their_audits(cloud_schedule, monkeypatch):
     rt, cfg = cloud_schedule
     led, clock, _ = rt
     import semantic_jev
@@ -134,16 +134,23 @@ def test_partial_cloud_draft_uses_only_audited_sources_then_expands(cloud_schedu
         result = step(rt, cfg=cfg)
         if result.get('lane'):
             lanes.append(result['lane'])
-        if any(set(scope) == {1, 2} for scope, _, _ in quality_inputs):
+        if quality_inputs:
             break
     assert quality_inputs, 'finite source work must reach quality evaluation'
-    assert quality_inputs[0][0] == [1]
-    assert quality_inputs[0][1] == {1: (True, True)}
-    assert quality_inputs[0][2]['unreflected'] == 1
-    assert any(set(scope) == {1, 2} for scope, _, _ in quality_inputs)
-    assert all(all(state == (True, True) for state in states.values())
-               for _, states, _ in quality_inputs)
-    assert lanes.count('B') >= 2 and lanes.count('C') >= 2
+    # The overview reads both scanned sources while their audits are still due.
+    assert quality_inputs[0][0] == [1, 2]
+    assert quality_inputs[0][1] == {1: (True, False), 2: (True, False)}
+    assert quality_inputs[0][2]['unreflected'] == 0
+    assert lanes.count('B') == 2 and 'A' in lanes
+    # The audits still run afterwards, once per source.
+    for _ in range(40):
+        result = step(rt, cfg=cfg)
+        if result.get('lane'):
+            lanes.append(result['lane'])
+        scans = [json.loads(row['content']) for row in led.artifacts(patient_context_refresh_state.SCAN, project_id=1)]
+        if len(scans) == 2 and all(scan.get('audited') for scan in scans):
+            break
+    assert lanes.count('C') >= 2
     assert [request['state']['target']['id'] for request in requests].count('source_facts') == 2
     assert [request['state']['target']['id'] for request in requests].count('source_coverage') == 2
     assert len(requests) == 4

@@ -21,6 +21,9 @@ from anthropic_context_testkit import (
 )
 from test_patient_context_refresh import seed
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ["runtime", "cloud", "source_repair"]
 
 _PENDING = ("summary_quality_pending", "source_quality_pending")

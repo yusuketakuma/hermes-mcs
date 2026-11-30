@@ -10,6 +10,9 @@ import pytest
 import patient_context_artifacts as artifacts
 from test_anthropic_context_refresh import cloud, context_refresh, drain, runtime, source_repair
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ['cloud', 'runtime', 'source_repair']
 
 

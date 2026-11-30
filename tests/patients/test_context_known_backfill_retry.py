@@ -18,6 +18,9 @@ import patient_context_refresh_state as state
 from test_context_cloud_update_identity import cloud as cloud, real_cloud as real_cloud, runtime as runtime
 from test_patient_context_refresh import document, seed, step
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 
 _REAL_MODE = extract_llm_provider._cloud_mode
 _REAL_SETTINGS = cloud_inference.resolve_cloud_settings

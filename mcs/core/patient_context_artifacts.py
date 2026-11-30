@@ -598,6 +598,24 @@ def quality_failed(db, pid, identity):
                       (quality_kind(QUALITY_FAIL, identity), pid, identity["failure_key"])).fetchone() is not None
 
 
+def quality_refused(db, pid, identity):
+    """A stored refusal of these candidate facts of this input that no later pass has answered.
+
+    ``quality_failed`` answers for one assessment. Whether refused facts may be shown asks
+    more: a changed policy or judging code makes a new audit possible, not the old refusal
+    void. A pass of the same facts saved after the refusal answers it, under any assessment,
+    so the next change of the assessment does not bring the old refusal back."""
+    failed, passed = quality_kind(QUALITY_FAIL, identity), quality_kind(QUALITY_PASS, identity)
+    return bool(db.execute(
+        "SELECT COALESCE(MAX(CASE WHEN kind=? THEN artifact_id END),0)"
+        ">COALESCE(MAX(CASE WHEN kind=? THEN artifact_id END),0) "
+        "FROM artifacts WHERE kind IN (?,?) AND project_id=? AND "
+        + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.input_key')=? "
+        "AND json_extract(meta,'$.candidate_key')=? END",
+        (failed, passed, failed, passed, pid, identity["input_key"], identity["candidate_key"])).fetchone()[0])
+
+
 def repair_response(content):
     """Read the protected versioned proof from an internal candidate."""
     if not isinstance(content, dict) or 'repair_response' in content:

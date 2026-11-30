@@ -1,4 +1,5 @@
 """Synthetic cloud waits leave the real local writer lock and SQLite available."""
+import pytest
 import os
 import subprocess
 import sys
@@ -7,6 +8,9 @@ import extract_llm as worker
 import patient_context_refresh_state
 import writer_lock
 from anthropic_context_testkit import cloud, drain, runtime, source_repair
+
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 __all__ = ['cloud', 'runtime', 'source_repair']
 

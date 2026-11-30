@@ -1,4 +1,5 @@
 """Verified local fallback covers original input without redundant cloud replay."""
+import pytest
 import json
 
 import cloud_policy
@@ -9,6 +10,9 @@ import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 from test_context_cloud_update_identity import cloud, real_cloud, receipts, runtime
 from test_patient_context_refresh import seed, step
+
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 __all__ = ['runtime', 'cloud', 'real_cloud']
 

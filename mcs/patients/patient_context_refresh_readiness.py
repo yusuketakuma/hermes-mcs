@@ -153,6 +153,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         for source in sources if context_plan.source_usable(source)))
     counts = dict.fromkeys(("total", "eligible", "scanned", "audited", "skipped", "pending", "held", "failed",
                            "incomplete", "excluded", "observed_empty"), 0)
+    usable = 0
     counts["total"] = len(sources)
     for source in sources:
         if source.get("body_state") == "deleted":
@@ -168,6 +169,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             counts["audited"] += int(audited)
             skipped = patient_context_refresh_sources._scan_ready(scan) and not audited
             counts["skipped"] += int(skipped)
+            usable += int(patient_context_refresh_sources._scan_usable(scan))
             if not audited and not skipped:
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
@@ -190,7 +192,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     current = (meta.get("summary_checked") is True and meta.get("source_sig") == snapshot["source_sig"]
                and patient_context_refresh_state.route_accepts(snapshot["route"], meta)
                and (source_keys is None or len(sources) == len(source_keys))
-               and meta.get("scan_sig") == patient_context_refresh_state._scan_sig(db, pid, source_keys=source_keys)
+               and _scans_unchanged(db, pid, meta, sources, scans, source_keys)
                and patient_context_refresh_sources._summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in sources},
                                   allow_historical=bool(meta.get("quality_audit_key")))
                and (not patient_context_quality_receipts._summary_quality_required(db, pid, snapshot)
@@ -211,15 +213,16 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                     and (source_keys is not None or fetch_allowed))
     if source_keys is not None:
         # Scoped publication proves the selected cohort only: the same
-        # verification components as `complete` (current summary, scan
-        # audit coverage, progress hold/failure, dependencies, intake)
+        # verification components as `complete` (current summary, progress
+        # hold/failure, dependencies, intake), with every scan usable: a
+        # source audit still due does not hold the publication back,
         # minus the whole-patient-only clauses (cloud extraction,
         # acquisition and attachment completion, unreflected backlog).
         # Whole state stays reported by `complete` and `status`.
         eligible = bool(not patient_context_refresh_state._out_of_scope(snapshot)
                         and patient_context_refresh_state.options(cfg)["enabled"]
                         and acquired_empty
-                        and counts["eligible"] == counts["audited"] + counts["skipped"]
+                        and counts["eligible"] == usable
                         and not counts["incomplete"]
                         and (progress.get('source_sig') != snapshot['source_sig']
                              or not progress.get("held") and not progress.get("failure"))
@@ -260,6 +263,17 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                              if key in snapshot["dependencies"]},
             "source_sig": snapshot["source_sig"], "contract": snapshot["contract"],
             "summary_contract": snapshot["summary_contract"]}
+
+
+def _scans_unchanged(db, pid, meta, sources, scans, source_keys):
+    """Whether the overview still reads the scans it was made from.
+
+    An overview that recorded the facts it read stays current when a source audit only adds
+    its result; one made before that record compares the scan rows as a whole."""
+    recorded = meta.get("scan_facts_sig")
+    if recorded is not None:
+        return recorded == patient_context_refresh_sources._scan_facts_sig(sources, scans)
+    return meta.get("scan_sig") == patient_context_refresh_state._scan_sig(db, pid, source_keys=source_keys)
 
 
 def _saved_cloud_contract(provider):
@@ -525,6 +539,9 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or bool(quality_required and not meta.get("quality_audit_key"))
                     or bool(recheck_available and meta.get("quality_audit_status") == "SKIPPED")
                     or quality_changed
+                    # The display shows an overview only while it reads the stored scans it was
+                    # made from (`current` above), so a change to those scans makes it due here.
+                    or not _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
                     or progress.get("summary_pending", False))
     cloud_summary_needed = (cloud_scan and bool(old.get('facts'))
                             and meta.get("provider") != snapshot["route"]["provider"]
@@ -532,8 +549,8 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     local_ready = (not quality_required
                    or (source_keys is not None or snapshot["acquisition"]["complete"]) and snapshot["dependencies"]["complete"]
                    and patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
-                   and all(patient_context_refresh_sources._scan_ready(scan) for scan in scans))
-    cloud_ready = local_ready and all(patient_context_refresh_sources._scan_ready(scan) for scan in required_scans)
+                   and all(patient_context_refresh_sources._scan_usable(scan) for scan in scans))
+    cloud_ready = local_ready and all(patient_context_refresh_sources._scan_usable(scan) for scan in required_scans)
     snapshot["unfinished"] = bool(summary_needed or cloud_summary_needed or not snapshot["acquisition"]["complete"]
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])

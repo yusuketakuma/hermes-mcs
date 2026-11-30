@@ -17,6 +17,9 @@ from test_context_cloud_update_identity import real_cloud, runtime, cloud, finis
 from test_patient_context_refresh import seed, step
 from common_testkit import follow_cloud_mode
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ['real_cloud', 'runtime', 'cloud']
 
 

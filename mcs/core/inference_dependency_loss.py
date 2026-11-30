@@ -699,6 +699,7 @@ def read(db, pid, *, source_keys=None):
     """Read persistent negative-use barriers separately from clinical facts and model inputs."""
     losses, gaps, identities, captured, covered_sources = [], 0, [], set(), set()
     pending_gaps, resolved = {}, set()
+    audit_proofs = {}
     coverage = {'terminal': 0, 'repairable': 0, 'reasons': {}}
     blocked_sources, unscoped_gap = set(), False
     selected = None if source_keys is None else set(source_keys)
@@ -769,6 +770,8 @@ def read(db, pid, *, source_keys=None):
         if doc['gap']:
             pending_gaps[occurrence] = origin
         elif doc.get('coverage') is True:
+            if original_source_keys.valid(origin.get('source_key')):
+                audit_proofs[len(identities) - 1] = occurrence
             if doc.get('audited_source') is True and retained_originals.get(origin.get('source_key')) == occurrence:
                 resolved.add(occurrence)
             continue
@@ -777,6 +780,11 @@ def read(db, pid, *, source_keys=None):
             mark('invalid_dependency_proof', source_key=origin.get('source_key', origin.get('message_id')))
         else:
             losses.append(doc)
+    # A retained original's coverage row answers a recorded gap of the same occurrence. Without
+    # such a gap it only says that an audit ran: no loss, gap or barrier changes, so the signature
+    # leaves it out and a passing audit keeps the inputs bound to this signature as they were.
+    identities = [identity for index, identity in enumerate(identities)
+                  if index not in audit_proofs or audit_proofs[index] in pending_gaps]
     for occurrence, origin in pending_gaps.items():
         if occurrence in resolved:
             continue

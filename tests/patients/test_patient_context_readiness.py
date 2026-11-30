@@ -25,6 +25,9 @@ from test_patient_context_refresh import runtime as runtime
 from test_patient_context_refresh import CFG as CONTEXT_CFG
 from test_patient_context_refresh import _prepare_summary, _raw_proof, _semantic_proof, seed, step
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 
 def _proof(led, pid, mid, cfg):
     _raw_proof(led, pid, mid)

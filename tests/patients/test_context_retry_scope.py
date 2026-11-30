@@ -8,6 +8,9 @@ import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
 from test_patient_context_refresh import CFG, _prepare_summary, document, runtime as runtime, seed, step
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 
 def _failed_progress(led, clock, *, source_keys=None):
     snapshot = sources._snapshot(led.db, 1, CFG, hydrate=False, source_keys=source_keys)

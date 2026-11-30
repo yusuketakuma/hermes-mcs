@@ -26,6 +26,9 @@ import patient_context_refresh_sources as context_sources
 from test_context_summary_sources import _ocr_local
 from test_patient_context_refresh import _raw_proof, _semantic_proof, document, seed, stamp, step
 
+# These tests follow one source through scan, audit and overview in that order.
+pytestmark = pytest.mark.usefixtures('audit_before_overview')
+
 __all__ = ['cloud', 'runtime']
 _REAL_PROVIDER = cloud_inference.CloudInferenceUnit
 _REAL_WRITER_CURRENT = worker._writer_current
