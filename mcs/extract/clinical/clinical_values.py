@@ -1175,6 +1175,23 @@ def _vital_current(body: str, pos: int) -> bool:
     return last is not None and clinical_scope.CURRENT_MARK.fullmatch(last[0]) is not None
 
 
+def _non_measure_hit(body: str, s: int) -> bool:
+    """Whether a clinical finding label is nearer to this number than any vital label."""
+    start = max(0, s - _VITAL_WIN_BACK)
+    finding = None
+    for m in _NON_MEASURE_LABEL.finditer(body, start, s):
+        finding = s - m.end()
+    if finding is None:
+        return False
+    vital = None
+    for rx in _VITAL_LABELS.values():
+        for m in rx.finditer(body, start, s):
+            dist = s - m.end()
+            if vital is None or dist < vital:
+                vital = dist
+    return vital is None or finding < vital
+
+
 def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:
     """True when the patient's same vital is explicitly reported as current and none of spans is that report."""
 
@@ -1188,7 +1205,9 @@ def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:
         return False
     # The patient's current report: a current reading (血圧は現在90/60), or a current
     # mention without one (現在の血圧は測定できませんでした).
-    return (any(_nearest_vital_label(body, *m.span()) == cls and _vital_current(body, m.start()) and patient(*m.span())
+    return (any(not _non_measure_hit(body, m.start())
+                and _nearest_vital_label(body, *m.span()) == cls
+                and _vital_current(body, m.start()) and patient(*m.span())
                 for m in _vital_numbers(body))
             or any(_vital_current(body, m.start()) and patient(*m.span())
                    for m in _VITAL_LABELS[cls].finditer(body)))
@@ -1245,17 +1264,7 @@ def grounded_vitals(body: str | None, vit: dict,
         # pulse elsewhere in the body (脈拍72。不整脈が72回…).
         measure_hits = []
         for s, e in hits:
-            start = max(0, s - _VITAL_WIN_BACK)
-            finding = None
-            for m in _NON_MEASURE_LABEL.finditer(body, start, s):
-                finding = s - m.end()
-            vital = None
-            for rx in _VITAL_LABELS.values():
-                for m in rx.finditer(body, start, s):
-                    dist = s - m.end()
-                    if vital is None or dist < vital:
-                        vital = dist
-            if finding is None or vital is not None and vital < finding:
+            if not _non_measure_hit(body, s):
                 measure_hits.append((s, e))
         if len(measure_hits) != len(hits):
             hits = measure_hits

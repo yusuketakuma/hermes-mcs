@@ -58,6 +58,7 @@ def test_arrhythmia_count_is_not_pulse_rate():
     assert clinical_values.grounded_vitals('不整脈は20回程度', {'hr': 20}) == {}
     assert clinical_values.grounded_vitals('本日不整脈は20回程度みられた', {'hr': 20}) == {}
     assert clinical_values.grounded_vitals('脈拍72。不整脈が72回みられた。', {'hr': 72}) == {'hr': 72}
+    assert clinical_values.grounded_vitals('血糖65。現在、不整脈が20回', {'bs': 65}) == {'bs': 65}
 
 
 def test_reply_counts_as_fact_in_sql_thin_check(tmp_path, monkeypatch):
