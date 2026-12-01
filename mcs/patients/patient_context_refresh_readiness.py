@@ -598,7 +598,8 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                "B": any(not scan.get("complete") and _ready(scan, now) for scan in required_scans),
                "C": any(scan.get("complete") and _ready(scan, now)
                         and (not patient_context_refresh_sources._scan_ready(scan)
-                             and (recheck["source"] or not patient_context_refresh_sources._reask_due(scan))
+                             # An estimate reads no key and asks nothing: a due question counts as work.
+                             and (recheck["source"] or estimate or not patient_context_refresh_sources._reask_due(scan))
                              or recheck["source"] and scan.get("_audit_skipped"))
                         for scan in scans)}
     return snapshot, progress, pending
