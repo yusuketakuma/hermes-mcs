@@ -174,3 +174,18 @@ def test_creation_resolves_implicit_cloud_mode_from_existing_provider_probe(led,
     assert header(spec)["context_progress"]["percent"] == 37
     assert len(seen) == 1 and cfg == before
     assert led.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()[0] == 0
+
+
+def test_pre_icon_hold_text_remains_deliverable(led, monkeypatch):
+    monkeypatch.setattr(progress, 'read', lambda *args: value(73, held=True))
+    _seed_thread(led, mids=(100,))
+    _dispatch(led, _intent(led, payload={'message_ids': [100]}))
+    spec = json.loads(_latest_render(led)['spec_json'])
+    head = header(spec)
+    head['text'] = head['text'].replace('👤 73% ⏸', '👤 73% 保留')
+    from adapters.common import spec as spec_module
+    import hashlib
+    from mcs_util import canonical
+    spec['parts']['manifest'][0]['sha256'] = hashlib.sha256(
+        canonical(spec_module.card_part_payload(spec['parts']))).hexdigest()
+    spec_module.validate(spec)

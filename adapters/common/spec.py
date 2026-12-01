@@ -550,14 +550,25 @@ def validate(spec) -> dict:
                 order = " → ".join(names[key] for key in sequence) if sequence else "不明"
                 if parts.get('processing_display_version') == 3:
                     from processing_route import context_progress_text
+                    progress_text = context_progress_text(header['context_progress'])
                     fallback = ' · '.join(value for value in (status_labels[status],
-                        context_progress_text(header['context_progress']), fallback) if value)
+                        progress_text, fallback) if value)
+                    progress = header['context_progress']
+                    if progress.get('held') and progress.get('reason') is None:
+                        legacy = '👤 ' + ('—' if progress['percent'] is None else str(progress['percent']) + '%') + ' 保留'
+                        legacy_fallback = ' · '.join(value for value in (status_labels[status], legacy,
+                            fallback.partition(progress_text + ' · ')[2]) if value)
+                    else:
+                        legacy_fallback = None
                 else:
                     fallback = status_labels[status] + " · 採用結果の処理順: " + order + " · " + fallback
+                    legacy_fallback = None
             text = header.get("text")
+            fallbacks = [fallback] + ([legacy_fallback] if legacy_fallback else [])
             if (not isinstance(text, str) or len(text.splitlines()) != 1
-                    or (text != fallback and not (text.endswith(" · " + fallback)
-                                                  and len(text) > len(fallback) + 3))):
+                    or all(text != candidate and not (text.endswith(" · " + candidate)
+                                                  and len(text) > len(candidate) + 3)
+                           for candidate in fallbacks)):
                 _err("bad_provider_states")
     budget = MAX_COMPONENTS
     text_budget = MAX_TOTAL_TEXT
