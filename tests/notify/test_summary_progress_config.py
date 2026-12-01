@@ -1,5 +1,5 @@
 """Private summary clicks retain the configured extraction generation."""
-import notify_actions
+import notify_action_views
 
 
 def test_private_summary_click_passes_current_config(monkeypatch):
@@ -10,8 +10,8 @@ def test_private_summary_click_passes_current_config(monkeypatch):
         seen.append((project_id, cfg))
         return "合成のまとめ", "情報抽出: 処理中"
 
-    monkeypatch.setattr(notify_actions, "patient_summary_text", summary)
-    result = notify_actions._act_view(None, {}, {"project_id": 1}, "summary", {}, 0, cfg=cfg)
+    monkeypatch.setattr(notify_action_views, "patient_summary_text", summary)
+    result = notify_action_views._act_view(None, {}, {"project_id": 1}, "summary", {}, 0, cfg=cfg)
     assert seen == [(1, cfg)]
     # db=None makes the context navigation fail, so the notice precedes the summary
     assert result["body"].endswith("\n\n情報抽出: 処理中")

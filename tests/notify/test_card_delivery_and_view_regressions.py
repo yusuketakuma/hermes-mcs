@@ -16,6 +16,7 @@ import notify_spool
 import notify_action_context
 import notify_action_tokens
 import notify_actions
+import notify_action_views
 import notify_cmds
 import notify_flush
 import notify_sender
@@ -344,8 +345,8 @@ def test_view_results_expire_after_an_hour(led):
     assert "body" in json.loads(open(path, encoding="utf-8").read())
     import time
     age = time.time() - os.stat(path).st_mtime
-    assert notify_action_tokens.TOKEN_WRITE_S - notify_actions.LIVE_RESULT_S - 60 < age
-    notify_cards.gc(led, CFG, now=time.time() + notify_actions.LIVE_RESULT_S + 1)
+    assert notify_action_tokens.TOKEN_WRITE_S - notify_action_views.LIVE_RESULT_S - 60 < age
+    notify_cards.gc(led, CFG, now=time.time() + notify_action_views.LIVE_RESULT_S + 1)
     assert not os.path.exists(path)
 
 

@@ -28,6 +28,7 @@ import notify_scope
 import notify_spool
 import notify_action_tokens
 import notify_actions
+import notify_action_views
 import notify_transport
 from mcs_util import valid_text
 from mcs_util import canonical, positive, valid_uuid
@@ -586,7 +587,7 @@ def _publish_command_result(path, req, error, out, result, res_dir) -> bool:
             # age it so gc's TOKEN_WRITE_S sweep drops it after
             # LIVE_RESULT_S — view text never sits on disk for a week
             aged = time.time() - notify_action_tokens.TOKEN_WRITE_S \
-                + notify_actions.LIVE_RESULT_S
+                + notify_action_views.LIVE_RESULT_S
             with suppress(OSError):
                 os.utime(published, (aged, aged))
     except OSError as e:

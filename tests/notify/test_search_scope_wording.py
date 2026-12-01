@@ -4,7 +4,7 @@ import json
 import pytest
 
 import attachment_ocr
-import notify_actions
+import notify_action_views
 import notify_render
 import notify_task_views
 import notify_patient_summary
@@ -56,13 +56,13 @@ def test_unsearchable_room_says_why_in_the_search_action(led, archived, reason):
     led.db.execute("UPDATE patients SET fetch_reason=? WHERE project_id=1", (reason,))
     _msg(led, 101)
     card = {"project_id": 1}
-    answer = notify_actions._patient_search(led.db, {}, card, {"query": "本文"}, {}, {}, 0)
+    answer = notify_action_views._patient_search(led.db, {}, card, {"query": "本文"}, {}, {}, 0)
     assert answer["title"] == "原資料を検索していません"
     assert answer["body"] == notify_task_views.SEARCH_SCOPE_UNAVAILABLE
-    opened = notify_actions._patient_search(led.db, {}, card, {}, {"query": "本文", "source_ref": {
+    opened = notify_action_views._patient_search(led.db, {}, card, {}, {"query": "本文", "source_ref": {
         "key": 101, "binding": "a" * 64}}, {}, 0)
     assert opened["body"] == notify_task_views.SOURCE_SCOPE_UNAVAILABLE
-    bad = notify_actions._patient_search(led.db, {}, card, {"query": "資料:投稿"}, {}, {}, 0)
+    bad = notify_action_views._patient_search(led.db, {}, card, {"query": "資料:投稿"}, {}, {}, 0)
     assert bad["title"] == "検索条件を確認してください"
 
 
