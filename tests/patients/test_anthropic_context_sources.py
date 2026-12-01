@@ -724,8 +724,28 @@ def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, 
     clock.wall = held['quality_reask_at'] - 120
     run(lambda: False, steps=1)
     assert len(sent) == asked and scan()['_quality_held']
-    # After them it is asked once more, and the request that got no answer is sealed.
+    # Once due, while the day's share for source checks is spent, the question is not asked and the
+    # source keeps its unknown state (it stays out of the overview): not selected while every reader
+    # sees the share spent, and not skipped when only the check itself sees it.
+    import sys
+    import semantic_policy
+    budget = semantic_policy.runtime_config(CFG)[0]['daily_request_budget']
+    source_cap = semantic_policy.patient_context_jev_cap(budget, 'source')
+    assert source_cap < semantic_policy.patient_context_jev_cap(budget, 'summary')
+    real_usage = semantic_store.jev_usage_today
     clock.wall = held['quality_reask_at'] + 1
+    for spent_for in ('every reader', 'patient_context_quality_controller'):
+        def usage(ledger, spent_for=spent_for):
+            caller = sys._getframe(1).f_globals['__name__']
+            return (source_cap if spent_for == 'every reader' or caller == spent_for
+                    else real_usage(ledger))
+        monkeypatch.setattr(semantic_store, 'jev_usage_today', usage)
+        run(lambda: False, steps=3)
+        waiting = scan()
+        assert len(sent) == asked, spent_for
+        assert waiting.get('quality_state') == 'unknown' and not waiting.get('audited'), (spent_for, waiting)
+    monkeypatch.setattr(semantic_store, 'jev_usage_today', real_usage)
+    # With the share back it is asked once more, and the request that got no answer is sealed.
     run(lambda: len(sent) > asked)
     assert len(sent) == asked + 1
     sealed = json.loads(led.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?', (first,)).fetchone()[0])

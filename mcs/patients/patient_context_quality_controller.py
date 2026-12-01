@@ -1122,6 +1122,13 @@ def _quality_settled(st):
     if st.skip_reason is not None:
         if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
             return st.skip_blocked_status(), identity
+        if purpose == "source":
+            # A question still without its answer is not skipped: the source stays out until it is answered.
+            problem = semantic_runtime.patient_summary_request_problem(
+                ledger.db, pid, identity, identity["fact_ids"], purpose=purpose)
+            if problem:
+                _note("request_problem")
+                return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
         patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
                               scfg["match_threshold"], st.skip_reason, deadline=deadline)
         return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
