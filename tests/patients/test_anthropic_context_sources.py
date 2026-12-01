@@ -604,7 +604,8 @@ def test_unknown_source_quality_waits_while_the_next_source_is_audited(runtime, 
 
     def post(body, timeout):
         assert not led.db.in_transaction and timeout > 0
-        source = body['state']['context'][0]['source_key']
+        # Jev sees no post identifier: tell the two synthetic sources apart by their text.
+        source = 1 if 'その一' in body['state']['context'][0]['text'] else 2
         sent.append(source)
         lost[:] = lost or [source]
         if source == lost[0] and source not in answered:

@@ -73,7 +73,8 @@ def test_support_and_coverage_preserve_subject_negation_unknown_time_and_all_att
     planned = list(plan(sources[0], facts))
     actual = planned[0]['state']['target']['facts'][0]['fact']
     expected = {key: value for key, value in facts[0].items()
-                if key not in ('found_at', 'found_workday_id', 'discovery')}
+                if key not in ('found_at', 'found_workday_id', 'discovery', 'project_id', 'message_id',
+                               'content_hash', 'source_key')}
     assert actual == planned[-1]['state']['target']['candidate_facts'][0] == expected
     assert actual['quote_span'] == facts[0]['quote_span'] and actual['evidence_span'] == facts[0]['evidence_span']
     assert actual['temporal']['event_time'] == 'unknown'
@@ -118,7 +119,30 @@ def test_coverage_logical_id_binds_the_actual_source_occurrence(change):
         source['source_key'] = 'karte:11'
         for fact in facts:
             fact['source_key'] = source['source_key']
-    assert list(plan(source, facts))[-1]['fact_ids'] != first
+    if change in ('post', 'hash', 'karte_occurrence'):
+        # Identifiers are not sent: the occurrence is bound through source_input_key,
+        # which patient_source_quality_identity derives from them.
+        assert list(plan(source, facts))[-1]['fact_ids'] == first
+        assert list(plan(source, facts, source_input_key='c' * 64))[-1]['fact_ids'] != first
+    else:
+        assert list(plan(source, facts))[-1]['fact_ids'] != first
+
+
+def test_source_page_payload_excludes_identifiers():
+    _, facts, sources = sample()
+    sources[0].update(sender_id=7, parent_id=3, posted_at_ts=1.0, sender_name='synthetic sender')
+    for fact in facts:
+        fact.update(sender='synthetic sender', posted_at=sources[0]['posted_at'], posted_at_ts=1.0)
+    identifiers = {'project_id', 'message_id', 'content_hash', 'source_key', 'sender', 'sender_id',
+                   'sender_name', 'parent_id', 'posted_at_ts'}
+    for page in plan(sources[0], facts):
+        [context] = page['state']['context']
+        assert set(context) == {'id', 'role', 'text', 'body_hash', 'source', 'body_state', 'posted_at'}
+        target = page['state']['target']
+        sent = [entry['fact'] for entry in target['facts']] + target.get('candidate_facts', [])
+        for fact in sent:
+            assert not identifiers & set(fact) and 'posted_at' not in fact
+        assert 'synthetic sender' not in str(page['state'])
 
 
 @pytest.mark.parametrize('problem', ['patient', 'message', 'source', 'hash', 'evidence', 'quote', 'duplicate',
