@@ -131,3 +131,23 @@ def test_no_signal_scan_still_uses_cloud_provider(runtime, monkeypatch):
                               lambda: True, provider={"synthetic": True}, replay=None)
     assert result["complete"] and result["facts"] == []
     assert calls and calls[0][1]["provider"] == {"synthetic": True}
+
+
+def test_no_signal_shadow_comparison_still_uses_local_model(runtime, monkeypatch):
+    import time
+    import mcs_queries
+    import patient_context_quality_controller as controller
+
+    ledger, clock, _ = runtime
+    seed(ledger, body="おはようございます。", proof=False)
+    source = next(mcs_queries.patient_context_sources(ledger.db, 1))
+    calls = []
+
+    def answer(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"patient_context": []}
+
+    monkeypatch.setattr(controller, "_ask", answer)
+    result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,
+                              lambda: True, replay=None, comparison=True)
+    assert result["complete"] and result["facts"] == [] and calls

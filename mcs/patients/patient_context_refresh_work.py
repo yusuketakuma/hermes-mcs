@@ -233,7 +233,7 @@ def _work_scan(u):
         raise ValueError("patient_context_original_unit_unverified")
     u.result = u.infer(lambda backend, reset, metrics=None, comparison=False, local_guard=None: patient_context_quality_controller._scan(
         cfg, source, {} if reset else {**saved, "facts": []} if comparison else saved, workday_id, u.deadline,
-        u.admit if backend else u.local_admit, local_guard=local_guard,
+        u.admit if backend else u.local_admit, local_guard=local_guard, comparison=comparison,
         **({"provider": backend} if backend else {}),
         **({"metrics": metrics} if metrics is not None else {})),
         unit_key="scan:" + str(context_plan.source_key(source)), mid=source["message_id"] or None, saved=saved)
