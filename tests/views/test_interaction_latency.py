@@ -8,6 +8,7 @@ from ledger import Ledger, publish_snapshot
 from mcs_contract import Message
 import export_schema
 import mcs_stats
+import stats_interaction
 import mcs_view
 
 NOW = 1791072000
@@ -238,7 +239,7 @@ def test_invalid_interaction_options_rejected_before_snapshot_access(options, re
                 "stat": "interaction_latency", "profession_map": options.get("profession_map"),
                 "interaction_privacy_policy": options.get("privacy_policy")})
         else:
-            mcs_stats.st_interaction_latency(None, {}, **options)
+            stats_interaction.st_interaction_latency(None, {}, **options)
 
 
 def test_published_snapshot_view_accepts_explicit_policy_and_cli_defaults_closed(
@@ -332,7 +333,7 @@ def test_absent_policy_never_signals_role_resolution(store, profession):
 def test_absent_policy_never_reads_roster_or_retains_role_groups(store, monkeypatch):
     pair(store, 10, start="", end="")
     pair(store, 20, pid=2, start="", end="")
-    monkeypatch.setattr(mcs_stats, "get_project_metadata",
+    monkeypatch.setattr(stats_interaction, "get_project_metadata",
                         lambda *_args, **_kwargs: pytest.fail("non-public role resolution"))
     result = measure(store)
     assert result["coverage"]["valid_time_pairs"] == 2
