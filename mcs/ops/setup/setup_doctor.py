@@ -18,6 +18,7 @@ import runtime_inspection
 import service_contract
 import service_runtime_gate
 from setup_config_snapshot import _DiagnosticConfigUnreadable
+import sql_deadline
 
 
 class DoctorCheck(TypedDict):
@@ -55,13 +56,13 @@ def _bounded_read(db, read):
 
     ``read`` receives that budget's ``time.monotonic()`` deadline."""
     deadline = time.monotonic() + 1
-    db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+    sql_deadline.stop_at(db, deadline, steps=1000, clock=time.monotonic)
     try:
         return read(deadline)
     except (OSError, ValueError, TypeError, sqlite3.Error):
         return None
     finally:
-        db.set_progress_handler(None, 0)
+        sql_deadline.release(db)
 
 
 def _doctor_context_refresh(cfg: dict, *, probe: bool, home) -> dict:

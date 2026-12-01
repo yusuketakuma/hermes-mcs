@@ -37,6 +37,7 @@ from semantic_policy import (JOB_KIND, KIND_DRAIN_RUN, QC_JOB_KIND, SCHED_KIND,
 
 from operational_progress import progress_reason_label
 from mcs_util import HOME, loads_dict  # noqa: E402 — honours MCS_ROOT
+import sql_deadline
 DB = os.path.join(HOME, "data", "ledger.db")
 
 
@@ -97,7 +98,7 @@ def observe(db_path: str = DB, cfg: dict | None = None, days: int = 14, *,
         # Bound a single SQLite row before allocating or parsing it in Python.
         c.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * OBSERVE_MAX_CELL)
         c.execute("PRAGMA query_only=ON")
-        c.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        sql_deadline.stop_at(c, deadline, steps=1000, clock=time.monotonic)
         c.execute("BEGIN")
         # Establish the read view before any of the component queries.
         c.execute("SELECT rootpage FROM sqlite_master LIMIT 1").fetchone()

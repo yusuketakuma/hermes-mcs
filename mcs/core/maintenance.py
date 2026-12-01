@@ -29,6 +29,7 @@ from maintenance_errors import MaintenanceError
 import local_backup
 import history_retention
 from history_retention import PRUNE_BATCH, _quote, _tables
+import sql_deadline
 
 SNAPSHOT_DIR = os.path.join(HOME, "data", "snapshots")
 LOGFILE = os.path.join(HOME, "data", "mcs.log")
@@ -387,7 +388,7 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
         timeout = 5 if deadline is None else min(5, max(0, deadline - monotonic()))
         with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as con:
             if deadline is not None:
-                con.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+                sql_deadline.stop_at(con, deadline, steps=1000, clock=monotonic)
 
             def execute(sql):
                 check_deadline()
@@ -849,7 +850,7 @@ def _cloud_usage_order_index(db_path: str, deadline: float | None) -> str:
     con = sqlite3.connect(db_path, timeout=wait_s)
     try:
         con.execute(f"PRAGMA busy_timeout={int(wait_s * 1000)}")
-        con.set_progress_handler(lambda: int(monotonic() >= deadline), 10000)
+        sql_deadline.stop_at(con, deadline, steps=10000, clock=monotonic)
         try:
             return ledger_cloud_usage_guard.install_cloud_usage_order_index(con, deadline=deadline)
         except sqlite3.OperationalError as error:
