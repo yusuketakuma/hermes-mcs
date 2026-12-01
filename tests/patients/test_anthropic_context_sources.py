@@ -658,6 +658,134 @@ def test_unknown_source_quality_waits_while_the_next_source_is_audited(runtime, 
     assert sealed['quality_result'] == {'answers': {}, 'invalid': [], 'superseded': 'unresolved_before_upgrade'}
 
 
+def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, cloud, monkeypatch):
+    import time as real_time
+    import ledger as ledger_module
+    import semantic_jev
+    import semantic_runtime
+    import semantic_store
+    led, clock, _ = runtime
+
+    class _Clock:
+        # Jev reservations are stamped and counted on the test's wall clock, like every other time here.
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+        def time(self):
+            return clock.wall
+    for module in (ledger_module, semantic_jev, semantic_runtime, semantic_store):
+        monkeypatch.setattr(module, 'time', _Clock())
+    seed(led, mid=1, body='合成の居住記録その一。')
+    sent, lost = [], []
+
+    def post(body, timeout):
+        assert not led.db.in_transaction and timeout > 0
+        sent.append(body['state']['target']['id'])
+        if lost:
+            raise TimeoutError('synthetic response lost')   # sent, so its outcome stays unknown
+        answers = {}
+        for qid, question in body['questions'].items():
+            options = question['criteria']
+            choice = 'supports' if 'supports' in options else 'complete' if 'complete' in options else 'omission_ok'
+            answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
+                            'probabilities': {option: float(option == choice) for option in options}}
+        return 200, {}, json.dumps({'model': semantic_jev.JEV_MODEL, 'answers': answers,
+                                    'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
+    timeouts = []
+    real_client = _SOURCE_REPAIR_JEV
+
+    def client(**kwargs):
+        timeouts.append(kwargs.get('attempt_timeout'))
+        return real_client(post_fn=post, **kwargs)
+    monkeypatch.setattr(semantic_jev, 'JevClient', client)
+
+    def scan():
+        snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+        return patient_context_refresh_sources._current_scans(
+            led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)[1]
+
+    def run(until, steps=40):
+        for _ in range(steps):
+            step(runtime)
+            clock.wall += 61
+            if until():
+                return
+    lost.append(True)
+    run(lambda: scan().get('quality_state') == 'unknown' and scan().get('_quality_held'))
+    held = scan()
+    assert held.get('quality_state') == 'unknown' and held['_quality_held'] and not held.get('audited')
+    assert sent and set(timeouts) == {60.0}
+    asked = len(sent)
+    (first,) = [row['artifact_id'] for row in led.artifacts('semantic_usage', project_id=1)
+                if 'quality_result' not in json.loads(row['meta'])]
+    reserved_at = led.db.execute('SELECT created_at FROM artifacts WHERE artifact_id=?', (first,)).fetchone()[0]
+    assert held['quality_reask_at'] == reserved_at + semantic_usage_receipts.UNANSWERED_REASK_S
+    # Within the six hours the question is not asked again.
+    clock.wall = held['quality_reask_at'] - 120
+    run(lambda: False, steps=1)
+    assert len(sent) == asked and scan()['_quality_held']
+    # Once due, while the day's share for source checks is spent, the question is not asked and the
+    # source keeps its unknown state (it stays out of the overview): not selected while every reader
+    # sees the share spent, and not skipped when only the check itself sees it.
+    import sys
+    import semantic_policy
+    budget = semantic_policy.runtime_config(CFG)[0]['daily_request_budget']
+    source_cap = semantic_policy.patient_context_jev_cap(budget, 'source')
+    assert source_cap < semantic_policy.patient_context_jev_cap(budget, 'summary')
+    real_usage = semantic_store.jev_usage_today
+    clock.wall = held['quality_reask_at'] + 1
+    for spent_for in ('every reader', 'patient_context_quality_controller'):
+        def usage(ledger, spent_for=spent_for):
+            caller = sys._getframe(1).f_globals['__name__']
+            return (source_cap if spent_for == 'every reader' or caller == spent_for
+                    else real_usage(ledger))
+        monkeypatch.setattr(semantic_store, 'jev_usage_today', usage)
+        run(lambda: False, steps=3)
+        waiting = scan()
+        assert len(sent) == asked, spent_for
+        assert waiting.get('quality_state') == 'unknown' and not waiting.get('audited'), (spent_for, waiting)
+        # An estimate reads no key and does not judge the share: the due question still counts as work.
+        assert patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, now=clock.wall)['targets'] == 1
+    monkeypatch.setattr(semantic_store, 'jev_usage_today', real_usage)
+    # With the share back it is asked once more, and the request that got no answer is sealed.
+    run(lambda: len(sent) > asked)
+    assert len(sent) == asked + 1
+    sealed = json.loads(led.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?', (first,)).fetchone()[0])
+    assert sealed['quality_result'] == {'answers': {}, 'invalid': [], 'superseded': 'unanswered_after_wait'}
+    # That request got no answer either: the source waits for a changed input and is not asked a third time.
+    run(lambda: scan().get('quality_state') == 'unknown' and scan().get('_quality_held'))
+    again = scan()
+    assert again['_quality_held'] and again.get('quality_reask_at') is None
+    clock.wall += 2 * semantic_usage_receipts.UNANSWERED_REASK_S
+    run(lambda: False, steps=3)
+    assert len(sent) == asked + 1 and scan()['_quality_held']
+
+
+def test_skipped_checks_are_retried_each_within_its_own_share_of_the_day(runtime, cloud, monkeypatch):
+    import semantic_policy
+    import semantic_store
+    led, clock, _ = runtime
+    budget = semantic_policy.runtime_config(CFG)[0]['daily_request_budget']
+    source_cap = semantic_policy.patient_context_jev_cap(budget, 'source')
+    used = [budget]
+    monkeypatch.setattr(semantic_store, 'jev_usage_today', lambda ledger: used[0])
+    seed(led, body='見出しのない完全合成の居住記録。')
+    drain(runtime)
+    snapshot, _, _ = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    scans = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+    assert scans and all(scan.get('_audit_skipped') for scan in scans.values())
+    _, meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
+    assert meta.get('quality_audit_status') == 'SKIPPED'
+    clock.wall += 120
+    # Only the overview's share is left: its check is due again, the sources' checks are not.
+    used[0] = source_cap
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG, now=clock.wall)
+    assert pending['A'] and not pending['C']
+    used[0] = 0
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG, now=clock.wall)
+    assert pending['C']
+
+
 def test_source_question_reuses_original_receipts_when_an_unrelated_fact_is_added(runtime, cloud):
     import semantic_policy
     led, clock, _ = runtime

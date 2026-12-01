@@ -1280,12 +1280,17 @@ class _Unit:
         self.quality_skipped = False
         self.source_quality_skipped = False
         self.source_quality_unknown_held = False
+        # When a held unknown's unanswered request may be asked once more, if it may.
+        self.source_quality_reask_at = None
         self.write_proof = claim.selected_proof
         self.readiness_state = "verified"
         # Fixed code of the last guard refusal that became patient_context_cloud_not_sent.
         self.guard_error = None
         # The classified reason the cloud did not serve this unit (cloud_send_admission.REFUSAL_CODES).
         self.cloud_refusal = "cloud_worker_unavailable" if takeover else None
+        # When the paid-history check refused: the stop before it, and its comparison (observation only).
+        self.history_stop = None
+        self.history_compared = {}
         # Paid requests this commit recorded as replaced by local work.
         self.replaced = []
         # The latest paid answer of each validation-failed cloud generation step.
@@ -1612,6 +1617,12 @@ class _Unit:
             self.generation_uncertain = True
             self.guard_error = _guard_refusal_code(error)
             refusal = getattr(error, "history_refusal", None)
+            if type(refusal) is str:
+                # Observation only: the stop that sent the unit to this check (or none) and how
+                # the refused request differs from the paid one it matched.
+                self.history_stop = self.cloud_refusal or "no_stop"
+                compared = getattr(error, "history_observation", None)
+                self.history_compared = dict(compared) if type(compared) is dict else {}
             if self.cloud_refusal is None or type(refusal) is str:
                 self.cloud_refusal = refusal if type(refusal) is str else "unknown"
             if allow and refusal == "result_missing" and getattr(error, "history_stale", None) is False:
@@ -2149,11 +2160,15 @@ def _work_audit(u):
         u.result = None
         if quality_status == "unknown" and quality_result is not None:
             import semantic_runtime
-            # Only a request outcome that stays unknown waits for a changed input.
+            # Only a request outcome that stays unknown waits for a changed input, or until a
+            # request of it left without an answer may be asked once more.
             try:
                 u.source_quality_unknown_held = semantic_runtime.patient_summary_request_problem(
                     ledger.db, pid, quality_result, quality_result["fact_ids"],
                     purpose="source") is not None
+                u.source_quality_reask_at = (semantic_runtime.patient_source_reask_at(
+                    ledger.db, pid, quality_result, quality_result["fact_ids"])
+                    if u.source_quality_unknown_held else None)
             except (ValueError, KeyError, TypeError):
                 u.source_quality_unknown_held = False
         raise patient_context_refresh_state.Deferred("source_quality_" + quality_status)
@@ -2180,6 +2195,7 @@ def _work_audit(u):
         result.pop("source_quality_state", None)
     result.pop("quality_state", None)
     result.pop("quality_hold_key", None)
+    result.pop("quality_reask_at", None)
     result.pop("quality_refused_sig", None)
 
 
@@ -2357,7 +2373,7 @@ def _recheck_guards(u):
         except patient_context_refresh_state.Deferred as refused:
             ledger.db.rollback()
             return {"status": "deferred", "done": 0, "reason": str(refused),
-                    "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal}
+                    "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal, **_history_fields(u)}
     if u.quality_current is not None:
         with patient_context_refresh_state.capture_quality_detail() as detail:
             fenced = u.quality_current()
@@ -2492,7 +2508,7 @@ def _record_replacements(u):
     except patient_context_refresh_state.Deferred as refused:
         ledger.db.rollback()
         return {"status": "deferred", "done": 0, "reason": str(refused),
-                "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal}
+                "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal, **_history_fields(u)}
     if u.lane == "B" and u.replaced:
         # The source's cloud scan cites receipts that are now ended: it can never
         # verify again, and would shadow the local scan once the cloud route returns.
@@ -2614,6 +2630,8 @@ def _save_audit_hold(u):
          "quality_hold_key": patient_context_refresh_sources._source_quality_state_key(
              ledger.db, pid, cfg, source, saved["_chunks_sig"],
              unknown=quality == "unknown" and u.source_quality_unknown_held),
+         "quality_reask_at": (u.source_quality_reask_at
+                              if quality == "unknown" and u.source_quality_unknown_held else None),
          "next_try": u.now + (0 if quality == "pending" else 60)},
         u.meta, source["message_id"])
 
@@ -2799,7 +2817,15 @@ def _unit_result(u):
                                     child_wait=u.repair_waits),
             **({"guard_error": u.guard_error} if u.guard_error is not None else {}),
             **({"cloud_refusal": u.cloud_refusal} if u.cloud_refusal is not None else {}),
-            "lock_wait_s": u.waited, **u.stats}
+            **_history_fields(u), "lock_wait_s": u.waited, **u.stats}
+
+
+def _history_fields(u):
+    """The paid-history refusal's observation fields of a pass result (none when it did not refuse)."""
+    if u.history_stop is None:
+        return {}
+    return {"history_stop": u.history_stop,
+            **{"history_" + key: value for key, value in u.history_compared.items()}}
 
 
 def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",

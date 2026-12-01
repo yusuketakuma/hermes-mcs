@@ -98,12 +98,16 @@ def test_patient_summary_usage_is_shared_bounded_and_owned(tmp_path):
         assert guards == [('jev_reserve', True), ('jev_reserved', True)]
         [row] = led.artifacts('semantic_usage')
         assert row['project_id'] == 1
-        other = semantic_runtime.patient_summary_usage_reserver(led, project_id=2, guard=lambda _: None,
+        # An overview's check may use the whole daily budget, the backlog reserve included.
+        second = semantic_runtime.patient_summary_usage_reserver(led, project_id=2, guard=lambda _: None,
+            daily_request_budget=2, identity=REQUEST_IDENTITY)
+        assert second(REQUEST_BODY, 2.0) is not None
+        other = semantic_runtime.patient_summary_usage_reserver(led, project_id=3, guard=lambda _: None,
             daily_request_budget=2, identity=REQUEST_IDENTITY)
         with pytest.raises(JevError) as caught:
             other(REQUEST_BODY, 2.0)
         assert caught.value.kind == 'budget_exceeded' and caught.value.detail == 'daily_cap'
-        assert len(led.artifacts('semantic_usage')) == 1
+        assert len(led.artifacts('semantic_usage')) == 2
         assert not led.db.in_transaction
     finally:
         led.close()
@@ -133,25 +137,30 @@ def test_patient_summary_usage_keeps_borrowed_transaction_and_rejects_changed_sc
         led.close()
 
 
-def test_quality_backlog_keeps_existing_realtime_reserve(tmp_path):
-    from semantic_policy import BACKLOG_BUDGET_RESERVE
+def test_overview_quality_goes_before_the_backlog_reserve_and_source_checks(tmp_path):
+    from semantic_policy import BACKLOG_BUDGET_RESERVE, patient_context_jev_cap
     import math
+    # Source checks stop where the semantic backlog stops; an overview's check may use the reserve.
+    assert patient_context_jev_cap(3000, 'source') == 3000 - math.ceil(3000 * BACKLOG_BUDGET_RESERVE) == 2700
+    assert patient_context_jev_cap(3000, 'summary') == 3000
+    import semantic_jev
+    assert patient_context_jev_cap(10 ** 9, 'summary') == semantic_jev.DAILY_REQUEST_LIMIT
     led = _ledger(tmp_path)
     try:
         with led.db:
-            led.artifact_add_tx('semantic_usage', '{}', meta={'jev_requests': 2699})
-        cap = 3000 - math.ceil(3000 * BACKLOG_BUDGET_RESERVE)
-        assert cap == 2700
-        backlog = semantic_runtime.patient_summary_usage_reserver(led, project_id=1, guard=lambda _: None,
+            led.artifact_add_tx('semantic_usage', '{}', meta={'jev_requests': 2700})
+        overview = semantic_runtime.patient_summary_usage_reserver(led, project_id=1, guard=lambda _: None,
                                                          daily_request_budget=3000, identity=REQUEST_IDENTITY)
-        backlog(REQUEST_BODY, 2.0)
+        assert overview(REQUEST_BODY, 2.0) is not None
+        realtime = semantic_runtime.manual_usage_reserver(led, operation='jev_value', daily_request_budget=3000)
+        assert realtime({'synthetic': True}, 2.0) is not None
+        with led.db:
+            led.artifact_add_tx('semantic_usage', '{}', meta={'jev_requests': 298})
         other = semantic_runtime.patient_summary_usage_reserver(led, project_id=2, guard=lambda _: None,
             daily_request_budget=3000, identity=REQUEST_IDENTITY)
         with pytest.raises(JevError) as refused:
             other(REQUEST_BODY, 2.0)
         assert refused.value.detail == 'daily_cap'
-        realtime = semantic_runtime.manual_usage_reserver(led, operation='jev_value', daily_request_budget=3000)
-        assert realtime({'synthetic': True}, 2.0) is not None
     finally:
         led.close()
 

@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -381,7 +382,8 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         if patient_context_refresh_state.quality_unsettled(scan.get("quality_state")):
             scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
                 _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
-                                          unknown=scan["quality_state"] == "unknown"))
+                                          unknown=scan["quality_state"] == "unknown")
+                and not _reask_due(scan))
             # A released unknown keeps its state: it is still reported until it is checked again.
             if not scan["_quality_held"] and scan["quality_state"] != "unknown":
                 scan["quality_state"] = None
@@ -427,10 +429,19 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
 
     ``unknown`` names an unknown that only a changed input can clear: a
     question whose earlier request outcome stays unknown. It waits like a hold
-    under its own key. Every other unknown, and each one recorded before
-    unknowns were held, has the plain key and is retried."""
+    under its own key, or until its ``quality_reask_at`` (``_reask_due``). Every
+    other unknown has the plain key and is retried. An unknown held under the
+    key of earlier code is checked once more, so a request it waits on that
+    got no answer is found."""
     key = patient_context_refresh_state._source_quality_hold_key(db, pid, cfg, source, chunks_sig)
-    return patient_context_refresh_state._digest(["unknown/1", key]) if unknown else key
+    return patient_context_refresh_state._digest(["unknown/2", key]) if unknown else key
+
+
+def _reask_due(scan):
+    """Whether a held unknown's request left without an answer may now be asked once more."""
+    at = scan.get("quality_reask_at")
+    return (scan.get("quality_state") == "unknown" and type(at) in (int, float) and math.isfinite(at)
+            and at <= patient_context_refresh_state.time.time())
 
 
 def _scan_ready(scan):

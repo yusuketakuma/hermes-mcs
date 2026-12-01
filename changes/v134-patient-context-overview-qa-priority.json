@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "Jev の1日の上限の中で、概況の品質確認を先に通す",
+  "summary": "患者コンテキストの概況（要約）の品質確認は、Jev の1日の上限の全体まで依頼できるようにしました。これまでは資料の品質確認や意味解析の再処理と同じく、上限の90%（新着の処理のために残す10%を除いた分）で止まっていました。資料の品質確認と意味解析の再処理は、これまでどおり90%で止まります。概況の品質確認は概況を表示する条件で、1日の依頼数は少ないため、資料の確認が多い日でも概況の表示が止まりにくくなります。",
+  "upgrade": "追加操作は不要です。Hermes モードは gateway の再起動後に反映されます。semantic.daily_request_budget の値と意味は変わりません。",
+  "details": [
+    "上限の判定は semantic_policy.patient_context_jev_cap に1つにまとめ、送る前の判定、Jev の予約、見送った確認の再確認、確認を見送った概況・資料の再確認の要否で同じ値を使う。",
+    "概況の品質確認が上限で見送られた場合の理由は daily_budget になる（資料の品質確認は従来どおり backlog_reserved）。",
+    "確認を見送った概況と資料の再確認は、それぞれ自分の分で判定する。概況の分だけが残っている間は、資料の再確認を選び直さない。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_policy.py",
+    "mcs/semantic/semantic_runtime.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_readiness.py"
+  ]
+}

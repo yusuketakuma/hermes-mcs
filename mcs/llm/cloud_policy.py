@@ -1459,7 +1459,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 error.history_superseded = superseded is True
             elif refusal == 'result_missing' and local_fallback:
                 error.history_stale = stale is True
-            if candidate['route'] == 'reextract' and candidate.get('message_id') is not None and guard_match:
+            if guard_match and (candidate['route'] == 'patient_context' or (
+                    candidate['route'] == 'reextract' and candidate.get('message_id') is not None)):
                 try:
                     error.history_observation = _repeat_observation(previous, candidate, guard_match)
                 except Exception:

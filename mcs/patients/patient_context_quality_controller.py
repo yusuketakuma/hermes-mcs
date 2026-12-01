@@ -770,8 +770,8 @@ class _QualityStep:
             try:
                 semantic_runtime._jev_window_check()
                 live_used = jev_usage_today(reader)
-                live_cap = live_semantic["daily_request_budget"] - math.ceil(
-                    live_semantic["daily_request_budget"] * semantic_policy.BACKLOG_BUDGET_RESERVE)
+                live_cap = semantic_policy.patient_context_jev_cap(
+                    live_semantic["daily_request_budget"], "summary" if self.source is None else "source")
                 still_skipped = ((self.skip_reason == "not_configured" and not live_key)
                                  or (self.skip_reason == semantic_jev.REVIEW_HELD and live_semantic["jev_held"])
                                  or (self.skip_reason == "disabled" and live_semantic["daily_request_budget"] <= 0)
@@ -1037,8 +1037,8 @@ def _quality_skip(st):
                   patient_context_quality_receipts.OUT_OF_SCOPE if st.out_of_scope else None)
     st.skip_reason = st.no_send
     if st.no_send is None:
-        lane_cap = st.scfg["daily_request_budget"] - math.ceil(
-            st.scfg["daily_request_budget"] * semantic_policy.BACKLOG_BUDGET_RESERVE)
+        lane_cap = semantic_policy.patient_context_jev_cap(
+            st.scfg["daily_request_budget"], "summary" if st.source is None else "source")
         try:
             semantic_runtime._jev_window_check()
         except (semantic_jev.JevError, ValueError, sqlite3.Error):
@@ -1052,7 +1052,8 @@ def _quality_skip(st):
         st.skip_reason = (semantic_jev.REVIEW_HELD if st.scfg["jev_held"] else
                           "not_configured" if not st.key else
                           "disabled" if st.scfg["daily_request_budget"] <= 0 else
-                          "backlog_reserved" if used >= lane_cap else None)
+                          ("daily_budget" if st.source is None else "backlog_reserved")
+                          if used >= lane_cap else None)
     if st.no_send is None and semantic_runtime.circuit_open(ledger):
         state = semantic_runtime._circuit_state(ledger)
         if state["failure_class"] not in semantic_runtime._CIRCUIT_FAILURE_CLASSES:
@@ -1121,6 +1122,13 @@ def _quality_settled(st):
     if st.skip_reason is not None:
         if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
             return st.skip_blocked_status(), identity
+        if purpose == "source":
+            # A question still without its answer is not skipped: the source stays out until it is answered.
+            problem = semantic_runtime.patient_summary_request_problem(
+                ledger.db, pid, identity, identity["fact_ids"], purpose=purpose)
+            if problem:
+                _note("request_problem")
+                return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
         patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
                               scfg["match_threshold"], st.skip_reason, deadline=deadline)
         return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
@@ -1135,6 +1143,7 @@ def _quality_bind_client(st):
 
     Returns the step's result when the client cannot report its attempts, else None."""
     import semantic_jev
+    import semantic_policy
     import semantic_runtime
 
     scfg = st.scfg
@@ -1147,9 +1156,11 @@ def _quality_bind_client(st):
     # unknown-outcome send, so retrying inside one operation would weaken
     # the duplicate-billing contract. Cross-tick retries remain bounded by
     # the quality failure backoff; unifying this path needs logical-request
-    # accounting in semantic_usage first.
+    # accounting in semantic_usage first. A request without an answer leaves
+    # its questions unknown for hours (UNANSWERED_REASK_S), so this one send
+    # waits as long as the setting may allow.
     client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
-        attempt_timeout=scfg["attempt_timeout_seconds"], job_budget=scfg["job_budget_seconds"],
+        attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
         max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):
         _note("jev_client_hooks")
@@ -1171,9 +1182,10 @@ def _quality_pages(st):
     current = st.current
     by_id = {fact["id"]: fact for fact in initial["facts"]}
     by_source = {(source["source"], context_plan.source_key(source)): source for source in initial["sources"]}
-    pages = initial["pages"] if st.source is not None else [None] * math.ceil(len(identity["fact_ids"]) / 12)
+    size = semantic_audit._PATIENT_SUMMARY_CHUNK_LIMIT
+    pages = initial["pages"] if st.source is not None else [None] * math.ceil(len(identity["fact_ids"]) / size)
     for page_index, page in enumerate(pages):
-        ids = page["fact_ids"] if page is not None else identity["fact_ids"][page_index * 12:page_index * 12 + 12]
+        ids = page["fact_ids"] if page is not None else identity["fact_ids"][page_index * size:(page_index + 1) * size]
         page_key = patient_context_refresh_state._digest(ids)
         prior = patient_context_quality_receipts._quality_answers(
             ledger.db, pid, identity["audit_key"], ids, purpose=purpose, identity=identity)
@@ -1184,6 +1196,10 @@ def _quality_pages(st):
         if len(prior) == len(ids):
             continue
         problem = semantic_runtime.patient_summary_request_problem(ledger.db, pid, identity, ids, purpose=purpose)
+        if (problem == "patient_summary_request_unknown" and purpose == "source"
+                and patient_context_quality_receipts._quality_seal_unanswered(ledger, pid, identity, claim, ids, current)):
+            # A request left without an answer long enough is asked once more.
+            problem = semantic_runtime.patient_summary_request_problem(ledger.db, pid, identity, ids, purpose=purpose)
         if problem:
             _note("request_problem")
         if problem == "patient_summary_invalid_exhausted":
