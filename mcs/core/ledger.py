@@ -27,7 +27,10 @@ from pathlib import Path
 from contextlib import contextmanager
 
 
+import ledger_cloud_usage_guard
+import ledger_relation_guards
 import ledger_schema
+import ledger_static_contract
 from ledger_capture import (
     LedgerCaptureMixin,
     TERMINAL_BODY_STATES as TERMINAL_BODY_STATES,
@@ -46,7 +49,7 @@ from ledger_karte_summary import LedgerKarteSummaryMixin
 from ledger_outbox import LedgerOutboxMixin
 from ledger_read_marks import LedgerReadMarksMixin
 import initial_import_state
-from ledger_schema import MigrationError  # noqa: F401 - retained construction exception API
+from ledger_migrations import MigrationError  # noqa: F401 - retained construction exception API
 from mcs_queries import iter_artifacts
 from snapshots import publish_snapshot  # noqa: F401 - retained public ledger API
 
@@ -95,9 +98,9 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             self.db.execute("PRAGMA fullfsync=ON")
             self.db.execute("PRAGMA checkpoint_fullfsync=ON")
             self._fts = ledger_schema.initialize(self.db, schema_version=SCHEMA_VERSION)
-            ledger_schema.install_relation_guards(self.db,
+            ledger_relation_guards.install_relation_guards(self.db,
                 new_database=not tables, audit=version != SCHEMA_VERSION)
-            ledger_schema.install_cloud_usage_guard(self.db)
+            ledger_cloud_usage_guard.install_cloud_usage_guard(self.db)
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=FULL")
             # a checkpoint truncates the -wal file back to this size; without
@@ -680,7 +683,7 @@ def valid_mcs_db(path: str, *, deadline: float | None = None) -> bool:
             if deadline is not None:
                 db.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok" \
-                    or not ledger_schema.static_contract_ok(db, schema_version=SCHEMA_VERSION):
+                    or not ledger_static_contract.static_contract_ok(db, schema_version=SCHEMA_VERSION):
                 return False
             return deadline is None or monotonic() < deadline
         finally:

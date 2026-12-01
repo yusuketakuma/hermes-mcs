@@ -6,7 +6,9 @@ import sqlite3
 import pytest
 
 import ledger
-import ledger_schema
+import ledger_cloud_usage_guard
+import ledger_migrations
+import ledger_relation_guards
 import job_ops
 from common_testkit import make_ledger
 from notify_signal_text import patient_heading
@@ -23,7 +25,9 @@ def _rows(db):
 @pytest.mark.parametrize("reopen", [False, True])
 def test_patient_headings_preserve_rows_and_bounded_lookup_work(tmp_path, monkeypatch, reopen):
     # One synthetic clock also stabilizes canonical relation-audit bookkeeping.
-    monkeypatch.setattr(ledger_schema, "time", SimpleNamespace(time=lambda: 1800000000.0))
+    clock = SimpleNamespace(time=lambda: 1800000000.0)
+    for module in (ledger_relation_guards, ledger_cloud_usage_guard, ledger_migrations):
+        monkeypatch.setattr(module, "time", clock)
     store = make_ledger(tmp_path)
     try:
         rows = [(pid, f"合成患者{pid}", "合成施設", 0) for pid in range(1, 1001)]

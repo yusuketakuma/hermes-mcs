@@ -845,16 +845,16 @@ def test_guarded_tail_reads_an_artifact_id_range(tmp_path, order_index):
     # The tail must never walk the period through the kind/created_at index: it seeks the
     # accounting-only order index when present, else the primary key.
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
-        import ledger_schema
+        import ledger_cloud_usage_guard
         if order_index:
-            assert ledger_schema.install_cloud_usage_order_index(
+            assert ledger_cloud_usage_guard.install_cloud_usage_order_index(
                 ledger.db, deadline=time.monotonic() + 30) in ('created', 'present')
         else:
-            ledger.db.execute('DROP INDEX IF EXISTS ' + ledger_schema.CLOUD_USAGE_ORDER_INDEX)
+            ledger.db.execute('DROP INDEX IF EXISTS ' + ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_INDEX)
         source = c._accounting_order_source(ledger.db)
         sql = c._GUARDED_TAIL_SQL.format(source=source if source != 'artifacts' else 'artifacts NOT INDEXED')
         plan = [row[3] for row in ledger.db.execute('EXPLAIN QUERY PLAN ' + sql, (1, 2, 0))]
-        expected = (f'SEARCH artifacts USING INDEX {ledger_schema.CLOUD_USAGE_ORDER_INDEX} '
+        expected = (f'SEARCH artifacts USING INDEX {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_INDEX} '
                     '(artifact_id>? AND artifact_id<?)' if order_index
                     else 'SEARCH artifacts USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)')
         assert plan == [expected]

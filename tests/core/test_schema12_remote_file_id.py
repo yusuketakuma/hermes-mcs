@@ -4,6 +4,7 @@ import sqlite3
 
 import ledger
 import ledger_schema
+import ledger_migrations
 import pytest
 from test_supported_schema_upgrade import RELEASES, _historical, _records
 
@@ -79,7 +80,7 @@ def test_alter_failure_rolls_back_whole_upgrade_and_version(tmp_path, version):
         db.set_authorizer(authorize)
         try:
             with pytest.raises(sqlite3.DatabaseError):
-                ledger_schema._migrate(db, schema_version=12, fts=False)
+                ledger_migrations._migrate(db, schema_version=12, fts=False)
         finally:
             db.set_authorizer(None)
         assert authorize.calls == (2 if version == 10 else 1)
@@ -95,7 +96,7 @@ def test_old_writer_rejects_v12_before_any_migration(tmp_path, monkeypatch):
     before = _records(path)
     monkeypatch.setattr(ledger, "SCHEMA_VERSION", 11)
     monkeypatch.setattr(ledger_schema, "initialize", lambda *_a, **_k: pytest.fail("old writer reached migration"))
-    with pytest.raises(ledger_schema.MigrationError, match="unsupported schema version 12"):
+    with pytest.raises(ledger_migrations.MigrationError, match="unsupported schema version 12"):
         ledger.Ledger(str(path))
     assert _records(path) == before
     with closing(sqlite3.connect(path)) as db:

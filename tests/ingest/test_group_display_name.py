@@ -8,7 +8,7 @@ import pytest
 
 import collection_stages
 import ledger
-import ledger_schema
+import ledger_migrations
 import mcs_contract
 import mcs_payload
 from common_testkit import make_ledger
@@ -219,7 +219,7 @@ def test_legacy_snapshot_read_only_and_reopen_upgrade_is_idempotent(tmp_path):
 
 def test_partial_group_column_migration_rolls_back(tmp_path, monkeypatch):
     path = _old_current_ledger(tmp_path)
-    original = ledger_schema._script
+    original = ledger_migrations._script
 
     def fail_in_group_add(db, script):
         if "ALTER TABLE patients ADD COLUMN group_id" in script:
@@ -227,7 +227,7 @@ def test_partial_group_column_migration_rolls_back(tmp_path, monkeypatch):
             raise sqlite3.OperationalError("synthetic migration failure")
         return original(db, script)
 
-    monkeypatch.setattr(ledger_schema, "_script", fail_in_group_add)
+    monkeypatch.setattr(ledger_migrations, "_script", fail_in_group_add)
     with pytest.raises(sqlite3.OperationalError, match="synthetic migration failure"):
         ledger.Ledger(str(path))
     with sqlite3.connect(path) as db:

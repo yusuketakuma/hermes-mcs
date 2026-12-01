@@ -8,6 +8,7 @@ import signal
 import sqlite3
 
 import ledger_schema
+import ledger_relation_guards
 import subprocess
 import sys
 import time
@@ -91,7 +92,7 @@ def test_relation_recount_is_skipped_while_fresh(tmp_path):
     with closing(ledger.Ledger(str(path))) as db:
         statements = []
         db.db.set_trace_callback(statements.append)
-        assert ledger_schema.relation_guards_current(db.db) is True
+        assert ledger_relation_guards.relation_guards_current(db.db) is True
         assert not any("COUNT(*) FROM attachments" in s for s in statements)
 
 
@@ -99,10 +100,10 @@ def test_relation_recount_is_skipped_while_fresh(tmp_path):
 def test_relation_marker_moves_on_a_backfilled_lower_id_parent(tmp_path):
     with closing(ledger.Ledger(str(tmp_path / "ledger.db"))) as db, db.db:
         db.db.execute("INSERT INTO messages(message_id) VALUES(500)")
-        before = ledger_schema._relation_marker(db.db)
+        before = ledger_relation_guards._relation_marker(db.db)
         # an older parent backfilled below MAX(message_id) can resolve an orphan
         db.db.execute("INSERT INTO messages(message_id) VALUES(100)")
-        assert ledger_schema._relation_marker(db.db) != before
+        assert ledger_relation_guards._relation_marker(db.db) != before
 
 # ---------- H4: snapshot only when changed / stale ----------
 

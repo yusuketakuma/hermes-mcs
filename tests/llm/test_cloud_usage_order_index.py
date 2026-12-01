@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 import cloud_policy as c
-import ledger_schema
+import ledger_cloud_usage_guard
 import maintenance
 import history_retention
 from ledger import Ledger
@@ -16,16 +16,16 @@ from test_cloud_policy import _reserve, _result, now
 __all__ = ["now"]
 
 DAY = 86400
-INDEX = ledger_schema.CLOUD_USAGE_ORDER_INDEX
+INDEX = ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_INDEX
 
 
 def _state(db):
-    return ledger_schema.cloud_usage_order_index_state(db)
+    return ledger_cloud_usage_guard.cloud_usage_order_index_state(db)
 
 
 def _create(db):
     with db:
-        db.execute(ledger_schema.CLOUD_USAGE_ORDER_DDL)
+        db.execute(ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_DDL)
 
 
 def _history(ledger, now):
@@ -74,14 +74,14 @@ def test_canonical_ddl_is_what_sqlite_stores_and_matches_the_readers_predicate(t
         assert _state(ledger.db) == "absent"
         _create(ledger.db)
         stored = ledger.db.execute("SELECT type,tbl_name,sql FROM sqlite_master WHERE name=?", (INDEX,)).fetchone()
-        assert tuple(stored) == ("index", "artifacts", ledger_schema.CLOUD_USAGE_ORDER_DDL)
+        assert tuple(stored) == ("index", "artifacts", ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_DDL)
         assert _state(ledger.db) == "present"
         # the readers repeat the index predicate verbatim, so the partial index applies
         import inspect
         source = inspect.getsource(c)
-        assert source.count(f"\"WHERE {ledger_schema.CLOUD_USAGE_ORDER_KINDS_SQL}") == 3
+        assert source.count(f"\"WHERE {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_KINDS_SQL}") == 3
         # it is not one of the H4 guard objects
-        assert INDEX not in ledger_schema._CLOUD_USAGE_DDL
+        assert INDEX not in ledger_cloud_usage_guard._CLOUD_USAGE_DDL
 
 
 @pytest.mark.parametrize("query", ["fingerprint", "update", "report"])
@@ -93,7 +93,7 @@ def test_present_index_removes_the_temporary_sort_from_each_reader(tmp_path, now
         source = c._accounting_order_source(ledger.db)
         assert source == f"artifacts INDEXED BY {INDEX}"
         base = (f"SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM {source} "
-                f"WHERE {ledger_schema.CLOUD_USAGE_ORDER_KINDS_SQL} AND created_at>=?")
+                f"WHERE {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_KINDS_SQL} AND created_at>=?")
         sql, params = {"fingerprint": (base + " AND artifact_id<=? ORDER BY artifact_id", (tally.month, tally.last_id)),
                        "update": (base + " AND artifact_id>? ORDER BY artifact_id", (tally.month, 0)),
                        "report": (base + " ORDER BY artifact_id", (tally.month,))}[query]
@@ -123,7 +123,7 @@ def test_answers_are_the_same_with_and_without_the_index(tmp_path, now):
 @pytest.mark.parametrize("other", [
     f"CREATE INDEX {INDEX} ON artifacts(artifact_id) WHERE kind IN ('cloud_usage_reserve')",
     f"CREATE INDEX {INDEX} ON artifacts(artifact_id, created_at) "
-    f"WHERE {ledger_schema.CLOUD_USAGE_ORDER_KINDS_SQL}",
+    f"WHERE {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_KINDS_SQL}",
     f"CREATE TABLE {INDEX}(artifact_id INTEGER)",
     f"CREATE VIEW {INDEX} AS SELECT artifact_id FROM artifacts",
 ])
@@ -131,7 +131,7 @@ def test_a_different_object_with_the_name_keeps_the_original_reads_and_is_never_
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         _history(ledger, now)
         expected = _decisions(ledger, now)
-        guard = ledger_schema.cloud_usage_guard_state(ledger.db)
+        guard = ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db)
         with ledger.db:
             ledger.db.execute(other)
         stored = ledger.db.execute("SELECT type,sql FROM sqlite_master WHERE name=?", (INDEX,)).fetchone()
@@ -140,10 +140,10 @@ def test_a_different_object_with_the_name_keeps_the_original_reads_and_is_never_
         statements = _traced(ledger, lambda: _decisions(ledger, now))
         assert not any("INDEXED BY " + INDEX in sql for sql in statements)
         assert _decisions(ledger, now) == expected
-        assert ledger_schema.install_cloud_usage_order_index(ledger.db, deadline=time.monotonic() + 30) \
+        assert ledger_cloud_usage_guard.install_cloud_usage_order_index(ledger.db, deadline=time.monotonic() + 30) \
             == "schema_mismatch"
         assert ledger.db.execute("SELECT type,sql FROM sqlite_master WHERE name=?", (INDEX,)).fetchone() == stored
-        assert ledger_schema.cloud_usage_guard_state(ledger.db) == guard
+        assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) == guard
 
 
 def test_opening_the_ledger_never_builds_the_index(tmp_path):
@@ -158,16 +158,16 @@ def test_install_rechecks_inside_its_transaction_and_rolls_back_past_the_deadlin
     Ledger(path).close()
     db = sqlite3.connect(path)
     try:
-        assert ledger_schema.install_cloud_usage_order_index(db, deadline=time.monotonic() - 1) == "deadline"
+        assert ledger_cloud_usage_guard.install_cloud_usage_order_index(db, deadline=time.monotonic() - 1) == "deadline"
         assert _state(db) == "absent" and not db.in_transaction
         # the DDL ran, but the deadline passed before commit: rolled back, nothing left
         clock = iter([0.0, 100.0])          # before BEGIN, then after the DDL
-        monkeypatch.setattr(ledger_schema.time, "monotonic", lambda: next(clock))
-        assert ledger_schema.install_cloud_usage_order_index(db, deadline=50.0) == "deadline"
+        monkeypatch.setattr(ledger_cloud_usage_guard.time, "monotonic", lambda: next(clock))
+        assert ledger_cloud_usage_guard.install_cloud_usage_order_index(db, deadline=50.0) == "deadline"
         monkeypatch.undo()
         assert _state(db) == "absent" and not db.in_transaction
-        assert ledger_schema.install_cloud_usage_order_index(db, deadline=time.monotonic() + 30) == "created"
-        assert ledger_schema.install_cloud_usage_order_index(db, deadline=time.monotonic() + 30) == "present"
+        assert ledger_cloud_usage_guard.install_cloud_usage_order_index(db, deadline=time.monotonic() + 30) == "created"
+        assert ledger_cloud_usage_guard.install_cloud_usage_order_index(db, deadline=time.monotonic() + 30) == "present"
     finally:
         db.close()
 
@@ -176,7 +176,7 @@ def test_install_reports_present_when_another_writer_created_it_first(tmp_path, 
     path = str(tmp_path / "synthetic.db")
     Ledger(path).close()
     db = sqlite3.connect(path)
-    real = ledger_schema.cloud_usage_order_index_state
+    real = ledger_cloud_usage_guard.cloud_usage_order_index_state
     calls = []
 
     def racing(connection):
@@ -185,9 +185,9 @@ def test_install_reports_present_when_another_writer_created_it_first(tmp_path, 
             assert connection.in_transaction
             return "present"
         return real(connection)
-    monkeypatch.setattr(ledger_schema, "cloud_usage_order_index_state", racing)
+    monkeypatch.setattr(ledger_cloud_usage_guard, "cloud_usage_order_index_state", racing)
     try:
-        assert ledger_schema.install_cloud_usage_order_index(db, deadline=time.monotonic() + 30) == "present"
+        assert ledger_cloud_usage_guard.install_cloud_usage_order_index(db, deadline=time.monotonic() + 30) == "present"
         assert not db.in_transaction
     finally:
         db.close()
@@ -221,7 +221,7 @@ def test_saved_daily_pass_builds_once_and_later_ticks_do_not_retry(tmp_path, mon
 def test_no_build_without_a_finite_deadline_with_enough_time(tmp_path, monkeypatch, deadline):
     path = _maintained(tmp_path, monkeypatch)
     calls = []
-    monkeypatch.setattr(ledger_schema, "install_cloud_usage_order_index",
+    monkeypatch.setattr(ledger_cloud_usage_guard, "install_cloud_usage_order_index",
                         lambda *a, **k: calls.append(1) or "created")
     if deadline == "short":
         # the daily pass itself starts (30 s left) but nothing is left for the build afterwards
@@ -258,7 +258,7 @@ def test_unsaved_state_means_no_build_and_a_saved_retry_may_build(tmp_path, monk
 def test_a_failed_daily_pass_never_builds(tmp_path, monkeypatch):
     path = _maintained(tmp_path, monkeypatch)
     calls = []
-    monkeypatch.setattr(ledger_schema, "install_cloud_usage_order_index",
+    monkeypatch.setattr(ledger_cloud_usage_guard, "install_cloud_usage_order_index",
                         lambda *a, **k: calls.append(1) or "created")
 
     def broken(*args, **kwargs):
@@ -272,7 +272,7 @@ def test_a_failed_daily_pass_never_builds(tmp_path, monkeypatch):
 def test_busy_build_keeps_the_saved_day_and_waits_for_the_next_daily_pass(tmp_path, monkeypatch):
     path = _maintained(tmp_path, monkeypatch)
     holder = sqlite3.connect(path)
-    real = ledger_schema.install_cloud_usage_order_index
+    real = ledger_cloud_usage_guard.install_cloud_usage_order_index
 
     def contended(db, *, deadline):
         holder.execute("BEGIN IMMEDIATE")
@@ -280,14 +280,14 @@ def test_busy_build_keeps_the_saved_day_and_waits_for_the_next_daily_pass(tmp_pa
             return real(db, deadline=deadline)
         finally:
             holder.rollback()
-    monkeypatch.setattr(ledger_schema, "install_cloud_usage_order_index", contended)
+    monkeypatch.setattr(ledger_cloud_usage_guard, "install_cloud_usage_order_index", contended)
     started = time.monotonic()
     out = maintenance.db_maintenance(path, deadline=started + 300)
     assert out["cloud_usage_order_index"] == "busy" and time.monotonic() - started < 30
     holder.close()
     state = json.loads((tmp_path / "maint.json").read_text())
     assert state["daily_at"]                                               # the saved day is kept
-    monkeypatch.setattr(ledger_schema, "install_cloud_usage_order_index", real)
+    monkeypatch.setattr(ledger_cloud_usage_guard, "install_cloud_usage_order_index", real)
     assert maintenance.db_maintenance(path, deadline=time.monotonic() + 300) is None   # no retry today
     retried = maintenance.db_maintenance(path, deadline=time.monotonic() + 300, now=state["daily_at"] + DAY + 1)
     assert retried["cloud_usage_order_index"] == "created"
@@ -298,7 +298,7 @@ def test_unexpected_database_errors_are_not_reported_as_a_missing_index(tmp_path
 
     def broken(db, *, deadline):
         raise sqlite3.OperationalError("disk I/O error")
-    monkeypatch.setattr(ledger_schema, "install_cloud_usage_order_index", broken)
+    monkeypatch.setattr(ledger_cloud_usage_guard, "install_cloud_usage_order_index", broken)
     with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
         maintenance.db_maintenance(path, deadline=time.monotonic() + 300)
     assert json.loads((tmp_path / "maint.json").read_text())["daily_at"]    # the daily pass stays done

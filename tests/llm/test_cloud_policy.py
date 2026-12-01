@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 import cloud_usage_accounting
-import ledger_schema
+import ledger_cloud_usage_guard
 import cloud_policy as c
 from anthropic_client import AnthropicError, MODEL
 from ledger import Ledger
@@ -747,7 +747,7 @@ def test_matching_rows_filters_in_sql_and_keeps_all_retained_duplicates(tmp_path
         db.db.commit()
         if not guard:
             db.db.execute('DROP TRIGGER cloud_usage_guard_delete')
-            assert ledger_schema.cloud_usage_guard_state(db.db) is None
+            assert ledger_cloud_usage_guard.cloud_usage_guard_state(db.db) is None
         statements = []
         db.db.set_trace_callback(statements.append)
         rows = c._matching_rows(db, "cloud_usage_reserve", target)
@@ -764,7 +764,7 @@ def test_matching_rows_filters_in_sql_and_keeps_all_retained_duplicates(tmp_path
         assert len(anchors) == len(timestamp_checks) == 1
         assert "UNION ALL SELECT NULL" in anchors[0]
         assert "typeof(created_at)" in timestamp_checks[0]
-        indexed = [sql for sql in retained if "INDEXED BY " + ledger_schema.CLOUD_USAGE_INDEX in sql]
+        indexed = [sql for sql in retained if "INDEXED BY " + ledger_cloud_usage_guard.CLOUD_USAGE_INDEX in sql]
         if guard:
             # one indexed lookup replaces the validation scan and the matching scan
             assert len(guard_checks) == 2 and retained == indexed and len(indexed) == 1
@@ -813,7 +813,7 @@ def test_month_crossing_bindings_use_batched_queries_and_linear_python_decoding(
         monkeypatch.setattr(cloud_usage_accounting, "_accounting_meta", tracked)
         if not guard:
             db.db.execute('DROP TRIGGER cloud_usage_guard_delete')
-            assert ledger_schema.cloud_usage_guard_state(db.db) is None
+            assert ledger_cloud_usage_guard.cloud_usage_guard_state(db.db) is None
         statements = []
         db.db.set_trace_callback(statements.append)
         report = c.usage_report(db, now=current)
@@ -832,7 +832,7 @@ def test_month_crossing_bindings_use_batched_queries_and_linear_python_decoding(
         assert len(anchors) == len(timestamp_checks) == len(carryover) == 1
         assert "UNION ALL SELECT NULL" in anchors[0]
         assert "typeof(created_at)" in timestamp_checks[0]
-        indexed = [sql for sql in period_queries if "INDEXED BY " + ledger_schema.CLOUD_USAGE_INDEX in sql]
+        indexed = [sql for sql in period_queries if "INDEXED BY " + ledger_cloud_usage_guard.CLOUD_USAGE_INDEX in sql]
         batches = (count + 899) // 900
         if guard:
             # the batched indexed lookups replace the validation scan of the period
