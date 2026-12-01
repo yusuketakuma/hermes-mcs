@@ -34,7 +34,7 @@ def test_creation_freezes_shared_compact_display_and_sealed_version(led, monkeyp
     _seed_thread(led, mids=(100,))
     assert _dispatch(led, _intent(led, payload={'message_ids': [100]}), cfg)['dispatched']
     spec = json.loads(_latest_render(led)['spec_json'])
-    assert spec['parts']['processing_display_version'] == 3
+    assert spec['parts']['processing_display_version'] == 4
     assert header(spec)['context_progress'] == {**value(73, held=True), 'observed_at': NOW}
     assert header(spec)['visible_providers'] == ['jev', 'local']
     assert header(spec)['provider_sequence'] is None

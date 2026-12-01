@@ -39,7 +39,7 @@ def test_registered_providers_flow_from_writer_to_slack(led, monkeypatch, cloud)
     header = spec["parts"]["containers"][1]
     visible = ["jev", "local"]
     assert header["visible_providers"] == visible
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     assert header["provider_sequence"] is None
     assert header["context_progress"]["stage"] == "inputs"
     assert header["context_progress"]["percent"] == 0
@@ -85,7 +85,7 @@ def test_registered_cloud_logos_stay_hidden_when_cloud_mode_is_off(led, monkeypa
     validate(spec)
     header = spec["parts"]["containers"][1]
     assert header["visible_providers"] == ["jev", "local"]
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     assert header["provider_sequence"] is None
     assert "context_progress" in header
     assert "👤" in header["text"] and "☁" not in header["text"]
@@ -124,7 +124,7 @@ def test_removing_registered_key_redraws_delivered_card_on_sweep(led, monkeypatc
     validate(spec)
     header = spec["parts"]["containers"][1]
     assert header["visible_providers"] == ["jev", "local"]
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     assert header["provider_sequence"] is None
     assert header["context_progress"]["stage"] == "inputs"
     assert header["context_progress"]["percent"] == 0

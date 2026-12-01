@@ -161,7 +161,7 @@ def test_lineworks_writer_rebuilds_card_when_registered_keys_change(led, monkeyp
     assert current["parts"]["provider_states_version"] == 4
     header = next(item for item in current["parts"]["containers"]
                   if item.get("provider_scope") == "header")
-    assert current["parts"]["processing_display_version"] == 3
+    assert current["parts"]["processing_display_version"] == 4
     assert header["visible_providers"] == ["jev", "local"]
     assert "Anthropic" not in header["text"] and "OpenAI" not in header["text"]
     assert "👤 0%" in header["text"] and "☁" not in header["text"]

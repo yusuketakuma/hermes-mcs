@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import re
 import sqlite3
 
 import mcs_util
@@ -21,11 +20,25 @@ COMPACT_MARKS = {"done": STATUS_ICONS["complete"], "partial": STATUS_ICONS["part
                  "used": STATUS_ICONS["partial"], "pending": STATUS_ICONS["waiting"],
                  "failed": STATUS_ICONS["attention"], "incomplete": STATUS_ICONS["partial"],
                  "attention": STATUS_ICONS["attention"], "unverified": STATUS_ICONS["unknown"]}
+LEGACY_COMPACT_MARKS = {"done": "✓", "partial": "◐", "used": "●", "pending": "…",
+                        "failed": "!", "incomplete": "…", "attention": "!", "unverified": "?"}
 CONTEXT_REASON_ICONS = {"paused": STATUS_ICONS["paused"], "cloud": STATUS_ICONS["waiting"],
                         "quality": STATUS_ICONS["attention"], "failure": STATUS_ICONS["attention"],
                         "wait": STATUS_ICONS["waiting"]}
 COMPACT_STATUS_LABELS = {"解析未完了・要確認": "⚠ 要確認", "状況不明": "? 状況未取得",
                          "解析中": "◐ 未完了", "結果を準備中": "◐ 未完了", "解析完了": "✓ 完了"}
+LEGACY_COMPACT_STATUS_LABELS = {**COMPACT_STATUS_LABELS, "解析未完了・要確認": "! 要確認"}
+PROCESSING_DISPLAY_VERSION = 4
+
+
+def compact_marks(display_version=PROCESSING_DISPLAY_VERSION):
+    return COMPACT_MARKS if display_version in (None, PROCESSING_DISPLAY_VERSION) else LEGACY_COMPACT_MARKS
+
+
+def compact_status_labels(display_version=PROCESSING_DISPLAY_VERSION):
+    return COMPACT_STATUS_LABELS if display_version in (None, PROCESSING_DISPLAY_VERSION) else LEGACY_COMPACT_STATUS_LABELS
+
+
 STATE_LABELS = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
                 "pending": "処理待ち", "failed": "失敗", "unknown": "不明", "used": "使用あり",
                 "incomplete": "未完了", "attention": "要確認", "unverified": "状況未確認"}
@@ -347,7 +360,7 @@ def header_problem(header):
             or progress.get("reason") in ("paused", "cloud", "quality", "failure", "wait"))))
 
 
-def compact_header_parts(header, quiet=False):
+def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
     """Sealed compact header -> (display prefix, ordered provider keys).
 
     Owner decision 2026-11-16 (``quiet``, a spec's processing_header_quiet):
@@ -360,15 +373,12 @@ def compact_header_parts(header, quiet=False):
     fallback = provider_text(states, visible, sequence)
     text = header["text"][:-len(fallback)].removesuffix(" · ")
     if 'context_progress' in header:
-        # U+FE0F keeps legacy 保留 (two codepoints, six UTF-8 bytes) the same width as
-        # the replacement icon, so a sealed LINE WORKS overflow split still replans exactly.
-        text = re.sub(r'(👤 (?:[0-9]+%|—)) 保留', r'\1 ' + STATUS_ICONS['paused'] + '\ufe0f', text)
         # The frozen context value remains text on every transport.
         ordered = [key for key in visible if key in ('jev', 'local')]
     else:
         text = text.partition(" · 採用結果の処理順: ")[0]
         ordered = list(sequence or []) + [key for key in visible if key not in (sequence or [])]
-    for label, short in COMPACT_STATUS_LABELS.items():
+    for label, short in compact_status_labels(display_version).items():
         base, found, rest = text.rpartition(label)
         if found and (not base or base.endswith(" · ")) and (not rest or rest.startswith(" · ")):
             break
@@ -380,12 +390,13 @@ def compact_header_parts(header, quiet=False):
     return " · ".join(part for part in (base.removesuffix(" · "), quiet) if part), []
 
 
-def compact_header(header, quiet=False):
+def compact_header(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
     """Render a validated processing header without claiming live execution."""
     states = header["provider_states"]
-    prefix, ordered = compact_header_parts(header, quiet)
-    providers = "  ".join(f"{PROVIDER_NAMES[key]} {COMPACT_MARKS[states[key]]}"
-                          for key in ordered if states[key] in COMPACT_MARKS)
+    prefix, ordered = compact_header_parts(header, quiet, display_version)
+    marks = compact_marks(display_version)
+    providers = "  ".join(f"{PROVIDER_NAMES[key]} {marks[states[key]]}"
+                          for key in ordered if states[key] in marks)
     return prefix + (" · " + providers if providers else "")
 
 

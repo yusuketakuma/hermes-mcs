@@ -552,7 +552,8 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
 
     set_provider_version(spec["parts"])
     if spec["parts"].get("provider_states_version") == 4:
-        spec["parts"]["processing_display_version"] = (3 if any('context_progress' in c for c in containers) else 2)
+        import processing_route
+        spec["parts"]["processing_display_version"] = processing_route.PROCESSING_DISPLAY_VERSION
         spec["parts"]["processing_header_quiet"] = 1   # owner decision 2026-11-16
     if card["layout"] >= 3 and op != "revoke":
         spec["parts"]["section_divider_version"] = 1

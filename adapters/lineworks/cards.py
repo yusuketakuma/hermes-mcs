@@ -180,21 +180,22 @@ def _text_node(value, style=None):
     return {"type": "text", "text": value or "MCS", "wrap": True, **(style or {})}
 
 
-def _provider_box(item, quiet=False):
+def _provider_box(item, quiet=False, display_version=None):
     """Known public logo icons and shared state marks; no clinical inference."""
     import processing_route
     states = item["provider_states"]
-    ordered = processing_route.compact_header_parts(item, quiet)[1]
+    ordered = processing_route.compact_header_parts(item, quiet, display_version)[1]
     assets = {key: url for key, _name, url in PROVIDER_ASSETS}
     children = []
     for key in ordered:
-        if states[key] not in processing_route.COMPACT_MARKS:
+        marks = processing_route.compact_marks(display_version)
+        if states[key] not in marks:
             continue
         if key in assets:
             children.append({"type": "icon", "url": assets[key], "size": "sm"})
-            label = processing_route.COMPACT_MARKS[states[key]]
+            label = marks[states[key]]
         else:
-            label = "💻 " + processing_route.COMPACT_MARKS[states[key]]
+            label = "💻 " + marks[states[key]]
         children.append(_text_node(label))
     return {"type": "box", "layout": "baseline", "spacing": "sm", "contents": children} if children else None
 
@@ -209,8 +210,8 @@ def _face_nodes(parts, posts):
     # Header logos replace only the provider-name suffix; the status stays text.
     headers = {line: item for item in parts["containers"]
                if item.get("provider_scope") == "header"
-               and parts.get("processing_display_version") in (1, 2, 3)
-               for line in [processing_route.compact_header(item, quiet)] if line}
+               and parts.get("processing_display_version") in (1, 2, 3, 4)
+               for line in [processing_route.compact_header(item, quiet, parts.get("processing_display_version"))] if line}
     if not posts:
         out, plain = [], []
         def flush():
@@ -234,8 +235,9 @@ def _face_nodes(parts, posts):
                 plain.append(line)
                 continue
             flush()
-            fallback = processing_route.compact_header(item, quiet)
-            box = _provider_box(item, quiet)
+            display_version = parts.get("processing_display_version")
+            fallback = processing_route.compact_header(item, quiet, display_version)
+            box = _provider_box(item, quiet, display_version)
             prefix = fallback.rsplit(" · ", 1)[0] if box and " · " in fallback else fallback
             if prefix:
                 out.append(_text_node(prefix))
@@ -255,8 +257,8 @@ def _face_nodes(parts, posts):
         value = notify_render.render_text({**parts, "containers": [item], "footer": []}, head="{}")
         if item.get("rule") and out:
             out.append(SEPARATOR)
-        if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3):
-            box = _provider_box(item, quiet)
+        if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3, 4):
+            box = _provider_box(item, quiet, parts.get("processing_display_version"))
             prefix = value.rsplit(" · ", 1)[0] if box and " · " in value else value
             if prefix:
                 out.append(_text_node(prefix))

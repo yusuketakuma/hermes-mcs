@@ -39,11 +39,12 @@ class _HeaderLine(str):
     """An escaped compact provider-header line marked by _zones() so
     face() can attach the Jev thumbnail only to genuine header lines;
     identical body text stays plain."""
-    __slots__ = ("jev_state",)
+    __slots__ = ("jev_state", "display_version")
 
-    def __new__(cls, text, jev_state):
+    def __new__(cls, text, jev_state, display_version=None):
         line = str.__new__(cls, text)
         line.jev_state = jev_state
+        line.display_version = display_version
         return line
 
 
@@ -94,11 +95,12 @@ def _zones(spec: dict, esc, *, face=False) -> tuple:
         t = c["type"]
         if t == "meta":
             continue                       # correlation — not displayed
-        if spec["parts"].get("processing_display_version") in (1, 2, 3) and c.get("provider_scope") == "header":
+        if spec["parts"].get("processing_display_version") in (1, 2, 3, 4) and c.get("provider_scope") == "header":
             from processing_route import compact_header, compact_header_parts, quiet_header
             quiet = quiet_header(spec["parts"])
-            ordered = compact_header_parts(c, quiet)[1]
-            text = compact_header(c, quiet)
+            display_version = spec["parts"].get("processing_display_version")
+            ordered = compact_header_parts(c, quiet, display_version)[1]
+            text = compact_header(c, quiet, display_version)
             if not text:
                 continue                 # a quiet header without its own prefix
             c = {**c, "text": text,
@@ -134,8 +136,9 @@ def _zones(spec: dict, esc, *, face=False) -> tuple:
         else:
             text = esc(c["text"])
             jev_state = c.get("header_jev")
-            cur.append(_HeaderLine(text, jev_state)
-                       if jev_state is not None else text)
+            line = (_HeaderLine(text, jev_state, spec["parts"].get("processing_display_version"))
+                    if jev_state is not None else text)
+            cur.append(line)
     if cur:
         zones.append(cur + rows)
     # every footer line gets the subtext prefix — one footer item may
@@ -318,7 +321,7 @@ def build_view(spec: dict):
             rows.append(row)
 
     def face(groups):
-        from processing_route import COMPACT_MARKS, STATE_LABELS
+        from processing_route import STATE_LABELS, compact_marks
         from adapters.common.provider_assets import PROVIDER_ASSETS
         try:
             thumbnail = discord.ui.Thumbnail
@@ -333,7 +336,8 @@ def build_view(spec: dict):
             run = []
             for line in lines + [None]:
                 if isinstance(line, _HeaderLine):
-                    if jev_url and line.jev_state in COMPACT_MARKS:
+                    marks = compact_marks(getattr(line, "display_version", None))
+                    if jev_url and line.jev_state in marks:
                         out.extend(discord.ui.TextDisplay(chunk)
                                    for chunk in _text_chunks(run))
                         run = []

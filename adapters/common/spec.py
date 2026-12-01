@@ -411,7 +411,7 @@ def validate(spec) -> dict:
         _err("bad_containers")
     if "processing_display_version" in parts and (
             type(parts["processing_display_version"]) is not int
-            or parts["processing_display_version"] not in (1, 2, 3)
+            or parts["processing_display_version"] not in (1, 2, 3, 4)
             or parts.get("provider_states_version") != 4):
         _err("bad_processing_display")
     if "processing_header_quiet" in parts and (
@@ -432,7 +432,7 @@ def validate(spec) -> dict:
     progress = [c for c in containers if isinstance(c, dict) and
                 ("processing_status" in c or "provider_sequence" in c)]
     context_progress = [c for c in containers if isinstance(c, dict) and 'context_progress' in c]
-    if context_progress and parts.get('processing_display_version') != 3:
+    if context_progress and parts.get('processing_display_version') not in (3, 4):
         _err('bad_context_progress')
     footer = parts.get("footer")
     if isinstance(footer, list) and any(isinstance(c, dict) and
@@ -447,7 +447,7 @@ def validate(spec) -> dict:
             _err("bad_provider_states")
         labels = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
                   "pending": "処理待ち", "failed": "失敗", "unknown": "不明"}
-        if parts.get("processing_display_version") in (2, 3):
+        if parts.get("processing_display_version") in (2, 3, 4):
             labels.update(incomplete="未完了", attention="要確認", unverified="状況未確認")
         providers = (("anthropic", "Anthropic"), ("openai", "OpenAI"),
                      ("jev", "Jev"), ("local", "💻"))
@@ -503,7 +503,8 @@ def validate(spec) -> dict:
                                              or len(set(sequence)) != 2 or "jev" not in sequence
                                              or any(key not in selected for key in sequence)):
                     _err("bad_provider_states")
-                if parts.get('processing_display_version') == 3:
+                if (parts.get('processing_display_version') == 3
+                        or (parts.get('processing_display_version') == 4 and context_progress)):
                     from processing_route import valid_context_progress
                     if (context_progress != [header] or selected != ['jev', 'local']
                             or sequence is not None or not valid_context_progress(header.get('context_progress'))):
@@ -533,7 +534,7 @@ def validate(spec) -> dict:
             else:
                 aggregate = {key: ("used" if any(post[key] in ("done", "partial") for post in posts)
                                   else "unknown") for key, _ in providers}
-            if parts.get("processing_display_version") in (2, 3):
+            if parts.get("processing_display_version") in (2, 3, 4):
                 from processing_route import aggregate_provider_states
                 aggregate = aggregate_provider_states(posts, followup=True)
             if values != aggregate:
@@ -550,7 +551,8 @@ def validate(spec) -> dict:
             legacy_fallback = None
             if version == 4:
                 order = " → ".join(names[key] for key in sequence) if sequence else "不明"
-                if parts.get('processing_display_version') == 3:
+                if (parts.get('processing_display_version') in (3, 4)
+                        and 'context_progress' in header):
                     from processing_route import context_progress_text
                     progress_text = context_progress_text(header['context_progress'])
                     fallback = ' · '.join(value for value in (status_labels[status],

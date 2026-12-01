@@ -136,7 +136,7 @@ def test_new_spec_binds_followup_states_and_rejects_them_as_legacy(led, monkeypa
     _dispatch(led, _intent(led))
     spec = _spec(led)
     assert spec["parts"]["provider_states_version"] == 4
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     header = next(c for c in spec["parts"]["containers"] if c.get("provider_scope") == "header")
     assert header["provider_states"]["openai"] == "incomplete"
     assert header["processing_status"] != "complete"

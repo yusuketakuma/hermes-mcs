@@ -40,7 +40,7 @@ def test_real_context_adoption_drives_new_slack_card_progress(runtime, real_clou
     spec = json.loads(render['spec_json'])
     assert validate(spec) is spec
     header = next(c for c in spec['parts']['containers'] if c.get('provider_scope') == 'header')
-    assert spec['parts']['processing_display_version'] == 3
+    assert spec['parts']['processing_display_version'] == 4
     assert header['context_progress'] == {**progress, 'observed_at': clock.wall}
     assert header['visible_providers'] == ['jev', 'local']
     blocks = render_parts(spec['parts'], card_kind='thread')

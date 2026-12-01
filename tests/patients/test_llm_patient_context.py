@@ -142,7 +142,6 @@ def test_patient_context_prompt_change_invalidates_saved_chunk(db, monkeypatch):
     monkeypatch.setattr(extract_llm, "_PROMPT_HEAD", extract_llm._PROMPT_HEAD + "契約変更")
     monkeypatch.setattr(extract_llm_context, '_PROMPT_HEAD', extract_llm._PROMPT_HEAD)
     monkeypatch.setattr(extract_llm_prompts, '_PROMPT_HEAD', extract_llm._PROMPT_HEAD)
-    monkeypatch.setattr(extract_llm_runner, '_PROMPT_HEAD', extract_llm._PROMPT_HEAD)
     assert not extract_llm._saved_chunk_state(db.db, row)[1]
 
 

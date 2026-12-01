@@ -400,6 +400,33 @@ def test_display_overflow_uses_line_boundary_split_and_exact_tail():
         cards.validate(spec)
 
 
+def test_legacy_hold_display_overflow_revalidates_the_stored_tail():
+    spec = overflow_spec()
+    parts = spec["parts"]
+    states = dict.fromkeys(("anthropic", "openai", "jev", "local"), "unknown")
+    progress = {"proof_version": 1, "percent": 45, "stage": "sources", "held": True,
+                "source_sig": "a" * 64, "observed_at": 1.0}
+    header = {"type": "text", "provider_scope": "header", "provider_states": states,
+              "visible_providers": ["jev", "local"], "provider_sequence": None,
+              "processing_status": "processing", "context_progress": progress,
+              "text": "解析中 · 👤 45% 保留 · Jev 不明 · 💻 不明"}
+    parts["provider_states_version"] = 4
+    parts["processing_display_version"] = 3
+    parts["containers"][1:2] = [header, {"type": "text", "text": "\n".join(["合成行" + "x" * 95] * 16)}]
+    legacy = display_text(parts)
+    assert "👤 45% 保留" in legacy
+    head, rest = card_split(legacy)
+    tails = notify_part_chunks.split_body_chunks(rest)
+    assert rest and tails
+    _seal(spec, tails, [f"display#{i}" for i in range(1, len(tails) + 1)])
+    from adapters.common.spec import card_part_payload
+    payload = envelopes.canonical(card_part_payload(parts))
+    parts["manifest"][0].update(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+    parts["manifest"].append(_THREAD_PART)
+    assert cards.validate(spec) is spec
+    assert card_split(display_text(parts)) == (head, rest)
+
+
 def test_scope_api_lock_prevents_parallel_cli_wire(tmp_path):
     w = world(tmp_path)
     with delivery.api_lock(str(w.data)):

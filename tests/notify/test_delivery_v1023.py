@@ -222,7 +222,7 @@ def test_old_provider_generation_waits_for_a_real_update(led, monkeypatch, layou
         _dispatch(led, _intent(led, payload={"message_ids": [100]}), now=NOW + 2)
         spec = json.loads(_latest_render(led)["spec_json"])
     assert spec["parts"]["provider_states_version"] == 4
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     header = next(c for c in spec["parts"]["containers"] if c.get("provider_scope") == "header")
     assert header["visible_providers"] == ["jev", "local"]
     assert header["context_progress"]["stage"] == "inputs"
@@ -313,7 +313,7 @@ def test_current_provider_generation_does_not_hide_key_visibility_change(led, mo
     assert _card(led)["content_fp"] != before["content_fp"]
     assert _card(led)["source_fp"] == before["source_fp"]
     spec = json.loads(_latest_render(led)["spec_json"])
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     header = next(c for c in spec["parts"]["containers"] if c.get("provider_scope") == "header")
     assert header["visible_providers"] == ["jev", "local"]
     assert header["context_progress"]["stage"] == "inputs"
