@@ -155,6 +155,14 @@ jobs:
       - name: verify candidate source manifest (PUB20)
         run: |
           set -euo pipefail
+          # checkoutしたtagと受入固定commitの一致を確認し、検査と梱包の
+          # 対象を同じ候補へ固定する。
+          EXPECTED=$(python3 -c "import json;print(json.load(open('work/build-request.json'))['source']['commit'])")
+          ACTUAL=$(git rev-parse HEAD)
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::candidate checkout $ACTUAL does not match accepted commit $EXPECTED"
+            exit 1
+          fi
           # candidateのmanifestと実bytesをpublisher側helperで照合する。
           # helperだけを実行し、candidate sourceはデータとして読むだけ。
           python3 publisher-src/mcs/ops/release_owner_source.py \
