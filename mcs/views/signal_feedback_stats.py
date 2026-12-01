@@ -59,8 +59,8 @@ def _feedback_episodes(db, scope, types):
 
     An invalid/terminal row without an observed opening has no
     denominator and voids any open episode under the same key."""
-    from mcs_signals import (ARTIFACT_KIND, signal_content,
-                             signal_message_ids)
+    from signal_store import (ARTIFACT_KIND, signal_content,
+                              signal_message_ids)
     episodes: list[_FeedbackEpisode] = []
     latest: dict[str, _FeedbackLatest] = {}
     ep: _FeedbackEpisode

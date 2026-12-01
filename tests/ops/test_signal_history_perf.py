@@ -2,7 +2,7 @@
 import json
 import sqlite3
 
-import mcs_signals
+import signal_store
 
 
 def test_history_validates_once_per_key_and_preserves_latest_tombstones(monkeypatch):
@@ -22,7 +22,7 @@ def test_history_validates_once_per_key_and_preserves_latest_tombstones(monkeypa
     ]
     db.executemany("INSERT INTO artifacts(kind,project_id,content,meta) VALUES(?,?,?,?)",
                    rows)
-    original = mcs_signals.signal_content
+    original = signal_store.signal_content
     # Reference the old append-only fold, including unreadable latest rows.
     expected = {}
     for _, pid, content, meta in rows:
@@ -39,9 +39,9 @@ def test_history_validates_once_per_key_and_preserves_latest_tombstones(monkeypa
         calls.append(1)
         return original(content, pid)
 
-    monkeypatch.setattr(mcs_signals, "signal_content", counted)
+    monkeypatch.setattr(signal_store, "signal_content", counted)
     try:
-        actual = mcs_signals.latest_signal_states(db)
+        actual = signal_store.latest_signal_states(db)
     finally:
         db.close()
     assert actual == expected

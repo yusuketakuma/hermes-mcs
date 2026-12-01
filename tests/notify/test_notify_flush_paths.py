@@ -306,7 +306,7 @@ def test_signal_notice_rerenders_on_evidence_move(tmp_path, monkeypatch):
     """F18: queued signal text is pinned to an evidence fingerprint —
     a superseded signal re-renders the WHOLE body from the current row
     instead of mixing the frozen note with new evidence."""
-    import mcs_signals
+    import signal_notices
     db = _ledger(tmp_path)
     db.ensure_patient(1)
     sig_old = {"type": "t", "project_id": 1, "note": "old note",
@@ -314,8 +314,8 @@ def test_signal_notice_rerenders_on_evidence_move(tmp_path, monkeypatch):
     sig_new = {"type": "t", "project_id": 1, "note": "new note",
                "evidence": {"message_id": 9}}
     payload = {"signal_key": "k1", "project_id": 1,
-               "text": mcs_signals.signal_notice_text(sig_old),
-               "evidence_fp": mcs_signals.evidence_fp(sig_old["evidence"])}
+               "text": signal_notices.signal_notice_text(sig_old),
+               "evidence_fp": signal_notices.evidence_fp(sig_old["evidence"])}
     db.db.execute(
         "INSERT INTO artifacts(kind,project_id,content,meta,created_at)"
         " VALUES('signal_v1',1,?,json_object('key','k1'),0)",
@@ -329,7 +329,7 @@ def test_signal_notice_rerenders_on_evidence_move(tmp_path, monkeypatch):
     assert "new note" in text and "old note" not in text
     # A legacy intent without a fingerprint and a note update over the
     # same evidence must also use one coherent current signal row.
-    for fp in (None, mcs_signals.evidence_fp(sig_new["evidence"])):
+    for fp in (None, signal_notices.evidence_fp(sig_new["evidence"])):
         if fp is None:
             payload.pop("evidence_fp")
         else:
