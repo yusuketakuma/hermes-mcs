@@ -16,7 +16,7 @@ import mcs_runtime
 import mcs_util
 import runtime_inspection
 import service_contract
-import service_management
+import service_runtime_gate
 from setup_config_snapshot import _DiagnosticConfigUnreadable
 
 
@@ -244,7 +244,7 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
         checks["runtime"] = _doctor_check(["runtime mode invalid"], [])
     else:
         mode = mcs_runtime.mode(cfg)
-        selected = runtime_inspection.probe_python(service_management.selected_python(cfg, paths=service_paths()))
+        selected = runtime_inspection.probe_python(service_runtime_gate.selected_python(cfg, paths=service_paths()))
         why = mcs_runtime.runtime_problem(selected)
         checks["runtime"] = _doctor_check([why] if why else [], [])
         if sys.platform == "darwin" and os.path.isfile(
@@ -266,9 +266,9 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
                 if domain.returncode:
                     checks["services"]["warnings"] = 1
                 else:
-                    checks["services"] = _doctor_check(*service_management.check_runtime(cfg, paths=service_paths()))
+                    checks["services"] = _doctor_check(*service_runtime_gate.check_runtime(cfg, paths=service_paths()))
             elif mcs_runtime.standalone(cfg):
-                checks["services"] = _doctor_check(*service_management.check_runtime(cfg, paths=service_paths()))
+                checks["services"] = _doctor_check(*service_runtime_gate.check_runtime(cfg, paths=service_paths()))
     # No paths, values, messages from validators/subprocesses, IDs or raw
     # responses cross this boundary. Only process IDs/source hashes are exposed
     # by the explicit source probe; application/patient IDs stay private.

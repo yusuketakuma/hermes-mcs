@@ -3,6 +3,8 @@ import setup_config_snapshot
 import setup_integration
 import environment_diagnostics
 import service_management
+import service_runtime_gate
+import service_launchd
 import runtime_inspection
 import lifecycle_io
 import scheduled_jobs
@@ -108,7 +110,7 @@ def _services_env(monkeypatch, tmp_path, cron_names=frozenset(),
     from test_runtime_compatibility import _facts
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: _facts())
     # interpreter probe has its own tests — keep it out of `calls`
-    monkeypatch.setattr(service_management, 'hermes_py_problem', lambda**_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'hermes_py_problem', lambda**_service_kwargs: None)
     monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
     monkeypatch.setattr(setup_integration, "HOME", str(tmp_path))
     monkeypatch.setattr(mcs_setup, "RECOVERY_DIR", str(tmp_path.resolve() / "log-helper-recovery"))
@@ -119,7 +121,7 @@ def _services_env(monkeypatch, tmp_path, cron_names=frozenset(),
     run_log_install.prepare(tmp_path, mcs_setup.REPO_ROOT, mcs_setup.RECOVERY_DIR,
                             promote=True)
     monkeypatch.setattr(mcs_setup.sys, "platform", "darwin")
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda label, **_service_kwargs: label in loaded)
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: "/x/hermes")
     _previous_service_load_config_1007 = mcs_util.load_config
@@ -226,7 +228,7 @@ def _check_only(monkeypatch, runtime=([], []), config=([], [])):
     _previous_service_load_config_2029 = mcs_util.load_config
     monkeypatch.setattr(mcs_util, 'load_config',
                         lambda path=None: _previous_service_load_config_2029(path) if path else {})
-    monkeypatch.setattr(service_management, 'check_runtime', lambda cfg, **_service_kwargs: runtime)
+    monkeypatch.setattr(service_runtime_gate, 'check_runtime', lambda cfg, **_service_kwargs: runtime)
     monkeypatch.setattr(mcs_setup, "validate_config", lambda cfg: config)
     monkeypatch.setattr(mcs_setup, "check_environment",
                         lambda cfg: ([], []))
@@ -255,7 +257,7 @@ def _runtime_darwin(monkeypatch, tmp_path, loaded=()):
     monkeypatch.setattr(setup_integration, "REPO_ROOT", str(repo))
     monkeypatch.setattr(mcs_setup, "RECOVERY_DIR", str(tmp_path / "recovery"))
     monkeypatch.setattr(mcs_setup, "AGENTS_DIR", str(tmp_path / "agents"))
-    monkeypatch.setattr(service_management, 'hermes_py_problem', lambda**_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'hermes_py_problem', lambda**_service_kwargs: None)
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda exe: True)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: {
         "python": "3.14.8", "sqlite": "3.51.3",
@@ -263,6 +265,6 @@ def _runtime_darwin(monkeypatch, tmp_path, loaded=()):
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
                         lambda *a, **k: SimpleNamespace(returncode=0))
     loaded = set(loaded)
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda label, **_service_kwargs: label in loaded)
     return repo, loaded

@@ -13,6 +13,7 @@ import update_services
 import restore_evidence
 import service_contract
 import service_management
+import service_launchd
 import owned_process
 import update_discovery
 import runtime_inspection
@@ -892,7 +893,7 @@ def test_rollback_partial_quiesce_reports_unverified_restart(
     monkeypatch.setattr(update_restore, 'time', mcs_update.time)
     monkeypatch.setattr(update_runtime_migration, 'time', mcs_update.time)
     monkeypatch.setattr(update_services, 'time', mcs_update.time)
-    monkeypatch.setattr(service_management, "time",
+    monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)

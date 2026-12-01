@@ -12,6 +12,7 @@ from unittest.mock import patch
 import run_log_install as deploy
 import runtime_inspection
 import service_management
+import service_runtime_gate
 
 
 FACTS = {'python': '3.14.8', 'sqlite': '3.51.3',
@@ -65,8 +66,8 @@ class RecoveryHelperGenerationTests(unittest.TestCase):
             self.assertEqual(deploy.verify_installed_helper(root, recovery, current), current)
             with patch.object(runtime_inspection, 'probe_python', return_value=FACTS):
                 self.assertEqual(runtime_inspection.recovery_runtime(plist, checkout=checkout), FACTS)
-                self.assertTrue(service_management.recovery_owned(paths=paths))
-                self.assertEqual(service_management.runtime_gate_errors(
+                self.assertTrue(service_runtime_gate.recovery_owned(paths=paths))
+                self.assertEqual(service_runtime_gate.runtime_gate_errors(
                     {'recovery_python': paths.hermes_python}, paths=paths), [])
             self.assertEqual({path: path.read_bytes() for path in recovery.iterdir()}, before)
 
@@ -128,7 +129,7 @@ class RecoveryHelperGenerationTests(unittest.TestCase):
                     deploy.verify_installed_helper(root, recovery, helper)
                 with patch.object(runtime_inspection, 'probe_python', return_value=FACTS):
                     self.assertIsNone(runtime_inspection.recovery_runtime(plist, checkout=checkout))
-                    self.assertFalse(service_management.recovery_owned(paths=paths))
+                    self.assertFalse(service_runtime_gate.recovery_owned(paths=paths))
 
     def test_helper_change_during_read_is_rejected(self):
         for defect in ('path_swap', 'content_change', 'pointer_change'):

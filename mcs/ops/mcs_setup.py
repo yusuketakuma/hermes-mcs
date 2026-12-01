@@ -101,6 +101,7 @@ from setup_config_snapshot import (
     _init_save_config as _init_save_config,
 )
 import service_management
+import service_runtime_gate
 import mcs_util
 from mcs_util import env_value as env_value
 from mcs_config import transport_enabled as transport_enabled
@@ -562,7 +563,7 @@ def cmd_check(args) -> int:
         return 1
     # blocker priority: what every scheduled job runs on, then the
     # config itself, then machine probes, then deployment drift
-    e0, w0 = service_management.check_runtime(cfg, paths=_service_paths())
+    e0, w0 = service_runtime_gate.check_runtime(cfg, paths=_service_paths())
     e1, w1 = validate_config(cfg)
     e2, w2 = check_environment(cfg)
     e3, w3 = service_management.script_drift(paths=_service_paths()) if cfg.get("runtime_mode", "hermes") in ("hermes", "standalone") else ([], [])
@@ -898,7 +899,7 @@ def _service_paths():
 
 def runtime_gate_errors(cfg, *, repair_recovery=False, update_repo=None, allow_runtime_migration=False):
     """Compatibility gate used by an older updater during runtime migration."""
-    return service_management.runtime_gate_errors(cfg, paths=_service_paths(),
+    return service_runtime_gate.runtime_gate_errors(cfg, paths=_service_paths(),
         repair_recovery=repair_recovery, update_repo=update_repo,
         allow_runtime_migration=allow_runtime_migration)
 

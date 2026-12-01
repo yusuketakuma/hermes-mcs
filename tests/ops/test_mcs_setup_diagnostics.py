@@ -6,6 +6,8 @@ import setup_integration
 import environment_diagnostics
 import service_contract
 import service_management
+import service_launchd
+import service_runtime_gate
 import runtime_inspection
 import lifecycle_io
 import mcs_config
@@ -177,7 +179,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
                         lambda *a, **k: SimpleNamespace(returncode=0))
 
     loaded = {"ai.mcs.extract-drainer"}
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda label, **_service_kwargs: label in loaded)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack"})
@@ -188,7 +190,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
     # GUI domain unreachable -> warn once, no per-agent errors
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
                         lambda *a, **k: SimpleNamespace(returncode=1))
-    monkeypatch.setattr(service_management, 'agent_loaded', lambda label, **_service_kwargs: False)
+    monkeypatch.setattr(service_launchd, 'agent_loaded', lambda label, **_service_kwargs: False)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack"})
     assert not any("読み込まれていません" in e for e in errors)
@@ -431,7 +433,7 @@ def test_check_reports_deployed_script_drift(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(mcs_setup, "check_environment",
                         lambda cfg: ([], []))
     monkeypatch.setattr(setup_check_warnings, "_queue_warnings", lambda cfg, **_: [])
-    monkeypatch.setattr(service_management, 'check_runtime', lambda cfg, **_service_kwargs: ([], []))
+    monkeypatch.setattr(service_runtime_gate, 'check_runtime', lambda cfg, **_service_kwargs: ([], []))
     assert mcs_setup.cmd_check(None) == 1
     assert "a.sh" in capsys.readouterr().out
 
@@ -521,16 +523,16 @@ def test_check_runtime_verifies_services_interpreter(monkeypatch, tmp_path):
     monkeypatch.setattr(mcs_setup.sys, "platform", "linux")
     cfg = {"hermes_bin": _stub_py(tmp_path / "hermes", 0)}
     monkeypatch.setattr(mcs_setup, "HERMES_PY", str(tmp_path / "absent"))
-    errors, _ = service_management.check_runtime(cfg, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime(cfg, paths=mcs_setup._service_paths())
     assert any("absent）が見つからない" in e and "install.sh" in e
                for e in errors)
     monkeypatch.setattr(mcs_setup, "HERMES_PY",
                         _stub_py(tmp_path / "old-py", 1))
-    errors, _ = service_management.check_runtime(cfg, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime(cfg, paths=mcs_setup._service_paths())
     assert any("起動できないか、3.14未満" in e for e in errors)
     monkeypatch.setattr(mcs_setup, "HERMES_PY",
                         _stub_py(tmp_path / "py", 0))
-    assert service_management.check_runtime(cfg, paths=mcs_setup._service_paths()) == ([], [])
+    assert service_runtime_gate.check_runtime(cfg, paths=mcs_setup._service_paths()) == ([], [])
 
 
 def test_check_runtime_hermes_must_resolve_on_launchd_path(monkeypatch,
@@ -538,24 +540,24 @@ def test_check_runtime_hermes_must_resolve_on_launchd_path(monkeypatch,
     """hermes found only via the login shell PATH (e.g. Homebrew) is
     invisible to launchd/cron wrappers — an error with the exact fix."""
     monkeypatch.setattr(mcs_setup.sys, "platform", "linux")
-    monkeypatch.setattr(service_management, 'hermes_py_problem', lambda**_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'hermes_py_problem', lambda**_service_kwargs: None)
     shell_only = "/opt/homebrew/bin/hermes"
     monkeypatch.setattr(mcs_util.shutil, "which",
                         lambda cmd, mode=None, path=None:
                         shell_only if path is None else None)
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda exe: exe == shell_only)
-    errors, _ = service_management.check_runtime({}, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime({}, paths=mcs_setup._service_paths())
     assert any("常駐処理の検索先" in e
                and f"ln -s {shell_only} ~/.local/bin/hermes" in e
                for e in errors)
     # an explicit hermes_bin is what every job uses -> fine
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda exe: True)
-    assert service_management.check_runtime({'hermes_bin': shell_only}, paths=mcs_setup._service_paths()) == ([], [])
+    assert service_runtime_gate.check_runtime({'hermes_bin': shell_only}, paths=mcs_setup._service_paths()) == ([], [])
 
 
 def test_check_runtime_nothing_installed_only_warns(monkeypatch, tmp_path):
     _runtime_darwin(monkeypatch, tmp_path)
-    errors, warnings = service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
+    errors, warnings = service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
     assert errors == []
     assert any("org.mcs.recovery" in w and "未導入" in w
                for w in warnings)
@@ -572,12 +574,12 @@ def test_check_runtime_recovery_watchdog(monkeypatch, tmp_path):
     import plistlib
     (tmp_path / "agents" / "org.mcs.recovery.plist").write_bytes(
         plistlib.dumps({"ProgramArguments": ["/synthetic/recovery-python", "watchdog.py"]}))
-    assert service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths()) == ([], [])
+    assert service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths()) == ([], [])
 
     (rec / "mcs_recover.py").write_text("v0")
     (rec / "repo_path").write_text("/elsewhere\n")
     loaded.discard("org.mcs.recovery")
-    errors, warnings = service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
+    errors, warnings = service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
     assert any("配布版と異なります" in w for w in warnings)
     assert any("対象は/elsewhere" in w for w in warnings)
     assert any("org.mcs.recoveryは導入済みですが読み込まれていません" in e
@@ -588,7 +590,7 @@ def test_check_runtime_llama_agent_installed_but_unloaded(monkeypatch,
                                                          tmp_path):
     _runtime_darwin(monkeypatch, tmp_path)
     (tmp_path / "agents" / "ai.mcs.llamaserver.plist").write_text("x")
-    errors, _ = service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
     assert any("ai.mcs.llamaserverは導入済みですが読み込まれておらず" in e
                for e in errors)
 

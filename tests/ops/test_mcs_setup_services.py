@@ -2,6 +2,9 @@
 import setup_integration
 import service_contract
 import service_management
+import service_standalone
+import service_runtime_gate
+import service_launchd
 import lifecycle_io
 import scheduled_jobs
 import tempfile
@@ -335,7 +338,7 @@ def test_services_failed_run_keeps_created_job_owned(
         return inner(argv, **kw)
     monkeypatch.setattr(mcs_setup.subprocess, "run", fake_run)
     if failure == "agent":
-        monkeypatch.setattr(service_management, 'agent_reconcile',
+        monkeypatch.setattr(service_launchd, 'agent_reconcile',
                             lambda *a, **_service_kwargs: not fail["on"])
     assert mcs_setup.cmd_services(args) == 1
     assert len(_cron_creates(calls)) == 1
@@ -457,7 +460,7 @@ def test_standalone_services_owns_one_host_and_no_hermes_jobs(monkeypatch, tmp_p
     monkeypatch.setattr(service, "request_restart", lambda root: requests.append(root))
     _previous_service_load_config_1488 = mcs_util.load_config_checked
     monkeypatch.setattr(mcs_util, 'load_config_checked', lambda path=None, **kw: _previous_service_load_config_1488(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: pytest.fail("Hermes must not be resolved"))
     assert mcs_setup.cmd_services(args) == 0
     manifest = mcs_util.load_config(mcs_setup.MANIFEST_PATH)
@@ -483,7 +486,7 @@ def test_standalone_services_under_an_update_defers_the_host_restart(monkeypatch
     monkeypatch.setattr(service, "request_restart", lambda root: requests.append(root))
     _previous = mcs_util.load_config
     monkeypatch.setattr(mcs_util, 'load_config', lambda path=None: _previous(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     assert mcs_setup.cmd_services(args) == 0
     (tmp_path / "data" / writer_lock.UPDATE_MARKER_NAME).write_text("synthetic")
     calls.clear()
@@ -499,7 +502,7 @@ def test_standalone_loaded_host_without_heartbeat_starts_without_kill(monkeypatc
     calls, args = _services_env(monkeypatch, tmp_path, loaded={service_contract.STANDALONE_LABEL})
     _previous_service_load_config_1508 = mcs_util.load_config_checked
     monkeypatch.setattr(mcs_util, 'load_config_checked', lambda path=None, **kw: _previous_service_load_config_1508(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     attempts = iter([False, True])
 
     def request(root):
@@ -519,7 +522,7 @@ def test_standalone_mode_switch_stops_only_previous_owned_jobs(monkeypatch, tmp_
     service_management.save_manifest({'agents': [{'label': 'local.mcs-int'}], 'cron': [{'script': 'mcs_check.sh'}]}, paths=mcs_setup._service_paths())
     _previous_service_load_config_1527 = mcs_util.load_config_checked
     monkeypatch.setattr(mcs_util, 'load_config_checked', lambda path=None, **kw: _previous_service_load_config_1527(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     assert mcs_setup.cmd_services(args) == 0
     assert ["/x/hermes", "cron", "remove", "aaaaaa"] in calls
     assert not any("bbbbbb" in call or "ai.hermes.gateway" in call for call in calls)
@@ -534,7 +537,7 @@ def test_standalone_retires_installed_hermes_agents_without_a_manifest(monkeypat
         (tmp_path / "agents" / f"{label}.plist").write_text("synthetic agent")
     _previous = mcs_util.load_config
     monkeypatch.setattr(mcs_util, 'load_config', lambda path=None: _previous(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     assert mcs_setup.cmd_services(args) == 0
     uid = mcs_setup.os.getuid()
     for label in ("local.mcs-int", "ai.mcs.extract-drainer"):
@@ -555,7 +558,7 @@ def test_standalone_switch_stops_on_an_unreadable_manifest(monkeypatch, tmp_path
     plist.write_text("synthetic hermes agent")
     _previous = mcs_util.load_config
     monkeypatch.setattr(mcs_util, 'load_config', lambda path=None: _previous(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     assert mcs_setup.cmd_services(args) == 1
     assert not any(call[:2] == ["launchctl", "bootout"] for call in calls)
     assert plist.exists()
@@ -571,7 +574,7 @@ def test_standalone_switch_with_unknown_cron_keeps_the_previous_agents(monkeypat
     plist.write_text("synthetic hermes agent")
     _previous = mcs_util.load_config
     monkeypatch.setattr(mcs_util, 'load_config', lambda path=None: _previous(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     monkeypatch.setattr(service_management, 'inspect_cron', lambda h: None)
     assert mcs_setup.cmd_services(args) == 1
     assert not any(call[:2] == ["launchctl", "bootout"] for call in calls)
@@ -610,10 +613,10 @@ def test_agent_reconcile_retries_transient_bootstrap(
 
     sleeps, notes = [], []
     monkeypatch.setattr(lifecycle_io, 'run_bounded', fake_run)
-    monkeypatch.setattr(service_management, "time",
-                        SimpleNamespace(time=service_management.time.time,
+    monkeypatch.setattr(service_launchd, "time",
+                        SimpleNamespace(time=service_launchd.time.time,
                                         sleep=sleeps.append))
-    assert service_management.agent_reconcile('ai.mcs.x', '/p.plist', notes.append, False, paths=mcs_setup._service_paths()) is ok
+    assert service_launchd.agent_reconcile('ai.mcs.x', '/p.plist', notes.append, False, paths=mcs_setup._service_paths()) is ok
     assert state["calls"][:2] == ["print", "bootout"]
     assert state["calls"].count("bootstrap") == boots
     assert state["calls"][-1] == "print"
@@ -636,26 +639,26 @@ def test_agent_reconcile_never_bootstraps_over_a_job_still_stopping(monkeypatch)
 
     sleeps, notes = [], []
     monkeypatch.setattr(lifecycle_io, 'run_bounded', fake_run)
-    monkeypatch.setattr(service_management, "time",
-                        SimpleNamespace(time=service_management.time.time, sleep=sleeps.append))
+    monkeypatch.setattr(service_launchd, "time",
+                        SimpleNamespace(time=service_launchd.time.time, sleep=sleeps.append))
     monkeypatch.delenv("XPC_SERVICE_NAME", raising=False)
-    monkeypatch.setattr(service_management.run_log_install, "helper_path",
+    monkeypatch.setattr(service_launchd.run_log_install, "helper_path",
                         lambda *a, **k: "/synthetic/helper")
     # never a real process here: the waiter would drive the real launchd
-    monkeypatch.setattr(service_management.subprocess, "Popen",
+    monkeypatch.setattr(service_launchd.subprocess, "Popen",
                         lambda argv, **kw: spawned.append((argv, kw)))
     paths = mcs_setup._service_paths()
-    assert service_management.agent_reconcile(
+    assert service_launchd.agent_reconcile(
         'ai.mcs.x', '/p.plist', notes.append, False, paths=paths) is True
     assert "bootstrap" not in seen
-    assert seen.count("print") == 1 + service_management.STOP_POLLS
+    assert seen.count("print") == 1 + service_launchd.STOP_POLLS
     assert any("終了後に自動で読み込み直します" in n for n in notes)
     (argv, kw), = spawned
-    assert argv[7:10] == ["/bin/sh", "-c", service_management.AWAIT_RELOAD_SCRIPT]
+    assert argv[7:10] == ["/bin/sh", "-c", service_launchd.AWAIT_RELOAD_SCRIPT]
     assert argv[12:] == [f"gui/{paths.uid}/ai.mcs.x", f"gui/{paths.uid}", "/p.plist"]
     assert kw["start_new_session"]
     # the waiter never boots out again: a host loaded meanwhile must survive
-    assert "bootout" not in service_management.AWAIT_RELOAD_SCRIPT
+    assert "bootout" not in service_launchd.AWAIT_RELOAD_SCRIPT
 
 
 @pytest.mark.parametrize("print_code", [124, 127])
@@ -682,10 +685,10 @@ def test_agent_reconcile_never_bootstraps_when_launchd_state_is_unknown(
 
     sleeps, notes = [], []
     monkeypatch.setattr(lifecycle_io, 'run_bounded', fake_run)
-    monkeypatch.setattr(service_management, "time",
-                        SimpleNamespace(time=service_management.time.time,
+    monkeypatch.setattr(service_launchd, "time",
+                        SimpleNamespace(time=service_launchd.time.time,
                                         sleep=sleeps.append))
-    assert service_management.agent_reconcile(
+    assert service_launchd.agent_reconcile(
         'ai.mcs.x', '/p.plist', notes.append, False,
         paths=mcs_setup._service_paths()) is False
     assert "bootstrap" not in seen and "bootout" not in seen
@@ -706,7 +709,7 @@ def test_converge_agent_reverts_the_plist_when_probe_is_unknown(
     if preexisting:
         dst.write_text("old settings")
     manifest = {"agents": []}
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda *a, **k: None)
     assert service_management._converge_agent(
         "ai.mcs.x", "new settings", manifest, lambda n: None, False,
@@ -729,10 +732,10 @@ def test_converge_agent_keeps_the_plist_when_bootstrap_verify_is_unknown(
     dst = tmp_path / "ai.mcs.x.plist"
     dst.write_text("old settings")
     manifest = {"agents": []}
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda *a, **k: False)
-    monkeypatch.setattr(service_management, 'launchd_bootstrap',
-                        lambda *a, **k: service_management.BOOTSTRAP_UNVERIFIED)
+    monkeypatch.setattr(service_launchd, 'launchd_bootstrap',
+                        lambda *a, **k: service_launchd.BOOTSTRAP_UNVERIFIED)
     assert service_management._converge_agent(
         "ai.mcs.x", "new settings", manifest, lambda n: None, False,
         paths=paths) == 1
@@ -751,9 +754,9 @@ def test_converge_agent_reverts_the_plist_when_launchd_refuses_it(
     dst = tmp_path / "ai.mcs.x.plist"
     dst.write_text("old settings")
     manifest = {"agents": []}
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda *a, **k: False)
-    monkeypatch.setattr(service_management, 'launchd_bootstrap',
+    monkeypatch.setattr(service_launchd, 'launchd_bootstrap',
                         lambda *a, **k: "Bootstrap failed: 5: Input/output error")
     assert service_management._converge_agent(
         "ai.mcs.x", "new settings", manifest, lambda n: None, False,
@@ -774,7 +777,7 @@ def test_services_unknown_launchd_state_is_a_problem_not_loaded(
     previous["agents"].append({"label": "ai.mcs.extract-drainer",
                                "sha256": "stale", "loaded": True})
     path.write_text(json.dumps(previous))
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda label, **_service_kwargs: None)
     assert mcs_setup.cmd_services(args) == 1
     assert not any(a[:2] == ["launchctl", "bootstrap"] for a in calls)
@@ -795,7 +798,7 @@ def test_services_unknown_launchd_state_keeps_the_previous_manifest(
                                "sha256": "stale", "loaded": True})
     path.write_text(json.dumps(previous))
     before = path.read_bytes()
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda label, **_service_kwargs: None)
     assert mcs_setup.cmd_services(args) == 1
     assert not any(a[:2] == ["launchctl", "bootstrap"] for a in calls)
@@ -812,12 +815,12 @@ def test_services_retries_reload_after_an_unknown_probe_recovers(
     stale = tmp_path / "agents" / f"{label}.plist"
     stale.parent.mkdir()
     stale.write_text("synthetic old settings")
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda name, **_service_kwargs: None)
     assert mcs_setup.cmd_services(args) == 1
     # the written plist is reverted so the running job's registration stays
     assert stale.read_text() == "synthetic old settings"
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda name, **_service_kwargs: name == label)
     calls.clear()
     assert mcs_setup.cmd_services(args) == 0
@@ -845,7 +848,7 @@ def test_deferred_reload_waits_for_the_job_to_leave_and_retries_bootstrap(tmp_pa
     finished = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
     finished.wait()
     env = {"PATH": f"{stubs}:/usr/bin:/bin", "SYNTHETIC_LOG": str(log), "SYNTHETIC_COUNT": str(count)}
-    result = subprocess.run(["/bin/sh", "-c", service_management.RELOAD_SCRIPT, "mcs-reload",
+    result = subprocess.run(["/bin/sh", "-c", service_launchd.RELOAD_SCRIPT, "mcs-reload",
                              str(finished.pid), "gui/501/ai.mcs.x", "gui/501", "/synthetic/x.plist"],
                             env=env, timeout=30)
     assert result.returncode == 0
@@ -858,9 +861,9 @@ def test_services_refuses_missing_interpreter(monkeypatch, tmp_path,
                                               capsys):
     """Rendering wrappers/plists around a missing interpreter makes every
     job fail at every run — services must stop before writing anything."""
-    probe = service_management.hermes_py_problem
+    probe = service_runtime_gate.hermes_py_problem
     calls, args = _services_env(monkeypatch, tmp_path)
-    monkeypatch.setattr(service_management, 'hermes_py_problem', probe)
+    monkeypatch.setattr(service_runtime_gate, 'hermes_py_problem', probe)
     monkeypatch.setattr(mcs_setup.os.path, "isfile",
                         lambda p: p != mcs_setup.HERMES_PY)
     assert mcs_setup.cmd_services(args) == 1
@@ -894,10 +897,10 @@ def test_changed_standalone_plist_is_reloaded_into_launchd(monkeypatch, tmp_path
     calls, args = _services_env(monkeypatch, tmp_path, loaded={service_contract.STANDALONE_LABEL})
     _previous_service_load_config_2348 = mcs_util.load_config_checked
     monkeypatch.setattr(mcs_util, 'load_config_checked', lambda path=None, **kw: _previous_service_load_config_2348(path) if path else {"runtime_mode": "standalone"})
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     requests = []
     monkeypatch.setattr(service, "request_restart", lambda root: requests.append(root))
-    stale = service_management.standalone_service_path(paths=mcs_setup._service_paths())
+    stale = service_standalone.standalone_service_path(paths=mcs_setup._service_paths())
     (tmp_path / "agents").mkdir(exist_ok=True)
     with open(stale, "w") as f:
         f.write("<plist>old checkout</plist>")
@@ -921,5 +924,5 @@ def test_check_reports_an_unverifiable_log_helper_instead_of_crashing(monkeypatc
     paths = mcs_setup._service_paths()
     errors, warnings = service_management.script_drift(paths=paths)
     assert len(errors) == 1 and "run_log_helper_untrusted" in errors[0] and "install.sh" in errors[0]
-    errors, _ = service_management.check_standalone_health(paths=paths)
+    errors, _ = service_runtime_gate.check_standalone_health(paths=paths)
     assert len(errors) == 1 and "run_log_helper_untrusted" in errors[0]

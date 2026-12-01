@@ -3,6 +3,8 @@ without Hermes; Hermes mode keeps its existing surface."""
 import setup_integration
 import service_contract
 import service_management
+import service_standalone
+import service_launchd
 import lifecycle_io
 import mcs_config
 import scheduled_jobs
@@ -162,7 +164,7 @@ def test_linux_switch_stops_and_verifies_owned_systemd_service(monkeypatch, tmp_
     unit = tmp_path / "mcs-standalone.service"
     unit.write_text("synthetic")
     monkeypatch.setattr(mcs_setup.sys, "platform", "linux")
-    monkeypatch.setattr(service_management, 'standalone_service_path', lambda**_service_kwargs: str(unit))
+    monkeypatch.setattr(service_standalone, 'standalone_service_path', lambda**_service_kwargs: str(unit))
     calls = []
     def systemctl(argv, **kwargs):
         calls.append(argv)
@@ -317,7 +319,7 @@ def test_services_never_reloads_the_job_it_runs_inside(monkeypatch, tmp_path):
     plist = tmp_path / "agents" / "ai.mcs.cron.mcs-update.plist"
     plist.parent.mkdir()
     plist.write_text("synthetic")
-    assert service_management.agent_reconcile('ai.mcs.cron.mcs-update', str(plist), lambda m: None, False, paths=paths)
+    assert service_launchd.agent_reconcile('ai.mcs.cron.mcs-update', str(plist), lambda m: None, False, paths=paths)
     touched = [a for a in calls if a[0] == "launchctl" and "ai.mcs.cron.mcs-update" in " ".join(a)]
     assert touched == []
     plist = tmp_path / "agents" / "ai.mcs.cron.mcs-update.plist"
@@ -400,7 +402,7 @@ def test_self_reload_waits_for_the_updater_not_for_services(monkeypatch, tmp_pat
     monkeypatch.setattr(mcs_setup.subprocess, "Popen", lambda argv, **kw: helpers.append(argv))
     monkeypatch.setenv("XPC_SERVICE_NAME", "ai.mcs.cron.mcs-update")
     monkeypatch.setenv("MCS_JOB_PID", "424242")
-    assert service_management.agent_reconcile('ai.mcs.cron.mcs-update', '/synthetic/plist', lambda m: None, False, paths=paths)
+    assert service_launchd.agent_reconcile('ai.mcs.cron.mcs-update', '/synthetic/plist', lambda m: None, False, paths=paths)
     assert helpers[0][:7] == [service_management.sys.executable, "-I", helper, "exec", "--data-dir", str(tmp_path / "data"), "--"]
     assert helpers[0][11] == "424242"
 
@@ -444,10 +446,10 @@ def test_unverifiable_launchd_stop_keeps_the_old_agent_and_starts_nothing(
     """A timed-out or unstartable `launchctl print` is unknown, not stopped:
     the old plist stays and the new runtime is not bootstrapped."""
     label = "ai.mcs.extract-drainer"
-    real_loaded = service_management.agent_loaded
+    real_loaded = service_launchd.agent_loaded
     calls, args = _standalone_services(monkeypatch, tmp_path, config(), loaded={label})
-    fixture_loaded = service_management.agent_loaded
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    fixture_loaded = service_launchd.agent_loaded
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda name, **_service_kwargs: real_loaded(name) if name == label else fixture_loaded(name))
     fixture_run = mcs_setup.subprocess.run
 
@@ -482,7 +484,7 @@ def test_retiring_an_agent_with_unknown_state_keeps_its_plist(monkeypatch, tmp_p
     monkeypatch.setattr(mcs_setup, "AGENTS_DIR", str(agents))
     monkeypatch.setattr(lifecycle_io, 'run_bounded', lambda argv, **kw: SimpleNamespace(
         returncode=print_code if argv[1] == "print" else 0, stdout="", stderr=""))
-    assert service_management.agent_loaded('ai.mcs.cron.mcs-check', paths=mcs_setup._service_paths()) is None
+    assert service_launchd.agent_loaded('ai.mcs.cron.mcs-check', paths=mcs_setup._service_paths()) is None
     assert service_management.retire_agents({'ai.mcs.cron.mcs-check'}, lambda m: None, False, paths=mcs_setup._service_paths()) == 1
     assert plist.exists()
 

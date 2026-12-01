@@ -11,6 +11,7 @@ import update_runtime_migration
 import update_services
 import service_contract
 import service_management
+import service_launchd
 import owned_process
 import runtime_inspection
 import json
@@ -60,7 +61,7 @@ def test_restart_agents_retries_transient_bootstrap(
     fake = _FakeLaunchd(outcomes, late_load=late, loads=loads)
     sleeps = []
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
-    monkeypatch.setattr(service_management, "time",
+    monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=sleeps.append))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
@@ -95,7 +96,7 @@ def test_restart_agents_watcher_uses_verified_bootstrap(
     from types import SimpleNamespace
     fake = _FakeLaunchd(outcomes, late_load=late, loads=loads)
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
-    monkeypatch.setattr(service_management, "time",
+    monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
@@ -124,7 +125,7 @@ def test_restart_agents_survives_hung_launchctl(
     from types import SimpleNamespace
     fake = _HungLaunchd(label, verb, exc)
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
-    monkeypatch.setattr(service_management, "time",
+    monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
@@ -276,7 +277,7 @@ def test_restart_agents_all_hung_stays_within_budget(
     monkeypatch.setattr(update_restore, 'time', mcs_update.time)
     monkeypatch.setattr(update_runtime_migration, 'time', mcs_update.time)
     monkeypatch.setattr(update_services, 'time', mcs_update.time)
-    monkeypatch.setattr(service_management, "time", fake_time)
+    monkeypatch.setattr(service_launchd, "time", fake_time)
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
     monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
@@ -300,7 +301,7 @@ def test_restart_agents_ensure_mode_never_bounces_a_running_drainer(
     fake = _EnsureLaunchd(loaded={"ai.mcs.run", "ai.mcs.stopped"},
                           running={"ai.mcs.run"}, hung={"ai.mcs.hung"})
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
-    monkeypatch.setattr(service_management, "time",
+    monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
@@ -343,7 +344,7 @@ def test_restart_agents_slow_drainer_does_not_starve_the_next(
     monkeypatch.setattr(update_restore, 'time', mcs_update.time)
     monkeypatch.setattr(update_runtime_migration, 'time', mcs_update.time)
     monkeypatch.setattr(update_services, 'time', mcs_update.time)
-    monkeypatch.setattr(service_management, "time",
+    monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)

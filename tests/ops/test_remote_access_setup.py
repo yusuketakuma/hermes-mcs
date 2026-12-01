@@ -15,6 +15,7 @@ import mcs_config
 import mcs_local_chat
 import remote_access_setup as remote
 import service_contract
+import service_launchd
 
 REPO = Path(__file__).resolve().parents[2]
 HOST = "mac-mini.example-tailnet.ts.net"
@@ -70,8 +71,8 @@ def test_services_install_and_retire_the_resident_agent_beside_either_runtime(mo
     agents.mkdir()
     paths = SimpleNamespace(platform="darwin", agents_dir=str(agents), checkout=str(REPO), uid=501)
     converged = []
-    monkeypatch.setattr(service_management, "agent_loaded", lambda label, *, paths: False)
-    monkeypatch.setattr(service_management, "agent_reconcile",
+    monkeypatch.setattr(service_launchd, "agent_loaded", lambda label, *, paths: False)
+    monkeypatch.setattr(service_launchd, "agent_reconcile",
                         lambda label, dst, note, dry, *, paths: converged.append(label) or True)
     # The loaded job runs whatever the plist on disk says: these cases move both together.
     monkeypatch.setattr(service_management, "loaded_remote_settings",
@@ -88,7 +89,7 @@ def test_services_install_and_retire_the_resident_agent_beside_either_runtime(mo
     assert (agents / "ai.mcs.local-chat.plist").exists() and converged == ["ai.mcs.local-chat"]
     assert manifest["agents"][0]["label"] == "ai.mcs.local-chat" and manifest["agents"][0]["loaded"] is True
     # The agent reads its settings only at start, so a changed port reloads it; unchanged settings do not.
-    monkeypatch.setattr(service_management, "agent_loaded", lambda label, *, paths: True)
+    monkeypatch.setattr(service_launchd, "agent_loaded", lambda label, *, paths: True)
     assert service_management.sync_remote_access(subs, cfg, manifest, lambda _m: None, False, paths=paths) == 0
     assert converged == ["ai.mcs.local-chat"]
     moved = {"runtime_mode": mode, "remote_access": {"tailnet_host": HOST, "port": 9000}}
@@ -117,9 +118,9 @@ def test_a_reload_left_to_the_waiter_stays_pending_until_the_loaded_job_runs_the
     reloads, notes = [], []
     # The old job is still draining: launchd lists it with the settings it started with, and the reload is
     # handed to a waiter that may time out.
-    monkeypatch.setattr(service_management, "agent_loaded", lambda label, *, paths: True)
+    monkeypatch.setattr(service_launchd, "agent_loaded", lambda label, *, paths: True)
     monkeypatch.setattr(service_management, "loaded_remote_settings", lambda *, paths: "0ld5e771n95")
-    monkeypatch.setattr(service_management, "agent_reconcile",
+    monkeypatch.setattr(service_launchd, "agent_reconcile",
                         lambda label, dst, note, dry, *, paths: reloads.append(label) or True)
     cfg = {"runtime_mode": "hermes", "remote_access": {"tailnet_host": HOST, "port": 9000}}
     for _ in range(2):

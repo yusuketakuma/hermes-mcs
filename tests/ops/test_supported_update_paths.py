@@ -13,7 +13,7 @@ import update_services
 import mcs_util
 import lifecycle_io
 import service_contract
-import service_management
+import service_runtime_gate
 import update_discovery
 import runtime_inspection
 from contextlib import closing
@@ -675,7 +675,7 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     monkeypatch.setattr(update_preflight, '_service_paths', updater._service_paths)
     monkeypatch.setattr(update_recovery, '_service_paths', updater._service_paths)
     monkeypatch.setattr(update_restore, '_service_paths', updater._service_paths)
-    assert service_management.recovery_owned(paths=updater._service_paths())
+    assert service_runtime_gate.recovery_owned(paths=updater._service_paths())
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe:
                         _facts("3.9.6", "3.51.0") if exe == old else _facts())
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -687,8 +687,8 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
         # what _run_post_merge hands the NEW-code child; the parent apply
         # still holds update.lock and run.lock
         monkeypatch.setenv(updater._UPDATE_PM_ENV, updater.journal_store.load_state(updater.STATE_PATH)["applying"]["sha"])
-        assert service_management.runtime_gate_errors(cfg, repair_recovery=True, paths=mcs_setup._service_paths()) == []
-        if service_management.sync_recovery(cfg, notes.append, False, paths=mcs_setup._service_paths()):
+        assert service_runtime_gate.runtime_gate_errors(cfg, repair_recovery=True, paths=mcs_setup._service_paths()) == []
+        if service_runtime_gate.sync_recovery(cfg, notes.append, False, paths=mcs_setup._service_paths()):
             raise updater.UpdateError("services_failed: " + notes[-1])
 
     monkeypatch.setattr(updater, "_services_reconcile", services)
@@ -722,4 +722,4 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     assert len(merged()) == 1 and objects.head == objects.after
     assert updater.journal_store.load_state(updater.STATE_PATH)["applied"][-1]["sha"] == objects.after
     assert plistlib.loads(plist.read_bytes())["ProgramArguments"][0] == desired
-    assert service_management.runtime_gate_errors(cfg, paths=mcs_setup._service_paths()) == []
+    assert service_runtime_gate.runtime_gate_errors(cfg, paths=mcs_setup._service_paths()) == []

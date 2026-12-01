@@ -11,6 +11,8 @@ import update_services
 import mcs_util
 import service_contract
 import service_management
+import service_runtime_gate
+import service_standalone
 import runtime_inspection
 import mcs_runtime
 import lifecycle_io
@@ -160,7 +162,7 @@ def test_doctor_reports_selected_versions_not_parent(
     assert report["checks"]["interpreter"]["status"] == "healthy"
     assert report["checks"]["runtime"]["status"] == ("blocked" if expected else "healthy")
     assert report["checks"]["recovery_runtime"]["status"] == "not_checked"
-    assert calls == [service_management.selected_python({'runtime_mode': mode}, paths=mcs_setup._service_paths())]
+    assert calls == [service_runtime_gate.selected_python({'runtime_mode': mode}, paths=mcs_setup._service_paths())]
     assert "synthetic-private" not in out and "/synthetic/" not in out
 
 
@@ -246,9 +248,9 @@ def test_services_runtime_gate_precedes_all_mutation(
     args.dry_run = dry
     cfg = {"runtime_mode": mode}
     _serve_config(monkeypatch, cfg)
-    monkeypatch.setattr(service_management, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'standalone_py_problem', lambda cfg, **_service_kwargs: None)
     recovery = _deployed_recovery(monkeypatch, tmp_path)
-    selected = service_management.selected_python(cfg, paths=mcs_setup._service_paths())
+    selected = service_runtime_gate.selected_python(cfg, paths=mcs_setup._service_paths())
     probes = []
 
     def probe(exe):
@@ -256,9 +258,10 @@ def test_services_runtime_gate_precedes_all_mutation(
         return facts if exe == (selected if role == "selected" else recovery) else _facts()
 
     monkeypatch.setattr(runtime_inspection, "probe_python", probe)
-    for name in ("retire_previous_runtime", "sync_scripts", "sync_agents",
-                 "sync_standalone_service", "save_manifest"):
-        monkeypatch.setattr(service_management, name,
+    for module, name in ((service_management, "retire_previous_runtime"), (service_management, "sync_scripts"),
+                         (service_management, "sync_agents"), (service_standalone, "sync_standalone_service"),
+                         (service_management, "save_manifest")):
+        monkeypatch.setattr(module, name,
                             lambda *a, **k: pytest.fail("runtime gate allowed mutation"))
     before = _tree(tmp_path)
     assert mcs_setup.cmd_services(args) == 1
@@ -310,7 +313,7 @@ def test_updater_precheck_probes_actual_runtimes_not_parent(
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: "synthetic-hermes")
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda exe: True)
     recovery = _deployed_recovery(monkeypatch, tmp_path, owner=updater)
-    selected = service_management.selected_python(cfg, paths=updater._service_paths())
+    selected = service_runtime_gate.selected_python(cfg, paths=updater._service_paths())
     probes = []
 
     def probe(exe):
@@ -337,7 +340,7 @@ def test_apply_runtime_gate_precedes_lock_journal_and_interrupted_recovery(
     cfg = {"mcs_login_id": "synthetic", "notify_target": "local"}
     monkeypatch.setattr(mcs_util, 'load_config', lambda: cfg)
     recovery = _deployed_recovery(monkeypatch, tmp_path, owner=updater)
-    selected = service_management.selected_python(cfg, paths=updater._service_paths())
+    selected = service_runtime_gate.selected_python(cfg, paths=updater._service_paths())
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe:
                         facts if exe == (selected if role == "selected" else recovery)
                         else _facts())
@@ -477,17 +480,17 @@ def test_services_repairs_owned_unsafe_selection_without_autoenabling(
             state["loaded"] = True
         return SimpleNamespace(returncode=0, stdout="")
     monkeypatch.setattr(lifecycle_io, 'run_bounded', run)
-    for name in ("retire_previous_runtime", "sync_scripts", "sync_agents",
-                 "sync_standalone_service"):
-        monkeypatch.setattr(service_management, name, lambda *a, **kw: 0)
-    assert service_management.recovery_owned(paths=mcs_setup._service_paths())
+    for module, name in ((service_management, "retire_previous_runtime"), (service_management, "sync_scripts"),
+                         (service_management, "sync_agents"), (service_standalone, "sync_standalone_service")):
+        monkeypatch.setattr(module, name, lambda *a, **kw: 0)
+    assert service_runtime_gate.recovery_owned(paths=mcs_setup._service_paths())
     assert mcs_setup.cmd_services(args) == 0
     actual = plistlib.loads(path.read_bytes())
     assert actual["ProgramArguments"] == _recovery_args(desired, helper)
     assert path.stat().st_mode & 0o777 == 0o600
     assert state["loaded"] is loaded
     assert sum(call[1] == "bootstrap" for call in calls) == int(loaded)
-    assert service_management.runtime_gate_errors(cfg, paths=mcs_setup._service_paths()) == []
+    assert service_runtime_gate.runtime_gate_errors(cfg, paths=mcs_setup._service_paths()) == []
 
 
 @pytest.mark.parametrize("changed", ["none", "data", "tool", "helper", "hash", "pointer"])
@@ -510,7 +513,7 @@ def test_wrapped_recovery_ownership_requires_root_bound_installed_helper(
     path.write_bytes(plistlib.dumps({"Label": service_contract.RECOVERY_LABEL,
                                     "ProgramArguments": argv}))
     before = _tree(tmp_path)
-    assert service_management.recovery_owned(paths=mcs_setup._service_paths()) is (changed == "none")
+    assert service_runtime_gate.recovery_owned(paths=mcs_setup._service_paths()) is (changed == "none")
     assert _tree(tmp_path) == before
 
 
@@ -526,8 +529,8 @@ def test_services_missing_log_helper_keeps_existing_services_before_mutation(
     monkeypatch.setattr(mcs_setup, "RECOVERY_DIR", str(tmp_path.resolve() / "missing-recovery"))
     cfg = {"runtime_mode": mode}
     _serve_config(monkeypatch, cfg)
-    monkeypatch.setattr(service_management, "standalone_py_problem", lambda *a, **k: None)
-    monkeypatch.setattr(service_management, "runtime_gate_errors", lambda *a, **k: [])
+    monkeypatch.setattr(service_runtime_gate, "standalone_py_problem", lambda *a, **k: None)
+    monkeypatch.setattr(service_runtime_gate, "runtime_gate_errors", lambda *a, **k: [])
     # Planning can calculate the immutable destination without creating it.
     paths = mcs_setup._service_paths()
     import run_log_install
@@ -543,9 +546,11 @@ def test_services_missing_log_helper_keeps_existing_services_before_mutation(
         reached.append(True)
         assert dry
         return 0
-    for name in ("sync_recovery", "retire_previous_runtime", "sync_scripts", "sync_agents",
-                 "sync_standalone_service", "sync_standalone_health", "sync_gateway"):
-        monkeypatch.setattr(service_management, name, mutation_boundary)
+    for module, name in ((service_runtime_gate, "sync_recovery"), (service_management, "retire_previous_runtime"),
+                         (service_management, "sync_scripts"), (service_management, "sync_agents"),
+                         (service_standalone, "sync_standalone_service"),
+                         (service_standalone, "sync_standalone_health"), (service_management, "sync_gateway")):
+        monkeypatch.setattr(module, name, mutation_boundary)
     monkeypatch.setattr(service_management, "record_llm_slots", lambda *a, **k: None)
     before = _tree(tmp_path)
     result = mcs_setup.cmd_services(args)
@@ -570,7 +575,7 @@ def test_recovery_repair_accepts_only_verified_installer_lock(monkeypatch, tmp_p
         monkeypatch.setenv('MCS_INSTALL_UPDATE_LOCK_FD', str(fd))
         before = path.read_bytes()
         desired = str(tmp_path / 'independent-python')
-        result = service_management.sync_recovery(
+        result = service_runtime_gate.sync_recovery(
             {'recovery_python': desired}, lambda _text: None, False, paths=mcs_setup._service_paths())
         if held:
             assert result == 0
@@ -592,7 +597,7 @@ def test_owned_recovery_repair_rejects_unknown_or_active_before_writes(
     monkeypatch.setattr(lifecycle_io, 'run_bounded', lambda *a, **kw: SimpleNamespace(
         returncode=0, stdout="pid = 123\n" if boundary == "active" else "state = unknown\n"))
     before = _tree(tmp_path)
-    assert service_management.sync_recovery({'recovery_python': str(tmp_path / 'independent-python')}, lambda text: None, False, paths=mcs_setup._service_paths()) == 1
+    assert service_runtime_gate.sync_recovery({'recovery_python': str(tmp_path / 'independent-python')}, lambda text: None, False, paths=mcs_setup._service_paths()) == 1
     assert _tree(tmp_path) == before
 
 
@@ -662,7 +667,7 @@ def test_updater_retains_valid_explicit_deployed_selection(updater, monkeypatch,
                         lambda exe: probes.append(exe) or _facts())
     before = dict(cfg), _tree(tmp_path)
     assert updater.precheck_local(cfg) == []
-    assert probes == [service_management.selected_python(cfg, paths=updater._service_paths()), recovery, recovery]
+    assert probes == [service_runtime_gate.selected_python(cfg, paths=updater._service_paths()), recovery, recovery]
     assert (cfg, _tree(tmp_path)) == before
 
 
@@ -739,6 +744,6 @@ def test_services_rejects_nonobject_recovery_plist_without_mutation(
     _serve_config(monkeypatch, cfg)
     before = _tree(tmp_path)
     assert mcs_setup.cmd_services(args) == 1
-    assert not service_management.recovery_owned(paths=mcs_setup._service_paths())
+    assert not service_runtime_gate.recovery_owned(paths=mcs_setup._service_paths())
     assert calls == [] and _tree(tmp_path) == before
     assert "recovery_runtime:" in capsys.readouterr().out

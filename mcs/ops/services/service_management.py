@@ -4,16 +4,12 @@ import safe_io
 
 from contextlib import suppress
 from dataclasses import dataclass
-import fcntl
 import glob
-from html import escape as xml_escape
 import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -26,11 +22,15 @@ import mcs_util
 import runtime_inspection
 import service_contract as contract
 import owned_process
-import update_launch
-import writer_lock
 import run_log_install
-from mcs_config import recovery_python_problem, remote_access, validate_notify
+from mcs_config import remote_access, validate_notify
 import scheduled_jobs
+import service_launchd
+import service_runtime_gate
+import service_standalone
+# The updater (mcs/ops/update/) and older updaters call these by their original names here.
+from service_launchd import agent_reconcile, launchd_bootstrap  # noqa: F401
+from service_runtime_gate import recovery_repair_pending, runtime_gate_errors, selected_python  # noqa: F401
 
 
 @dataclass(frozen=True)
@@ -71,13 +71,9 @@ def default_paths(*, root, checkout, hermes_python=None, hermes_runtime_home=Non
         sys.platform if platform is None else platform, os.getuid() if uid is None else uid)
 
 
-def _runtime_home(cfg, paths):
-    return mcs_runtime.runtime_home(cfg, root=paths.root) if cfg.get("runtime_mode") == "standalone" else paths.hermes_runtime_home
-
-
 def service_substitutions(cfg, *, paths):
     return contract.service_substitutions(cfg, root=paths.root, checkout=paths.checkout,
-        standalone_runtime_home=_runtime_home(cfg, paths), hermes_runtime_home=paths.hermes_runtime_home,
+        standalone_runtime_home=service_runtime_gate._runtime_home(cfg, paths), hermes_runtime_home=paths.hermes_runtime_home,
         hermes_python=paths.hermes_python, recovery_dir=paths.recovery_dir)
 
 
@@ -94,313 +90,6 @@ def hermes_cli(exe: str, profile: str, *argv: str, input_text: str | None=None, 
     except (OSError, subprocess.TimeoutExpired):
         return None
 
-def recovery_owned(*, paths: ServicePaths) -> bool:
-    """Existing private tool, repo pointer and exact command prove ownership."""
-    try:
-        root = Path(paths.recovery_dir)
-        st = root.lstat()
-        if root.resolve() != root or not stat.S_ISDIR(st.st_mode) or st.st_uid != paths.uid or (stat.S_IMODE(st.st_mode) != 448):
-            return False
-        contents = {}
-        for name, path, mode in (('tool', root / 'mcs_recover.py', 448), ('pointer', root / 'repo_path', 384), ('plist', Path(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist'), 384)):
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with safe_io.fdopen_owned(fd, 'rb') as stream:
-                st = os.fstat(stream.fileno())
-                if not stat.S_ISREG(st.st_mode) or st.st_uid != paths.uid or stat.S_IMODE(st.st_mode) != mode or (st.st_size > 1048576):
-                    return False
-                contents[name] = stream.read(1048577)
-        if Path(contents['pointer'].decode().strip()).resolve() != Path(paths.checkout).resolve():
-            return False
-        plist = plistlib.loads(contents['plist'])
-        if not isinstance(plist, dict):
-            return False
-        argv = plist.get('ProgramArguments')
-        if (plist.get('Label') != contract.RECOVERY_LABEL or not isinstance(argv, list)
-                or runtime_inspection.recovery_executable(plist) is None):
-            return False
-        if len(argv) == 3:
-            return argv[1:] == [str(root / 'mcs_recover.py'), '--if-stale']
-        # The parser checks the complete wrapper shape and Python identity.
-        # Ownership additionally binds its data, tool and verified private helper.
-        return (len(argv) == 10 and argv[1] == '-I'
-                and argv[5] == str(Path(paths.root, 'data'))
-                and argv[8] == str(root / 'mcs_recover.py')
-                and argv[2] == run_log_install.verify_installed_helper(
-                    paths.root, paths.recovery_dir, argv[2]))
-    except (OSError, ValueError, TypeError, RuntimeError):
-        return False
-
-def runtime_gate_errors(cfg, *, repair_recovery=False, update_repo=None, allow_runtime_migration=False, paths: ServicePaths, deadline=None) -> list[str]:
-    """Refuse mutations on unsafe selected or explicitly deployed runtimes."""
-    errors = []
-    probe_args = {} if deadline is None else {"deadline": deadline}
-    try:
-        contract.service_config_substitutions(cfg)
-        python = selected_python(cfg, paths=paths)
-    except ValueError as e:
-        errors.append(f'config: {e}')
-    else:
-        why = mcs_runtime.runtime_problem(runtime_inspection.probe_python(python, **probe_args), allow_runtime_migration=allow_runtime_migration)
-        if why:
-            errors.append('selected_runtime: ' + why)
-    explicit = 'recovery_python' in cfg
-    desired = runtime_inspection.recovery_python(cfg)
-    desired_problem = None
-    if explicit:
-        desired_problem = recovery_python_problem(desired, update_repo, checkout=paths.checkout) or mcs_runtime.runtime_problem(runtime_inspection.probe_python(desired, **probe_args), recovery=True)
-        if desired_problem:
-            errors.append('desired_recovery_runtime: ' + desired_problem)
-    if os.path.lexists(os.path.join(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist')):
-        why = mcs_runtime.runtime_problem(runtime_inspection.recovery_runtime(os.path.join(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist'), checkout=paths.checkout, **probe_args), recovery=True)
-        try:
-            actual = runtime_inspection.recovery_executable(runtime_inspection.read_recovery_plist(
-                os.path.join(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist')))
-        except (OSError, ValueError, TypeError):
-            actual = None
-        if actual is not None:
-            why = recovery_python_problem(actual, update_repo, checkout=paths.checkout) or why
-        repair = repair_recovery and explicit and (actual != desired) and (not desired_problem) and recovery_owned(paths=paths)
-        if explicit and actual != desired and (not repair):
-            errors.append('recovery_runtime: desired/deployed selection drift')
-        if why and (not repair):
-            errors.append('recovery_runtime: ' + why)
-    return errors
-
-def recovery_repair_pending(cfg, *, paths: ServicePaths) -> bool:
-    """An explicit selection differs from the deployed watchdog command."""
-    path = os.path.join(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist')
-    if 'recovery_python' not in cfg or not os.path.lexists(path):
-        return False
-    try:
-        return runtime_inspection.recovery_executable(runtime_inspection.read_recovery_plist(path)) != runtime_inspection.recovery_python(cfg)
-    except (OSError, ValueError, TypeError):
-        return True
-
-def update_parent_holds_locks(data: Path) -> bool:
-    """True only in the update's post-merge child: the parent apply keeps
-    update.lock and run.lock, and spawned it with the journal's sha as
-    handshake token (mcs_update._UPDATE_PM_ENV)."""
-    token = os.environ.get('_MCS_UPDATE_PM')
-    try:
-        applying = safe_io.read_json_nofollow(data / 'update_state.json', 16 * 1024 * 1024).get('applying')
-    except (OSError, ValueError, AttributeError):
-        return False
-    return bool(token) and isinstance(applying, dict) and (applying.get('sha') == token)
-
-def sync_recovery(cfg, note, dry, *, paths: ServicePaths) -> int:
-    """Change only an owned, quiescent installed watchdog; never enable a missing one."""
-    path = Path(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist')
-    if 'recovery_python' not in cfg or not os.path.lexists(path):
-        return 0
-    desired = runtime_inspection.recovery_python(cfg)
-    actual = runtime_inspection.recovery_executable(runtime_inspection.read_recovery_plist(path))
-    if actual == desired:
-        return 0
-    if paths.platform != 'darwin' or not recovery_owned(paths=paths):
-        note('復旧監視: 所有者またはOSを確認できないため、置き換えていません')
-        return 1
-    try:
-        text = Path(paths.checkout, 'deployment/launchagents', f'{contract.RECOVERY_LABEL}.plist').read_text()
-        body = scheduled_jobs.render_template(text, {key: xml_escape(value, quote=False) for key, value in {'RECOVERY_PYTHON': desired, 'RECOVERY': paths.recovery_dir, 'DATA': str(Path(paths.root, 'data')), 'RUN_LOG_HELPER': run_log_install.helper_path(paths.root, paths.recovery_dir, checkout=paths.checkout)}.items()})
-        if runtime_inspection.recovery_executable(plistlib.loads(body.encode())) != desired:
-            note('復旧監視: 設定のひな形と使用するPythonが一致しないため、置き換えていません')
-            return 1
-    except (OSError, ValueError, TypeError):
-        note('復旧監視: 設定のひな形を確認できないため、置き換えていません')
-        return 1
-    uid = paths.uid
-    target = f'gui/{uid}/{contract.RECOVERY_LABEL}'
-    current = lifecycle_io.run_bounded(['launchctl', 'print', target], timeout=10)
-    loaded = current.returncode == 0
-    if loaded and (re.search('^\\s*pid\\s*=', current.stdout or '', re.M) or not re.search('^\\s*state = (?:not running|waiting)\\s*$', current.stdout or '', re.M)) or (not loaded and current.returncode != 113):
-        note('復旧監視: 実行中または状態不明のため、置き換えていません')
-        return 1
-    note('復旧監視: 停止中の既存監視で、使用するPythonの設定変更を検出しました')
-    if dry:
-        return 0
-    data = Path(paths.root, 'data')
-    try:
-        st = data.lstat()
-    except OSError:
-        note('復旧監視: 排他制御用の保存先がないため、置き換えていません')
-        return 1
-    if data.resolve() != data or not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or (stat.S_IMODE(st.st_mode) != 448):
-        note('復旧監視: 排他制御用の保存先の安全性を確認できないため、置き換えていません')
-        return 1
-    fds = []
-    parent_held = update_parent_holds_locks(data)
-    try:
-        borrowed = os.environ.get('MCS_INSTALL_UPDATE_LOCK_FD')
-        if borrowed is not None:
-            from release_apply_owner import _verify_inherited_lock
-            if not borrowed.isascii() or not borrowed.isdecimal() or int(borrowed) < 3:
-                raise ValueError('installer_lock_unverified')
-            _verify_inherited_lock(int(borrowed), data / 'update.lock')
-        for name in ('update.lock', 'run.lock'):
-            if name == 'update.lock' and borrowed is not None:
-                continue
-            fd = os.open(data / name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 384)
-            fds.append(fd)
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
-                note('復旧監視: 排他制御ファイルの所有者が不明のため、置き換えていません')
-                return 1
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                if not parent_held:
-                    raise
-        if loaded:
-            if lifecycle_io.run_bounded(['launchctl', 'bootout', target]).returncode != 0:
-                return 1
-            if lifecycle_io.run_bounded(['launchctl', 'print', target], timeout=10).returncode != 113:
-                note('復旧監視: 停止を確認できないため、常駐設定は変更していません')
-                return 1
-        write_service_file(str(path), body, 384)
-        if loaded and lifecycle_io.run_bounded(['launchctl', 'bootstrap', f'gui/{uid}', str(path)]).returncode != 0:
-            note('復旧監視: 新しい常駐設定を保存しましたが起動に失敗しました。別のPythonへの自動切り替えは行いません')
-            return 1
-        if loaded and lifecycle_io.run_bounded(['launchctl', 'print', target], timeout=10).returncode != 0:
-            note('復旧監視: 新しい監視の起動を確認できません。別のPythonへの自動切り替えは行いません')
-            return 1
-        return 0
-    except (OSError, ValueError, OverflowError):
-        note('復旧監視: 他の処理が使用中か、操作に失敗したため、置き換えていません')
-        return 1
-    finally:
-        for fd in reversed(fds):
-            os.close(fd)
-
-def selected_python(cfg, *, paths: ServicePaths):
-    return contract.selected_python(cfg, standalone_runtime_home=_runtime_home(cfg, paths), hermes_python=paths.hermes_python)
-
-
-def hermes_py_problem(*, paths: ServicePaths) -> str | None:
-    """None when HERMES_PY is an executable Python >= 3.14."""
-    return runtime_inspection.python_problem(paths.hermes_python)
-
-def log_helper_problem(error, *, paths: ServicePaths) -> str:
-    """A diagnostic line for an unverifiable private log helper (fixed code only)."""
-    return (f'ログ処理プログラムの配置を確認できません（{error.code}）。'
-            + install_fix('導入時の省略オプションを維持してログ処理プログラムを準備', paths=paths) + '。')
-
-
-def install_fix(stage: str, *, paths: ServicePaths) -> str:
-    return f"`{os.path.join(paths.checkout, 'install.sh')}`を再実行してください（{stage}）"
-
-def standalone_py_problem(cfg: dict, *, paths: ServicePaths) -> str | None:
-    return runtime_inspection.python_problem(mcs_runtime.python_executable(cfg, root=paths.root))
-
-def check_runtime(cfg: dict, *, paths: ServicePaths) -> tuple[list[str], list[str]]:
-    """What the scheduled jobs run on: the services interpreter, hermes
-    as launchd resolves it, the update-recovery watchdog and the
-    llama-server agent."""
-    errors, warnings = ([], [])
-    try:
-        mcs_runtime.mode(cfg)
-    except ValueError:
-        return (errors, warnings)
-    standalone = cfg.get('runtime_mode') == 'standalone'
-    why = standalone_py_problem(cfg, paths=paths) if standalone else hermes_py_problem(paths=paths)
-    if why:
-        errors.append(f'{why} — 定期処理・常駐処理を開始できません。' + install_fix('手順2で独立動作のPython環境を再構築' if standalone else '手順2でHermesのPython環境を再構築', paths=paths) + '、続いて`mcs_setup.py services`を実行してください')
-    exe = mcs_util.hermes_exe(cfg) if not standalone else ''
-    if not standalone and runtime_inspection.executable_available(exe) and (not runtime_inspection.executable_available(mcs_util.hermes_exe(cfg, paths.launchd_path))):
-        errors.append(f'この操作環境ではHermes（{exe}）を使えますが、常駐処理の検索先（{paths.launchd_path}）では見つからず、定期処理から通知できません。`ln -s {shlex.quote(exe)} ~/.local/bin/hermes`またはinit --set hermes_bin=...で指定してください')
-    if standalone:
-        path = standalone_service_path(paths=paths)
-        if not os.path.exists(path):
-            warnings.append('独立動作の常駐設定が未導入です。`mcs_setup.py services`を実行してください。個別の起動方法: 常駐管理ツールから`python -m mcs_standalone run`を起動してください')
-        else:
-            loaded = standalone_loaded(paths=paths)
-            if loaded is None:
-                warnings.append('独立動作の常駐処理の読み込み状態を確認できません（launchctl が応答しません）。時間を置いて`mcs_setup.py check`で再確認してください')
-            elif not loaded:
-                errors.append('独立動作の常駐処理は導入済みですが読み込まれていません。`mcs_setup.py services`を実行してください')
-            else:
-                try:
-                    from mcs_standalone.service import render
-                    _, desired = render(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
-                    if Path(path).read_text(encoding='utf-8') != desired:
-                        errors.append('独立動作の常駐設定が現在のプログラムと一致しません。`mcs_setup.py services`を実行してください')
-                except run_log_install.LogInstallError as e:
-                    errors.append(log_helper_problem(e, paths=paths))
-                except (OSError, ValueError):
-                    errors.append('独立動作の常駐設定を確認できません')
-        if os.path.exists(path):
-            e, w = check_standalone_health(paths=paths)
-            errors += e
-            warnings += w
-    if paths.platform != 'darwin':
-        return (errors, warnings)
-    uid = paths.uid
-    if lifecycle_io.run_bounded(['launchctl', 'print', f'gui/{uid}'], timeout=10).returncode != 0:
-        return (errors, warnings)
-    tool = os.path.join(paths.recovery_dir, 'mcs_recover.py')
-    plist = os.path.join(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist')
-    fix = install_fix('手順6で復旧ツールと定期監視を導入', paths=paths)
-    try:
-        deployed = safe_io.read_regular_nofollow(tool, 16 * 1024 * 1024, ValueError)
-        if len(deployed) > 16 * 1024 * 1024:
-            raise ValueError('recovery_tool_too_large')
-    except (OSError, ValueError):
-        deployed = None
-    if deployed is None or not os.path.exists(plist):
-        warnings.append(f'更新の復旧監視（{contract.RECOVERY_LABEL}）が未導入です。更新が中断しても自動復旧できません。' + fix)
-    else:
-        why = mcs_runtime.runtime_problem(runtime_inspection.recovery_runtime(os.path.join(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist'), checkout=paths.checkout), recovery=True)
-        if why:
-            errors.append(f'復旧監視: {why}。復元時のデータ保存を安全に行えるか確認できません。' + fix)
-        with suppress(OSError):
-            if deployed != Path(paths.checkout, 'deployment', 'recovery', 'mcs_recover.py').read_bytes():
-                warnings.append(f'復旧ツール{tool}が配布版と異なります。' + fix)
-        try:
-            raw = safe_io.read_regular_nofollow(Path(paths.recovery_dir, 'repo_path'), 65536, ValueError)
-            if len(raw) > 65536:
-                raise ValueError('recovery_pointer_too_large')
-            recorded = raw.decode('utf-8').strip()
-        except (OSError, ValueError):
-            recorded = paths.root
-        if os.path.realpath(recorded) != os.path.realpath(paths.checkout):
-            warnings.append(f'復旧監視の対象は{recorded}です。この導入先{paths.checkout}とは異なります。' + fix)
-        recovery_loaded = agent_loaded(contract.RECOVERY_LABEL, paths=paths)
-        if recovery_loaded is None:
-            warnings.append(f'復旧監視{contract.RECOVERY_LABEL}の読み込み状態を確認できません（launchctl が応答しません）。`launchctl print gui/{uid}/{contract.RECOVERY_LABEL}`で確認してください')
-        elif not recovery_loaded:
-            errors.append(f'復旧監視{contract.RECOVERY_LABEL}は導入済みですが読み込まれていません。起動方法: `launchctl bootstrap gui/{uid} {plist}`')
-        held = recovery_hold(paths.root)
-        if held:
-            warnings.append(f'復旧監視は保留中です（{held}）。中断した更新があっても自動では復旧しません。'
-                            '設定と保留記録を削除せず、`mcs_update.py status`と更新ガイド（UPGRADE_AGENT.md）§7を確認してください')
-    llama_states = {lb: agent_loaded(lb, paths=paths) for lb in contract.LLAMA_LABELS}
-    if not any(llama_states.values()):
-        installed = [lb for lb in contract.LLAMA_LABELS if os.path.exists(os.path.join(paths.agents_dir, f'{lb}.plist'))]
-        if None in llama_states.values():
-            warnings.append(f'ローカルAIの常駐処理の読み込み状態を確認できません（launchctl が応答しません）。`launchctl print gui/{uid}/<label>`で確認してください')
-        elif installed:
-            lp = os.path.join(paths.agents_dir, f'{installed[0]}.plist')
-            errors.append(f'ローカルAIの常駐処理{installed[0]}は導入済みですが読み込まれておらず、AIは停止しています。起動方法: `launchctl bootstrap gui/{uid} {lp}`')
-        else:
-            warnings.append('ローカルAIの常駐設定がありません（' + ' / '.join(contract.LLAMA_LABELS) + '）。local_llm.urlの接続先で独自に管理している場合は問題ありません。それ以外は' + install_fix('手順4', paths=paths))
-    return (errors, warnings)
-
-def recovery_hold(root: str) -> str | None:
-    """The watchdog's fixed hold token from recovery_report.json; never its detail."""
-    try:
-        raw = safe_io.read_regular_nofollow(os.path.join(root, 'data', 'recovery_report.json'), 65536, ValueError)
-        report = json.loads(raw) if len(raw) <= 65536 else None
-    except (OSError, ValueError, RecursionError):
-        return None
-    result = report.get('result') if isinstance(report, dict) and report.get('held') is True else None
-    return result if isinstance(result, str) and re.fullmatch(r'[a-z_]{1,64}', result) else None
-
-
-def write_service_file(path: str, body: str, mode: int | None=None) -> None:
-    """tmp -> fsync -> chmod -> os.replace -> dir fsync — a mid-write
-    crash never leaves a truncated script/plist behind, and the file
-    never exists at the destination with the wrong mode (S: atomic
-    render)."""
-    safe_io.atomic_write(path, lambda f: f.write(body), mode, tmp_prefix='.svc.')
 
 def inspect_cron(hermes: str) -> list[dict] | None:
     """Observe one bounded Hermes listing; unknown remains different from an empty list."""
@@ -411,97 +100,11 @@ def inspect_cron(hermes: str) -> list[dict] | None:
     return contract.parse_cron_listing(result.stdout, result.returncode)
 
 
-def agent_loaded(label: str, *, paths: ServicePaths, deadline=None) -> bool | None:
-    """Whether launchd has `label` loaded; None when the probe timed out or
-    could not start (124/127) — unknown is falsy but never proof of a stop."""
-    uid = paths.uid
-    r = lifecycle_io.run_bounded(['launchctl', 'print', f'gui/{uid}/{label}'], **({} if deadline is None else {'deadline': deadline}))
-    if r.returncode in (124, 127):
-        return None
-    return r.returncode == 0
-
-def agent_absent(label: str, *, paths: ServicePaths) -> bool:
-    """After a bootout: True only once launchd reports `label` not found (113).
-    A job still listed (0) may be draining, so it is polled for STOP_POLLS x 0.5 s;
-    any other probe failure is not proof that a booted-out agent stopped."""
-    for _ in range(STOP_POLLS):
-        rc = lifecycle_io.run_bounded(['launchctl', 'print', f'gui/{paths.uid}/{label}'], timeout=10).returncode
-        if rc != 0:
-            return rc == 113
-        time.sleep(0.5)
-    return False
-
-# Deferred reload: launchd can still be tearing the job down (the standalone host
-# drains for minutes) after bootout returns, so wait for "not found" (113) before a
-# bootstrap that would otherwise fail against the dying job. 750 x 5 s outlasts the
-# host's ExitTimeOut (3660 s).
-AWAIT_RELOAD_SCRIPT = ('i=0; while launchctl print "$2" >/dev/null 2>&1 || [ $? -ne 113 ]; do '
-                       'i=$((i+1)); [ "$i" -ge 750 ] && exit 1; sleep 5; done; '
-                       'i=0; until launchctl bootstrap "$3" "$4"; do '
-                       'i=$((i+1)); [ "$i" -ge 3 ] && exit 1; sleep 1; done')
-RELOAD_SCRIPT = 'while kill -0 "$1" 2>/dev/null; do sleep 5; done; launchctl bootout "$2"; ' + AWAIT_RELOAD_SCRIPT
-STOP_POLLS = 60   # x0.5 s after bootout before a stop counts as unconfirmed
-
-
-def _defer_reload(script: str, label: str, dst: str, *, paths: ServicePaths) -> None:
-    """Hand the reload of `label` to a detached waiter that outlives this run."""
-    uid = paths.uid
-    env = update_launch.without_job_identity(os.environ)
-    waiter = os.environ.get('MCS_JOB_PID') or str(os.getpid())
-    helper = run_log_install.helper_path(paths.root, paths.recovery_dir, require_installed=True)
-    subprocess.Popen([sys.executable, '-I', helper, 'exec', '--data-dir', os.path.join(paths.root, 'data'), '--', '/bin/sh', '-c', script, 'mcs-reload', waiter, f'gui/{uid}/{label}', f'gui/{uid}', dst], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True, start_new_session=True)
-
-
-def agent_reconcile(label: str, dst: str, note, dry: bool, *, paths: ServicePaths) -> bool | None:
-    """Bootout+bootstrap when the plist changed; bootstrap when absent.
-    Converges loaded state to rendered content (R6).
-
-    Returns True when the job converges to the plist on disk. None only
-    when bootstrap exited 0 but the post-check could not answer: the job
-    may already run the new settings, so the plist stays. False means the
-    new settings definitely do not run — the pre-check could not answer
-    (a loaded job would still run the old settings) or launchd refused
-    the plist — and the caller restores the previous file."""
-    uid = paths.uid
-    if os.environ.get('XPC_SERVICE_NAME') == label:
-        note(f'常駐処理{label}: この設定処理の終了後に読み込み直します')
-        if not dry:
-            _defer_reload(RELOAD_SCRIPT, label, dst, paths=paths)
-        return True
-    loaded = agent_loaded(label, paths=paths)
-    if loaded is None:
-        # A probe that timed out or could not start is "unknown", never proof
-        # of absence: bootstrap over a loaded job fails to apply the new plist,
-        # yet a late `print` answering 0 would still record it as loaded.
-        note(f'常駐処理{label}: 読み込み状態を確認できないため、起動・再読込は行いません')
-        return False
-    if loaded:
-        note(f'常駐処理{label}: 設定が変わったため読み込み直します')
-        if not dry:
-            lifecycle_io.run_bounded(['launchctl', 'bootout', f'gui/{uid}/{label}'])
-            if not agent_absent(label, paths=paths):
-                # A print answering 0 for the dying job is not a new load, and a later
-                # run sees the written plist as current: the reload must not wait for one.
-                note(f'  常駐処理{label}: 以前の処理が終了処理中のため、終了後に自動で読み込み直します')
-                _defer_reload(AWAIT_RELOAD_SCRIPT, label, dst, paths=paths)
-                return True
-    else:
-        note(f'常駐処理{label}: 起動します')
-    if dry:
-        return True
-    err = launchd_bootstrap(label, dst, lifecycle_io.run_bounded)
-    if err is None:
-        return True
-    note(f'  起動に失敗しました。常駐処理の状態を確認してください: {err}')
-    if err == BOOTSTRAP_UNVERIFIED:
-        return None
-    return False
-
 def load_manifest(*, paths: ServicePaths) -> dict:
     return mcs_util.load_config(paths.manifest_path)
 
 def save_manifest(manifest: dict, *, paths: ServicePaths) -> None:
-    write_service_file(paths.manifest_path, json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True))
+    service_launchd.write_service_file(paths.manifest_path, json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True))
 
 def scripts_dir(cfg=None, *, paths: ServicePaths):
     cfg = mcs_util.load_config() if cfg is None else cfg
@@ -527,7 +130,7 @@ def script_drift(*, paths: ServicePaths) -> tuple[list[str], list[str]]:
     try:
         subs = service_substitutions(mcs_util.load_config(), paths=paths)
     except run_log_install.LogInstallError as e:
-        return ([log_helper_problem(e, paths=paths) + '定期処理のファイル比較は行っていません'], [])
+        return ([service_runtime_gate.log_helper_problem(e, paths=paths) + '定期処理のファイル比較は行っていません'], [])
     except ValueError as e:
         return ([f'設定に問題があります: {e}。定期処理のファイル比較は行っていません'], [])
     for name, body in rendered_scripts(subs, paths=paths):
@@ -558,7 +161,7 @@ def sync_scripts(subs, manifest, note, dry, directory=None, *, paths: ServicePat
         note(f'定期処理{name}: {dst}に保存します')
         if not dry:
             os.makedirs(directory, mode=448, exist_ok=True)
-            write_service_file(dst, body, 493)
+            service_launchd.write_service_file(dst, body, 493)
 
 def desired_agents(subs, cfg, *, paths: ServicePaths) -> dict[str, str]:
     """label -> rendered plist from the repo launchagents templates. The
@@ -582,10 +185,10 @@ def _converge_agent(label, body, manifest, note, dry, *, paths: ServicePaths, st
     if changed:
         note(f'常駐処理{label}: {dst}に設定を保存します')
         if not dry:
-            write_service_file(dst, body)
+            service_launchd.write_service_file(dst, body)
     loaded = True
-    if changed or stale or not agent_loaded(label, paths=paths):
-        outcome = agent_reconcile(label, dst, note, dry, paths=paths)
+    if changed or stale or not service_launchd.agent_loaded(label, paths=paths):
+        outcome = service_launchd.agent_reconcile(label, dst, note, dry, paths=paths)
         loaded = bool(outcome)
         if outcome is False and changed and not dry:
             # Only an unverifiable pre-state can hide a stale job: put back
@@ -597,7 +200,7 @@ def _converge_agent(label, body, manifest, note, dry, *, paths: ServicePaths, st
                 with suppress(OSError):
                     os.unlink(dst)
             else:
-                write_service_file(dst, cur)
+                service_launchd.write_service_file(dst, cur)
     else:
         note(f'常駐処理{label}: 読み込み済みです')
     manifest['agents'].append({'label': label, 'sha256': contract.content_digest(body), 'loaded': loaded})
@@ -661,12 +264,12 @@ def sync_agents(subs, manifest, note, dry, cfg=None, keep=frozenset(), *, paths:
 def retire_agents(labels, note, dry, *, paths: ServicePaths) -> int:
     """Bootout + remove installed MCS-owned agents in `labels`."""
     if paths.platform.startswith('linux') and contract.STANDALONE_LABEL in labels:
-        path = standalone_service_path(paths=paths)
+        path = service_standalone.standalone_service_path(paths=paths)
         if not os.path.exists(path):
-            return retire_standalone_health(note, dry, paths=paths)
+            return service_standalone.retire_standalone_health(note, dry, paths=paths)
         note('独立動作の常駐処理: 自動起動を無効にして停止します')
         if dry:
-            return retire_standalone_health(note, dry, paths=paths)
+            return service_standalone.retire_standalone_health(note, dry, paths=paths)
         if lifecycle_io.run_bounded(['systemctl', '--user', 'disable', '--now', contract.STANDALONE_UNIT]).returncode:
             return 1
         state = lifecycle_io.run_bounded(['systemctl', '--user', 'is-active', '--quiet', contract.STANDALONE_UNIT])
@@ -677,7 +280,7 @@ def retire_agents(labels, note, dry, *, paths: ServicePaths) -> int:
             os.unlink(path)
         except OSError:
             return 1
-        return int(lifecycle_io.run_bounded(['systemctl', '--user', 'daemon-reload']).returncode != 0) + retire_standalone_health(note, dry, paths=paths)
+        return int(lifecycle_io.run_bounded(['systemctl', '--user', 'daemon-reload']).returncode != 0) + service_standalone.retire_standalone_health(note, dry, paths=paths)
     if paths.platform != 'darwin' or not os.path.isdir(paths.agents_dir):
         return 0
     problems = 0
@@ -689,7 +292,7 @@ def retire_agents(labels, note, dry, *, paths: ServicePaths) -> int:
         note(f'常駐処理{label}: 現在の設定では不要なため、停止して設定を削除します')
         if not dry:
             lifecycle_io.run_bounded(['launchctl', 'bootout', f'gui/{uid}/{label}'])
-            if not agent_absent(label, paths=paths):
+            if not service_launchd.agent_absent(label, paths=paths):
                 note(f'  常駐処理{label}: 稼働中または停止を確認できないため、設定ファイルを保持します')
                 problems += 1
                 continue
@@ -801,128 +404,6 @@ def sync_gateway(cfg, hermes, note, dry) -> int:
     note('接続サービス: 常駐設定の導入と起動が完了しました')
     return 0
 
-def standalone_service_path(*, paths: ServicePaths):
-    if paths.platform == 'darwin':
-        return os.path.join(paths.agents_dir, contract.STANDALONE_LABEL + '.plist')
-    return os.path.join(paths.systemd_dir, contract.STANDALONE_UNIT)
-
-def health_unit_path(name, *, paths: ServicePaths):
-    """Where the standalone health watch file `name` lives (plist or unit)."""
-    if paths.platform == 'darwin':
-        return os.path.join(paths.agents_dir, name)
-    return os.path.join(os.path.dirname(standalone_service_path(paths=paths)), name)
-
-def standalone_health_loaded(*, paths: ServicePaths):
-    if paths.platform == 'darwin':
-        return agent_loaded(contract.HEALTH_LABEL, paths=paths)
-    if paths.platform.startswith('linux'):
-        return lifecycle_io.run_bounded(['systemctl', '--user', 'is-active', '--quiet', contract.HEALTH_TIMER]).returncode == 0
-    return False
-
-def retire_standalone_health(note, dry, *, paths: ServicePaths) -> int:
-    """Linux: disable and remove the standalone health timer (launchd's
-    plist is retired like any other owned agent)."""
-    health_paths = [path for path in (health_unit_path(name, paths=paths) for name in contract.HEALTH_UNITS) if os.path.exists(path)]
-    if not health_paths:
-        return 0
-    note('独立動作の稼働監視: 自動起動を無効にして停止します')
-    if dry:
-        return 0
-    if lifecycle_io.run_bounded(['systemctl', '--user', 'disable', '--now', contract.HEALTH_TIMER]).returncode:
-        return 1
-    for path in health_paths:
-        try:
-            os.unlink(path)
-        except OSError:
-            return 1
-    return int(lifecycle_io.run_bounded(['systemctl', '--user', 'daemon-reload']).returncode != 0)
-
-def check_standalone_health(*, paths: ServicePaths) -> tuple[list[str], list[str]]:
-    """doctor: the external health watch is installed, current and loaded,
-    and the host's own status shows no crash loop or stalled work."""
-    errors, warnings = ([], [])
-    try:
-        from mcs_standalone.service import render_health
-        bodies = render_health(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
-    except run_log_install.LogInstallError as e:
-        return ([log_helper_problem(e, paths=paths)], warnings)
-    except ValueError:
-        return (errors, warnings)
-    installed = True
-    for name, body in bodies:
-        try:
-            current = Path(health_unit_path(name, paths=paths)).read_text(encoding='utf-8')
-        except OSError:
-            current = None
-        if current is None:
-            installed = False
-        elif current != body:
-            errors.append('独立動作の稼働監視が現在の配布版と異なります — `mcs_setup.py services`を実行してください')
-            break
-    if not installed:
-        warnings.append('独立動作の稼働監視が未導入です。本体が停止しても警報が出ません。`mcs_setup.py services`を実行してください')
-    else:
-        health_loaded = standalone_health_loaded(paths=paths)
-        if health_loaded is None:
-            warnings.append('独立動作の稼働監視の読み込み状態を確認できません（launchctl が応答しません）。時間を置いて`mcs_setup.py check`で再確認してください')
-        elif not health_loaded:
-            errors.append('独立動作の稼働監視は導入済みですが、読み込まれていません — `mcs_setup.py services`を実行してください')
-    try:
-        import health_watch
-        _, reasons, details = health_watch.standalone_host_reasons(paths.root, time.time(), mcs_util.load_config())
-    except Exception as exc:
-        warnings.append(f'独立動作の状態を読み取れません（{type(exc).__name__}）')
-        return (errors, warnings)
-    for code in reasons:
-        extra = details.get(code)
-        warnings.append(f'独立動作に確認が必要です（診断コード: {code}）' + (f' ({extra})' if extra else '') + ' — see `python -m mcs_standalone status` and data/mcs.log')
-    return (errors, warnings)
-
-def sync_standalone_health(manifest, note, dry, *, paths: ServicePaths) -> int:
-    """Install the health watch next to the host, never inside it: a dead,
-    wedged or crash-looping host must still raise an alert."""
-    from mcs_standalone.service import render_health
-    changed = False
-    bodies = render_health(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
-    for name, body in bodies:
-        path = health_unit_path(name, paths=paths)
-        try:
-            current = Path(path).read_text(encoding='utf-8')
-        except OSError:
-            current = None
-        if current != body:
-            changed = True
-            note(f'独立動作の稼働監視: {path}に設定を保存します')
-            if not dry:
-                write_service_file(path, body, 384)
-    loaded = standalone_health_loaded(paths=paths)
-    if not changed and loaded:
-        note('独立動作の稼働監視: 読み込み済みです')
-    elif not dry:
-        if paths.platform == 'darwin':
-            if not agent_reconcile(contract.HEALTH_LABEL, health_unit_path(bodies[0][0], paths=paths), note, False, paths=paths):
-                return 1
-        else:
-            if changed and lifecycle_io.run_bounded(['systemctl', '--user', 'daemon-reload']).returncode:
-                return 1
-            if lifecycle_io.run_bounded(['systemctl', '--user', 'enable', contract.HEALTH_TIMER]).returncode or lifecycle_io.run_bounded(['systemctl', '--user', 'restart', contract.HEALTH_TIMER]).returncode:
-                note('独立動作の稼働監視: 有効化に失敗しました。常駐設定を確認してください')
-                return 1
-        if not standalone_health_loaded(paths=paths):
-            note('独立動作の稼働監視: 起動を確認できません。常駐設定を確認してください')
-            return 1
-    else:
-        note('独立動作の稼働監視: 起動します')
-    for name, body in bodies:
-        manifest['agents'].append({'label': contract.HEALTH_LABEL if paths.platform == 'darwin' else name, 'sha256': contract.content_digest(body), 'loaded': not dry})
-    return 0
-
-def standalone_loaded(*, paths: ServicePaths):
-    if paths.platform == 'darwin':
-        return agent_loaded(contract.STANDALONE_LABEL, paths=paths)
-    if paths.platform.startswith('linux'):
-        return lifecycle_io.run_bounded(['systemctl', '--user', 'is-active', '--quiet', contract.STANDALONE_UNIT]).returncode == 0
-    return False
 
 def _known_cron_scripts() -> set:
     """Cron wrapper names MCS owns (read at call time); mcs_recover is not cron."""
@@ -950,7 +431,7 @@ def retire_previous_runtime(prev, desired_mode, note, dry, *, paths: ServicePath
             return 1
     for label in sorted(labels):
         lifecycle_io.run_bounded(['launchctl', 'bootout', f'gui/{paths.uid}/{label}'])
-        if not agent_absent(label, paths=paths):
+        if not service_launchd.agent_absent(label, paths=paths):
             note(f'以前の常駐処理{label}: 停止を確認できないため、新しい処理は起動していません')
             return 1
         with suppress(FileNotFoundError):
@@ -965,61 +446,6 @@ def retire_previous_runtime(prev, desired_mode, note, dry, *, paths: ServicePath
             return 1
     return 0
 
-def sync_standalone_service(manifest, note, dry, *, paths: ServicePaths):
-    """Install one supervised host; its scheduler owns every MCS job."""
-    from mcs_standalone.service import render, request_restart
-    if paths.platform != 'darwin' and (not paths.platform.startswith('linux')):
-        note('独立動作の常駐設定にはlaunchdかsystemdが必要です。このOSでは別の常駐管理ツールを使ってください')
-        return 1
-    _, body = render(paths.root, platform=paths.platform, recovery_dir=paths.recovery_dir)
-    path = standalone_service_path(paths=paths)
-    try:
-        current = Path(path).read_text(encoding='utf-8')
-    except OSError:
-        current = None
-    changed = current != body
-    running = standalone_loaded(paths=paths)
-    note(f"独立動作の常駐処理: {('設定を更新します' if changed else '最新の設定です')} {path}")
-    if not dry:
-        if changed:
-            write_service_file(path, body, 384)
-        if paths.platform.startswith('linux') and changed:
-            if lifecycle_io.run_bounded(['systemctl', '--user', 'daemon-reload']).returncode:
-                return 1
-        reload = paths.platform == 'darwin' and running and changed and (current is not None)
-        if running and (not reload) and os.path.lexists(os.path.join(paths.root, 'data', writer_lock.UPDATE_MARKER_NAME)):
-            # The host cannot restart while the updater (often its own child) runs, and an
-            # early request blocks the drainers the updater verifies; it restarts after bookkeeping.
-            note('独立動作の常駐処理: 更新処理中のため、再起動は更新の完了後に行います')
-        elif running and (not reload):
-            try:
-                request_restart(paths.root)
-            except (OSError, ValueError):
-                start = ['launchctl', 'kickstart', f'gui/{paths.uid}/{contract.STANDALONE_LABEL}'] if paths.platform == 'darwin' else ['systemctl', '--user', 'start', contract.STANDALONE_UNIT]
-                if lifecycle_io.run_bounded(start).returncode:
-                    note('独立動作の起動に失敗しました。既存のサービス設定は保持しています')
-                    return 1
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    try:
-                        request_restart(paths.root)
-                        break
-                    except (OSError, ValueError):
-                        time.sleep(0.2)
-                else:
-                    note('独立動作の再起動要求に失敗しました。既存のサービス設定は保持しています')
-                    return 1
-        elif paths.platform == 'darwin':
-            if not agent_reconcile(contract.STANDALONE_LABEL, path, note, False, paths=paths):
-                return 1
-        elif lifecycle_io.run_bounded(['systemctl', '--user', 'enable', '--now', contract.STANDALONE_UNIT]).returncode:
-            return 1
-        if not standalone_loaded(paths=paths):
-            note('独立動作の起動を確認できません。常駐処理の状態を確認してください')
-            return 1
-    manifest['agents'].append({'label': contract.STANDALONE_LABEL if paths.platform == 'darwin' else contract.STANDALONE_UNIT, 'sha256': contract.content_digest(body), 'loaded': not dry})
-    manifest['scheduler'] = 'standalone'
-    return 0
 
 def record_llm_slots(manifest, note, *, paths: ServicePaths) -> None:
     """Stage 5 (T19): record the selected/rollback backend slot counts
@@ -1061,15 +487,15 @@ def apply_services(cfg, *, paths: ServicePaths, dry_run=False, note):
     persist_partial = False
     prev = load_manifest(paths=paths)
     manifest = {'v': 1, 'at': time.time(), 'runtime_mode': selected_mode, 'python': subs['PYTHON'], 'scripts': [], 'agents': [], 'cron': []}
-    why = standalone_py_problem(cfg, paths=paths) if selected_mode == 'standalone' else hermes_py_problem(paths=paths)
+    why = service_runtime_gate.standalone_py_problem(cfg, paths=paths) if selected_mode == 'standalone' else service_runtime_gate.hermes_py_problem(paths=paths)
     if why:
-        message = f'常駐設定: {why}。設定ファイルは作成していません。' + install_fix('手順2で独立動作のPython環境を再構築' if selected_mode == 'standalone' else '手順2でHermesのPython環境を再構築', paths=paths) + '。続いてservicesを再実行してください'
+        message = f'常駐設定: {why}。設定ファイルは作成していません。' + service_runtime_gate.install_fix('手順2で独立動作のPython環境を再構築' if selected_mode == 'standalone' else '手順2でHermesのPython環境を再構築', paths=paths) + '。続いてservicesを再実行してください'
         return ServiceResult(1, message)
-    runtime_errors = runtime_gate_errors(cfg, repair_recovery=True, paths=paths)
+    runtime_errors = service_runtime_gate.runtime_gate_errors(cfg, repair_recovery=True, paths=paths)
     if runtime_errors:
         message = '常駐設定: 実行環境に問題があります。導入時のPythonと復旧監視の設定を確認してください。詳細: ' + '; '.join(runtime_errors) + '。変更していません'
         return ServiceResult(1, message)
-    if sync_recovery(cfg, note, dry, paths=paths):
+    if service_runtime_gate.sync_recovery(cfg, note, dry, paths=paths):
         return ServiceResult(1, message)
     if selected_mode == 'standalone' and not prev and os.path.lexists(paths.manifest_path):
         # An existing but unreadable record may list Hermes cron jobs this switch
@@ -1084,9 +510,9 @@ def apply_services(cfg, *, paths: ServicePaths, dry_run=False, note):
         return ServiceResult(1, message)
     sync_scripts(subs, manifest, note, dry, paths=paths)
     if selected_mode == 'standalone':
-        problems += sync_standalone_service(manifest, note, dry, paths=paths)
+        problems += service_standalone.sync_standalone_service(manifest, note, dry, paths=paths)
         if not problems:
-            problems += sync_standalone_health(manifest, note, dry, paths=paths)
+            problems += service_standalone.sync_standalone_health(manifest, note, dry, paths=paths)
         problems += sync_remote_access(subs, cfg, manifest, note, dry, paths=paths)
         record_llm_slots(manifest, note, paths=paths)
         if not dry and (not problems):
@@ -1214,33 +640,3 @@ def retire_to_snapshot(desired: dict, *, cfg, paths: ServicePaths) -> list[str]:
     return problems
 
 
-# launchd_bootstrap's failure detail when bootstrap exited 0 but the
-# post-check could not answer — the job may already run the new settings,
-# so callers keep the new plist instead of restoring the previous one.
-BOOTSTRAP_UNVERIFIED = "bootstrap exited 0 but the label is not loaded"
-
-
-def launchd_bootstrap(label: str, plist: str, run) -> str | None:
-    """Bootstrap a LaunchAgent and verify it is loaded — the canonical
-    success criterion for mcs_setup/mcs_update (mcs_recover.py and
-    install.sh keep standalone copies of the same semantics).
-
-    launchd may still be tearing down a just-booted-out job and answer
-    any nonzero code (typically "5: Input/output error") — any failure
-    is retried up to 3 times, 1s apart. An exit 0 is not proof: success
-    is only a `launchctl print` of the label answering 0 afterwards (a
-    late load after failed attempts also counts). `run(argv)` returns an
-    object with .returncode/.stderr (text). Returns None on success, else a
-    failure detail."""
-    uid = os.getuid()
-    err = ""
-    for _ in range(3):
-        r = run(["launchctl", "bootstrap", f"gui/{uid}", plist])
-        if r.returncode == 0:
-            err = ""
-            break
-        err = (r.stderr or "").strip()
-        time.sleep(1)
-    if run(["launchctl", "print", f"gui/{uid}/{label}"]).returncode == 0:
-        return None
-    return err or BOOTSTRAP_UNVERIFIED

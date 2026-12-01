@@ -4,6 +4,7 @@ import setup_config_snapshot
 import environment_diagnostics
 import lifecycle_io
 import service_management
+import service_runtime_gate
 import runtime_inspection
 import json
 import os
@@ -80,7 +81,7 @@ def test_check_holds_provider_without_running_services(tmp_path, monkeypatch, ca
     pending.chmod(0o600)
     monkeypatch.setattr(mcs_setup, "CONF_PATH", str(config))
     monkeypatch.setattr(setup_config_snapshot, "CONF_PATH", str(config))
-    monkeypatch.setattr(service_management, "check_runtime", lambda *a, **k: pytest.fail("service probe"))
+    monkeypatch.setattr(service_runtime_gate, "check_runtime", lambda *a, **k: pytest.fail("service probe"))
     assert mcs_setup.cmd_check(None) == 1
     assert "提供元設定" in capsys.readouterr().out
     assert pending.read_text() == '{}'
@@ -158,7 +159,7 @@ def test_service_domain_failure_is_not_checked(local_config, monkeypatch, capsys
     monkeypatch.setattr(mcs_setup.sys, "platform", "darwin")
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
                         git_reads_or(lambda *a, **k: SimpleNamespace(returncode=1)))
-    monkeypatch.setattr(service_management, 'check_runtime', lambda cfg, **_service_kwargs: pytest.fail("unavailable"))
+    monkeypatch.setattr(service_runtime_gate, 'check_runtime', lambda cfg, **_service_kwargs: pytest.fail("unavailable"))
     assert mcs_setup.main(["doctor", "--probe", "services", "--json"]) == 0
     check = json.loads(capsys.readouterr().out)["checks"]["services"]
     assert check == {"status": "not_checked", "errors": 0, "warnings": 1}
@@ -169,7 +170,7 @@ def test_service_probe_excludes_arbitrary_diagnostic_text(local_config, monkeypa
     monkeypatch.setattr(mcs_setup.sys, "platform", "darwin")
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
                         git_reads_or(lambda *a, **k: SimpleNamespace(returncode=0)))
-    monkeypatch.setattr(service_management, 'check_runtime',
+    monkeypatch.setattr(service_runtime_gate, 'check_runtime',
                         lambda cfg, **_service_kwargs: (["synthetic-secret/body/123456"], []))
     args = ["doctor", "--probe", "services"] + ([] if output == "text" else ["--" + output])
     assert mcs_setup.main(args) == 1
@@ -393,7 +394,7 @@ def test_diagnostic_split_snapshot_race_blocks_all_probes(tmp_path, monkeypatch,
     monkeypatch.setattr(setup_config_snapshot, "CONF_PATH", str(config))
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: pytest.fail("second config read"))
     monkeypatch.setattr(cloud_cli, "diagnostics", lambda *a, **k: pytest.fail("provider probe"))
-    monkeypatch.setattr(service_management, "check_runtime", lambda *a, **k: pytest.fail("service probe"))
+    monkeypatch.setattr(service_runtime_gate, "check_runtime", lambda *a, **k: pytest.fail("service probe"))
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda *a, **k: pytest.fail("runtime probe"))
     monkeypatch.setattr(lifecycle_io, "run_bounded", lambda *a, **k: pytest.fail("service probe"))
     args = SimpleNamespace(json=output == "json", share=output == "share", probe=["data", "services", "llm"])
@@ -414,7 +415,7 @@ def test_unreadable_legacy_config_blocks_before_probes(tmp_path, monkeypatch, ca
     monkeypatch.setattr(mcs_setup, "CONF_PATH", str(config))
     monkeypatch.setattr(setup_config_snapshot, "CONF_PATH", str(config))
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: pytest.fail("second config read"))
-    monkeypatch.setattr(service_management, "check_runtime", lambda *a, **k: pytest.fail("service probe"))
+    monkeypatch.setattr(service_runtime_gate, "check_runtime", lambda *a, **k: pytest.fail("service probe"))
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda *a, **k: pytest.fail("runtime probe"))
     args = SimpleNamespace(json=True, share=False, probe=["data", "services", "llm"])
     assert (mcs_setup.cmd_check(args) if command == "check" else mcs_setup.cmd_doctor(args)) == 1
@@ -465,7 +466,7 @@ def test_check_uses_one_diagnostic_snapshot(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(mcs_setup.mcs_util, "_load_config", lambda path: calls.append(path) or cfg)
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: pytest.fail("second config read"))
-    monkeypatch.setattr(service_management, "check_runtime", lambda *a, **k: ([], []))
+    monkeypatch.setattr(service_runtime_gate, "check_runtime", lambda *a, **k: ([], []))
     monkeypatch.setattr(service_management, "script_drift", lambda *a, **k: ([], []))
     monkeypatch.setattr(mcs_setup, "validate_config", lambda value: ([], []))
     monkeypatch.setattr(mcs_setup, "check_environment", lambda value: ([], []))

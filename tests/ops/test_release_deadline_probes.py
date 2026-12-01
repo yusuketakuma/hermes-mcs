@@ -18,6 +18,7 @@ import mcs_update
 import owned_process
 import runtime_inspection
 import service_management
+import service_runtime_gate
 
 
 def test_lifecycle_deadline_interrupts_a_real_wait():
@@ -86,7 +87,7 @@ def test_runtime_and_service_probes_forward_the_same_absolute_deadline(tmp_path,
     paths = service_management.default_paths(root=str(tmp_path), checkout=str(tmp_path),
         hermes_python=sys.executable, hermes_runtime_home=str(tmp_path / 'hermes'),
         agents_dir=str(tmp_path))
-    service_management.runtime_gate_errors({'recovery_python': sys.executable}, paths=paths, deadline=deadline)
+    service_runtime_gate.runtime_gate_errors({'recovery_python': sys.executable}, paths=paths, deadline=deadline)
     assert len(calls) == 3 and all(v['deadline'] == deadline for v in calls)
 
 

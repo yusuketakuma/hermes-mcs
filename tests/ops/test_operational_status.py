@@ -2,7 +2,7 @@
 
 import environment_diagnostics
 import lifecycle_io
-import service_management
+import service_runtime_gate
 import runtime_inspection
 import json
 import os
@@ -270,7 +270,7 @@ def test_doctor_includes_stored_operations_without_probes_or_exit_change(
 
     monkeypatch.setattr(lifecycle_io, 'run_bounded', forbidden)
     monkeypatch.setattr(environment_diagnostics, "check_llm", forbidden)
-    monkeypatch.setattr(service_management, 'check_runtime', forbidden)
+    monkeypatch.setattr(service_runtime_gate, 'check_runtime', forbidden)
     monkeypatch.setattr(environment_diagnostics, "env_value", forbidden)
     monkeypatch.setattr(sqlite3, "connect", forbidden)
 

@@ -9,6 +9,8 @@ from update_policy import environment_impact, preflight_decision
 @pytest.mark.parametrize("path", [
     "mcs/ops/service_contract.py", "mcs/ops/service_management.py",
     "mcs/ops/services/service_contract.py", "mcs/ops/services/service_management.py",
+    "mcs/ops/services/service_launchd.py", "mcs/ops/services/service_runtime_gate.py",
+    "mcs/ops/services/service_standalone.py",
 ])
 def test_service_source_changes_in_both_layouts_require_settings_review(path):
     assert "新しい必須設定の可能性があります" in environment_impact([path], {})
