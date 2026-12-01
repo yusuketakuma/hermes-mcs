@@ -143,3 +143,107 @@ def test_identify_does_not_gate_or_bind_tag_to_unreliable_workflow_run_head_bran
     resolve = identify.split("      - name: resolve build request (PUB10)\n", 1)[1]
     assert "TAG:" not in resolve.split("        run: |\n", 1)[0]
     assert "--hint hint/publication-request.json" in resolve
+
+
+def _publication_git_env():
+    return dict(os.environ, GIT_CONFIG_NOSYSTEM='1',
+                GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME='t',
+                GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',
+                GIT_COMMITTER_EMAIL='t@t')
+
+
+def _git(cwd, *args, env, check=True):
+    return subprocess.run(['git', '-C', str(cwd), *args], capture_output=True,
+                          text=True, env=env, check=check, timeout=30)
+
+
+def _publication_history(tmp_path):
+    env = _publication_git_env()
+    seed = tmp_path / 'seed'
+    origin = tmp_path / 'origin.git'
+    seed.mkdir()
+    subprocess.run(['git', 'init', '--quiet', str(seed)], env=env, check=True)
+    _git(seed, 'branch', '-M', 'main', env=env)
+    (seed / 'source.txt').write_text('target\n')
+    _git(seed, 'add', '.', env=env)
+    _git(seed, 'commit', '--quiet', '-m', 'target', env=env)
+    target = _git(seed, 'rev-parse', 'HEAD', env=env).stdout.strip()
+    _git(seed, 'tag', 'v1.2.3', target, env=env)
+    (seed / 'source.txt').write_text('snapshot\n')
+    _git(seed, 'add', '.', env=env)
+    _git(seed, 'commit', '--quiet', '-m', 'snapshot', env=env)
+    snapshot = _git(seed, 'rev-parse', 'HEAD', env=env).stdout.strip()
+    (seed / 'source.txt').write_text('later\n')
+    _git(seed, 'add', '.', env=env)
+    _git(seed, 'commit', '--quiet', '-m', 'later main progress', env=env)
+    subprocess.run(['git', 'init', '--quiet', '--bare', str(origin)], env=env,
+                   check=True)
+    _git(seed, 'remote', 'add', 'origin', str(origin), env=env)
+    _git(seed, 'push', '--quiet', 'origin', 'main', 'v1.2.3', env=env)
+    candidate = tmp_path / 'candidate'
+    candidate.mkdir()
+    subprocess.run(['git', 'init', '--quiet', str(candidate)], env=env,
+                   check=True)
+    _git(candidate, 'remote', 'add', 'origin', 'file://' + str(origin), env=env)
+    _git(candidate, 'fetch', '--no-tags', 'origin',
+         '+refs/tags/v1.2.3:refs/tags/v1.2.3', env=env)
+    _git(candidate, 'checkout', '--quiet', '--detach', 'v1.2.3', env=env)
+    return env, candidate, target, snapshot
+
+
+def _snapshot_fetch_script():
+    import textwrap
+
+    workflow = (ROOT / ".github/workflows/release-publish.yml").read_text()
+    package = workflow.split("  package:\n", 1)[1].split("\n  authorize-publish:", 1)[0]
+    assert "          fetch-depth: 0\n" in package
+    step = package.split(
+        "      - name: fetch fixed main snapshot history (PUB20)\n", 1)[1]
+    return textwrap.dedent(
+        step.split("        run: |\n", 1)[1].split(
+            "      - uses: actions/checkout", 1)[0])
+
+
+def test_package_fetches_acceptance_main_snapshot_descendant(tmp_path):
+    env, candidate, target, snapshot = _publication_history(tmp_path)
+    assert _git(candidate, 'cat-file', '-e', snapshot + '^{commit}',
+                env=env, check=False).returncode != 0
+    work = candidate / 'work'
+    work.mkdir()
+    (work / 'build-request.json').write_text(json.dumps(
+        {'source': {'main_snapshot_sha': snapshot}}))
+    runner_temp = tmp_path / 'runner-temp'
+    runner_temp.mkdir()
+    result = subprocess.run(['bash', '-c', _snapshot_fetch_script()],
+                            cwd=candidate, capture_output=True, text=True,
+                            timeout=30,
+                            env={**env, 'GITHUB_WORKSPACE': str(candidate),
+                                 'RUNNER_TEMP': str(runner_temp)})
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert _git(candidate, 'merge-base', '--is-ancestor', target, snapshot,
+                env=env, check=False).returncode == 0
+    assert _git(candidate, 'merge-base', '--is-ancestor', snapshot,
+                'refs/mcs-publish/main', env=env, check=False).returncode == 0
+
+
+def test_package_rejects_snapshot_not_reachable_from_main(tmp_path):
+    env, candidate, _target, snapshot = _publication_history(tmp_path)
+    _git(candidate, 'checkout', '--quiet', '--detach', snapshot, env=env)
+    (candidate / 'side.txt').write_text('side\n')
+    _git(candidate, 'add', '.', env=env)
+    _git(candidate, 'commit', '--quiet', '-m', 'side', env=env)
+    side = _git(candidate, 'rev-parse', 'HEAD', env=env).stdout.strip()
+    _git(candidate, 'checkout', '--quiet', '--detach', 'v1.2.3', env=env)
+    work = candidate / 'work'
+    work.mkdir()
+    (work / 'build-request.json').write_text(json.dumps(
+        {'source': {'main_snapshot_sha': side}}))
+    runner_temp = tmp_path / 'runner-temp'
+    runner_temp.mkdir()
+    result = subprocess.run(['bash', '-c', _snapshot_fetch_script()],
+                            cwd=candidate, capture_output=True, text=True,
+                            timeout=30,
+                            env={**env, 'GITHUB_WORKSPACE': str(candidate),
+                                 'RUNNER_TEMP': str(runner_temp)})
+    assert result.returncode != 0
+    assert 'accepted main snapshot is not reachable from main' in result.stdout

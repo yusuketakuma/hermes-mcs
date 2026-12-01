@@ -5,9 +5,11 @@
   "upgrade": "追加操作は不要です。",
   "details": [
     "identifyは現在のmain HEADとの完全一致ではなく、受入票に固定されたmain_snapshot_shaをBuildRequestへ引き継ぐ。",
+    "packageはtag履歴に無いsnapshotを取得できるようmain履歴もfetchし、snapshotがmainから到達可能であることを確認する。",
     "対象commitがそのsnapshotの祖先であることの隔離照合は従来どおりpackage/create-bundleで行う。"
   ],
   "refs": [
-    "scripts/development/build_request.py"
+    "scripts/development/build_request.py",
+    ".github/workflows/release-publish.yml"
   ]
 }

@@ -137,6 +137,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ steps.tag.outputs.value }}
+          # bundleのcommit数照合とmain snapshot祖先照合には完全な履歴が必要。
+          fetch-depth: 0
+      - name: fetch fixed main snapshot history (PUB20)
+        run: |
+          set -euo pipefail
+          # 受入票に固定されたsnapshotはtagの子孫になり得るため、tag側の
+          # 履歴だけでは存在しない。candidate sourceを実行せず、candidate
+          # checkout外でrequestからSHAだけを読んでmain履歴をfetchする。
+          SNAPSHOT=$(cd "$RUNNER_TEMP" && BUILD_REQUEST="$GITHUB_WORKSPACE/work/build-request.json" python3 -c 'import json,os;print(json.load(open(os.environ["BUILD_REQUEST"]))["source"]["main_snapshot_sha"])')
+          if ! printf '%s' "$SNAPSHOT" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::build request main_snapshot_sha is invalid"
+            exit 1
+          fi
+          git fetch --no-tags origin +refs/heads/main:refs/mcs-publish/main
+          git rev-parse --verify --quiet "$SNAPSHOT^{commit}" >/dev/null
+          if ! git merge-base --is-ancestor "$SNAPSHOT" refs/mcs-publish/main; then
+            echo "::error::accepted main snapshot is not reachable from main"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # publisher helperはtrigger時sha(default branch)から取得し、
