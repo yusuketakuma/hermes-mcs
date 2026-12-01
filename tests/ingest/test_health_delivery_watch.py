@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import health_report
+import ocr_health
 import health_watch
 import health_alert_text
 
@@ -469,7 +470,7 @@ def test_new_scope_pending_does_not_prove_recovery(tmp_path, monkeypatch):
 
 def test_scope_change_does_not_realert_unchanged_current_ocr(tmp_path, monkeypatch):
     _health(tmp_path, at=1000, reasons=[])
-    monkeypatch.setattr(health_report, "attachment_ocr_health", lambda *args: {
+    monkeypatch.setattr(ocr_health, "attachment_ocr_health", lambda *args: {
         "state": "deferred", "reason": "attachment_ocr_processing_deferred"})
     def observe(home, cfg, now):
         value = _snapshot(now, delivery="waiting_without_progress" if cfg is CFG else "idle")
@@ -566,7 +567,7 @@ def test_later_waiting_in_new_scope_is_not_the_old_scope_reflap(tmp_path, monkey
 
 def test_scope_change_ends_only_delivery_reflap_history(tmp_path, monkeypatch):
     _health(tmp_path, at=4000, unread=4000, reasons=[], overall="ok")
-    monkeypatch.setattr(health_report, "attachment_ocr_health", lambda *args: {
+    monkeypatch.setattr(ocr_health, "attachment_ocr_health", lambda *args: {
         "state": "deferred", "reason": "attachment_ocr_processing_deferred"})
     current = ["waiting_without_progress"]
     def observe(home, cfg, now):

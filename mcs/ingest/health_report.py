@@ -4,23 +4,24 @@ import llm_availability
 
 import math
 import os
-import re
 import shutil
 import sqlite3
 import stat
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import suppress
 
 from health_policy import (CARD_STALL_S, COVERAGE_COUNT_S, HEALTH_REL, PATIENT_CONTEXT_CARRY_S,
-                           STATUS_MAX_BYTES, RUN_GRACE_S, WATCH_STATUS_REL, freshness_deadline,
-                           ocr_retained_warn_days)
+                           STATUS_MAX_BYTES, RUN_GRACE_S, WATCH_STATUS_REL, freshness_deadline)
 from stats_math import finite_number
 import safe_io
 from mcs_queries import ELIGIBLE_MESSAGE
-from mcs_util import HOME, ATTACH_DIR, strict_json, valid_hash
+from mcs_util import HOME, ATTACH_DIR
 from llm_availability import disk_floor_mb
 import local_backup
 import maintenance
+import backlog_health
+import ocr_health
+from health_observation import _observation_failure
 import semantic_intake_hold   # top-level: keep first-import compile out of the deadline-bound tail
 
 HEALTH_FILE = os.path.join(HOME, HEALTH_REL)
@@ -34,305 +35,6 @@ SNAPSHOT_STALE_WARN_S = maintenance.SNAPSHOT_MAX_AGE_S + 1200
 DB_MAINT_OVERDUE_FACTOR = 2        # two missed daily runs, not one late tick
 DB_MAINT_STATE_MAX_BYTES = 65536
 
-
-def _ocr_markers(data):
-    from pathlib import Path
-    return (Path(data) / 'update_in_progress.marker', Path(data) / 'restore_pending.json')
-
-
-@contextmanager
-def _ocr_ledger_snapshot(data, until):
-    """Open the ledger read-only in one snapshot whose statements stop at the deadline."""
-    from pathlib import Path
-    with closing(sqlite3.connect((Path(data) / 'ledger.db').resolve().as_uri() + '?mode=ro',
-                                 uri=True, timeout=0.2)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute('PRAGMA query_only=ON')
-        db.set_progress_handler(lambda: int(time.monotonic() >= until), 1000)
-        db.execute('BEGIN')
-        yield db
-
-
-def _ocr_ack_current(data, value, cfg=None):
-    """Recheck receipt/source proof with a bounded read before suppressing one historical cause.
-
-    Returns None when the recorded acknowledgements still match the live sources;
-    otherwise the fixed reason the check could not prove them:
-    - attachment_ocr_ack_reconfirm_required: the read completed and the live counts
-      no longer match the recorded state, so the acknowledgements must be redone
-    - attachment_ocr_ack_recheck_incomplete: the read itself did not finish
-      (deadline, lock or a partial pass) and the next pass will retry it
-    - attachment_ocr_ack_unverified: settings, policy or update markers mean the
-      comparison itself is not currently meaningful"""
-    import attachment_ocr_ack
-    import attachment_ocr
-    until = time.monotonic() + 2.0
-    markers = _ocr_markers(data)
-    try:
-        policy = value.get("policy_binding")
-        if policy and (policy != attachment_ocr.rejection_policy(cfg)
-                       or not attachment_ocr._settings_current(cfg["attachment_ocr"])):
-            return "attachment_ocr_ack_unverified"
-        if any(os.path.lexists(path) for path in markers):
-            return "attachment_ocr_ack_unverified"
-        with _ocr_ledger_snapshot(data, until) as db:
-            identity = attachment_ocr_ack.database_identity(db)
-            current = attachment_ocr_ack.failure_counts(db, cfg=cfg if policy else None, deadline=until)
-            if time.monotonic() >= until:
-                return "attachment_ocr_ack_recheck_incomplete"
-            if (current['queue_status'] != 'known'
-                    or identity != attachment_ocr_ack.database_identity(db)
-                    or any(os.path.lexists(path) for path in markers)):
-                return "attachment_ocr_ack_recheck_incomplete"
-            if not all(current[key] == value.get(key)
-                       or (key == 'superseded_acknowledgements' and key not in value and current[key] == 0)
-                       for key in current):
-                return "attachment_ocr_ack_reconfirm_required"
-            if policy and not attachment_ocr._settings_current(cfg["attachment_ocr"]):
-                return "attachment_ocr_ack_unverified"
-            return None
-    except sqlite3.OperationalError as error:
-        if (_observation_failure(error) == "observation_limit"
-                or "locked" in str(error).lower() or "busy" in str(error).lower()):
-            return "attachment_ocr_ack_recheck_incomplete"
-        return "attachment_ocr_ack_unverified"
-    except sqlite3.Error:
-        return "attachment_ocr_ack_recheck_incomplete"
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        return "attachment_ocr_ack_unverified"
-
-
-def _diagnostic_block(value) -> bool:
-    """A producer diagnostic of fixed codes and numbers only — never a path or text."""
-    code = re.compile(r"[a-z0-9_]{1,64}")
-    return isinstance(value, dict) and len(value) <= 16 and all(
-        isinstance(key, str) and code.fullmatch(key)
-        and (item is None or type(item) in (bool, int) or finite_number(item)
-             or isinstance(item, str) and code.fullmatch(item))
-        for key, item in value.items())
-
-
-OCR_RETAINED_LIMIT = 256
-OCR_RETAINED_UNVERIFIED = {"unverified": True}
-
-
-def _ocr_retained(data, cfg, now):
-    """Count originals kept for OCR past the warning age; None when none were observed.
-
-    A walk the deadline cut short, or a read that failed once the ledger was open,
-    returns OCR_RETAINED_UNVERIFIED, never a count or None."""
-    warn_days = ocr_retained_warn_days(cfg)
-    until = time.monotonic() + 2.0
-    if not finite_number(now) or any(os.path.lexists(path) for path in _ocr_markers(data)):
-        return None
-    ages, more, opened = [], False, False
-    try:
-        with _ocr_ledger_snapshot(data, until) as db:
-            opened = True
-            # The rows prune_attachments selects (a stored original only), oldest first.
-            cursor = db.execute("SELECT attachment_id, state, downloaded_at FROM attachments "
-                                "WHERE state='downloaded' AND local_path IS NOT NULL AND downloaded_at < ? "
-                                "ORDER BY downloaded_at, attachment_id", (now - warn_days * 86400,))
-            # Narrow each batch with the predicate retention uses and walk on, so rows it
-            # would not keep never hide a kept one; the deadline bounds the walk.
-            while not more and (rows := cursor.fetchmany(OCR_RETAINED_LIMIT)):
-                kept = maintenance.ocr_retained_payloads(db, rows, cfg, "read", deadline=until)
-                for row in rows:
-                    if row["attachment_id"] in kept:
-                        if len(ages) == OCR_RETAINED_LIMIT:
-                            more = True
-                            break
-                        ages.append(now - row["downloaded_at"])
-            if time.monotonic() >= until:
-                return OCR_RETAINED_UNVERIFIED
-    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
-        # A ledger that cannot be opened is not observed; a failed read of an open ledger,
-        # or a walk the deadline stopped, leaves retention unconfirmed.
-        return OCR_RETAINED_UNVERIFIED if opened or time.monotonic() >= until else None
-    if not ages:
-        return None
-    # Counts and the oldest age only: never an attachment, message or patient identifier.
-    return {"count": len(ages), "lower_bound": more,
-            "oldest_days": int(max(ages) // 86400), "warn_days": warn_days}
-
-
-def attachment_ocr_health(data: str, cfg: dict | None, now: float) -> dict:
-    """Read bounded private OCR evidence and warn on originals kept for OCR past the warning age."""
-    detail = _attachment_ocr_status(data, cfg, now)
-    if detail["state"] == "disabled" or detail.get("reason") in (
-            "attachment_ocr_config_unavailable", "attachment_ocr_config_invalid"):
-        return detail
-    retained = _ocr_retained(data, cfg, now)
-    if retained is None:
-        return detail
-    # One reason per observation: the warning, or an unconfirmed walk, replaces only
-    # 'ok'; under any other reason the result rides along in the detail and its text.
-    detail = {**detail, "retained_originals": dict(retained)}
-    if detail["state"] == "ok":
-        state, reason = (("unknown", "attachment_ocr_original_retained_unverified")
-                         if retained == OCR_RETAINED_UNVERIFIED
-                         else ("deferred", "attachment_ocr_original_retained"))
-        detail.update(state=state, reason=reason)
-    return detail
-
-
-def _attachment_ocr_status(data: str, cfg: dict | None, now: float) -> dict:
-    """Read bounded private OCR evidence without exposing source IDs, paths or text."""
-    import attachment_inference_deferral
-    import attachment_ocr
-    import writer_lock
-    if not isinstance(cfg, dict):
-        return {"state": "unknown", "reason": "attachment_ocr_config_unavailable"}
-    settings = cfg.get("attachment_ocr", {})
-    if isinstance(settings, dict) and settings.get("enabled", False) is False:
-        return {"state": "disabled"}
-    if attachment_ocr.config_error(cfg):
-        return {"state": "unknown", "reason": "attachment_ocr_config_invalid"}
-    path = os.path.join(data, "attachment_ocr_status.json")
-    counts = ("complete", "empty", "failed", "unsupported", "deferred", "pending_failed",
-              "local_done", "local_deferred")
-    writer_fields = ("writer_reason", "writer_stage", "writer_job_stage")
-    failure_fields = ("failure_reason_counts", "exhausted_failed")
-    ack_fields = ('acknowledged_exhausted', 'unacknowledged_pending_failed')
-    ack_optional = ('superseded_acknowledgements',)
-    policy_fields = ('policy_binding', 'policy_rejected_failed',
-                     'policy_rejected_exhausted', 'policy_rejected_unacknowledged')
-    snapshot_fields = ("snapshot_failure", "snapshot_timing")
-    defer_field = "local_deferred_reasons"
-    observed_field = "local_llm_defer_reasons"
-    try:
-        value = strict_json(safe_io.read_private_bytes(path, limit=4096))
-        if (not isinstance(value, dict) or set(value) - {
-                "at", "reason", "queue_status", "paid_recovery_pending", *counts, *writer_fields,
-                *failure_fields, *ack_fields, *ack_optional, *policy_fields, 'failure_cohort', *snapshot_fields,
-                defer_field, observed_field}
-                or not finite_number(value.get("at")) or not 0 <= value["at"] <= now):
-            raise ValueError("ocr_status_invalid")
-        # mcs_ocr records why its publish after new pages was deferred; the
-        # verdict below comes from 'reason', these are checked and not exposed.
-        if any(key in value and not _diagnostic_block(value[key]) for key in snapshot_fields):
-            raise ValueError("ocr_status_invalid")
-        reason = value.get("reason")
-        known = {None, "disabled", "busy", "writer_busy", "writer_blocked", "config_invalid",
-                 "database_unavailable", "runtime_unavailable", "local_processing_failed",
-                 "snapshot_deferred", "status_unavailable", "memory_deferred"}
-        if not isinstance(reason, (str, type(None))) or reason not in known:
-            raise ValueError("ocr_status_invalid")
-        if any(key in value and (type(value[key]) is not int or value[key] < 0) for key in counts):
-            raise ValueError("ocr_status_invalid")
-        if reason is None and any(key not in value for key in counts if key not in ("pending_failed", "local_done", "local_deferred")):
-            raise ValueError("ocr_status_invalid")
-        if "queue_status" in value and value["queue_status"] not in ("known", "partial"):
-            raise ValueError("ocr_status_invalid")
-        if "paid_recovery_pending" in value and type(value["paid_recovery_pending"]) is not bool:
-            raise ValueError("ocr_status_invalid")
-        failure_detail = {key: value[key] for key in failure_fields if key in value}
-        if failure_detail:
-            if len(failure_detail) != len(failure_fields) or "pending_failed" not in value:
-                raise ValueError("ocr_status_invalid")
-            reasons, exhausted = (failure_detail[key] for key in failure_fields)
-            observed_limit = min(value["pending_failed"], 256)
-            if (type(reasons) is not dict or any(
-                    key not in attachment_ocr.FAILURE_REASONS or type(count) is not int or count < 0
-                    for key, count in reasons.items())
-                    or sum(reasons.values()) > observed_limit
-                    or type(exhausted) is not int or not 0 <= exhausted <= observed_limit):
-                raise ValueError("ocr_status_invalid")
-        if 'failure_cohort' in value and not valid_hash(value['failure_cohort']):
-            raise ValueError('ocr_status_invalid')
-        if ('superseded_acknowledgements' in value
-                and (type(value['superseded_acknowledgements']) is not int
-                     or value['superseded_acknowledgements'] < 0)):
-            raise ValueError('ocr_status_invalid')
-        ack_detail = {key: value[key] for key in (*ack_fields, *ack_optional) if key in value}
-        if any(key in value for key in ack_fields):
-            if (any(key not in value for key in ack_fields)
-                    or len(failure_detail) != len(failure_fields)
-                    or not valid_hash(value.get('failure_cohort'))
-                    or any(type(count) is not int or count < 0 for count in ack_detail.values())
-                    or ack_detail['acknowledged_exhausted'] > value['exhausted_failed']
-                    or ack_detail['acknowledged_exhausted'] > value['failure_reason_counts'].get('output_schema_table_overlap', 0)
-                    or ack_detail['unacknowledged_pending_failed'] != value['pending_failed'] - ack_detail['acknowledged_exhausted']):
-                raise ValueError('ocr_status_invalid')
-        policy_detail = {key: value[key] for key in policy_fields if key in value}
-        if policy_detail:
-            rejected = value.get('policy_rejected_failed')
-            rejected_exhausted = value.get('policy_rejected_exhausted')
-            unack_rejected = value.get('policy_rejected_unacknowledged')
-            if (len(policy_detail) != len(policy_fields) or any(key not in value for key in ack_fields)
-                    or value.get('policy_binding') != attachment_ocr.rejection_policy(cfg)
-                    or not valid_hash(value.get('policy_binding'))
-                    or any(type(n) is not int for n in (rejected, rejected_exhausted, unack_rejected))
-                    or not 0 <= unack_rejected <= rejected <= value['pending_failed']
-                    or not 0 <= rejected_exhausted <= min(rejected, value['exhausted_failed'])
-                    or rejected > value['failure_reason_counts'].get('output_schema_table_overlap', 0)
-                    or unack_rejected > value['unacknowledged_pending_failed']
-                    or rejected - unack_rejected > value['acknowledged_exhausted']):
-                raise ValueError('ocr_status_invalid')
-        writer_detail = {key: value[key] for key in writer_fields if key in value}
-        if writer_detail and (len(writer_detail) != len(writer_fields)
-                or any(type(item) is not str for item in writer_detail.values())
-                or writer_detail["writer_stage"] not in writer_lock._WRITER_REFUSAL_STAGES.get(
-                    writer_detail["writer_reason"], ())
-                or writer_detail["writer_job_stage"] not in ("local", "ocr")):
-            raise ValueError("ocr_status_invalid")
-    except FileNotFoundError:
-        return {"state": "unknown", "reason": "attachment_ocr_status_missing"}
-    except (OSError, ValueError, TypeError, RecursionError):
-        return {"state": "unknown", "reason": "attachment_ocr_status_corrupt"}
-    # The deferral breakdown only explains local_deferred: an invalid one is
-    # dropped (the guidance falls back to the generic text), never 'corrupt'.
-    defer_reasons = value.get(defer_field)
-    defer_detail = ({defer_field: defer_reasons,
-                     "local_deferred_primary": attachment_inference_deferral.primary(defer_reasons)}
-                    if attachment_inference_deferral.valid(defer_reasons, value.get("local_deferred")) else {})
-    observed_reasons = value.get(observed_field)
-    observed_detail = ({observed_field: observed_reasons}
-                       if attachment_inference_deferral.observed_valid(
-                           observed_reasons, value.get("local_deferred")) else {})
-    detail = {"at": value["at"], "age_s": round(now - value["at"], 1),
-              **{key: value[key] for key in (*counts, "paid_recovery_pending", "queue_status", 'failure_cohort') if key in value},
-              **writer_detail, **failure_detail, **ack_detail, **policy_detail, **defer_detail,
-              **observed_detail}
-    if now - value["at"] > freshness_deadline(cfg):
-        return {**detail, "state": "unknown", "reason": "attachment_ocr_status_stale"}
-    waiting_reasons = (None, "busy", "writer_busy", "snapshot_deferred", "memory_deferred")
-    active_unacknowledged = value.get('unacknowledged_pending_failed', value.get('pending_failed', 0)) - value.get('policy_rejected_unacknowledged', 0)
-    acknowledged_failures = ((value.get('acknowledged_exhausted', 0) > 0
-                              or value.get('policy_rejected_failed', 0) > 0)
-                             and active_unacknowledged == 0
-                             and value.get('queue_status') == 'known'
-                             and not value.get('failed', 0) and reason in waiting_reasons)
-    if acknowledged_failures:
-        ack_reason = _ocr_ack_current(data, value, cfg if policy_detail else None)
-        if ack_reason is not None:
-            return {**detail, 'state': 'unknown', 'reason': ack_reason}
-        detail.update(source_coverage='unrecovered', ack_checked_at=now,
-                      clinical_review='not_proven', original_file_availability='not_rechecked')
-        if (reason is None and not value.get('deferred', 0)
-                and not value.get('local_deferred', 0)
-                and value.get('paid_recovery_pending') is not True):
-            return {**detail, 'state': 'failed', 'reason': ('attachment_ocr_policy_excluded' if policy_detail
-                    else 'attachment_ocr_acknowledged_gap'),
-                    'alert_required': False}
-    writer_fence_wait = (reason == "writer_blocked" and writer_detail
-                         and writer_detail["writer_reason"] == "source_generation_changed"
-                         and writer_detail["writer_stage"] == "generation_fence")
-    if (value.get("failed", 0)
-            or value.get("pending_failed", 0) and not acknowledged_failures
-            or reason not in waiting_reasons and not writer_fence_wait):
-        return {**detail, "state": "failed", "reason": "attachment_ocr_processing_failed"}
-    if value.get("paid_recovery_pending") is True:
-        return {**detail, "state": "deferred", "reason": "attachment_ocr_accounting_deferred"}
-    if reason == "memory_deferred":
-        return {**detail, "state": "deferred", "reason": "attachment_ocr_memory_deferred"}
-    if value.get("deferred", 0) or reason is not None:
-        return {**detail, "state": "deferred", "reason": "attachment_ocr_processing_deferred"}
-    if value.get("queue_status") != "known" or "pending_failed" not in value:
-        return {**detail, "state": "unknown", "reason": "attachment_ocr_queue_unverified"}
-    if value.get("local_deferred", 0):
-        return {**detail, "state": "deferred", "reason": "attachment_ocr_local_inference_deferred"}
-    return {**detail, "state": "ok"}
 
 def prev_health() -> dict:
     """The previously published health block ({} when unreadable)."""
@@ -587,106 +289,6 @@ def backup_health(cfg: dict, now: float) -> dict:
                 "last_restore_at", "source_last_successful_run", "max_rpo_seconds")}}
 
 
-BACKLOG_STALL_S = 6 * 3600  # untouched due work AND no progress this long
-DUE_SLACK_S = 900           # next_try this close counts as due (defer cycles)
-LOCAL_LLM_DOWN_S = 3600     # llm_down_for_s at or past this, with due work, alerts
-
-
-_JEV_BLOCK_KINDS = ("payment_required", "no_api_key", "budget_exceeded",
-                    "auth_error")
-
-
-def jev_block_reason(db) -> str | None:
-    """Report the last assessment error until later evidence of Jev recovery.
-
-    Only an assessment can raise the alert. A readable assessment found by
-    time therefore bounds the id scan, including any later QC recovery."""
-    from semantic_qc import JEV_REQUESTS_POSITIVE_SQL, KIND_JEV_HEALTH_RECOVERY
-
-    row = db.execute(
-        "SELECT CASE WHEN kind='semantic_assess' THEN json_extract(meta,'$.error_kind') END "
-        "FROM artifacts NOT INDEXED WHERE artifact_id>=("
-        "SELECT artifact_id FROM artifacts INDEXED BY idx_artifacts_kind_created "
-        "WHERE kind='semantic_assess' AND json_valid(meta) ORDER BY created_at DESC LIMIT 1) "
-        "AND kind IN ('semantic_assess','extract_qc',?) AND json_valid(meta) "
-        "AND (kind='semantic_assess' OR ((kind=? OR json_extract(meta,'$.qc')='done') "
-        f"AND {JEV_REQUESTS_POSITIVE_SQL})) ORDER BY artifact_id DESC LIMIT 1",
-        (KIND_JEV_HEALTH_RECOVERY, KIND_JEV_HEALTH_RECOVERY)).fetchone()
-    kind = row[0] if row else None
-    return kind if kind in _JEV_BLOCK_KINDS else None
-
-
-def _cloud_would_send(settings) -> bool:
-    """A sending mode with at least one route and one patient in scope."""
-    return (settings["mode"] in ("on", "shadow") and bool(settings["routes"])
-            and (settings["project_ids"] is None
-                 or bool(set(settings["project_ids"]) - set(settings["exclude_project_ids"]))))
-
-
-# external_transfer.status() without a record: the review allows every service
-_REVIEW_ALLOWS_ALL = {"state": "not_required", "auto_enable": True}
-
-
-def _jev_would_run(cfg) -> bool:
-    """Jev's settings as approval would apply them: a valid mode other than off with a patient in scope.
-
-    Only called while the review holds Jev, and a hold of an omitted mode
-    implies a present key, so the key counts as present."""
-    import semantic_policy
-    settings, errors = semantic_policy.semantic_config(
-        cfg, key_present=True, transfer_status=lambda: _REVIEW_ALLOWS_ALL)
-    return not errors and settings["mode"] != "off" and settings["project_ids"] != []
-
-
-def transfer_review_holds(cfg) -> list:
-    """Fixed reasons for external sends the facility review record withholds (external_transfer).
-
-    An unreadable record withholds every service, so it is one reason whatever
-    is configured. Otherwise a cloud provider or Jev that the recorded review
-    does not name is reported when its valid configuration would send with a
-    patient in scope once approved; without a record nothing is withheld. An
-    explicit mode is reported whether or not its key is present, while an
-    omitted mode is held only with a key. A missing key is not a reason here:
-    cloud_stop_reason and the Jev block reasons report it once the review
-    allows the send."""
-    import cloud_policy
-    import external_transfer
-    import semantic_policy
-    if external_transfer.status()["state"] == "unreadable":
-        return ["external_transfer_unreadable"]
-    if not cfg:
-        return []   # an unreadable config keeps every external route off
-    reasons = []
-    _, errors, held = cloud_policy.resolve_selection(cfg)
-    # an omitted mode is held only with a key, and an explicit mode ignores
-    # key_present, so this is the configuration as approval would apply it
-    if held and not errors and _cloud_would_send(cloud_policy.cloud_config(cfg, key_present=True)[0]):
-        reasons.append("cloud_llm_provider_not_approved")
-    if semantic_policy.runtime_review_held(cfg) and _jev_would_run(cfg):
-        reasons.append("semantic_jev_provider_not_approved")
-    return reasons
-
-
-def cloud_stop_reason(db, cfg) -> str | None:
-    """Observe a configured provider's durable stop without probing it or reading source bodies."""
-    from types import SimpleNamespace
-    import cloud_policy
-    # an unreadable config ({}) keeps the route off (cloud_inference.resolve_cloud_settings)
-    settings, errors = cloud_policy.resolve_settings(cfg) if cfg else cloud_policy.cloud_config({})
-    if errors or not _cloud_would_send(settings):
-        return None
-    key_present = bool(cloud_policy.provider_key(settings["provider"]))
-    reason = cloud_policy.global_block_reason(SimpleNamespace(db=db), model=settings["model"])
-    if reason == "paused":
-        # a human stop is intended; the stop a database restore left needs a human
-        return "restore_paused" if cloud_policy.restore_paused(db) else None
-    if not key_present:
-        return "no_api_key"
-    if reason is None:
-        return None
-    return reason if reason in ("auth_error", "payment_required", "pricing_unverified") else "circuit_open"
-
-
 def carried_since(key: str, active: bool, now: float) -> float | None:
     """Start of a condition observed on every health write since: the
     previous health block's mark while it held, else now; None when the
@@ -740,179 +342,9 @@ def watcher_health(data_dir: str, cfg, now: float) -> dict:
 
 def backlog_stalls(db, cfg, now: float, *, marks: dict | None = None,
                    observation: dict | None = None, checkpoint=None) -> list:
-    """Degraded reasons for work that silently stopped moving. Each
-    check is gated on its feature being enabled and needs BOTH old
-    waiting work and no completion inside the window, so a large but
-    draining backlog (or an idle system) never trips it.
-    - external sends the facility review withholds, and an unreadable
-      review record (transfer_review_holds): nothing else would say that
-      a configured provider or Jev is not being used.
-    - card_delivery_stalled: a queued render on the active interactive
-      transport not picked up for CARD_STALL_S (worker down/denied).
-    - local_llm_down: local-model work (semantic jobs or pending legacy
-      extraction) is due while the LLM lane's own health record says the
-      local LLM has been down for LOCAL_LLM_DOWN_S (deferred jobs never
-      fail, so nothing else would say so).
-    - semantic_backlog_stalled: semantic mode on, no semantic job done
-      for BACKLOG_STALL_S while due jobs existed throughout that window
-      (tracked across health writes, independent of updated_at: a
-      drainer that only defers keeps refreshing updated_at), or a due
-      pending job untouched for BACKLOG_STALL_S.
-    ``marks`` receives the episode start times carried in health.json.
-    - extract_backlog_stalled: legacy extraction admitting (fact_source
-      legacy), an eligible message without a v4 result stored
-      BACKLOG_STALL_S ago with no extract_llm artifact at all, and no
-      extract_llm artifact written since. Any attempt (errored, poison,
-      older body) counts as started, so permanent failures surfaced
-      elsewhere never pin this on."""
-    import notify_scope
-    import notify_spool
-    import semantic_policy
-    from mcs_queries import current_v4_id
-
-    def _phase(name):
-        # Phase transitions double as observation checkpoints: non-SQL work
-        # (file scans, worker diagnosis) never reaches the SQLite progress
-        # handler, so this is the only bound that can stop it.
-        if checkpoint is not None:
-            checkpoint()
-        if observation is not None:
-            observation["phase"] = name
-
-    reasons = []
-    _phase("cloud_policy")
-    cloud_reason = cloud_stop_reason(db, cfg)
-    if cloud_reason:
-        reasons.append(f"cloud_llm_{cloud_reason}")
-    _phase("transfer_review")
-    reasons.extend(transfer_review_holds(cfg))
-    if notify_scope.interactive_enabled(cfg):
-        import card_worker_status
-        transport = notify_scope.active_transport(cfg)
-        _phase("card_queue_oldest")
-        oldest = db.execute(
-            "SELECT MIN(created_at) FROM notification_renders "
-            "WHERE state='queued' AND transport=?",
-            (transport,)).fetchone()[0]
-        # Progress reads only matter once a queued render is old; a recent
-        # whole-render delivery already proves the transport is moving, so
-        # the per-part JOIN is skipped in that case.
-        if oldest is not None and now - oldest > CARD_STALL_S:
-            _phase("card_render_progress")
-            progress = db.execute(
-                "SELECT MAX(updated_at) FROM notification_renders "
-                "WHERE state='delivered' AND transport=?",
-                (transport,)).fetchone()[0]
-            if progress is not None and progress <= now and now - progress <= CARD_STALL_S:
-                latest_progress = progress
-            else:
-                _phase("card_part_progress")
-                part_progress = db.execute(
-                    "SELECT MAX(p.updated_at) FROM notification_render_parts p "
-                    "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
-                    "WHERE p.state='delivered' AND r.transport=?",
-                    (transport,)).fetchone()[0]
-                latest_progress = max((v for v in (progress, part_progress)
-                                       if v is not None and v <= now), default=None)
-            if latest_progress is None or now - latest_progress > CARD_STALL_S:
-                reasons.append("card_delivery_stalled")
-                worker = card_worker_status.diagnose(notify_spool.data_root(db), cfg)
-                if worker["state"] in ("unknown", "disabled"):
-                    reasons.append(worker["reason"])
-        _phase("card_worker_restart")
-        if ("worker_restart_required" not in reasons
-                and card_worker_status.restart_overdue(notify_spool.data_root(db), cfg, now)):
-            reasons.append("worker_restart_required")
-        _phase("card_restore_holds")
-        if db.execute("SELECT 1 FROM notification_restore_holds "
-                      "WHERE released_at IS NULL LIMIT 1").fetchone():
-            reasons.append("restore_delivery_held")
-    marks = {} if marks is None else marks
-    window = now - BACKLOG_STALL_S
-    scfg, errors = semantic_policy.runtime_config(cfg)
-
-    def llm_due() -> bool:
-        """Work that needs the local model is waiting: due semantic jobs
-        (a reader of their results enabled) or legacy extraction pending (fact_source not
-        canonical — the default semantic-off install has no fetch_jobs
-        for it). extract_qc is Jev-only and never counts. Evaluated
-        lazily: the legacy probe walks eligible messages."""
-        # due "now or within the slack": a deferring drainer keeps pushing
-        # next_try a minute ahead, which must still read as waiting work
-        _phase("llm_due_semantic")
-        if not errors and semantic_policy.primary_verdicts_consumed(scfg) and db.execute(
-                "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-                "AND state='pending' AND next_try<=? LIMIT 1",
-                (now + DUE_SLACK_S,)).fetchone() is not None:
-            return True
-        if errors or scfg["fact_source"] == "canonical":
-            return False
-        # extract_llm's own pending predicate, minus exhausted rows
-        import extract_llm
-        import upgrade_scope
-        _phase("llm_due_extract")
-        scope = upgrade_scope.resolve(cfg)
-        if scope.error:
-            raise ValueError("extract_upgrade_scope_unverified")
-        scope_sql = upgrade_scope.selection_sql(scope, "llm")
-        return db.execute(
-            f"SELECT 1 FROM messages m WHERE {extract_llm.pending_pred(db)} "
-            "AND COALESCE((SELECT MAX(COALESCE(json_extract(e.meta,"
-            f"'$.attempts'),0)) {extract_llm._ERROR_ROWS_SQL}), 0) < 5 "
-            + scope_sql + " LIMIT 1").fetchone() is not None
-
-    # the LLM lane's own health record (llm_health.json): None means
-    # unknown or healthy and never alerts
-    _phase("llm_lane_record")
-    try:
-        seconds = llm_availability.llm_down_for_s(db, now=now)
-    except Exception:
-        seconds = None
-    marks["llm_down_since"] = None   # kept in health.json for older readers
-    if (finite_number(seconds) and seconds >= LOCAL_LLM_DOWN_S
-            and llm_due()):
-        reasons.append("local_llm_down")
-    if errors:
-        return reasons   # reported as stage errors; admission is closed
-    _phase("jev_block")
-    blocked = jev_block_reason(db) if scfg["mode"] != "off" else None
-    if blocked:
-        # the cause is known and external — name it. A live drainer keeps
-        # touching due jobs while it waits, so the generic stall below
-        # still only fires when the drainer itself stopped.
-        reasons.append(f"semantic_jev_{blocked}")
-    # Semantic jobs nobody reads stay queued unrun: they are not a stalled backlog.
-    sem_on = semantic_policy.primary_verdicts_consumed(scfg)
-    _phase("semantic_backlog")
-    due = sem_on and db.execute(
-        "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-        "AND state='pending' AND next_try<=? LIMIT 1",
-        (now + DUE_SLACK_S,)).fetchone() is not None
-    due_since = carried_since("semantic_due_since", due, now)
-    marks["semantic_due_since"] = due_since
-    if due and not db.execute(
-            "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-            "AND state='done' AND updated_at>=? LIMIT 1",
-            (window,)).fetchone() and (
-            (due_since is not None and due_since < window)
-            or db.execute(
-                "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-                "AND state='pending' AND next_try<=? AND updated_at<? LIMIT 1",
-                (now, window)).fetchone()):
-        reasons.append("semantic_backlog_stalled")
-    if scfg["fact_source"] != "canonical":
-        _phase("extract_backlog")
-        newest = db.execute(
-            "SELECT created_at FROM artifacts WHERE kind='extract_llm' "
-            "ORDER BY artifact_id DESC LIMIT 1").fetchone()
-        if (newest is None or (newest[0] or 0) < window) and db.execute(
-                f"SELECT 1 FROM messages m WHERE {ELIGIBLE_MESSAGE} "
-                "AND m.first_seen < ? AND NOT EXISTS(SELECT 1 FROM artifacts a "
-                "  WHERE a.kind='extract_llm' AND a.message_id=m.message_id) "
-                f"AND {current_v4_id()} IS NULL LIMIT 1",
-                (window,)).fetchone():
-            reasons.append("extract_backlog_stalled")
-    return reasons
+    """backlog_health.backlog_stalls, carrying episode starts through the published health.json."""
+    return backlog_health.backlog_stalls(db, cfg, now, carried_since=carried_since, marks=marks,
+                                         observation=observation, checkpoint=checkpoint)
 
 
 def semantic_stall_detail(db, now: float, *, seconds=None) -> dict:
@@ -1087,13 +519,6 @@ _PATIENT_CONTEXT_COUNTS = ("published", "active_patients", "extraction_complete"
                            "focus_eligible", "focus_targets", "invalid_rows")
 
 
-def _observation_failure(exc) -> str:
-    """A read stopped by its bound is 'observation_limit'; any other failure is unavailable."""
-    limited = str(exc) == "observation_limit" or (
-        isinstance(exc, sqlite3.OperationalError) and "interrupt" in str(exc))
-    return "observation_limit" if limited else "observation_unavailable"
-
-
 def patient_context_health(db, checked_cfg, now, source, seconds=None) -> dict:
     """Counts only, never patients: context refresh lane outcomes, extraction-complete
     and patient-focus counts, stored published contexts. Counts are reused for
@@ -1233,34 +658,10 @@ def carried_measurement(current: dict, previous, now: float, *, max_age_s=CARD_S
             "age_s": round(now - observed, 1)}
 
 
-def build_health(db, result: dict, status: str,
-            run_id: int | None = None, *, cfg: dict | None = None,
-            deadline: float | None = None) -> dict:
-    """Per-subsystem machine-readable state: collection completeness,
-    notification completion, extract/QC backlog lag, and current
-    extraction-generation coverage. Observations expose only counts,
-    fixed reasons and timestamps. Notification freshness checks may read
-    bounded source rows; no source body is included in the report.
-    `run_id` binds this evidence to the source run that produced it.
-    `deadline` (monotonic, e.g. the watchdog's hard deadline) bounds every
-    observation together with the shared pool — past it each section must
-    report honest unknown, never keep reading while the process is killed."""
-    import extract_llm
+def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
+    """Cards, undelivered parts, the pending outbox and held sends, and the notify state they add up to."""
     import notify_scope
-    from mcs_queries import current_extract_pred, json_or_null
-    now = time.time()
-    # Every SQL read this build owns shares one window; a slow table spends
-    # the pool and later sections report honest 'unknown' instead of
-    # stalling the tick past the watchdog's patience. The caller's hard
-    # deadline caps the same window — a read started with ten seconds left
-    # never claims a fresh thirty.
-    observation_end = time.monotonic() + HEALTH_SQL_BUDGET_S
-    if deadline is not None:
-        observation_end = min(observation_end, deadline)
-
-    def remaining():
-        return max(0.0, observation_end - time.monotonic())
-
+    from mcs_queries import json_or_null
     notify_res = result.get("notify") or {}
     notify_state = ("incomplete"
                     if notify_res.get("failed") or notify_res.get("skipped")
@@ -1372,8 +773,20 @@ def build_health(db, result: dict, status: str,
                 seconds=remaining())
         except Exception:
             held_pins = {"count": None, "bytes": None}
+    if parts_incomplete or parts_unmeasured or cards_unknown:
+        notify_state = "incomplete"
+    return {"result": notify_res, "state": notify_state, "cards": cards_health,
+            "cards_unknown": cards_unknown, "incomplete_parts": incomplete_parts,
+            "active_part_rows": active_part_rows, "parts_unmeasured": parts_unmeasured,
+            "parts_incomplete": parts_incomplete, "part_holds": part_holds, "outbox": outbox,
+            "pending_unknown": pending_unknown, "held": held, "retired_held": retired_held,
+            "held_reasons": held_reasons, "held_pins": held_pins}
+
+
+def _queue_rows(db, remaining):
+    """Pending semantic and extract-QC job counts with their oldest creation; None when unread."""
     try:
-        _pending_rows = bounded_health_read(db, lambda _check: (
+        return bounded_health_read(db, lambda _check: (
             db.execute(
                 "SELECT COUNT(*) c, MIN(created_at) o FROM fetch_jobs "
                 "WHERE kind='semantic' AND state='pending'").fetchone(),
@@ -1382,9 +795,19 @@ def build_health(db, result: dict, status: str,
                 "WHERE kind='extract_qc' AND state='pending'").fetchone()),
             seconds=remaining())
     except Exception:
-        _pending_rows = None
-    semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
-    source = ledger_key(db)
+        return None
+
+
+def _queue_block(row, now: float) -> dict:
+    return ({"pending": row["c"], "oldest_age_s": round(now - row["o"], 1) if row["o"] else 0}
+            if row is not None else
+            {"pending": None, "oldest_age_s": None, "status": "unknown", "observed_at": now})
+
+
+def _coverage_section(db, now: float, source: str, remaining) -> dict:
+    """Current extraction-generation coverage, reused from the cache while it is still valid."""
+    import extract_llm
+    from mcs_queries import current_extract_pred, json_or_null
     coverage = cached_coverage(extract_llm.EXTRACT_VERSION, now, source)
     if coverage is None:
         try:
@@ -1420,7 +843,11 @@ def build_health(db, result: dict, status: str,
                 "poison_gated": poison,
                 "ratio": round(current / total, 4) if total else None,
                 "counted_at": now, "source": source, "status": "recorded"}
-    coll = collection(result)
+    return coverage
+
+
+def _intake_section(db, result: dict, coll: dict, source: str, remaining) -> tuple[str, bool]:
+    """Whether semantic intake left unstored work: (state, diagnostic unpersisted); marks collection incomplete."""
     try:
         unstored_state = 'present' if bounded_health_read(
             db, lambda _check: semantic_intake_hold.unstored_epoch(db),
@@ -1437,9 +864,11 @@ def build_health(db, result: dict, status: str,
         unstored_state = 'unverified'
     if unstored_state != 'none_observed':
         coll['collection'] = 'incomplete'
-    free_mb = attachment_free_mb()
-    if parts_incomplete or parts_unmeasured or cards_unknown:
-        notify_state = "incomplete"
+    return unstored_state, diagnostic_unpersisted
+
+
+def _attention_items(db, now: float, cards_health: dict, remaining) -> dict:
+    """Itemized attention: fresh job failures, due work never picked up, and old unsettled deliveries."""
     # Itemized attention separates synthetic job and delivery populations;
     # an aggregate status alone cannot identify which saved work needs review.
     # Three separate signals: fresh failures (24h), due-but-never-
@@ -1463,23 +892,25 @@ def build_health(db, result: dict, status: str,
                 "AND next_try<=? GROUP BY kind", (now,)).fetchall()),
             seconds=remaining())
     except Exception as exc:
-        attention = {"status": "unknown", "observed_at": now,
-                     "reason": _observation_failure(exc)}
-    else:
-        attention = {
-            "failed_jobs_24h": {r["kind"]: r["c"] for r in _failed_rows},
-            "failed_jobs_latest_at": max(
-                (r["u"] for r in _failed_rows if r["u"] is not None),
-                default=None),
-            "pending_unstarted": {
-                r["kind"]: {"count": r["c"],
-                            "oldest_age_s": round(now - r["o"], 1)}
-                for r in _unstarted_rows},
-            "delivery_unsettled": {
-                "attempts": cards_health["attempts_unsettled"],
-                "oldest_age_s": cards_health["oldest_unsettled_age_s"]},
-        }
-    checked = isinstance(cfg, dict) and cfg is not CONFIG_NOT_LOADED
+        return {"status": "unknown", "observed_at": now,
+                "reason": _observation_failure(exc)}
+    return {
+        "failed_jobs_24h": {r["kind"]: r["c"] for r in _failed_rows},
+        "failed_jobs_latest_at": max(
+            (r["u"] for r in _failed_rows if r["u"] is not None),
+            default=None),
+        "pending_unstarted": {
+            r["kind"]: {"count": r["c"],
+                        "oldest_age_s": round(now - r["o"], 1)}
+            for r in _unstarted_rows},
+        "delivery_unsettled": {
+            "attempts": cards_health["attempts_unsettled"],
+            "oldest_age_s": cards_health["oldest_unsettled_age_s"]},
+    }
+
+
+def _stall_marks(db, cfg, now: float, checked: bool, remaining) -> tuple[dict, list, dict]:
+    """Run the backlog stall checks within the shared window: (episode marks, reasons, check record)."""
     # an unchecked run (no config) carries the episode marks forward
     prev_marks = prev_health().get("stall_marks") if not checked else None
     stall_marks: dict = dict(prev_marks) if isinstance(prev_marks, dict) else {}
@@ -1509,24 +940,20 @@ def build_health(db, result: dict, status: str,
                        "observed_at": now, "observation": stall_observation}
         if not checked:
             stall_check["reason"] = "config_not_loaded"
-    errors = result.get("errors") or []
-    # A mid-tick mcs/ change is a deploy guard, not a fault: skipped
-    # stages rerun next tick on the new code. The run row keeps
-    # 'partial' + code_changed for audit, but it must not degrade
-    # health or fire a monitoring alert by itself.
-    from collection_diagnostics import classify
-    recorded_errors = [e for e in errors if e != "code_changed"]
-    real_errors = [e for e in recorded_errors if classify(e) not in ("deferred", "reevaluate")]
-    overall = ("failed" if status in ("failed", "session_expired")
-               else "degraded"
-               if (real_errors or coll["collection"] != "ok"
-                   or notify_state == "incomplete" or stalls)
-               else "ok")
+    return stall_marks, stalls, stall_check
+
+
+def _shadow_section(result: dict) -> dict:
     shadow = result.get("metadata_shadow") or {"mode": "off", "reason": "not_run"}
     shadow_health = {key: shadow[key] for key in (
         "mode", "reason", "due", "fetched", "published", "deferred", "budget_s", "elapsed_s",
         "interval_s", "backoff_s", "deferred_reasons") if key in shadow}
     shadow_health["error_count"] = len(shadow.get("errors") or [])
+    return shadow_health
+
+
+def _run_section(db, result: dict, status: str, now: float, remaining) -> dict:
+    """The run block: the producer's own record plus the latest interruption, deferred stages and stop point."""
     run = dict(result.get("run") or {})
     from operational_status import interrupted_runs
     try:
@@ -1549,6 +976,142 @@ def build_health(db, result: dict, status: str,
     stop = valid_stop(result.get("stop")) if status in ("failed", "session_expired") else None
     if stop is not None:
         run["stop"] = stop
+    return run
+
+
+def _backup_section(cfg, now: float) -> dict:
+    # no loaded config is no backup evidence — never report it 'disabled'
+    backup = (backup_health(cfg or {}, now) if cfg is not CONFIG_NOT_LOADED
+              else {"state": "unknown", "reasons": ["config_not_loaded"]})
+    try:
+        backup["local"] = local_backup.local_backup_status(now=now)
+    except Exception:
+        backup["local"] = {"state": "unknown", "newest_age_s": None,
+                           "observed_at": now}
+    return backup
+
+
+def _overall(status: str, *, real_errors: list, collection_ok: bool, notify_state: str,
+             stalls: list, degraded: bool) -> str:
+    """failed for a failed run; degraded for any real fault; ok only when nothing is wrong."""
+    overall = ("failed" if status in ("failed", "session_expired")
+               else "degraded"
+               if (real_errors or not collection_ok
+                   or notify_state == "incomplete" or stalls)
+               else "ok")
+    if degraded and overall == "ok":
+        overall = "degraded"
+    return overall
+
+
+def _last_ok_at(overall: str, now: float) -> float | None:
+    previous = prev_health()
+    last_ok_at = (now if overall == "ok" else previous.get(
+        "last_ok_at", previous.get("at") if previous.get("overall") == "ok" else None))
+    if (isinstance(last_ok_at, bool)
+            or not isinstance(last_ok_at, (int, float))
+            or not 0 <= last_ok_at < float("inf")):
+        last_ok_at = None
+    return last_ok_at
+
+
+def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, notify: dict,
+                   ocr: dict, stalls: list, *, run_overdue: bool, guard_violations: bool,
+                   backup_bad: bool, ocr_bad: bool, disk_low: bool, backup_deferred: bool,
+                   backup_local_overdue: bool, access_bad: bool) -> list:
+    """Fixed reason codes for every fault present, in their stable order, then the stall reasons."""
+    notify_res = notify["result"]
+    return [
+        code for code, present in (
+            ("run_failed", status == "failed"),
+            ("session_expired", status == "session_expired"),
+            ("stage_errors", bool(real_errors)),
+            ("code_changed", "code_changed" in errors),
+            ("run_deadline_exceeded", run_overdue),
+            ("ledger_relation_violations", guard_violations),
+            ("backup_not_verified", backup_bad),
+            (ocr.get("reason"), ocr_bad),
+            ("collection_incomplete", coll["collection"] != "ok"),
+            ("notification_failed", bool(notify_res.get("failed"))),
+            ("notification_deferred", bool(notify_res.get("skipped"))),
+            ("notification_parked", bool(notify_res.get("parked"))),
+            ("notification_held", bool(notify["held"])),
+            ("notification_pending", bool(notify["outbox"]["pending"])),
+            ("notification_pending_unavailable", notify["pending_unknown"]),
+            ("notification_parts_incomplete", notify["parts_incomplete"]),
+            ("notification_parts_unavailable", notify["parts_unmeasured"]),
+            ("notification_cards_unavailable", notify["cards_unknown"]),
+            ("disk_low", disk_low),
+            ("backup_deferred_deadline", backup_deferred),
+            ("backup_local_overdue", backup_local_overdue),
+            ("access_log_unwritable", access_bad),
+        ) if present] + stalls
+
+
+def _recovery_breakdown(db, incomplete_parts: dict, active_part_rows: list, cfg, now: float,
+                        remaining) -> None:
+    """Diagnostic only and last: it never takes time from the other sections."""
+    if incomplete_parts.get("status") == "stale_measurement":
+        carried = incomplete_parts.pop("recovery_breakdown", None)
+        if isinstance(carried, dict) and carried.get("status") in ("recorded", "partial", "stale_measurement"):
+            incomplete_parts["recovery_breakdown"] = {
+                **carried, "status": "stale_measurement",
+                "age_s": incomplete_parts.get("age_s")}
+    else:
+        incomplete_parts.pop("recovery_breakdown", None)
+        breakdown = incomplete_parts_breakdown_health(
+            db, incomplete_parts, active_part_rows, cfg, now, seconds=remaining())
+        if breakdown is not None:
+            incomplete_parts["recovery_breakdown"] = breakdown
+
+
+def build_health(db, result: dict, status: str,
+            run_id: int | None = None, *, cfg: dict | None = None,
+            deadline: float | None = None) -> dict:
+    """Per-subsystem machine-readable state: collection completeness,
+    notification completion, extract/QC backlog lag, and current
+    extraction-generation coverage. Observations expose only counts,
+    fixed reasons and timestamps. Notification freshness checks may read
+    bounded source rows; no source body is included in the report.
+    `run_id` binds this evidence to the source run that produced it.
+    `deadline` (monotonic, e.g. the watchdog's hard deadline) bounds every
+    observation together with the shared pool — past it each section must
+    report honest unknown, never keep reading while the process is killed."""
+    now = time.time()
+    # Every SQL read this build owns shares one window; a slow table spends
+    # the pool and later sections report honest 'unknown' instead of
+    # stalling the tick past the watchdog's patience. The caller's hard
+    # deadline caps the same window — a read started with ten seconds left
+    # never claims a fresh thirty.
+    observation_end = time.monotonic() + HEALTH_SQL_BUDGET_S
+    if deadline is not None:
+        observation_end = min(observation_end, deadline)
+
+    def remaining():
+        return max(0.0, observation_end - time.monotonic())
+
+    notify = _notification_section(db, result, cfg, now, remaining)
+    incomplete_parts = notify["incomplete_parts"]
+    queue_rows = _queue_rows(db, remaining)
+    semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
+    source = ledger_key(db)
+    coverage = _coverage_section(db, now, source, remaining)
+    coll = collection(result)
+    unstored_state, diagnostic_unpersisted = _intake_section(db, result, coll, source, remaining)
+    free_mb = attachment_free_mb()
+    attention = _attention_items(db, now, notify["cards"], remaining)
+    checked = isinstance(cfg, dict) and cfg is not CONFIG_NOT_LOADED
+    stall_marks, stalls, stall_check = _stall_marks(db, cfg, now, checked, remaining)
+    errors = result.get("errors") or []
+    # A mid-tick mcs/ change is a deploy guard, not a fault: skipped
+    # stages rerun next tick on the new code. The run row keeps
+    # 'partial' + code_changed for audit, but it must not degrade
+    # health or fire a monitoring alert by itself.
+    from collection_diagnostics import classify
+    recorded_errors = [e for e in errors if e != "code_changed"]
+    real_errors = [e for e in recorded_errors if classify(e) not in ("deferred", "reevaluate")]
+    shadow_health = _shadow_section(result)
+    run = _run_section(db, result, status, now, remaining)
     run_overdue = run.get("overshoot_s", 0) > 0
     from ledger_audit import guard_status
     try:
@@ -1560,17 +1123,10 @@ def build_health(db, result: dict, status: str,
     guard_violations = any(
         relation["existing_count"] or relation["shadow_count"]
         for relation in guards["relations"])
-    # no loaded config is no backup evidence — never report it 'disabled'
-    backup = (backup_health(cfg or {}, now) if cfg is not CONFIG_NOT_LOADED
-              else {"state": "unknown", "reasons": ["config_not_loaded"]})
-    try:
-        backup["local"] = local_backup.local_backup_status(now=now)
-    except Exception:
-        backup["local"] = {"state": "unknown", "newest_age_s": None,
-                           "observed_at": now}
+    backup = _backup_section(cfg, now)
     backup_bad = backup["state"] not in ("ok", "disabled")
     import notify_spool
-    ocr = attachment_ocr_health(notify_spool.data_root(db), cfg if checked else None, now)
+    ocr = ocr_health.attachment_ocr_health(notify_spool.data_root(db), cfg if checked else None, now)
     watch = watcher_health(notify_spool.data_root(db), cfg if checked else None, now)
     access = access_log_health(notify_spool.data_root(db))
     access_bad = access["state"] != "ok"
@@ -1587,41 +1143,16 @@ def build_health(db, result: dict, status: str,
     local_age = backup["local"].get("newest_age_s")
     backup_local_overdue = (not backup_deferred and finite_number(local_age)
                             and local_age > local_backup.BACKUP_OVERDUE_S)
-    if (run_overdue or guard_violations or backup_bad or ocr_bad
-            or backup_deferred or backup_local_overdue or access_bad) and overall == "ok":
-        overall = "degraded"
-    previous = prev_health()
-    last_ok_at = (now if overall == "ok" else previous.get(
-        "last_ok_at", previous.get("at") if previous.get("overall") == "ok" else None))
-    if (isinstance(last_ok_at, bool)
-            or not isinstance(last_ok_at, (int, float))
-            or not 0 <= last_ok_at < float("inf")):
-        last_ok_at = None
-    state_reasons = [
-        code for code, present in (
-            ("run_failed", status == "failed"),
-            ("session_expired", status == "session_expired"),
-            ("stage_errors", bool(real_errors)),
-            ("code_changed", "code_changed" in errors),
-            ("run_deadline_exceeded", run_overdue),
-            ("ledger_relation_violations", guard_violations),
-            ("backup_not_verified", backup_bad),
-            (ocr.get("reason"), ocr_bad),
-            ("collection_incomplete", coll["collection"] != "ok"),
-            ("notification_failed", bool(notify_res.get("failed"))),
-            ("notification_deferred", bool(notify_res.get("skipped"))),
-            ("notification_parked", bool(notify_res.get("parked"))),
-            ("notification_held", bool(held)),
-            ("notification_pending", bool(outbox["pending"])),
-            ("notification_pending_unavailable", pending_unknown),
-            ("notification_parts_incomplete", parts_incomplete),
-            ("notification_parts_unavailable", parts_unmeasured),
-            ("notification_cards_unavailable", cards_unknown),
-            ("disk_low", disk_low),
-            ("backup_deferred_deadline", backup_deferred),
-            ("backup_local_overdue", backup_local_overdue),
-            ("access_log_unwritable", access_bad),
-        ) if present] + stalls
+    overall = _overall(status, real_errors=real_errors, collection_ok=coll["collection"] == "ok",
+                       notify_state=notify["state"], stalls=stalls,
+                       degraded=bool(run_overdue or guard_violations or backup_bad or ocr_bad
+                                     or backup_deferred or backup_local_overdue or access_bad))
+    last_ok_at = _last_ok_at(overall, now)
+    state_reasons = _state_reasons(
+        status, errors, real_errors, coll, notify, ocr, stalls, run_overdue=run_overdue,
+        guard_violations=guard_violations, backup_bad=backup_bad, ocr_bad=ocr_bad,
+        disk_low=disk_low, backup_deferred=backup_deferred,
+        backup_local_overdue=backup_local_overdue, access_bad=access_bad)
     report = {
         "overall": overall, "run_status": status,
         "last_ok_at": last_ok_at,
@@ -1642,30 +1173,20 @@ def build_health(db, result: dict, status: str,
             db, recorded_errors, now, seconds=remaining()),
         "disk_free_mb": round(free_mb) if free_mb is not None else None,
         "disk_low": disk_low,
-        "notify": {"state": notify_state,
-                   **outbox,
-                   "held": held,
-                   "held_reasons": held_reasons,
-                   "retired_held": retired_held,
-                   "held_pinned_attachments": held_pins,
+        "notify": {"state": notify["state"],
+                   **notify["outbox"],
+                   "held": notify["held"],
+                   "held_reasons": notify["held_reasons"],
+                   "retired_held": notify["retired_held"],
+                   "held_pinned_attachments": notify["held_pins"],
                    "incomplete_parts": incomplete_parts,
-                   "part_holds": part_holds},
-        "semantic_jobs": {**({"pending": _pending_rows[0]["c"],
-                              "oldest_age_s": (round(now - _pending_rows[0]["o"], 1)
-                                               if _pending_rows[0]["o"] else 0)}
-                             if _pending_rows is not None else
-                             {"pending": None, "oldest_age_s": None,
-                              "status": "unknown", "observed_at": now}),
+                   "part_holds": notify["part_holds"]},
+        "semantic_jobs": {**_queue_block(queue_rows[0] if queue_rows is not None else None, now),
                           **semantic_detail},
-        "extract_qc_jobs": ({"pending": _pending_rows[1]["c"],
-                             "oldest_age_s": (round(now - _pending_rows[1]["o"], 1)
-                                              if _pending_rows[1]["o"] else 0)}
-                            if _pending_rows is not None else
-                            {"pending": None, "oldest_age_s": None,
-                             "status": "unknown", "observed_at": now}),
+        "extract_qc_jobs": _queue_block(queue_rows[1] if queue_rows is not None else None, now),
         # key kept for health.json consumers; the value is the current version
         "extract_v2_coverage": coverage,
-        "cards": cards_health,
+        "cards": notify["cards"],
         "metadata_shadow": shadow_health,
         "attention": attention,
         "patient_context": patient_context_health(
@@ -1678,19 +1199,7 @@ def build_health(db, result: dict, status: str,
         **early_warnings(db, result, free_mb),
         "errors": list(result.get("errors") or []),
     }
-    # Diagnostic only and last: it never takes time from the sections above.
-    if incomplete_parts.get("status") == "stale_measurement":
-        carried = incomplete_parts.pop("recovery_breakdown", None)
-        if isinstance(carried, dict) and carried.get("status") in ("recorded", "partial", "stale_measurement"):
-            incomplete_parts["recovery_breakdown"] = {
-                **carried, "status": "stale_measurement",
-                "age_s": incomplete_parts.get("age_s")}
-    else:
-        incomplete_parts.pop("recovery_breakdown", None)
-        breakdown = incomplete_parts_breakdown_health(
-            db, incomplete_parts, active_part_rows, cfg, now, seconds=remaining())
-        if breakdown is not None:
-            incomplete_parts["recovery_breakdown"] = breakdown
+    _recovery_breakdown(db, incomplete_parts, notify["active_part_rows"], cfg, now, remaining)
     return report
 
 

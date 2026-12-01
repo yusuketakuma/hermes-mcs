@@ -11,6 +11,7 @@ import pytest
 
 import extract_llm
 import health_report
+import backlog_health
 import llm_availability
 import mcs_setup
 import mcs_util
@@ -37,8 +38,8 @@ def _old(db, mid, pid):
 def down_lane(monkeypatch):
     monkeypatch.setattr(llm_availability, "llm_down_for_s", lambda *_a, **_k: 7200)
     monkeypatch.setattr(health_report, "prev_health", lambda: {})
-    monkeypatch.setattr(health_report, "cloud_stop_reason", lambda *_a: None)
-    monkeypatch.setattr(health_report, "transfer_review_holds", lambda *_a: [])
+    monkeypatch.setattr(backlog_health, "cloud_stop_reason", lambda *_a: None)
+    monkeypatch.setattr(backlog_health, "transfer_review_holds", lambda *_a: [])
 
 
 @pytest.mark.parametrize("scope,selected", [

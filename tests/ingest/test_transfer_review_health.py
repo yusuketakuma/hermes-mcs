@@ -6,6 +6,7 @@ import pytest
 import cloud_policy
 import external_transfer
 import health_report
+import backlog_health
 import health_alert_text
 import mcs_util
 from common_testkit import ledger_fixture
@@ -80,7 +81,7 @@ def test_an_explicit_route_without_a_key_is_still_reported(db, home, monkeypatch
     {}])   # an unreadable config keeps every route off
 def test_a_config_that_keeps_routes_off_raises_no_hold(db, home, cfg):
     external_transfer.require(home)
-    assert health_report.transfer_review_holds(cfg) == []
+    assert backlog_health.transfer_review_holds(cfg) == []
 
 
 @pytest.mark.parametrize("block", [

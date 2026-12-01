@@ -10,6 +10,7 @@ import pytest
 
 import attachment_ocr
 import health_report
+import ocr_health
 import health_alert_text
 import maintenance
 import notify_flush
@@ -171,7 +172,7 @@ def _healthy_ocr_status(data, **updates):
 
 
 def _ocr_health(tmp_path, cfg=OCR_CFG):
-    return health_report.attachment_ocr_health(str(tmp_path), cfg, time.time())
+    return ocr_health.attachment_ocr_health(str(tmp_path), cfg, time.time())
 
 
 def _complete_record(db, path):
@@ -239,7 +240,7 @@ def test_disabled_or_invalid_ocr_settings_never_read_the_ledger(tmp_path, monkey
     def forbidden(*args, **kwargs):
         raise AssertionError("retained originals were read without valid enabled OCR")
 
-    monkeypatch.setattr(health_report, "_ocr_ledger_snapshot", forbidden)
+    monkeypatch.setattr(ocr_health, "_ocr_ledger_snapshot", forbidden)
     assert "retained_originals" not in _ocr_health(tmp_path, cfg)
     db.close()
 

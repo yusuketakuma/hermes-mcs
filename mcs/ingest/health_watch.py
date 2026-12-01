@@ -561,7 +561,7 @@ def _apply_collection_lock(obs: dict, home: str, now: float) -> None:
 
 def _apply_attachment_ocr(obs: dict, home: str, now: float, cfg: dict) -> None:
     """Replace recorded OCR evidence with its own current bounded observation."""
-    from health_report import attachment_ocr_health
+    from ocr_health import attachment_ocr_health
     detail = attachment_ocr_health(os.path.join(home, "data"), cfg, now)
     obs["attachment_ocr"] = detail
     old = obs.get("state_reasons")
