@@ -6,7 +6,7 @@ import time
 import pytest
 
 import inference_version
-import maintenance
+import history_retention
 import semantic_audit
 import semantic_jev
 import semantic_runtime as runtime
@@ -239,7 +239,7 @@ def test_invalid_limit_survives_cleanup_and_clears_only_with_answer(tmp_path):
                 None if attempt == 0 else "patient_summary_invalid_exhausted")
         db.db.execute("UPDATE artifacts SET created_at=? WHERE kind='semantic_usage'", (time.time() - 9 * 86400,))
         db.db.commit()
-        maintenance.prune_history(db.db)
+        history_retention.prune_history(db.db)
         assert db.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_usage'").fetchone()[0] == 2
         assert runtime.patient_summary_request_problem(db.db, 1, IDENTITY, [FACT0]) == "patient_summary_invalid_exhausted"
         with pytest.raises(semantic_jev.JevError) as error:
@@ -248,7 +248,7 @@ def test_invalid_limit_survives_cleanup_and_clears_only_with_answer(tmp_path):
         db.db.execute("BEGIN IMMEDIATE")
         save_answer(db)
         db.db.commit()
-        maintenance.prune_history(db.db)
+        history_retention.prune_history(db.db)
         assert db.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_usage'").fetchone()[0] == 0
         assert runtime.patient_summary_request_problem(db.db, 1, IDENTITY, [FACT0]) is None
     finally:
@@ -348,14 +348,14 @@ def test_source_invalid_attempts_and_unknown_survive_cleanup(tmp_path):
         unknown = reserve_source(db, source_identity, wire, ("q1",))
         db.db.execute("UPDATE artifacts SET created_at=? WHERE kind='semantic_usage'", (time.time() - 9 * 86400,))
         db.db.commit()
-        maintenance.prune_history(db.db)
+        history_retention.prune_history(db.db)
         assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='semantic_usage'").fetchone()[0] == 3
         assert runtime.patient_summary_request_problem(db.db, 1, source_identity, [FACT1], purpose="source") == "patient_summary_request_unknown"
         db.db.execute("BEGIN IMMEDIATE")
         # An unbound answer is not proof that either spent invalid request received it.
         save_answer(db, value={"choice": "complete", "confidence": 0.9}, purpose="source")
         db.db.commit()
-        maintenance.prune_history(db.db)
+        history_retention.prune_history(db.db)
         assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE artifact_id=?", (unknown.artifact_id,)).fetchone()[0] == 1
         assert runtime.patient_summary_request_problem(db.db, 1, source_identity, [FACT0], purpose="source") == "patient_summary_request_unknown"
     finally:
@@ -377,7 +377,7 @@ def test_corrupt_other_purpose_receipt_is_neither_ignored_nor_pruned(tmp_path, p
         db.db.commit()
         identity = source_identity if purpose == "source" else IDENTITY
         assert runtime.patient_summary_request_problem(db.db, 1, identity, [FACT0], purpose=purpose) == "patient_summary_request_unknown"
-        maintenance.prune_history(db.db)
+        history_retention.prune_history(db.db)
         assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE artifact_id=?", (ticket.artifact_id,)).fetchone()[0] == 1
     finally:
         db.close()

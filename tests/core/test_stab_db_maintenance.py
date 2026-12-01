@@ -20,6 +20,7 @@ import ledger
 import snapshots
 import local_backup
 import maintenance
+import history_retention
 from extract_testkit import _ledger, _message
 
 DAY = 86400
@@ -607,7 +608,7 @@ def test_prune_history_keeps_references_and_audit_rows(tmp_path):
     db.db.commit()
     revisions = db.db.execute("SELECT COUNT(*) FROM message_revisions").fetchone()[0]
     with closing(sqlite3.connect(tmp_path / "ledger.db")) as con:
-        out = maintenance.prune_history(con, now)
+        out = history_retention.prune_history(con, now)
     assert out == {"runs": 2, "read_marks": 1, "alerts": 1,
                    "unsent_renders": 0, "view_manifests": 0,
                    "drain_runs": 1, "usage_receipts": 1, "cloud_usage_receipts": 1}
