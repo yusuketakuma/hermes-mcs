@@ -31,7 +31,7 @@ def test_compact_icons_keep_alt_text_and_do_not_claim_running():
     images = [e for e in block["elements"] if e["type"] == "image"]
     assert [e["image_url"] for e in images] == [row[2] for row in _PROVIDERS if row[0] in ("openai", "jev")]
     assert [e["alt_text"] for e in images] == ["OpenAI 実行済み", "Jev 処理待ち"]
-    assert [e["text"] for e in block["elements"] if e["type"] == "plain_text"] == ["1投稿 · ◐ 未完了", "✓", "…"]
+    assert [e["text"] for e in block["elements"] if e["type"] == "plain_text"] == ["1投稿 · ◐ 未完了", "✓", "⏳"]
 
 
 def test_compact_text_and_discord_share_status_without_mutating_legacy_spec():
@@ -48,7 +48,7 @@ def test_compact_text_and_discord_share_status_without_mutating_legacy_spec():
                       + processing_route.provider_text(states, visible, ["openai", "jev"])}
     parts = {"containers": [header], "footer": [], "processing_display_version": 1}
     before = copy.deepcopy(parts)
-    expected = "1投稿 · ◐ 未完了 · OpenAI ✓  Jev …"
+    expected = "1投稿 · ◐ 未完了 · OpenAI ✓  Jev ⏳"
     assert notify_render.display_text(parts) == expected
     assert _zones({"kind": "thread", "parts": parts}, str)[0] == [[expected]]
     assert parts == before
@@ -80,10 +80,10 @@ def test_aggregate_used_is_not_shown_as_completed():
     visible = ["openai", "jev", "local"]
     header = {"provider_states": states, "visible_providers": visible, "provider_sequence": None,
               "text": "解析完了 · 採用結果の処理順: 不明 · " + processing_route.provider_text(states, visible)}
-    assert "OpenAI ●" in processing_route.compact_header(header)
+    assert "OpenAI ◐" in processing_route.compact_header(header)
     block = _provider_context(states, "✓ 完了", visible, compact=True)
     marks = [element["text"] for element in block["elements"] if element["type"] == "plain_text"]
-    assert marks == ["✓ 完了", "●", "●"]
+    assert marks == ["✓ 完了", "◐", "◐"]
 
 
 def test_v3_header_shows_jev_logo_and_frozen_context_as_text():
@@ -110,11 +110,11 @@ def test_v3_header_keeps_frozen_percent_hold_and_filters_states():
                 "source_sig": "a" * 64, "observed_at": 1.0}
     parts = _v3_parts(states, progress, "解析中 · 👤 45% 保留 · Jev 要確認 · 💻 不明")
     elements = render_parts(parts, card_kind="thread")[0]["elements"]
-    assert elements[0]["text"] == "◐ 未完了 · 👤 45% 保留"
+    assert elements[0]["text"] == "◐ 未完了 · 👤 45% ⏸"
     images = [e for e in elements if e["type"] == "image"]
     assert [e["image_url"] for e in images] == [_JEV_URL]
     assert images[0]["alt_text"] == "Jev 要確認"
-    assert [e["text"] for e in elements if e["type"] == "plain_text"] == ["◐ 未完了 · 👤 45% 保留", "!"]
+    assert [e["text"] for e in elements if e["type"] == "plain_text"] == ["◐ 未完了 · 👤 45% ⏸", "⚠"]
 
 
 def test_v3_header_matches_text_compact_header_except_the_jev_name():
@@ -172,7 +172,7 @@ def test_discord_header_shows_jev_thumbnail_and_keeps_text(monkeypatch):
     assert thumb.media == _JEV_URL and thumb.description == "Jev 実行済み"
     texts = [item.content for child in children
              for item in (child, *getattr(child, "children", ())) if hasattr(item, "content")]
-    assert "◐ 未完了 · 👤 45% 保留 · Jev ✓  💻 ✓" in texts
+    assert "◐ 未完了 · 👤 45% ⏸ · Jev ✓  💻 ✓" in texts
     assert spec == before
 
 
@@ -205,14 +205,14 @@ def test_discord_body_matching_header_text_stays_plain(monkeypatch):
                 "source_sig": "a" * 64, "observed_at": 1.0}
     spec = _discord_header_spec(states, progress, "解析中 · 👤 45% 保留 · Jev 実行済み · 💻 実行済み")
     spec["parts"]["containers"].append(
-        {"type": "text", "text": "◐ 未完了 · 👤 45% 保留 · Jev ✓  💻 ✓"})
+        {"type": "text", "text": "◐ 未完了 · 👤 45% ⏸ · Jev ✓  💻 ✓"})
     children = _discord_children(cards.build_view(spec))
     thumbs = [c for c in children
               if isinstance(getattr(c, "accessory", None), fake.ui.Thumbnail)]
     assert len(thumbs) == 1
     texts = [item.content for child in children
              for item in (child, *getattr(child, "children", ())) if hasattr(item, "content")]
-    assert texts.count("◐ 未完了 · 👤 45% 保留 · Jev ✓  💻 ✓") == 2
+    assert texts.count("◐ 未完了 · 👤 45% ⏸ · Jev ✓  💻 ✓") == 2
 
 
 def test_discord_header_falls_back_to_text_without_thumbnail_support(monkeypatch):

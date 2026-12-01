@@ -382,10 +382,20 @@ def _frozen_context_progress(db, card, cfg, now, *, refresh=False):
     if not refresh:
         return value if rows and meta == identity else unknown
     # A render is already being rebuilt for an independent reason. Refresh the
-    # observation then; progress alone still never queues a render.
+    # observation then; progress alone still never queues a render. Preserve the
+    # prior observation timestamp when the visible proof is unchanged: an
+    # invisible timestamp must not make a stamp-only LINE WORKS render look new.
     value = {**patient_context_progress.read(db, card['project_id'], cfg), 'observed_at': now}
     if not processing_route.valid_context_progress(value):
         raise ValueError('context_progress_invalid')
+    if rows and meta == identity:
+        try:
+            prior = strict_json(rows[0]['content'])
+        except (ValueError, TypeError, RecursionError):
+            prior = None
+        visible_keys = ('percent', 'stage', 'held', 'reason')
+        if isinstance(prior, dict) and processing_route.valid_context_progress(prior)                 and all(prior.get(key) == value.get(key) for key in visible_keys):
+            return prior
     content = json.dumps(value, ensure_ascii=False)
     meta = json.dumps(identity)
     if rows:

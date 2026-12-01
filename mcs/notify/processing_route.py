@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 
 import mcs_util
@@ -12,9 +13,18 @@ from mcs_util import payload_hash, strict_json
 PROVIDERS = (*provider_registry.CLOUD_PROVIDERS, "jev", "local")
 PROVIDER_NAMES = {**{name: provider_registry.display_name(name) for name in provider_registry.CLOUD_PROVIDERS},
                   "jev": "Jev", "local": "💻"}
-COMPACT_MARKS = {"done": "✓", "partial": "◐", "used": "●", "pending": "…", "failed": "!",
-                 "incomplete": "…", "attention": "!", "unverified": "?"}
-COMPACT_STATUS_LABELS = {"解析未完了・要確認": "! 要確認", "状況不明": "? 状況未取得",
+# Shared display categories across provider, post and patient-context indicators:
+# completed, partially/incompletely processed, waiting, paused, attention and unknown.
+STATUS_ICONS = {"complete": "✓", "partial": "◐", "waiting": "⏳", "paused": "⏸",
+                "attention": "⚠", "unknown": "?"}
+COMPACT_MARKS = {"done": STATUS_ICONS["complete"], "partial": STATUS_ICONS["partial"],
+                 "used": STATUS_ICONS["partial"], "pending": STATUS_ICONS["waiting"],
+                 "failed": STATUS_ICONS["attention"], "incomplete": STATUS_ICONS["partial"],
+                 "attention": STATUS_ICONS["attention"], "unverified": STATUS_ICONS["unknown"]}
+CONTEXT_REASON_ICONS = {"paused": STATUS_ICONS["paused"], "cloud": STATUS_ICONS["waiting"],
+                        "quality": STATUS_ICONS["attention"], "failure": STATUS_ICONS["attention"],
+                        "wait": STATUS_ICONS["waiting"]}
+COMPACT_STATUS_LABELS = {"解析未完了・要確認": "⚠ 要確認", "状況不明": "? 状況未取得",
                          "解析中": "◐ 未完了", "結果を準備中": "◐ 未完了", "解析完了": "✓ 完了"}
 STATE_LABELS = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
                 "pending": "処理待ち", "failed": "失敗", "unknown": "不明", "used": "使用あり",
@@ -350,6 +360,7 @@ def compact_header_parts(header, quiet=False):
     fallback = provider_text(states, visible, sequence)
     text = header["text"][:-len(fallback)].removesuffix(" · ")
     if 'context_progress' in header:
+        text = re.sub(r'(👤 (?:[0-9]+%|—)) 保留', r'\1 ' + STATUS_ICONS['paused'], text)
         # The frozen context value remains text on every transport.
         ordered = [key for key in visible if key in ('jev', 'local')]
     else:
@@ -403,8 +414,7 @@ def context_progress_text(value):
     if value['stage'] == 'inactive':
         return ''
     percent = '—' if value['percent'] is None else str(value['percent']) + '%'
-    icons = {'paused': '⏸', 'cloud': '☁', 'quality': '⚠', 'failure': '⚠', 'wait': '⏳'}
-    reason = icons.get(value.get('reason'))
+    reason = CONTEXT_REASON_ICONS.get(value.get('reason'))
     if reason is None and value['held']:
-        reason = '⏸'
+        reason = STATUS_ICONS['paused']
     return '👤 ' + percent + (' ' + reason if reason else '')

@@ -212,7 +212,7 @@ class Screen:
         Owner decision 2026-11-16 (processing_route.compact_header_parts):
         without a problem the row is omitted, or shows ◐ alone while processing."""
         labels = {"processing": "◐ 未完了", "preparing": "◐ 未完了", "complete": "✓ 完了",
-                  "attention": "! 要確認", "unknown": "? 状況未取得"}
+                  "attention": "⚠ 要確認", "unknown": "? 状況未取得"}
         status = self.processing[post]
         if status == "complete":
             return y + 5

@@ -43,9 +43,9 @@ def _progress(percent=73, stage="sources", held=False):
     (_header("processing", progress=_progress(5, "local")), "09-24〜 · 2投稿 · ◐ 未完了"),
     (_header("preparing"), "09-24〜 · 2投稿 · ◐ 未完了"),
     # a problem keeps the whole compact header
-    (_header("attention"), "09-24〜 · 2投稿 · ! 要確認 · Jev ✓  💻 ✓"),
+    (_header("attention"), "09-24〜 · 2投稿 · ⚠ 要確認 · Jev ✓  💻 ✓"),
     (_header("unknown"), "09-24〜 · 2投稿 · ? 状況未取得 · Jev ✓  💻 ✓"),
-    (_header("complete", {**DONE, "jev": "attention"}), "09-24〜 · 2投稿 · ✓ 完了 · Jev !  💻 ✓"),
+    (_header("complete", {**DONE, "jev": "attention"}), "09-24〜 · 2投稿 · ✓ 完了 · Jev ⚠  💻 ✓"),
     (_header("complete", progress=_progress(45, held=True)),
      "09-24〜 · 2投稿 · ✓ 完了 · 👤 45% ⏸ · Jev ✓  💻 ✓"),
     (_header("complete", progress=_progress(None, "unknown")),
@@ -137,4 +137,4 @@ def test_context_wait_reason_keeps_quiet_header_visible():
     progress = _progress(45)
     progress['reason'] = 'cloud'
     header = _header('complete', progress=progress)
-    assert '👤 45% ☁' in processing_route.compact_header(header, quiet=True)
+    assert '👤 45% ⏳' in processing_route.compact_header(header, quiet=True)
