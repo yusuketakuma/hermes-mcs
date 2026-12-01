@@ -282,7 +282,9 @@ def test_source_stamp_is_taken_before_the_tick_loads_other_modules():
     stamp = source.index("_CODE_STAMP = writer_lock.code_stamp_checked()")
     first_project_import = min(source.index(line) for line in (
         "\nimport run_derive", "\nimport semantic_drain", "\nfrom mcs_adapter import",
-        "\nfrom ledger import", "\nimport job_ops", "\nimport collection_stages"))
+        "\nfrom ledger import", "\nimport job_ops", "\nimport collection_stages",
+        "\nimport command_drain", "\nimport run_command_modes", "\nimport run_snapshot_gate",
+        "\nimport session_recovery", "\nfrom run_stage_budget import"))
     assert stamp < first_project_import
 
 

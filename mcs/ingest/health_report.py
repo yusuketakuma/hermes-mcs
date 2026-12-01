@@ -804,11 +804,10 @@ def _queue_block(row, now: float) -> dict:
             {"pending": None, "oldest_age_s": None, "status": "unknown", "observed_at": now})
 
 
-def _coverage_section(db, now: float, source: str, remaining) -> dict:
+def _coverage_section(db, now: float, source: str, extract_version: int, remaining) -> dict:
     """Current extraction-generation coverage, reused from the cache while it is still valid."""
-    import extract_llm
     from mcs_queries import current_extract_pred, json_or_null
-    coverage = cached_coverage(extract_llm.EXTRACT_VERSION, now, source)
+    coverage = cached_coverage(extract_version, now, source)
     if coverage is None:
         try:
             # join from the rare artifact side: an EXISTS per eligible
@@ -828,17 +827,17 @@ def _coverage_section(db, now: float, source: str, remaining) -> dict:
                     WHERE a.kind='extract_llm' AND {ELIGIBLE_MESSAGE}
                       {current_extract_pred('a', 'm')}
                       AND json_extract({json_or_null('a.meta')},'$.extract_version')=?
-                """, (extract_llm.EXTRACT_VERSION,)).fetchone()[0]),
+                """, (extract_version,)).fetchone()[0]),
                 seconds=remaining())
         except Exception as exc:
             coverage = {
-                "extract_version": extract_llm.EXTRACT_VERSION,
+                "extract_version": extract_version,
                 "current": None, "eligible": None, "poison_gated": None,
                 "ratio": None, "counted_at": None, "source": source,
                 "status": "unknown", "reason": _observation_failure(exc)}
         else:
             coverage = {
-                "extract_version": extract_llm.EXTRACT_VERSION,
+                "extract_version": extract_version,
                 "current": current, "eligible": total,
                 "poison_gated": poison,
                 "ratio": round(current / total, 4) if total else None,
@@ -1077,6 +1076,9 @@ def build_health(db, result: dict, status: str,
     `deadline` (monotonic, e.g. the watchdog's hard deadline) bounds every
     observation together with the shared pool — past it each section must
     report honest unknown, never keep reading while the process is killed."""
+    import extract_llm
+
+    extract_version = extract_llm.EXTRACT_VERSION
     now = time.time()
     # Every SQL read this build owns shares one window; a slow table spends
     # the pool and later sections report honest 'unknown' instead of
@@ -1095,7 +1097,7 @@ def build_health(db, result: dict, status: str,
     queue_rows = _queue_rows(db, remaining)
     semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
     source = ledger_key(db)
-    coverage = _coverage_section(db, now, source, remaining)
+    coverage = _coverage_section(db, now, source, extract_version, remaining)
     coll = collection(result)
     unstored_state, diagnostic_unpersisted = _intake_section(db, result, coll, source, remaining)
     free_mb = attachment_free_mb()
