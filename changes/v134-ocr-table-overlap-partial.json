@@ -6,14 +6,13 @@
   "details": [
     "整理しても重なりが残る表は、その表のセルの文字を1つも記録せず、ページごとの tables_unrecovered に数える。同じページの段落・図・他の表と他のページは、その表がない場合と同じ文字になる。表の扱いは attachment_ocr._unrecovered_table_text の1か所で決める。",
     "異なる文字のセルを統合しない規則、セル数・出力の上限、セル形式の検証（output_schema）、処理契約（RUNTIME_CONTRACT）は変えていない。既存の完了・文字なしの結果はそのまま使う。",
-    "文字なしの資料でも件数を表示する。通知の要約と原文表示、ローカルワークスペースの添付詳細と投稿の添付表示、患者コンテキストの添付状況、紹介状の状況、添付の解析ページ一覧に件数を出す。",
+    "文字なしの資料でも件数を表示する。通知の要約と原文表示、ローカルワークスペースの添付詳細と投稿の添付表示、紹介状の状況、添付の解析ページ一覧に件数を出す。",
     "output_schema_table_overlap の失敗は新しく記録されない。既存の記録は原本が残っていれば次の実行で読み直し、読み直しを待つ間は原本を保持期間で削除しない。読み直し後に別の理由で失敗した場合は、通常の3回までの試行と日次の再処理に従う。",
     "読み直しまでは、除外設定（reject_uncertain）・運用受付・監視の集計は従来どおり既存の記録に働く。原本が削除済みでこの失敗が最新の記録は、未完了ではなく original_pruned として確定する。"
   ],
   "refs": [
     "mcs/extract/attachment_ocr.py",
     "mcs/core/maintenance.py",
-    "mcs/core/mcs_queries.py",
     "mcs/notify/notify_render.py",
     "mcs/notify/notify_views.py",
     "mcs/patients/attachment_report_reader.py",
