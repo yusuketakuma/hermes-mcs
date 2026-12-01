@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 
 import upgrade_scope
-from ledger import JOB_REASON_CODES, LedgerReader
+from ledger import LedgerReader
+from ledger_jobs import JOB_REASON_CODES
 from ledger_audit import AuditReport, audit_db
 from mcs_queries import REPLY_GAP
 from mcs_util import (canonical, payload_hash as canonical_digest, reject_constant,
