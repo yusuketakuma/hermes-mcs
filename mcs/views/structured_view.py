@@ -723,14 +723,31 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         import post_summary
         # Urgency is outside the grouped clinical detail frame.  Detail lines
         # the IR cannot represent yet keep the whole post on the legacy path.
-        head_lines = {line for rank, line in head if rank <= 1}
-        preserved = [line for line in lines
-                     if line in head_lines or line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
+        free_text = [line for rank, line in head if rank == 1]
+        urgent = [line for line in lines
+                  if line not in free_text and line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
         frame = post_summary.build_post_summary(db, mid, legacy_lines=lines)
+        unsupported = unsupported or any(
+            group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
+            for group in frame.groups)
         grouped_lines = post_summary.render_post_summary(frame, max_chars=1000)
         if not unsupported and grouped_lines != lines:
-            lines = preserved + grouped_lines
+            if any(line.startswith('薬剤:') for line in grouped_lines):
+                detail_lines = []
+                for line in grouped_lines:
+                    detail_lines.append(line)
+                    if line.startswith('薬剤:'):
+                        detail_lines.extend(free_text)
+            elif any(line.startswith('依頼・指示:') for line in grouped_lines):
+                detail_lines = []
+                for line in grouped_lines:
+                    detail_lines.append(line)
+                    if line.startswith('依頼・指示:'):
+                        detail_lines.extend(free_text)
+            else:
+                detail_lines = free_text + grouped_lines
+            lines = urgent + detail_lines
     return lines, details
 
 
