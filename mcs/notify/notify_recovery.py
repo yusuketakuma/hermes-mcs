@@ -23,8 +23,8 @@ from notify_scope import (card_projects, card_row, render_row, stored_scope,
                           RESTORE_UNRESOLVABLE_PART_REASONS)
 
 _RESOLVE_RESULTS = ("mark_not_sent", "mark_delivered")
-_PREFLIGHT_PROOF = "local_preflight_rejected"
-_PREFLIGHT_ERRORS = ("edit_target_unverified", "edit_history_unverified")
+PREFLIGHT_PROOF = "local_preflight_rejected"
+PREFLIGHT_ERRORS = ("edit_target_unverified", "edit_history_unverified")
 _DEPENDENCY_PROOF = "dependency_rejected"
 _DEPENDENCY_ERROR = "stage_receipt_missing"
 
@@ -33,7 +33,7 @@ _DEPENDENCY_ERROR = "stage_receipt_missing"
 _LINEWORKS_ABSENT_LIMIT = "操作者の申告。未送信の確定ではなく、重複送信のリスクが残ります。"
 
 
-def _latest_delivery_id(db, card_id):
+def latest_delivery_id(db, card_id):
     """Row of the card's newest render (``delivery_id``), or None."""
     return db.execute("SELECT delivery_id FROM notification_renders WHERE card_id=? "
                       "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
@@ -478,13 +478,13 @@ def card_part_resolve_plan(ledger, delivery_id, part_id, *, include_related=Fals
     if include_related:
         if render["transport"] != "slack" or render["op"] != "update" or render["card_id"] is None:
             return {"error": "related_parts_unresolvable"}
-        latest = _latest_delivery_id(db, render["card_id"])
+        latest = latest_delivery_id(db, render["card_id"])
         if latest["delivery_id"] != delivery_id:
             return {"error": "related_parts_unresolvable"}
         related = []
         for row in _preflight_unsettled_parts(db, render["card_id"]):
             if (row["delivery_id"] != delivery_id or row["state"] != "unknown"
-                    or row["kind"] != "attachment_part" or row["error_code"] not in _PREFLIGHT_ERRORS):
+                    or row["kind"] != "attachment_part" or row["error_code"] not in PREFLIGHT_ERRORS):
                 return {"error": "related_parts_unresolvable"}
             other = card_part_resolve_plan(db, delivery_id, row["part_id"])
             if "error" in other:
@@ -502,7 +502,7 @@ def card_part_resolve_plan(ledger, delivery_id, part_id, *, include_related=Fals
 UNKNOWN_ATTEMPT_BEYOND_HORIZON = "unknown_attempt:beyond_horizon"
 PART_HOLD_REASONS = ("part_budget_exceeded", "thread_cleanup_budget_exceeded",
                      "blank_part_unrepresentable", "attachment_upload_identity_unverified", "card_revoked",
-                     *_PREFLIGHT_ERRORS, _DEPENDENCY_ERROR,
+                     *PREFLIGHT_ERRORS, _DEPENDENCY_ERROR,
                      "timeouterror", "connectionerror", "worker_crash", "journal_incomplete",
                      "edit_reference_missing", "edit_file_size_mismatch", "edit_file_unverified",
                      "file_target_unverified", "part_owner_ambiguous", "msg_too_long",
@@ -532,7 +532,7 @@ def fixed_error_code(error_code) -> str:
 
 def preflight_proof_applies(transport, kind, error_code) -> bool:
     """True when a Slack attachment edit pre-check refusal may name local_preflight_rejected."""
-    return transport == "slack" and kind == "attachment_part" and error_code in _PREFLIGHT_ERRORS
+    return transport == "slack" and kind == "attachment_part" and error_code in PREFLIGHT_ERRORS
 
 
 def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
@@ -548,8 +548,8 @@ def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
     if transport == "lineworks":
         not_sent["remote_absent_requires_duplicate_risk_accepted"] = not card
         not_sent["remote_absence_is_not_delivery_proof"] = True
-    if not card and transport == "slack" and code in _PREFLIGHT_ERRORS:
-        not_sent["conditional_proof"] = _PREFLIGHT_PROOF
+    if not card and transport == "slack" and code in PREFLIGHT_ERRORS:
+        not_sent["conditional_proof"] = PREFLIGHT_PROOF
         not_sent["conditional_proof_requires_current_sealed_preflight"] = True
     if kind == "file_group" and transport == "slack" and code == _DEPENDENCY_ERROR:
         not_sent["proof_any_of"] = [_DEPENDENCY_PROOF]
@@ -601,8 +601,8 @@ def part_hold_report(ledger) -> dict:
         "SELECT COALESCE(SUM(spec_json IS NOT NULL),0), COALESCE(SUM(spec_published=1),0), "
         "COALESCE(SUM(EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id "
         "AND r.transport='slack' AND p.kind='attachment_part' AND p.state='unknown' "
-        f"AND p.error_code IN ({','.join('?' * len(_PREFLIGHT_ERRORS))}))),0) "
-        "FROM notification_renders r", _PREFLIGHT_ERRORS).fetchone()
+        f"AND p.error_code IN ({','.join('?' * len(PREFLIGHT_ERRORS))}))),0) "
+        "FROM notification_renders r", PREFLIGHT_ERRORS).fetchone()
     return {"parts": by_state, "resolvable": resolvable,
             "specs": {"stored_json": spec[0], "published_files": spec[1],
                       "kept_for_edit_check": spec[2]}}
@@ -751,7 +751,7 @@ def card_part_check(ledger, data_dir, delivery_id, part_id) -> dict:
     else:
         proofs = list(_CARD_PART_CHECK_PROOFS)
         if part is not None and preflight_proof_applies(plan["transport"], part["kind"], part["error_code"]):
-            proofs.append(_PREFLIGHT_PROOF)
+            proofs.append(PREFLIGHT_PROOF)
     try:
         attempts, incomplete = notify_journal.scan_journals(
             notify_spool.notify_dirs(data_dir),
@@ -878,7 +878,7 @@ def validate_card_part_resolve(req) -> str | None:
         return None
     if "related_plans" in req:
         if (transport != "slack" or req["result"] != "mark_not_sent"
-                or evidence.get("proof") != _PREFLIGHT_PROOF):
+                or evidence.get("proof") != PREFLIGHT_PROOF):
             return "bad_related_resolution"
         from mcs_requests import MAX_COMMAND_BYTES
         from notify_parts import MAX_PARTS
@@ -903,7 +903,7 @@ def validate_card_part_resolve(req) -> str | None:
             if plan["part_id"] in seen:
                 return "duplicate_related_part"
             seen.add(plan["part_id"])
-    if evidence.get("proof") == _PREFLIGHT_PROOF:
+    if evidence.get("proof") == PREFLIGHT_PROOF:
         if transport != "slack" or req["result"] != "mark_not_sent" or "remote_id" in req:
             return "bad_preflight_resolution"
         return None
@@ -1040,13 +1040,13 @@ def _part_resolution_journal_error(ledger, req, *, journal_evidence=None):
         error = _preflight_journal_error(attempts, incomplete, req, render, part,
                                         result="not_sent", kind="file_group")
         return "dependency_rejection_unproven" if error else None
-    if req["evidence"].get("proof") == _PREFLIGHT_PROOF:
+    if req["evidence"].get("proof") == PREFLIGHT_PROOF:
         db = cards.connection(ledger)
         render = render_row(db, req["delivery_id"])
         part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
                           (req["delivery_id"], req["part_id"])).fetchone()
         if (render["transport"] != "slack" or render["op"] != "update"
-                or part["kind"] != "attachment_part" or part["error_code"] not in _PREFLIGHT_ERRORS):
+                or part["kind"] != "attachment_part" or part["error_code"] not in PREFLIGHT_ERRORS):
             return "local_preflight_unproven"
         error = _preflight_journal_error(attempts, incomplete, req, render, part)
         if error:
@@ -1197,7 +1197,7 @@ def _preflight_recovery_targets(db, render, card, plans):
             or not scope_matches(render, stored_scope(card)) or not card["message_id"]
             or card["thread_state"] != "created" or not card["thread_id"]):
         return None
-    latest = _latest_delivery_id(db, card["card_id"])
+    latest = latest_delivery_id(db, card["card_id"])
     unsettled = _preflight_unsettled_parts(db, card["card_id"])
     expected = {(plan["delivery_id"], plan["part_id"]) for plan in plans}
     if (latest["delivery_id"] != render["delivery_id"] or len(expected) != len(plans)
@@ -1527,7 +1527,7 @@ def resolve_parts(ledger, req, cfg, now, *, journal_evidence=None):
         return error, None, specs, None
     render = render_row(db, req["delivery_id"])
     card = card_row(db, render["card_id"])
-    preflight = req["evidence"].get("proof") == _PREFLIGHT_PROOF
+    preflight = req["evidence"].get("proof") == PREFLIGHT_PROOF
     part = db.execute(
         "SELECT kind,error_code FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
         (req["delivery_id"], req["part_id"])).fetchone()
@@ -1776,7 +1776,7 @@ def identity_confirm_unsafe(db, ledger, card, delivery_id, *, journal_evidence=N
     return None
 
 
-def _seal_confirmed_update(db, delivery_id, card, confirmed=None) -> dict | None:
+def seal_identity_update(db, delivery_id, card, confirmed=None) -> dict | None:
     """Re-seal one unpublished held update whose held attachment parts are all
     attested by applied ops.attachment_identity_confirm receipts.
 
@@ -1915,7 +1915,7 @@ def apply_attachment_identity_confirm(ledger, req, cfg=None, now=None) -> dict:
                    (req["command_id"], digest, None, None,
                     receipt["outcome"], canonical(receipt).decode(), now))
         if error is None:
-            sealed = _seal_confirmed_update(db, req["delivery_id"], card)
+            sealed = seal_identity_update(db, req["delivery_id"], card)
             if sealed is not None:
                 specs.append(sealed)
                 db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
