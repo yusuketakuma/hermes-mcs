@@ -10,6 +10,7 @@ import time
 from types import SimpleNamespace
 import inference_version as inference
 import cloud_policy
+import cloud_profile_contract
 import cloud_inference
 import extract_llm_local_rebuild as local_rebuild
 import inference_dependency_loss
@@ -20,6 +21,7 @@ import upgrade_scope
 from mcs_queries import (ELIGIBLE_MESSAGE, current_extract_pred,
                          current_v4_id, json_or_null)
 from mcs_util import HOME, load_config, loads_dict, strict_json
+from writer_lock import TX_HOLD_REPORT_S
 
 from extract_llm_progress import (
     cloud_completion_any,
@@ -341,12 +343,6 @@ class _StaleGCDeadline(Exception):
     pass
 
 
-# Write transactions holding the SQLite writer lock past this are reported as
-# *_tx_hold events — same stderr drain path as ledger.intake_tx_hold; behavior
-# is unchanged (instrumentation for the writer-lock contention survey).
-_TX_HOLD_REPORT_S = 5.0
-
-
 @contextlib.contextmanager
 def _stale_gc_transaction(db, deadline):
     """Bound writer acquisition and SQL, clearing cancellation before rollback."""
@@ -385,7 +381,7 @@ def _stale_gc_transaction(db, deadline):
         db.execute(f"PRAGMA busy_timeout={previous_wait}")
         if hold_started is not None:
             held = time.monotonic() - hold_started
-            if held >= _TX_HOLD_REPORT_S:
+            if held >= TX_HOLD_REPORT_S:
                 # stderr: same drain path as ledger.intake_tx_hold (survey only).
                 print(json.dumps({"event": "gc_stale_tx_hold", "pid": os.getpid(),
                                   "ts": time.time(), "hold_s": round(held, 2)}),
@@ -764,10 +760,10 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     if cloud_only:
         raw_cfg = load_config()
         cfg = cloud_inference.resolve_cloud_settings(raw_cfg)
-        selection, errors = cloud_policy.resolve_profile(
+        selection, errors = cloud_profile_contract.resolve_profile(
             raw_cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger, ordered=True)
         if selection is None:
-            selection, errors = cloud_policy.resolve_profile(
+            selection, errors = cloud_profile_contract.resolve_profile(
                 raw_cfg, route="reextract", purpose="backlog", root=HOME)
         if selection is not None:
             required_contract = cloud_inference.cloud_provider_contract(selection=selection)

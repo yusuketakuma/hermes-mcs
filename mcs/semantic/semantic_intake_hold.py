@@ -17,6 +17,7 @@ from semantic_intake_unstored import (
 # import these names from here on first use.
 from semantic_intake_unstored import (  # noqa: E402,F401
     UNSTORED_EPOCH_KIND, UNSTORED_ROOT_KIND, has_unstored, record_unstored, report_write_failure)
+import sql_deadline
 _unstored_unique_index = unstored_unique_index
 _rowid_primary_key = rowid_primary_key
 
@@ -597,7 +598,7 @@ def prepare_release(ledger, project_id, root):
     old_limit = ledger.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
     ledger.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(old_limit, 1024 * 1024))
     deadline = time.monotonic() + 1.0
-    ledger.db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+    sql_deadline.stop_at(ledger.db, deadline, steps=1000, clock=time.monotonic)
     try:
         with ledger.db:
             ledger.db.execute('BEGIN')
@@ -613,7 +614,7 @@ def prepare_release(ledger, project_id, root):
                     'job_sha256': plan['job_sha256'], 'hold_epoch': plan['hold_epoch'],
                     'snapshot_sha256': plan['snapshot_sha256'], 'holds': len(plan['rows'])}
     finally:
-        ledger.db.set_progress_handler(None, 0)
+        sql_deadline.release(ledger.db)
         ledger.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old_limit)
 
 
@@ -705,7 +706,7 @@ def release_root(ledger, project_id, root, *, expected_job_sha256,
         old_limit = ledger.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
         ledger.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(old_limit, 1024 * 1024))
         deadline = time.monotonic() + 1.0
-        ledger.db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        sql_deadline.stop_at(ledger.db, deadline, steps=1000, clock=time.monotonic)
         try:
             with ledger.db:
                 ledger.db.execute('BEGIN IMMEDIATE')
@@ -784,7 +785,7 @@ def release_root(ledger, project_id, root, *, expected_job_sha256,
                 _release_schema(ledger.db)
                 return {'released': len(rows), 'job_id': new.lastrowid, 'previous_job_id': job['job_id']}
         finally:
-            ledger.db.set_progress_handler(None, 0)
+            sql_deadline.release(ledger.db)
             ledger.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old_limit)
 
 

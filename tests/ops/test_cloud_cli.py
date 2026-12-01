@@ -739,7 +739,7 @@ def test_disposition_receipt_is_auditable_without_double_count_or_identity_leak(
 
 
 def _real_interrupt(monkeypatch):
-    original = cli.policy.evidence_hold_counts
+    original = cloud_usage_tally.evidence_hold_counts
 
     def interrupted(db, *, now):
         db.set_progress_handler(lambda: 1, 1)   # SQLite raises SQLITE_INTERRUPT inside the reader TX
@@ -800,7 +800,7 @@ def test_deadline_inside_reader_returns_partial_report(world, monkeypatch):
 
 def test_bound_failure_at_accounting_returns_partial_report(world, monkeypatch):
     root, _path, config = world
-    original = cli.policy.usage_report
+    original = cloud_usage_tally.usage_report
 
     def failing(ledger, **kw):
         ledger.db.set_progress_handler(lambda: 1, 1)

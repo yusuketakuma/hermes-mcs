@@ -463,7 +463,7 @@ def test_every_hold_source_is_a_loaded_source():
 # entry-point helpers, the provider/accounting plumbing and the proof bookkeeping.
 _REVIEWED_NOT_DECIDING = frozenset({
     "mcs_util", "mcs_queries", "stats_math", "inference_dependency_loss", "drug_map",
-    "cloud_inference", "cloud_policy", "extract_llm_call_context", "extract_llm_proofs",
+    "cloud_inference", "cloud_policy", "cloud_profile_contract", "extract_llm_call_context", "extract_llm_proofs",
     "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance",
     "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope"})
 

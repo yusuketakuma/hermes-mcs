@@ -7,6 +7,7 @@ import inference_version as inference
 import bounded_http
 import provider_registry
 import cloud_policy
+import cloud_profile_contract
 import cloud_inference
 import extract_schema
 import extract_quality
@@ -283,10 +284,10 @@ def _cloud_route_state(cfg, route, project_id, *, send_open=None):
         return "off", "scope"
     mode = settings["mode"]
     purpose = "patient_context" if route == "patient_context" else "backlog"
-    selection, errors = cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         cfg, route=route, purpose=purpose, root=HOME, ordered=True)
     if selection is None:
-        selection, errors = cloud_policy.resolve_profile(
+        selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route=route, purpose=purpose, root=HOME)
         if errors or selection is None:
             return "off", "profile_invalid"

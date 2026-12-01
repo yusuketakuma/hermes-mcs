@@ -14,7 +14,7 @@ P0 は、1回だけ行う消去と作り直しの前に必ず入れる変更で�
    - D2: 品質確認の識別値の範囲。
    - どちらも作り直しの後に変えると、全 scan または全品質確認が失効します。
 3. **62日問題は、保守の削除処理に pin を1つ足せば直る**
-   - 保守の削除処理（`maintenance._prune_cloud_usage`）に、scan chunk の `cloud_receipts` が参照する受領行を残す pin を足します。
+   - 保守の削除処理（`history_retention._prune_cloud_usage`）に、scan chunk の `cloud_receipts` が参照する受領行を残す pin を足します。
    - 添付OCR用の `_attachment_cloud_pins` と同じ形です。
 4. **v2 の文書形式は P0 では不要**
    - 分割の後なら、v2 は要約契約の変更だけで入れられます（A の作り直しだけで済みます）。
@@ -102,7 +102,7 @@ P0 は、1回だけ行う消去と作り直しの前に必ず入れる変更で�
 - 参照が残る限り、受領行は削除されません。置き換えられた古い chunk・過去の公開版も現行の版なら参照として数えるので、古い行の整理（P0-5）か消去をするまで受領行は増えます。
 
 使用額と月次・期間の集計は日付の窓で絞って読むので、残した行は影響しません。
-再送防止（`cloud_policy._verified_request_history`）は窓なしで読むので、残した行は同じ入力の判定に使われ続けます。
+再送防止（`cloud_request_guard._verified_request_history`）は窓なしで読むので、残した行は同じ入力の判定に使われ続けます。
 result だけが残ると `cloud_unit_unresolved` で送信が止まるため、予約単位で丸ごと残します。
 
 再現テストは `tests/patients/test_context_receipt_retention.py` です。pin が無いと、次の3か所が受領行の欠落で拒否します。

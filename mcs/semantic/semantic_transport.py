@@ -160,9 +160,9 @@ def record_cloud_validation_failure(error):
     ledger = getattr(provider, 'ledger', None)
     if provider is None or receipt is None or ledger is None:
         return
-    import cloud_policy
+    import cloud_usage_record
     def write():
-        cloud_policy.record_validation_failure_tx(ledger, receipt, failure_reason=error)
+        cloud_usage_record.record_validation_failure_tx(ledger, receipt, failure_reason=error)
     if ledger.db.in_transaction:
         write()
     else:
@@ -236,7 +236,7 @@ MEMBER_HOLD_STAGES = frozenset({
     "cloud_fallback_unavailable", "cloud_capacity", "cloud_guard",
     "cloud_profile_unavailable"})
 
-# Guard verdicts (cloud_policy.REPEAT_REFUSALS) whose earlier result of the
+# Guard verdicts (cloud_request_guard.REPEAT_REFUSALS) whose earlier result of the
 # same request is settled. ``repeat_unsettled`` also refuses the send, but its
 # outcome may still settle without any input change.
 _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
@@ -254,6 +254,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     import cloud_inference
     import cloud_client
     import cloud_policy
+    import cloud_request_guard
     import writer_lock
     pl = runtime.parse_payload(job)
     cfg_dict = cfg if isinstance(cfg, dict) else {}
@@ -269,8 +270,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     # held unless the config itself declares the retirement — explicit
     # off/dry_run or a verifiable route/project exclusion. A computed
     # 'off' (mode omitted, key unreadable) proves nothing.
-    owned = cloud_policy.owns_any_request(ledger.db, route="semantic_backlog",
-                                          project_id=job["project_id"], message_ids=targets) \
+    owned = cloud_request_guard.owns_any_request(ledger.db, route="semantic_backlog",
+                                                 project_id=job["project_id"], message_ids=targets) \
         and not cloud_policy.scope_revoked(cfg, "semantic_backlog", job["project_id"])
     if not cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"]) \
             or not cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"]) \
@@ -384,16 +385,16 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # reservation must never take the job-level local switch — its unit
         # still needs recovery or a hold. An alien reservation on the same
         # thread stays a send guard only and never forbids this target's local.
-        return cloud_policy.owns_member_request(ledger.db, route="semantic_backlog",
-                                                project_id=job["project_id"], target_id=mid,
-                                                identity=current_unit_identity(mid))
+        return cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog",
+                                                       project_id=job["project_id"], target_id=mid,
+                                                       identity=current_unit_identity(mid))
 
     def member_unbound(mid):
         # The closed-route member may take the existing local() only when its
         # non-ownership is proven in one snapshot: a valid tally, the unit's
         # whole reservation/result history verified, and no reservation
         # provably bound to it. Unverifiable accounting never releases it.
-        return cloud_policy.unbound_member_history(
+        return cloud_request_guard.unbound_member_history(
             ledger, route="semantic_backlog", project_id=job["project_id"],
             message_id=job["message_id"],
             unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}", target_id=mid,

@@ -13,6 +13,7 @@ from stats_math import finite_number
 from mcs_util import strict_json, valid_hash
 import safe_io
 import maintenance
+import sql_deadline
 
 
 def _ocr_markers(data):
@@ -28,7 +29,7 @@ def _ocr_ledger_snapshot(data, until):
                                  uri=True, timeout=0.2)) as db:
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA query_only=ON')
-        db.set_progress_handler(lambda: int(time.monotonic() >= until), 1000)
+        sql_deadline.stop_at(db, until, steps=1000, clock=time.monotonic)
         db.execute('BEGIN')
         yield db
 

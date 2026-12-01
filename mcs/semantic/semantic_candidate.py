@@ -57,6 +57,10 @@ _MODULES += (
     'patient_context_refresh_readiness',
     'patient_context_quality_controller',
     'patient_context_quality_identity',
+    'patient_context_refresh_selection',
+    'patient_context_refresh_unit',
+    'patient_context_refresh_work',
+    'patient_context_refresh_save',
     'rollup_builder',
     'extract_validation_vocab',
     'extract_med_grounding',
@@ -105,7 +109,7 @@ _RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_LON
                                        '_LONG_MARK_FAILURES', '_LLM_FAILURE'}),
                   'semantic_drain': frozenset({'_BACKLOG_TURN'}),
                   'writer_lock': frozenset({'_MCS_ROOT', 'RUN_LOCK'}),
-                  'cloud_policy': frozenset({'HOME', '_CURRENT_PRICE'}),
+                  'cloud_policy': frozenset({'_CURRENT_PRICE'}),
                   'cloud_usage_accounting': frozenset({'_CURRENT_PRICE'}),
                   'mcs_config': frozenset({'REPO', 'CONFIG_RULES'}),
                   'rollup': frozenset({'HOME', 'DB'}),
@@ -254,6 +258,7 @@ def loaded_source_contract():
 
 def _cloud_contract(cfg):
     import cloud_policy
+    import cloud_profile_contract
     # Contract identity must agree outside the worker; only route_open may send.
     if not cloud_policy.semantic_planned(cfg if isinstance(cfg, dict) else {}):
         return None
@@ -269,7 +274,7 @@ def _cloud_contract(cfg):
     contract = {key: settings[key] for key in ("mode", "routes", "project_ids", "exclude_project_ids", "model", "provider", "provider_order")}
     profiles = {}
     for purpose in ("backlog", "quality_repair"):
-        selection, errors = cloud_policy.resolve_profile(cfg, route="semantic_backlog", purpose=purpose)
+        selection, errors = cloud_profile_contract.resolve_profile(cfg, route="semantic_backlog", purpose=purpose)
         if errors or selection is None:
             return None
         profiles[purpose] = dict(selection)

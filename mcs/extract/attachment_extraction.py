@@ -11,6 +11,7 @@ import attachment_cloud_identity
 import attachment_feedback
 import cloud_inference
 import cloud_policy
+import cloud_request_guard
 import extract_llm
 import extract_quality
 import extract_validation
@@ -68,7 +69,7 @@ def _cloud_requirement(db, cfg, pid, key):
     paid answer read or held, not silently replaced by the local result.
     Ownership is decided before settings: an unreadable cloud config cannot
     release an owned unit to the local path, nor block an unowned one."""
-    if not cloud_policy.owns_unit_request(db, route='reextract',
+    if not cloud_request_guard.owns_unit_request(db, route='reextract',
             project_id=pid, unit_key=key + ':cloud'):
         return requirement(cfg, pid)
     if cloud_policy.scope_revoked(cfg, 'reextract', pid):

@@ -7,6 +7,7 @@ import pytest
 
 import patient_context_plan as context_plan
 import patient_context_refresh as context_refresh
+import patient_context_refresh_selection as refresh_selection
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
@@ -380,7 +381,7 @@ def test_skipped_patient_partial_lane_choice_is_discarded(runtime, monkeypatch):
     def plan(db, pid, *args, **kwargs):
         calls.append(pid)
         raise TypeError('synthetic')
-    monkeypatch.setattr(context_refresh, '_generation_plan', plan)
+    monkeypatch.setattr(refresh_selection, '_generation_plan', plan)
     result = step(runtime)
     assert calls == [1], (calls, result)
     assert result['status'] == 'deferred', result

@@ -11,8 +11,12 @@ Responsibility split:
 - run_snapshot_gate.py : run-lock release/reacquire around snapshot checks
 - run_command_modes.py : consent-only and commands-only entry modes
 - command_drain.py     : data/cmd request ingest
-- mcs_adapter.py : API/CDP/auth/download (the only network surface)
-- ledger.py      : schema, migrations, writes, outbox, jobs table
+- mcs_adapter.py : MCS fetch orchestration; read API, auth, CDP and download
+                   live in mcs_read_api/mcs_authentication/mcs_cdp/mcs_download
+                   (the only MCS network surface)
+- ledger.py      : writer connection and transactions; schema, migrations,
+                   outbox and jobs live in ledger_schema/ledger_migrations/
+                   ledger_outbox/ledger_jobs
 - job_ops.py     : fetch_jobs drains, discovery, trickle
                    deep-import seeding, thread merge
 - local_backup.py: daily verified backups of the ledger and home-care records

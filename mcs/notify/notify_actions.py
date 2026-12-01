@@ -19,6 +19,7 @@ from notify_render import card_body_text, card_content, source_fingerprint
 from notify_card_identity import anchor_keys, own_post
 from notify_scope import card_row, latest_signals, scope_matches
 from notify_action_views import LIVE_RESULT_S as LIVE_RESULT_S, _act_view as _act_view, _attachment_report_buttons, _patient_search as _patient_search, _private_button
+import sql_deadline
 
 # Live source text/prefill/navigation is never copied into durable receipts.
 LIVE_RESULT_KEYS = frozenset({"body", "form", "list", "parts", "text",
@@ -54,7 +55,7 @@ def _prepare_measurement(db, req, cfg, now):
         reader = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)
         reader.row_factory = sqlite3.Row
         deadline = time.monotonic() + 2.0
-        reader.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        sql_deadline.stop_at(reader, deadline, steps=1000, clock=time.monotonic)
         version = reader.execute("PRAGMA data_version").fetchone()[0]
         reader.execute("BEGIN")
         reader.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
@@ -72,7 +73,7 @@ def _prepare_measurement(db, req, cfg, now):
         if (stat.st_dev, stat.st_ino) != identity:
             raise ValueError("measurement_database_changed")
         reader.rollback()
-        reader.set_progress_handler(None, 0)
+        sql_deadline.release(reader)
         return {"page": page, "reader": reader, "version": version,
                 "path": path, "identity": identity}
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, RecursionError):

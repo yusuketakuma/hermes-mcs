@@ -10,6 +10,7 @@ import sqlite3
 import pytest
 
 import patient_context_refresh as refresh
+import patient_context_refresh_selection as refresh_selection
 import patient_context_schedule as schedule
 from test_patient_context_refresh import CFG, document, runtime as runtime, seed, step
 
@@ -228,7 +229,7 @@ def test_scan_stats_split_interrupts_from_ordinary_incompletion(runtime, monkeyp
     finite-slice 'incomplete' — same reason, distinguishable counters."""
     led, _, _ = runtime
     seed(led, mid=1, pid=1)
-    monkeypatch.setattr(refresh, '_advance_patient_scan', lambda *a, **k: None)
+    monkeypatch.setattr(refresh_selection, '_advance_patient_scan', lambda *a, **k: None)
     result = step(runtime)
     assert result['status'] == 'deferred' and result['reason'] == 'patient_context_scan_incomplete'
     assert result['scan_interrupts'] == 1 and result['scan_reads'] == 0
@@ -257,7 +258,7 @@ def test_scan_bookmark_failure_counts_as_an_interrupt(runtime, monkeypatch):
     def advance(*args, **kwargs):
         raise ValueError('patient_scan_bookmark_invalid')
 
-    monkeypatch.setattr(refresh, '_advance_patient_scan', advance)
+    monkeypatch.setattr(refresh_selection, '_advance_patient_scan', advance)
     result = step(runtime)
     assert result['status'] == 'deferred'
     assert result['scan_interrupts'] == 1
@@ -335,7 +336,7 @@ def test_advance_scan_refusal_bookmark_cas_on_stale_expected(runtime):
 def test_select_scan_refusal_distinguishes_interrupt_kinds(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led, mid=1, pid=1)
-    monkeypatch.setattr(refresh, '_advance_patient_scan', lambda *a, **k: None)
+    monkeypatch.setattr(refresh_selection, '_advance_patient_scan', lambda *a, **k: None)
     result = step(runtime)
     assert result['scan_refusal'] == 'scan_interrupted'
     assert result['scan_interrupts'] == 1
@@ -442,7 +443,7 @@ def test_select_scan_refusal_classifies_bookmark_value_errors(runtime, monkeypat
     def advance(*args, **kwargs):
         raise ValueError('patient_scan_source_invalid')
 
-    monkeypatch.setattr(refresh, '_advance_patient_scan', advance)
+    monkeypatch.setattr(refresh_selection, '_advance_patient_scan', advance)
     result = step(runtime)
     assert result['scan_refusal'] == 'invalid_source'
     assert result['scan_interrupts'] == 1
@@ -526,7 +527,7 @@ def test_wait_counters_follow_existing_branches_and_can_overlap(runtime, monkeyp
 def test_wait_counter_records_generation_quota_without_inference(runtime, monkeypatch):
     led, _, calls = runtime
     seed(led, body='', proof=False)
-    monkeypatch.setattr(refresh, '_generation_plan', lambda *a, **k: {
+    monkeypatch.setattr(refresh_selection, '_generation_plan', lambda *a, **k: {
         'needed': True, 'input_key': 'a' * 64, 'catchup': False})
     monkeypatch.setattr(refresh.context_quota, 'inspect', lambda *a, **k: {'allowed': False})
     result = step(runtime)
@@ -535,7 +536,7 @@ def test_wait_counter_records_generation_quota_without_inference(runtime, monkey
 
 
 def _plan_stub(monkeypatch):
-    monkeypatch.setattr(refresh, '_generation_plan', lambda *a, **k: {
+    monkeypatch.setattr(refresh_selection, '_generation_plan', lambda *a, **k: {
         'needed': True, 'input_key': 'a' * 64, 'catchup': False})
 
 
@@ -558,7 +559,7 @@ def test_unreadable_generation_record_error_is_reported_with_its_reason(runtime,
     def unreadable(*args, **kwargs):
         raise ValueError('patient_context_generation_unverified')
 
-    monkeypatch.setattr(refresh, '_generation_plan', unreadable)
+    monkeypatch.setattr(refresh_selection, '_generation_plan', unreadable)
     result = step(runtime)
     assert result['wait_generation_quota'] == 1 and not calls
     assert result['generation_reason'] == 'patient_context_generation_unverified'

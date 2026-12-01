@@ -862,39 +862,5 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
     return reserve
 
 
-# Compatibility for one release: these names moved out of this module, and long-running
-# processes may still read them here. Each is looked up in its new module when read, which
-# also avoids the import cycle with cloud_profile_contract (it reads this module).
-_MOVED = {
-    "cloud_profile_contract": (
-        "resolve_profile", "profile_for_settings", "selection_contract", "route_contract",
-        "ContractState", "resolve_contract", "configured_models", "earliest_price_info",
-        "CONTRACT_FIELDS"),
-    "cloud_request_guard": (
-        "owns_request", "owns_unit_request", "owns_member_request", "owns_any_request",
-        "_logical_request_fp", "SEMANTIC_MEMBER_BINDING_START_EPOCH", "_verified_request_history",
-        "unbound_member_history", "HISTORY_REFUSALS", "REPEAT_REFUSALS", "FAILED_SEND_BILLED_LIMIT",
-        "RESULT_STALE_MARGIN_S", "_guard_repeated_request", "guard_context_origins",
-        "guard_local_fallback", "supersede_local_tx", "unit_reserved", "_selection_model",
-        "_request_identity"),
-    "cloud_usage_record": (
-        "VALIDATION_FAILURE_KIND", "SUPERSEDED_LOCAL", "record_validation_failure_tx",
-        "_observe_recovery", "_confirmed_rejection", "_saved_answer", "recover_response",
-        "record_result", "record_disposition_tx", "dryrun_tx", "SUPERSEDE_ROUTES",
-        "SUPERSEDE_REASONS", "LENGTH_STOP_FAILURE", "_resendable_failure", "_disposition_core",
-        "_superseded_local_ended"),
-    "cloud_usage_tally": ("usage_report", "_tally", "evidence_hold_counts"),
-}
-_MOVED_OWNER = {name: module for module, names in _MOVED.items() for name in names}
-
-
-def __getattr__(name):
-    module = _MOVED_OWNER.get(name)
-    if module is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-    return getattr(importlib.import_module(module), name)
-
-
 # Loaded with this module so a long-running process holds the contract code it started with.
 import cloud_profile_contract  # noqa: E402,F401

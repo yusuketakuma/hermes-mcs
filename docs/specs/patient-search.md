@@ -41,6 +41,6 @@ LINE WORKSの入力は操作者ごとに1件とする。入力画面の準備中
 
 `mcs_view.py patient_context --project <患者ID> --view search --query '<検索語と条件>'`も同じ検索を使う。続きは応答の`next_cursor`をJSON文字列として`--cursor`へ渡す。結果の`source_ref`は原資料の識別用で、単独ではチャットの操作権限を与えない。
 
-読取は`mcs/views/patient_search.py`、既存の分類・証拠の採用は`mcs_queries.source_patient_context`と`attachment_context_items`、原資料の識別は`inference_dependency_loss`と`original_source_keys`を利用する。通知側は`notify_actions._patient_search`から既存の本人向け表示へ接続する。既読化、スタンプ送信、患者コンテキスト作成、検索結果の共有送信は検索の副作用に含めない。
+読取は`mcs/views/patient_search.py`、既存の分類・証拠の採用は`mcs_queries.source_patient_context`と`attachment_context_items`、原資料の識別は`inference_dependency_loss`と`original_source_keys`を利用する。通知側は`notify_action_views._patient_search`から既存の本人向け表示へ接続する。既読化、スタンプ送信、患者コンテキスト作成、検索結果の共有送信は検索の副作用に含めない。
 
 更新後のHermesではgateway、LINE WORKSでは独立アダプターの再起動が必要となる。既存カードの操作ラベルは通常のカード更新後に反映する。実サービス上の表示確認は合成テストの成功と区別して扱う。

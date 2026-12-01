@@ -28,7 +28,9 @@ from safe_io import atomic_write, fdopen_owned
 from maintenance_errors import MaintenanceError
 import local_backup
 import history_retention
+import json_state
 from history_retention import PRUNE_BATCH, _quote, _tables
+import sql_deadline
 
 SNAPSHOT_DIR = os.path.join(HOME, "data", "snapshots")
 LOGFILE = os.path.join(HOME, "data", "mcs.log")
@@ -387,7 +389,7 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
         timeout = 5 if deadline is None else min(5, max(0, deadline - monotonic()))
         with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as con:
             if deadline is not None:
-                con.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+                sql_deadline.stop_at(con, deadline, steps=1000, clock=monotonic)
 
             def execute(sql):
                 check_deadline()
@@ -433,15 +435,6 @@ def _snapshot_sig_path() -> str:
     return os.path.join(SNAPSHOT_DIR, SNAPSHOT_SIG_NAME)
 
 
-def _load_json(path: str) -> dict:
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError, RecursionError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def _recent(at, now: float, interval: float) -> bool:
     return (isinstance(at, int | float) and not isinstance(at, bool)
             and 0 <= now - at < interval)
@@ -476,7 +469,7 @@ def snapshot_publish_deferrable(db_path: str, *, now: float,
     the interval for what the ledger holds now; False (keep the publish
     reserve) when the copy or marker is missing, the signature is
     unreadable or late, or an urgent key already moved."""
-    prev = _load_json(_snapshot_sig_path())
+    prev = json_state.read_dict(_snapshot_sig_path())
     if not _plain_file(os.path.join(SNAPSHOT_DIR, "ledger-snapshot.db")):
         return False
     try:
@@ -619,7 +612,7 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
         snapshots._fail("signature_deadline")
         return None
     signature_s = time.perf_counter() - signature_started
-    prev = _load_json(_snapshot_sig_path())
+    prev = json_state.read_dict(_snapshot_sig_path())
     dest = os.path.join(SNAPSHOT_DIR, "ledger-snapshot.db")
     if deadline is not None and monotonic() >= deadline:
         snapshots._fail("signature_deadline")
@@ -763,7 +756,7 @@ def db_maintenance(db_path: str, *, deadline: float | None = None,
     After a successful daily pass whose state was saved, it may also create the
     optional accounting order index (cloud_usage_order_index in the result)."""
     now = time.time() if now is None else now
-    state = _load_json(DB_MAINT_STATE)
+    state = json_state.read_dict(DB_MAINT_STATE)
     daily = not _recent(state.get("daily_at"), now, DB_MAINT_INTERVAL_S)
     fts = not _recent(state.get("fts_at"), now, FTS_OPTIMIZE_INTERVAL_S)
     # a TRUNCATE a reader held off is retried every tick, not next day
@@ -849,7 +842,7 @@ def _cloud_usage_order_index(db_path: str, deadline: float | None) -> str:
     con = sqlite3.connect(db_path, timeout=wait_s)
     try:
         con.execute(f"PRAGMA busy_timeout={int(wait_s * 1000)}")
-        con.set_progress_handler(lambda: int(monotonic() >= deadline), 10000)
+        sql_deadline.stop_at(con, deadline, steps=10000, clock=monotonic)
         try:
             return ledger_cloud_usage_guard.install_cloud_usage_order_index(con, deadline=deadline)
         except sqlite3.OperationalError as error:

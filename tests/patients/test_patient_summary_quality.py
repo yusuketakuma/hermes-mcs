@@ -25,6 +25,10 @@ import json
 import pytest
 
 import patient_context_refresh as refresh
+import patient_context_refresh_save
+import patient_context_refresh_selection
+import patient_context_refresh_unit
+import patient_context_refresh_work
 import extract_llm as worker
 import cloud_inference
 import semantic_jev
@@ -555,13 +559,19 @@ def test_cloud_stop_defers_quality_step_and_resume_reevaluates(quality_owner, mo
     assert status == 'pending' and len(sends) == 1
 
 
+# The unit pass and the modules its stages were split into.
+_REFRESH_MODULES = (refresh, patient_context_refresh_selection, patient_context_refresh_unit,
+                    patient_context_refresh_work, patient_context_refresh_save)
+
+
 def test_every_recorded_quality_gate_is_a_fixed_reportable_code():
     import ast
     notes = {"_note", "note", "refused", "record_quality_detail", "_quality_source_changed"}
     codes = set(patient_context_quality_controller._REPAIR_STOPS.values())
     # A quality step's own Deferred codes are reported too; the unit's other deferrals are not details.
     for module, names in ((patient_context_quality_controller, notes | {"Deferred"}),
-                          (patient_context_quality_receipts, notes | {"Deferred"}), (refresh, notes)):
+                          (patient_context_quality_receipts, notes | {"Deferred"}),
+                          *((module, notes) for module in _REFRESH_MODULES)):
         for node in ast.walk(ast.parse(open(module.__file__, encoding="utf-8").read())):
             if (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
                     and isinstance(node.args[0].value, str)
@@ -574,7 +584,7 @@ def test_every_recorded_quality_gate_is_a_fixed_reportable_code():
     assert all(patient_context_refresh_state.bounded_quality_detail(code) == code for code in codes)
     # the gate codes are notes only: none is raised as an error code
     gates = {code for code in patient_context_refresh_state.QUALITY_DETAIL_CODES if not code.startswith("patient_")}
-    raised = {code for module in (patient_context_quality_controller, patient_context_quality_receipts, refresh)
+    raised = {code for module in (patient_context_quality_controller, patient_context_quality_receipts, *_REFRESH_MODULES)
               for code in _raised_value_errors(module)}
     assert not gates & raised
 
