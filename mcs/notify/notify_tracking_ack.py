@@ -10,7 +10,7 @@ from mcs_util import strict_json, valid_hash, valid_text
 from stats_math import finite_number
 
 COMMAND = "ops.card_part_tracking_ack"
-AUTO_COMMAND = "ops.card_part_tracking_auto_ack"
+AUTO_COMMAND = "system.card_part_tracking_auto_ack"
 AUTO_ACTOR = "system:auto-recovery"
 AUTO_REASON = "machine-verified delivered successor"
 MAX_TARGETS = 20
@@ -228,6 +228,15 @@ def receipt_targets(db):
     return index
 
 
+def applied_receipt_count(db, kind) -> int:
+    """Count applied receipts of one audited kind without trusting their payload."""
+    if kind not in (COMMAND, AUTO_COMMAND):
+        raise ValueError("tracking_ack_receipt_unverified")
+    return db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "
+                      "AND CASE WHEN length(receipt_json)<=16384 AND json_valid(receipt_json) "
+                      "THEN json_extract(receipt_json,'$.kind') END=?", (kind,)).fetchone()[0]
+
+
 def acknowledged(db, row, index, *, cfg):
     """Reprove each stored target; an old applied receipt never substitutes for current evidence."""
     return any(target(db, item["delivery_id"], item["part_id"], cfg=cfg,
@@ -267,6 +276,14 @@ def apply(ledger, req, cfg=None, now=None):
                 if current != item:
                     error = "tracking_ack_stale_plan"
                     break
+                if req.get("cmd") == AUTO_COMMAND:
+                    part = db.execute("SELECT kind,error_code FROM notification_render_parts "
+                                      "WHERE delivery_id=? AND part_id=?",
+                                      (item["delivery_id"], item["part_id"])).fetchone()
+                    if (part is None or part["kind"] not in ("attachment_part", "file_group")
+                            or part["error_code"] not in ("operator_part_resolve", "stage_receipt_missing")):
+                        error = "tracking_ack_part_ineligible"
+                        break
         receipt = {"kind": req.get("cmd"), "version": 1, "command_id": req["command_id"],
                    "payload_hash": digest, "outcome": "rejected" if error else "applied",
                    "actor": req.get("actor"), "reason": req.get("reason"),

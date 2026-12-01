@@ -369,7 +369,7 @@ _SPLIT_LEDGER_WRITERS = {
 _SPLIT_SQLITE_WRITERS = {
     # The home-care records database is separate from the ledger and its snapshots; only its opener writes.
     "homecare/core/homecare_store.py": {"connect"},
-    # The bounded auto-repair pass writes only proof-reproved tracking receipts under update.lock.
+    # The bounded auto-repair pass writes only proof-reproved tracking receipts under run.lock.
     "notify/notify_auto_repair.py": {"run"},
     "ops/ocr_failure_ack.py": {"apply"},
     "ops/update/update_restore.py": {"_cancel_unsent_notices", "_replace_database"},

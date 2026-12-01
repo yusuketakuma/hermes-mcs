@@ -21,6 +21,7 @@ PASS_INTERVAL_S = 600
 SCAN_LIMIT = 200
 CLOSE_LIMIT = notify_tracking_ack.MAX_TARGETS
 SCAN_BUDGET_S = 8.0
+AUTO_RECEIPT_BUDGET = 512
 MAX_STATE_BYTES = 16 * 1024
 
 
@@ -32,13 +33,18 @@ def _valid_result(value) -> bool:
     if type(value) is not dict:
         return False
     counts = ("candidates", "scanned", "acknowledged", "eligible", "applied")
+    if set(value) != {*counts, "deadline_exceeded", "errors"}:
+        return False
     if any(type(value.get(key)) is not int or value[key] < 0 for key in counts):
         return False
     if type(value.get("deadline_exceeded")) is not bool:
         return False
     errors = value.get("errors")
-    return (type(errors) is dict and all(type(key) is str and type(count) is int and count > 0
-                                         for key, count in errors.items()))
+    return (type(errors) is dict and all(
+        type(key) is str and 1 <= len(key) <= 120 and key == key.lower()
+        and key.replace("_", "").isalnum()
+        and type(count) is int and count > 0
+        for key, count in errors.items()))
 
 
 def _valid_state(state) -> bool:
@@ -79,12 +85,10 @@ def _save_state(home: str, state: dict) -> None:
 
 
 def _candidate_rows(db, cfg):
-    length_errors = notify_scope._LENGTH_ERRORS
     rows = [row for row in notify_scope._incomplete_part_rows(db, cfg)
-            if row["state"] == "not_sent" and row["kind"] != "card"
-            and ((row["kind"] == "body_part" and row["error_code"] in length_errors)
-                 or (row["kind"] in ("attachment_part", "file_group")
-                     and row["error_code"] in ("operator_part_resolve", "stage_receipt_missing")))]
+            if row["state"] == "not_sent"
+            and row["kind"] in ("attachment_part", "file_group")
+            and row["error_code"] in ("operator_part_resolve", "stage_receipt_missing")]
     return sorted(rows, key=lambda row: (row["oldest"], row["delivery_id"], row["part_id"]))
 
 
@@ -113,9 +117,13 @@ def _apply_chunk(db, cfg, targets, now):
 
 def _drain(db, cfg, now, state, *, scan_limit=SCAN_LIMIT, close_limit=CLOSE_LIMIT,
            budget_s=SCAN_BUDGET_S):
-    rows = _candidate_rows(db, cfg)
-    result = {"candidates": len(rows), "scanned": 0, "acknowledged": 0,
+    result = {"candidates": 0, "scanned": 0, "acknowledged": 0,
               "eligible": 0, "applied": 0, "deadline_exceeded": False, "errors": {}}
+    if notify_tracking_ack.applied_receipt_count(db, notify_tracking_ack.AUTO_COMMAND) + close_limit > AUTO_RECEIPT_BUDGET:
+        result["errors"] = {"auto_receipt_budget_exceeded": 1}
+        return result, state["cursor"]
+    rows = _candidate_rows(db, cfg)
+    result["candidates"] = len(rows)
     if not rows:
         return result, 0
     start = state["cursor"] % len(rows)
@@ -165,11 +173,11 @@ def run(home: str, cfg: dict, now: float, *, min_interval_s=PASS_INTERVAL_S) -> 
         return {**result, "enabled": True, "reason": "interval_pending",
                 "last_result": state["last_result"]}
     try:
-        fd = writer_lock.acquire_run_lock(os.path.join(home, "data", "update.lock"))
+        fd = writer_lock.acquire_run_lock(os.path.join(home, "data", "run.lock"))
     except OSError:
-        return {**result, "enabled": True, "reason": "update_lock_unavailable"}
+        return {**result, "enabled": True, "reason": "run_lock_unavailable"}
     if fd is None:
-        return {**result, "enabled": True, "reason": "update_busy"}
+        return {**result, "enabled": True, "reason": "writer_busy"}
     db = None
     try:
         import health_recovery

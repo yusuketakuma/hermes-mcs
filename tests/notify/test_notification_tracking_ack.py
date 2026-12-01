@@ -263,7 +263,7 @@ def test_observer_global_unknown_cannot_be_hidden_by_zero_current_parts(tmp_path
     assert '別に結果不明の記録 1件' in '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
 
 
-def test_machine_verified_ack_is_not_an_operator_command_and_closes_tracking(past):
+def test_auto_ack_is_not_an_operator_command_and_never_closes_body_parts(past):
     plan = tracking.build_plan(past.db, past.part['delivery_id'], past.part['part_id'], cfg=SLACK)
     req = {**plan, 'cmd': tracking.AUTO_COMMAND, 'command_id': _uuid(930),
            'actor': tracking.AUTO_ACTOR, 'reason': tracking.AUTO_REASON,
@@ -274,28 +274,28 @@ def test_machine_verified_ack_is_not_an_operator_command_and_closes_tracking(pas
     before = originals(past.db)
     wire_calls = len(past.world.client.calls)
     receipt = tracking.apply(past.ledger, req, SLACK, NOW + 3)
-    assert receipt['outcome'] == 'applied' and receipt['kind'] == tracking.AUTO_COMMAND
+    assert receipt['outcome'] == 'rejected' and receipt['error'] == 'tracking_ack_part_ineligible'
     assert receipt['human_confirmed'] is False and receipt['actor'] == tracking.AUTO_ACTOR
     assert originals(past.db) == before and len(past.world.client.calls) == wire_calls
     health = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
-    assert health['active_total'] == 0 and health['acknowledged_unresolved_total'] == 1
+    assert health['active_total'] == 1 and health['acknowledged_unresolved_total'] == 0
 
 
-def test_auto_repair_pass_closes_machine_proof_once_without_operator_input(past):
+def test_auto_repair_pass_never_closes_body_parts_without_operator_input(past):
     import notify_auto_repair
     db_path = past.db.execute('PRAGMA database_list').fetchone()[2]
     home = str(Path(db_path).parent.parent)
     result = notify_auto_repair.run(home, SLACK, NOW + 3, min_interval_s=0)
-    assert result['enabled'] is True and result['last_result']['applied'] == 1
-    assert result['last_result']['errors'] == {}
+    assert result['enabled'] is True and result['last_result']['applied'] == 0
+    assert result['last_result']['eligible'] == 0 and result['last_result']['errors'] == {}
     receipts = past.db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "
                                "AND json_extract(receipt_json,'$.kind')=?",
                                (tracking.AUTO_COMMAND,)).fetchone()[0]
-    assert receipts == 1
+    assert receipts == 0
     health = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
-    assert health['active_total'] == 0 and health['acknowledged_unresolved_total'] == 1
+    assert health['active_total'] == 1 and health['acknowledged_unresolved_total'] == 0
     second = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
     assert second['last_result']['applied'] == 0
     assert past.db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "
                            "AND json_extract(receipt_json,'$.kind')=?",
-                           (tracking.AUTO_COMMAND,)).fetchone()[0] == 1
+                           (tracking.AUTO_COMMAND,)).fetchone()[0] == 0
