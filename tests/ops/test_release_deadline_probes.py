@@ -115,6 +115,19 @@ def test_lineworks_pid_probe_forwards_the_update_deadline(monkeypatch):
                       {'timeout': 10, 'deadline': 101})]
 
 
+def test_process_parent_pid_probe_is_bounded(monkeypatch):
+    calls = []
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout=' 4242\n')
+    monkeypatch.setattr(lifecycle_io, 'run_bounded', run)
+    deadline = time.monotonic() + 10
+    assert environment_diagnostics.process_parent_pid(4243, deadline=deadline) == 4242
+    assert calls[0][0] == ['ps', '-o', 'ppid=', '-p', '4243']
+    assert 0 < calls[0][1]['timeout'] <= 10
+    assert calls[0][1]['env']['LC_ALL'] == 'C'
+
+
 def test_source_age_scan_keeps_lineworks_scope_and_deadline(tmp_path, monkeypatch):
     source = tmp_path / 'adapters/lineworks/synthetic.py'
     source.parent.mkdir(parents=True)
