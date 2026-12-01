@@ -4,7 +4,7 @@ import json
 import re
 
 from clinical_scope import NAMED_PERSON, REPORTED_ABSENCE, source_axes, source_polarity
-from clinical_values import written_day
+from clinical_dates import written_day
 from mcs_util import locate_quote_span
 
 EVENT_KINDS = ('visit', 'exam', 'admission', 'discharge', 'transfer', 'fall',

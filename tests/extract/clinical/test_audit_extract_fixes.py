@@ -8,6 +8,7 @@ import json
 import pytest
 
 import clinical_values
+import clinical_labs
 import extract
 import extract_llm
 import inference_dependency_loss
@@ -32,7 +33,7 @@ def test_family_and_care_worker_values_are_not_the_patients(person):
     assert clinical_values.grounded_vitals(body, {"sbp": 160, "dbp": 90}) == {}
     assert clinical_values.patient_current_vitals({"bt": 38.5}, body, patient_name=NAME) == {}
     assert "vitals" not in extract.extract_message(body, POSTED)
-    lab = clinical_values.lab_candidate("Cr", "1.8", "mg/dl", f"{person}のCr 1.8mg/dl")
+    lab = clinical_labs.lab_candidate("Cr", "1.8", "mg/dl", f"{person}のCr 1.8mg/dl")
     assert lab["confirmation"] == "unverified"
     assert _scope("ヘルパーさんは体温38.2℃", "38.2") == "other"
 

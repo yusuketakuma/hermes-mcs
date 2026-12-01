@@ -103,11 +103,11 @@ def test_other_date_roles_are_not_transferred_to_measured_on(body, kind):
 
 @pytest.mark.parametrize('label', ['作成日', '発行日', '生年月日', '誕生日', '予約日', '予定日', '投稿日時'])
 def test_common_measurement_date_guard_keeps_metadata_dates_out_of_series(label):
-    import clinical_values
+    import clinical_dates
 
     body = f'本人は{label}2026-10-01に測定した体温36.4℃。'
-    assert clinical_values.written_day(body)[1].isoformat() == '2026-10-01'
-    assert clinical_values.measurement_day(body) is None
+    assert clinical_dates.written_day(body)[1].isoformat() == '2026-10-01'
+    assert clinical_dates.measurement_day(body) is None
     details = {'observation_name': '体温', 'value': '36.4', 'unit': '℃', 'measured_on': '2026-10-01'}
     item = {**_source(body), 'quote': body, 'subject': 'patient', 'category': 'observations',
             'source_key': 'attachment_ocr:10:1', 'source_binding': 'b' * 64,
@@ -120,10 +120,10 @@ def test_common_measurement_date_guard_keeps_metadata_dates_out_of_series(label)
 
 
 def test_mixed_document_and_measurement_dates_stay_unresolved():
-    import clinical_values
+    import clinical_dates
 
     text = '作成日2026-10-02、本人は2026-10-01に測定した体温36.4℃。'
-    assert clinical_values.measurement_day(text) is None
+    assert clinical_dates.measurement_day(text) is None
 
 
 def test_validated_ocr_lab_reaches_common_patient_context_without_duplicate_observation():

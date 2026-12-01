@@ -269,7 +269,7 @@ def _lab_lines(llm: dict, body: str | None = None, *, patient_name=None, default
                multiline: bool = False) -> list[str]:
     """Reported lab values (v4) — name+value+unit plus the body's own
     out-of-range marker; the view never invents reference ranges."""
-    from clinical_values import lab_candidate
+    from clinical_labs import lab_candidate
     from mcs_util import locate_quote_span
 
     confirmed, candidates = [], []

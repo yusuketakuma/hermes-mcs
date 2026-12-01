@@ -220,10 +220,11 @@ def _match_request(expected: dict, got: list) -> bool:
 
 
 def _lab_key(item: dict) -> tuple:
-    import clinical_values
-    n = clinical_values.lab_candidate(
+    import clinical_labs
+    import clinical_medication_text
+    n = clinical_labs.lab_candidate(
         item.get("name", ""), item.get("value", ""), item.get("unit"), None)
-    return (n["analyte"] or clinical_values.fold_surface(item.get("name", "")),
+    return (n["analyte"] or clinical_medication_text.fold_surface(item.get("name", "")),
             n["value"], n["unit"])
 
 

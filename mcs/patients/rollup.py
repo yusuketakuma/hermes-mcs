@@ -38,7 +38,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 import _mcs_path as _mcs_path  # noqa: F401
 from ledger import Ledger as Ledger
 import clinical_scope as clinical_scope
-from clinical_values import VITAL_PATTERNS as VITAL_PATTERNS, fold_surface as fold_surface, lab_analyte as lab_analyte, lab_candidate as lab_candidate, patient_item_scope as patient_item_scope, patient_current_vitals as patient_current_vitals, vital_match_values as vital_match_values, written_day as written_day
+from clinical_values import VITAL_PATTERNS as VITAL_PATTERNS, patient_item_scope as patient_item_scope, patient_current_vitals as patient_current_vitals, vital_match_values as vital_match_values
+from clinical_medication_text import fold_surface as fold_surface
+from clinical_labs import lab_analyte as lab_analyte, lab_candidate as lab_candidate
+from clinical_dates import written_day as written_day
 import patient_context as patient_context
 import inference_version as inference
 import inference_dependency_loss as dependency_loss

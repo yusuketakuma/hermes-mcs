@@ -17,7 +17,8 @@ from mcs_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, DAY_S,
                          med_capability_evidence,
                          med_is_patient_current, med_period_artifacts,
                          item_unverified, transition_cooccurrences)
-from clinical_values import MED_FORMS, patient_item_scope
+from clinical_medication_text import MED_FORMS
+from clinical_values import patient_item_scope
 
 from self_identity import self_sets
 from signal_evidence_queries import (

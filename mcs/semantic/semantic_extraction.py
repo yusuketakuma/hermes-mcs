@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from inference_version import CURRENT_VERSION, VERSION_KEY, is_current
 from inference_dependency_loss import fatal_read_error
-import clinical_values
+import clinical_dates
 from mcs_queries import iter_artifacts
 import mcs_util
 import extraction_provenance
@@ -533,7 +533,7 @@ def _normalise_facts(items: list, member: dict, source: str,
                         and span and item["drug_ref"] in quote else None,
             "status": status if status in semantic_llm.FACT_STATUSES else "not_stated",
             "polarity": polarity if polarity in semantic_llm.POLARITIES else "uncertain",
-            "occurred_at": clinical_values.absolute_date(time_text),
+            "occurred_at": clinical_dates.absolute_date(time_text),
             "time_text": time_text if isinstance(time_text, str) else None,
             "quantity": item.get("quantity")
                         if isinstance(item.get("quantity"), str) else None,

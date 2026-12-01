@@ -8,8 +8,10 @@ import sqlite3
 import sys
 import time
 import clinical_scope
-from clinical_values import (VITAL_PATTERNS, fold_surface, lab_analyte, lab_candidate,
-                             patient_item_scope, patient_current_vitals, vital_match_values, written_day)
+from clinical_values import VITAL_PATTERNS, patient_item_scope, patient_current_vitals, vital_match_values
+from clinical_medication_text import fold_surface
+from clinical_labs import lab_analyte, lab_candidate
+from clinical_dates import written_day
 import patient_context
 import patient_context_projection as context_state
 import inference_version as inference

@@ -8,6 +8,9 @@ import re
 import unicodedata
 
 import clinical_values
+import clinical_dates
+import clinical_labs
+import clinical_medication_text
 import extract
 import patient_context
 from patient_context import CATEGORIES, context_items
@@ -557,7 +560,7 @@ class Validator:
             claimed = flat_text(name) if name else ""
             if claimed and claimed != target_flat and claimed in folded:
                 return True
-        return any(flat_text(match[0]) != target_flat for match in clinical_values.written_medication_mentions(clause))
+        return any(flat_text(match[0]) != target_flat for match in clinical_medication_text.written_medication_mentions(clause))
 
     def _med_attribute_region(self, item, assertion, med_names) -> str:
         """Source text bounding one drug's own attribute wording.
@@ -883,7 +886,7 @@ class Validator:
                         if raw is None:
                             continue
                         value = _clean_text(raw, 30)
-                        if value and clinical_values.medication_attribute_supported(
+                        if value and clinical_medication_text.medication_attribute_supported(
                                 key, value, region, surface=item["name"]):
                             item[key] = value
                     continuation = self.medication_continuation(item, assertion)
@@ -897,17 +900,17 @@ class Validator:
                                 self.drop_reason(f"meds[{index}].{key}が本文の明示値を拾えていません。薬剤を含む同じ文の用量・頻度を確認してください。")
                             elif value is not None and not matches:
                                 self.uncertain(item, key, nullable=key == "dose")
-                        meds.append({**item, "normalized": clinical_values.medication_surface(item["name"])})
+                        meds.append({**item, "normalized": clinical_medication_text.medication_surface(item["name"])})
                         continue
-                    attribute_source = clinical_values.medication_attribute_source(
+                    attribute_source = clinical_medication_text.medication_attribute_source(
                         assertion[0], self.body[assertion[3]:])
                     for key in ("dose", "freq", "route", "prn"):
-                        if item.get(key) is not None and not clinical_values.medication_attribute_supported(
+                        if item.get(key) is not None and not clinical_medication_text.medication_attribute_supported(
                                 key, item[key], attribute_source if key == "dose" else assertion[0], surface=item["name"]):
                             self.uncertain(item, key, nullable=key == "dose")
-                            if key == "dose" and clinical_values.medication_dose_unrecorded(attribute_source, surface=item["name"]):
+                            if key == "dose" and clinical_medication_text.medication_dose_unrecorded(attribute_source, surface=item["name"]):
                                 self.drop_reason(f"meds[{index}].doseは本文の用量未記載と矛盾します。製品規格を服用量へ転記しないでください。")
-                    if m.get("prn") is False and not clinical_values.medication_attribute_supported(
+                    if m.get("prn") is False and not clinical_medication_text.medication_attribute_supported(
                             "prn", False, assertion[0]):
                         item["unverified"] = True
                     supported_plan = item.get("status") == "planned" and re.search(
@@ -925,10 +928,10 @@ class Validator:
                             item["unverified"] = True
                         else:
                             self.uncertain(item, "negated")
-            item["normalized"] = clinical_values.medication_surface(item["name"])
+            item["normalized"] = clinical_medication_text.medication_surface(item["name"])
             meds.append(item)
         for item in meds:
-            self.med_claimed_names.add(clinical_values.fold_surface(item["name"]))
+            self.med_claimed_names.add(clinical_medication_text.fold_surface(item["name"]))
             for key in ("surface", "base"):
                 value = (item.get("normalized") or {}).get(key)
                 if isinstance(value, str):
@@ -1042,12 +1045,12 @@ class Validator:
             if self._family_bp(item, subject):
                 self.drop_item("labs")
                 continue
-            item["normalized"] = clinical_values.lab_candidate(
+            item["normalized"] = clinical_labs.lab_candidate(
                 item["name"], item["value"], item.get("unit"),
                 item.get("evidence"), unverified=(
                     item.get("unverified", False)
                     or lb.get("unverified", False) is not False
-                    or clinical_values.fold_surface(item["name"])
+                    or clinical_medication_text.fold_surface(item["name"])
                     in self.med_claimed_names),
                 flag=item.get("flag"), subject=subject, status=status,
                 measured_on=item.get("measured_on"), condition=item.get("condition"), source_body=self.body)
@@ -1063,7 +1066,7 @@ class Validator:
     def _family_bp(self, item: dict, subject) -> bool:
         """A blood-pressure reading belongs to vitals, never labs — and a
         family member's reading belongs to neither."""
-        name = clinical_values.fold_surface(item["name"])
+        name = clinical_medication_text.fold_surface(item["name"])
         if clinical_values._VITAL_LABELS["bp"].search(name) is None:
             return False
         if subject == "family":
@@ -1151,7 +1154,7 @@ class Validator:
                 due = _clean_text(r.get("due"), 10)
                 if due and _valid_date(due):
                     normalized = unicodedata.normalize("NFKC", quote)
-                    dates = {clinical_values.absolute_date(m[0]) for m in re.finditer(
+                    dates = {clinical_dates.absolute_date(m[0]) for m in re.finditer(
                         r"[0-9]{4}[-/年][0-9]{1,2}[-/月][0-9]{1,2}(?![0-9])", normalized)
                         if re.match(r"日?(?:まで|を期限|が期限|を締切|に(?:は)?[^、,。]{0,60}(?:確認|連絡|送付|提出|教え))",
                                     normalized[m.end():])
@@ -1222,7 +1225,7 @@ class Validator:
             return []
         quote = self.body[span[0]:span[1]]
         classes = [cls for cls, rx in clinical_values._VITAL_LABELS.items()
-                   if rx.search(clinical_values.fold_surface(item["name"]))]
+                   if rx.search(clinical_medication_text.fold_surface(item["name"]))]
         if len(classes) != 1:
             self.drop_item("vital_readings")
             return []

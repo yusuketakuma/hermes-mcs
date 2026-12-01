@@ -195,6 +195,6 @@ def test_written_dates_compare_as_calendar_days():
     assert kinds(obs(1, "120", "不明"), obs(2, "130", "未確認")) == ["time_unknown"]
     assert kinds(obs(1, "120", "10月1日"), obs(2, "130", "10/1")) == ["differing_records"]    # same month/day
     assert kinds(obs(1, "120", "10月1日"), obs(2, "130", "2026年10月1日")) == ["time_unknown"]  # no year guessed
-    from clinical_values import written_day
+    from clinical_dates import written_day
     assert written_day("2026/2/30") is None and written_day("2026-10-01と2026-10-02") is None
     assert written_day("2026年10月1日") == written_day("2026-10-01") and written_day("2月30日") is None
