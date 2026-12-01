@@ -291,8 +291,10 @@ def main(arguments=None):
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--write', action='store_true')
     action.add_argument('--check', action='store_true')
+    parser.add_argument('--repo', help='repository root to inspect (defaults to this helper\'s checkout)')
     options = parser.parse_args(arguments)
-    repository = Path(__file__).resolve().parents[2]
+    repository = (Path(options.repo).resolve() if options.repo
+                  else Path(__file__).resolve().parents[2])
     deadline = time.monotonic() + 120
     try:
         if options.write:

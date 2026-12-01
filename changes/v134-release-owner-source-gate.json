@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "公開候補の全source manifest不一致を公開前に停止",
+  "summary": "Release候補のソースと全source manifestが食い違う状態では、release-publishの自動公開がbundle作成前に止まります。完全性証拠が古いままの配布物を公開しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "release-publishのpackage jobが、candidate tagの全source manifestをpublisher側helperでbundle作成前に照合する。",
+    "release_owner_source.pyはpublisher checkoutとは別の候補checkoutを--repoで検査できる。"
+  ],
+  "refs": [
+    ".github/workflows/release-publish.yml",
+    "mcs/ops/release_owner_source.py"
+  ]
+}
