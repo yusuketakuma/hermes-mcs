@@ -787,7 +787,12 @@ def test_source_reservation_unresolved_before_upgrade_is_superseded_once(tmp_pat
         with pytest.raises(ValueError):
             runtime.patient_source_answer_binding(db.db, 1, identity, old, [ids[0]])
         db.db.rollback()
-        # The new request's outcome is unknown: it is never released automatically.
+        # The request closed at the upgrade is not an ask under the six-hour rule: once the new
+        # request has waited that long without an answer, it may be asked once more like any other.
+        created = db.db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?",
+                                (again.artifact_id,)).fetchone()[0]
+        assert runtime.patient_source_reask_at(db.db, 1, identity, ids) == \
+            created + semantic_usage_receipts.UNANSWERED_REASK_S
         assert runtime.patient_summary_request_problem(db.db, 1, identity, ids, purpose="source") == \
             "patient_summary_request_unknown"
         with pytest.raises(semantic_jev.JevError):
@@ -985,5 +990,77 @@ def test_not_sent_is_only_a_seal_without_answers(tmp_path):
                 runtime.patient_summary_resolve_request_tx(db, reservation, IDENTITY, answers, invalid,
                                                            project_id=1, not_sent=reason)
         db.db.rollback()
+    finally:
+        db.close()
+
+
+def _age(db, artifact_id, seconds):
+    with db.db:
+        db.db.execute("UPDATE artifacts SET created_at=created_at-? WHERE artifact_id=?", (seconds, artifact_id))
+
+
+def _seal_unanswered(db, identity, ids):
+    db.db.execute("BEGIN IMMEDIATE")
+    try:
+        return runtime.seal_unanswered_source_requests_tx(db.db, 1, identity, ids, time.time())
+    finally:
+        db.db.commit()
+
+
+def test_unanswered_source_request_is_asked_once_more_after_the_wait(tmp_path):
+    db = _ledger(tmp_path)
+    try:
+        identity, wire, ids = source_case()
+        first = reserve_source(db, identity, wire)
+        reserved_at = db.db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?",
+                                    (first.artifact_id,)).fetchone()[0]
+        assert runtime.patient_source_reask_at(db.db, 1, identity, ids) == \
+            reserved_at + semantic_usage_receipts.UNANSWERED_REASK_S
+        # Before the wait nothing is sealed and the outcome stays unknown.
+        assert _seal_unanswered(db, identity, ids) == 0
+        assert runtime.patient_summary_request_problem(db.db, 1, identity, ids, purpose="source") == \
+            "patient_summary_request_unknown"
+        _age(db, first.artifact_id, semantic_usage_receipts.UNANSWERED_REASK_S)
+        assert _seal_unanswered(db, identity, ids) == 1
+        sealed = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                                          (first.artifact_id,)).fetchone()[0])
+        assert sealed["quality_result"] == {"answers": {}, "invalid": [], "superseded": "unanswered_after_wait"}
+        assert sealed["jev_requests"] == 1     # the sealed request stays counted
+        assert runtime.patient_summary_request_problem(db.db, 1, identity, ids, purpose="source") is None
+        # A late answer for the sealed request is never bound.
+        db.db.execute("BEGIN IMMEDIATE")
+        with pytest.raises(ValueError):
+            runtime.patient_source_answer_binding(db.db, 1, identity, first, [ids[0]])
+        db.db.rollback()
+        # Asked once more; when that request is left without an answer too, it stays unknown.
+        second = reserve_source(db, identity, wire)
+        _age(db, second.artifact_id, 2 * semantic_usage_receipts.UNANSWERED_REASK_S)
+        assert runtime.patient_source_reask_at(db.db, 1, identity, ids) is None
+        assert _seal_unanswered(db, identity, ids) == 0
+        assert runtime.patient_summary_request_problem(db.db, 1, identity, ids, purpose="source") == \
+            "patient_summary_request_unknown"
+        with pytest.raises(semantic_jev.JevError):
+            reserve_source(db, identity, wire)
+    finally:
+        db.close()
+
+
+def test_unanswered_seal_needs_a_transaction_and_leaves_malformed_requests_unknown(tmp_path):
+    db = _ledger(tmp_path)
+    try:
+        identity, wire, ids = source_case()
+        ticket = reserve_source(db, identity, wire)
+        with pytest.raises(RuntimeError):
+            runtime.seal_unanswered_source_requests_tx(db.db, 1, identity, ids, time.time())
+        row = db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (ticket.artifact_id,)).fetchone()
+        meta = json.loads(row[0])
+        meta["timeout_seconds"] = "synthetic"
+        with db.db:
+            db.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), ticket.artifact_id))
+        _age(db, ticket.artifact_id, 2 * semantic_usage_receipts.UNANSWERED_REASK_S)
+        assert runtime.patient_source_reask_at(db.db, 1, identity, ids) is None
+        assert _seal_unanswered(db, identity, ids) == 0
+        assert runtime.patient_summary_request_problem(db.db, 1, identity, ids, purpose="source") == \
+            "patient_summary_request_unknown"
     finally:
         db.close()

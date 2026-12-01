@@ -536,11 +536,13 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             scans.append(scan)
             # Local audits and summaries may advance while raw cloud inspection remains due.
             required_scans.append({} if _needs_cloud_scan(scan, cloud_scan) else scan)
-    recheck_available = False
     quality_required = patient_context_quality_receipts._summary_quality_required(db, pid, snapshot)
-    if (not estimate and quality_required
-            and (meta.get("quality_audit_status") == "SKIPPED"
-                 or any(scan.get("_audit_skipped") for scan in scans))):
+    summary_skipped = meta.get("quality_audit_status") == "SKIPPED"
+    source_skipped = any(scan.get("_audit_skipped") for scan in scans)
+    # A source question left without an answer may be asked once more only while Jev can take it.
+    reask_due = any(patient_context_refresh_sources._reask_due(scan) for scan in scans)
+    recheck = {"summary": False, "source": False}
+    if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due):
         try:
             from types import SimpleNamespace
             import semantic_jev
@@ -550,17 +552,18 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             key = semantic_jev.api_key()
             scfg, errs = semantic_policy.semantic_config(cfg, key_present=bool(key))
             semantic_runtime._jev_window_check()
-            cap = scfg["daily_request_budget"] - math.ceil(
-                scfg["daily_request_budget"] * semantic_policy.BACKLOG_BUDGET_RESERVE)
             view = SimpleNamespace(db=db)
             # Outside Jev's patient scope a SKIPPED check stays final (OUT_OF_SCOPE).
-            recheck_available = bool(not errs and semantic_policy.jev_available(scfg, key)
-                                     and not semantic_policy.jev_scope_excludes(
-                                         semantic_policy.jev_scope_policy(cfg)[0], pid)
-                                     and cap > jev_usage_today(view)
-                                     and not semantic_runtime.circuit_open(view))
+            available = bool(not errs and semantic_policy.jev_available(scfg, key)
+                             and not semantic_policy.jev_scope_excludes(
+                                 semantic_policy.jev_scope_policy(cfg)[0], pid)
+                             and not semantic_runtime.circuit_open(view))
+            used = jev_usage_today(view) if available else None
+            # Each check is retried against its own share of the day: an overview's check may use more.
+            recheck = {purpose: bool(available and semantic_policy.patient_context_jev_cap(
+                scfg["daily_request_budget"], purpose) > used) for purpose in recheck}
         except (ValueError, TypeError, sqlite3.Error, semantic_jev.JevError):
-            recheck_available = False
+            recheck = {"summary": False, "source": False}
     snapshot["source_failures"] = sum(bool(scan.get("failure")) for scan in scans)
     quality_changed = False
     if quality_required and meta.get("quality_audit_key"):
@@ -573,7 +576,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or meta.get("publication_requested", meta.get("published")) != patient_context_refresh_state.options(cfg)["publication"]
                     or meta.get("summary_checked") is not True
                     or bool(quality_required and not meta.get("quality_audit_key"))
-                    or bool(recheck_available and meta.get("quality_audit_status") == "SKIPPED")
+                    or bool(recheck["summary"] and summary_skipped)
                     or quality_changed
                     # The display shows an overview only while it reads the stored scans it was
                     # made from (`current` above), so a change to those scans makes it due here.
@@ -593,8 +596,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
     pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(progress, now),
                "B": any(not scan.get("complete") and _ready(scan, now) for scan in required_scans),
-               "C": any(scan.get("complete") and (not patient_context_refresh_sources._scan_ready(scan)
-                         or recheck_available and scan.get("_audit_skipped")) and _ready(scan, now)
+               "C": any(scan.get("complete") and _ready(scan, now)
+                        and (not patient_context_refresh_sources._scan_ready(scan)
+                             # An estimate reads no key and asks nothing: a due question counts as work.
+                             and (recheck["source"] or estimate or not patient_context_refresh_sources._reask_due(scan))
+                             or recheck["source"] and scan.get("_audit_skipped"))
                         for scan in scans)}
     return snapshot, progress, pending
 
