@@ -122,8 +122,8 @@ def _stub_job_manager(monkeypatch, home, cfg, *, reconcile):
     monkeypatch.setattr(sdc_cli.service_management, 'default_paths', lambda **kwargs: SimpleNamespace(agents_dir=home / 'agents'))
     monkeypatch.setattr(sdc_cli.service_management, 'service_substitutions', lambda *args, **kwargs: {})
     monkeypatch.setattr(sdc_cli.service_management, 'desired_agents', lambda *args, **kwargs: {sdc_cli.service_contract.SDC_LABEL: 'synthetic-plist'})
-    monkeypatch.setattr(sdc_cli.service_management, 'write_service_file', lambda *args: files.append(args))
-    monkeypatch.setattr(sdc_cli.service_management, 'agent_reconcile', reconcile)
+    monkeypatch.setattr(sdc_cli.service_launchd, 'write_service_file', lambda *args: files.append(args))
+    monkeypatch.setattr(sdc_cli.service_launchd, 'agent_reconcile', reconcile)
     return writes, files
 
 
