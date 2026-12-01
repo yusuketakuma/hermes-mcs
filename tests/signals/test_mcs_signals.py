@@ -3,6 +3,9 @@ import json
 import time
 import pytest
 import mcs_signals
+import signal_detectors
+import signal_notices
+import signal_store
 from semantic_projection import PROJECTION_VERSION
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
 from ops_testkit import DAY, NOW, _extract_v1, _msg
@@ -393,7 +396,7 @@ def test_rx_period_skips_archived_room_and_resolves(led, end, raw, stype):
     res = _ev(led, now=NOW + 1)
     assert (res["open"], res["resolved"]) == (0, 1)
     assert mcs_signals.current_open(led.db)["items"] == []
-    row = next(c for c in mcs_signals.latest_signal_states(led.db).values()
+    row = next(c for c in signal_store.latest_signal_states(led.db).values()
                if c["type"] == stype)
     assert row["resolution"]["cause"] == "project_archived"
 
@@ -922,15 +925,15 @@ def test_symptom_after_med_change_keeps_only_coupled_rows(led, monkeypatch):
         _msg(led.db, mid, pid=mid, ts=NOW - 1 * DAY, chash=f"h{mid}")
         _extract_doc(led.db, mid, f"h{mid}", meds=[{"name": "薬B", "action": "stop"}])
     seen = []
-    real = mcs_signals._engagement_checker
+    real = signal_detectors._engagement_checker
 
     def checker(db, candidates, profs, orgs):
         candidates = list(candidates)
         seen.extend(candidates)
         return real(db, iter(candidates), profs, orgs)
 
-    monkeypatch.setattr(mcs_signals, "_engagement_checker", checker)
-    found = list(mcs_signals._symptom_after_med(
+    monkeypatch.setattr(signal_detectors, "_engagement_checker", checker)
+    found = list(signal_detectors._symptom_after_med(
         led.db, NOW, signal_policy.resolved_thresholds(led.db), {}))
     assert [sig["project_id"] for _, sig in found] == [1]
     assert [tuple(c)[:2] for c in seen] == [(1, 1)]
@@ -1035,7 +1038,7 @@ def test_adherence_negations_do_not_flag(led):
     ("飲み忘れは今のところありません", False), ("飲み忘れもあまりない", False),
     ("飲み忘れが特に多い", True), ("飲み忘れはほとんど毎日ある", True), ("残薬が全く減っていない", True)])
 def test_adherence_adverb_before_negation(body, hit):
-    assert bool(mcs_signals._adherence_phrases(body)) is hit
+    assert bool(signal_detectors._adherence_phrases(body)) is hit
 
 
 
@@ -1135,7 +1138,7 @@ def test_latest_invalid_signal_never_revives_previous_open(led, invalid):
     led.artifact_add("signal_v1", json.dumps(content), project_id=1,
                      meta={"key": key})
     assert mcs_signals.current_open(led.db, project_id=1)["items"] == []
-    assert mcs_signals.open_signal_rows(led.db, [key]) == []
+    assert signal_store.open_signal_rows(led.db, [key]) == []
     before = led.db.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0]
     assert _ev(led)["opened"] == 0
     assert led.db.execute("SELECT COUNT(*) FROM artifacts").fetchone()[0] == before
@@ -1220,8 +1223,8 @@ def test_eleven_mentions_keep_latest_in_evidence(led):
     a = sigs["薬A"]["evidence"]
     assert a["mention_count"] == 11
     assert a["message_ids"] == list(range(2, 12))
-    assert (mcs_signals.med_group_key(sigs["薬A"])
-            == mcs_signals.med_group_key(sigs["薬B"]) == (1, 11))
+    assert (signal_notices.med_group_key(sigs["薬A"])
+            == signal_notices.med_group_key(sigs["薬B"]) == (1, 11))
 
 
 

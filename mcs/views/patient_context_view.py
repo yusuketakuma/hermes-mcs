@@ -7,7 +7,7 @@ current clinical state, a formal completion or which of two records is
 right; authorization stays with the caller and ``role_order`` only
 reorders sections.
 """
-from datetime import datetime, timedelta
+from datetime import timedelta
 import hashlib
 import json
 import math
@@ -16,9 +16,15 @@ import sqlite3
 
 from clinical_scope import source_axes, source_polarity
 from patient_context import LABELS, extract_context
-from mcs_util import html_to_text, locate_quote_span, valid_hash
+from mcs_util import locate_quote_span, valid_hash
 from read_model import _records_coverage
 from snapshot_access import snapshot_meta
+from patient_allergy_view import allergy_posted_records as allergy_posted_records
+from patient_timeline_view import (care_events as care_events,
+                                   document_timelines as document_timelines,
+                                   timeline as timeline)
+from patient_observation_view import (_assertion_key, discrepancies as discrepancies,
+                                      observations as observations)
 
 # One source for every role surface (CLI --role, chat 表示順 buttons): labels and order only,
 # never authorization. "" is the default order.
@@ -43,16 +49,6 @@ ROLE_ORDER = {
     "dental": ("oral_health", "nutrition", "devices", "medication_management"),
     "msw": ("course", "care_level", "care_services", "living", "contacts", "preferences", "orders_documents"),
 }
-# value-bearing detail keys whose differing values are worth showing side by side; the
-# drug-specific ones are compared only under one written drug name
-_COMPARED = ("actual_dose", "actual_frequency", "residual_quantity", "medication_manager", "supporter",
-             "storage_place", "value", "self_management", "swallowing", "food_texture")
-_PER_DRUG = ("actual_dose", "actual_frequency", "residual_quantity")
-_EVENT_KEYS = ("measured_on", "observed_on", "onset", "last_confirmed_on")
-_TIMELINE_CONTEXT = frozenset(("living", "adl", "care_level", "care_services", "services_provided",
-                               "nutrition", "skin_wound", "oral_health", "medication_management",
-                               "allergies", "adverse_events", "devices", "cognition", "excretion",
-                               "incidents", "plan_goals", "followup", "observations", "course", "symptoms"))
 _TRANSITION = re.compile(r"入院|退院|転院|入所|退所")
 _WINDOW = timedelta(days=14).total_seconds()
 # a recorded profession word -> the role whose display order fits it (first match wins; a hint only)
@@ -69,18 +65,6 @@ for _c, _labels in LABELS.items():
     SECTION_LABELS[_c] = _labels
     if _c == "medication_management":
         SECTION_LABELS.update(MENTION_LABELS)
-_ORG_WORD = re.compile(r"事業所|ステーション|クリニック|薬局|病院|医院|診療所|センター|施設|居宅|訪問看護|訪問介護|デイ")
-
-
-def _assertion_key(item):
-    """One written assertion, including its source revision and grounded attributes."""
-    values = {key: item.get(key) for key in (
-        "source", "message_id", "content_hash", "category", "subject", "reported_subject", "text", "quote", "evidence_span")}
-    if item.get("source") != "chat" and item.get("source_key") is not None:
-        values["source_key"] = item["source_key"]
-    values["details"] = sorted(json.dumps(d, sort_keys=True, ensure_ascii=False)
-                               for d in item.get("details") or [])
-    return json.dumps(values, sort_keys=True, ensure_ascii=False)
 
 
 def _heading_groups(body):
@@ -348,131 +332,6 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
-def _allergy_correction(text, target):
-    return (isinstance(text, str) and (re.search(
-                r"(?:先ほどの|先程の|前回の|その|この)(?:記載|記録|情報|内容)(?:は|が)"
-                r"(?:正しく(?:ない|ありません|なかった|ありませんでした)|"
-                r"誤り(?!では(?:ない|ありません|なかった|ありませんでした)))", text)
-            or re.search(r"訂正|撤回|誤り|誤記|誤解|修正|間違い|取(?:り)?消|取消|"
-                                                r"違(?:う|います|いました|った)|異な(?:る|ります|りました)|(?:なし|無し)で", text)
-            and ("アレルギー" in text or target in text
-                 or re.search(r"前回|先日|先ほど|先程|さっき|その件|その話|この件|投稿\s*[#＃]|"
-                              r"(?:^|[:：])\s*(?:本人(?:は|の))?(?:記録|記載|情報|内容)(?:を|は|が)", text)
-                 or re.fullmatch(r"\s*(?:それ|こちら|本件)?(?:は|が)?間違い(?:でした|です)?[。\s]*", text))))
-
-
-def allergy_posted_records(db, ev):
-    """Keep a directly written allergy report separate from current clinical state."""
-    import patient_context_plan
-    import patient_context_projection
-    from mcs_queries import JST
-
-    pid = ev.get("project_id")
-    coverage = ev.get("coverage") or {}
-    inference = coverage.get("inference") or {}
-    context_cov = coverage.get("context") or coverage.get("nightly") or {}
-    attachments = context_cov.get("attachments") or {}
-    karte = context_cov.get("karte_records") or {}
-    facts = ev.get("context_facts") or []
-    if (not db.in_transaction or type(pid) is not int or pid <= 0 or inference.get("complete") is not True
-            or inference.get("publication_eligible") is not True or attachments.get("count") != 0
-            or karte.get("stored") != 0
-            or context_cov.get("unreflected") != 0 or context_cov.get("incomplete") != 0
-            or context_cov.get("unscanned") != 0 or not isinstance(facts, list)):
-        return []
-    candidates = [f for f in facts if isinstance(f, dict) and f.get("category") == "allergies"
-                  and (f.get("temporal") or {}).get("subject") not in ("family", "other")]
-    # Another allergy assertion may refer to the same substance, even with a different spelling.
-    if len(candidates) != 1:
-        return []
-    fact = candidates[0]
-    temporal = fact.get("temporal") or {}
-    if (fact.get("project_id") != pid or fact.get("source") != "chat" or fact.get("historical")
-            or fact.get("view_bucket") != "unknown" or temporal.get("subject") != "patient"
-            or temporal.get("period") != "current" or temporal.get("unknown") is not False
-            or temporal.get("negated") is True or temporal.get("corrections")
-            or fact.get("relations") or patient_context_projection._unbound_target(fact) is None
-            or type(fact.get("message_id")) is not int
-            or type(fact.get("posted_at_ts")) not in (int, float)):
-        return []
-    try:
-        if not math.isfinite(fact["posted_at_ts"]):
-            return []
-        datetime.fromtimestamp(fact["posted_at_ts"], JST)
-    except (ValueError, OverflowError, OSError):
-        return []
-    target = patient_context_projection._unbound_target(fact)
-    family_sources = {(f.get("message_id"), f.get("content_hash"), quote)
-                      for f in facts if isinstance(f, dict) and f.get("category") == "allergies"
-                      and (f.get("temporal") or {}).get("subject") in ("family", "other")
-                      for quote in (f.get("quote"), f.get("evidence")) if isinstance(quote, str)}
-    for other in [*facts, *(ev.get("items") or [])]:
-        if not isinstance(other, dict):
-            continue
-        text = other.get("evidence") or other.get("quote") or ""
-        same_source = (other.get("message_id"), other.get("content_hash")) == (
-            fact.get("message_id"), fact.get("content_hash"))
-        if other.get("id") == fact.get("id") or same_source and text == fact.get("evidence"):
-            continue
-        if _allergy_correction(text, target):
-            return []
-        if (other.get("category") == "allergies"
-                and (other.get("message_id"), other.get("content_hash"), text) not in family_sources):
-            return []
-    body = fact.get("evidence")
-    if (not isinstance(body, str) or len(body) > 300 or fact.get("quote") != body
-            or fact.get("evidence_span") != [0, len(body)]
-            or not re.fullmatch(r"\s*(?:アレルギー\s*[:：]\s*)?"
-                                r"(?:ご本人|本人|患者(?:さん|様)?|利用者(?:さん|様)?)(?:は|に|が)\s*"
-                                r"[一-龯々ァ-ヶーA-Za-z0-9]{1,30}(?:の)?アレルギー(?:が|は)"
-                                r"(?:ある|あります)(?:[。]\s*)?", body)):
-        return []
-    columns = {row[1] for row in db.execute('PRAGMA table_info(messages)')}
-    if not {'project_id', 'message_id', 'content_hash', 'posted_at', 'posted_at_ts', 'sender_name',
-            'body_state', 'body_text', 'body_html'} <= columns:
-        return []
-    source = db.execute("SELECT project_id,message_id,content_hash,posted_at,posted_at_ts,sender_name,"
-                        "body_state,body_text,body_html FROM messages "
-                        "WHERE project_id=? AND message_id=? AND body_state='full' "
-                        "AND length(body_text)<=3000 AND length(body_html)<=12000 "
-                        "AND instr(body_text,char(0))=0 AND instr(body_html,char(0))=0",
-                        (pid, fact["message_id"])).fetchone()
-    if source is None:
-        return []
-    source = {**dict(source), "source": "chat"}
-    html = source.get("body_html")
-    if (source.get("content_hash") != fact.get("content_hash") or source.get("body_text") != body
-            or source.get("posted_at_ts") != fact["posted_at_ts"] or not isinstance(html, str)
-            or hashlib.sha256(html.encode()).hexdigest() != fact["content_hash"] or html_to_text(html) != body
-            or not patient_context_plan.validated_source_facts(source, [fact])):
-        return []
-    try:
-        rows = db.execute("SELECT message_id,body_state,content_hash,"
-                          "CASE WHEN length(body_text)<=3000 AND instr(body_text,char(0))=0 "
-                          "THEN body_text END AS body_text,"
-                          "CASE WHEN length(body_html)<=12000 AND instr(body_html,char(0))=0 "
-                          "THEN body_html END AS body_html "
-                          "FROM messages WHERE project_id=? LIMIT 201", (pid,)).fetchall()
-    except sqlite3.OperationalError as error:
-        code = getattr(error, 'sqlite_errorcode', None)
-        if type(code) is not int or code & 0xff in (
-                sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            raise
-        return []
-    if not rows or len(rows) > 200:
-        return []
-    for row in rows:
-        text, html = row["body_text"], row["body_html"]
-        if (row["body_state"] != "full" or not isinstance(text, str) or not isinstance(html, str)
-                or hashlib.sha256(html.encode()).hexdigest() != row["content_hash"] or html_to_text(html) != text
-                or row["message_id"] != fact["message_id"] and _allergy_correction(text, target)):
-            return []
-        if (row["message_id"] != fact["message_id"] and ("アレルギー" in text or target in text)
-                and (row["message_id"], row["content_hash"], text) not in family_sources):
-            return []
-    return [fact]
-
-
 def participants(db, project_id) -> dict:
     """関係者・事業者: every poster observed in this patient's room, taken from the posts' own
     sender metadata (profession, name, organization). It lists who has written here, newest
@@ -690,318 +549,6 @@ def previsit(db, ev, now, *, days=7, intervention_history=False, intervention_cu
             "next_planned": talk["next_planned"], "interventions": interventions,
             "as_of": ev["as_of"], "coverage": ev["coverage"],
             **({"care_events": care} if care is not None else {})}
-
-
-def document_timelines(db, project_id, *, cfg=None):
-    """Share one verified OCR read between referral and unverified device records."""
-    import ocr_document_reader
-    import pump_reader
-    import referral_reader
-
-    snapshot = ocr_document_reader.read(db, project_id, cfg=cfg)
-    return referral_reader.project(snapshot), pump_reader.project(snapshot)
-
-
-def _document_events(items, date_kind):
-    events = []
-    for item in items:
-        at = item.get("time") or {}
-        dated = (item.get("time_state") == "dated" and at.get("valid") is True
-                 and at.get("role") == "event" and at.get("precision") in ("day", "month", "year")
-                 and bool(at.get("value")))
-        value = at["value"] if dated else None
-        label = ("".join(part + unit for part, unit in zip(value.split("-"), ("年", "月", "日")))
-                 if dated else None)
-        events.append({**item, "event_date_text": label,
-                       "event_date_kind": date_kind, "document_time_known": dated})
-    events.sort(key=lambda item: (not item["document_time_known"],
-                                 (item["time"]["value"] if item["document_time_known"] else "")))
-    return events
-
-
-def timeline(ev, categories=None, *, documents=None, pumps=None, care=None) -> dict:
-    """経過タイムライン: oldest first; the written event date stays apart from the posting time
-    and adjacent entries carry no causal link."""
-    rows = []
-    ordered = [*reversed(ev["items"]), *ev.get("historical_items", [])]
-    def order(item):
-        at = item.get("posted_at_ts")
-        known = type(at) in (int, float) and math.isfinite(at)
-        return not known, at if known else 0
-    for item in sorted(ordered, key=order):
-        if categories is not None and item["category"] not in categories:
-            continue
-        dates = {(detail["key"], detail["value"]) for detail in item.get("details") or []
-                 if isinstance(detail, dict) and detail.get("key") in _EVENT_KEYS
-                 and isinstance(detail.get("value"), str) and detail["value"]}
-        date_kind, date_text = next(iter(dates)) if len(dates) == 1 else (None, None)
-        row = {**item, "event_date_text": date_text, "event_date_kind": date_kind}
-        # A source quote alone does not establish current state or a relationship.
-        if item["category"] in _TIMELINE_CONTEXT and not item.get("view_bucket"):
-            row["view_bucket"] = "unknown"
-        rows.append(row)
-    result = {"view": "timeline", "items": rows, "order_basis": "posting_time",
-              "coverage": ev.get("coverage")}
-    if documents is not None:
-        result.update(document_events=_document_events(documents["events"], "referral_event"),
-                      referral_documents=documents["documents"], document_coverage=documents["coverage"],
-                      document_exclusions=documents.get("excluded_documents", []))
-    if pumps is not None:
-        result.update(pump_events=_document_events(pumps["events"], "pump_measurement"),
-                      pump_coverage=pumps["coverage"])
-    if care is not None:
-        result["care_events"] = care
-    return result
-
-
-def care_events(db, project_id, *, cfg=None) -> dict:
-    """Read source-bound care-event references and quotes on one borrowed snapshot."""
-    from care_event_sources import collect
-    from project_metadata_view import care_team_speaker
-    from clinical_events import care_detail_service
-    from care_event_timeline import intervention_states
-
-    db.execute("SAVEPOINT care_event_view")
-    changes = db.total_changes
-    try:
-        projected = collect(db, project_id, cfg=cfg)
-        items = []
-        speaker_links = {}
-
-        def speaker_at(sender_id, sender_type, at):
-            # Reuse only inside this borrowed snapshot and patient scope.
-            key = sender_id, sender_type, at
-            if key not in speaker_links:
-                speaker_links[key] = care_team_speaker(db, project_id, sender_id, sender_type, at)
-            return speaker_links[key]
-
-        for event in projected["events"]:
-            row = db.execute(
-                "SELECT body_text,body_html,content_hash,sender_id,sender_type FROM messages "
-                "WHERE project_id=? AND message_id=? AND body_state='full'",
-                (project_id, event["message_id"])).fetchone()
-            span = event.get("span")
-            valid = (row is not None and isinstance(row[0], str) and isinstance(row[1], str)
-                     and row[2] == event["content_hash"]
-                     and hashlib.sha256(row[1].encode()).hexdigest() == row[2]
-                     and html_to_text(row[1]) == row[0]
-                     and isinstance(span, list) and len(span) == 2
-                     and all(type(value) is int for value in span)
-                     and 0 <= span[0] < span[1] <= len(row[0])
-                     and event.get("unverified") is False)
-            if not valid and event.get("unverified") is False:
-                projected["coverage"]["source_complete"] = False
-                projected["coverage"]["invalid_source"] += 1
-            item = {**event, "source": "chat",
-                    "quote": row[0][span[0]:span[1]] if valid else None,
-                    "text": None if valid else "出来事に関する記載あり（内容未確認）"}
-            if valid:
-                item["speaker"] = speaker_at(row[3], row[4], event.get("posted_at_ts"))
-                detail = item.get("care_detail") or {}
-                item["service"] = care_detail_service(detail, item["quote"])
-                actor = detail.get("service_actor")
-                speaker = item["speaker"]
-                if (event.get("event_day") and not event.get("date_uncertain")
-                        and event.get("posted_at_ts") is not None):
-                    from mcs_queries import JST
-                    cutoff = min(event["posted_at_ts"], datetime.fromisoformat(
-                        event["event_day"]).replace(tzinfo=JST).timestamp())
-                    # A retrospective report cannot borrow the poster's
-                    # later affiliation as the provider at the event date.
-                    speaker = speaker_at(row[3], row[4], cutoff)
-                member = speaker.get("member") or {}
-                self_reference = actor in ("当院", "当薬局", "当事業所", "当ステーション")
-                same_facility = (actor not in (None, "unknown", "")
-                                 and actor == member.get("facility"))
-                posting = item["speaker"]
-                self_link = (self_reference and posting["state"] == "matched"
-                             and (posting.get("member") or {}).get("facility")
-                             == member.get("facility"))
-                matched = (speaker["state"] == "matched" and not event.get("date_uncertain")
-                           and (self_link or same_facility))
-                item["service_provider"] = {
-                    "state": "observation_link_only" if matched and member.get("facility") else "unknown",
-                    "label": member.get("facility") if matched else
-                    actor if actor not in (None, "unknown", "") and not self_reference else None,
-                    "professions": None,
-                    "basis": "speaker_roster" if matched else "source_text" if actor
-                    and actor != "unknown" and not self_reference else "unconfirmed",
-                    "roster_artifact_id": speaker["artifact_id"] if matched else None,
-                    "roster_row_hash": speaker["row_hash"] if matched else None}
-            if not valid:
-                item.update(subject="unknown", status="unknown", negated=None,
-                            event_day=None, date_uncertain=True, unverified=True)
-            items.append(item)
-        items.sort(key=lambda item: (not item.get("event_day") or item.get("date_uncertain"),
-                                     (item.get("event_day") or "") if not item.get("date_uncertain") else "",
-                                     item.get("posted_at_ts") is None, item.get("posted_at_ts") or 0,
-                                     item["message_id"], item["record_index"]))
-        result = {"view": "care_events", "items": items, "coverage": projected["coverage"],
-                  "order_basis": "event_day_then_posting_time",
-                  "intervention_states": intervention_states(items, projected["coverage"])}
-        if db.total_changes != changes:
-            raise RuntimeError("patient_context_read_changed")
-    except BaseException:
-        try:
-            db.execute("ROLLBACK TO care_event_view")
-            db.execute("RELEASE care_event_view")
-        except sqlite3.Error:
-            pass
-        raise
-    else:
-        db.execute("RELEASE care_event_view")
-        return result
-
-
-def observations(db, ev, *, source_limit=50, cfg=None) -> dict:
-    """Project a bounded set of current source-bound observation records."""
-    from observation_series import observation_series, source_identity
-
-    project_id = ev.get("project_id")
-    if type(project_id) is not int or project_id <= 0 or type(source_limit) is not int or not 1 <= source_limit <= 200:
-        raise ValueError("observation_scope_invalid")
-    keys, seen = [], set()
-    for item in ev.get("items") or []:
-        if item.get("category") != "observations":
-            continue
-        key = source_identity(item)
-        if key is not None and key not in seen:
-            keys.append(key)
-            seen.add(key)
-    selected = keys[:source_limit]
-    ids = sorted({mid for mid, _ in selected if type(mid) is int})
-    originals = {}
-    if ids:
-        rows = db.execute("SELECT message_id,content_hash,body_text,body_html FROM messages "
-                          "WHERE project_id=? AND body_state='full' AND message_id IN "
-                          "(SELECT value FROM json_each(?)) AND length(body_text)<=20000 "
-                          "AND length(body_html)<=80000 AND instr(body_text,char(0))=0 "
-                          "AND instr(body_html,char(0))=0", (project_id, json.dumps(ids)))
-        wanted = set(selected)
-        for mid, digest, body, html in rows:
-            key = (mid, digest)
-            if (key in wanted and isinstance(body, str) and isinstance(html, str)
-                    and hashlib.sha256(html.encode()).hexdigest() == digest and html_to_text(html) == body):
-                originals[key] = body
-    external = {key for key, _ in selected if isinstance(key, str)}
-    external_sources = {}
-    if external:
-        import attachment_extraction
-        import original_source_keys
-        for key in external:
-            source = attachment_extraction.source(db, project_id, key, cfg=cfg)
-            if source is None:
-                continue
-            raw = original_source_keys.source(db, project_id, key)
-            identity = (key, source.get("content_hash"))
-            body = source.get("body_text")
-            if (raw is not None and identity in selected and source.get("ready") is True
-                    and type(source.get("project_id")) is int and source["project_id"] == project_id
-                    and source.get("source") == "attachment_ocr" and type(source.get("message_id")) is int
-                    and source["message_id"] == 0 and source.get("posted_at_ts") is None
-                    and isinstance(body, str) and "\x00" not in body
-                    and body == raw["body_text"] and identity[1] == raw["content_hash"]
-                    and source.get("_source_binding") == raw["_source_binding"]
-                    and valid_hash(source.get("_source_binding"))
-                    and all(type(source.get(field)) is int and source[field] > 0 for field in
-                            ("parent_message_id", "attachment_id", "page", "source_artifact_id", "extraction_artifact_id"))
-                    and all(source[field] == raw[field] for field in
-                            ("parent_message_id", "attachment_id", "page", "source_artifact_id"))):
-                if len(body) <= 20000:
-                    originals[identity] = body
-                external_sources[key] = source
-    checked, rejected = [], 0
-    for item in ev.get("items") or []:
-        if item.get("category") == "observations" and item.get("source") == "attachment_ocr":
-            source = external_sources.get(item.get("source_key"))
-            if (source is None or item.get("project_id", project_id) != project_id
-                    or source_identity(item) != (source["source_key"], source["content_hash"])
-                    or item.get("source_binding") != source["_source_binding"]
-                    or item.get("extraction_artifact_id") not in (None, source["extraction_artifact_id"])):
-                rejected += 1
-                continue
-            item = {**item, **{key: source[key] for key in ("parent_message_id", "attachment_id", "page",
-                                                          "source_artifact_id", "extraction_artifact_id")}}
-        checked.append(item)
-    result = observation_series({**ev, "items": checked}, source_bodies=originals)
-    result["scope_rejected"] = (result.get("scope_rejected") or 0) + rejected
-    result["source_checks"] = {"eligible": len(keys), "selected": len(selected), "verified": len(originals),
-                               "unavailable": len(selected) - len(originals), "limited": len(keys) > source_limit,
-                               **({"rejected": rejected} if external else {})}
-    return result
-
-
-def discrepancies(ev, posters=None) -> dict:
-    """記録の食い違い: differing written values of one attribute, shown with their sources.
-    An observation is compared only with the same named item, unit and condition; only written
-    event dates decide timing (unknown dates are never assumed equal) and nothing is decided.
-    With posters, a written provider whose organization has not posted here is listed as a
-    candidate too (no post is not no involvement)."""
-    # Only source-verified adjacent explicit headings share an owner block.
-    # Other assertions, even inside one post/category/person, stay separate.
-    written = {}
-    for item in ev["items"]:
-        group = (item.get("source"), item.get("message_id"), item.get("content_hash"),
-                 item["category"], item["subject"],
-                 ("heading", item["_heading_group"]) if "_heading_group" in item
-                 else ("assertion", _assertion_key(item)))
-        report = written.setdefault(group, {"attrs": {}, "items": []})
-        report["items"].append(item)
-        for d in item["details"]:
-            report["attrs"].setdefault(d.get("key"), set()).add(d.get("value"))
-
-    def one(attrs, key):  # a single written value, or None when absent or ambiguous
-        values = attrs.get(key) or set()
-        return next(iter(values)) if len(values) == 1 else None
-
-    groups = {}
-    for group, report in written.items():
-        category, subject = group[3:5]
-        attrs = report["attrs"]
-        for key in _COMPARED:
-            value = one(attrs, key)
-            if value is None:
-                continue
-            identity = ((one(attrs, "observation_name"), one(attrs, "unit"), one(attrs, "condition"))
-                        if key == "value" else (one(attrs, "drug_name"),) if key in _PER_DRUG else ())
-            if identity[:1] == (None,):
-                continue  # which observation or drug the value belongs to is not written unambiguously
-            source = next(i for i in report["items"]
-                          if any(d.get("key") == key and d.get("value") == value for d in i["details"]))
-            date_keys = [k for k in _EVENT_KEYS if attrs.get(k)]
-            date_kind = date_keys[0] if len(date_keys) == 1 and one(attrs, date_keys[0]) else None
-            groups.setdefault((category, subject, key, identity), []).append(
-                {**source, "value": value,
-                 "event_date_kind": date_kind,
-                 "event_date_text": one(attrs, date_kind) if date_kind else None})
-    out = []
-    for (category, subject, key, identity), rows in groups.items():
-        if len({r["value"] for r in rows}) < 2:
-            continue
-        # compare the written dates as calendar days; the original wording stays on each record
-        from clinical_values import written_day
-        dates = [written_day(r["event_date_text"]) for r in rows]
-        same_day = {}
-        for day, r in zip(dates, rows):
-            same_day.setdefault(day, set()).add(r["value"])
-        kind = ("time_unknown" if None in dates or len({d[0] for d in dates}) > 1
-                or len({r["event_date_kind"] for r in rows}) > 1
-                else "differing_records" if any(len(v) > 1 for v in same_day.values()) else "change_over_time")
-        out.append({"category": category, "subject": subject, "key": key, "identity": list(identity),
-                    "kind": kind, "records": rows})
-    orgs = {s.strip() for w in posters or [] for s in (w.get("organization") or "").split(",") if s.strip()}
-    if orgs:
-        # Match complete known names before separators, including names with an internal slash.
-        names = "|".join(re.escape(o) for o in sorted(orgs, key=len, reverse=True))
-        provider_parts = re.compile(rf"(?:{names}|[^、,，／/\n])+")
-    for item in ev["items"] if orgs else []:
-        text = item.get("text") or ""
-        # each written provider separately: one posting organization does not cover the others
-        written = [s for s in provider_parts.findall(text) if _ORG_WORD.search(s)]
-        if item["category"] == "care_team" and any(not any(o in s for o in orgs) for s in written):
-            out.append({"category": "care_team", "subject": item["subject"], "key": "organization", "identity": [],
-                        "kind": "provider_not_posting", "records": [{**item, "value": text}]})
-    return {"view": "discrepancies", "items": out}
 
 
 def handoff(db, ev) -> dict:

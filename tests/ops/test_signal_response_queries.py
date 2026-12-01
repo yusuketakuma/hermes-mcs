@@ -6,6 +6,7 @@ import pytest
 
 from common_testkit import ledger_fixture
 import mcs_signals
+import signal_detectors
 from ops_testkit import DAY, NOW, _msg
 import signal_policy
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -113,7 +114,7 @@ def test_discharge_late_source_error_keeps_generator_order(store, registered):
     if registered:
         _registered(store.db, 2)
     store.db.commit()
-    found = mcs_signals._discharge_notice(
+    found = signal_detectors._discharge_notice(
         store.db, NOW, signal_policy.resolved_thresholds(store.db),
         {"self_professions": [], "self_organizations": []})
     assert _ids([next(found)]) == [1]
@@ -132,7 +133,7 @@ def test_discharge_source_error_does_not_resolve_stored_signal(store, monkeypatc
                       json.dumps({"key": "discharge_notice:1:1", "type": "discharge_notice"})))
     store.db.commit()
     monkeypatch.setattr(mcs_signals, "DETECTORS", (
-        ("discharge_notice", mcs_signals._discharge_notice),))
+        ("discharge_notice", signal_detectors._discharge_notice),))
     result = mcs_signals.evaluate(store, {"signals": {
         "self_professions": [], "self_organizations": []}}, now=NOW)
     assert result["errors"] == ["discharge_notice:TypeError"]
@@ -157,7 +158,7 @@ def test_same_connection_write_between_yields_rechecks_engagement(store):
     for mid in (1, 2):
         _mention(store.db, "_pharmacist_request", mid)
     store.db.commit()
-    found = mcs_signals._pharmacist_request(store.db, NOW,
+    found = signal_detectors._pharmacist_request(store.db, NOW,
         signal_policy.resolved_thresholds(store.db),
         {"self_professions": [], "self_organizations": []})
     assert _ids([next(found)]) == [1]
@@ -183,7 +184,7 @@ def test_bulk_read_failure_preserves_original_per_source_error_order(store):
                 raise sqlite3.OperationalError("synthetic source witness failure")
             return store.db.execute(sql, parameters)
 
-    found = mcs_signals._pharmacist_request(FailedWitness(), NOW,
+    found = signal_detectors._pharmacist_request(FailedWitness(), NOW,
         signal_policy.resolved_thresholds(store.db),
         {"self_professions": [], "self_organizations": []})
     assert _ids([next(found)]) == [1]

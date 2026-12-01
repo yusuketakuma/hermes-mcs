@@ -2,6 +2,7 @@
 import time
 
 import mcs_signals
+import signal_store
 from ops_testkit import DAY, NOW, _msg
 from signal_detector_testkit import (
     _extract_doc as _extract_doc,
@@ -48,7 +49,7 @@ def test_deleted_followup_post_is_not_a_followup_resolution(led):
     _msg(led.db, 3, ts=NOW - 2 * DAY, chash="h3")
     _extract_llm(led.db, 3, "h3", [{"name": "合成薬A", "action": "stop"}])
     _ev(led)
-    row = mcs_signals.latest_signal_states(led.db)[key]
+    row = signal_store.latest_signal_states(led.db)[key]
     assert row["state"] == "resolved"
     assert "followup_record" not in row["resolution"]["observed_causes"]
     assert row["resolution"]["cause"] == "unclassified"
@@ -120,9 +121,9 @@ def _dismissed_med_signal(led, message_ids):
     _extract_llm(led.db, 5, "h5", [{"name": "合成薬B", "action": "stop"}])
     _ev(led)
     key = "med_change_no_followup:2:合成薬B"
-    row = mcs_signals.latest_signal_states(led.db)[key]
+    row = signal_store.latest_signal_states(led.db)[key]
     assert row["evidence"]["message_ids"] == [6, 5]
-    mcs_signals._insert(led.db, key, {**row, "state": "dismissed",
+    signal_store._insert(led.db, key, {**row, "state": "dismissed",
                                       "evidence": {**row["evidence"], "message_ids": message_ids}})
     return key
 

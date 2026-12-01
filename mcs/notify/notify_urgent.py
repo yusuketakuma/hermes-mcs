@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from typing import TypedDict
 
-import mcs_signals
+import signal_evidence_queries
 import self_identity
 import notify_spool
 import notify_render
@@ -198,7 +198,7 @@ def _engagement(db, row, cfg, now):
                    OR (t.state='deferred' AND t.defer_until>?))
             LIMIT 1""", (mid, now)).fetchone():
         return "triage_claimed"
-    if mcs_signals.request_registered(db, mid):
+    if signal_evidence_queries.request_registered(db, mid):
         return "request_registered"
     self_id = self_identity.self_sender_id(db)
     own_orgs = self_identity.self_sets(cfg.get("signals"), db)[0]

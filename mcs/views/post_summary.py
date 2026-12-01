@@ -11,6 +11,9 @@ from clinical_scope import source_axes, source_polarity
 from patient_context import DETAIL_LABELS
 from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
 from mcs_util import locate_quote_span
+from structured_view import (
+    RX_LABEL as _RX_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL, _ROUTE_JP as _ROUTE_LABEL,
+    _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL)
 
 
 DISPLAY_GROUPS = (
@@ -52,15 +55,6 @@ _VITAL_LABEL = {'bt': '体温', 'hr': '心拍数', 'rr': '呼吸数', 'spo2': 'S
                 'sbp': '収縮期血圧', 'dbp': '拡張期血圧'}
 _VITAL_UNIT = {'bt': '℃', 'hr': '回/分', 'rr': '回/分', 'spo2': '%', 'bs': 'mg/dL',
                'sbp': 'mmHg', 'dbp': 'mmHg'}
-_RX_LABEL = {'start': '開始', 'stop': '中止', 'change': '変更', 'none': '変更なし',
-             'no_change': '変更なし', 'increase': '増量', 'decrease': '減量'}
-_SEVERITY_LABEL = {'mild': '軽度', 'moderate': '中等度', 'severe': '重度'}
-_LAB_FLAG_LABEL = {'high': '高', 'low': '低'}
-_TIME_SCOPE_LABEL = {'past': '過去の報告', 'planned': '予定', 'conditional': '条件・可能性の記載'}
-_ROUTE_LABEL = {'oral': '内服', 'topical': '外用', 'injection': '注射', 'infusion': '点滴',
-                'inhalation': '吸入', 'tube': '経管', 'other': 'その他'}
-_FINDING_LABEL = {'allergy_intolerance': 'アレルギー・不耐', 'adverse_drug_event': '有害事象',
-                  'vital_lab': 'バイタル・検査', 'preference': '希望', 'other_observation': '所見'}
 _WORKFLOW_LABEL = {'performed': '実施済み', 'done': '実施済み', 'in_progress': '実施中',
                    'completed': '完了', 'planned': '予定', 'ordered': '指示済み',
                    'pending': '未実施', 'considering': '検討中', 'on_hold': '保留',

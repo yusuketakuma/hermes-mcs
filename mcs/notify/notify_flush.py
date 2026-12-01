@@ -31,7 +31,8 @@ import collection_diagnostics
 import initial_import_state
 import mcs_util
 import notify_sender
-import mcs_signals
+import signal_notices
+import signal_store
 import semantic_send_gate
 import semantic_render
 import structured_view
@@ -156,7 +157,7 @@ def _signal_unit_text(ledger, sigs: list[dict]):
     merged same-post med_change group. Display context (patient name,
     latest-mention quote, timeline link) is resolved at send time."""
     latest = sigs[0]
-    merged = (mcs_signals.med_followup_group_notice(sigs)
+    merged = (signal_notices.med_followup_group_notice(sigs)
               if len(sigs) > 1 else None)
     if len(sigs) > 1 and merged is None:
         # a unit that cannot render merged must still show EVERY
@@ -172,7 +173,7 @@ def _signal_unit_text(ledger, sigs: list[dict]):
         sig_view = {"evidence": {"message_ids": mids}}
     text = _signal_text(
         ledger,
-        {"text": merged or mcs_signals.signal_notice_text(latest),
+        {"text": merged or signal_notices.signal_notice_text(latest),
          "project_id": latest.get("project_id")},
         sig_view)
     mid, message = signal_evidence(
@@ -209,7 +210,7 @@ def _signal_notice_text(ledger, payload: dict) -> str:
     # payloads carry project_id=None, so the per-event archived
     # gate in flush() can't see them — members of an archived
     # patient drop out here instead.
-    open_sigs = [s for _, s in mcs_signals.open_signal_rows(
+    open_sigs = [s for _, s in signal_store.open_signal_rows(
         ledger.db, keys)
         if not (s.get("project_id")
                 and ledger.is_archived(s["project_id"]))]
@@ -219,8 +220,8 @@ def _signal_notice_text(ledger, payload: dict) -> str:
     # IDs stay the same, a digest re-groups its live members, and a
     # merged med notice shrinks to whoever is still open.
     if payload.get("digest") is True:
-        units = mcs_signals.sig_units(
-            [(mcs_signals.med_group_key(s), s) for s in open_sigs])
+        units = signal_notices.sig_units(
+            [(signal_notices.med_group_key(s), s) for s in open_sigs])
         parts = [_signal_unit_text(ledger, us) for us in units]
         text = (f"[MCS] アラートダイジェスト"
                 f"（{len(open_sigs)}件）\n\n" + "\n\n".join(parts))
@@ -639,7 +640,7 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
                 ih = sc.get("digest_interval_h") \
                     if isinstance(sc, dict) else None
                 interval_h = (ih if type(ih) in (int, float) and ih > 0
-                              else mcs_signals.DIGEST_INTERVAL_H)
+                              else signal_store.DIGEST_INTERVAL_H)
                 # rescue + hold in ONE commit — a crash between them
                 # would leave both the old intent and the rescue live,
                 # sending the same members twice
@@ -658,7 +659,7 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
                              "source": payload.get("source"),
                              "rescue_of": ev["event_id"]})
                     else:
-                        mcs_signals.rescue_digest_members(
+                        signal_notices.rescue_digest_members(
                             ledger, payload, time.time(), interval_h,
                             origin_id=ev["event_id"])
                     ledger.db.execute(

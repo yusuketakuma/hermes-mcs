@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 
 import mcs_stats
+import stats_medications
 from semantic_projection import PROJECTION_VERSION
 from views_testkit import SCHEMA, SNAP_TS, _msg
 from views_testkit import _extract as _shared_extract
@@ -290,8 +291,8 @@ def test_meds_scans_med_messages_once(db, monkeypatch):
     _msg(db, 1, chash="h1")
     _extract(db, 1, "h1", [{"name": "マグミット", "action": "start"}])
     calls = []
-    real = mcs_stats._med_messages
-    monkeypatch.setattr(mcs_stats, "_med_messages",
+    real = stats_medications._med_messages
+    monkeypatch.setattr(stats_medications, "_med_messages",
                         lambda *a, **k: calls.append(1) or real(*a, **k))
     st = run(db, stat="meds")["meds"]
     assert len(calls) == 1

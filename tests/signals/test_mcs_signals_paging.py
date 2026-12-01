@@ -8,6 +8,8 @@ import pytest
 
 import mcs_queries
 import mcs_signals
+import signal_detectors
+import signal_store
 import signal_policy
 from ops_testkit import DAY, NOW, _extract_v1, _msg
 from signal_detector_testkit import _extract_doc
@@ -132,11 +134,11 @@ def test_discharge_notice_same_with_list_or_cursor_feed(seeded, monkeypatch):
     """The checker gets the cursor; a list feed gives the same signals in
     the same order (the error-order pin is in test_signal_response_queries)."""
     led, th = seeded
-    got = list(mcs_signals._discharge_notice(led.db, NOW, th, {}))
-    real = mcs_signals._engagement_checker
-    monkeypatch.setattr(mcs_signals, "_engagement_checker",
+    got = list(signal_detectors._discharge_notice(led.db, NOW, th, {}))
+    real = signal_detectors._engagement_checker
+    monkeypatch.setattr(signal_detectors, "_engagement_checker",
                         lambda db, rows, p, o: real(db, list(rows), p, o))
-    want = list(mcs_signals._discharge_notice(led.db, NOW, th, {}))
+    want = list(signal_detectors._discharge_notice(led.db, NOW, th, {}))
     assert got and got == want
 
 
@@ -144,14 +146,14 @@ def test_latest_signal_states_equivalent_and_cursor_read(seeded):
     led, th = seeded
     mcs_signals.evaluate(led, {}, now=NOW)
     mcs_signals.evaluate(led, {}, now=NOW + DAY)     # superseding/resolved rows
-    got = mcs_signals.latest_signal_states(led.db)
+    got = signal_store.latest_signal_states(led.db)
     want = {}
     for pid, content_s, meta_s in led.db.execute(
             "SELECT project_id, content, meta FROM artifacts "
             "WHERE kind='signal_v1' ORDER BY artifact_id"):
         meta = json.loads(meta_s)
         want[meta["key"]] = (content_s, pid)
-    want = {k: mcs_signals.signal_content(*v) for k, v in want.items()}
+    want = {k: signal_store.signal_content(*v) for k, v in want.items()}
     assert got == want and len(got) > N
-    _, peak = _peak_rows(led.db, lambda: mcs_signals.latest_signal_states(led.db))
+    _, peak = _peak_rows(led.db, lambda: signal_store.latest_signal_states(led.db))
     assert peak <= 8, peak
