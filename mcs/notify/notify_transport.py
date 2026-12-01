@@ -16,7 +16,7 @@ import notify_cards as cards
 import notify_scope
 import notify_spool
 import notify_parts
-from notify_render import quiet_thread_card, source_fingerprint, thread_notification_rows
+from notify_render import presenter, quiet_thread_card, source_fingerprint, thread_notification_rows
 from notify_scope import card_row, render_row, scope_matches, stored_scope
 from notify_transport_settle import _sealed_echo, _settle_file_group_members, files_echo_error as files_echo_error, settle_attempt_tx as settle_attempt_tx
 from notify_part_receipts import _discord_group_part_error as _discord_group_part_error, apply_part_receipt as apply_part_receipt, settle_part_receipt as settle_part_receipt
@@ -302,7 +302,7 @@ def _begin_check(db, req, cfg) -> str | None:
             except (ValueError, TypeError):
                 return "urgent_spec_invalid"
             # thread transports seal thread_notice; LINE WORKS posts to the room
-            in_thread = cards.presenter(render["transport"]).SOURCE_THREAD
+            in_thread = presenter(render["transport"]).SOURCE_THREAD
             if (target is None or (spec["parts"].get("thread_notice") is True) != in_thread
                     or any(spec["delivery"].get(key) != value for key, value in target.items())):
                 return "urgent_thread_changed"

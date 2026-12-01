@@ -1,7 +1,7 @@
 """Interactive notification cards — delivery ledger and neutral render specs.
 
-This module owns card intents, transactional render issuance
-and maintenance in the interactive notification pipeline (plan: .omo/plans/discord-interactive-cards.md):
+This module owns card intents and transactional render issuance in the
+interactive notification pipeline (plan: .omo/plans/discord-interactive-cards.md):
 
 - notify_outbox intents routed 'interactive' are FROZEN into sealed
   batches, fanned out to durable cards (1 intent -> N cards), and
@@ -10,7 +10,10 @@ and maintenance in the interactive notification pipeline (plan: .omo/plans/disco
 - notify_actions owns commands/checkpoints, notify_action_tokens owns tokens,
   and notify_action_context owns read-only source pins and task prefill.
 - notify_parts owns sealed part planning/state on the borrowed transaction;
-  notify_scope owns config/scope and health reads; notify_render owns display.
+  notify_scope owns config/scope reads, notify_delivery_health the health
+  reads; notify_render owns display.
+- notify_card_notices owns notice renders; notify_card_maintenance owns
+  task reminders, revocation, sweep and gc.
 - notify_spool owns file publication and restore gates after committed issuance.
 - notify_transport owns delivery grants and factual receipt settlement;
   notify_recovery owns human-confirmed operator recovery.

@@ -78,7 +78,8 @@ def test_local_source_edit_reissues_delivered_card_with_cloud_lane_closed(local_
         result = real_issue(*args, **kwargs)
         reached.append(result)
         return result
-    monkeypatch.setattr(notify_cards, 'issue_render', tracked)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, 'issue_render', tracked)
     _closed_cloud_is_silent(ledger)
     assert not calls
     body = _adopt_local_edit(local_then_cloud)

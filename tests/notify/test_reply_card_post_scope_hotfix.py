@@ -6,6 +6,7 @@ import pytest
 import notify_action_tokens
 import notify_actions
 import notify_cards
+import notify_card_maintenance
 import notify_render
 import notify_card_footer
 import notify_card_identity
@@ -148,7 +149,8 @@ def test_task_transition_refreshes_only_cards_displaying_its_source(led, monkeyp
         refreshed.append(card_id)
         return f"synthetic-render-{card_id}"
 
-    monkeypatch.setattr(notify_cards, "issue_render", issue)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", issue)
     result = _apply(led, token)
     assert result["outcome"] == "applied" and result["status"] == "done"
     assert result["delivery_id"] == f"synthetic-render-{cards[101]['card_id']}"

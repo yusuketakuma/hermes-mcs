@@ -11,6 +11,7 @@ import ledger
 import mcs_requests
 import mcs_view
 import notify_cards
+import notify_card_maintenance
 import notify_journal
 import notify_recovery
 import notify_spool
@@ -61,7 +62,8 @@ def test_batch_proves_once_settles_all_and_publishes_one_exact_edit_plan(led, mo
         return issue(db, *args, **kwargs)
 
     monkeypatch.setattr(notify_journal, "scan_journals", scan_once)
-    monkeypatch.setattr(notify_cards, "issue_render", after_all_settled)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", after_all_settled)
     receipt = notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)
     assert receipt["outcome"] == "applied"
     assert scans == issues == [True]
@@ -198,7 +200,8 @@ def test_replan_missing_one_approved_attachment_rolls_back_all(led, monkeypatch)
                    (mcs_requests.canonical(spec).decode(), mcs_requests.payload_hash(spec), delivery))
         return delivery
 
-    monkeypatch.setattr(notify_cards, "issue_render", omit_target)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", omit_target)
     reject_preflight(led, req, monkeypatch, "preflight_replan_unsafe")
 
 

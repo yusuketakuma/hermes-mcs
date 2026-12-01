@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_recovery
 import notify_attachment_confirm
 import notify_scope
@@ -117,7 +118,8 @@ def test_exact_original_negative_approval_allows_only_receipt_closure(history, m
     before = originals(history.db)
     raw = notify_delivery_health.incomplete_parts_health(history.db, NOW + 4, SLACK)
     assert raw['active_total'] >= 1
-    monkeypatch.setattr(notify_cards, 'issue_render', lambda *args, **kwargs: pytest.fail('tracking attempted resend'))
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, 'issue_render', lambda *args, **kwargs: pytest.fail('tracking attempted resend'))
     receipt = tracking.apply(history.ledger, history.ack, SLACK, NOW + 4)
     assert receipt['outcome'] == 'applied'
     assert receipt['delivery_outcome'] == 'not_sent' and receipt['residual'] == 'unrecovered'

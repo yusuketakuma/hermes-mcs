@@ -862,7 +862,8 @@ def test_unsafe_candidate_rolls_back_settlement_plan_and_publication(led, monkey
                    (mcs_requests.canonical(spec).decode(), mcs_requests.payload_hash(spec), delivery_id))
         return delivery_id
 
-    monkeypatch.setattr(notify_cards, "issue_render", tamper)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", tamper)
     reject_preflight(led, req, monkeypatch, "preflight_replan_blocked" if change == "blocked" else "preflight_replan_unsafe")
 
 

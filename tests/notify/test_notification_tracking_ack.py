@@ -71,7 +71,8 @@ def test_ack_is_receipt_only_and_keeps_undelivered_totals_and_unknown_facts(past
     wire_calls = len(past.world.client.calls)
     def forbidden(*args, **kwargs):
         pytest.fail('tracking acknowledgement attempted to create a send plan')
-    monkeypatch.setattr(notify_cards, 'issue_render', forbidden)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, 'issue_render', forbidden)
     assert mcs_requests.validate(past.req) is None
     receipt = tracking.apply(past.ledger, past.req, SLACK, NOW + 3)
     assert receipt['outcome'] == 'applied' and receipt['delivery_outcome'] == 'not_sent'

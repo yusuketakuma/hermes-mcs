@@ -4,6 +4,8 @@ from collections import Counter
 import pytest
 
 import notify_cards
+import notify_card_maintenance
+import notify_card_notices
 import notify_card_renders
 import notify_render
 import notify_preview
@@ -113,7 +115,8 @@ def test_receipt_marks_dirty_once_then_terminal_replay_and_conflict_do_not(led, 
     def mark(db):
         marks.append(True)
         return original(db)
-    monkeypatch.setattr(notify_cards, "mark_snapshot_dirty", mark)
+    for _module in (notify_cards, notify_card_notices, notify_card_maintenance):
+        monkeypatch.setattr(_module, "mark_snapshot_dirty", mark)
     assert _receipt(led, render, "0000000000000001")["applied"]
     assert len(marks) == 1
     assert _receipt(led, render, "0000000000000001")["applied"]
@@ -129,7 +132,8 @@ def test_rejected_receipt_does_not_dirty_or_change_the_attempt(led, monkeypatch)
     render = _latest_render(led)
     assert _begin(led, render)["granted"]
     marks = []
-    monkeypatch.setattr(notify_cards, "mark_snapshot_dirty", lambda _db: marks.append(True))
+    for _module in (notify_cards, notify_card_notices, notify_card_maintenance):
+        monkeypatch.setattr(_module, "mark_snapshot_dirty", lambda _db: marks.append(True))
     wrong = dict(render)
     wrong["payload_hash"] = "f" * 64
     out = _receipt(led, wrong, "0000000000000001")

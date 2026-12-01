@@ -57,7 +57,8 @@ def test_one_failing_card_does_not_stop_the_sweep(led, monkeypatch):
             raise ValueError("synthetic-poison")
         return real(db, card_id, *args, **kwargs)
 
-    monkeypatch.setattr(notify_cards, "issue_render", issue)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", issue)
     before = led.db.execute("SELECT source_generation FROM notification_cards WHERE card_id=1").fetchone()[0]
     out = notify_card_maintenance.sweep(led, CFG, limit=50, now=NOW)
     assert seen[0] == 1 and len(seen) == out["scanned"] > 1   # the poison card comes first

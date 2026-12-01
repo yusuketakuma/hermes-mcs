@@ -146,7 +146,8 @@ def test_successor_render_crash_never_undoes_the_settled_receipt(led, monkeypatc
 
     def boom(*args, **kwargs):
         raise RuntimeError("synthetic")
-    monkeypatch.setattr(notify_cards, "issue_render", boom)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", boom)
     result = {}
     assert notify_cmds.drain_int_commands(led, result, CFG, root) == 1
     assert _attempt_state(led) == "delivered"
