@@ -1129,7 +1129,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             # wait; a multi-target one needs every target's own cause.
             if _apply_job_status(ledger, token, limit, status, budget_short, out,
                                  free_hold=free_hold
-                                 and _hold_waits_for_input(job, diagnostics)):
+                                 and _hold_waits_for_input(job, diagnostics),
+                                 worker_wait=diagnostics.get("unsent_worker_wait") is True):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,

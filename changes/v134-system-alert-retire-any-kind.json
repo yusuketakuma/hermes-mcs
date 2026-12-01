@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "送信結果不明で保留された運用警報をどの種類でも取り下げ可能に",
+  "summary": "送信結果が不明のまま保留された運用警報（セッション切れ・復旧、更新通知、health の書込み失敗など）を、人の承認で取り下げられるようにしました。これまで取り下げられるのは実行失敗の警報だけで、ほかの種類は保留が残り続け、health が degraded のままになっていました。",
+  "upgrade": "追加操作は不要です。保留中の警報を消すには、docs/guides/NOTIFICATION_RECOVERY.md「送信結果不明のまま残る運用警報の取り下げ」の手順で、計画を確認してから --confirm-human と理由を付けて適用します。自動では取り下げません。患者の投稿を含む通知は対象外のままです。",
+  "details": [
+    "対象は notify_sender.SYSTEM_ALERT_KINDS の6種類です。",
+    "取り下げは配送済みの証明ではなく、再送もしません。"
+  ],
+  "refs": [
+    "mcs/ops/notification_cancel.py",
+    "docs/guides/NOTIFICATION_RECOVERY.md"
+  ]
+}

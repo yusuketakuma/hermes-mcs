@@ -51,7 +51,7 @@ def _row(db, job_id):
 
 
 def _processor(monkeypatch, *, code='audit_empty_unverified', not_sent=None, model=False,
-               held_codes=None):
+               held_codes=None, extra=None):
     # Only the processor's result contract is injected; selection, slot
     # accounting and the generation-fenced transitions stay real.
     served = []
@@ -65,6 +65,7 @@ def _processor(monkeypatch, *, code='audit_empty_unverified', not_sent=None, mod
         if model:
             llm_fn('synthetic scheduler control')
         kw['diagnostics']['not_sent'] = not_sent
+        kw['diagnostics'].update(extra or {})
         if held_codes is not None:
             targets = runtime.parse_payload(job)['targets']
             kw['diagnostics']['held_target_codes'] = {
@@ -143,6 +144,35 @@ def test_multi_target_hold_with_a_non_deterministic_target_keeps_minute(jobs_db,
     _run(jobs_db)
     row = _row(jobs_db, held)
     assert row['next_try'] == row['updated_at'] + 60
+
+
+@pytest.mark.parametrize('worker_wait', [True, False])
+def test_a_unit_only_the_worker_may_send_waits_an_hour_here_and_names_the_worker(
+        jobs_db, monkeypatch, worker_wait):
+    """Production shape: a pass that may not send met a member whose paid unit
+    needs a new send. No retry of that pass can settle it, so it waits the
+    hour and records the reason the worker's selection reads. An owner's send
+    wait in a pass that may send keeps the minute and records nothing.
+
+    Without the fix both waited updated_at + 60 with no reason."""
+    held = _job(jobs_db, 100)
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch, code='cloud_unit_unresolved', extra={
+        'unsent_settled': worker_wait, **({'unsent_worker_wait': True} if worker_wait else {})})
+    out = _run(jobs_db)
+    assert served == [100, 999] and out['done'] == 1 and out['deferred'] == 1
+    row = _row(jobs_db, held)
+    assert row['state'] == 'pending' and row['attempts'] == 0
+    if worker_wait:
+        assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
+        assert row['reason_code'] == semantic_transport.WORKER_WAIT_REASON
+        # the next ordinary transition of any process clears the reason
+        token = runtime.JobToken.from_row(row)
+        assert runtime.transition(jobs_db, token, 'defer', retry_in=60)
+        assert _row(jobs_db, held)['reason_code'] is None
+    else:
+        assert row['next_try'] == row['updated_at'] + 60
+        assert row['reason_code'] is None
 
 
 def test_multi_target_binding_holds_no_longer_starve_reprocess_rows(jobs_db, monkeypatch):

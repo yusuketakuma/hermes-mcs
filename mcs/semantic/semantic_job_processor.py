@@ -1405,7 +1405,8 @@ NOT_SENT_BACKOFF_S = 3600
 # (CloudNotSent, or a send blocked before reservation). A refused call of
 # these stages is timed like any call but is not evidence that a model ran
 # or a request left; only one the transport marks ``settled_repeat`` is
-# known to wait on an input change.
+# known to wait on an input change, and one it marks ``worker_wait`` on a
+# send this process may not make.
 UNSENT_HOLD_STAGES = frozenset({"cloud_unit_unresolved"})
 
 
@@ -1504,10 +1505,14 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                             unsent = getattr(error, "stage", None) in UNSENT_HOLD_STAGES
                             if unsent:
                                 # The long wait needs every such refusal of
-                                # this pass proven a settled repeat.
+                                # this pass proven a settled repeat or a send
+                                # only another process may make.
+                                worker_wait = getattr(error, "worker_wait", False) is True
                                 diagnostics["unsent_settled"] = (
                                     diagnostics.get("unsent_settled", True)
-                                    and getattr(error, "settled_repeat", False) is True)
+                                    and (worker_wait or getattr(error, "settled_repeat", False) is True))
+                                if worker_wait:
+                                    diagnostics["unsent_worker_wait"] = True
                             raise
                         finally:
                             if llm_timing is not None:

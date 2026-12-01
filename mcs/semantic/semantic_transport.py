@@ -241,6 +241,10 @@ MEMBER_HOLD_STAGES = frozenset({
 # outcome may still settle without any input change.
 _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
 
+# fetch_jobs.reason_code of a job a process that may not send left for the
+# backlog worker: the worker selects it without waiting for next_try.
+WORKER_WAIT_REASON = "cloud_worker_wait"
+
 
 @contextmanager
 def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_fallback=None,
@@ -515,9 +519,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # a wait in the cloud-only lane, never a failed paid generation.
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
-                raise runtime.LLMNotSent('cloud_unit_unresolved'
-                                         if target_owned(provider.message_id)
-                                         else 'cloud_not_sent') from error
+                owned = target_owned(provider.message_id)
+                not_sent = runtime.LLMNotSent('cloud_unit_unresolved' if owned else 'cloud_not_sent')
+                # This process may not send this phase at all, so no retry of
+                # its own can settle the owned unit: only a process that may
+                # send (the backlog worker) can.
+                not_sent.worker_wait = owned and not send_capable()
+                raise not_sent from error
             current()
             return _failed("cloud_failed")
         error = local_llm.acceptance_error(response)

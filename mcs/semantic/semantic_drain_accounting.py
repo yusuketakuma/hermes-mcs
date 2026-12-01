@@ -86,11 +86,12 @@ def _free_hold(job, lane, status, diagnostics: dict,
 
 
 def _hold_waits_for_input(job, diagnostics: dict) -> bool:
-    """True when a free hold is known to wait on an input change only.
+    """True when no retry of this process can lift a free hold: it waits on
+    an input change, or on a send only another process may make.
 
     A pre-send cloud refusal qualifies only when every one of the pass was
-    proven a settled repeat (``unsent_settled``): a history read failure or
-    an owner's send wait may clear without any input change.
+    proven a settled repeat or such a send (``unsent_settled``): a history
+    read failure or an owner's send wait may clear without any input change.
 
     ``code`` keeps just the first cause, so for a multi-target job a later
     target might wait on a resource without a code. Such a job qualifies
@@ -112,19 +113,24 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
 
 def _apply_job_status(ledger, token, limit: int, status: str,
                       budget_short: bool, out: dict,
-                      free_hold: bool = False) -> bool:
+                      free_hold: bool = False, worker_wait: bool = False) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
     ``free_hold`` marks a deterministic hold that spent nothing: its
     answer cannot change until a re-seed (which resets next_try), so it
-    waits NOT_SENT_BACKOFF_S instead of being re-selected every minute."""
+    waits NOT_SENT_BACKOFF_S instead of being re-selected every minute.
+    ``worker_wait`` names the free hold whose unit only the backlog worker
+    may send: the wait keeps this process away while the recorded reason
+    lets the worker select the job at once."""
     if status == "done":
         out["done"] += 1
     elif status in ("deferred", "deferred_short"):
         out["deferred"] += 1
         runtime.transition(ledger, token, "defer",
-                           retry_in=NOT_SENT_BACKOFF_S if free_hold else 60)
+                           retry_in=NOT_SENT_BACKOFF_S if free_hold else 60,
+                           reason_code=semantic_transport.WORKER_WAIT_REASON
+                           if free_hold and worker_wait else None)
         if status == "deferred_short":
             # less than one call reserve is left: the next job's
             # first call is exempt from the reserve gate and would
