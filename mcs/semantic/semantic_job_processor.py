@@ -87,6 +87,7 @@ def local_fallback_allowed(db, project_id, message_id, fingerprint) -> bool:
     local. A readable row of another local model is reused by neither
     side, so only a proven cloud row or an unproven row of the configured
     local model (or an unreadable one) forbids the fallback."""
+    import semantic_chunk_cache
     import semantic_extraction
     rows = db.execute("SELECT * FROM artifacts WHERE project_id=? AND kind IN (?,?) "
         "AND message_id IS ? AND (NOT json_valid(meta) OR json_extract(meta,'$.source_fingerprint')=?)",
@@ -95,7 +96,7 @@ def local_fallback_allowed(db, project_id, message_id, fingerprint) -> bool:
     model = semantic_transport.scoped_local_model()
     return all(provider == 'local' or provider is None and row['model'] != model
                and loads_dict(row['meta']) is not None
-               for row, provider in ((row, semantic_extraction._cached_provider(db, row))
+               for row, provider in ((row, semantic_chunk_cache._cached_provider(db, row))
                                      for row in rows))
 
 
