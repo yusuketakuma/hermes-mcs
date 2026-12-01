@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "肥大化したモジュールを責務ごとに整理",
+  "summary": "利用者から見える動作は変わりません。v1.2.0 以降に継ぎ足しで大きくなったモジュールを、役割ごとの小さなモジュールへ分けました。ローカルチャットのエラー応答は、JSON の書式（空白の有無）だけが揃います。",
+  "upgrade": "追加操作は不要です。常駐のローカルチャットを使っている場合は、更新後のサービス再起動で新しい構成になります。",
+  "details": [
+    "ローカルチャットの HTTP 処理を、通信・認証・振り分け（mcs_local_chat）と、在宅記録 API・依頼操作・スタンプ操作の各モジュールに分けました。"
+  ],
+  "refs": ["mcs/ops/mcs_local_chat.py", "mcs/ops/local_chat_homecare.py", "mcs/ops/local_chat_requests.py", "mcs/ops/local_chat_stamps.py"]
+}
