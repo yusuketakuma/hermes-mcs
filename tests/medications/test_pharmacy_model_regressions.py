@@ -2,6 +2,7 @@
 import extract_llm_engine
 import extract_llm_runner
 import extract_quality
+import extract_rx_actions
 import extract_validation
 import mcs_queries
 import copy
@@ -389,8 +390,8 @@ def test_a_proposed_dose_change_cannot_be_recorded_as_already_done(word):
     med = {**medication("合成薬E", body), "action": "decrease"}
     planned = extract_validation.validate({"meds": [{**med, "status": "planned"}]}, body)
     done = extract_validation.validate({"meds": [med]}, body)
-    assert not extract_quality._rx_action_gaps(planned, hints(body), body)
-    assert extract_quality._rx_action_gaps(done, hints(body), body)
+    assert not extract_rx_actions._rx_action_gaps(planned, hints(body), body)
+    assert extract_rx_actions._rx_action_gaps(done, hints(body), body)
 
 
 @pytest.mark.parametrize("quote", [

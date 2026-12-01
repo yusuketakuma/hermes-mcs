@@ -5,7 +5,7 @@ import extract_llm_prepare
 import extract_llm_proofs
 import extract_llm_runner
 import extract_llm_store
-import extract_quality
+import extract_rx_actions
 import copy
 import json
 import extract_llm
@@ -204,7 +204,7 @@ def _final_meta(db):
 
 def _rx_gap(text, meds):
     # Legacy output can reach this guard without the new validator's scope rejection.
-    return extract_quality._rx_action_gaps({"meds": meds}, hints(text), text)
+    return extract_rx_actions._rx_action_gaps({"meds": meds}, hints(text), text)
 
 
 def _med(name, text, action="start", status="current", dose=None):

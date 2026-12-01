@@ -16,6 +16,7 @@ import extract_llm as worker
 import extract_llm_context
 import extract_llm_engine
 import extract_llm_historical
+import extract_llm_pass_guards
 import extract_llm_provider
 import extract_llm_runner
 import extraction_context as frames
@@ -560,14 +561,14 @@ def test_superseded_hold_shortens_when_the_pending_set_changes(routed):
     _persist(ledger, row, frame, _old_context(row, frame))
     held = {**_scan_row(ledger, row), "_superseded_local": True}
     reasons = ("prepare_context_load_superseded",)
-    assert extract_llm_runner._prepare_hold_s(ledger, held, reasons) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, held, reasons) \
         == extract_llm_runner.REVIVE_COOLDOWN_S
     # a pending record a current contract can bind ends the long wait
     _persist(ledger, row, frame, _current_context(row, frame))
-    assert extract_llm_runner._prepare_hold_s(ledger, held, reasons) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, held, reasons) \
         == extract_llm_runner._PREPARE_HOLD_S
     # a row that was never tagged superseded keeps the short hold
-    assert extract_llm_runner._prepare_hold_s(ledger, _scan_row(ledger, row), reasons) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, _scan_row(ledger, row), reasons) \
         == extract_llm_runner._PREPARE_HOLD_S
 
 

@@ -2,7 +2,7 @@
 import json
 import re
 import extract_schema
-import extract_validation
+import extract_validation_vocab
 import extract_quality
 import clinical_chunking
 import extraction_medications
@@ -116,8 +116,8 @@ JSON:{"symptoms":[{"text":"発赤","negated":false,"status":"new","evidence":"�
 """
 
 
-_PROMPT_SPEC = _PROMPT_SPEC.replace("__SUMMARY_MAX_CHARS__", str(extract_validation.SUMMARY_MAX_CHARS)).replace(
-    "__POINT_MAX_CHARS__", str(extract_validation.POINT_MAX_CHARS))
+_PROMPT_SPEC = _PROMPT_SPEC.replace("__SUMMARY_MAX_CHARS__", str(extract_validation_vocab.SUMMARY_MAX_CHARS)).replace(
+    "__POINT_MAX_CHARS__", str(extract_validation_vocab.POINT_MAX_CHARS))
 
 _BASE_PROMPT_SPEC = _PROMPT_SPEC
 

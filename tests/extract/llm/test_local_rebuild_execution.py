@@ -10,6 +10,7 @@ import cloud_inference
 import cloud_policy
 import extract_llm as worker
 import extract_llm_engine
+import extract_llm_pass_guards
 import extract_llm_local_rebuild as local_rebuild
 import mcs_queries
 import mcs_requests
@@ -420,14 +421,14 @@ def test_the_long_hold_needs_the_same_current_approval_and_unverified_keeps_the_
     ledger, *_ = routed
     unit = _approved(ledger, monkeypatch)
     row = {'project_id': 1, 'message_id': 1, '_local_rebuild_held': unit}
-    assert extract_llm_runner._prepare_hold_s(ledger, row, (local_rebuild.PROOF_CHANGED,)) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, row, (local_rebuild.PROOF_CHANGED,)) \
         == extract_llm_runner.REVIVE_COOLDOWN_S
-    assert extract_llm_runner._prepare_hold_s(ledger, row, (local_rebuild.UNVERIFIED,)) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, row, (local_rebuild.UNVERIFIED,)) \
         == extract_llm_runner._PREPARE_HOLD_S
     replaced = {**row, '_local_rebuild_held': {**unit, 'command_id': str(uuid.uuid4())}}
-    assert extract_llm_runner._prepare_hold_s(ledger, replaced, (local_rebuild.PROOF_CHANGED,)) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, replaced, (local_rebuild.PROOF_CHANGED,)) \
         == extract_llm_runner._PREPARE_HOLD_S
-    assert extract_llm_runner._prepare_hold_s(ledger, {'project_id': 1, 'message_id': 1},
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, {'project_id': 1, 'message_id': 1},
                                               (local_rebuild.PROOF_CHANGED,)) == extract_llm_runner._PREPARE_HOLD_S
 
 
@@ -446,7 +447,7 @@ def test_the_long_hold_is_decided_inside_the_claims_own_transaction(routed, monk
         swapped = {**unit, 'command_id': str(uuid.uuid4())}
         monkeypatch.setattr(local_rebuild, 'approved_units', lambda db: {(1, 1): swapped})
     assert extract_llm_errors._claim(ledger, row, extract_llm_runner._PREPARE_HOLD_S,
-        lease_for=lambda led: extract_llm_runner._prepare_hold_s(led, row, (local_rebuild.PROOF_CHANGED,)))
+        lease_for=lambda led: extract_llm_pass_guards._prepare_hold_s(led, row, (local_rebuild.PROOF_CHANGED,)))
     [next_try] = ledger.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='extract_claim' "
                                    "AND message_id=1").fetchone()
     if replaced:
@@ -513,7 +514,7 @@ def test_a_sqlite_row_candidate_keeps_the_short_hold_without_failing(routed, mon
     _approved(ledger, monkeypatch)
     row = ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone()
     assert not isinstance(row, dict)
-    assert extract_llm_runner._prepare_hold_s(ledger, row, (reason,)) == extract_llm_runner._PREPARE_HOLD_S
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, row, (reason,)) == extract_llm_runner._PREPARE_HOLD_S
 
 
 def test_an_unsealed_final_with_its_meta_claim_left_is_never_an_authentic_adoption(routed, monkeypatch):

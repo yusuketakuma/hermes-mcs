@@ -1,7 +1,7 @@
 """Synthetic completeness quality requests contracts with isolated shared fixtures."""
 import extract_llm_engine
 import extract_llm_runner
-import extract_quality
+import extract_request_cues
 import extract_validation
 import copy
 import pytest
@@ -326,7 +326,7 @@ def test_clause_bounded_requests_add_no_call(monkeypatch, sentence, requests):
 
 
 def test_question_request_survives_quality_module_move():
-    cues = extract_quality._request_cues("次の訪問予定を教えてください。")
+    cues = extract_request_cues._request_cues("次の訪問予定を教えてください。")
     assert len(cues) == 1
     assert cues[0]["kind"] == "ask"
     assert "訪問予定" in cues[0]["ctx"]

@@ -19,6 +19,7 @@ import extract_llm as llm
 import cloud_inference
 import extract_quality
 import extract_validation as validation
+import extract_validation_vocab as validation_vocab
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
 from extract_testkit import _ledger, _message
@@ -28,8 +29,8 @@ BODY = "本人の血圧120/80です。"
 VITALS = {"sbp": 120.0, "dbp": 80.0}
 
 
-@pytest.mark.parametrize("field,limit", [("summary", validation.SUMMARY_MAX_CHARS),
-                                         ("points", validation.POINT_MAX_CHARS)])
+@pytest.mark.parametrize("field,limit", [("summary", validation_vocab.SUMMARY_MAX_CHARS),
+                                         ("points", validation_vocab.POINT_MAX_CHARS)])
 @pytest.mark.parametrize("tail", ["発熱なし", "連絡するのは発熱した場合のみ", "本人ではなく母の症状です"])
 def test_overlength_prose_never_turns_a_qualifier_into_an_affirmative_prefix(field, limit, tail):
     text = "合成" * (limit // 2) + tail
@@ -41,11 +42,11 @@ def test_overlength_prose_never_turns_a_qualifier_into_an_affirmative_prefix(fie
     assert out["_items_dropped"] == 1
     assert field in drops["items"]
     assert any(field in reason for reason in extract_quality.repair_issues(drops, out))
-    assert validation._clean_text(text, limit) is None
+    assert validation_vocab._clean_text(text, limit) is None
 
 
-@pytest.mark.parametrize("field,limit", [("summary", validation.SUMMARY_MAX_CHARS),
-                                         ("points", validation.POINT_MAX_CHARS)])
+@pytest.mark.parametrize("field,limit", [("summary", validation_vocab.SUMMARY_MAX_CHARS),
+                                         ("points", validation_vocab.POINT_MAX_CHARS)])
 def test_prose_at_the_limit_keeps_the_complete_negation_and_subject(field, limit):
     suffix = "母は発熱なし。本人は発熱時のみ連絡。"
     text = "合" * (limit - len(suffix)) + suffix
@@ -56,8 +57,8 @@ def test_prose_at_the_limit_keeps_the_complete_negation_and_subject(field, limit
 
 
 def test_summary_and_point_prompt_limits_come_from_validator_contract():
-    assert f'要点を{validation.SUMMARY_MAX_CHARS}字以内' in llm._PROMPT_SPEC
-    assert f'各{validation.POINT_MAX_CHARS}字以内' in llm._PROMPT_SPEC
+    assert f'要点を{validation_vocab.SUMMARY_MAX_CHARS}字以内' in llm._PROMPT_SPEC
+    assert f'各{validation_vocab.POINT_MAX_CHARS}字以内' in llm._PROMPT_SPEC
     assert "__SUMMARY_MAX_CHARS__" not in llm._PROMPT_HEAD
     assert "__POINT_MAX_CHARS__" not in llm._PROMPT_HEAD
 
