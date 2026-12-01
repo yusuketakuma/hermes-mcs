@@ -29,6 +29,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from mcs_queries import current_fact_pred
 from semantic_policy import KIND_FACT_REPAIR
 from semantic_projection import PROJECTION_VERSION
+import semantic_projection_provenance
 from semantic_testkit import (_AuditFailJev, _cfg, _drain, _ledger,
                               _message, _PassJev, _patient, _seeded_two)
 
@@ -278,10 +279,10 @@ def test_repaired_projection_replays_bound_answers_and_rejects_tampering(tmp_pat
 
         monkeypatch.setattr(cloud_inference, 'verify_cloud_repair_evidence', verify)
         result_meta = {**common, 'repaired': True, 'repair_artifact_id': completed_id}
-        proof = v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta)
+        proof = semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta)
         assert proof['providers'] == ['local', 'openai'] and proof['repair'][0]['reservation_id'] == rid
         allowed[0] = False
-        assert v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
+        assert semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
         allowed[0] = True
         for key, value in [('source_binding', 'wrong-source'), ('target_revision', 'wrong-revision'),
                            ('original_doc_hash', 'wrong-original'), ('repaired_doc_hash', 'wrong-result'),
@@ -289,10 +290,10 @@ def test_repaired_projection_replays_bound_answers_and_rejects_tampering(tmp_pat
             changed = copy.deepcopy(completed)
             changed['__mcs_internal_proof_v1'][key] = value
             db.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(changed), completed_id))
-            assert v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
+            assert semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
         completed['__mcs_internal_proof_v1']['answers'][0]['text'] += 'changed'
         db.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(completed), completed_id))
-        assert v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
+        assert semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
     finally:
         db.close()
 
@@ -391,7 +392,7 @@ def test_fact_repair_long_answer_is_recorded_by_the_fact_stage(tmp_path, monkeyp
         repaired = semantic_store.current_artifact(db.db, "semantic_facts_v2", 1, fp)
         assert repaired["content"] == stage["v2_doc"] and repaired["meta"]["repaired"] is True
         assert repaired["meta"]["repair_artifact_id"] == completed["artifact_id"]
-        proof = v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member,
+        proof = semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member,
                                                  repaired["content"], repaired["meta"])
         assert proof is not None and proof["providers"] == ["local", "openai"]
         assert [item["reservation_id"] for item in proof["repair"]] == ["b" * 32]
