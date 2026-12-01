@@ -144,10 +144,11 @@ def _begins(tmp_path, delivery_id=DELIVERY_ID):
 
 
 def _clock(monkeypatch, start=1_000_000.0):
-    from adapters.common import worker as worker_mod
+    from adapters.common import worker as worker_mod, worker_journal
     now = [start]
-    monkeypatch.setattr(worker_mod, "time",
-                        types.SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0]))
+    clock = types.SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
+    monkeypatch.setattr(worker_mod, "time", clock)
+    monkeypatch.setattr(worker_journal, "time", clock)
     return now
 
 

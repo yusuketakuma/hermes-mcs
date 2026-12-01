@@ -465,10 +465,11 @@ def test_dead_tombstone_outlives_ttl_while_spec_is_published(
 def test_registry_expire_runs_once_per_interval(tmp_path, monkeypatch):
     """The O(registry) TTL sweep runs on the first tick, then at most
     once per EXPIRE_EVERY_S — not on every 2s poll."""
-    from adapters.common import worker as worker_mod
+    from adapters.common import worker as worker_mod, worker_journal
     clock = [1000.0]
-    monkeypatch.setattr(worker_mod, "time", types.SimpleNamespace(
-        time=lambda: clock[0], monotonic=lambda: clock[0]))
+    fake = types.SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+    monkeypatch.setattr(worker_mod, "time", fake)
+    monkeypatch.setattr(worker_journal, "time", fake)
     w, reg, _ = _mkworker(tmp_path)
     calls = []
     real = reg.expire
@@ -486,12 +487,12 @@ def test_registry_expire_runs_once_per_interval(tmp_path, monkeypatch):
 def test_live_segment_rotates_and_closed_segment_is_compacted(
         tmp_path, monkeypatch):
     import time as _time
-    from adapters.common import worker as worker_mod
+    from adapters.common import worker_journal
     w, reg, _ = _mkworker(tmp_path)
     state = _state(tmp_path)
     old = _time.time() - 5 * 86400
     _backup(tmp_path, _time.time())
-    monkeypatch.setattr(worker_mod, "JOURNAL_SEGMENT_BYTES", 256)
+    monkeypatch.setattr(worker_journal, "JOURNAL_SEGMENT_BYTES", 256)
     did = "00000000-0000-4000-8000-0000000000aa"
     for phase in ("begin", "granted", "started", "result", "receipt"):
         w._journal(phase, attempt_id="b1" * 8, delivery_id=did, ts=old,
@@ -775,7 +776,7 @@ def test_part_dedupe_view_matches_full_scan_through_crash_and_compaction(
     compaction. Exactly-once holds: no part attempt is ever started
     twice and the unknown part stays unsent."""
     import time as _time
-    from adapters.common import worker as worker_mod
+    from adapters.common import worker_journal
     state = _state(tmp_path)
     w, reg, bot = _mkworker(tmp_path)
     shadow = journal.ScanCache(str(state))
@@ -801,7 +802,7 @@ def test_part_dedupe_view_matches_full_scan_through_crash_and_compaction(
 
     monkeypatch.setattr(journal, "append", append)
     monkeypatch.setattr(DeliveryWorker, "_drive_parts", drive)
-    monkeypatch.setattr(worker_mod, "JOURNAL_SEGMENT_BYTES", 4096)
+    monkeypatch.setattr(worker_journal, "JOURNAL_SEGMENT_BYTES", 4096)
     specs = {i: dict(_spec(_chunks(4)), delivery_id=_did(i))
              for i in range(1, 7)}
 

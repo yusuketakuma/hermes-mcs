@@ -53,6 +53,7 @@ _STANDALONE_ASYNC = {"Event", "FIRST_COMPLETED", "create_task", "current_task", 
 _SDK_FILES = {"mcs_discord/actions.py", "mcs_discord/cards.py"}
 _ASYNC_FILES = {"common/commands.py", "mcs_discord/actions.py", "mcs_discord/delivery.py",
                 "mcs_discord/tasks.py", "common/worker.py",
+                "common/worker_journal.py", "common/worker_parts.py",
                 "mcs_slack/actions.py", "mcs_slack/delivery.py",
                 "mcs_slack/tasks.py", "mcs_slack/provision.py"}
 _ASYNC_MEMBERS = {"sleep", "to_thread", "CancelledError"}
