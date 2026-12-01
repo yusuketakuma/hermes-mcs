@@ -11,7 +11,8 @@
     "シグナル（mcs_signals）の保存・検出・通知文、表示（mcs_view・mcs_stats・patient_context_view）の状態・品質確認・引数・統計・患者表示を別モジュールへ分けました。稼働中の Hermes gateway が古い通知モジュールのまま動いても壊れないよう、mcs_signals から移した名前は1リリースの間そのまま参照できます。",
     "保存基盤の履歴の保持期間の削除（history_retention）と、独立実行の再起動の調整（restart_coordination）を別モジュールへ分けました。",
     "ローカルチャット画面のスクリプト（app.js）を、共通部品・画面本体・パネル・依頼操作・起動の各ファイルに分けました。画面の動作は変わりません。更新後はブラウザで画面を再読み込みしてください。",
-    "解析（semantic）の未保存記録の扱いと、評価の記録・影の比較を別モジュールへ分けました。移した名前は1リリースの間、元のモジュールからも参照できます。"
+    "解析（semantic）の未保存記録の扱いと、評価の記録・影の比較を別モジュールへ分けました。移した名前は1リリースの間、元のモジュールからも参照できます。",
+    "初期設定（mcs_setup）の動作診断・設定確認の注意・解析結果の採用設定、常駐サービスの管理（service_management）の launchd 操作・実行環境の安全確認・独立動作の常駐処理、クラウドCLIの費用上限・利用先の設定、自動更新の決定論的ID・開始前の撤回を、それぞれ別モジュールへ分けました。コマンドの使い方と出力は変わりません。"
   ],
   "refs": [
     "mcs/ops/mcs_local_chat.py",
@@ -34,6 +35,15 @@
     "mcs/views/local_chat/",
     "mcs/semantic/semantic_intake_unstored.py",
     "mcs/semantic/eval/semantic_evaluation_records.py",
-    "mcs/semantic/eval/semantic_evaluation_shadow.py"
+    "mcs/semantic/eval/semantic_evaluation_shadow.py",
+    "mcs/ops/setup/setup_doctor.py",
+    "mcs/ops/setup/setup_check_warnings.py",
+    "mcs/ops/setup/setup_fact_source.py",
+    "mcs/ops/services/service_launchd.py",
+    "mcs/ops/services/service_runtime_gate.py",
+    "mcs/ops/services/service_standalone.py",
+    "mcs/ops/diagnostics/cloud_budget_cli.py",
+    "mcs/ops/diagnostics/cloud_provider_cli.py",
+    "mcs/ops/update/release_auto_abort.py"
   ]
 }

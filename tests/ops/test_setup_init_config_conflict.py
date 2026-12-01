@@ -2,6 +2,7 @@
 import json
 import pytest
 import config_edit
+import lifecycle_io
 import mcs_setup
 import external_transfer
 import safe_io
@@ -144,7 +145,7 @@ def test_init_env_fsync_failure_reports_unknown_after_keychain_save(monkeypatch,
     monkeypatch.setattr(mcs_setup, '_init_store_secrets', original_store)
     monkeypatch.setenv('MCS_SETUP_PASSWORD', 'SYNTHETIC_PRIVATE_MARKER')
     saved = []
-    monkeypatch.setattr(mcs_setup.lifecycle_io, 'store_keychain', lambda *_a, **_k: saved.append(True) or True)
+    monkeypatch.setattr(lifecycle_io, 'store_keychain', lambda *_a, **_k: saved.append(True) or True)
     def failed(*_a, **_k):
         raise OSError('synthetic fsync failure')
     monkeypatch.setattr(safe_io, 'fsync_dir', failed)

@@ -15,6 +15,7 @@ import mcs_runtime
 import mcs_util
 import runtime_inspection
 import service_contract
+import service_launchd
 import service_management
 from lifecycle_io import KEYCHAIN_SERVICE
 from mcs_config import remote_access
@@ -277,7 +278,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
         if r.returncode:
             errors.append("独立動作の診断に失敗しました。次の手順を確認してください: "
                           "docs/guides/STANDALONE.md")
-        if paths.platform == "darwin" and service_management.agent_loaded('ai.hermes.gateway', paths=paths, **probe_args):
+        if paths.platform == "darwin" and service_launchd.agent_loaded('ai.hermes.gateway', paths=paths, **probe_args):
             warnings.append("MCSが独立して接続していますが、Hermesの接続サービスも稼働しています。"
                             "Slack/Discordの二重接続を避けるため、Hermes側の接続設定を外すか、"
                             "Hermesの接続サービスを停止してください（docs/guides/STANDALONE.md）")
@@ -347,7 +348,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
             plist = os.path.join(agents, f"{label}.plist")
             if not os.path.exists(plist) or not domain_ok:
                 continue
-            loaded = service_management.agent_loaded(label, paths=paths, **probe_args)
+            loaded = service_launchd.agent_loaded(label, paths=paths, **probe_args)
             if loaded is None:
                 # A flaked probe is not proof of a stop: warn to verify, never
                 # point at a bootstrap that may clash with a running job

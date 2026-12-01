@@ -13,7 +13,7 @@ import extract_llm
 import health_report
 import backlog_health
 import llm_availability
-import mcs_setup
+import setup_check_warnings
 import mcs_util
 from extract_testkit import _hash, _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -62,7 +62,7 @@ def test_diagnostic_counts_follow_real_selectors_without_changing_raw_readiness(
         queries = []
         db.db.set_trace_callback(queries.append)
         try:
-            warnings = list(mcs_setup._extract_queue_warnings(db.db, cfg))
+            warnings = list(setup_check_warnings._extract_queue_warnings(db.db, cfg))
         finally:
             db.db.set_trace_callback(None)
         assert len([query for query in queries if query.startswith("SELECT COUNT(*),")]) == 1
@@ -137,7 +137,7 @@ def test_unknown_scope_diagnostics_do_not_report_zero_pending(tmp_path, cfg):
     try:
         db.save_messages([_message(1, "完全合成の経過記録です。")])
         _old(db, 1, 1)
-        assert list(mcs_setup._extract_queue_warnings(db.db, cfg)) == [
+        assert list(setup_check_warnings._extract_queue_warnings(db.db, cfg)) == [
             "AI解析の更新対象を確認できません。解析設定を確認してください"]
         assert extract_llm.patient_extraction_complete(db, 1) is False
     finally:
@@ -164,7 +164,7 @@ def test_unreadable_queue_does_not_become_an_empty_queue(tmp_path):
     db = _ledger(tmp_path)
     db.close()
     with pytest.raises(sqlite3.Error):
-        list(mcs_setup._extract_queue_warnings(db.db, {}))
+        list(setup_check_warnings._extract_queue_warnings(db.db, {}))
 
 
 def test_malformed_prior_evidence_stays_pending_in_closed_scope(tmp_path, down_lane):
@@ -177,7 +177,7 @@ def test_malformed_prior_evidence_stays_pending_in_closed_scope(tmp_path, down_l
         cfg = {"extract": {"upgrade_scope": "none"}}
         # Corrupt evidence cannot establish an earlier-generation result to
         # exclude, or establish raw clinical completion.
-        assert list(mcs_setup._extract_queue_warnings(db.db, cfg)) == []
+        assert list(setup_check_warnings._extract_queue_warnings(db.db, cfg)) == []
         assert "local_llm_down" in health_report.backlog_stalls(db.db, cfg, time.time())
         assert extract_llm.patient_extraction_complete(db, 1) is False
     finally:
@@ -194,11 +194,11 @@ def test_default_backlog_wording_remains_equal_and_closed_work_is_named(tmp_path
         expected = ["AI解析の待機は501件です。"
                     "解析処理（ai.mcs.extract-drainer*）は実行可能な新しい投稿から処理します。"
                     "待機件数と最近の進捗を確認してください"]
-        assert list(mcs_setup._extract_queue_warnings(db.db, {})) == expected
-        assert list(mcs_setup._extract_queue_warnings(db.db, {"extract": {}})) == expected
-        assert list(mcs_setup._extract_queue_warnings(
+        assert list(setup_check_warnings._extract_queue_warnings(db.db, {})) == expected
+        assert list(setup_check_warnings._extract_queue_warnings(db.db, {"extract": {}})) == expected
+        assert list(setup_check_warnings._extract_queue_warnings(
             db.db, {"extract": {"upgrade_scope": "all"}})) == expected
-        assert list(mcs_setup._extract_queue_warnings(
+        assert list(setup_check_warnings._extract_queue_warnings(
             db.db, {"extract": {"upgrade_scope": "none"}})) == [
                 "AI解析の未完了は501件です（更新対象の待機0件・更新対象外の過去世代501件）。"
                 "更新対象外でも解析済みにはならず、患者コンテキストの準備判定は変わりません"]

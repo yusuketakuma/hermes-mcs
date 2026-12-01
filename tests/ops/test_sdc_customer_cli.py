@@ -268,8 +268,8 @@ def test_real_service_owner_persists_customer_root_and_keeps_other_sdc_settings(
     monkeypatch.setattr(sdc_cli.service_management, 'default_paths', lambda **_: SimpleNamespace(agents_dir=tmp_path / 'agents'))
     monkeypatch.setattr(sdc_cli.service_management, 'service_substitutions', lambda config, **_: {'SDC_ROOT': config['sdc']['state_root']})
     monkeypatch.setattr(sdc_cli.service_management, 'desired_agents', lambda values, *a, **kw: {service_contract.SDC_LABEL: values['SDC_ROOT']})
-    monkeypatch.setattr(sdc_cli.service_management, 'write_service_file', lambda dst, body: reconciled.append((dst, body)))
-    monkeypatch.setattr(sdc_cli.service_management, 'agent_reconcile', lambda *a, **kw: True)
+    monkeypatch.setattr(sdc_cli.service_launchd, 'write_service_file', lambda dst, body: reconciled.append((dst, body)))
+    monkeypatch.setattr(sdc_cli.service_launchd, 'agent_reconcile', lambda *a, **kw: True)
     root = tmp_path / 'customer'
     sdc_cli.service(True, root, note=lambda _: None)
     assert cfg['sdc'] == {'retained_setting': 'synthetic'}

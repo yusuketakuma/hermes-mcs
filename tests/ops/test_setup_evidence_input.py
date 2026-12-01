@@ -1,6 +1,6 @@
 """Canonical promotion consumes only a complete regular evidence file."""
 import mcs_util
-import service_management
+import service_launchd
 import json
 import os
 from types import SimpleNamespace
@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import mcs_setup
+import setup_fact_source
 from ops_testkit import bounded_python
 
 
@@ -18,7 +19,7 @@ def test_invalid_evidence_never_reaches_gate_or_config_write(tmp_path, monkeypat
                      "g6_eligible": True, "reasons": []},
                       "label_provenance": {"human": 1}}).encode()
     if kind == "oversized":
-        monkeypatch.setattr(mcs_setup, "EVALUATION_INPUT_BYTES", len(raw))
+        monkeypatch.setattr(setup_fact_source, "EVALUATION_INPUT_BYTES", len(raw))
         evidence.write_bytes(raw + b" ")
     elif kind == "fifo":
         os.mkfifo(evidence)
@@ -26,13 +27,14 @@ def test_invalid_evidence_never_reaches_gate_or_config_write(tmp_path, monkeypat
 from types import SimpleNamespace
 import mcs_setup
 import mcs_util
-import service_management
+import service_launchd
+import setup_fact_source
 mcs_setup._guard_config = lambda yes: True
 mcs_util.load_config = lambda: {}
 def forbidden(*args, **kwargs):
     raise SystemExit('unsafe evidence reached promotion or write')
-mcs_setup._shipped_g6_criteria = forbidden
-service_management.write_service_file = forbidden
+setup_fact_source._shipped_g6_criteria = forbidden
+service_launchd.write_service_file = forbidden
 assert mcs_setup.cmd_fact_source(SimpleNamespace(
     fact_source='canonical', gate_evidence=sys.argv[1])) == 1
 """, evidence)
@@ -47,7 +49,7 @@ assert mcs_setup.cmd_fact_source(SimpleNamespace(
     def forbidden(*args, **kwargs):
         pytest.fail("unsafe evidence reached promotion or write")
 
-    monkeypatch.setattr(mcs_setup, "_shipped_g6_criteria", forbidden)
-    monkeypatch.setattr(service_management, 'write_service_file', forbidden)
+    monkeypatch.setattr(setup_fact_source, "_shipped_g6_criteria", forbidden)
+    monkeypatch.setattr(service_launchd, 'write_service_file', forbidden)
     assert mcs_setup.cmd_fact_source(SimpleNamespace(
         fact_source="canonical", gate_evidence=str(evidence))) == 1

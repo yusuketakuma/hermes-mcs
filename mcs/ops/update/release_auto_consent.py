@@ -22,7 +22,8 @@ import uuid
 
 from adapters.sdc import release_auto_contract as contract
 from adapters.sdc import release_auto_state as auto_state
-from release_auto_owner import _det_uuid, _mutate, _request_ids
+from release_auto_ids import _request_ids
+from release_auto_owner import _det_uuid, _mutate
 from release_auto_wire import (CONSENT_CONFIRM_PATH, CONSENT_PREVIEW_PATH,
                                CONSENT_REVOKE_PATH)
 

@@ -52,7 +52,9 @@ def environment_impact(names: list[str], cfg: dict) -> list[str]:
     notes = []
     if any(n in ("mcs/ops/mcs_setup.py", "mcs/ops/service_contract.py",
                  "mcs/ops/service_management.py", "mcs/ops/services/service_contract.py",
-                 "mcs/ops/services/service_management.py", "mcs/core/mcs_config.py", "config.json") or
+                 "mcs/ops/services/service_management.py", "mcs/ops/services/service_launchd.py",
+                 "mcs/ops/services/service_runtime_gate.py", "mcs/ops/services/service_standalone.py",
+                 "mcs/core/mcs_config.py", "config.json") or
            n.endswith("/config.json") for n in names):
         notes.append("新しい必須設定の可能性があります")
     if any(n.startswith("deployment/") for n in names):

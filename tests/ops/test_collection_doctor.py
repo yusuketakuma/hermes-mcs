@@ -9,12 +9,13 @@ import collection_diagnostics
 import health_report
 import health_watch
 import mcs_setup
+import setup_doctor
 
 
 @pytest.fixture
 def evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_setup, 'HOME', str(tmp_path))
-    monkeypatch.setattr(mcs_setup.time, 'time', lambda: 2000)
+    monkeypatch.setattr(setup_doctor.time, 'time', lambda: 2000)
     with closing(sqlite3.connect(':memory:')) as db:
         db.executescript('CREATE TABLE patients(project_id INTEGER,fetch_state TEXT,fetch_reason TEXT,is_archived INTEGER);'
                          'CREATE TABLE messages(message_id INTEGER,project_id INTEGER,parent_id INTEGER,body_state TEXT,first_seen REAL);')
@@ -29,7 +30,7 @@ def evidence(tmp_path, monkeypatch):
 def test_no_probe_reads_no_file_or_database(monkeypatch):
     monkeypatch.setattr(health_watch, 'classify_health', lambda *_: pytest.fail('unrequested file read'))
     monkeypatch.setattr(sqlite3, 'connect', lambda *_a, **_k: pytest.fail('database read'))
-    assert mcs_setup._doctor_collection({}, probe=False) == {'status': 'not_checked', 'counts': None, 'stop': None}
+    assert setup_doctor._doctor_collection({}, probe=False, home=mcs_setup.HOME) == {'status': 'not_checked', 'counts': None, 'stop': None}
 
 
 def test_probe_reads_published_counts_without_opening_database(evidence, monkeypatch):
@@ -39,7 +40,7 @@ def test_probe_reads_published_counts_without_opening_database(evidence, monkeyp
     value['collection_diagnostics'] = block
     path.write_text(json.dumps(value))
     monkeypatch.setattr(sqlite3, 'connect', lambda *_a, **_k: pytest.fail('diagnostic opened database'))
-    result = mcs_setup._doctor_collection({}, probe=True)
+    result = setup_doctor._doctor_collection({}, probe=True, home=mcs_setup.HOME)
     assert result['status'] == 'warning'
     assert result['counts']['errors']['reasons']['deadline'] == 1
     assert 'SYNTHETIC-PRIVATE' not in json.dumps(result)
@@ -50,7 +51,7 @@ def test_unverified_observation_is_not_healthy(evidence, monkeypatch, state):
     path, _ = evidence
     value = json.loads(path.read_text())
     if state == 'stale':
-        monkeypatch.setattr(mcs_setup.time, 'time', lambda: 86400)
+        monkeypatch.setattr(setup_doctor.time, 'time', lambda: 86400)
     elif state == 'malformed':
         value['collection_diagnostics']['errors']['total'] = True
     elif state == 'legacy':
@@ -61,7 +62,7 @@ def test_unverified_observation_is_not_healthy(evidence, monkeypatch, state):
         path.unlink()
     else:
         path.write_text(json.dumps(value))
-    result = mcs_setup._doctor_collection({}, probe=True)
+    result = setup_doctor._doctor_collection({}, probe=True, home=mcs_setup.HOME)
     assert result['status'] == ('stale' if state == 'stale' else 'unknown')
     if state != 'partial':
         assert result['counts'] is None
@@ -73,7 +74,7 @@ def test_zero_is_a_verified_healthy_observation(evidence):
     value = json.loads(path.read_text())
     value['collection_diagnostics'] = block
     path.write_text(json.dumps(value))
-    assert mcs_setup._doctor_collection({}, probe=True)['status'] == 'healthy'
+    assert setup_doctor._doctor_collection({}, probe=True, home=mcs_setup.HOME)['status'] == 'healthy'
 
 
 def test_stalled_history_guidance_uses_the_existing_human_recovery_path(evidence):
@@ -82,7 +83,7 @@ def test_stalled_history_guidance_uses_the_existing_human_recovery_path(evidence
     value = json.loads(path.read_text())
     value['collection_diagnostics'] = block
     path.write_text(json.dumps(value))
-    observed = mcs_setup._doctor_collection({}, probe=True)
+    observed = setup_doctor._doctor_collection({}, probe=True, home=mcs_setup.HOME)
     assert observed['status'] == 'warning'
     rows = collection_diagnostics.guidance(observed['counts'])
     assert len(rows) == 1 and rows[0][:2] == ('取得未完了', 1)
@@ -96,7 +97,7 @@ def test_doctor_cli_preserves_probe_and_invalid_config_boundaries(evidence, tmp_
 
     monkeypatch.setattr(mcs_setup, 'AGENTS_DIR', str(tmp_path / 'LaunchAgents'))
     monkeypatch.setattr(mcs_setup, '_config_problem', lambda: None)
-    monkeypatch.setattr(mcs_setup.sqlite3, 'sqlite_version_info', (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, 'sqlite_version_info', (3, 51, 3))
     monkeypatch.setattr(runtime_inspection, 'probe_python', lambda _: {
         'python': '3.14.8', 'sqlite': '3.51.3', 'packages': {}})
     cfg = {'mcs_login_id': 'synthetic', 'notify_target': 'local'}
@@ -119,7 +120,7 @@ def test_doctor_shows_the_fine_category_and_its_next_step(evidence, tmp_path, mo
 
     monkeypatch.setattr(mcs_setup, 'AGENTS_DIR', str(tmp_path / 'LaunchAgents'))
     monkeypatch.setattr(mcs_setup, '_config_problem', lambda: None)
-    monkeypatch.setattr(mcs_setup.sqlite3, 'sqlite_version_info', (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, 'sqlite_version_info', (3, 51, 3))
     monkeypatch.setattr(runtime_inspection, 'probe_python', lambda _: {
         'python': '3.14.8', 'sqlite': '3.51.3', 'packages': {}})
     monkeypatch.setattr(mcs_setup, '_diagnostic_config', lambda: {'mcs_login_id': 'synthetic', 'notify_target': 'local'})

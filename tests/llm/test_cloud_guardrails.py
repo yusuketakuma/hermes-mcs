@@ -196,7 +196,7 @@ def test_period_budget_counts_all_spending_since_its_start_and_refuses_before_it
 def test_budget_command_sets_any_period_amount_and_end_date(tmp_path, monkeypatch, capsys):
     import json
     from types import SimpleNamespace
-    import cloud_cli
+    import cloud_budget_cli
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"mcs_login_id": "synthetic-login", "notify_target": "synthetic-target",
                                 "semantic": {"until": "2026-12-01T23:59:59+09:00"}}))
@@ -205,7 +205,7 @@ def test_budget_command_sets_any_period_amount_and_end_date(tmp_path, monkeypatc
 
     def run(**kw):
         args = {"daily_usd": None, "monthly_usd": None, "period_usd": None, "window_from": None, "until": None}
-        return cloud_cli.budget_command(SimpleNamespace(**{**args, **kw}))
+        return cloud_budget_cli.budget_command(SimpleNamespace(**{**args, **kw}))
 
     assert run(period_usd="80", window_from="2026-10-28", until="2026-10-30") == 0
     saved = json.loads(path.read_text())
@@ -320,7 +320,7 @@ def test_budget_command_decides_a_new_period_start_under_the_edit_lock(tmp_path,
     import json
     from contextlib import contextmanager
     from types import SimpleNamespace
-    import cloud_cli
+    import cloud_budget_cli
     import config_edit
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"mcs_login_id": "synthetic-login", "notify_target": "synthetic-target"}))
@@ -338,7 +338,7 @@ def test_budget_command_decides_a_new_period_start_under_the_edit_lock(tmp_path,
             yield
     monkeypatch.setattr(config_edit, "_edit_lock", other_writer_first)
     args = {"daily_usd": None, "monthly_usd": None, "period_usd": "80", "window_from": None, "until": None}
-    assert cloud_cli.budget_command(SimpleNamespace(**args)) == 0
+    assert cloud_budget_cli.budget_command(SimpleNamespace(**args)) == 0
     saved = json.loads(path.read_text())["cloud_llm"]
     assert saved == {"window_start": "2026-10-20T00:00:00+09:00", "window_budget_usd": 80.0}
 

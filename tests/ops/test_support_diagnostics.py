@@ -5,6 +5,8 @@ import pytest
 
 import collection_diagnostics
 import support_diagnostics
+import setup_check_warnings
+import setup_doctor
 
 
 def observation(errors):
@@ -119,11 +121,11 @@ def test_doctor_share_cli_does_not_add_probes_or_change_exit(monkeypatch, capsys
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda _: {
         "python": "3.14.8", "sqlite": "3.51.3", "packages": {}})
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 50, 4) if blocked else (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", (3, 50, 4) if blocked else (3, 51, 3))
     monkeypatch.setattr(environment_diagnostics, "env_value", lambda *_a, **_k: pytest.fail("secret read"))
     monkeypatch.setattr(lifecycle_io, "run_bounded", lambda *_a, **_k: pytest.fail("service probe"))
     monkeypatch.setattr(local_llm, "bounded_request", lambda *_a, **_k: pytest.fail("network"))
-    monkeypatch.setattr(mcs_setup, "_queue_warnings", lambda *_a: pytest.fail("database probe"))
+    monkeypatch.setattr(setup_check_warnings, "_queue_warnings", lambda *_a, **_k: pytest.fail("database probe"))
     monkeypatch.setattr(environment_diagnostics, "source_status", lambda *_a, **_k: {
         "disk": {"revision": "b" * 40, "dirty": False},
         "gateway": {"source_revision": None, "pid": 456}})

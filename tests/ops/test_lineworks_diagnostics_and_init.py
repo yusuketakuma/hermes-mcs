@@ -12,7 +12,7 @@ import local_llm
 import mcs_setup
 import mcs_util
 import service_contract
-import service_management
+import service_launchd
 import setup_wizard
 from test_mcs_setup_doctor import local_config  # noqa: F401  shared doctor fixture
 from test_mcs_setup_lineworks import config
@@ -43,7 +43,7 @@ def _darwin(monkeypatch, *, exists, loaded, launchctl_out=""):
                         lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
     monkeypatch.setattr(lifecycle_io, "run_bounded",
                         lambda *a, **k: SimpleNamespace(returncode=0, stdout=launchctl_out, stderr=""))
-    monkeypatch.setattr(service_management, "agent_loaded",
+    monkeypatch.setattr(service_launchd, "agent_loaded",
                         lambda label, **_kw: label in loaded)
 
 
@@ -128,7 +128,7 @@ def test_lineworks_update_diagnostic_keeps_one_deadline(monkeypatch):
             calls.append((name, args, kwargs))
             return result
         return probe
-    monkeypatch.setattr(service_management, 'agent_loaded', record('loaded', True))
+    monkeypatch.setattr(service_launchd, 'agent_loaded', record('loaded', True))
     monkeypatch.setattr(environment_diagnostics, 'launchd_pid', record('pid', 4242))
     monkeypatch.setattr(environment_diagnostics, 'process_started_at', record('started', 1000))
     monkeypatch.setattr(environment_diagnostics, 'gateway_sources_mtime', record('sources', 2000))

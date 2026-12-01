@@ -6,6 +6,8 @@ import setup_integration
 import environment_diagnostics
 import service_contract
 import service_management
+import service_launchd
+import service_runtime_gate
 import runtime_inspection
 import lifecycle_io
 import mcs_config
@@ -13,6 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 import mcs_setup
+import setup_check_warnings
+import setup_doctor
 import local_llm
 import mcs_util
 from ops_testkit import git_reads_or
@@ -175,7 +179,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
                         lambda *a, **k: SimpleNamespace(returncode=0))
 
     loaded = {"ai.mcs.extract-drainer"}
-    monkeypatch.setattr(service_management, 'agent_loaded',
+    monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda label, **_service_kwargs: label in loaded)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack"})
@@ -186,7 +190,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
     # GUI domain unreachable -> warn once, no per-agent errors
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
                         lambda *a, **k: SimpleNamespace(returncode=1))
-    monkeypatch.setattr(service_management, 'agent_loaded', lambda label, **_service_kwargs: False)
+    monkeypatch.setattr(service_launchd, 'agent_loaded', lambda label, **_service_kwargs: False)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack"})
     assert not any("読み込まれていません" in e for e in errors)
@@ -207,7 +211,7 @@ def test_queue_warnings_distinguish_stall_from_lag(monkeypatch,
     monkeypatch.setattr(setup_integration, "HOME", str(home))
 
     # no ledger at all -> silence, not noise
-    assert mcs_setup._queue_warnings({"semantic": {"mode": "shadow"}}) \
+    assert setup_check_warnings._queue_warnings({"semantic": {"mode": "shadow"}}, home=mcs_setup.HOME) \
         == []
 
     db = ledger.Ledger(str(home / "data" / "ledger.db"))
@@ -215,21 +219,21 @@ def test_queue_warnings_distinguish_stall_from_lag(monkeypatch,
         now = time.time()
         cfg = {"semantic": {"mode": "shadow", "extract_qc": "annotate", "project_ids": [1]}}
         db.job_add("extract_qc", 1, 1, payload={"hash": "h"})
-        assert not mcs_setup._queue_warnings(cfg)
+        assert not setup_check_warnings._queue_warnings(cfg, home=mcs_setup.HOME)
         db.db.execute("UPDATE fetch_jobs SET updated_at=?,next_try=?",
                       (now - 2 * 86400, now - 2 * 86400))
         db.db.commit()
-        assert not mcs_setup._queue_warnings({})
-        assert not mcs_setup._queue_warnings({"semantic": {**cfg["semantic"], "project_ids": [2]}})
-        stalled = [w for w in mcs_setup._queue_warnings(cfg) if "進捗がありません" in w]
+        assert not setup_check_warnings._queue_warnings({}, home=mcs_setup.HOME)
+        assert not setup_check_warnings._queue_warnings({"semantic": {**cfg["semantic"], "project_ids": [2]}}, home=mcs_setup.HOME)
+        stalled = [w for w in setup_check_warnings._queue_warnings(cfg, home=mcs_setup.HOME) if "進捗がありません" in w]
         assert stalled and "semantic_drain_run" in stalled[0]
         db.db.execute("UPDATE fetch_jobs SET state='done',updated_at=?", (now,))
         db.db.commit()
         db.job_add("extract_qc", 1, 1)
-        assert not mcs_setup._queue_warnings(cfg)
+        assert not setup_check_warnings._queue_warnings(cfg, home=mcs_setup.HOME)
         db.db.execute("UPDATE fetch_jobs SET next_try=?", (now + 86400,))
         db.db.commit()
-        assert not mcs_setup._queue_warnings(cfg)
+        assert not setup_check_warnings._queue_warnings(cfg, home=mcs_setup.HOME)
     finally:
         db.close()
 
@@ -241,7 +245,7 @@ def test_queue_warnings_preserve_findings_when_later_query_fails(
     (tmp_path / "data").mkdir()
     monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
     monkeypatch.setattr(setup_integration, "HOME", str(tmp_path))
-    monkeypatch.setattr(mcs_setup.time, "time", lambda: 3 * 86400)
+    monkeypatch.setattr(setup_check_warnings.time, "time", lambda: 3 * 86400)
     db = sqlite3.connect(tmp_path / "data" / "ledger.db")
     try:
         db.execute("CREATE TABLE fetch_jobs(kind,state,project_id,next_try,updated_at)")
@@ -250,8 +254,8 @@ def test_queue_warnings_preserve_findings_when_later_query_fails(
     finally:
         db.close()
 
-    warnings = mcs_setup._queue_warnings({
-        "semantic": {"mode": "shadow", "project_ids": [1]}})
+    warnings = setup_check_warnings._queue_warnings({
+        "semantic": {"mode": "shadow", "project_ids": [1]}}, home=mcs_setup.HOME)
     assert len(warnings) == 2
     assert "進捗がありません" in warnings[0]
     assert warnings[1] == "待機処理の状態を読み取れません（OperationalError）"
@@ -274,7 +278,7 @@ def test_queue_warning_uses_the_exact_database_read_only(monkeypatch, tmp_path, 
         db.close()
     monkeypatch.setattr(mcs_setup, "HOME", str(home))
     monkeypatch.setattr(setup_integration, "HOME", str(home))
-    monkeypatch.setattr(mcs_setup.time, "time", lambda: 3 * 86400)
+    monkeypatch.setattr(setup_check_warnings.time, "time", lambda: 3 * 86400)
     connect = sqlite3.connect
 
     def read_only_connect(*args, **kwargs):
@@ -284,8 +288,8 @@ def test_queue_warning_uses_the_exact_database_read_only(monkeypatch, tmp_path, 
         return connection
 
     monkeypatch.setattr(sqlite3, "connect", read_only_connect)
-    warnings = mcs_setup._queue_warnings({
-        "semantic": {"extract_qc": "annotate", "project_ids": [1]}})
+    warnings = setup_check_warnings._queue_warnings({
+        "semantic": {"extract_qc": "annotate", "project_ids": [1]}}, home=mcs_setup.HOME)
     assert len(warnings) == 1 and "extract_qc: 待機1件" in warnings[0]
     assert "進捗がありません" in warnings[0]
     assert not (tmp_path / "runtime").exists()
@@ -345,7 +349,7 @@ def test_invalid_runtime_doctor_fails_without_service_probes(monkeypatch, capsys
 
     monkeypatch.setattr(mcs_setup, '_diagnostic_config', lambda: {"runtime_mode": ["standalone"]})
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
-    monkeypatch.setattr(mcs_setup, "_queue_warnings", lambda cfg: [])
+    monkeypatch.setattr(setup_check_warnings, "_queue_warnings", lambda cfg, **_: [])
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: pytest.fail("invalid mode must not probe Hermes"))
     monkeypatch.setattr(lifecycle_io, 'run_bounded', git_reads_or(lambda *args, **kwargs: pytest.fail("invalid mode must not probe services")))
     assert mcs_setup.cmd_doctor(SimpleNamespace()) == 1
@@ -428,8 +432,8 @@ def test_check_reports_deployed_script_drift(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(mcs_setup, "validate_config", lambda cfg: ([], []))
     monkeypatch.setattr(mcs_setup, "check_environment",
                         lambda cfg: ([], []))
-    monkeypatch.setattr(mcs_setup, "_queue_warnings", lambda cfg: [])
-    monkeypatch.setattr(service_management, 'check_runtime', lambda cfg, **_service_kwargs: ([], []))
+    monkeypatch.setattr(setup_check_warnings, "_queue_warnings", lambda cfg, **_: [])
+    monkeypatch.setattr(service_runtime_gate, 'check_runtime', lambda cfg, **_service_kwargs: ([], []))
     assert mcs_setup.cmd_check(None) == 1
     assert "a.sh" in capsys.readouterr().out
 
@@ -507,7 +511,7 @@ def test_doctor_is_local_and_does_not_run_check(monkeypatch, capsys):
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: {
         "python": "3.14.8", "sqlite": "3.51.3",
         "packages": {"discord.py": None, "slack-bolt": None, "slack-sdk": None}})
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", (3, 51, 3))
     monkeypatch.setattr(mcs_setup, "cmd_check", lambda args: pytest.fail("not local"))
     assert mcs_setup.cmd_doctor(SimpleNamespace(json=True)) == 0
     checks = json.loads(capsys.readouterr().out)["checks"]
@@ -519,16 +523,16 @@ def test_check_runtime_verifies_services_interpreter(monkeypatch, tmp_path):
     monkeypatch.setattr(mcs_setup.sys, "platform", "linux")
     cfg = {"hermes_bin": _stub_py(tmp_path / "hermes", 0)}
     monkeypatch.setattr(mcs_setup, "HERMES_PY", str(tmp_path / "absent"))
-    errors, _ = service_management.check_runtime(cfg, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime(cfg, paths=mcs_setup._service_paths())
     assert any("absent）が見つからない" in e and "install.sh" in e
                for e in errors)
     monkeypatch.setattr(mcs_setup, "HERMES_PY",
                         _stub_py(tmp_path / "old-py", 1))
-    errors, _ = service_management.check_runtime(cfg, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime(cfg, paths=mcs_setup._service_paths())
     assert any("起動できないか、3.14未満" in e for e in errors)
     monkeypatch.setattr(mcs_setup, "HERMES_PY",
                         _stub_py(tmp_path / "py", 0))
-    assert service_management.check_runtime(cfg, paths=mcs_setup._service_paths()) == ([], [])
+    assert service_runtime_gate.check_runtime(cfg, paths=mcs_setup._service_paths()) == ([], [])
 
 
 def test_check_runtime_hermes_must_resolve_on_launchd_path(monkeypatch,
@@ -536,24 +540,24 @@ def test_check_runtime_hermes_must_resolve_on_launchd_path(monkeypatch,
     """hermes found only via the login shell PATH (e.g. Homebrew) is
     invisible to launchd/cron wrappers — an error with the exact fix."""
     monkeypatch.setattr(mcs_setup.sys, "platform", "linux")
-    monkeypatch.setattr(service_management, 'hermes_py_problem', lambda**_service_kwargs: None)
+    monkeypatch.setattr(service_runtime_gate, 'hermes_py_problem', lambda**_service_kwargs: None)
     shell_only = "/opt/homebrew/bin/hermes"
     monkeypatch.setattr(mcs_util.shutil, "which",
                         lambda cmd, mode=None, path=None:
                         shell_only if path is None else None)
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda exe: exe == shell_only)
-    errors, _ = service_management.check_runtime({}, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime({}, paths=mcs_setup._service_paths())
     assert any("常駐処理の検索先" in e
                and f"ln -s {shell_only} ~/.local/bin/hermes" in e
                for e in errors)
     # an explicit hermes_bin is what every job uses -> fine
     monkeypatch.setattr(runtime_inspection, "executable_available", lambda exe: True)
-    assert service_management.check_runtime({'hermes_bin': shell_only}, paths=mcs_setup._service_paths()) == ([], [])
+    assert service_runtime_gate.check_runtime({'hermes_bin': shell_only}, paths=mcs_setup._service_paths()) == ([], [])
 
 
 def test_check_runtime_nothing_installed_only_warns(monkeypatch, tmp_path):
     _runtime_darwin(monkeypatch, tmp_path)
-    errors, warnings = service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
+    errors, warnings = service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
     assert errors == []
     assert any("org.mcs.recovery" in w and "未導入" in w
                for w in warnings)
@@ -570,12 +574,12 @@ def test_check_runtime_recovery_watchdog(monkeypatch, tmp_path):
     import plistlib
     (tmp_path / "agents" / "org.mcs.recovery.plist").write_bytes(
         plistlib.dumps({"ProgramArguments": ["/synthetic/recovery-python", "watchdog.py"]}))
-    assert service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths()) == ([], [])
+    assert service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths()) == ([], [])
 
     (rec / "mcs_recover.py").write_text("v0")
     (rec / "repo_path").write_text("/elsewhere\n")
     loaded.discard("org.mcs.recovery")
-    errors, warnings = service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
+    errors, warnings = service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
     assert any("配布版と異なります" in w for w in warnings)
     assert any("対象は/elsewhere" in w for w in warnings)
     assert any("org.mcs.recoveryは導入済みですが読み込まれていません" in e
@@ -586,7 +590,7 @@ def test_check_runtime_llama_agent_installed_but_unloaded(monkeypatch,
                                                          tmp_path):
     _runtime_darwin(monkeypatch, tmp_path)
     (tmp_path / "agents" / "ai.mcs.llamaserver.plist").write_text("x")
-    errors, _ = service_management.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
+    errors, _ = service_runtime_gate.check_runtime({'hermes_bin': '/x'}, paths=mcs_setup._service_paths())
     assert any("ai.mcs.llamaserverは導入済みですが読み込まれておらず" in e
                for e in errors)
 
@@ -651,10 +655,10 @@ def _install_progress_record(**overrides):
 
 def test_install_progress_warning_silent_without_running_record(monkeypatch, tmp_path):
     _install_progress_fixture(monkeypatch, tmp_path, None)
-    assert mcs_setup._install_progress_warning() is None
+    assert setup_check_warnings._install_progress_warning(home=mcs_setup.HOME) is None
     _install_progress_fixture(monkeypatch, tmp_path, _install_progress_record(
         status="complete", stage="done"))
-    assert mcs_setup._install_progress_warning() is None
+    assert setup_check_warnings._install_progress_warning(home=mcs_setup.HOME) is None
 
 
 def test_install_progress_warning_reports_leftover_stage_without_time_claim(
@@ -664,7 +668,7 @@ def test_install_progress_warning_reports_leftover_stage_without_time_claim(
     for updated in (1, time.time(), time.time() + 10**9):
         _install_progress_fixture(monkeypatch, tmp_path, _install_progress_record(
             stage="services", updated_at=updated))
-        warning = mcs_setup._install_progress_warning()
+        warning = setup_check_warnings._install_progress_warning(home=mcs_setup.HOME)
         assert warning is not None
         assert "常駐サービス" in warning and "残っています" in warning
         assert "完了は記録されていません" in warning
@@ -676,7 +680,7 @@ def test_install_progress_warning_update_invocation_points_to_recover(
         monkeypatch, tmp_path):
     _install_progress_fixture(monkeypatch, tmp_path, _install_progress_record(
         stage="recovery", invocation="update", updated_at=time.time()))
-    warning = mcs_setup._install_progress_warning()
+    warning = setup_check_warnings._install_progress_warning(home=mcs_setup.HOME)
     assert warning is not None and "mcs recover" in warning and "更新処理" in warning
     assert "残っています" in warning and "中断" not in warning
 
@@ -706,7 +710,7 @@ def test_install_progress_warning_unreadable_shape_warns_fixed(
     """A present but unverifiable record gets one fixed warning — the
     check itself never crashes and never echoes record contents."""
     _install_progress_fixture(monkeypatch, tmp_path, record)
-    warning = mcs_setup._install_progress_warning()
+    warning = setup_check_warnings._install_progress_warning(home=mcs_setup.HOME)
     assert warning == ("導入の途中経過の記録を確認できませんでした。"
                        "install.sh の状態を確認してください")
 
@@ -715,12 +719,12 @@ def test_install_progress_warning_swallows_unreadable_file(monkeypatch, tmp_path
     _install_progress_fixture(monkeypatch, tmp_path, None)
     journal = tmp_path / "data" / "install_progress.json"
     journal.write_text("{broken json")
-    assert mcs_setup._install_progress_warning() == (
+    assert setup_check_warnings._install_progress_warning(home=mcs_setup.HOME) == (
         "導入の途中経過の記録を確認できませんでした。install.sh の状態を確認してください")
     journal.unlink()
     journal.symlink_to(tmp_path / "data" / "config.json")
     (tmp_path / "data" / "config.json").write_text("{}")
-    assert mcs_setup._install_progress_warning() == (
+    assert setup_check_warnings._install_progress_warning(home=mcs_setup.HOME) == (
         "導入の途中経過の記録を確認できませんでした。install.sh の状態を確認してください")
 
 

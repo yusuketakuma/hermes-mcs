@@ -10,6 +10,7 @@ import extract
 import extract_llm as llm
 import ledger
 import mcs_setup
+import setup_check_warnings
 import setup_integration
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from extract_testkit import _message
@@ -47,7 +48,7 @@ def _seed(home, *, earlier):
 
 
 def _scope_lines(cfg):
-    return [line for line in mcs_setup._queue_warnings(cfg) if "upgrade_scope" in line]
+    return [line for line in setup_check_warnings._queue_warnings(cfg, home=mcs_setup.HOME) if "upgrade_scope" in line]
 
 
 @pytest.mark.parametrize("value,line", [
