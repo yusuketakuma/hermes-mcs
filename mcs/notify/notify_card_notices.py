@@ -13,6 +13,7 @@ from mcs_queries import HOLD_PROGRESS_SET
 from mcs_util import canonical, payload_hash
 from notify_render import fit_parts, presenter
 import notify_parts
+import notify_part_chunks
 
 
 def _notice_spec(event_id, parts, cfg, scope, rev, transport) -> dict:
@@ -45,7 +46,7 @@ def _notice_spec(event_id, parts, cfg, scope, rev, transport) -> dict:
     manifest = [{"part_id": "card", "kind": "card", "index": 0,
                  "sha256": hashlib.sha256(payload).hexdigest(),
                  "bytes": len(payload)}]
-    keyed = (present.overflow(body, notify_parts.split_body_chunks)
+    keyed = (present.overflow(body, notify_part_chunks.split_body_chunks)
              if hasattr(present, "overflow") else [])
     if keyed:
         manifest.append({"part_id": "thread", "kind": "thread", "index": 1,

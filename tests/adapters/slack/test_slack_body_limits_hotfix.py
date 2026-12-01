@@ -10,6 +10,7 @@ import pytest
 import notify_cards
 import notify_card_maintenance
 import notify_parts
+import notify_part_chunks
 import notify_scope
 import notify_delivery_health
 import notify_spool
@@ -71,11 +72,11 @@ def _run(world, spec, text, part):
                                   "合成\n" + "&<😀>" * 1400 + "\n" + "本文" * 1600 + "\n末尾"],
                          ids=["multibyte_1899", "escaped", "emoji", "wire_exact", "wire_above", "escape_exact", "escape_above", "mixed_multiline"])
 def test_existing_splitter_bounds_encoded_wire_without_losing_characters(text):
-    chunks = notify_parts.split_body_chunks(
+    chunks = notify_part_chunks.split_body_chunks(
         text, wire_limit=present_slack.THREAD_PART_WIRE_LIMIT,
         wire_size=present_slack.thread_part_wire_size)
     assert "".join(chunks) == text
-    assert all(0 < len(chunk) <= notify_parts.THREAD_PART_LIMIT for chunk in chunks)
+    assert all(0 < len(chunk) <= notify_part_chunks.THREAD_PART_LIMIT for chunk in chunks)
     assert all(len(escape(chunk, quote=False).encode("utf-8")) <= delivery.BODY_WIRE_MAX
                for chunk in chunks)
     assert present_slack.THREAD_PART_WIRE_LIMIT == delivery.BODY_WIRE_MAX == 3500
@@ -83,7 +84,7 @@ def test_existing_splitter_bounds_encoded_wire_without_losing_characters(text):
 
 def test_character_boundaries_stay_unchanged_when_wire_already_fits():
     text = "合成見出し\n" + "x" * 6100 + "\n末尾"
-    assert notify_parts.split_body_chunks(text) == notify_parts.split_body_chunks(
+    assert notify_part_chunks.split_body_chunks(text) == notify_part_chunks.split_body_chunks(
         text, wire_limit=4000, wire_size=present_slack.thread_part_wire_size)
 
 
@@ -97,10 +98,10 @@ def test_character_boundaries_stay_unchanged_when_wire_already_fits():
 ], ids=["multibyte_tail", "escaped_tail", "middle_newlines", "leading_newlines",
         "middle_spaces", "repeated_boundaries"])
 def test_wire_boundary_whitespace_is_rebalanced_losslessly(text):
-    chunks = notify_parts.split_body_chunks(
+    chunks = notify_part_chunks.split_body_chunks(
         text, wire_limit=4000, wire_size=present_slack.thread_part_wire_size)
     assert "".join(chunks) == text
-    assert all(chunk.strip() and len(chunk) <= notify_parts.THREAD_PART_LIMIT
+    assert all(chunk.strip() and len(chunk) <= notify_part_chunks.THREAD_PART_LIMIT
                and present_slack.thread_part_wire_size(chunk) <= 4000 for chunk in chunks)
 
 

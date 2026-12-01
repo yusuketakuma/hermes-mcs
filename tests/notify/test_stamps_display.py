@@ -3,7 +3,7 @@ import self_identity
 import semantic_render
 import semantic_send_gate
 import notify_actions
-import notify_parts
+import notify_part_chunks
 import json
 import asyncio
 import sys
@@ -407,9 +407,9 @@ def test_long_post_keeps_summary_and_stamps_with_its_body():
     header / summary / stamp lines as a post of their own."""
     head = "10-03 08:00 職員\n📋 要約\n・要約\nスタンプ 👀9 🙏1 · 観測 10-03 08:05\n" + notify_render.SECTION_RULE + "\n📄 本文\n"
     for body in ("本" * 1852, "本" * 3000, ("行\n" * 1200)):
-        chunks = notify_parts.split_body_chunks(head + body)
+        chunks = notify_part_chunks.split_body_chunks(head + body)
         assert "".join(chunks) == head + body
-        assert all(len(c) <= notify_parts.THREAD_PART_LIMIT for c in chunks)
+        assert all(len(c) <= notify_part_chunks.THREAD_PART_LIMIT for c in chunks)
         assert chunks[0].startswith(head) and len(chunks[0]) > len(head)
 
 

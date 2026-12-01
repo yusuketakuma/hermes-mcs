@@ -9,6 +9,7 @@ from __future__ import annotations
 import notify_recovery
 
 import notify_parts
+import notify_part_chunks
 import notify_scope
 import json
 import time
@@ -134,15 +135,15 @@ def test_lineworks_failed_thread_keeps_display_overflow(led, monkeypatch):
     "　" * 2500 + "本文",
 ])
 def test_body_chunks_preserve_blank_runs(text):
-    chunks = notify_parts.split_body_chunks(text)
-    assert all(len(c) <= notify_parts.THREAD_PART_LIMIT for c in chunks)
+    chunks = notify_part_chunks.split_body_chunks(text)
+    assert all(len(c) <= notify_part_chunks.THREAD_PART_LIMIT for c in chunks)
     assert "".join(chunks) == text
 
 
 def test_body_chunks_mid_blank_run_stays_lossless():
     for text in ("a\n" + (" " * 1000 + "\n") * 3 + "b",
                  "x" * 1000 + "\n" + "\n" * 3000 + "b"):
-        chunks = notify_parts.split_body_chunks(text)
+        chunks = notify_part_chunks.split_body_chunks(text)
         assert "".join(chunks) == text
         assert all(chunk.strip() for chunk in chunks)
 
@@ -259,7 +260,7 @@ def test_long_single_line_keeps_boundaries_without_repeated_suffix_copies():
             return result
 
     text = "head\n" + "x" * 100_007 + "\nend"
-    chunks = notify_parts.split_body_chunks(Segment(text))
+    chunks = notify_part_chunks.split_body_chunks(Segment(text))
     assert chunks == [text[i:i + 1900] for i in range(0, len(text), 1900)]
     assert sum(copied) <= 2 * len(text), "repeated suffix copies exceed linear budget"
 
@@ -274,4 +275,4 @@ def test_long_single_line_keeps_boundaries_without_repeated_suffix_copies():
     (" " * 8, 4, [" " * 4, " " * 4]),
 ])
 def test_body_chunks_preserve_exact_text_and_boundaries(text, limit, expected):
-    assert notify_parts.split_body_chunks(text, limit) == expected
+    assert notify_part_chunks.split_body_chunks(text, limit) == expected

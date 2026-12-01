@@ -760,9 +760,9 @@ def test_approval_never_promotes_later_unapproved_collected_row(led, uploaded):
             cols = ",".join(row)
             led.db.execute(f"INSERT INTO notification_render_parts({cols}) "
                            f"VALUES({','.join('?' * len(row))})", tuple(row.values()))
-    import notify_parts
+    import notify_attachment_identity
     card = led.db.execute("SELECT * FROM notification_cards WHERE card_id=?", (latest["card_id"],)).fetchone()
-    _body, _att, identities = notify_parts._same_thread_delivered_parts(led.db, card)
+    _body, _att, identities = notify_attachment_identity._same_thread_delivered_parts(led.db, card)
     later = next(proof for proof in next(iter(identities.values()))
                  if proof is not None and proof[0] == pid and proof[6] == prior["render_rev"] + 50)
     assert later[5] == "collected"
@@ -780,13 +780,13 @@ def test_scope_tail_cannot_smuggle_request_fields_into_confirmed_identities(led,
     from notify_recovery import (attachment_identity_confirm_plan,
                                  apply_attachment_identity_confirm,
                                  _confirmed_history_rows, _confirmed_history_digest)
-    import notify_parts
+    import notify_attachment_identity
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     req = _confirm_req(plan, 0xF7)
     assert apply_attachment_identity_confirm(led, req)["outcome"] == "applied"
     card = led.db.execute("SELECT * FROM notification_cards WHERE card_id=?",
                           (latest["card_id"],)).fetchone()
-    assert notify_parts._confirmed_upload_identities(led.db, card)
+    assert notify_attachment_identity._confirmed_upload_identities(led.db, card)
     # A second delivered identity that no approval covers.
     new_did = "d0ffee00-0000-4000-8000-0000000000f7"
     new_rev = prior["render_rev"] + 50
@@ -825,12 +825,12 @@ def test_scope_tail_cannot_smuggle_request_fields_into_confirmed_identities(led,
         led.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                        (json.dumps(forged), req["command_id"]))
     # The whole receipt is refused: no confirmed identity survives the forgery.
-    assert notify_parts._confirmed_upload_identities(led.db, card) == set()
+    assert notify_attachment_identity._confirmed_upload_identities(led.db, card) == set()
     with led.db:
         led.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                        (saved, req["command_id"]))
-    assert notify_parts._confirmed_upload_identities(led.db, card)
-    _body, _att, identities = notify_parts._same_thread_delivered_parts(led.db, card)
+    assert notify_attachment_identity._confirmed_upload_identities(led.db, card)
+    _body, _att, identities = notify_attachment_identity._same_thread_delivered_parts(led.db, card)
     proofs = [proof for group in identities.values() for proof in group]
     later = [proof for proof in proofs
              if proof is not None and proof[0] == "attach:9999" and proof[6] == new_rev]

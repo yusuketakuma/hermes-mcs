@@ -4,6 +4,7 @@ import json
 import pytest
 
 import notify_parts
+import notify_part_chunks
 from notify_testkit import CFG, _card, _dispatch, _intent, _latest_render, _seed_thread, led
 
 __all__ = ["led"]
@@ -18,7 +19,7 @@ __all__ = ["led"]
     "ab\n\n\nc",
 ])
 def test_blank_runs_never_discard_source_characters(text):
-    chunks = notify_parts.split_body_chunks(text, limit=4)
+    chunks = notify_part_chunks.split_body_chunks(text, limit=4)
     assert "".join(chunks) == text
     assert all(0 < len(chunk) <= 4 for chunk in chunks)
 
@@ -39,6 +40,6 @@ def test_impossible_blank_run_requires_hold_and_keeps_original_parts(led):
 
 def test_representable_blank_run_still_avoids_empty_posts():
     text = "ab" + " " * 5 + "cd"
-    chunks = notify_parts.split_body_chunks(text, limit=4)
+    chunks = notify_part_chunks.split_body_chunks(text, limit=4)
     assert "".join(chunks) == text
     assert all(chunk.strip() for chunk in chunks)

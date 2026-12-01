@@ -1234,13 +1234,13 @@ def _preflight_recovery_targets(db, render, card, plans):
 
 def _human_delivered_part(db, delivery_id, part_id):
     # Reuse the common digest-checked human receipt verifier, including duplicate rejection.
-    import notify_parts
+    import notify_attachment_identity
     rows = db.execute("SELECT r.*,p.part_id,p.payload_sha256,p.attempt_id AS part_attempt,"
                       "p.error_code AS part_error,p.remote_id FROM notification_render_parts p "
                       "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
                       "WHERE p.delivery_id=? AND p.part_id=? AND p.state='delivered'",
                       (delivery_id, part_id)).fetchall()
-    return bool(notify_parts._manual_edit_receipts(db, rows).get((delivery_id, part_id)))
+    return bool(notify_attachment_identity._manual_edit_receipts(db, rows).get((delivery_id, part_id)))
 
 
 def _preflight_shared_file(db, card, part, remote, identities):
@@ -1307,8 +1307,8 @@ def _seal_preflight_update(db, candidates, delivery_id, render, card, targets):
         from adapters.common.spec import file_group_sha256_matches
         if not file_group_sha256_matches(spec, groups[0].get("sha256")):
             return "preflight_replan_unsafe"
-    import notify_parts
-    identities = notify_parts._same_thread_delivered_parts(db, card)[2] if grouped else {}
+    import notify_attachment_identity
+    identities = notify_attachment_identity._same_thread_delivered_parts(db, card)[2] if grouped else {}
     found_targets = set()
     used_remotes = set()
     held = current["state"] == "held"
@@ -1734,7 +1734,7 @@ def _seal_confirmed_update(db, delivery_id, card) -> dict | None:
     edit_only reuse of the attested remote identities — never a fresh upload of
     files an approval already bound. Any unattested held part keeps the render
     held; stored rows and attempts are otherwise untouched."""
-    import notify_parts
+    import notify_attachment_identity
     from mcs_util import loads_dict
     current = render_row(db, delivery_id)
     if (current is None or current["state"] != "held" or current["parts_state"] != "held"
@@ -1767,7 +1767,7 @@ def _seal_confirmed_update(db, delivery_id, card) -> dict | None:
             return None
     confirmed = {(att_id, sha, size): (remote, name)
                  for _did, _pid, _rev, att_id, sha, size, name, remote in
-                 notify_parts._confirmed_upload_identities(db, card)}
+                 notify_attachment_identity._confirmed_upload_identities(db, card)}
     used, renamed = set(), []
     for part in manifest:
         row = saved.get(part.get("part_id"))

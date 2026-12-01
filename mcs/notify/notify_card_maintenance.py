@@ -20,6 +20,7 @@ from safe_io import read_private_bytes
 from notify_preview import preview_header, preview_line, preview_privacy
 from notify_card_identity import plain_notice
 import notify_parts
+import notify_attachment_identity
 import notify_action_tokens as action_tokens
 
 
@@ -414,7 +415,7 @@ def gc(ledger, cfg=None, now=None, limit=500) -> dict:
                        and r["op"] == "create" and r["state"] == "delivered" else None)
             if witness is None and r['op'] == 'update':
                 witness = notify_body_coverage.body_coverage_witness(db, r['delivery_id'], coverage_cache)
-            attachment = notify_parts.attachment_identity_witness(db, r['delivery_id'])
+            attachment = notify_attachment_identity.attachment_identity_witness(db, r['delivery_id'])
             if attachment is not None:
                 if witness is not None and 'signal_thread_route' in witness:
                     continue

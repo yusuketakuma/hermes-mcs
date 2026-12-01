@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-import notify_parts
+import notify_part_order
 import present_discord
 import present_lineworks
 from adapters.common import spec as spec_module
@@ -177,7 +177,7 @@ def test_lw_v1_unmapped_attachment_keeps_the_tail(led):
     entries[1]["attachment_id"] = aid2
     # attachment_id 3 has no attachments row -> mid_of misses -> tail
     groups = [("m:100", [100]), ("m:101", [101])]
-    out = notify_parts._order_chat_attachment_parts(
+    out = notify_part_order._order_chat_attachment_parts(
         led.db, [dict(p) for p in manifest], [dict(e) for e in entries],
         groups, frozenset(), set())
     order = [(p["kind"], p.get("name")) for p in out]

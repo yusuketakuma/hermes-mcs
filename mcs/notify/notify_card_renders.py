@@ -14,6 +14,8 @@ from notify_render import card_content, content_fingerprint, thread_notification
 from notify_preview import masked_name, preview_privacy
 from notify_card_identity import ACTION_FIRST_LAYOUT, anchor_keys, UNKNOWN_DATE, mmdd, project_display_name, own_post, reply_source
 import notify_parts
+import notify_part_order
+import notify_attachment_identity
 import notify_action_context as action_context
 import notify_action_tokens as action_tokens
 from notify_drug_views import drug_search_available
@@ -569,7 +571,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
             and card["layout"] >= 3 and (getattr(present, "BODY_ON_FACE", False)
                                          or getattr(present, "FACE_STAMPS", False)
                                          or chat_v1)):
-        face_posts, face_mids = notify_parts.face_posts(
+        face_posts, face_mids = notify_part_order.face_posts(
             db, card, spec["parts"], content, present,
             post_action_slots=len(post_mids))
     spec["parts"], budget_hold = notify_parts.build_manifest(
@@ -763,7 +765,7 @@ def _manual_attachment_hold_ready(db, card, latest, content, gens, cfg, now, wai
     sources = [c for c in (history_card, card if inherited else None) if c is not None]
     if not any(proof is not None and proof[0] in held_attachments and proof[5] in _REPLAN_PROOFS
                for source in sources
-               for proofs in notify_parts._same_thread_delivered_parts(db, source)[2].values()
+               for proofs in notify_attachment_identity._same_thread_delivered_parts(db, source)[2].values()
                for proof in proofs):
         return False
     db.execute("SAVEPOINT manual_attachment_replan")

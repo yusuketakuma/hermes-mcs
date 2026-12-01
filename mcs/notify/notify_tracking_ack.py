@@ -39,7 +39,7 @@ def _valid_target(value):
 
 
 def _negative_resolution(db, render, part, command_id):
-    from notify_parts import _part_resolution_request
+    from notify_attachment_identity import _part_resolution_request
     rows = db.execute(
         "SELECT command_id,payload_hash,receipt_json FROM command_receipts WHERE outcome='applied' "
         + ("AND command_id=? " if command_id is not None else "")

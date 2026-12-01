@@ -1,7 +1,7 @@
 """Card layout zones (2026-10-05): heading identity, context/change lines,
 per-post 要約 states, state footer, primary buttons, thread posts, and the
 LINE WORKS planning rules. Synthetic ledger only."""
-import notify_parts
+import notify_part_chunks
 import present_lineworks
 import json
 
@@ -257,10 +257,10 @@ def test_lineworks_changed_post_is_posted_anew(led):
 
 def test_body_chunks_never_end_blank():
     for text in ("a" * 1898 + "\n\n\n", "x" * 1899 + "\n" + " " * 30):
-        chunks = notify_parts.split_body_chunks(text)
+        chunks = notify_part_chunks.split_body_chunks(text)
         assert "".join(chunks) == text
         assert all(c.strip() for c in chunks)
-        assert all(len(c) <= notify_parts.THREAD_PART_LIMIT for c in chunks)
+        assert all(len(c) <= notify_part_chunks.THREAD_PART_LIMIT for c in chunks)
 
 
 def test_lineworks_card_split_breaks_at_a_line():

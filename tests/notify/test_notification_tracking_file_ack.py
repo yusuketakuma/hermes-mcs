@@ -283,7 +283,7 @@ def test_polluted_scope_cannot_replay_delivered_digest_as_not_sent():
     mark_delivered result/remote_id must not reconstruct the stored digest.
     The pre-fix ordering let scope override `result`, so the same fields hash
     to the original approval — pin that the new guard rejects up front."""
-    from notify_parts import _part_resolution_request
+    from notify_attachment_identity import _part_resolution_request
     from mcs_util import payload_hash
     command_id, delivery_id = _uuid(970), _uuid(971)
     scope = {'transport': 'slack', 'profile': 'P', 'application_id': 'A',
