@@ -152,6 +152,13 @@ jobs:
           # lock・policy等のdeployment資料はpublisher source側にある。
           python3 publisher-src/scripts/development/publisher_toolchain.py check \
             --lock publisher-src/deployment/release-publisher/publisher-toolchain.lock
+      - name: verify candidate source manifest (PUB20)
+        run: |
+          set -euo pipefail
+          # candidateのmanifestと実bytesをpublisher側helperで照合する。
+          # helperだけを実行し、candidate sourceはデータとして読むだけ。
+          python3 publisher-src/mcs/ops/release_owner_source.py \
+            --check --repo "$GITHUB_WORKSPACE"
       - name: create complete git bundle (PUB20)
         run: |
           set -euo pipefail
