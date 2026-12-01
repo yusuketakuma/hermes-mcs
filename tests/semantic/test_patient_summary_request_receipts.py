@@ -787,7 +787,12 @@ def test_source_reservation_unresolved_before_upgrade_is_superseded_once(tmp_pat
         with pytest.raises(ValueError):
             runtime.patient_source_answer_binding(db.db, 1, identity, old, [ids[0]])
         db.db.rollback()
-        # The new request's outcome is unknown: it is never released automatically.
+        # The request closed at the upgrade is not an ask under the six-hour rule: once the new
+        # request has waited that long without an answer, it may be asked once more like any other.
+        created = db.db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?",
+                                (again.artifact_id,)).fetchone()[0]
+        assert runtime.patient_source_reask_at(db.db, 1, identity, ids) == \
+            created + semantic_usage_receipts.UNANSWERED_REASK_S
         assert runtime.patient_summary_request_problem(db.db, 1, identity, ids, purpose="source") == \
             "patient_summary_request_unknown"
         with pytest.raises(semantic_jev.JevError):
