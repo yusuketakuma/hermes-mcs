@@ -10,7 +10,7 @@ import time
 
 import semantic_jev as jev
 import semantic_runtime as runtime
-from mcs_util import json_object
+from mcs_util import json_answer_object
 from semantic_policy import SCHEMA_VERSION
 
 FACT_KINDS = ("medication_event", "symptom", "explicit_request",
@@ -309,7 +309,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     answered[0] = isinstance(response, str)
     if deadline is not None and time.monotonic() > deadline:
         return result(None, "deadline")
-    raw = json_object(response or "")
+    raw = json_answer_object(response)
     if raw is None:
         return result(None, "model", "json_object_invalid")
     claims_in = raw.get("claims")

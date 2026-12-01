@@ -197,3 +197,60 @@ def test_summary_stage_keeps_thread_with_recent_reply_out_of_cloud(cloud, monkey
                 local_fallback=lambda prompt, **kwargs: '{"facts": []}') as chat:
             assert chat is None
     assert calls == [] and not rows(ledger, "cloud_usage_reserve")
+
+
+def test_owned_unit_refused_where_no_send_is_allowed_waits_for_the_worker(cloud, monkeypatch):
+    """A member whose paid unit needs a new send, met by a process that may
+    not send: the refusal says only the worker can settle it. The same member
+    refused by a budget wait in the worker does not."""
+    ledger, cfg, job, calls = cloud
+    _open_window(cfg)
+
+    def forbidden_local(*args, **kwargs):
+        pytest.fail("owned unit switched to local")
+
+    def ask(prompt, *, worker):
+        if worker:
+            monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+        else:
+            monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
+        with semantic_transport.inference_targets("synthetic-window-generation"):
+            with semantic_transport.backlog_inference(
+                    ledger, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                    local_fallback=forbidden_local) as chat:
+                assert chat is not None
+                semantic_transport.set_inference_target(job["message_id"])
+                return chat(prompt)
+
+    assert json.loads(ask("Synthetic semantic window facts JSON:", worker=True)) == {"facts": []}
+    paid = len(rows(ledger, "cloud_usage_reserve"))
+    revised = "Synthetic semantic window facts JSON, revised:"
+    with pytest.raises(semantic_runtime.LLMNotSent) as refused:
+        ask(revised, worker=False)
+    assert refused.value.stage == "cloud_unit_unresolved" and refused.value.worker_wait is True
+    monkeypatch.setattr(cloud_policy, "request_send_block_reason", lambda *args, **kwargs: "daily_cap")
+    with pytest.raises(semantic_runtime.LLMNotSent) as waited:
+        ask(revised, worker=True)
+    assert waited.value.stage == "cloud_unit_unresolved" and waited.value.worker_wait is False
+    assert len(calls) == 1 and len(rows(ledger, "cloud_usage_reserve")) == paid
+
+
+def test_worker_selects_a_job_left_for_it_before_its_wait_ends(cloud, monkeypatch):
+    """The wait another process wrote hides the job from that process only:
+    the worker selects it at once, while an ordinary wait still hides it."""
+    ledger, cfg, job, _calls = cloud
+    _open_window(cfg)
+    monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+
+    def selected():
+        semantic_due_selection._cloud_selection_progress = None
+        return [row["job_id"] for row in semantic_due_selection._select_cloud_due(
+            ledger, "backlog", ("semantic",), False, 1)[0]]
+
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET next_try=?,reason_code=? WHERE job_id=?",
+                          (time.time() + 3600, semantic_transport.WORKER_WAIT_REASON, job["job_id"]))
+    assert selected() == [job["job_id"]]
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET reason_code=NULL WHERE job_id=?", (job["job_id"],))
+    assert selected() == []
