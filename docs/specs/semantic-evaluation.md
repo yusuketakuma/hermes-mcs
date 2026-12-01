@@ -130,7 +130,7 @@ below). For a record naming its `semantic_summary` artifact in
   notices use the text send path; this fact-lifecycle chain uses no
   `notification_renders`/`notification_render_parts` card receipts.
   The frozen notice text is re-chunked with the send path's own
-  chunker (`notify_flush._semantic_chunks`); a fact counts only when every
+  chunker (`semantic_render.semantic_chunks`); a fact counts only when every
   chunk its line spans lies inside the accepted-chunk receipt
   (`progress.next`/`sent`). An in-flight (`sending`) chunk is not
   accepted.
@@ -146,7 +146,7 @@ the held-out denominator and fails `fact_lifecycle_incomplete` visibly.
 The producer opens the snapshot `mode=ro` in one read transaction, writes
 nothing to it, and emits IDs and codes only — no source text. Known
 limit: partial-delivery attribution re-chunks using the current width
-(`notify_flush._MAX_LEN`) and requires the explicitly supplied send config.
+(`notify_flush.TEXT_CHUNK_WIDTH`) and requires the explicitly supplied send config.
 It recomputes the delivery fingerprint from that target and those chunks;
 an unknown target or a mismatch, including a changed chunk width, leaves
 delivery unprovable. Full `accepted` intents still need receipts covering

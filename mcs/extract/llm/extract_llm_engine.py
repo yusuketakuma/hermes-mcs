@@ -2,7 +2,7 @@
 import sqlite3
 import functools
 import time
-import cloud_policy
+import cloud_profile_contract
 import cloud_inference
 import extract_validation
 import extract_quality
@@ -433,11 +433,11 @@ def llm_extract(body: str, *, context: str | None = None,
                     base_selection = getattr(provider, "selection", None)
                     profile_cfg = getattr(provider, "_profile_cfg", None)
                     if base_selection is not None and profile_cfg is not None:
-                        selected, errors = cloud_policy.resolve_profile(
+                        selected, errors = cloud_profile_contract.resolve_profile(
                             profile_cfg, route="reextract", purpose="quality_repair",
                             root=HOME, ordered=True)
                         if errors or selected is None:
-                            selected, errors = cloud_policy.resolve_profile(
+                            selected, errors = cloud_profile_contract.resolve_profile(
                                 profile_cfg, route="reextract", purpose="quality_repair",
                                 root=HOME)
                         if errors or selected is None:

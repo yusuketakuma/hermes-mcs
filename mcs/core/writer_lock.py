@@ -23,6 +23,9 @@ _restart_helper_check = {"key": None, "verdict": False, "at": 0.0}
 _MCS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUN_LOCK_REACQUIRE_S = 150.0
 RUN_LOCK_POLL_S = 0.2
+# Write transactions holding the SQLite writer lock past this are reported as *_tx_hold
+# events on stderr (writer-lock contention survey only; read/write behavior is unchanged).
+TX_HOLD_REPORT_S = 5.0
 _writer_refusal = ContextVar("writer_refusal", default=None)
 _WRITER_REFUSAL_STAGES = {
     "writer_refusal_unclassified": frozenset({"writer_guard", "writer_fence"}),

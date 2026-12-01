@@ -21,7 +21,7 @@ from anthropic_client import AnthropicClient as AnthropicClient
 import cloud_backlog_pool
 import cloud_policy
 import cloud_usage_record
-from cloud_policy import record_result as real_record_result  # noqa: F401 - public synthetic accounting helper
+from cloud_usage_record import record_result as real_record_result  # noqa: F401 - public synthetic accounting helper
 from cloud_policy import usage_reserver as real_usage_reserver  # noqa: F401 - public synthetic accounting helper
 import extract_llm as worker
 import cloud_inference

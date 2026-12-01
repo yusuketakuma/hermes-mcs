@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import cloud_inference
 import cloud_policy
+import cloud_usage_tally
 from anthropic_client import AnthropicError
 import patient_context_quota
 import patient_context_refresh_state as state
@@ -149,8 +150,8 @@ def _amounts(value):
 def _spend(db, cfg):
     """The spending every limit compares against, read inside the caller's transaction."""
     ledger = SimpleNamespace(db=db)
-    out = {"day": cloud_policy.usage_report(ledger, period="day"),
-           "month": cloud_policy.usage_report(ledger, period="month")}
+    out = {"day": cloud_usage_tally.usage_report(ledger, period="day"),
+           "month": cloud_usage_tally.usage_report(ledger, period="month")}
     if out["day"]["pricing_unverified"] or out["month"]["pricing_unverified"]:
         raise ValueError("accounting_unverified")
     if cloud_policy._cfg(cfg)["window_budget_usd"] is not None:
@@ -244,10 +245,10 @@ def _work_refusal(db, cfg, now, generations):
 
 
 def _accounting_refusal(db, now, accounting, quality):
-    if cloud_policy.usage_report(SimpleNamespace(db=db))["pricing_unverified"]:
+    if cloud_usage_tally.usage_report(SimpleNamespace(db=db))["pricing_unverified"]:
         return "accounting_unverified"
     # Count every accounting row: a partial count is not evidence that none is unreadable.
-    if cloud_policy.evidence_hold_counts(db, now=now, scan_limit=1 << 62)["unattributable_accounting_rows"] != 0:
+    if cloud_usage_tally.evidence_hold_counts(db, now=now, scan_limit=1 << 62)["unattributable_accounting_rows"] != 0:
         return "accounting_unverified"
     if any(rid not in accounting.results and row["created_at"] > now - IN_FLIGHT_S
            for rid, (_meta, row) in accounting.reservations.items()):

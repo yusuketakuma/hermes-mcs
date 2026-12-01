@@ -38,6 +38,7 @@ from extract_llm_qc import _current, pending_pred
 from extract_llm_source_contract import KIND, UPGRADE_KIND, _INFERENCE_VERSION
 from extraction_predicates import json_or_null
 from mcs_util import payload_hash, strict_json, valid_hash, valid_text
+import sql_deadline
 
 # Proposed initial bundle size. Raise it only with dry-run evidence that a bundle of
 # the new size verifies every unit's whole history inside APPROVE_SECONDS.
@@ -436,11 +437,11 @@ def _bounded(db, seconds):
     """The approval's whole re-verification runs under one deadline (SELECTs only, so an
     interrupt never rolls back the caller's write transaction)."""
     deadline = time.monotonic() + seconds
-    db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+    sql_deadline.stop_at(db, deadline, steps=1000, clock=time.monotonic)
     try:
         yield deadline
     finally:
-        db.set_progress_handler(None, 0)
+        sql_deadline.release(db)
 
 
 def warm_tally(ledger):

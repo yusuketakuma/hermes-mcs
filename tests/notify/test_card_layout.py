@@ -148,6 +148,25 @@ def test_signal_face_labels_type_and_state_in_japanese(led):
     assert "resolved" not in "".join(texts)
 
 
+def test_signal_face_urgency_follows_configured_tiers(led):
+    """The 要確認 heading uses the same signals.tiers resolution as delivery."""
+    _patient(led)
+    _msg(led, 100)
+    _signal_row(led, "s1", stype="request_overdue", mids=[100])
+    _dispatch(led, _intent(led, "signal", payload={
+        "signal_keys": ["s1"], "project_id": 1}))
+    card = _card(led)
+    assert card["kind"] == "signal"
+
+    def heading(cfg):
+        return notify_render.card_content(led.db, card, cfg=cfg)["containers"][0]["text"]
+
+    assert heading(CFG) == "🔔 アラート"                    # digest by default
+    promoted = CFG | {"signals": {"notify": True,
+                                  "tiers": {"request_overdue": "immediate"}}}
+    assert heading(promoted) == "🔔 アラート · 要確認"
+
+
 def test_signal_thread_posts_are_keyed_per_signal(led):
     _patient(led)
     _msg(led, 100)

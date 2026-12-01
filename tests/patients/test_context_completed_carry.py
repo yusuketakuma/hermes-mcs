@@ -13,6 +13,7 @@ import extract_llm_store
 
 import patient_context_refresh_state
 import patient_context_refresh
+import patient_context_refresh_selection
 from contextlib import contextmanager
 import copy
 import hashlib
@@ -156,7 +157,7 @@ def test_completed_cloud_unit_resumes_only_save_after_sixty_second_lock_wait(
     assert selection_fd is not None and reason is None
     def no_selection(*_args, **_kwargs):
         pytest.fail("completed paid unit must not reenter patient selection")
-    monkeypatch.setattr(patient_context_refresh, "_selection_lock", no_selection)
+    monkeypatch.setattr(patient_context_refresh_selection, "_selection_lock", no_selection)
     try:
         outcome = step(runtime, cfg=pending["cfg"], local_admit=lambda: False)
     finally:

@@ -16,8 +16,8 @@ import pytest
 from anthropic_client import AnthropicClient
 import cloud_policy
 import cloud_usage_record
-from cloud_policy import record_disposition_tx as real_record_disposition_tx
-from cloud_policy import record_result as real_record_result
+from cloud_usage_record import record_disposition_tx as real_record_disposition_tx
+from cloud_usage_record import record_result as real_record_result
 from cloud_policy import usage_reserver as real_usage_reserver
 import extract_llm as worker
 import cloud_inference

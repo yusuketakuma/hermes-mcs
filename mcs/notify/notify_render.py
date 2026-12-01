@@ -43,6 +43,7 @@ from message_metadata import is_self_sender, mentions_self
 from stamp_format import stamp_counts, thread_stamp_line, actor_line
 import structured_view
 from notify_scope import latest_signals, notify_cfg
+from signal_store import _signal_tier
 import clinical_urgency
 from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
 from notify_signal_text import SIGNAL_TYPE_LABEL as SIGNAL_TYPE_LABEL, URGENCY_PLAIN as URGENCY_PLAIN, _signal_compact as _signal_compact, patient_heading as patient_heading, signal_evidence as signal_evidence, signal_label as signal_label, signal_state_suffix
@@ -99,11 +100,6 @@ def _card_created(card):
         return card["created_at"]
     except (KeyError, IndexError):
         return None
-
-
-def _signal_tier(sig) -> str | None:
-    import signal_store
-    return signal_store.SIGNAL_TIERS.get(sig.get("type"))
 
 
 def _thread_context(db, card, msgs, stored, *, legacy_scope=False) -> str:
@@ -729,7 +725,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
         rendered = [_signal_compact(
             db, pid, [sigs[k]["content"] for k in ks], plain=layout >= 2)
             for pid, ks in groups]
-        urgent = any(_signal_tier(sigs[k]["content"]) == "immediate"
+        sig_cfg = cfg.get("signals") if isinstance(cfg, dict) else None
+        urgent = any(_signal_tier(sig_cfg, sigs[k]["content"].get("type")) == "immediate"
                      for k in ordered)
         count = (f"（{len(groups)}名 / {len(ordered)}件）"
                  if kind == "digest" else "")

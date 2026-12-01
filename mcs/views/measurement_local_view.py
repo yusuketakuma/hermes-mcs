@@ -1,5 +1,5 @@
 """Read source-bound measurement observations from a local published snapshot."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 import base64
 import hashlib
 import json
@@ -10,9 +10,10 @@ import time
 
 import measurement_reader
 from snapshot_access import READABLE_SCHEMA_VERSIONS, snapshot_meta
+import sql_deadline
+from site_time import JST as _JST
 
 
-_JST = timezone(timedelta(hours=9))
 _LIMIT = 400
 _TIMEOUT_S = 5.0
 
@@ -72,7 +73,7 @@ def read_snapshot(path, project_id, *, cfg=None, timeout_s=_TIMEOUT_S, cursor=No
         db = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True,
                              timeout=min(timeout_s, 0.1))
         db.row_factory = sqlite3.Row
-        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        sql_deadline.stop_at(db, deadline, steps=1000, clock=time.monotonic)
         db.execute("BEGIN")
         if db.execute("PRAGMA user_version").fetchone()[0] not in READABLE_SCHEMA_VERSIONS:
             return _unknown("snapshot_unavailable")

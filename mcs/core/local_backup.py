@@ -28,6 +28,7 @@ from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
 from mcs_util import HOME, has_sqlite_sidecars
 from safe_io import atomic_write, publish_tmp, read_regular_nofollow
+import sql_deadline
 
 BACKUP_DIR = os.path.join(HOME, "data", "backups")
 HOMECARE_DB = str(homecare_default_path(HOME))
@@ -104,7 +105,7 @@ def _valid_homecare(path: str, deadline: float | None) -> bool:
         with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro&immutable=1",
                                      uri=True)) as db:
             if deadline is not None:
-                db.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+                sql_deadline.stop_at(db, deadline, steps=1000, clock=monotonic)
             return (homecare_integrity_ok(db, full=False)
                     and homecare_migrations(db) is not None
                     and (deadline is None or monotonic() < deadline))
@@ -131,7 +132,7 @@ def publish_backup(db_path: str, tmp: str, dest: str,
             check_deadline()
             milliseconds = int(min(5.0, max(0, deadline - monotonic())) * 1000)
             connection.execute(f"PRAGMA busy_timeout={milliseconds}")
-            connection.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+            sql_deadline.stop_at(connection, deadline, steps=1000, clock=monotonic)
     try:
         check_deadline()
         with closing(sqlite3.connect(

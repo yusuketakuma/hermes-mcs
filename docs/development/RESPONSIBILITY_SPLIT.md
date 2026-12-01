@@ -8,13 +8,13 @@
 
 | 領域 | 入口と実装の所有先 | 維持する境界 |
 |---|---|---|
-| 台帳 | `ledger.Ledger`、`ledger_capture`、`ledger_semantic_sources` | 接続とtransactionは`Ledger`が所有。2つのMixinは借用接続上で取得データと解析入力の世代を更新する |
+| 台帳 | `ledger.Ledger`と`core/ledger/`の6つのMixin（`ledger_capture`、`ledger_semantic_sources`、`ledger_jobs`、`ledger_outbox`、`ledger_karte_summary`、`ledger_read_marks`）、schema側の`ledger_schema`、`ledger_migrations`、`ledger_relation_guards`、`ledger_cloud_usage_guard`、`ledger_static_contract`、`ledger_table_ddl` | 接続とtransactionは`Ledger`が所有。Mixinは借用接続上で取得データ・解析入力の世代・job・outbox・連携サマリー・既読化記録を更新する |
 | ローカル・クラウド抽出 | `extract_llm`を入口とし、`extract_llm_resident`、`runner`、`prepare`、`engine`、`provider`など17補助モジュールへ分離 | 選択・claim・推論・保存・carry・再試行を分けても、原文世代、期限、送信結果、課金済み応答の照合を維持する |
-| 意味解析 | `semantic_drain`と`semantic_job_processor`、`fact_stages`、`summary_stages`、`due_selection`、`reprocess`、`scheduler_state`、`drain_accounting` | `run_due`が実行窓とrun lockを統括。段階ごとの採用と公開条件は既存契約を維持する |
+| 意味解析 | `semantic_drain`と`semantic_job_processor`、`job_run`、`job_summary`、`job_assessment`、`job_audit`、`job_promotion`、`fact_stages`、`summary_stages`、`due_selection`、`reprocess`、`scheduler_state`、`drain_accounting` | `run_due`が実行窓とrun lockを統括。段階ごとの採用と公開条件は既存契約を維持する |
 | 会計と承認済み履歴 | `cloud_policy`、`cloud_usage_accounting`、`cloud_history_scope` | 設定・実行許可、費用計算、元投稿の承認範囲を分ける。scopeや不明な課金結果を推測で広げない |
 | Jev実行と証拠 | `semantic_runtime`、`semantic_usage_receipts` | 実行guard・予算予約と、保存済み予約・回答・PASS証拠の検証を分ける。`JevReservation`は同じ型を再公開する |
 | 患者コンテキスト | `patient_context_refresh`と`patient_context_refresh_state`、`quality_receipts`、`refresh_sources`、`refresh_readiness`、`quality_controller`、`rollup_builder` | 原典集合、公開条件、品質確認、集約を分ける。同じ原文と保存証拠を使い、過去の生成文を原文に混ぜない |
-| 通知 | `notify_cards`、`notify_card_state`、`notify_card_threads`、`notify_card_renders`、`notify_render_layout` | 状態、親子関係、表示計画を分離。保存transactionの確定後にspecを公開し、不明な送信結果を自動再送しない |
+| 通知 | `notify_cards`、`notify_card_state`、`notify_card_threads`、`notify_card_renders`、`notify_render_layout`、`notify_parts`と`notify_part_chunks`・`notify_part_order`・`notify_part_receipts`、`notify_transport_settle` | 状態、親子関係、表示計画を分離。保存transactionの確定後にspecを公開し、不明な送信結果を自動再送しない |
 | 収集と導入 | `mcs_adapter`と`mcs_authentication`、`mcs_setup`と`setup_config_snapshot`・`setup_integration` | 認証・設定読取・連携設定を分離。既存の認可、秘密情報の保存先、対話・人承認条件を維持する |
 | 更新 | `mcs_update`と`update_apply`、`update_cli`、`update_execution`、`update_lifecycle_context`、`update_planning`、`update_preflight`、`update_recovery`、`update_repository`、`update_restore`、`update_runtime_migration`、`update_services` | journal・停止確認・バックアップ・復元同意を維持する。`release_apply_checks`は既存のrelease ownerから検証を分離する |
 

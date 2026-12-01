@@ -8,6 +8,8 @@ import time
 import inference_version as inference
 import cloud_client
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
 import cloud_inference
 import clinical_allergies
 import extract_llm_engine
@@ -76,7 +78,7 @@ from extract_llm_store import (
 def _qc_contract(ledger, cfg, r, selection):
     """The contract a QC second attempt sends under -> (pin, live selection), or None to send nothing now.
 
-    The attempt pins its contract (cloud_policy.route_contract) with its
+    The attempt pins its contract (cloud_profile_contract.route_contract) with its
     first paid request: an open attempt resumes only under that contract,
     because its saved chunks, repairs and repeat guard belong to it. A
     contract that is not usable now (capped, stopped, outside its window,
@@ -84,10 +86,10 @@ def _qc_contract(ledger, cfg, r, selection):
     pass's job (_end_withdrawn_cloud_attempts), which runs with the cloud on
     or off. Before that first request this pass's selection is pinned."""
     started = _open_attempt_contracts(ledger.db, r)
-    pin = started[0] if started else cloud_policy.route_contract(
+    pin = started[0] if started else cloud_profile_contract.route_contract(
         cfg, selection, route="reextract", purpose="backlog", root=HOME)
-    state = cloud_policy.resolve_contract(cfg, pin, route="reextract", purpose="backlog",
-                                          root=HOME, ledger=ledger)
+    state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog",
+                                                    root=HOME, ledger=ledger)
     if state.state != "usable" or any(contract != pin for contract in started):
         return None
     return pin, state.selection
@@ -114,7 +116,7 @@ def _prefilter_evidence_absent(db, r) -> bool:
     # Metadata cannot prove that old, foreign-context or damaged recovery rows are unrelated.
     return (db.execute("SELECT 1 FROM artifacts WHERE kind='extract_llm_chunk' "
                        "AND message_id=? LIMIT 1", (r["message_id"],)).fetchone() is None
-            and not cloud_policy.owns_request(db, route="reextract",
+            and not cloud_request_guard.owns_request(db, route="reextract",
                 project_id=r["project_id"], message_id=r["message_id"]))
 
 
@@ -361,8 +363,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         # A superseded row already committed to its local attempt: the old
         # unit's ownership is preserved in place, never restored here.
         owned = mode == "off" and allow_cloud and not superseded and rebuild_state is None \
-            and cloud_policy.owns_request(ledger.db, route="reextract",
-                                          project_id=r["project_id"], message_id=r["message_id"]) \
+            and cloud_request_guard.owns_request(ledger.db, route="reextract",
+                                                 project_id=r["project_id"], message_id=r["message_id"]) \
             and not cloud_policy.scope_revoked(cfg, "reextract", r["project_id"])
         if owned:
             # A closed send route retires new sends, never the unit a prior
@@ -388,10 +390,10 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         if mode in ("on", "shadow", "dry_run"):
             r["_cloud_config"] = copy.deepcopy(cfg)
             r["_cloud_settings"] = cloud_inference.resolve_cloud_settings(cfg)
-            selection, errors = cloud_policy.resolve_profile(
+            selection, errors = cloud_profile_contract.resolve_profile(
                 cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger, ordered=True)
             if selection is None:
-                selection, errors = cloud_policy.resolve_profile(
+                selection, errors = cloud_profile_contract.resolve_profile(
                     cfg, route="reextract", purpose="backlog", root=HOME)
             if selection is not None and mode == "on" and r.get("qc_cloud"):
                 pinned = _qc_contract(ledger, cfg, r, selection)

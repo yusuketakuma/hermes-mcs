@@ -32,7 +32,7 @@ MCS の web アプリ（Angular SPA、`www.medical-care.net`）のバンドル�
 ```
 cd ~/.mcs && ~/.hermes/hermes-agent/venv/bin/python - <<'PY'
 import sys, os, json; sys.path.insert(0, os.path.abspath('mcs')); import _mcs_path
-import mcs_adapter as A; ad = A.MCSAdapter(token_cache=A.CACHE)
+import mcs_adapter as A, mcs_util as U; ad = A.MCSAdapter(token_cache=U.CACHE)
 rows = ad._get('/projects', {'include_meta': 1, 'per_page': 3, 'page': 1, 'include_paginate_totals': 0}).get('projects') or []
 kid = next(r['karte']['id'] for r in rows if (r.get('karte') or {}).get('id'))
 ms = ad._get(f'/kartes/{kid}/memo_summary')

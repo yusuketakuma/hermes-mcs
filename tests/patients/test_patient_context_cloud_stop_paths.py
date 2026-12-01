@@ -1814,7 +1814,7 @@ _UNUSABLE_SCANS = {
 
 
 def _validation_failures(ledger):
-    return [json.loads(row['meta']) for row in ledger.artifacts(cloud_policy.VALIDATION_FAILURE_KIND)]
+    return [json.loads(row['meta']) for row in ledger.artifacts(cloud_usage_record.VALIDATION_FAILURE_KIND)]
 
 
 def _unusable_scan(runtime, cfg, monkeypatch, failure):
@@ -1841,7 +1841,7 @@ def test_paid_scan_answer_that_fails_validation_ends_in_bounded_resends_then_loc
     sent = _unusable_scan(runtime, cfg, monkeypatch, failure)
     prompts = 2 if failure == 'patient_context_unsupported_items' else 1
     outcomes = []
-    for _ in range(cloud_policy.FAILED_SEND_BILLED_LIMIT + 2):
+    for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 2):
         outcomes.append(step(runtime, cfg=cfg))
         clock.mono += refresh.HISTORY_WAIT_S + 1
         if outcomes[-1]['status'] != 'deferred':
@@ -1850,7 +1850,7 @@ def test_paid_scan_answer_that_fails_validation_ends_in_bounded_resends_then_loc
     observed = [(o['status'], o.get('reason'), o.get('cloud_refusal'), o.get('history_stop')) for o in outcomes]
     # Every pass that met the unusable paid answer recorded it, so the next one did not take it up
     # again: it asked once more, within the bounded billed resends of the same request.
-    assert len(deferred) == cloud_policy.FAILED_SEND_BILLED_LIMIT, observed
+    assert len(deferred) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT, observed
     # Within a pass the answer it just paid for is recorded only with the pass's save, so the strict
     # check before local work still refuses its prompt and nothing is replaced yet.
     assert all((o['reason'], o['history_stop']) == ('patient_context_cloud_not_sent', 'no_stop')
@@ -1858,8 +1858,8 @@ def test_paid_scan_answer_that_fails_validation_ends_in_bounded_resends_then_loc
     assert deferred[0]['cloud_refusal'] == 'repeat_success', observed
     failures = _validation_failures(ledger)
     assert {meta['failure_reason'] for meta in failures} == {failure}
-    assert len(failures) == cloud_policy.FAILED_SEND_BILLED_LIMIT
-    asked = prompts + cloud_policy.FAILED_SEND_BILLED_LIMIT - 1
+    assert len(failures) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+    asked = prompts + cloud_request_guard.FAILED_SEND_BILLED_LIMIT - 1
     assert len([payload for payload in sent if 'source' in payload]) == asked
     # At the cap the history stop is definitive: local work answers the source and records each
     # paid request of the prompt it replaced, once.
