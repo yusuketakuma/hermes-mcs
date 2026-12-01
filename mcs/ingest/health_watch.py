@@ -1959,6 +1959,12 @@ def _watch(args, cfg, *, config_blocked: bool = False) -> int:
         except Exception:
             report["auto_repair"] = {"enabled": False, "actions": [],
                                      "reason": "repair_error"}
+    if "auto_recovery" in report or "auto_repair" in report:
+        try:
+            safe_io.atomic_publish_text(os.path.join(args.home, STATUS_REL),
+                                        json.dumps(report, ensure_ascii=False))
+        except OSError:
+            report["delivery_error"] = "status_persist_failed"
     for line in _alert_lines(report):
         print(line)
     if report.get("delivery_error"):

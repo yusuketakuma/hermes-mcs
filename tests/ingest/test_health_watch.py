@@ -70,6 +70,24 @@ def test_provider_settings_failure_alerts_without_recovery_or_settings_change(
                                        "reason": "provider_settings_unreadable"}
 
 
+def test_recovery_results_are_persisted_when_no_alert_is_sent(tmp_path, monkeypatch):
+    import health_recovery
+    import notify_auto_repair
+    data = tmp_path / "data"
+    data.mkdir(mode=0o700)
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    config.chmod(0o600)
+    _health_file(tmp_path, {"overall": "ok", "at": 990, "state_reasons": []})
+    monkeypatch.setattr(health_recovery, "run", lambda *args: {"enabled": False, "actions": []})
+    monkeypatch.setattr(notify_auto_repair, "run", lambda *args, **kwargs: {
+        "enabled": True, "actions": [], "reason": "synthetic_skip"})
+    assert health_watch.main(["--home", str(tmp_path), "--config", str(config), "--send"]) == 0
+    status = json.loads((tmp_path / health_watch.STATUS_REL).read_text())
+    assert status["auto_recovery"] == {"enabled": False, "actions": []}
+    assert status["auto_repair"] == {"enabled": True, "actions": [], "reason": "synthetic_skip"}
+
+
 def test_provider_settings_blip_on_healthy_producer_alerts_only_when_it_persists(tmp_path):
     reports = []
     for tick in range(health_watch.STREAK_ALERT):
