@@ -37,8 +37,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       startsWith(github.event.workflow_run.head_branch, 'v'))
+       github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: mcs-release-publish
@@ -86,7 +85,6 @@ jobs:
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
           REPOSITORY_ID: ${{ github.repository_id }}
           REPOSITORY_OWNER_ID: ${{ github.event.repository.owner.id }}
-          TAG: ${{ github.event.workflow_run.head_branch }}
           UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
           UPSTREAM_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}

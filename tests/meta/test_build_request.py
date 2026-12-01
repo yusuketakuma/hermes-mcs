@@ -132,6 +132,25 @@ def test_automatic_path_verifies_run(env, monkeypatch):
     assert any('/actions/runs/777/attempts/2' in u for u in calls)
 
 
+def test_automatic_path_resolves_missing_tag_from_hint(env, monkeypatch, tmp_path):
+    hint = tmp_path / 'publication-request.json'
+    hint.write_text(json.dumps({'tag': 'v1.2.3', 'source_sha': COMMIT,
+                                'upstream_run_id': 777, 'upstream_run_attempt': 2}))
+    routes = _lightweight_routes() + [
+        ('/actions/runs/777/attempts/2', _run_doc())]
+    calls = []
+    monkeypatch.setattr(api, '_github_call', _fake_github(calls, routes))
+    doc = json.loads(Path(env['event']).read_text())
+    doc.update({'tag': None, 'upstream_run_id': None,
+                'upstream_run_attempt': None, 'source_sha': None})
+    Path(env['event']).write_text(json.dumps(doc))
+    req = br.resolve(env['event'], env['policy'], env['acc'], env['out'],
+                     gh_token='tok', hint_path=str(hint))
+    assert req['source']['tag'] == 'v1.2.3'
+    assert req['upstream_run_id'] == 777
+    assert any('/actions/runs/777/attempts/2' in u for u in calls)
+
+
 @pytest.mark.parametrize('patch,code', [
     ({'head_repository': {'id': 999}}, 'UPSTREAM_FORK_REJECTED'),
     ({'conclusion': 'failure'}, 'UPSTREAM_RUN_MISMATCH'),
