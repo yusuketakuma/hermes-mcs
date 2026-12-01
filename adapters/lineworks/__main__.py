@@ -10,11 +10,10 @@ import os
 import signal
 import stat
 import sys
-import tempfile
 import threading
 import time
 import warnings
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -27,7 +26,7 @@ if __name__ == "__main__":
 
 from adapters.common import eventlog, paths, registry
 from mcs_util import HOME
-from safe_io import fdopen_owned, read_regular_nofollow
+from safe_io import read_regular_nofollow
 from .actions import Actions
 from .client import ClientError, Credentials, _sign, valid_protocol_text, valid_filename
 from .config import credentials_path, destination, load_credentials, settings
@@ -96,20 +95,14 @@ def initialize(root):
         raise ClientError("credentials_invalid")
     if parent_identity() != parent or settings(root, require_interactive=False) != scope:
         raise ClientError('lineworks_configuration_changed')
-    # Kept inline: unlike publish_new_bytes, a failed staging cleanup must fail init.
-    fd, temporary = tempfile.mkstemp(prefix=".lineworks-init-", dir=path.parent)
-    try:
-        with fdopen_owned(fd, "wb") as stream:
-            stream.write(body)
-            stream.flush()
-            os.fsync(stream.fileno())
+    @contextmanager
+    def unchanged():
         if parent_identity() != parent or settings(root, require_interactive=False) != scope:
             raise ClientError('lineworks_configuration_changed')
-        # Exclusive publication: another init's existing file is never overwritten.
-        os.link(temporary, path)
-        paths.fsync_dir(str(path.parent))
-    finally:
-        os.unlink(temporary)
+        yield
+    # Exclusive publication: another init's existing file is never overwritten,
+    # and a failed staging cleanup fails init.
+    paths.publish_exclusive(path, body, tmp_prefix=".lineworks-init-", guard=unchanged)
     try:
         saved, info = read_regular_nofollow(path, 16384, lambda: ValueError('credentials_unverified'), with_stat=True)
         current = os.stat(path, follow_symlinks=False)

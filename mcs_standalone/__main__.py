@@ -15,9 +15,8 @@ import logging
 import os
 import re
 import sys
-import tempfile
 import warnings
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -46,9 +45,8 @@ if __name__ == "__main__":
     import runtime_entry as _runtime_entry  # noqa: E402
     # Q SH; process lifetime via runtime_entry.current(). --root selects the namespace, so resolve it first.
     _RUNTIME_ENTRY = _runtime_entry.acquire(_requested_root(sys.argv[1:]))  # noqa: E402
-from adapters.common.paths import read_verified_attachment  # noqa: E402
+from adapters.common.paths import publish_exclusive, read_verified_attachment  # noqa: E402
 from mcs_util import HOME  # noqa: E402
-from safe_io import fdopen_owned  # noqa: E402
 import notify_spool  # noqa: E402
 
 from . import config  # noqa: E402
@@ -298,22 +296,16 @@ def initialize(root, transport, *, yes=False):
         if not yes and sys.stdin.isatty() and not _existing_credentials_choice(transport):
             return 1
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Not safe_io.publish_new_bytes: that one suppresses a failed staging unlink, and a
-    # leftover staging copy of the secret must not end in the success message below.
-    fd, temporary = tempfile.mkstemp(prefix=".standalone-init-", dir=path.parent)
-    try:
-        with fdopen_owned(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
+    @contextmanager
+    def unchanged():
         with credential_reader(root, exclusive=True):
             if _credential_env_snapshot(root) != env_snapshot:
                 raise config.ConfigError("credential_existing_state_changed")
-            os.link(temporary, path)
-            from adapters.common.paths import fsync_dir
-            fsync_dir(str(path.parent))
-    finally:
-        os.unlink(temporary)
+            yield
+    # Not safe_io.publish_new_bytes: that one suppresses a failed staging unlink, and a
+    # leftover staging copy of the secret must not end in the success message below.
+    publish_exclusive(path, json.dumps(value).encode("utf-8"),
+                      tmp_prefix=".standalone-init-", guard=unchanged)
     print("認証設定を保存しました（本人だけが読み書きできる権限）。")
     return 0
 
