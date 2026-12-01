@@ -440,6 +440,8 @@ def _safe_log(row, meta):
     if row["kind"] == "cloud_usage_disposition":
         if meta.get("disposition") in _DISPOSITIONS:
             result["disposition"] = meta["disposition"]
+        if meta.get("supersede_reason") in policy.SUPERSEDE_REASONS:
+            result["supersede_reason"] = meta["supersede_reason"]
         return result
     for key, allowed in (("route", policy.ROUTES), ("model", tuple({model for model, _ in policy.PRICE_DEFINITIONS})),
                          ("disposition", _DISPOSITIONS)):

@@ -153,10 +153,17 @@ from patient_context_quality_controller import (
 )
 
 
+# Why a paid answer was unusable after the unit's own validation: recorded against that answer's
+# reservation (cloud_policy.VALIDATION_FAILURE_KIND), so it is never taken up again and the same
+# request is resent only within the send guard's billed limit, after which local work replaces it.
 _VALIDATION_FAILURES = frozenset({
     'patient_context_length_stop',
     'patient_context_invalid_response',
     'patient_context_unsupported_summary',
+    # a scan answer refused whole, with no finer split of its chunk left to ask
+    'patient_context_invalid_items',
+    'patient_context_unsupported_items',
+    'patient_context_unsplittable_assertion',
 })
 
 
@@ -2563,8 +2570,13 @@ def _save_records(u):
     elif lane == "A":
         progress.pop("quality_state", None)
     if failure and chosen:
+        # A scan's retry is bound to the occurrence it ran for, like its checkpoint: a cloud
+        # attempt that started from the original keeps no cursor, and its attempts still count.
+        occurrence = ({"source_occurrence_version": 1, "source_occurrence": u.selected_occurrence}
+                      if lane == "B" else {})
         patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
-            {**{k: v for k, v in saved.items() if not k.startswith("_")}, **retry}, meta, source["message_id"])
+            {**{k: v for k, v in saved.items() if not k.startswith("_")}, **occurrence, **retry},
+            meta, source["message_id"])
     if lane == "C" and chosen and patient_context_refresh_state.quality_state(
             deferred_reason, patient_context_refresh_state.SOURCE_QUALITY) is not None:
         _save_audit_hold(u)

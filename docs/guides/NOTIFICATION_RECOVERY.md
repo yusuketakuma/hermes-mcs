@@ -320,11 +320,15 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 同じ計画とcommand IDでの再実行は同じreceiptを返し、途中で止まったspec退避だけを再開します。
 退避完了を確認してからワーカー（LINE WORKSはアダプター）を戻します。原投稿・配送記録・設定は保持します。
 
-### 送信結果不明のまま残る run_failed 通知の取り下げ
+### 送信結果不明のまま残る運用警報の取り下げ
 
-通常の取消は配送結果不明の通知自体を拒否しますが、復元・整合処理のあと
-`restore_text_unverified` または `send_outcome_unknown` で保留された
-`run_failed`（収集処理の失敗）通知には、証拠を消さない取り下げ経路があります。
+通常の取消は配送結果不明の通知自体を拒否しますが、`restore_text_unverified`
+または `send_outcome_unknown` で保留された運用警報（`run_failed`・
+`session_expired`・`session_recovered`・`update_notice`・`health_write_failed`・
+`health_watch_stalled`）には、証拠を消さない取り下げ経路があります。
+送信の途中で処理が止まると、どの種類の運用警報も送信結果不明で保留されます。
+保留は自動では解けず、health の `notification_held` に数えられ続けるので、
+内容が古くなった警報はこの経路で取り下げます。
 対象はテキスト経路・プロジェクト未指定・失敗状態かつ再送予定なし・
 カード配送の記録（intent batch・card・render・delivery attempt）が一切無い
 通知だけです。payload・progress・attempts・accepted_ref は byte 単位で保持し、
@@ -337,7 +341,7 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 # update/run の排他ロックと lifecycle marker が空いていることを確認してから実行する。
 "$PY" mcs/ops/notification_cancel.py --root /absolute/path/to/mcs apply \
   --plan /absolute/private/retire-plan.json --command-id COMMAND_UUID \
-  --actor OPERATOR --reason '復元後に送信結果が不明なまま残る失敗通知を取り下げ' --confirm-human
+  --actor OPERATOR --reason '送信結果が不明なまま残る運用警報を取り下げ' --confirm-human
 ```
 
 この経路はカード配送の記録を持たないため送信先 transport が空になり、
@@ -353,6 +357,9 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 
 
 ## OCR警報の運用受付と本文未回収
+
+表の行列対応を確定できない表はその表だけを文字記録から除くため、`output_schema_table_overlap`の失敗は新しく記録されません。
+この節は、それより前に記録された失敗が残っている間だけ使います。そうした失敗は、原本が残っていれば受付の有無に関係なく次のOCR実行で1回読み直します。
 
 `output_schema_table_overlap` で自動再試行が3回に達した最新の失敗は、
 対象を明示して運用警報を受付できます。受付はOCRの成功、本文回収、

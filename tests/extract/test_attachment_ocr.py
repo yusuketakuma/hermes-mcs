@@ -243,7 +243,8 @@ def test_document_table_preserves_sparse_rows_columns_and_empty_cells():
              {"row": 1, "col": 0, "contents": "合成A"},
              {"row": 1, "col": 15, "contents": "5 mg"},
              {"row": 3, "col": 1, "contents": None}]
-    text = ocr._document_text({"paragraphs": [], "tables": [{"cells": list(reversed(cells))}]})
+    text, unrecovered = ocr._document_text({"paragraphs": [], "tables": [{"cells": list(reversed(cells))}]})
+    assert unrecovered == 0
     assert text == "項目\t\t用量\n合成A" + "\t" * 15 + "5 mg\n\n\t"
     assert text.splitlines()[1].split("\t")[2] == ""
 
@@ -252,7 +253,7 @@ def test_document_table_spans_reserve_blank_positions_without_repeating_text():
     cells = [{"row": 0, "col": 0, "contents": "合成見出し", "row_span": 2, "col_span": 2},
              {"row": 0, "col": 2, "contents": "用量"},
              {"row": 1, "col": 2, "contents": "5 mg"}]
-    assert ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]}) == "合成見出し\t\t用量\n\t\t5 mg"
+    assert ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]}) == ("合成見出し\t\t用量\n\t\t5 mg", 0)
 
 
 @pytest.mark.parametrize("cell", [
@@ -269,11 +270,11 @@ def test_document_table_rejects_invalid_indices_and_spans(cell):
 @pytest.mark.parametrize("first,second", [
     ({}, {}), ({"row_span": 2}, {"row": 1}), ({"col_span": 2}, {"col": 1}),
 ])
-def test_document_table_rejects_duplicate_or_overlapping_cells(first, second):
+def test_document_table_with_duplicate_or_overlapping_cells_is_left_out_unrecovered(first, second):
     cells = [{"row": 0, "col": 0, "contents": "A", **first},
              {"row": 0, "col": 0, "contents": "B", **second}]
-    with pytest.raises(ValueError, match="^output_schema_table_overlap$"):
-        ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]})
+    # No cell text of a table whose grid cannot be placed is emitted; the table is counted.
+    assert ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]}) == ("", 1)
 
 
 def test_document_table_bounds_padding_and_combined_blocks(monkeypatch):
@@ -282,10 +283,100 @@ def test_document_table_bounds_padding_and_combined_blocks(monkeypatch):
     with pytest.raises(ValueError, match="output_schema"):
         ocr._document_text(document)
     document["tables"][0]["cells"][0]["col"] = 15
-    assert ocr._document_text(document) == "\t" * 15 + "x"
+    assert ocr._document_text(document) == ("\t" * 15 + "x", 0)
     document["paragraphs"] = [{"contents": "x"}]
     with pytest.raises(ValueError, match="output_schema"):
         ocr._document_text(document)
+
+
+_GOOD_TABLE = {"order": 2, "cells": [{"row": 0, "col": 0, "contents": "合成項目"},
+                                     {"row": 0, "col": 1, "contents": "5 mg"}]}
+_OVERLAPPING_TABLES = [
+    [{"row": 0, "col": 0, "col_span": 2, "contents": "合成A"}, {"row": 0, "col": 1, "contents": "合成B"}],
+    [{"row": 0, "col": 0, "row_span": 2, "col_span": 2, "contents": "合成A"},
+     {"row": 1, "col": 1, "contents": "合成B"}],
+    [{"row": 0, "col": 0, "contents": "合成A"}, {"row": 0, "col": 0, "contents": "合成B"}],
+]
+
+
+def _mixed_output(bad_tables):
+    """Three pages of paragraphs, figures and a good table, with the given tables on pages 2 and 3."""
+    return {"engine_version": ocr.ENGINE_VERSION, "pages": [
+        {"page": 1, "engine": "pdf_text", "text": "合成PDF本文"},
+        {"page": 2, "engine": "yomitoku", "document": {
+            "paragraphs": [{"order": 0, "contents": "合成段落一"}, {"order": 3, "contents": "合成段落二"}],
+            "tables": [*({"order": 1, "cells": cells} for cells in bad_tables[:1]), _GOOD_TABLE],
+            "figures": [{"order": 4, "paragraphs": [{"contents": "合成図内"}]}]}},
+        {"page": 3, "engine": "yomitoku", "document": {
+            "paragraphs": [{"order": 0, "contents": "合成三頁"}],
+            "tables": [{"order": index + 1, "cells": cells} for index, cells in enumerate(bad_tables[1:])]}}]}
+
+
+@pytest.mark.parametrize("bad", _OVERLAPPING_TABLES)
+def test_unrecovered_table_leaves_every_other_block_and_page_byte_identical(bad):
+    pages = ocr._parse_output(json.dumps(_mixed_output([bad, bad, bad])).encode())
+    without = ocr._parse_output(json.dumps(_mixed_output([])).encode())
+    assert [{k: v for k, v in page.items() if k != "tables_unrecovered"} for page in pages] == without
+    assert [page.get("tables_unrecovered") for page in pages] == [None, 1, 2]
+    assert pages[1]["text"] == "合成段落一\n合成項目\t5 mg\n合成段落二\n合成図内"
+    assert "合成A" not in json.dumps(pages, ensure_ascii=False)
+    assert "合成B" not in json.dumps(pages, ensure_ascii=False)
+    assert ocr.tables_unrecovered(pages) == 3 and ocr._valid_pages(pages)
+
+
+def test_unrecovered_table_policy_is_one_function(monkeypatch):
+    document = {"paragraphs": [{"order": 0, "contents": "合成段落"}],
+                "tables": [{"order": 1, "cells": _OVERLAPPING_TABLES[0]}]}
+    assert ocr._document_text(document) == ("合成段落", 1)
+    monkeypatch.setattr(ocr, "_unrecovered_table_text", lambda cells: "（合成の目印）")
+    assert ocr._document_text(document) == ("合成段落\n（合成の目印）", 1)
+
+
+def test_overlapping_table_past_the_output_limit_still_fails_the_document(monkeypatch):
+    monkeypatch.setattr(ocr, "MAX_OUTPUT", 16)
+    cells = [{"row": 0, "col": 0, "col_span": 2, "contents": "A"},
+             {"row": 0, "col": 1, "contents": "B"}, {"row": 1, "col": 15, "contents": "C"}]
+    with pytest.raises(ValueError, match="^output_schema$"):
+        ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]})
+
+
+def test_table_left_out_never_moves_the_blocks_that_follow_it():
+    good = {"cells": [{"row": 0, "col": 0, "contents": "合成G"}]}
+    overlapping = {"cells": _OVERLAPPING_TABLES[0]}
+    paragraph = {"order": 1, "contents": "合成P"}
+    expected = ocr._document_text({"paragraphs": [paragraph], "tables": [good]})
+    assert ocr._document_text({"paragraphs": [paragraph], "tables": [overlapping, good]}) == (expected[0], 1)
+
+
+def test_malformed_cells_in_an_overlapping_table_still_fail_the_document():
+    cells = [*_OVERLAPPING_TABLES[0], {"row": 0, "col": 3, "row_span": 0}]
+    with pytest.raises(ValueError, match="^output_schema$"):
+        ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]})
+
+
+@pytest.mark.parametrize("value,valid", [(1, True), (30, True), (0, False), (-1, False),
+                                         (True, False), (1.0, False), ("1", False), (None, False)])
+def test_pages_validate_the_unrecovered_table_count(value, valid):
+    pages = [{"page": 1, "engine": "yomitoku", "text": "", "text_hash": ocr._hash(""),
+              "tables_unrecovered": value}]
+    assert ocr._valid_pages(pages) is valid
+
+
+def test_view_and_detail_expose_unrecovered_tables_of_a_completed_document(setup):
+    ledger, cfg, pages, _, _ = setup
+    pages[:] = ocr._parse_output(json.dumps(_mixed_output(_OVERLAPPING_TABLES)).encode())
+    assert ocr.run_pending(ledger, cfg)["complete"] == 1
+    view = ocr.view(ledger.db, 1)
+    assert view["state"] == "complete" and view["tables_unrecovered"] == 3
+    detail = ocr.view(ledger.db, 1, include_text=True)
+    assert [page.get("tables_unrecovered") for page in detail["pages"]] == [None, 1, 2]
+    document = ocr.current(ledger.db, 1)
+    assert document["text_hash"] == ocr._hash(json.dumps(document["pages"], ensure_ascii=False, sort_keys=True))
+    pages[:] = ocr._parse_output(json.dumps(_mixed_output([])).encode())
+    ledger.db.execute("DELETE FROM artifacts")
+    ledger.db.commit()
+    assert ocr.run_pending(ledger, cfg)["complete"] == 1
+    assert "tables_unrecovered" not in ocr.view(ledger.db, 1)
 
 
 @pytest.mark.parametrize("value", [{}, {"engine_version": "0.5.1", "pages": []},
@@ -858,7 +949,7 @@ def test_failure_diagnostics_keep_history_and_exhausted_attempts(setup, monkeypa
 
     def fail(*args):
         calls.append(clock[0])
-        raise ValueError("output_schema_table_overlap")
+        raise ValueError("engine_inference_failed")
 
     monkeypatch.setattr(ocr.time, "time", lambda: clock[0])
     monkeypatch.setattr(ocr, "_runtime", fail)
@@ -869,7 +960,7 @@ def test_failure_diagnostics_keep_history_and_exhausted_attempts(setup, monkeypa
                 break
         assert result["failed"] == 1 and len(calls) == attempt
         assert result["pending_failed"] == 1
-        assert result["failure_reason_counts"] == {"output_schema_table_overlap": 1}
+        assert result["failure_reason_counts"] == {"engine_inference_failed": 1}
         assert result["exhausted_failed"] == (1 if attempt == 3 else 0)
         assert ocr.run_pending(ledger, cfg)["failed"] == 0
         assert len(calls) == attempt
@@ -928,7 +1019,7 @@ def test_failure_diagnostics_omit_unknown_reason_and_unverified_attempts(setup, 
 
 def test_failure_diagnostics_cover_only_the_bounded_queue_sample(setup, monkeypatch):
     ledger, cfg, _, _, _ = setup
-    monkeypatch.setattr(ocr, "_runtime", lambda *args: (_ for _ in ()).throw(ValueError("output_schema_table_overlap")))
+    monkeypatch.setattr(ocr, "_runtime", lambda *args: (_ for _ in ()).throw(ValueError("engine_inference_failed")))
     assert ocr.run_pending(ledger, cfg)["failed"] == 1
     doc = json.loads(ledger.db.execute("SELECT content FROM artifacts").fetchone()[0])
     doc["attempts"] = 3
@@ -937,7 +1028,7 @@ def test_failure_diagnostics_cover_only_the_bounded_queue_sample(setup, monkeypa
         ledger.db.execute("INSERT INTO attachments SELECT ?,message_id,state,sha256,bytes,local_path "
                           "FROM attachments WHERE attachment_id=1", (aid,))
         clone = {**doc, "attachment_id": aid,
-                 "reason": "timeout" if aid == 257 else "output_schema_table_overlap"}
+                 "reason": "timeout" if aid == 257 else "engine_inference_failed"}
         ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
                           "VALUES(?,20,10,?,'yomitoku',?,1)",
                           (ocr.KIND, json.dumps(clone), json.dumps({"attachment_id": aid})))
@@ -946,7 +1037,7 @@ def test_failure_diagnostics_cover_only_the_bounded_queue_sample(setup, monkeypa
     result = ocr.run_pending(ledger, cfg)
     assert result["failed"] == 0 and result["queue_status"] == "partial"
     assert result["pending_failed"] == result["exhausted_failed"] == 256
-    assert result["failure_reason_counts"] == {"output_schema_table_overlap": 256}
+    assert result["failure_reason_counts"] == {"engine_inference_failed": 256}
     assert ledger.db.total_changes == changes
 
 
@@ -1078,7 +1169,7 @@ def test_explicit_retry_cutoff_reprocesses_failed_attachment_once_without_overwr
     monkeypatch.setattr(ocr.time, 'time', lambda: clock[0])
     def fail(*args):
         calls.append(clock[0])
-        raise ValueError('output_schema_table_overlap')
+        raise ValueError('engine_inference_failed')
     monkeypatch.setattr(ocr, '_runtime', fail)
     assert ocr.run_pending(ledger, cfg)['failed'] == 1
     before = ledger.db.execute('SELECT * FROM artifacts ORDER BY artifact_id').fetchall()

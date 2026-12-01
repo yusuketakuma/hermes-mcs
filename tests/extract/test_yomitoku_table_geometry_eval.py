@@ -1,9 +1,10 @@
-"""Synthetic geometry evaluation: upstream YomiToku 0.16.1 cell emission vs MCS rejection.
+"""Synthetic geometry evaluation: upstream YomiToku 0.16.1 cell emission vs MCS table recovery.
 
 Loads the evaluation-only extracted pure functions (CC BY-NC-SA 4.0,
 noncommercial technical evaluation) and checks that the documented
 partial-containment mechanism produces a genuinely overlapping grid
-which `attachment_ocr._document_text` rejects as output_schema_table_overlap.
+which `attachment_ocr._document_text` leaves out of the page text as one
+unrecovered table (it used to fail the document as output_schema_table_overlap).
 """
 import importlib.util
 from pathlib import Path
@@ -37,12 +38,11 @@ def test_partial_span_containment_leaves_overlapping_survivor_cell():
     assert len(cells) == 2
 
 
-def test_mcs_document_text_rejects_the_overlapping_grid_as_table_overlap():
+def test_mcs_document_text_leaves_the_overlapping_grid_unrecovered():
     cells = upstream.filter_contained_cells_within_spancell(_grid_2x2(), [[15, 15, 200, 200]])
     for cell in cells:
         cell["contents"] = "合成"
-    with pytest.raises(ValueError, match="^output_schema_table_overlap$"):
-        ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]})
+    assert ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]}) == ("", 1)
 
 
 def test_full_containment_merges_to_single_span_cell_and_text_renders():
@@ -50,7 +50,7 @@ def test_full_containment_merges_to_single_span_cell_and_text_renders():
     assert [(c["row"], c["col"], c["row_span"], c["col_span"]) for c in cells] == [(1, 1, 2, 2)]
     cells[0]["contents"] = "合成見出し"
     assert ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]}) \
-        == "\n\t合成見出し\t\n\t\t"
+        == ("\n\t合成見出し\t\n\t\t", 0)
 
 
 def test_grid_without_spans_renders_plain_table_and_blank_cells():
@@ -58,7 +58,7 @@ def test_grid_without_spans_renders_plain_table_and_blank_cells():
     assert {(c["row"], c["col"]) for c in cells} == {(1, 1), (1, 2), (2, 1), (2, 2)}
     cells[0]["contents"], cells[3]["contents"] = "項目", "5 mg"
     assert ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]}) \
-        == "\n\t項目\t\n\t\t5 mg"
+        == ("\n\t項目\t\n\t\t5 mg", 0)
 
 
 @pytest.mark.parametrize("ratio_box,contained", [
@@ -82,11 +82,11 @@ def test_empty_survivor_inside_span_cell_is_dropped_and_text_renders():
     cells = upstream.filter_contained_cells_within_spancell(_grid_2x2(), [[15, 15, 200, 200]])
     for cell in cells:
         cell["contents"] = "合成見出し" if cell["row_span"] == 2 else ""
-    assert ocr._document_text(_doc(cells)) == "\n\t合成見出し\t\n\t\t"
+    assert ocr._document_text(_doc(cells)) == ("\n\t合成見出し\t\n\t\t", 0)
 
 
 def test_exact_duplicate_cell_with_same_text_is_collapsed():
-    assert ocr._document_text(_doc([_cell(1, 1, "A"), _cell(1, 1, "A"), _cell(1, 2, "B")])) == "\n\tA\tB"
+    assert ocr._document_text(_doc([_cell(1, 1, "A"), _cell(1, 1, "A"), _cell(1, 2, "B")])) == ("\n\tA\tB", 0)
 
 
 @pytest.mark.parametrize("cells", [
@@ -97,7 +97,7 @@ def test_exact_duplicate_cell_with_same_text_is_collapsed():
     [_cell(1, 1, ""), _cell(1, 1, ""), _cell(1, 1, "A")],
 ])
 def test_same_box_valued_cell_wins_over_empty_emissions_in_any_order(cells):
-    assert ocr._document_text(_doc(cells)) == "\n\tA"
+    assert ocr._document_text(_doc(cells)) == ("\n\tA", 0)
 
 
 @pytest.mark.parametrize("cells", [
@@ -106,13 +106,12 @@ def test_same_box_valued_cell_wins_over_empty_emissions_in_any_order(cells):
     [_cell(1, 1, "", 2, 2), _cell(1, 1, "B")],         # value would be lost under an empty span
     [_cell(1, 1, "A", 1, 2), _cell(1, 2, "B", 1, 2)],  # partial overlap, neither contains the other
 ])
-def test_conflicting_overlaps_stay_rejected(cells):
-    with pytest.raises(ValueError, match="^output_schema_table_overlap$"):
-        ocr._document_text(_doc(cells))
+def test_conflicting_overlaps_are_never_merged_and_leave_the_table_unrecovered(cells):
+    # Differing text is never merged: no cell text of the table is emitted at all.
+    assert ocr._document_text(_doc(cells)) == ("", 1)
 
 
 def test_recovery_is_bounded_by_cell_count():
     cells = [_cell(1, 1, "A")] + [_cell(1, 1, "") for _ in range(ocr.MAX_RECOVERY_CELLS)]
-    with pytest.raises(ValueError, match="^output_schema_table_overlap$"):
-        ocr._document_text(_doc(cells))
-    assert ocr._document_text(_doc(cells[:ocr.MAX_RECOVERY_CELLS])) == "\n\tA"
+    assert ocr._document_text(_doc(cells)) == ("", 1)
+    assert ocr._document_text(_doc(cells[:ocr.MAX_RECOVERY_CELLS])) == ("\n\tA", 0)
