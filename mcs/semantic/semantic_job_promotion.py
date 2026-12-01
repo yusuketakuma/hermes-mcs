@@ -78,13 +78,16 @@ def commit_partial(run):
     pid, fp, policy, members = run.pid, run.fp, run.policy, run.members
     results, held_empty_targets = run.results, run.held_empty_targets
     target_codes = diagnostics.get("target_codes") or {}
-    if (held_empty_targets and set(results) | held_empty_targets == set(run.all_targets)
+    held_targets = held_empty_targets | run.held_member_targets.keys()
+    if (held_targets and set(results) | held_targets == set(run.all_targets)
             and all(r["status"] in ("PASS", "NEEDS_REVIEW", "SKIPPED") for r in results.values())
             and all(mid in target_codes for mid in held_empty_targets)
             and not run.hard_fail and not run.retryable_failure and run.not_sent is None):
-        # Every target either finished or was held with its own cause:
-        # the drain can judge a multi-target hold from these codes.
-        diagnostics["held_target_codes"] = {mid: target_codes[mid] for mid in held_empty_targets}
+        # Every target either finished or was held with its own cause
+        # (an empty-summary repair or a member's own paid unit): the
+        # drain can judge a multi-target hold from these codes.
+        diagnostics["held_target_codes"] = {
+            **{mid: target_codes[mid] for mid in held_empty_targets}, **run.held_member_targets}
     if results:
         try:
             run.guard("partial_promote")

@@ -249,6 +249,7 @@ def _prepare_target(run, mid, facts):
             # member-bound hold (own paid unit/provenance): this target
             # waits without a summary or PENDING write — later targets run
             _why(run.diagnostics, sent_error.stage)
+            run.held_member_targets[mid] = sent_error.stage
             run.incomplete = run.resource_wait = True
             return NEXT, None
         run.not_sent = sent_error

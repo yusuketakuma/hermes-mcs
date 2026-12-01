@@ -1,0 +1,26 @@
+{
+  "category": "fixed",
+  "title": "表の行列対応を確定できない添付も、その表以外の文字を記録する",
+  "summary": "添付の文字起こしで、セルの重なりが残る表が1つでもあると資料全体が失敗になり、他のページ・段落・表も記録されませんでした。今後はその表だけを文字記録から除き、残りはそのまま記録します。除いた表は推測で補わず「読み取れなかった表 N件」として件数を表示します。",
+  "upgrade": "追加操作は不要です。Hermes モードは gateway の再起動後に反映されます。添付の読取り（attachment_ocr.enabled）が有効な場合、この表の失敗で止まっていた添付は、原本が残っていれば更新後のOCR実行で自動的に1回だけ読み直します（試行回数・除外設定・運用受付に関係なく）。読み取れない表は未回収のまま件数として記録します。原本が削除済みのものは読み直せないため「原本の保持期間が過ぎたため作成できず」として確定します。",
+  "details": [
+    "整理しても重なりが残る表は、その表のセルの文字を1つも記録せず、ページごとの tables_unrecovered に数える。同じページの段落・図・他の表と他のページは、その表がない場合と同じ文字になる。表の扱いは attachment_ocr._unrecovered_table_text の1か所で決める。",
+    "異なる文字のセルを統合しない規則、セル数・出力の上限、セル形式の検証（output_schema）、処理契約（RUNTIME_CONTRACT）は変えていない。既存の完了・文字なしの結果はそのまま使う。",
+    "文字なしの資料でも件数を表示する。通知の要約と原文表示、ローカルワークスペースの添付詳細と投稿の添付表示、紹介状の状況、添付の解析ページ一覧に件数を出す。",
+    "output_schema_table_overlap の失敗は新しく記録されない。既存の記録は原本が残っていれば次の実行で読み直し、読み直しを待つ間は原本を保持期間で削除しない。読み直し後に別の理由で失敗した場合は、通常の3回までの試行と日次の再処理に従う。",
+    "読み直しまでは、除外設定（reject_uncertain）・運用受付・監視の集計は従来どおり既存の記録に働く。原本が削除済みでこの失敗が最新の記録は、未完了ではなく original_pruned として確定する。",
+    "整形後の出力が上限を超える表は、重なりがあっても従来どおり資料全体の処理失敗です（未回収の表にはしません）。"
+  ],
+  "refs": [
+    "mcs/extract/attachment_ocr.py",
+    "mcs/core/maintenance.py",
+    "mcs/notify/notify_render.py",
+    "mcs/notify/notify_views.py",
+    "mcs/patients/attachment_report_reader.py",
+    "mcs/patients/ocr_document_reader.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/views/local_chat/app.js",
+    "docs/guides/ATTACHMENT_OCR.md",
+    "docs/specs/ocr-processing.md"
+  ]
+}

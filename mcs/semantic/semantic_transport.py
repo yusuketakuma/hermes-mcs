@@ -219,7 +219,7 @@ def inference_requests() -> list:
 # so its refusals cannot taint cloud receipts either.  Admission verdicts are
 # dynamic (llm_admission:<state>) and checked by prefix at the discard site.
 _PRESEND_REFUSAL_STAGES = frozenset({
-    "cloud_not_sent", "cloud_unit_unresolved", "cloud_owner_transaction",
+    "cloud_not_sent", "cloud_unit_unresolved", "cloud_superseded_local", "cloud_owner_transaction",
     "cloud_deadline", "cloud_budget_blocked", "cloud_pricing_unverified", "checkpoint_unverified",
     "cloud_capacity", "cloud_profile_unavailable", "realtime_target",
     "probe_unsent", "long_output_needs_budget", "llm_turn_busy",
@@ -232,7 +232,7 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 # the job's generation/permission/lease. A member-level hold must not stop
 # the other members' pass: the held member waits, the rest still run.
 MEMBER_HOLD_STAGES = frozenset({
-    "cloud_unit_unresolved", "cloud_target_unverified", "realtime_target",
+    "cloud_unit_unresolved", "cloud_superseded_local", "cloud_target_unverified", "realtime_target",
     "cloud_fallback_unavailable", "cloud_capacity", "cloud_guard",
     "cloud_profile_unavailable"})
 
@@ -240,6 +240,10 @@ MEMBER_HOLD_STAGES = frozenset({
 # same request is settled. ``repeat_unsettled`` also refuses the send, but its
 # outcome may still settle without any input change.
 _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
+
+# fetch_jobs.reason_code of a job a process that may not send left for the
+# backlog worker: the worker selects it without waiting for next_try.
+WORKER_WAIT_REASON = "cloud_worker_wait"
 
 
 @contextmanager
@@ -469,12 +473,25 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                 max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS)
         except cloud_client.CloudNotSent as error:
             reason = cloud_client.not_sent_reason(error)
+            held_before = provider.message_id in possibly_sent_targets
             # This call ended unverifiable — the flag may already be True from
             # an earlier member's residue, but this member's own pre-send check
             # also failed, so mark it too. The flag can only be True here when
             # the call could not prove the request fresh.
             if provider.possibly_sent:
                 possibly_sent_targets.add(provider.message_id)
+            if reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(provider):
+                # The member's own paid history ended this request for good (missing past
+                # the stale threshold, or a failure never sent again): its rows now carry
+                # superseded_local receipts, the send stays refused, and only local work
+                # may answer. A target still owned by another live request keeps its hold.
+                if not held_before:
+                    possibly_sent_targets.discard(provider.message_id)
+                if not target_owned(provider.message_id):
+                    if local_fallback is None:
+                        # The cloud-only lane cannot run it: leave the job to a local lane.
+                        raise runtime.LLMNotSent('cloud_superseded_local') from error
+                    return local(prompt, timeout)
             if (reason == 'cloud_unit_unresolved' and local_fallback is not None
                     and provider.message_id not in possibly_sent_targets
                     and not target_owned(provider.message_id)):
@@ -515,9 +532,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # a wait in the cloud-only lane, never a failed paid generation.
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
-                raise runtime.LLMNotSent('cloud_unit_unresolved'
-                                         if target_owned(provider.message_id)
-                                         else 'cloud_not_sent') from error
+                owned = target_owned(provider.message_id)
+                not_sent = runtime.LLMNotSent('cloud_unit_unresolved' if owned else 'cloud_not_sent')
+                # This process may not send this phase at all, so no retry of
+                # its own can settle the owned unit: only a process that may
+                # send (the backlog worker) can.
+                not_sent.worker_wait = owned and not send_capable()
+                raise not_sent from error
             current()
             return _failed("cloud_failed")
         error = local_llm.acceptance_error(response)

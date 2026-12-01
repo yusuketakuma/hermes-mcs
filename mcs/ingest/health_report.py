@@ -4,6 +4,7 @@ import llm_availability
 
 import math
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -868,6 +869,9 @@ def _intake_section(db, result: dict, coll: dict, source: str, remaining) -> tup
     return unstored_state, diagnostic_unpersisted
 
 
+_FAILURE_REASON = re.compile(r"[a-z0-9_]{1,64}")
+
+
 def _attention_items(db, now: float, cards_health: dict, remaining) -> dict:
     """Itemized attention: fresh job failures, due work never picked up, and old unsettled deliveries."""
     # Itemized attention separates synthetic job and delivery populations;
@@ -880,8 +884,10 @@ def _attention_items(db, now: float, cards_health: dict, remaining) -> dict:
     try:
         _failed_rows, _unstarted_rows = bounded_health_read(db, lambda _check: (
             db.execute(
-                "SELECT kind,COUNT(*) c,MAX(updated_at) u FROM fetch_jobs "
-                "WHERE state='failed' AND updated_at>=? GROUP BY kind",
+                # A semantic failure also names its bounded reason_code.
+                "SELECT kind,CASE WHEN kind='semantic' THEN COALESCE(reason_code,'unrecorded') END r,"
+                "COUNT(*) c,MAX(updated_at) u FROM fetch_jobs "
+                "WHERE state='failed' AND updated_at>=? GROUP BY kind,r",
                 (now - 86400,)).fetchall(),
             db.execute(
                 "SELECT kind,COUNT(*) c,MIN(created_at) o "
@@ -895,8 +901,15 @@ def _attention_items(db, now: float, cards_health: dict, remaining) -> dict:
     except Exception as exc:
         return {"status": "unknown", "observed_at": now,
                 "reason": _observation_failure(exc)}
+    failed_by_kind, semantic_reasons = {}, {}
+    for r in _failed_rows:
+        failed_by_kind[r["kind"]] = failed_by_kind.get(r["kind"], 0) + r["c"]
+        if r["kind"] == "semantic":
+            reason = r["r"] if _FAILURE_REASON.fullmatch(r["r"] or "") else "unknown"
+            semantic_reasons[reason] = semantic_reasons.get(reason, 0) + r["c"]
     return {
-        "failed_jobs_24h": {r["kind"]: r["c"] for r in _failed_rows},
+        "failed_jobs_24h": failed_by_kind,
+        "failed_semantic_reasons_24h": semantic_reasons,
         "failed_jobs_latest_at": max(
             (r["u"] for r in _failed_rows if r["u"] is not None),
             default=None),

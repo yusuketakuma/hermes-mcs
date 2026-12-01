@@ -1,4 +1,4 @@
-"""Human-approved retirement of stale run_failed operational alerts.
+"""Human-approved retirement of stale operational alerts.
 
 A retire withdraws the notification without claiming it was unsent,
 delivered, or recovered: payload/progress/attempt evidence stays
@@ -16,6 +16,7 @@ import uuid
 import pytest
 
 import notification_cancel as cancel
+import notify_sender
 from common_testkit import make_ledger
 from notify_testkit import NOW
 
@@ -31,8 +32,8 @@ def _snapshot(db):
             for table in TABLES}
 
 
-def _alert(led, *, progress=None, attempts=0, accepted_ref=None, **overrides):
-    eid = led.outbox_add("run_failed", None, {"code": "synthetic_crash"})
+def _alert(led, *, kind="run_failed", progress=None, attempts=0, accepted_ref=None, **overrides):
+    eid = led.outbox_add(kind, None, {"code": "synthetic_crash"})
     held = {"sending": {"chunk": 0}, "fingerprint": "synthetic-fp",
             "sent": {"chunk": 0}, "hold_reason": "send_outcome_unknown"}
     led.db.execute(
@@ -143,7 +144,7 @@ def test_retire_rejects_ineligible_events(case, damage):
     elif damage == "next_try":
         db.execute("UPDATE notify_outbox SET next_try=? WHERE event_id=?", (NOW + 60, event))
     elif damage == "other_kind":
-        db.execute("UPDATE notify_outbox SET kind='session_expired' WHERE event_id=?", (event,))
+        db.execute("UPDATE notify_outbox SET kind='new_messages' WHERE event_id=?", (event,))
     elif damage == "route_empty":
         db.execute("UPDATE notify_outbox SET route='' WHERE event_id=?", (event,))
     elif damage == "route_unknown":
@@ -197,13 +198,32 @@ def test_retire_rejects_ineligible_events(case, damage):
     assert _snapshot(db) == before
 
 
+@pytest.mark.parametrize("kind", sorted(notify_sender.SYSTEM_ALERT_KINDS))
+def test_every_system_alert_kind_with_an_unknown_outcome_can_be_retired(case, kind):
+    # A recovered-session notice held as send_outcome_unknown had no exit
+    # at all: the retire path only took run_failed, so health stayed degraded.
+    event = _alert(case.led, kind=kind)
+    request = _request(case, [event])
+    assert request["plan"]["events"][0]["kind"] == kind
+    receipt = cancel.apply(case.root, request)
+    assert receipt["outcome"] == "applied" and receipt["event_ids"] == [event]
+    row = case.led.db.execute("SELECT state,next_try FROM notify_outbox WHERE event_id=?", (event,)).fetchone()
+    assert tuple(row) == ("suppressed", None)
+
+
+def test_a_held_text_event_that_is_not_a_system_alert_is_refused(case):
+    event = _alert(case.led, kind="new_messages")
+    with pytest.raises(ValueError, match="unsupported_event"):
+        cancel.build_plan(case.led.db, [event], action="retire_operational_alert")
+
+
 def test_retire_plan_rejects_cancel_targets_and_vice_versa(case):
     db = case.led.db
     plain = case.led.outbox_add("new_messages", 1, {"message_ids": [1]})
     db.execute("UPDATE notify_outbox SET route='interactive',next_try=?,progress='{}' "
                "WHERE event_id=?", (NOW, plain))
     db.commit()
-    # A retire plan over a non-run_failed event is refused...
+    # A retire plan over an event that is not a system alert is refused...
     with pytest.raises(ValueError):
         cancel.build_plan(db, case.events + [plain], action="retire_operational_alert")
     # ...and the cancel path still refuses run_failed (route is text).

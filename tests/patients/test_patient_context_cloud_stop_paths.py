@@ -1798,3 +1798,104 @@ def test_a_paid_history_refusal_reports_the_stop_before_it_and_how_the_request_c
     forged = cloud_backlog_codes._context_pass_observation({**outcome, 'history_stop': 'synthetic/raw',
                                                       'history_primary_reason': 'synthetic raw'})
     assert forged['history_stop'] == 'unclassified' and forged['history_primary_reason'] == 'unknown'
+
+
+_UNUSABLE_SCANS = {
+    # the answer's shape is wrong and the chunk has no finer split
+    'patient_context_invalid_items': lambda payload: {'patient_context': [], 'note': 'synthetic'},
+    # a quotation the source does not hold, again after the bounded repair
+    'patient_context_unsupported_items': lambda payload: {'patient_context': [{
+        'category': 'living', 'text': '合成の別の文。', 'evidence': '合成の別の文。',
+        'subject': 'unspecified', 'details': []}]},
+    # more items than one answer may carry, and nothing finer to split into
+    'patient_context_unsplittable_assertion': lambda payload: {
+        'patient_context': [{}] * (plan.MAX_SCAN_ITEMS + 1)},
+}
+
+
+def _validation_failures(ledger):
+    return [json.loads(row['meta']) for row in ledger.artifacts(cloud_policy.VALIDATION_FAILURE_KIND)]
+
+
+def _unusable_scan(runtime, cfg, monkeypatch, failure):
+    """A source whose every cloud scan answer is paid for and fails the scan's own validation."""
+    ledger = runtime[0]
+    seed(ledger, body=BODY)
+    model = state._route(cfg, 1)['provider']['model']
+
+    def script(index, payload, limit):
+        if 'source' not in payload:
+            return None
+        text = json.dumps(_UNUSABLE_SCANS[failure](payload), ensure_ascii=False)
+        response = {'model': model, 'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': text}],
+                    'usage': {'input_tokens': 10, 'output_tokens': 2}}
+        return 200, {'Request-Id': 'synthetic-unusable'}, json.dumps(response).encode()
+    return _wire(monkeypatch, script)
+
+
+@pytest.mark.parametrize('failure', sorted(_UNUSABLE_SCANS))
+def test_paid_scan_answer_that_fails_validation_ends_in_bounded_resends_then_local_replacement(
+        runtime, real_cloud, monkeypatch, failure):
+    ledger, clock, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _unusable_scan(runtime, cfg, monkeypatch, failure)
+    prompts = 2 if failure == 'patient_context_unsupported_items' else 1
+    outcomes = []
+    for _ in range(cloud_policy.FAILED_SEND_BILLED_LIMIT + 2):
+        outcomes.append(step(runtime, cfg=cfg))
+        clock.mono += refresh.HISTORY_WAIT_S + 1
+        if outcomes[-1]['status'] != 'deferred':
+            break
+    deferred, last = outcomes[:-1], outcomes[-1]
+    observed = [(o['status'], o.get('reason'), o.get('cloud_refusal'), o.get('history_stop')) for o in outcomes]
+    # Every pass that met the unusable paid answer recorded it, so the next one did not take it up
+    # again: it asked once more, within the bounded billed resends of the same request.
+    assert len(deferred) == cloud_policy.FAILED_SEND_BILLED_LIMIT, observed
+    # Within a pass the answer it just paid for is recorded only with the pass's save, so the strict
+    # check before local work still refuses its prompt and nothing is replaced yet.
+    assert all((o['reason'], o['history_stop']) == ('patient_context_cloud_not_sent', 'no_stop')
+               and o['cloud_refusal'] in ('repeat_success', 'repeat_failed') for o in deferred), observed
+    assert deferred[0]['cloud_refusal'] == 'repeat_success', observed
+    failures = _validation_failures(ledger)
+    assert {meta['failure_reason'] for meta in failures} == {failure}
+    assert len(failures) == cloud_policy.FAILED_SEND_BILLED_LIMIT
+    asked = prompts + cloud_policy.FAILED_SEND_BILLED_LIMIT - 1
+    assert len([payload for payload in sent if 'source' in payload]) == asked
+    # At the cap the history stop is definitive: local work answers the source and records each
+    # paid request of the prompt it replaced, once.
+    assert last['status'] == 'progressed' and last['cloud_refusal'] == 'repeat_failed', observed
+    assert _local_sources(local_calls) and _local_fallback_scans(ledger)
+    replaced = sorted(rid for rid, _ in _dispositions(ledger))
+    assert set(dict(_dispositions(ledger)).values()) == {'superseded_local'}
+    assert len(replaced) == len(set(replaced)) and set(replaced) <= set(_reservations(ledger, 'scan:1'))
+    if prompts == 1:
+        assert replaced == sorted(_reservations(ledger, 'scan:1'))
+    paid = _usage(ledger)
+    _drain(runtime, cfg)
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
+    assert len([payload for payload in sent if 'source' in payload]) == asked
+    assert _usage(ledger)[:len(paid)] == paid
+
+
+def test_paid_scan_answer_that_fails_validation_without_local_capacity_keeps_the_scan_retry(
+        runtime, real_cloud, monkeypatch):
+    ledger, clock, local_calls = runtime
+    cfg, _ = real_cloud
+    failure = 'patient_context_invalid_items'
+    sent = _unusable_scan(runtime, cfg, monkeypatch, failure)
+    outcome = step(runtime, cfg=cfg, local_admit=lambda: False)
+    # Local work cannot take over now: the source's own retry records the failure and its backoff.
+    assert (outcome['status'], outcome['reason']) == ('failed', failure), outcome
+    content, meta = _scan_rows(ledger)[-1]
+    assert (content['failure'], content['attempts']) == (failure, 1) and meta['provider']
+    assert content['next_try'] > clock.wall
+    assert [meta['failure_reason'] for meta in _validation_failures(ledger)] == [failure]
+    # Until that retry is due nothing is asked again; then the paid answer is not taken up.
+    assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] != 'failed'
+    assert len(sent) == 1 and not local_calls
+    clock.wall = content['next_try'] + 1
+    clock.mono += refresh.HISTORY_WAIT_S + 1
+    outcome = step(runtime, cfg=cfg, local_admit=lambda: False)
+    assert (outcome['status'], outcome['reason']) == ('failed', failure), outcome
+    assert len(sent) == 2 and _scan_rows(ledger)[-1][0]['attempts'] == 2
+    assert len(_validation_failures(ledger)) == 2 and not local_calls

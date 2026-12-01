@@ -329,6 +329,12 @@ async function checkDisplayGaps() {
   assert.match(readText, /3\.0 MB/); assert.match(readText, /保持期間を過ぎています/);
   assert.match(readText, /1ページ[\s\S]*合成の1ページ目[\s\S]*2ページ[\s\S]*（文字なし）[\s\S]*3ページ[\s\S]*記録されていません/);
   assert.match(readText, /文書の見出し: 傷病名\n/); assert.match(readText, /1ページ 持続量: 1mL\/h[\s\S]*要確認/);
+  // An empty document whose only table could not be read is not shown as having nothing in it.
+  const tables = content(run("attachmentEntry")({attachment_id: 10, state: "downloaded", bytes: 10, ocr: {state: "empty", tables_unrecovered: 2,
+    pages: [{page: 1, text: "", tables_unrecovered: 2}]}}));
+  assert.match(tables, /読み取れなかった表が 2件あり、文字記録に含まれていません。原本を確認してください。/);
+  assert.match(tables, /1ページ[\s\S]*（文字なし）[\s\S]*このページの表 2件は読み取れなかったため含まれていません/);
+  assert.doesNotMatch(content(run("attachmentEntry")({attachment_id: 11, state: "downloaded", ocr: {state: "complete", pages: [{page: 1, text: "合成"}]}})), /読み取れなかった表/);
   // F3: physicians' 見ました is 未観測 (never 未読); unknown says so, with the reason in the detail.
   const viewed = (value, detailed = false) => {const node = run("physicianChip")(value, detailed); return node && node.textContent;};
   assert.equal(viewed(null), null);
@@ -453,6 +459,7 @@ async function checkMcsData() {
   const files = (groups, ocr) => {const node = run("attachmentChip")(groups, ocr); return node && `${node.className}|${node.textContent}`;};
   assert.equal(files([{state: "downloaded", count: 2}], [{state: "failed", count: 1}, {state: "unprocessed", count: 1}]), "chip chip-warn|添付 2件（OCR失敗 1・OCR未作成 1）");
   assert.equal(files([{state: "downloaded", count: 1}], [{state: "complete", count: 1}]), "chip chip-muted|添付 1件");
+  assert.equal(files([{state: "downloaded", count: 2}], [{state: "complete", count: 1, tables_unrecovered: 1}, {state: "empty", count: 1, tables_unrecovered: 2}]), "chip chip-warn|添付 2件（読み取れなかった表 3）");
   assert.equal(files([{state: "downloaded", count: 1}], null), "chip chip-muted|添付 1件");
   assert.equal(files([{state: "downloaded", count: 1}]), "chip chip-muted|添付 1件");
   assert.equal(files([{state: "downloaded", count: 2}], [{state: "unknown", count: 2}]), "chip chip-muted|添付 2件", "unreadable settings are not an OCR failure");

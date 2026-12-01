@@ -137,7 +137,7 @@ def ocr_retained_payloads(con, rows, cfg, config_state, *, deadline=None) -> set
         if deadline is not None and monotonic() >= deadline:
             raise TimeoutError("ocr_retained_deadline")
         try:
-            awaiting = attachment_ocr.awaiting_result(con, attachment_id, cfg=cfg)
+            awaiting = attachment_ocr.awaiting_result(con, attachment_id)
         except Exception:
             awaiting = True
         if awaiting:

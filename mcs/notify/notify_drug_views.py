@@ -155,6 +155,8 @@ def attachment_report_view(db, project_id, message_ids, *, cursor=None, cfg=None
     view['notes'] = ['該当ページの「誤りを報告」から、見落しを含む解析の訂正を依頼できます。原文・元画像は変更しません。']
     if result.get('original_pruned'):
         view['notes'].append(f"原本未取得の添付 {result['original_pruned']}件")
+    if result.get('tables_unrecovered'):
+        view['notes'].append(f"読み取れなかった表 {result['tables_unrecovered']}件（文字記録に含まれていません。原本を確認してください）")
     if result['limited'] or result['pending']:
         view['notes'].append(f"点検未完了・今回の確認範囲に未解析 {result['pending']}件"
                              + ('。続きのページで確認してください。' if result['limited'] else '。'))

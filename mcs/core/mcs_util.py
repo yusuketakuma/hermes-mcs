@@ -478,6 +478,25 @@ def json_object(text: str) -> dict | None:
     return None
 
 
+def json_answer_object(text) -> dict | None:
+    """The one JSON object a model was asked to answer with, or None.
+
+    Unlike ``json_object`` the answer is the object opened by the first
+    ``{``: when it does not parse, no inner object is salvaged in its place.
+    Raw control characters inside strings are read as written (a verbatim
+    quote of a source holding TABs); the grammar is otherwise unchanged."""
+    if not isinstance(text, str):
+        return None
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        value, _end = json.JSONDecoder(strict=False).raw_decode(text, start)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def unique_pairs(items):
     """``object_pairs_hook`` that rejects a repeated key as ``duplicate_key``."""
     result = {}

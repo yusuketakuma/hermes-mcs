@@ -234,6 +234,7 @@ class CloudInferenceUnit:
         self.deadline = deadline
         self.discarded = False
         self.final_disposition = None
+        self._last_request = None
         # Why the latest call stopped, as (stage, code) for cloud_send_admission.classify_refusal;
         # None for a clean answer or a stop with no classified reason. Every call starts from
         # None. A guard denial also names its stop when commit_guard() runs outside a call, and
@@ -505,6 +506,42 @@ class CloudInferenceUnit:
     def effect_started(self):
         return self._effect_started or any(child.effect_started for child in self._children)
 
+    def supersede_local(self):
+        """Record the request this unit's last call was refused for as replaced by local work.
+
+        For semantic and reextract units after a ``history`` refusal: the strict
+        :func:`cloud_policy.supersede_local_tx` guard judges the same wire body the refused
+        call built and writes a ``superseded_local`` row (with its reason) for each paid
+        request of that prompt the send path will never send again, in its own transaction
+        on the unit's owner. Returns the reservation ids of that request now ended by local
+        replacement (written now or earlier); empty when nothing proves it ended. Raises, writing nothing, when any row may still be answered or sent:
+        then the unit keeps its hold. Never sends, reserves or changes a total; on success
+        no paid request of that prompt is left unresolved; the caller decides what else of the
+        unit (other prompts, ``possibly_sent``) still holds before it takes its local path."""
+        if self.route not in ("semantic_backlog", "reextract") or self.message_id is None:
+            raise ValueError("cloud_supersede_route_invalid")
+        if self.refusal is None or self.refusal[0] != "history" or self._last_request is None:
+            raise ValueError("cloud_supersede_scope_invalid")
+        prompt, tokens, prefix = self._last_request
+        def request():
+            body = self.client.body(prompt, tokens, prefix)
+            candidate = cloud_policy._request_identity(
+                cloud_policy._cfg({"cloud_llm": self._current_settings()}), body, route=self.route,
+                project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
+                owner=self.owner, selection=self.selection, input_binding=self._input_binding())
+            return candidate, body
+        def write():
+            if self.ledger.db.in_transaction:
+                raise RuntimeError("cloud_disposition_owner_transaction_active")
+            ended = []
+            with self.ledger.db:
+                self.ledger.db.execute("BEGIN IMMEDIATE")
+                cloud_policy.supersede_local_tx(self.ledger, route=self.route,
+                    project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
+                    request_factory=request, ended=ended)
+            return ended
+        return self.dispatch(write, result=True)
+
     @property
     def replacement_eligible(self):
         """This whole unit (every chunk and repair child) only met the guard's verified
@@ -524,6 +561,7 @@ class CloudInferenceUnit:
             prefix = next((head for head in self._cache_heads if prompt.startswith(head)), None)
             selected_tokens = self.selection["max_tokens"]
             tokens = max_tokens if selected_tokens is None else selected_tokens
+            self._last_request = (prompt, tokens, prefix)
             def recover():
                 if self.input_binding is None:
                     cloud_policy._observe_recovery(observation, 'skipped_binding')
@@ -648,6 +686,24 @@ class CloudInferenceUnit:
             # Client errors contain fixed categories; no remote body enters local errors.
             raise CloudFallback("cloud_unit_failed") from exc
 
+
+
+def supersede_refused(unit):
+    """Whether the request ``unit``'s last call was refused for is now ended by local replacement.
+
+    Only a ``history`` refusal is judged (the unit's own paid history stopped the send); the
+    write is :meth:`CloudInferenceUnit.supersede_local`. Any refusal or read failure is False:
+    the unit keeps its hold. A lost run lock propagates."""
+    refusal = getattr(unit, "refusal", None)
+    if not (type(refusal) is tuple and len(refusal) == 2 and refusal[0] == "history"):
+        return False
+    try:
+        ended = unit.supersede_local()
+    except (cloud_client.CloudError, CloudFallback, ValueError, TypeError, KeyError,
+            RuntimeError, sqlite3.Error, OSError, RecursionError, ArithmeticError):
+        return False
+    # Nothing ended (no history, or only free attempts) proves nothing: the refusal holds.
+    return type(ended) is list and bool(ended)
 
 
 def _client_class(selection):

@@ -11,9 +11,10 @@ from notify_testkit import _attach, _msg, _patient, led
 __all__ = ["led"]
 
 
-def _save(led, aid, *, text="合成OCR本文 <@U123>\nOpenAI 完了", state="complete"):
+def _save(led, aid, *, text="合成OCR本文 <@U123>\nOpenAI 完了", state="complete", tables_unrecovered=0):
     source = ocr._source(led.db, aid)
-    pages = [{"page": 1, "engine": "yomitoku", "text": text, "text_hash": ocr._hash(text)}]
+    pages = [{"page": 1, "engine": "yomitoku", "text": text, "text_hash": ocr._hash(text),
+              **({"tables_unrecovered": tables_unrecovered} if tables_unrecovered else {})}]
     doc = {"schema": ocr.SCHEMA, "runtime_contract": ocr.RUNTIME_CONTRACT,
            "attachment_id": aid, "input_sha256": source["sha256"], "input_bytes": source["bytes"],
            "state": state, "engine": "yomitoku", "engine_version": ocr.ENGINE_VERSION,
@@ -62,6 +63,19 @@ def test_current_ocr_body_is_separate_scoped_and_not_metadata(led, transport):
     assert "📎 文字起こし 完了 1ページ" in summary
     assert "合成OCR本文" not in summary and "<@U123>" not in summary
     assert led.db.execute("SELECT body_text FROM messages WHERE message_id=100").fetchone()[0] == "原文をそのまま保持\n二行目"
+
+
+def test_unrecovered_tables_are_counted_on_the_summary_and_beside_the_page_text(led):
+    _patient(led)
+    _msg(led, 100)
+    aid = _attach(led, 100, name="合成資料.pdf")
+    _save(led, aid, text="", state="empty", tables_unrecovered=2)
+    summary = notify_render._summary_block(led.db, 100)["text"]
+    assert "📎 文字起こし 文字なし 1ページ（読み取れなかった表 2件）" in summary
+    _, body = notify_render.card_body_text(
+        led.db, _card(), {"shown": "[100]"}, max_chars=None, stamps=False, include_summary=False)
+    assert ("📎 添付の文字起こし\n合成資料.pdf · 文字なし（読み取れなかった表 2件）\n1ページ\n\n"
+            "（このページの表 2件は読み取れなかったため含まれていません。原本を確認してください）") in body
 
 
 @pytest.mark.parametrize(('analysis', 'label'), [

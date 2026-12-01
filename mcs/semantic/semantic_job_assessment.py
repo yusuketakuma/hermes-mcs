@@ -303,6 +303,7 @@ def _target_facts(run, member, mid):
         # The member's own paid unit or provenance held — never a local
         # result and never a job-level stop: other targets still run.
         _why(run.diagnostics, error.stage)
+        run.held_member_targets[mid] = error.stage
         run.incomplete = run.resource_wait = True
         return NEXT, None
     if stage["outcome"] is not None:

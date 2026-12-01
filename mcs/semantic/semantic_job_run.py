@@ -82,6 +82,7 @@ class JobRun:
         self.resource_wait = False
         self.results = {}
         self.held_empty_targets = set()
+        self.held_member_targets = {}    # target -> the member-bound refusal that held it
 
     def open(self):
         """Load the payload and the thread bundle; returns the outcome when the job cannot run."""
@@ -212,6 +213,11 @@ class JobRun:
 
     def assessment_outcome(self):
         """Outcome of a pass that stopped before any summary was attempted."""
+        if (self.held_member_targets and set(self.held_member_targets) == set(self.all_targets)
+                and not self.hard_fail and not self.retryable_failure and self.not_sent is None):
+            # Every target met its own member-bound refusal before any summary:
+            # the drain can judge the hold of a multi-target job from them.
+            self.diagnostics["held_target_codes"] = dict(self.held_member_targets)
         if self.hard_fail:
             return "failed"
         if self.retryable_failure:

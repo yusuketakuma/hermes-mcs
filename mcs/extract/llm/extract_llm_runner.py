@@ -664,23 +664,24 @@ class _ExtractPass:
                                 r["_failure_observation"] = observation
                             raise cloud_inference.CloudFallback("cloud_validation_failed")
                         return result
-                except cloud_client.CloudNotSent as error:
+                except cloud_client.CloudNotSent:
                     # Only the unit's own monotonic observations decide (never the reason
                     # text), and only when no saved paid chunk was used or produced for
-                    # this candidate.  The retry-cap conversion must leave this handler
+                    # this candidate.  The local-replacement conversion must leave this handler
                     # before raising: an exception raised inside an except handler never
                     # reaches the sibling CloudFallback dispatch of the outer try.
                     r["_replacement_eligible"] = (provider.replacement_eligible is True
                                                   and not saved and not chunks_out and not r.get("_splits")
                                                   and not r.get("_work_seen"))
-                    if (getattr(error, "retry_cap_reached", False) is True
-                            and getattr(error, "history_refusal", None) == "repeat_failed"
-                            and r["_replacement_eligible"]):
-                        # Every send of this exact unit is a settled failure.  The guard
-                        # refuses only the next billed retry; it does not make local work
-                        # ambiguous, so the runner uses its normal fallback path.
+                    if (not self.cloud_only and not saved and not chunks_out and not r.get("_splits")
+                            and not r.get("_work_seen") and not provider.effect_started
+                            and cloud_inference.supersede_refused(provider)):
+                        # The unit's own paid history ended this request for good (missing
+                        # past the stale threshold, a failure never sent again, or the retry
+                        # cap): each paid request now carries its superseded_local receipt and
+                        # the send stays refused, so the runner uses its normal local fallback.
                         provider.possibly_sent = False
-                        raise cloud_inference.CloudFallback("cloud_retry_cap_reached") from None
+                        raise cloud_inference.CloudFallback("cloud_superseded_local") from None
                     raise
             except cloud_client.CloudNotSent as error:
                 _CALL_NOTES.defer_reason = cloud_client.not_sent_reason(error)

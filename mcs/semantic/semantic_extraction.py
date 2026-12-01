@@ -122,12 +122,14 @@ def _persist_manifest(ledger, project_id, message_id, model, source_fp,
         refresh_extraction_cards(ledger, project_id, message_id)
 
 
-def _json_object(response):
-    try:
-        parsed = mcs_util.json_object(response or "")
-    except Exception:
-        return None
-    return parsed if isinstance(parsed, dict) else None
+def _reject_answer(code: str) -> str:
+    """Mark the chunk answer just received as failing local validation.
+
+    A paid cloud answer is then never recovered for the same request again;
+    the next attempt is a new send under the existing guards. A local answer
+    has no paid result and records nothing. Returns the chunk failure reason."""
+    semantic_transport.record_cloud_validation_failure(code)
+    return "model"
 
 
 def _member_prelude(member, llm_fn, project_id, source_fingerprint):
@@ -154,10 +156,12 @@ def _member_source(member, project_id, source_fingerprint):
             sf.text_sha256(source))
 
 
-def _chunk_llm(llm_fn, prompt: str, deadline):
+def _chunk_llm(llm_fn, prompt: str, deadline, *, reject_invalid: bool = True):
     """One chunk extraction call -> (parsed_doc, reason).  reason is
     "model" or "deadline" on failure; RuntimeGuardError propagates so
-    the runtime boundary still aborts the job."""
+    the runtime boundary still aborts the job. A returned answer that is
+    not one JSON object is "model"; with ``reject_invalid`` it is also
+    recorded as a failed validation of its paid result."""
     from semantic_runtime import RuntimeGuardError
     try:
         response = llm_fn(prompt)
@@ -167,7 +171,13 @@ def _chunk_llm(llm_fn, prompt: str, deadline):
         return None, "model"
     if deadline is not None and time.monotonic() > deadline:
         return None, "deadline"
-    return _json_object(response), None
+    if not isinstance(response, str):
+        # No answer: the transport already recorded why.
+        return None, "model"
+    parsed = mcs_util.json_answer_object(response)
+    if parsed is None:
+        return None, (_reject_answer("json_object_invalid") if reject_invalid else "model")
+    return parsed, None
 
 
 def _preflight_verdict(jev_client, text: str, deadline, chunk_id):
@@ -471,10 +481,10 @@ def extract_facts_resumable(llm_fn, member: dict,
             failed.append(index)
             failure_reason = reason
             break
-        items = parsed.get("facts") if parsed is not None else None
+        items = parsed.get("facts")
         if not isinstance(items, list):
             failed.append(index)
-            failure_reason = "model"
+            failure_reason = _reject_answer("facts_not_list")
             break
         chunk_facts, chunk_dropped = _normalise_facts(
             items, member, source, len(facts),
@@ -483,7 +493,7 @@ def extract_facts_resumable(llm_fn, member: dict,
         if chunk_dropped:
             failed.append(index)
             failed_dropped = chunk_dropped
-            failure_reason = "model"
+            failure_reason = _reject_answer("facts_item_dropped")
             break
         # This is deliberately before the next loop iteration/model call.
         _persist_chunk(ledger, project_id, message_id, model,
@@ -669,12 +679,12 @@ def extract_facts_v2(llm_fn, member: dict,
             failed.append(index)
             failure_reason = reason
             break
-        items = parsed.get("facts") if parsed is not None else None
-        verdicts = parsed.get("category_presence") \
-            if parsed is not None else None
+        items = parsed.get("facts")
+        verdicts = parsed.get("category_presence")
         if not isinstance(items, list) or not isinstance(verdicts, dict):
             failed.append(index)
-            failure_reason = "model"
+            failure_reason = _reject_answer("facts_not_list" if not isinstance(items, list)
+                                            else "category_presence_invalid")
             break
         clean_verdicts = {category: verdicts.get(category)
                           for category in sf.MANDATORY_CATEGORIES
@@ -695,7 +705,7 @@ def extract_facts_v2(llm_fn, member: dict,
                 del obligations[oid]["fact_ids"][mark:]
             failed.append(index)
             failed_dropped = chunk_dropped
-            failure_reason = "model"
+            failure_reason = _reject_answer("facts_item_dropped")
             break
         pf = jev_verdicts.get(cid)
         extra = {"category_presence": clean_verdicts}
@@ -954,7 +964,9 @@ def repair_facts_v2(llm_fn, member: dict, doc: dict,
         base = _chunk_prompt(prompt_template, spec, manifest, source, chunk_size)
         base = base.rsplit("JSON:", 1)[0]
         prompt = base + semantic_llm._FACT_V2_REPAIR_SUFFIX % feedback
-        parsed, _reason = _chunk_llm(llm_fn, prompt, deadline)
+        # A repair answer that cannot be used leaves the document as it is;
+        # it is no failure of the job, so its paid result is not rejected.
+        parsed, _reason = _chunk_llm(llm_fn, prompt, deadline, reject_invalid=False)
         if parsed is None:
             continue
         items = parsed.get("facts")

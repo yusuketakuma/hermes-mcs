@@ -87,6 +87,7 @@ def audit_target(run, t):
         # member-bound hold in the reserved repair path: this target
         # waits without consuming audit state — later targets still run
         _why(run.diagnostics, t.held_error.stage)
+        run.held_member_targets[t.mid] = t.held_error.stage
         run.incomplete = run.resource_wait = True
         return NEXT
     if t.empty_repair and t.status == "PENDING":

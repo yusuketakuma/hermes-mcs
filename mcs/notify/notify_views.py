@@ -567,6 +567,8 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                           f"未解析 {document_coverage.get('pending', 0)}件"
                           + (f" / 原本未取得 {document_coverage['original_pruned']}件"
                              if document_coverage.get('original_pruned') else "")
+                          + (f" / 読み取れなかった表 {document_coverage['tables_unrecovered']}件"
+                             if document_coverage.get('tables_unrecovered') else "")
                           + ("（表示上限あり）" if document_coverage.get("limited") else "")
                           + ("・点検未完了" if not document_coverage.get("complete") else ""))
     if document_coverage and document_coverage.get("policy_rejected"):

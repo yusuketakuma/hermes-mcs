@@ -311,14 +311,38 @@ _NO_INTAKE_HOLD = (
     "AND u.project_id=fetch_jobs.project_id))))")
 
 
+# Written by the intake hold; revive_failed never revives it.
+PAYLOAD_INVALID_REASON = "semantic_payload_invalid"
+
+
+def failure_reason_code(code) -> str:
+    """The bounded ``fetch_jobs.reason_code`` for one drain diagnostic label.
+
+    Only a label of the drain (``job_metrics.retry_reason``) is kept; an
+    exception becomes ``exception`` and anything else ``unclassified``, so
+    no text or identifier reaches the column."""
+    if type(code) is str and code.startswith("exception_"):
+        return "exception"
+    if (type(code) is str and 0 < len(code) <= 64 and code != PAYLOAD_INVALID_REASON
+            and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in code)):
+        return code
+    return "unclassified"
+
+
 def transition_tx(ledger, token: JobToken, action: str,
                   retry_in: float = 300,
-                  max_attempts: int = DEFAULT_ATTEMPT_LIMIT) -> bool:
+                  max_attempts: int = DEFAULT_ATTEMPT_LIMIT, *,
+                  reason_code: str | None = None) -> bool:
     """Conditionally transition a semantic row, without committing.
 
     Callers may use this inside the same transaction as result artifacts.
     ``False`` means another generation owns the row; no write is made.
+    Every transition writes ``reason_code`` in the same UPDATE, so an
+    ordinary one (``None``) clears the cause of an earlier outcome. A value
+    must already be a ``failure_reason_code`` label.
     """
+    if reason_code is not None and failure_reason_code(reason_code) != reason_code:
+        raise ValueError("invalid_job_reason")
     from inference_version import is_current
     if not is_current(parse_payload({'payload': token.payload_raw})):
         return False
@@ -331,32 +355,32 @@ def transition_tx(ledger, token: JobToken, action: str,
     args = _where_args(token)
     if action == "done":
         cur = ledger.db.execute(
-            "UPDATE fetch_jobs SET state='done',updated_at=? "
+            "UPDATE fetch_jobs SET state='done',reason_code=?,updated_at=? "
             "WHERE job_id=? AND kind=? AND project_id=? AND message_id=? "
             "AND state=? AND attempts=? AND " + _PAYLOAD_MATCH + _NO_INTAKE_HOLD,
-            (now, *args))
+            (reason_code, now, *args))
     elif action == "defer":
         cur = ledger.db.execute(
-            "UPDATE fetch_jobs SET next_try=?,updated_at=? "
+            "UPDATE fetch_jobs SET next_try=?,reason_code=?,updated_at=? "
             "WHERE job_id=? AND kind=? AND project_id=? AND message_id=? "
             "AND state=? AND attempts=? AND " + _PAYLOAD_MATCH + _NO_INTAKE_HOLD,
-            (now + max(0.0, retry_in), now, *args))
+            (now + max(0.0, retry_in), reason_code, now, *args))
     elif action == "retry":
         cur = ledger.db.execute(
             "UPDATE fetch_jobs SET attempts=attempts+1,next_try=?,"
             "state=CASE WHEN attempts+1>=? THEN 'failed' ELSE state END,"
-            "updated_at=? WHERE job_id=? AND kind=? AND project_id=? "
+            "reason_code=?,updated_at=? WHERE job_id=? AND kind=? AND project_id=? "
             "AND message_id=? AND state=? AND attempts=? AND "
             + _PAYLOAD_MATCH + _NO_INTAKE_HOLD,
-            (now + max(0.0, retry_in), max(1, int(max_attempts)), now,
+            (now + max(0.0, retry_in), max(1, int(max_attempts)), reason_code, now,
              *args))
     elif action == "failed":
         cur = ledger.db.execute(
-            "UPDATE fetch_jobs SET state='failed',updated_at=? "
+            "UPDATE fetch_jobs SET state='failed',reason_code=?,updated_at=? "
             "WHERE job_id=? AND kind=? AND project_id=? "
             "AND message_id=? AND state=? AND attempts=? AND "
             + _PAYLOAD_MATCH + _NO_INTAKE_HOLD,
-            (now, *args))
+            (reason_code, now, *args))
     else:
         raise ValueError(f"unknown semantic transition: {action}")
     if cur.rowcount == 1:
@@ -370,9 +394,11 @@ def transition_tx(ledger, token: JobToken, action: str,
 
 def transition(ledger, token: JobToken, action: str,
                retry_in: float = 300,
-               max_attempts: int = DEFAULT_ATTEMPT_LIMIT) -> bool:
+               max_attempts: int = DEFAULT_ATTEMPT_LIMIT, *,
+               reason_code: str | None = None) -> bool:
     with ledger.db:
-        return transition_tx(ledger, token, action, retry_in, max_attempts)
+        return transition_tx(ledger, token, action, retry_in, max_attempts,
+                             reason_code=reason_code)
 
 
 def job_deadline(scfg: dict, tick_deadline: float) -> float:

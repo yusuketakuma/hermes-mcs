@@ -467,6 +467,23 @@ def test_policy_rejected_attachment_reaches_the_workspace(snapshot, monkeypatch)
                                "original_project_url": "https://mcs.invalid/projects/medical/1"}
 
 
+def test_unrecovered_tables_reach_the_workspace_detail_and_row(snapshot, monkeypatch):
+    import attachment_ocr
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({}, "missing"))
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    page = {"page": 1, "engine": "yomitoku", "text": "", "text_hash": "0" * 64, "tables_unrecovered": 2}
+
+    def view(db, attachment_id, project_id=None, include_text=False, *, cfg=None):
+        return {"state": "empty", "page_count": 1, "artifact_id": 5, "original_available": True,
+                "tables_unrecovered": 2, **({"pages": [page]} if include_text else {})}
+    monkeypatch.setattr(attachment_ocr, "view", view)
+    files = chat.response(snapshot, {1}, "attachments", "project=1&message=10")["items"]
+    assert files[0]["ocr"]["tables_unrecovered"] == 2 and files[0]["ocr"]["pages"] == [page]
+    items = {item["message_id"]: item for item in chat.response(snapshot, {1}, "timeline", "project=1")["items"]}
+    assert items[10]["attachments_ocr"] == [{"state": "empty", "count": 1, "tables_unrecovered": 2}]
+
+
 def test_policy_needs_the_configuration_to_reject():
     import attachment_ocr
     assert attachment_ocr.rejection_policy(None) is None

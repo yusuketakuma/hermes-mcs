@@ -880,7 +880,9 @@ _MOVED = {
     "cloud_usage_record": (
         "VALIDATION_FAILURE_KIND", "SUPERSEDED_LOCAL", "record_validation_failure_tx",
         "_observe_recovery", "_confirmed_rejection", "_saved_answer", "recover_response",
-        "record_result", "record_disposition_tx", "dryrun_tx"),
+        "record_result", "record_disposition_tx", "dryrun_tx", "SUPERSEDE_ROUTES",
+        "SUPERSEDE_REASONS", "LENGTH_STOP_FAILURE", "_resendable_failure", "_disposition_core",
+        "_superseded_local_ended"),
     "cloud_usage_tally": ("usage_report", "_tally", "evidence_hold_counts"),
 }
 _MOVED_OWNER = {name: module for module, names in _MOVED.items() for name in names}

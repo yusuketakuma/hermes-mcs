@@ -303,15 +303,20 @@ def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud,
             assert not rows(led, semantic_drain.KIND_SUMMARY_FORMAT_REPAIR)
             assert len(calls) == 1
             prompt = calls[0]["messages"][0]["content"]
-            # The paid length-stop answer is annotated as a validation failure,
-            # so the same logical request is not reused; the bounded retry sends again.
+            # The paid length-stop answer is annotated as a validation failure, so
+            # the same logical request is not reused. Under the same output bound it
+            # would stop the same way: it is never sent again, and the request is
+            # recorded as replaced by local work (the unproven member keeps its hold).
             validation_failures = rows(led, "cloud_usage_validation_failure")
             assert len(validation_failures) == 1
             assert json.loads(validation_failures[0]["meta"])["failure_reason"] == "length_stop"
-            assert chat(prompt) is None and transport.last_llm_failure() == "length_stop"
+            with pytest.raises(transport.runtime.LLMNotSent, match="cloud_unit_unresolved"):
+                chat(prompt)
     reserves, results = rows(led, "cloud_usage_reserve"), rows(led, "cloud_usage_result")
-    assert len(calls) == len(reserves) == len(results) == 2
-    assert len(rows(led, "cloud_usage_validation_failure")) == 2
+    assert len(calls) == len(reserves) == len(results) == 1
+    assert len(rows(led, "cloud_usage_validation_failure")) == 1
+    assert [json.loads(row["meta"])["supersede_reason"]
+            for row in rows(led, "cloud_usage_disposition")] == ["resend_refused"]
     for row in results:
         result = json.loads(row["meta"])
         assert result["error_kind"] is None and result["usage"]["output_tokens"] == 10

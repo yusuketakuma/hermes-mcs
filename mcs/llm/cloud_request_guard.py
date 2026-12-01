@@ -17,7 +17,8 @@ from cloud_usage_accounting import (
     _confirmed_anthropic_payment, _confirmed_openai_quota, _matching_bound_rows, _price_definition,
     _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
-from cloud_usage_record import SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS
+from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS,
+                               _never_sent, _resendable_failure, _superseded_local_ended)
 import cloud_usage_tally
 from llm_retry import CLOUD_MAX_ATTEMPTS, http_error
 from mcs_util import payload_hash, strict_json, valid_hash
@@ -68,7 +69,10 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
     that is malformed itself owns the member outright: an unproven current
     request never releases local. Generation and model differences inside a
     valid identity do not make a different input — same (target, source,
-    phase) still owns."""
+    phase) still owns. A member-bound row that passes those receipt checks but
+    is ended by its one bound ``superseded_local`` disposition owns nothing,
+    whatever its identity: local work already replaced it and it is never
+    sent or adopted again."""
     if identity is not None and not (
             type(identity) is tuple and len(identity) == 3
             and type(identity[0]) is int and identity[0] > 0 and identity[0] == target_id
@@ -108,9 +112,13 @@ def owns_member_request(db, *, route, project_id, target_id, identity=None):
                 old_identity = _semantic_financial_identity(meta)
             except (AnthropicError, ValueError, TypeError, KeyError):
                 return True
-            if old_identity is None or old_identity == identity:
-                return True
-            continue
+            if old_identity is not None and old_identity != identity:
+                continue
+            # A valid request local work already replaced (superseded_local) owns nothing:
+            # its send stays refused and its answer is never adopted.
+            if _superseded_local_ended(db, meta, row):
+                continue
+            return True
         if (isinstance(meta.get("unit_key"), str) and meta["unit_key"]
                 and meta.get("message_id") == row["message_id"]):
             continue
@@ -395,23 +403,38 @@ def _result_stale(row, previous, now):
 
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
-                            supersede=None, now=None):
+                            supersede=None, supersede_reasons=None, already_ended=None, now=None):
     """Keep an unresolved or already answered logical request from being sent again.
 
-    With ``supersede`` (a list; patient-context local fallback only) the guard also judges
-    which paid requests local work may replace. A reservation already ended by a disposition,
-    or whose result carries a discarded one, passes without a new row. A verified same request
-    of this unit key (a settled repeat, or a result still missing past
-    :data:`RESULT_STALE_MARGIN_S`) is appended to the list instead of refusing. On the
+    With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
+    also judges which paid requests local work may replace. A reservation already ended by a
+    disposition, or whose result carries a discarded one, passes without a new row. A verified
+    same request of this unit key whose result is still missing past
+    :data:`RESULT_STALE_MARGIN_S` is appended to the list instead of refusing. On patient
+    context a settled repeat is appended too. On the other routes only a request the send path
+    will never send again is: every own-unit row of it is appended once one row is missing
+    past the threshold, is a failure :func:`_resendable_failure` refuses, or the retryable
+    failures reach :data:`FAILED_SEND_BILLED_LIMIT`; a success, a request still resendable
+    and a result without settlement younger than the threshold refuse as before.
+    ``supersede_reasons`` (a dict) then maps each appended reservation id to its
+    :data:`SUPERSEDE_REASONS` code, and ``already_ended`` (a list, optional) collects the ids of
+    this unit's same-prompt requests a ``superseded_local`` row already ended. On the
     send path (``local_fallback`` false) a proven same request whose verified results
     are retryable cloud failures may be sent again as a separate billed attempt, at most
     :data:`FAILED_SEND_BILLED_LIMIT` billed attempts in total; a provider-proven
-    refusal (``contract_error_detail``) is never resent or counted; local fallback
+    refusal (``contract_error_detail``) is never resent or counted, nor is a length stop under
+    an unchanged output bound; local fallback
     never passes a settled failure without a disposition. Everything else refuses exactly as
     without it. Without ``local_fallback`` the clock is never read."""
     if supersede is not None and (type(supersede) is not list or not local_fallback
-                                  or candidate.get('route') != 'patient_context'):
+                                  or candidate.get('route') not in SUPERSEDE_ROUTES):
         raise ValueError('cloud_supersede_scope_invalid')
+    # Semantic and reextract replace only a request that can never be sent again.
+    strict = supersede is not None and candidate['route'] != 'patient_context'
+    if strict and type(supersede_reasons) is not dict or already_ended is not None and (
+            not strict or type(already_ended) is not list):
+        raise ValueError('cloud_supersede_scope_invalid')
+    ended_rows, retryable_rows, free_rows = [], [], []
     rows = _verified_request_history(ledger, route=candidate['route'],
         project_id=candidate['project_id'], message_id=candidate['message_id'],
         unit_key=candidate['unit_key'])
@@ -503,9 +526,11 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                         result_map.setdefault(reservation_id, []).append((result_meta, result_row))
             if previous['reservation_id'] in disposition_ids:
                 ended = disposition_ids[previous['reservation_id']]
-                if local_fallback and candidate['route'] == 'patient_context':
+                if local_fallback and candidate['route'] in SUPERSEDE_ROUTES:
                     # Local work already replaced this request; it is never sent again.
                     if ended == {SUPERSEDED_LOCAL}:
+                        if already_ended is not None and prompt_verified and own_unit:
+                            already_ended.append(previous['reservation_id'])
                         continue
                     # First disposition wins: an ended request needs no new row.
                     if supersede is not None and ended <= _ENDED_DISPOSITIONS:
@@ -520,11 +545,15 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 # and unit proofs gate only what that age may decide below.
                 stale = _result_stale(row, previous, now)
                 if supersede is not None and prompt_verified and own_unit and stale:
-                    supersede.append(_accounting_meta(row['meta']))
+                    if strict:
+                        ended_rows.append((_accounting_meta(row['meta']), 'result_missing_stale'))
+                    else:
+                        supersede.append(_accounting_meta(row['meta']))
                     continue
             _, settled = _settled(previous, maximum, matches)
             result = matches[0][0]
-            validation_failed = bool(cloud_usage_record._validation_failures(ledger, previous['reservation_id'], previous))
+            validation_rows = cloud_usage_record._validation_failures(ledger, previous['reservation_id'], previous)
+            validation_failed = bool(validation_rows)
             if result.get('disposition'):
                 # record_result writes only a discarded value inline; anything else blocks
                 if supersede is not None and result['disposition'] in _INLINE_DISPOSITIONS:
@@ -532,6 +561,32 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 refusal = 'disposition'
                 raise ValueError('discarded')
             http_class = result.get('http_class')
+            if strict and prompt_verified and own_unit:
+                # Collected here and decided after the scan: whether the request can ever
+                # be sent again depends on all of its rows (the shared retry cap).
+                if (_never_sent(result, settled) or _confirmed_openai_quota(result, previous['model'])
+                        or _confirmed_anthropic_payment(result, previous['model'])
+                        or (http_class == 'http_429' and result.get('error_kind') == 'rate_limited'
+                            and result.get('usage') is None)):
+                    free_rows.append((_accounting_meta(row['meta']), 'not_billed'))
+                    continue
+                successful = (not validation_failed and result.get('usage') is not None
+                              and http_class == 'http_200' and result.get('error_kind') is None)
+                if successful:
+                    refusal = 'repeat_success'
+                    raise ValueError('already_sent_or_unknown')
+                if not settled:
+                    # Charged at its maximum and never settled: the same age rule as a
+                    # missing result decides whether anything may still change it.
+                    refusal = 'repeat_unsettled'
+                    if not _result_stale(row, previous, now):
+                        raise ValueError('already_sent_or_unknown')
+                if _resendable_failure(previous, candidate, result, settled, validation_rows):
+                    retryable_rows.append((_accounting_meta(row['meta']), 'retry_cap_reached'))
+                else:
+                    ended_rows.append((_accounting_meta(row['meta']), 'resend_refused'))
+                refusal = None
+                continue
             if (local_fallback and isinstance(http_class, str)
                     and re.fullmatch(r'http_[45][0-9]{2}', http_class)
                     and result.get('error_kind') == http_error(int(http_class[5:]))[0]
@@ -567,12 +622,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             if supersede is not None and prompt_verified and own_unit:
                 supersede.append(_accounting_meta(row['meta']))
                 continue
-            failed_send = (not successful and result.get('http_class') != 'not_sent'
-                           and result.get('contract_error_detail') not in cloud_client.CONTRACT_ERROR_DETAILS
-                           and (validation_failed
-                                or result.get('error_kind') in ('rate_limited', 'transport', 'timeout')
-                                or (settled and result.get('http_class') == 'http_200'
-                                    and result.get('error_kind') in ('contract_error', 'protocol_error'))))
+            failed_send = (not successful
+                           and _resendable_failure(previous, candidate, result, settled, validation_rows))
             if failed_send and not local_fallback and prompt_verified:
                 failed_sends += 1
                 if failed_sends < FAILED_SEND_BILLED_LIMIT:
@@ -595,6 +646,17 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 except Exception:
                     error.history_observation = {}
             raise error from None
+    if strict and (ended_rows or retryable_rows):
+        # The send path refuses this request for good once one row ended it or the retryable
+        # failures used the shared cap; until then the next billed retry is still its own.
+        capped = len(retryable_rows) >= FAILED_SEND_BILLED_LIMIT
+        if not ended_rows and not capped:
+            raise _classified(AnthropicError('budget_exceeded', 'cloud_unit_unresolved'), 'repeat_failed')
+        for meta, reason in ended_rows + retryable_rows + free_rows:
+            if reason == 'retry_cap_reached' and not capped:
+                reason = 'resend_refused'   # retryable, but another row already ended the request
+            supersede.append(meta)
+            supersede_reasons.setdefault(meta['reservation_id'], reason)
 
 
 
@@ -670,13 +732,14 @@ def guard_local_fallback(ledger, *, route, project_id, message_id, unit_key, req
                          allow_supersede=False):
     """Prove local substitution safe without sending, reserving, or changing accounting.
 
-    ``allow_supersede`` (patient context only) also passes the paid requests that
+    ``allow_supersede`` (a :data:`SUPERSEDE_ROUTES` route) also passes the paid requests that
     :func:`supersede_local_tx` would record as replaced; it still writes nothing. Returns the
     reservation ids of those requests: empty when there is nothing left to record, as after
     that function ran, and always empty without ``allow_supersede``."""
-    if allow_supersede and route != 'patient_context':
+    if allow_supersede and (route not in SUPERSEDE_ROUTES
+                            or route != 'patient_context' and message_id is None):
         raise ValueError('cloud_supersede_scope_invalid')
-    targets = []
+    targets, reasons = [], {}
     with _accounting_snapshot(ledger.db):
         rows = _verified_request_history(ledger, route=route, project_id=project_id,
                                         message_id=message_id, unit_key=unit_key)
@@ -685,22 +748,30 @@ def guard_local_fallback(ledger, *, route, project_id, message_id, unit_key, req
         if rows:
             candidate, body = request_factory()
             _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
-                                    **({'supersede': targets} if allow_supersede else {}))
+                                    **({'supersede': targets, 'supersede_reasons': reasons}
+                                       if allow_supersede else {}))
     return [reservation['reservation_id'] for reservation in targets]
 
 
-def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None):
+def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
+                       ended=None):
     """Record this unit key's verified paid requests as replaced by local work, in the caller's transaction.
 
     Appends one ``superseded_local`` disposition per replaced reservation and returns their
     artifact ids, each a newly written row; reservation and result rows, and so every total,
     stay as they are. The targets are what ``guard_local_fallback(allow_supersede=True)``
-    passes with a replacement: same-prompt requests whose stored ``unit_key`` is this one, at
-    any age. Any refusal, by the guard or by a write, raises with none of this call's rows
-    left in the transaction. The caller commits them together with the local result."""
+    passes with a replacement: on patient context same-prompt requests whose stored
+    ``unit_key`` is this one, at any age; on semantic and reextract (a message unit only) such
+    a request only once the send path will never send it again, each row with its
+    ``supersede_reason``. Any refusal, by the guard or by a write, raises with none of this
+    call's rows left in the transaction. The caller commits them together with the local
+    result, or ahead of the local work that replaces them: no paid send follows either way.
+    ``ended`` (a list; semantic and reextract only) receives the reservation ids of every
+    same-prompt request of this unit that is now ended by local replacement, including ones an
+    earlier call already recorded: empty means nothing proved the request ended."""
     if not ledger.db.in_transaction:
         raise RuntimeError('cloud_disposition_transaction_required')
-    if route != 'patient_context':
+    if route not in SUPERSEDE_ROUTES or route != 'patient_context' and message_id is None:
         raise ValueError('cloud_supersede_route_invalid')
     with _accounting_snapshot(ledger.db):
         rows = _verified_request_history(ledger, route=route, project_id=project_id,
@@ -710,21 +781,26 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
         if not rows:
             return []
         candidate, body = request_factory()
-        targets = []
+        targets, reasons, earlier = [], {}, ([] if ended is not None else None)
         _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
-                                supersede=targets, now=now)
+                                supersede=targets, supersede_reasons=reasons, now=now,
+                                **({'already_ended': earlier} if earlier is not None else {}))
         written, seen = [], set()
         ledger.db.execute('SAVEPOINT cloud_supersede_local')
         try:
             for reservation in targets:
                 if reservation['reservation_id'] not in seen:
                     seen.add(reservation['reservation_id'])
-                    written.append(cloud_usage_record.record_disposition_tx(ledger, reservation, SUPERSEDED_LOCAL))
+                    written.append(cloud_usage_record.record_disposition_tx(
+                        ledger, reservation, SUPERSEDED_LOCAL,
+                        reason=reasons.get(reservation['reservation_id'])))
         except BaseException:
             ledger.db.execute('ROLLBACK TO cloud_supersede_local')
             ledger.db.execute('RELEASE cloud_supersede_local')
             raise
         ledger.db.execute('RELEASE cloud_supersede_local')
+        if ended is not None:
+            ended.extend(dict.fromkeys([*earlier, *(item['reservation_id'] for item in targets)]))
         return written
 
 

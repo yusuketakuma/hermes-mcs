@@ -28,6 +28,18 @@ def _observe_recovery(observation, path):
 SUPERSEDED_LOCAL = "superseded_local"
 _INLINE_DISPOSITIONS = frozenset({"discarded_scope", "discarded_workday"})
 _ENDED_DISPOSITIONS = _INLINE_DISPOSITIONS | {SUPERSEDED_LOCAL}
+# Routes whose paid requests local work may replace. Patient context replaces every verified
+# same request; the others only a request the send path will never send again (see
+# _guard_repeated_request), and each such row names why in ``supersede_reason``.
+SUPERSEDE_ROUTES = frozenset({"patient_context", "semantic_backlog", "reextract"})
+SUPERSEDE_REASONS = frozenset({
+    "result_missing_stale",   # no result past RESULT_STALE_MARGIN_S
+    "retry_cap_reached",      # FAILED_SEND_BILLED_LIMIT retryable failures of the same request
+    "resend_refused",         # a failure the send path never resends (4xx, provider refusal, length stop)
+    "not_billed",             # a free attempt of a request ended by one of the above
+})
+# A paid answer cut at its output bound fails the same way under the same bound.
+LENGTH_STOP_FAILURE = "length_stop"
 # A provider answer can be financially successful yet unusable after local
 # schema/source validation. This receipt-bound annotation lets accounting treat
 # it as a settled failure without mutating the immutable paid result receipt.
@@ -48,6 +60,53 @@ def _validation_failures(ledger, reservation_id, reservation=None):
                 or row["model"] != reservation["model"]):
             raise AnthropicError("pricing_unverified", "usage_invalid")
     return rows
+
+
+def _resendable_failure(previous, candidate, result, settled, validation_rows):
+    """Whether the send path may send this same request again as a new billed attempt.
+
+    Retryable transport loss, a 5xx/429 and a paid contract or protocol failure are; a 4xx,
+    a provider refusal, a success and a never-sent attempt are not. A paid answer rejected by
+    local validation is, except one cut at its output bound (``length_stop``): the same bound
+    would cut it again, so only a larger ``max_tokens`` may resend it."""
+    if (result.get('http_class') == 'not_sent'
+            or result.get('contract_error_detail') in cloud_client.CONTRACT_ERROR_DETAILS):
+        return False
+    if validation_rows:
+        if any(_receipt_meta(row['meta']).get('failure_reason') == LENGTH_STOP_FAILURE
+               for row in validation_rows):
+            old, new = previous.get('max_tokens'), candidate.get('max_tokens')
+            return (type(old) is int and type(new) is int and new > old)
+        return True
+    if result.get('usage') is not None and result.get('http_class') == 'http_200' \
+            and result.get('error_kind') is None:
+        return False
+    return (result.get('error_kind') in ('rate_limited', 'transport', 'timeout')
+            or (settled and result.get('http_class') == 'http_200'
+                and result.get('error_kind') in ('contract_error', 'protocol_error')))
+
+
+def _disposition_core(meta):
+    """A disposition row's binding and value; its supersede reason is a note, not identity."""
+    return {key: value for key, value in meta.items() if key != 'supersede_reason'}
+
+
+def _superseded_local_ended(db, reservation, row):
+    """True when this reservation's one disposition row is a local replacement bound to it.
+
+    Read for ownership only: anything missing, repeated or unreadable is not proof."""
+    try:
+        from types import SimpleNamespace
+        rows = _matching_bound_rows(SimpleNamespace(db=db), 'cloud_usage_disposition',
+                                    reservation['reservation_id'])
+        if len(rows) != 1:
+            return False
+        ended = _receipt_meta(rows[0]['meta'])
+        return (_disposition_core(ended) == {**_receipt_binding(reservation), 'disposition': SUPERSEDED_LOCAL}
+                and rows[0]['project_id'] == row['project_id']
+                and rows[0]['message_id'] == row['message_id'] and rows[0]['model'] == row['model'])
+    except Exception:
+        return False
 
 
 def _fixed_failure_code(value):
@@ -349,16 +408,19 @@ def _superseded_disposition(ledger, reservation):
         return False
 
 
-def record_disposition_tx(ledger, reservation, disposition):
+def record_disposition_tx(ledger, reservation, disposition, *, reason=None):
     """Record a discarded or locally replaced unit in its owner's transaction without changing billing.
 
     The first disposition wins: discarding a reservation already replaced by local work
     writes nothing and returns the existing row. A replacement by local work finds its
     reservation at any age, as the guard that chose it does (maintenance keeps receipts a
-    current patient context cites past the usage window); a discard needs a retained one."""
+    current patient context cites past the usage window); a discard needs a retained one.
+    ``reason`` (a :data:`SUPERSEDE_REASONS` code, local replacement only) is stored as the
+    row's ``supersede_reason``; it is a note and never part of the row's identity."""
     if not ledger.db.in_transaction:
         raise RuntimeError("cloud_disposition_transaction_required")
-    if disposition not in _ENDED_DISPOSITIONS:
+    if disposition not in _ENDED_DISPOSITIONS or reason is not None and (
+            disposition != SUPERSEDED_LOCAL or reason not in SUPERSEDE_REASONS):
         raise ValueError("cloud_disposition_invalid")
     if disposition == SUPERSEDED_LOCAL or _superseded_disposition(ledger, reservation):
         _stored_reservation(ledger, reservation, bound_only=True, retained=False)
@@ -370,14 +432,16 @@ def record_disposition_tx(ledger, reservation, disposition):
     meta["disposition"] = disposition
     if existing:
         if (len(existing) == 1 and disposition != SUPERSEDED_LOCAL
-                and _loads(existing[0]["meta"]) == {**meta, "disposition": SUPERSEDED_LOCAL}):
+                and _disposition_core(_loads(existing[0]["meta"])) == {**meta, "disposition": SUPERSEDED_LOCAL}):
             meta["disposition"] = SUPERSEDED_LOCAL
-        if (len(existing) != 1 or _loads(existing[0]["meta"]) != meta
+        if (len(existing) != 1 or _disposition_core(_loads(existing[0]["meta"])) != meta
                 or existing[0]["project_id"] != reservation["project_id"]
                 or existing[0]["message_id"] != reservation.get("message_id")
                 or existing[0]["model"] != reservation["model"]):
             raise AnthropicError("pricing_unverified", "disposition_conflict")
         return existing[0]["artifact_id"]
+    if reason is not None:
+        meta["supersede_reason"] = reason
     return ledger.artifact_add_tx("cloud_usage_disposition", "{}",
         project_id=reservation["project_id"], message_id=reservation.get("message_id"),
         model=reservation["model"], meta=meta)
