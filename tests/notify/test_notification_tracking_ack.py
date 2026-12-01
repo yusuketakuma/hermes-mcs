@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 import health_watch
-import job_ops
+import command_drain
+import health_alert_text
 import mcs_requests
 import mcs_util
 import mcs_view
@@ -216,7 +217,7 @@ def test_cli_plan_enqueue_and_existing_command_drain_are_one_receipted_path(past
     assert json.loads(capsys.readouterr().out)['outcome'] == 'queued'
     assert originals(past.db) == before
     result = {'errors': []}
-    job_ops.drain_commands(past.ledger, result, str(inbox))
+    command_drain.drain_commands(past.ledger, result, str(inbox))
     assert not result['errors']
     receipt = json.loads(past.db.execute('SELECT receipt_json FROM command_receipts WHERE command_id=?',
                                        (past.req['command_id'],)).fetchone()[0])
@@ -260,7 +261,7 @@ def test_observer_global_unknown_cannot_be_hidden_by_zero_current_parts(tmp_path
     assert report['notify_unknown_part_outcomes'] == 1
     # every unknown-outcome record is outside the zero active scope here:
     # separate records, named as such — never hidden, never double-added
-    assert '別に結果不明の記録 1件' in '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
+    assert '別に結果不明の記録 1件' in '\n'.join(health_alert_text._reason_rows(report, report['state_reasons']))
 
 
 def test_auto_ack_is_not_an_operator_command_and_never_closes_body_parts(past):

@@ -702,17 +702,17 @@ def test_watchdog_accepts_split_written_by_provider_settings(watchdog, monkeypat
 
 
 def test_doctor_reads_only_the_hold_token(tmp_path):
-    import service_management
+    import service_runtime_gate
 
     (tmp_path / "data").mkdir()
     report = tmp_path / "data" / "recovery_report.json"
-    assert service_management.recovery_hold(str(tmp_path)) is None
+    assert service_runtime_gate.recovery_hold(str(tmp_path)) is None
     report.write_text(json.dumps({"result": "provider_checkout_hold", "held": True, "detail": CANARY}))
-    assert service_management.recovery_hold(str(tmp_path)) == "provider_checkout_hold"
+    assert service_runtime_gate.recovery_hold(str(tmp_path)) == "provider_checkout_hold"
     report.write_text(json.dumps({"result": "resumed", "detail": CANARY}))
-    assert service_management.recovery_hold(str(tmp_path)) is None
+    assert service_runtime_gate.recovery_hold(str(tmp_path)) is None
     report.write_text(json.dumps({"result": CANARY + " /etc", "held": True}))
-    assert service_management.recovery_hold(str(tmp_path)) is None
+    assert service_runtime_gate.recovery_hold(str(tmp_path)) is None
 
 
 def test_independent_roots_do_not_unsettle_split(watchdog):

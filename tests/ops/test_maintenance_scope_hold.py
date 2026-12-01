@@ -9,7 +9,9 @@ import pytest
 import health_report
 import local_backup
 import maintenance
+import history_retention
 import run_check
+from run_check_stage_testkit import _patch_run_check
 from common_testkit import make_ledger
 
 
@@ -21,7 +23,7 @@ def _scope_hold(tmp_path, now):
                              meta={'repair_input_key': 'a' * 64})
     with db.db:
         db.db.execute('UPDATE artifacts SET created_at=? WHERE artifact_id=?',
-                      (now - maintenance.CLOUD_USAGE_KEEP_S - 1, receipt))
+                      (now - history_retention.CLOUD_USAGE_KEEP_S - 1, receipt))
     before = [tuple(row) for row in db.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
     db.close()
     return receipt, repair, before
@@ -37,7 +39,7 @@ def test_scope_hold_reports_partial_and_still_attempts_checkpoint(tmp_path, monk
     previous_daily = now - maintenance.DB_MAINT_INTERVAL_S - 1
     state_path.write_text(json.dumps({'daily_at': previous_daily}))
     monkeypatch.setattr(maintenance, 'DB_MAINT_STATE', str(state_path))
-    monkeypatch.setattr(run_check, 'DB', str(tmp_path / 'ledger.db'))
+    _patch_run_check(monkeypatch, 'DB', str(tmp_path / 'ledger.db'))
     monkeypatch.setattr(run_check, '_hard_deadline', lambda: None)
     monkeypatch.setattr(local_backup, 'daily_backup', lambda *_a, **_k: None)
     monkeypatch.setattr(maintenance, 'prune_attachments', lambda *_a, **_k: 0)
@@ -100,11 +102,11 @@ def test_scope_failure_preserves_prior_committed_cloud_batch(tmp_path, monkeypat
         ambiguous = db.artifact_add('cloud_usage_result', '{}', meta={})
         with db.db:
             db.db.execute('UPDATE artifacts SET created_at=? WHERE artifact_id IN (?,?)',
-                          (now - maintenance.CLOUD_USAGE_KEEP_S - 1, first, ambiguous))
+                          (now - history_retention.CLOUD_USAGE_KEEP_S - 1, first, ambiguous))
         original = tuple(db.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (ambiguous,)).fetchone())
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', 1)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', 1)
         with pytest.raises(maintenance.MaintenanceError, match='^source_repair_retention_scope_invalid$'):
-            maintenance.prune_history(db.db, now=now)
+            history_retention.prune_history(db.db, now=now)
         assert db.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (first,)).fetchone() is None
         assert tuple(db.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (ambiguous,)).fetchone()) == original
         assert not db.db.in_transaction

@@ -8,13 +8,15 @@ from types import SimpleNamespace
 import pytest
 
 import collection_stages
+import session_recovery
 import health_report
 import health_watch
+import health_alert_text
 import job_ops
 import ledger
 import mcs_contract
 import semantic
-import semantic_intake_hold as hold
+import semantic_intake_unstored
 from ingest_testkit import _unread_patient
 from semantic_testkit import _cfg, _message, _patient, _seeded
 
@@ -80,7 +82,7 @@ def test_unread_hold_storage_failure_reports_loss_and_keeps_other_patient(tmp_pa
         assert 1 in result['incomplete'] and health_report.collection(result)['collection'] == 'incomplete'
         assert 'project 1: semantic_intake_unstored' in result['errors']
         assert ('project 1: semantic_intake_diagnostic_unpersisted' in result['errors']) is diagnostic_fails
-        assert hold.has_unstored(db.db, 1) is not diagnostic_fails
+        assert semantic_intake_unstored.has_unstored(db.db, 1) is not diagnostic_fails
         if not diagnostic_fails:
             assert semantic.status_report(db, _cfg())['intake_unstored'] == 'present'
             adapter.first = False
@@ -128,7 +130,7 @@ def test_reply_storage_failure_keeps_cursor_and_other_patient_progresses(tmp_pat
         assert db.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='thread' AND project_id=1").fetchone()[0] > time.time()
         assert not db.db.execute('SELECT 1 FROM messages WHERE message_id=3').fetchone()
         assert db.db.execute('SELECT 1 FROM messages WHERE message_id=21').fetchone()
-        assert excluded == {1} and hold.has_unstored(db.db, 1)
+        assert excluded == {1} and semantic_intake_unstored.has_unstored(db.db, 1)
     finally:
         db.close()
 
@@ -165,7 +167,7 @@ def test_history_storage_failure_keeps_cursor_and_other_patient_progresses(tmp_p
         ).fetchone()) == original
         assert not db.db.execute('SELECT 1 FROM messages WHERE message_id=3').fetchone()
         assert db.db.execute('SELECT 1 FROM messages WHERE message_id=21').fetchone()
-        assert excluded == {1} and hold.has_unstored(db.db, 1)
+        assert excluded == {1} and semantic_intake_unstored.has_unstored(db.db, 1)
     finally:
         db.close()
 
@@ -177,7 +179,7 @@ def test_unstored_diagnostic_preserves_restricted_reason(tmp_path, reason):
         with db.db:
             db.db.execute("UPDATE patients SET fetch_state='incomplete',fetch_reason=? WHERE project_id=1",
                           (reason,))
-        hold.record_unstored(db, 1)
+        semantic_intake_unstored.record_unstored(db, 1)
         assert db.db.execute('SELECT fetch_reason FROM patients WHERE project_id=1').fetchone()[0] == reason
         patient = _unread_patient(1)
         patient.fetch_state = 'complete'
@@ -194,7 +196,7 @@ def test_unstored_diagnostic_preserves_forbidden_state_without_reason(tmp_path):
     try:
         with db.db:
             db.db.execute("UPDATE patients SET fetch_state='forbidden',fetch_reason=NULL WHERE project_id=1")
-        hold.record_unstored(db, 1)
+        semantic_intake_unstored.record_unstored(db, 1)
         p = _patient(db)
         p.messages = []
         assert db.db.execute('SELECT fetch_state FROM patients WHERE project_id=1').fetchone()[0] == 'forbidden'
@@ -221,7 +223,7 @@ def test_reply_preserves_auth_failure_when_hold_cannot_be_saved(tmp_path):
         with pytest.raises(mcs_contract.SessionExpired):
             job_ops.run_reply_jobs(ExpiredAdapter(), db, result, time.monotonic() + 180,
                                    semantic=True, ack_exclusions=set())
-        assert hold.has_unstored(db.db, 1)
+        assert semantic_intake_unstored.has_unstored(db.db, 1)
         assert result['incomplete'] == [1]
     finally:
         db.close()
@@ -262,7 +264,7 @@ def test_history_paths_propagate_auth_failure_with_hold_write_failure(tmp_path, 
                 job_ops.run_history_jobs(adapter, db, result, time.monotonic() + 180, semantic=True)
             else:
                 job_ops.run_reconcile_jobs(adapter, db, result, time.monotonic() + 180, semantic=True)
-        assert hold.has_unstored(db.db, 1)
+        assert semantic_intake_unstored.has_unstored(db.db, 1)
         assert result['incomplete'] == [1]
     finally:
         db.close()
@@ -285,7 +287,7 @@ def test_full_database_before_hold_is_reported_and_other_patient_continues(tmp_p
         collection_stages.stage_unread(adapter, db, result, time.monotonic() + 180,
                                        db.begin_run(None), mark_read=True, semantic=True,
                                        ack_exclusions=excluded)
-        assert hold.has_unstored(db.db, 1)
+        assert semantic_intake_unstored.has_unstored(db.db, 1)
         assert result['incomplete'] == [1] and adapter.marks == [2]
         assert not db.db.execute('SELECT 1 FROM messages WHERE message_id=3').fetchone()
         assert db.db.execute('SELECT 1 FROM messages WHERE message_id=20').fetchone()
@@ -334,7 +336,7 @@ def test_unstored_missing_patient_stays_visible_in_health(tmp_path, monkeypatch)
     db = _seeded(tmp_path)
     try:
         monkeypatch.setattr(health_report, 'HEALTH_FILE', str(tmp_path / 'health.json'))
-        hold.record_unstored(db, 999)
+        semantic_intake_unstored.record_unstored(db, 999)
         assert not db.db.execute('SELECT 1 FROM patients WHERE project_id=999').fetchone()
         health = health_report.build_health(db.db, {'errors': [], 'incomplete': [], 'notify': {}}, 'ok')
         assert health['semantic_intake_unstored'] == 'present'
@@ -357,7 +359,7 @@ def test_unstored_missing_patient_wakes_reprocess_and_prevents_complete(tmp_path
             if progress['status'] == 'waiting':
                 break
         assert progress['status'] == 'waiting'
-        hold.record_unstored(db, 999)
+        semantic_intake_unstored.record_unstored(db, 999)
         for _ in range(15):
             progress = semantic_drain.reprocess_step(db, cfg)
             assert progress['complete'] is False
@@ -374,20 +376,20 @@ def test_unstored_missing_patient_wakes_reprocess_and_prevents_complete(tmp_path
 def test_repeated_unstored_for_same_patient_changes_generation_without_more_markers(tmp_path):
     db = _seeded(tmp_path)
     try:
-        hold.record_unstored(db, 1)
-        first = hold.unstored_epoch(db.db)
-        hold.record_unstored(db, 1)
-        assert hold.unstored_epoch(db.db) == first + 1
+        semantic_intake_unstored.record_unstored(db, 1)
+        first = semantic_intake_unstored.unstored_epoch(db.db)
+        semantic_intake_unstored.record_unstored(db, 1)
+        assert semantic_intake_unstored.unstored_epoch(db.db) == first + 1
         assert db.db.execute('SELECT count(*) FROM fetch_jobs WHERE kind=? AND project_id=1',
-                             (hold.UNSTORED_KIND,)).fetchone()[0] == 1
+                             (semantic_intake_unstored.UNSTORED_KIND,)).fetchone()[0] == 1
         assert db.db.execute('SELECT attempts FROM fetch_jobs WHERE kind=? AND project_id=1',
-                             (hold.UNSTORED_KIND,)).fetchone()[0] == 2
+                             (semantic_intake_unstored.UNSTORED_KIND,)).fetchone()[0] == 2
         with db.db:
             db.db.execute('UPDATE fetch_jobs SET attempts=? WHERE kind=?',
-                          (2**63 - 1, hold.UNSTORED_EPOCH_KIND))
+                          (2**63 - 1, semantic_intake_unstored.UNSTORED_EPOCH_KIND))
         with pytest.raises(sqlite3.DatabaseError, match='epoch_unverified'):
-            hold.record_unstored(db, 1)
-        assert hold.unstored_epoch(db.db) == 2**63 - 1
+            semantic_intake_unstored.record_unstored(db, 1)
+        assert semantic_intake_unstored.unstored_epoch(db.db) == 2**63 - 1
     finally:
         db.close()
 
@@ -399,9 +401,9 @@ def test_unstored_rejects_trigger_without_side_effects(tmp_path):
         db.db.execute("CREATE TRIGGER synthetic_side_effect AFTER INSERT ON fetch_jobs "
                       "BEGIN UPDATE patients SET fetch_reason='changed' WHERE project_id=2; END")
         with pytest.raises(sqlite3.DatabaseError, match='diagnostic_unverified'):
-            hold.record_unstored(db, 1)
+            semantic_intake_unstored.record_unstored(db, 1)
         assert db.db.execute('SELECT fetch_reason FROM patients WHERE project_id=2').fetchone()[0] is None
-        assert not hold.has_unstored(db.db, 1)
+        assert not semantic_intake_unstored.has_unstored(db.db, 1)
     finally:
         db.close()
 
@@ -411,7 +413,7 @@ def test_unstored_without_unique_index_fails_closed():
     try:
         db.execute('CREATE TABLE fetch_jobs(kind TEXT, project_id INTEGER, message_id INTEGER)')
         with pytest.raises(sqlite3.DatabaseError, match='index_unverified'):
-            hold.has_unstored(db, 1)
+            semantic_intake_unstored.has_unstored(db, 1)
     finally:
         db.close()
 
@@ -420,7 +422,7 @@ def test_unstored_without_unique_index_fails_closed():
 def test_relogin_replay_does_not_hide_unstored_failure(monkeypatch, path):
     result = _result()
     ledger = SimpleNamespace(db=SimpleNamespace(in_transaction=False))
-    monkeypatch.setattr(collection_stages, 'attempt_relogin', lambda *a: 'ok')
+    monkeypatch.setattr(session_recovery, 'attempt_relogin', lambda *a: 'ok')
     calls = []
 
     def stage():
@@ -432,7 +434,7 @@ def test_relogin_replay_does_not_hide_unstored_failure(monkeypatch, path):
             raise mcs_contract.SessionExpired('synthetic')
         return mcs_contract.UnreadSnapshot(int(time.time()), [_unread_patient(1)])
 
-    collection_stages.with_relogin(object(), ledger, result, path, stage)
+    session_recovery.with_relogin(object(), ledger, result, path, stage)
     assert len(calls) == 2
     assert result['incomplete'] == [1]
     assert 'project 1: semantic_intake_diagnostic_unpersisted' in result['errors']
@@ -484,7 +486,7 @@ def test_initial_import_records_full_and_obeys_auth_failure(tmp_path, monkeypatc
     assert adapter.fetches == ([11] if expired else [11, 12])
     assert adapter.logins == (1 if expired else 0)
     with sqlite3.connect(str(tmp_path / 'ledger.db')) as db:
-        assert hold.has_unstored(db, 11)
+        assert semantic_intake_unstored.has_unstored(db, 11)
         assert db.execute('SELECT history_page FROM patients WHERE project_id=11').fetchone()[0] == 1
         assert not db.execute('SELECT 1 FROM messages WHERE message_id=110').fetchone()
         assert bool(db.execute('SELECT 1 FROM messages WHERE message_id=120').fetchone()) is not expired
@@ -499,7 +501,7 @@ def test_health_watch_does_not_promise_refetch_for_unstored_or_unknown(tmp_path,
     report = health_watch.classify_health(str(path), now=1000, deadline_s=900)
     assert report['status'] == ('failed' if overall == 'failed' else 'degraded')
     assert 'collection_incomplete' in report['state_reasons']
-    rows = ' '.join(health_watch._reason_rows(report, report['state_reasons']))
+    rows = ' '.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert '再取得できない場合があります' in rows
     assert '次回以降に再取得されます' not in rows
 
@@ -510,7 +512,7 @@ def test_health_watch_keeps_normal_incomplete_guidance(tmp_path):
                                 'state_reasons': ['collection_incomplete'],
                                 'semantic_intake_unstored': 'none_observed'}))
     report = health_watch.classify_health(str(path), now=1000, deadline_s=900)
-    rows = ' '.join(health_watch._reason_rows(report, report['state_reasons']))
+    rows = ' '.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert '次回以降に再取得されます' in rows
     assert '再取得できない場合があります' not in rows
 

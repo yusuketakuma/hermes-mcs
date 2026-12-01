@@ -204,8 +204,8 @@ def test_digest_sealed_intent_not_merged(led):
                           "signal_keys": ["sig-x"], "text": "1件"})
     _dispatch(led, ev)                        # sealed
     # a new digest member must NOT fold into the sealed intent
-    import mcs_signals
-    added, merged = mcs_signals._digest_add(
+    import signal_notices
+    added, merged = signal_notices._digest_add(
         led, "sig-y", NOW, {"notify_cooldown_d": 0.0}, 24)
     assert added == 1 and not merged
     rows = led.db.execute(

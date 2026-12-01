@@ -10,7 +10,7 @@ import pytest
 
 import attachment_ocr as ocr
 import attachment_ocr_ack as ack
-import health_report
+import ocr_health
 import health_watch
 import ocr_failure_ack as operator
 from common_testkit import make_ledger
@@ -290,7 +290,7 @@ def test_waiting_writer_lock_is_not_bypassed(case):
 def test_live_health_keeps_gap_failed_but_only_repeated_ocr_alert_is_held(case):
     operator.apply(case.root, request(case))
     _status(case.data, **observed(case))
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['state'] == 'failed' and report['alert_required'] is False
     assert report['source_coverage'] == 'unrecovered' and report['pending_failed'] == 1
     _health(case.root, overall='degraded', reasons=['attachment_ocr_processing_failed'])
@@ -308,7 +308,7 @@ def test_live_health_keeps_gap_failed_but_only_repeated_ocr_alert_is_held(case):
 def test_acked_gap_cannot_hide_new_errors_or_unverified_observations(case, updates):
     operator.apply(case.root, request(case))
     _status(case.data, **{**observed(case), **updates})
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report.get('alert_required') is not False
     assert report['state'] not in ('ok', 'disabled')
 
@@ -317,7 +317,7 @@ def test_live_source_change_invalidates_even_fresh_ack_status(case):
     operator.apply(case.root, request(case))
     _status(case.data, **observed(case))
     case.ledger.save_messages([_message(1, body='完全合成の改訂本文。')])
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['state'] == 'unknown' and report['reason'] == 'attachment_ocr_ack_reconfirm_required'
     assert report.get('alert_required') is not False
 
@@ -378,7 +378,7 @@ def test_partial_cohort_and_expired_read_budget_never_prove_complete_ack(case):
     counts = observed(case)
     assert counts['queue_status'] == 'partial' and counts['pending_failed'] == 1
     _status(case.data, **counts)
-    assert health_report.attachment_ocr_health(str(case.data), CFG, 1000).get('alert_required') is not False
+    assert ocr_health.attachment_ocr_health(str(case.data), CFG, 1000).get('alert_required') is not False
     case.db.execute('BEGIN')
     try:
         limited = ack.failure_counts(case.db, deadline=0)
@@ -500,7 +500,7 @@ def test_duplicate_status_key_cannot_hide_current_failure(case, first, last):
     path = _status(case.data, **observed(case))
     raw = path.read_text().replace('"failed": 0', '"failed": '+str(first))
     path.write_text(raw[:-1] + ',"failed":'+str(last)+'}')
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['state'] == 'unknown' and report['reason'] == 'attachment_ocr_status_corrupt'
     assert report.get('alert_required') is not False
 
@@ -522,8 +522,8 @@ def test_deadline_crossed_by_last_ack_is_not_a_complete_or_suppressible_observat
     case.db.rollback()
     assert counts['queue_status'] == 'partial'
     clock.now = 0
-    monkeypatch.setattr(health_report, 'time', fake_time)
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    monkeypatch.setattr(ocr_health, 'time', fake_time)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['state'] == 'unknown' and report.get('alert_required') is not False
 
 
@@ -532,7 +532,7 @@ def test_restore_or_update_fence_blocks_health_suppression(case, marker):
     operator.apply(case.root, request(case))
     _status(case.data, **observed(case))
     (case.data / marker).write_text('{}')
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['state'] == 'unknown' and report.get('alert_required') is not False
 
 
@@ -588,7 +588,7 @@ def test_ack_stops_old_unsent_alert_and_preserves_unknown_delivery(case, outcome
 def test_acknowledged_failure_is_not_realerted_as_a_failure_during_new_work(case, waiting, expected):
     operator.apply(case.root, request(case))
     _status(case.data, **{**observed(case), **waiting})
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report["state"] == "deferred" and report["reason"] == expected
     assert report["source_coverage"] == "unrecovered"
     assert report["pending_failed"] == report["acknowledged_exhausted"] == 1
@@ -605,7 +605,7 @@ def test_new_failure_during_deferred_work_is_not_hidden_by_old_ack(case):
     case.ledger.artifact_add(ocr.KIND, json.dumps(case.doc), project_id=1, message_id=1,
                             meta={"attachment_id": 1})
     _status(case.data, **{**observed(case), "local_deferred": 1})
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report["state"] == "failed"
     assert report["reason"] == "attachment_ocr_processing_failed"
     assert report["unacknowledged_pending_failed"] == 1
@@ -617,7 +617,7 @@ def test_deferred_work_rechecks_ack_receipt_before_ignoring_historical_failures(
     _status(case.data, **{**observed(case), "local_deferred": 1})
     with case.db:
         case.db.execute("DELETE FROM command_receipts WHERE command_id=?", (receipt["command_id"],))
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report["state"] == "unknown"
     assert report["reason"] == "attachment_ocr_ack_reconfirm_required"
     assert report.get("alert_required") is not False
@@ -627,7 +627,7 @@ def test_deferred_work_rechecks_ack_receipt_before_ignoring_historical_failures(
 def test_active_failure_is_not_hidden_by_current_ack_proof(case, active):
     operator.apply(case.root, request(case))
     _status(case.data, **{**observed(case), "local_deferred": 1, **active})
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report["state"] == "failed"
     assert report["reason"] == "attachment_ocr_processing_failed"
     assert report.get("alert_required") is not False
@@ -670,13 +670,13 @@ def test_reboot_renumbering_the_device_keeps_the_ack_but_a_new_inode_voids_it(ca
     database = case.data / 'ledger.db'
     _restat(monkeypatch, database, lambda info: {'st_dev': info.st_dev + 1})
     assert observed(case)['acknowledged_exhausted'] == 1
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['reason'] == 'attachment_ocr_acknowledged_gap' and report['alert_required'] is False
     _restat(monkeypatch, database, lambda info: {'st_dev': info.st_dev + 1, 'st_ino': info.st_ino + 1})
     voided = observed(case)
     assert voided['acknowledged_exhausted'] == 0
     assert voided['superseded_acknowledgements'] == 1
-    report = health_report.attachment_ocr_health(str(case.data), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['reason'] == 'attachment_ocr_ack_reconfirm_required'
     operator.apply(case.root, request(case))       # an old acknowledgement is redone, never revived
     redone = observed(case)

@@ -48,7 +48,7 @@
 | `mcs/semantic/semantic_assembly.py` | fact・根拠・依頼属性・進捗の組立て | 入力のコピーと返値を所有し、DB・推論・時刻・保存状態を持たない。`semantic_extraction`がlive/cache/repairの実行と借用connectionの読取を所有 |
 | `mcs/notify/` | 対象選定、spec/part計画、描画、送信許可、journal照合、receipt | `notify_parts`がpart計画、`notify_scope`がscope、`notify_spool`が保存先と公開、`notify_sender`がDBを持たないCLI送信を所有。`notify_actions`と`notify_transport`が同一transactionの適用/配送事実を確定し、公開はcommit後に行う |
 | `mcs/stamps/` | `stamp_contract`は種別・設定・集計検証、`stamp_read`は押下者の読取、`stamp_format`は表示、`stamp_write`は人承認操作 | 読取は同一connectionを借用する。承認と待ち行列はreceiptと同一TX、送信はcommit後のrun lock内。`MCSAdapter`が通信を所有し、DB復元で巻き戻さない試行記録で二重送信を防ぐ |
-| `mcs/homecare/` | MCS 訪問薬剤管理。現時点では利用を推奨していない。`core/` は職種に共通の機能（`homecare_store` の専用DB `homecare.db`・モジュール別の番号付き前進専用migration・監査・transaction、`homecare_modules` のモジュール宣言と登録、`homecare_records` の職員と資格・患者台帳、`homecare_team` のケアチーム、`homecare_links` のMCS患者との人が確定する1対1の対応付け、`homecare_api` のJSON経路）。`pharmacy/` などの職種別モジュールは資格・役割・表・画面を宣言し、`homecare_catalog` が出荷するモジュールの固定一覧を持つ | モジュールはコアだけをimportし、モジュール同士・コアからモジュールへのimportはしない（`homecare_catalog`だけが両者をつなぐ）。表と種類のコードはモジュール名で始める。ledgerと別のDBで、MCSの原本・スナップショットへ書き込まない。更新は版の一致が必要で、対応付けと監査は追記のみ。画面の配信と書込みの検証は`mcs_local_chat`が所有 |
+| `mcs/homecare/` | MCS 訪問薬剤管理。現時点では利用を推奨していない。`core/` は職種に共通の機能（`homecare_store` の専用DB `homecare.db`・モジュール別の番号付き前進専用migration・監査・transaction、`homecare_modules` のモジュール宣言と登録、`homecare_records` の職員と資格・患者台帳、`homecare_team` のケアチーム、`homecare_links` のMCS患者との人が確定する1対1の対応付け、`homecare_api` のJSON経路）。`pharmacy/` などの職種別モジュールは資格・役割・表・画面を宣言し、`homecare_catalog` が出荷するモジュールの固定一覧を持つ | モジュールはコアだけをimportし、モジュール同士・コアからモジュールへのimportはしない（`homecare_catalog`だけが両者をつなぐ）。表と種類のコードはモジュール名で始める。ledgerと別のDBで、MCSの原本・スナップショットへ書き込まない。更新は版の一致が必要で、対応付けと監査は追記のみ。画面の配信・認証・振り分けは`mcs_local_chat`、在宅記録APIと職員セッションは`local_chat_homecare`、依頼操作は`local_chat_requests`、スタンプ操作は`local_chat_stamps`が所有 |
 | `mcs/views/` | snapshot読取・scope/projection・統計/詳細/CLI | `registered_data`は登録情報、`clinical_display`は臨床値、`stats_contract`は集計範囲/結果形式、`message_metadata`はメンション・固定表示。保存済み観測の検証は`core/ledger/message_observations`。呼出元のDBを再openしない |
 | `mcs/signals/` | 原文と抽出に基づく候補評価・根拠 | 候補artifact/通知状態の更新を持つ。表示や単なる未記録と臨床判断を混同しない |
 | `mcs/export/` | C1 schema・レコード選択、`export_contract`の承認/envelope/receipt検証、`export_delivery`のjournal/配送/撤回/health | 純粋な検証と専用保存先への配送を区別。`ext_contract`は操作CLI・参照受信入口に限定。viewは呼出元の同一snapshotを借用し、搬出処理のために再openしない |
@@ -77,6 +77,8 @@
 | `mcs/ops/diagnostics/` | 添付・クラウド・環境・実行状態の読取り診断 |
 | `mcs/ops/commands/` | 操作・依頼・失敗ジョブのCLIと共通契約 |
 | `mcs/ops/services/` | 常駐処理の構成と照合・適用 |
+| `mcs/ops/local_chat/` | ローカルチャットの機能別処理（在宅記録APIと職員セッション、依頼操作、スタンプ操作）。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
+| `mcs/ops/sdc/` | 状態監視（CSDC）の操作CLI・診断・在庫・テレメトリ・初期設定の取り込み。launchd・子プロセスがパスで起動する`sdc_tick`・`sdc_keychain`・`sdc_restart_credential`・`sdc_restart_transport`と、更新の所有者ファイル一覧にある`sdc_support_signatures`は直下に残す |
 | `mcs/medications/drug_info.py` | 公開医薬品情報の照会 |
 
 `settings_migration_reconcile.py`は旧ランチャーの固定入口として直下に残します。`release_auto_bridge.py`は従来のmodule起動入口と復旧用ファイル一覧の固定配置として直下に残します。`status_fields.json`は固定CLIとの隣接読取りを維持します。CSDC専用コードの配置は専任担当の所有範囲を保ちます。

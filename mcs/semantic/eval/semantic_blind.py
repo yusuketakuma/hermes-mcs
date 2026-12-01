@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 import _mcs_path  # noqa: F401
 import semantic_store
 
-from semantic_evaluation import EvaluationError, evaluation_object, evaluation_id, load_jsonl
+from semantic_evaluation import load_jsonl
+from semantic_evaluation_records import EvaluationError, evaluation_object, evaluation_id
 from mcs_util import canonical, payload_hash
 
 METHODS = ("baseline", "assisted", "audited")
@@ -319,7 +320,7 @@ def unblind(worksheets: list[dict], keys: list[dict]) -> list[dict]:
 
 def merge_labels(records, worksheets, keys, method, manifest):
     """Attach explicit labels only to the exact reviewed candidate text."""
-    from semantic_evaluation import validate_manifest, validate_records
+    from semantic_evaluation_records import validate_manifest, validate_records
     if method not in METHODS:
         raise EvaluationError("method_invalid")
     reviewed = unblind(worksheets, keys)

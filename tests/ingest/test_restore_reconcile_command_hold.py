@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import uuid
 
-import job_ops
+import command_drain
 import notify_recovery
 import notify_spool
 from adapters.common import envelopes, journal
@@ -33,11 +33,11 @@ def test_no_journal_started_approval_stays_queued_until_the_reconcile_clears_the
     _command(delivered, "no_journal_started", 3, result="mark_delivered")
     ledger = Ledger(str(tmp_path / "synthetic.db"))
     try:
-        job_ops.drain_commands(ledger, {"errors": []}, str(commands))
+        command_drain.drain_commands(ledger, {"errors": []}, str(commands))
         # a proof the journal cannot refute is not held by the marker
         assert held.exists() and not other.exists() and not delivered.exists()
         notify_spool.clear_restore_pending(str(tmp_path))
-        job_ops.drain_commands(ledger, {"errors": []}, str(commands))
+        command_drain.drain_commands(ledger, {"errors": []}, str(commands))
         assert not held.exists()
     finally:
         ledger.close()
@@ -78,13 +78,13 @@ def test_held_never_started_approval_stays_unresolved_until_reconcile_clears(
 
     notify_spool.mark_restored(root, by="mcs_update", now=1.0)
     result = {"errors": []}
-    job_ops.drain_commands(led, result, str(cmd_dir))
+    command_drain.drain_commands(led, result, str(cmd_dir))
     assert held.exists() and result.get("ops_commands", 0) == 0
     assert led.db.execute(part_sql, part_args).fetchone()["state"] == "pending"
 
     notify_spool.clear_restore_pending(root)
     result = {"errors": []}
-    job_ops.drain_commands(led, result, str(cmd_dir))
+    command_drain.drain_commands(led, result, str(cmd_dir))
     assert not held.exists() and result.get("ops_commands") == 1
     row = led.db.execute(part_sql, part_args).fetchone()
     assert (row["state"], row["attempt_id"]) == ("not_sent", aid)

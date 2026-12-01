@@ -9,6 +9,7 @@ import safe_io
 
 import collection_diagnostics
 import health_watch
+import health_alert_text
 
 
 def _tick(home, now, overall="degraded", reasons=("stage_errors",), at=None,
@@ -114,7 +115,7 @@ def test_an_unsaved_streak_does_not_silently_suppress(tmp_path, monkeypatch):
 def test_alert_text_states_the_observed_count_and_elapsed_time(tmp_path):
     _tick(tmp_path, 1000)
     _tick(tmp_path, 1600)
-    lines = health_watch._alert_lines(_tick(tmp_path, 2200))
+    lines = health_alert_text._alert_lines(_tick(tmp_path, 2200))
     assert any(line.startswith("継続: 監視理由ごとの連続観測は最大3回（該当理由の初回 ") and "約20分継続" in line
                for line in lines)
     assert not any("30分" in line for line in lines)

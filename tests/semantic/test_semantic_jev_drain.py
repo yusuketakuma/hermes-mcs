@@ -468,7 +468,7 @@ def test_a_start_window_closing_during_the_gates_leaves_the_job_unserved(tmp_pat
 
 def test_a_qc_larger_than_one_window_completes_over_several_days(tmp_path, monkeypatch):
     from extract_testkit import _hash, _v2_artifact
-    from health_report import jev_block_reason
+    from backlog_health import jev_block_reason
     db = _ledger(tmp_path)
     try:
         db.save_messages([_message(1)])
@@ -515,7 +515,7 @@ def test_a_qc_larger_than_one_window_completes_over_several_days(tmp_path, monke
 @pytest.mark.parametrize("later_error", [False, True])
 def test_replacing_the_only_legacy_qc_preserves_the_original_recovery_order(tmp_path, later_error):
     from extract_testkit import _hash, _v2_artifact
-    from health_report import jev_block_reason
+    from backlog_health import jev_block_reason
 
     with contextlib.closing(_ledger(tmp_path)) as db:
         db.save_messages([_message(1)])

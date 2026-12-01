@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: F401,E402
 import semantic_evaluation as evaluation  # noqa: E402
+import semantic_evaluation_records  # noqa: E402
 import semantic_facts as facts  # noqa: E402
 from mcs_queries import current_extract_pred, json_object_or_null  # noqa: E402
 from mcs_util import loads_dict  # noqa: E402
@@ -300,15 +301,15 @@ def capacity_report(days):
         if not isinstance(day, dict) or set(day) != {"day", "llm_s", "job_llm_s", "slot_busy"}:
             raise ValueError("capacity_fields_invalid")
         dates.append(date.fromisoformat(day["day"]))
-        totals.append(evaluation.nonnegative_number(day["llm_s"], "daily_llm_s"))
+        totals.append(semantic_evaluation_records.nonnegative_number(day["llm_s"], "daily_llm_s"))
         if not isinstance(day["job_llm_s"], list):
             raise ValueError("capacity_jobs_invalid")
-        day_jobs = [evaluation.nonnegative_number(value, "job_llm_s")
+        day_jobs = [semantic_evaluation_records.nonnegative_number(value, "job_llm_s")
                     for value in day["job_llm_s"]]
         jobs_complete = jobs_complete and math.isclose(
             sum(day_jobs), totals[-1], rel_tol=0, abs_tol=1e-9)
         jobs.extend(day_jobs)
-        skips.append(evaluation.nonnegative_number(day["slot_busy"], "slot_busy", integer=True))
+        skips.append(semantic_evaluation_records.nonnegative_number(day["slot_busy"], "slot_busy", integer=True))
     if len(set(dates)) != len(dates) or dates != sorted(dates):
         raise ValueError("capacity_dates_invalid")
     complete = len(dates) == 14 and dates[-1] - dates[0] == timedelta(days=13)
@@ -325,7 +326,7 @@ def capacity_report(days):
 
 def evaluate(corpus, criteria):
     """Report actual canonical compatibility and synthetic quality without promotion."""
-    criteria = evaluation.validate_criteria(criteria)
+    criteria = semantic_evaluation_records.validate_criteria(criteria)
     if criteria["min_human_labels"] < 200:
         raise ValueError("human_gate_must_remain_at_least_200")
     if not isinstance(corpus, dict) or set(corpus) != {
@@ -431,7 +432,7 @@ def main(argv=None):
         print(json.dumps(report, ensure_ascii=False, allow_nan=False))
         return 0
     except (OSError, ValueError, TypeError, KeyError, RecursionError, facts.ContractError,
-            evaluation.EvaluationError) as error:
+            semantic_evaluation_records.EvaluationError) as error:
         print(json.dumps({"error": type(error).__name__}))
         return 1
 

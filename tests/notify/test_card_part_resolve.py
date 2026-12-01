@@ -113,7 +113,7 @@ def test_part_resolution_does_not_release_independent_holds(led, blocked):
 
 def test_command_intake_and_operator_receipt_scope(led, monkeypatch):
     from pathlib import Path
-    import job_ops
+    import command_drain
     import mcs_util
     import mcs_view
     req = prepare(led)
@@ -123,7 +123,7 @@ def test_command_intake_and_operator_receipt_scope(led, monkeypatch):
     command = command_dir / "synthetic-resolution.json"
     command.write_text(json.dumps(req))
     result = {"errors": []}
-    job_ops.drain_commands(led, result, str(command_dir))
+    command_drain.drain_commands(led, result, str(command_dir))
     assert not command.exists() and result["ops_commands"] == 1
     assert result["errors"] == []
     receipt = json.loads(led.db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
@@ -185,7 +185,7 @@ def test_lineworks_part_evidence_limit_matches_proof(led, proof):
 
 def test_settlement_rejection_rolls_back_partial_changes_and_consumes_command(led, monkeypatch):
     from pathlib import Path
-    import job_ops
+    import command_drain
     import mcs_util
     req = prepare(led)
     before = [tuple(row) for row in led.db.execute("SELECT * FROM notification_render_parts")]
@@ -204,7 +204,7 @@ def test_settlement_rejection_rolls_back_partial_changes_and_consumes_command(le
     command = command_dir / "synthetic-resolution.json"
     command.write_text(json.dumps(req))
     result = {"errors": []}
-    job_ops.drain_commands(led, result, str(command_dir))
+    command_drain.drain_commands(led, result, str(command_dir))
     assert not command.exists()
     assert result["errors"] == ["cmd_invalid: part_settle_rejected"]
     receipt = notify_recovery.apply_card_part_resolve(led, req, CFG, NOW + 2)

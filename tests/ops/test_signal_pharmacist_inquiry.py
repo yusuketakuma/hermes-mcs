@@ -5,6 +5,7 @@ import pytest
 
 from common_testkit import ledger_fixture
 import mcs_signals
+import signal_detectors
 from ops_testkit import DAY, NOW, _msg
 import signal_policy
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -26,7 +27,7 @@ def _inquiry(db, mid, *, pid=1, to="主治医", action="処方変更の提案", 
 
 
 def _run(db, cfg=CFG):
-    return list(mcs_signals._pharmacist_inquiry(db, NOW, signal_policy.resolved_thresholds(db), cfg))
+    return list(signal_detectors._pharmacist_inquiry(db, NOW, signal_policy.resolved_thresholds(db), cfg))
 
 
 def test_own_inquiry_without_reply_is_a_candidate(store):
@@ -103,7 +104,7 @@ def test_non_medication_requests_are_not_inquiries(store, kwargs):
     ("ゴウセイカプセルセットを中止", "ゴウセイ", True),            # its head name with the form
 ])
 def test_names_medicine_accepts_known_dosage_forms(text, name, named):
-    assert mcs_signals._names_medicine(text, name) is named
+    assert signal_detectors._names_medicine(text, name) is named
 
 
 def _sender(db, mid, sender_id):
@@ -148,7 +149,7 @@ def test_needs_own_organization_config(store):
 def test_own_inquiry_is_not_also_a_visibility_signal(store):
     _inquiry(store.db, 1)
     _inquiry(store.db, 2, pid=2, org="合成訪看")
-    found = mcs_signals._rx_request_visibility(store.db, NOW, signal_policy.resolved_thresholds(store.db), CFG)
+    found = signal_detectors._rx_request_visibility(store.db, NOW, signal_policy.resolved_thresholds(store.db), CFG)
     assert [sig["evidence"]["message_ids"] for _, sig in found] == [[2]]
 
 

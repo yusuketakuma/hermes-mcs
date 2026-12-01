@@ -239,8 +239,9 @@ def job_matches(ledger, token: JobToken) -> bool:
         return False
     if token.kind == 'semantic':
         import semantic_intake_hold
+        import semantic_intake_unstored
         semantic_intake_hold.validate_indexes(ledger.db)
-        semantic_intake_hold._unstored_unique_index(ledger.db)
+        semantic_intake_unstored.unstored_unique_index(ledger.db)
     row = ledger.db.execute(
         "SELECT job_id,kind,project_id,message_id,state,attempts,payload, "
         "CASE WHEN kind='semantic' AND EXISTS (SELECT 1 FROM main.artifacts "
@@ -312,8 +313,9 @@ def transition_tx(ledger, token: JobToken, action: str,
         return False
     if token.kind == 'semantic':
         import semantic_intake_hold
+        import semantic_intake_unstored
         semantic_intake_hold.validate_indexes(ledger.db)
-        semantic_intake_hold._unstored_unique_index(ledger.db)
+        semantic_intake_unstored.unstored_unique_index(ledger.db)
     now = time.time()
     args = _where_args(token)
     if action == "done":

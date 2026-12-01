@@ -6,6 +6,7 @@ import time
 import pytest
 
 import collection_stages
+import session_recovery
 import ledger
 import mcs_contract
 from ingest_testkit import _ledger, _message, _unread_patient
@@ -176,7 +177,7 @@ def test_relogin_keeps_exclusion_after_successful_replay_without_result_field(tm
     excluded, result = set(), _result()
     try:
         run_id = db.begin_run(None)
-        collection_stages.with_relogin(
+        session_recovery.with_relogin(
             adapter, db, result, 'unread', collection_stages.stage_unread,
             adapter, db, result, time.monotonic() + 180, run_id,
             mark_read=True, semantic=True, ack_exclusions=excluded)

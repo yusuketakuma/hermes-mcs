@@ -905,13 +905,14 @@ def _message_ready(ledger, row, cfg, policy, *, deadline, attachment_mode, mater
 
 def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode, material):
     import semantic_intake_hold
+    import semantic_intake_unstored
     import semantic_policy
     import semantic_store
     db, pid, mid = ledger.db, row['project_id'], row['message_id']
     if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline:
         return False
     root = row['parent_id'] or mid
-    if semantic_intake_hold.has_held_root(db, pid, root) or semantic_intake_hold.has_unstored_root(db, pid, root):
+    if semantic_intake_hold.has_held_root(db, pid, root) or semantic_intake_unstored.has_unstored_root(db, pid, root):
         return False
     empty = row['body_state'] == 'deleted' or row['body_state'] == 'full' and row['body_text'] == ''
     # Nonempty summary-enabled members carry their own bound audit proof below;
@@ -982,13 +983,14 @@ def _ocr_parent_ready(db, row, *, deadline):
     hold. The parent's own chat extraction state never gates the page; its
     clinical extraction readiness is judged by the source itself."""
     import semantic_intake_hold
+    import semantic_intake_unstored
     if (row is None or row['body_state'] == 'deleted'
             or row['fetch_reason'] in ('forbidden', 'permission_denied', 'access_revoked')
             or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline):
         return False
     root = row['parent_id'] or row['message_id']
     return not (semantic_intake_hold.has_held_root(db, row['project_id'], root)
-                or semantic_intake_hold.has_unstored_root(db, row['project_id'], root))
+                or semantic_intake_unstored.has_unstored_root(db, row['project_id'], root))
 
 
 def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
@@ -1042,7 +1044,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
 def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_dependency_repair=False, observed_out=None, source_keys=None):
     """Require current post-level evidence before any context lane runs."""
     import extract_llm
-    import semantic_intake_hold
+    import semantic_intake_unstored
     import semantic_policy
     from mcs_queries import paused
 
@@ -1073,7 +1075,7 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
                 or (material and snapshot["attachment_coverage"]["mode"] == "invalid"
                     or not material and not snapshot["attachment_coverage"]["complete"])
                 or not (snapshot["dependencies"]["complete"] or repairable)
-                or source_keys is None and semantic_intake_hold.has_unstored(db, pid)
+                or source_keys is None and semantic_intake_unstored.has_unstored(db, pid)
                 or source_keys is None and complete is not None and not complete(pid)
                 or not material and not _cloud_extraction_ready(db, pid, cfg, deadline=deadline)):
             return False

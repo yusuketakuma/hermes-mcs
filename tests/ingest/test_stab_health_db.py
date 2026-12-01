@@ -4,7 +4,7 @@ backup deadline skips and the change-gated snapshot. Temp ledger,
 temp health file and stubs only."""
 import llm_availability
 import health_report
-import health_watch
+import health_alert_text
 import json
 import time
 
@@ -13,6 +13,7 @@ import pytest
 import local_backup
 import maintenance
 import run_check
+from run_check_stage_testkit import _patch_run_check
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ingest_testkit import _ledger, _message
 
@@ -177,7 +178,7 @@ def test_a_stale_daily_backup_degrades_health_whatever_the_cause(
     assert ("backup_local_overdue" in health["state_reasons"]) is alerted
     if alerted:
         assert health["overall"] == "degraded"
-        rows = health_watch._reason_rows(health, ["backup_local_overdue"])
+        rows = health_alert_text._reason_rows(health, ["backup_local_overdue"])
         assert rows[0].startswith("・日次ローカルバックアップが2日以上更新されていません")
         assert "mcs_local_backup.py list --verify" in rows[1]
     # a deadline skip already reports the stale copy under its own reason
@@ -258,7 +259,7 @@ def test_snapshot_failure_leaves_health_time_and_preserves_prior_publication(
         health_path.write_text(json.dumps({"at": 100, "unread_at": 100,
                                           "semantic_jobs": {"pending": 999}}))
         monkeypatch.setattr(health_report, "HEALTH_FILE", str(health_path))
-        monkeypatch.setattr(run_check, "DB", source)
+        _patch_run_check(monkeypatch, "DB", source)
         monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", 540.0)
         monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
         monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)

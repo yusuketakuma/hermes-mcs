@@ -205,8 +205,8 @@ class LedgerCaptureMixin:
             self.db.execute('UPDATE patients SET project_id=project_id WHERE 0')
             previous = self.db.execute("SELECT fetch_reason,project_type,karte_id,is_archived,fetch_state,patient_name FROM patients WHERE project_id=?", (p.project_id,)).fetchone()
             first = previous is None
-            import semantic_intake_hold
-            unstored = semantic_intake_hold.has_unstored(self.db, p.project_id)
+            import semantic_intake_unstored
+            unstored = semantic_intake_unstored.has_unstored(self.db, p.project_id)
             fetch_state = ('forbidden' if unstored and (p.fetch_state == 'forbidden'
                            or previous is not None and previous[4] == 'forbidden')
                            else 'incomplete' if unstored else p.fetch_state)

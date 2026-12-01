@@ -10,6 +10,7 @@ import pytest
 import collection_diagnostics as diagnostics
 import health_report
 import health_watch
+import health_alert_text
 
 
 @pytest.fixture
@@ -178,12 +179,12 @@ def test_monitor_uses_counts_but_keeps_stale_reasons_unknown(tmp_path, db):
               'collection_diagnostics': block}
     path.write_text(json.dumps(health))
     report = health_watch.classify_health(str(path), 3710, 600)
-    lines = '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
+    lines = '\n'.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert '時間切れ1件' in lines and '親本文未取得1件' in lines and '最長1.0時間' in lines
     assert 'SYNTHETIC-SECRET' not in json.dumps(report)
     stale = health_watch.classify_health(str(path), 5000, 600)
     assert stale['state_reasons'] is None
-    assert '時間切れ1件' not in '\n'.join(health_watch._reason_rows(stale, None))
+    assert '時間切れ1件' not in '\n'.join(health_alert_text._reason_rows(stale, None))
 
 
 # Every producer shape found in collection_stages / job_ops / init_data / run_check.

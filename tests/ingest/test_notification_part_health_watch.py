@@ -5,6 +5,7 @@ import pytest
 
 import collection_diagnostics
 import health_watch
+import health_alert_text
 
 
 def _tick(home, now, reasons, *, overall="degraded", parts=None):
@@ -71,7 +72,7 @@ def test_explicit_unknown_parts_never_become_zero_or_healthy(tmp_path, overall):
     # an unmeasurable read alerts under its own code, never as measured work
     assert report["state_reasons"] == ["notification_parts_unavailable"]
     assert "notification_parts_incomplete" not in report["state_reasons"]
-    text = "\n".join(health_watch._reason_rows(report, report["state_reasons"]))
+    text = "\n".join(health_alert_text._reason_rows(report, report["state_reasons"]))
     assert "0件" not in text
 
 
@@ -113,7 +114,7 @@ def _unmeasured_parts():
 
 
 def _rows(report):
-    return "\n".join(health_watch._reason_rows(report, report["state_reasons"]))
+    return "\n".join(health_alert_text._reason_rows(report, report["state_reasons"]))
 
 
 def test_unmeasured_parts_are_labelled_not_counted(tmp_path):
@@ -124,7 +125,7 @@ def test_unmeasured_parts_are_labelled_not_counted(tmp_path):
     rows = _rows(report)
     assert "件数は未測定: 観測が制限時間で打ち切られました" in rows
     assert "次回の収集で再確認" in rows and "0件" not in rows and "5件" not in rows
-    lines = "\n".join(health_watch._alert_lines({**report, "alert": True}))
+    lines = "\n".join(health_alert_text._alert_lines({**report, "alert": True}))
     assert "件数は未測定" in lines
     assert "送信完了が未確認" not in lines
 
@@ -191,7 +192,7 @@ def test_stale_file_history_wording_follows_write_time_measurement_evidence(tmp_
     _tick(tmp_path, 400, ["notification_parts_incomplete"], parts=_unmeasured_parts())
     report = health_watch.evaluate(str(tmp_path), 3000, cfg={})
     assert report["status"] == "stale"
-    lines = "\n".join(health_watch._alert_lines({**report, "alert": True}))
+    lines = "\n".join(health_alert_text._alert_lines({**report, "alert": True}))
     assert "送信完了の件数が未確認" in lines and "送信完了が未確認" not in lines
 
 
@@ -202,7 +203,7 @@ def test_stale_file_history_keeps_measured_wording_for_a_genuine_measurement(tmp
     _tick(tmp_path, 400, ["notification_parts_incomplete"], parts=stale)
     report = health_watch.evaluate(str(tmp_path), 3000, cfg={})
     assert report["status"] == "stale"
-    lines = "\n".join(health_watch._alert_lines({**report, "alert": True}))
+    lines = "\n".join(health_alert_text._alert_lines({**report, "alert": True}))
     assert "送信完了が未確認" in lines and "送信完了の件数が未確認" not in lines
 
 
@@ -245,7 +246,7 @@ def test_legacy_parts_with_a_fresh_clock_read_as_recorded(tmp_path):
     assert report["notify_incomplete_parts"] == 5
     rows = _rows(report)
     assert "5件" in rows and "件数は未測定" not in rows
-    lines = "\n".join(health_watch._alert_lines({**report, "alert": True}))
+    lines = "\n".join(health_alert_text._alert_lines({**report, "alert": True}))
     assert "配送状況を今回確認できません" not in lines
 
 
@@ -355,7 +356,7 @@ def _alert(tmp_path, now, reasons, parts=None, cards=None, overall="degraded"):
     path.write_text(json.dumps(record))
     report = health_watch.evaluate(str(tmp_path), now, cfg={})
     report["alert"] = True
-    return "\n".join(health_watch._alert_lines(report))
+    return "\n".join(health_alert_text._alert_lines(report))
 
 
 def test_unmeasured_notification_reasons_do_not_assert_a_defect(tmp_path):
@@ -403,6 +404,6 @@ def test_recorded_parts_with_unavailable_cards_keep_the_defect_impact(tmp_path):
 def test_live_delivery_unverified_and_parts_share_one_impact():
     reasons = ["notification_delivery_unverified", "notification_parts_incomplete"]
     report = {"status": "degraded", "notify_parts_measurement": "unknown"}
-    assert health_watch._impact(report, reasons) == "通知の状態を確認できません。"
+    assert health_alert_text._impact(report, reasons) == "通知の状態を確認できません。"
     report["notify_parts_measurement"] = "recorded"
-    assert health_watch._impact(report, reasons) == "通知に遅れや不具合があります。"
+    assert health_alert_text._impact(report, reasons) == "通知に遅れや不具合があります。"

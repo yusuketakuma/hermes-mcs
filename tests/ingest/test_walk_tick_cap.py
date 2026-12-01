@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import collection_stages
+import session_recovery
 import mcs_contract
 import run_check
 from ingest_testkit import _ledger, _message
@@ -57,7 +58,7 @@ def test_backfill_walks_the_probe_window_and_keeps_its_own_cursor(db, monkeypatc
     probe's window instead of its own cursor."""
     visited = []
     monkeypatch.setattr(collection_stages, "stage_unread", lambda *a, **k: None)
-    monkeypatch.setattr(collection_stages, "outage_since", lambda: None)
+    monkeypatch.setattr(session_recovery, "outage_since", lambda: None)
     args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=False)
     ticks = []
     for run_id in (1, 2, 3):
@@ -73,8 +74,10 @@ def test_backfill_walks_the_probe_window_and_keeps_its_own_cursor(db, monkeypatc
 def _fetch_with_self_posts(db, monkeypatch, visited, clock, deadline):
     """Run three ticks of _stage_fetch with self_posts on and a fake clock."""
     monkeypatch.setattr(collection_stages, "stage_unread", lambda *a, **k: None)
-    monkeypatch.setattr(collection_stages, "outage_since", lambda: None)
-    monkeypatch.setattr(collection_stages, "time", SimpleNamespace(monotonic=clock, time=time.time))
+    monkeypatch.setattr(session_recovery, "outage_since", lambda: None)
+    fake_time = SimpleNamespace(monotonic=clock, time=time.time)
+    monkeypatch.setattr(collection_stages, "time", fake_time)
+    monkeypatch.setattr(session_recovery, "time", fake_time)  # with_relogin's stage seconds
     args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=False)
     ticks = []
     for run_id in (1, 2, 3):

@@ -11,7 +11,7 @@ import semantic_snapshot as snapshot
 import semantic_snapshot_observations as observations
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_candidate import candidate_fingerprint
-from semantic_evaluation import EvaluationError
+from semantic_evaluation_records import EvaluationError
 from semantic_holdout import holdout_payload
 from mcs_util import payload_hash
 from semantic_store import thread_bundle

@@ -10,6 +10,7 @@ from contextlib import closing
 import pytest
 
 import health_watch
+import health_alert_text
 import host_clock
 import operational_status
 import run_interrupt
@@ -82,7 +83,7 @@ def test_watchdog_dump_is_proof_and_reaches_the_alert(tmp_path):
         "notify": {"pending": 1, "oldest_age_s": 7200.0},
         "run": {"last_interrupt": {"reason": out["reason"], "detected_at": out["detected_at"]}}}))
     report = health_watch.classify_health(str(health), now=now + 10, deadline_s=900)
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "直近の中断: 制限時間超過で打ち切り（" in text
 
 
@@ -295,7 +296,7 @@ def test_prune_keeps_the_newest_pairs_and_its_own(tmp_path):
 
 
 def test_vocabulary_has_one_source():
-    assert set(health_watch._INTERRUPT_JA) == set(INTERRUPT_REASONS)
+    assert set(health_alert_text._INTERRUPT_JA) == set(INTERRUPT_REASONS)
     assert operational_status.INTERRUPT_REASONS is INTERRUPT_REASONS
     assert run_interrupt._PROVEN == set(INTERRUPT_REASONS) - {"unknown"}
 

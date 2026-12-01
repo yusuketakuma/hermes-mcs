@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 import health_watch
+import health_alert_text
 import health_policy
 
 
@@ -219,7 +220,7 @@ def test_unknown_backup_failure_code_is_not_relayed(tmp_path, code):
                               "backup": {"state": "degraded", "reasons": ["backup_failed"],
                                          "failure_code": code}})
     report = health_watch.classify_health(str(p), now=1000, deadline_s=900)
-    text = "\n".join(health_watch._reason_rows(report, report["state_reasons"]))
+    text = "\n".join(health_alert_text._reason_rows(report, report["state_reasons"]))
     assert "PRIVATE_CODE_CANARY" not in text
     assert "バックアップの完了を確認できません" in text
 
@@ -930,8 +931,8 @@ def test_healthy_recovery_supersedes_unsent_alert_without_stdout_or_send(
 
 def test_healthy_status_cannot_be_rendered_as_legacy_alert_but_low_disk_remains():
     report = {"status": "ok", "alert": True, "disk_alert": True, "disk_low": False}
-    assert health_watch._alert_lines(report) == []
-    assert health_watch._alert_lines({**report, "disk_low": True, "disk_free_mb": 123}) == [
+    assert health_alert_text._alert_lines(report) == []
+    assert health_alert_text._alert_lines({**report, "disk_low": True, "disk_free_mb": 123}) == [
         "🟠 MCS監視: 空き容量不足",
         "影響: 保存に遅れや不具合があります。",
         "原因と対処:",
@@ -1095,7 +1096,7 @@ def test_disk_alert_never_echoes_a_non_numeric_producer_field(tmp_path, capsys):
 
 
 def test_alert_text_is_japanese_with_jst_times():
-    lines = health_watch._alert_lines({
+    lines = health_alert_text._alert_lines({
         "status": "degraded", "alert": True, "disk_alert": False, "disk_low": False,
         "state_reasons": ["stage_errors", "notification_pending"],
         "last_ok_at": 0, "health_at": 3600})
@@ -1112,7 +1113,7 @@ def test_alert_text_is_japanese_with_jst_times():
 
 
 def test_alert_counts_pending_notifications_and_names_a_jev_block():
-    lines = health_watch._alert_lines({
+    lines = health_alert_text._alert_lines({
         "status": "degraded", "alert": True, "disk_alert": False, "disk_low": False,
         "run_status": "ok", "notify_pending": 2,
         "state_reasons": ["notification_pending", "semantic_jev_payment_required"],
@@ -1156,7 +1157,7 @@ def test_degraded_flapping_does_not_realert_until_interval(tmp_path):
 
 
 def test_standalone_owned_reason_is_shown_in_japanese():
-    text = "\n".join(health_watch._reason_rows({}, ["standalone_owned"]))
+    text = "\n".join(health_alert_text._reason_rows({}, ["standalone_owned"]))
     assert "standalone_owned" not in text
     assert "独立動作が配送を担当しています" in text
 
@@ -1169,7 +1170,7 @@ def test_collection_alert_points_to_wrapper_collection_log(runtime_mode, reason)
               "disk_low": False, "state_reasons": [reason], "health_at": 3600}
     if runtime_mode is not None:
         report["runtime_mode"] = runtime_mode
-    text = "\n".join(health_watch._alert_lines(report))
+    text = "\n".join(health_alert_text._alert_lines(report))
     assert "data/run_check.log" not in text
     # Standalone jobs and the collection wrapper use the same canonical sink.
     assert "data/mcs_check.log" not in text
@@ -1182,7 +1183,7 @@ def test_collection_alert_points_to_wrapper_collection_log(runtime_mode, reason)
 
 
 def test_standalone_check_stall_names_unified_log():
-    text = "\n".join(health_watch._alert_lines({
+    text = "\n".join(health_alert_text._alert_lines({
         "status": "degraded", "alert": True, "disk_alert": False, "disk_low": False,
         "runtime_mode": "standalone", "state_reasons": ["standalone_check_stalled"],
         "health_at": 3600}))
@@ -1193,7 +1194,7 @@ def test_standalone_check_stall_names_unified_log():
 def test_disk_only_alert_explains_problem_impact_action_and_query_code():
     report = {"status": "ok", "alert": False, "disk_alert": True, "disk_low": True,
               "disk_free_mb": 123, "run_status": "ok", "health_at": 3600}
-    lines = health_watch._alert_lines(report)
+    lines = health_alert_text._alert_lines(report)
     assert lines[0] == "🟠 MCS監視: 空き容量不足"
     assert lines[1].startswith("影響: ") and "保存" in lines[1]
     assert "・ディスクの空き容量が不足しています（残り 123 MB）" in lines
@@ -1205,19 +1206,19 @@ def test_disk_only_alert_explains_problem_impact_action_and_query_code():
 def test_query_codes_come_only_from_whitelisted_reasons():
     report = {"status": "degraded", "alert": True, "disk_alert": False, "disk_low": False,
               "state_reasons": ["disk_low", "synthetic_private_reason"], "health_at": 3600}
-    text = "\n".join(health_watch._alert_lines(report))
+    text = "\n".join(health_alert_text._alert_lines(report))
     assert "照会コード: MCS-HLT-DISK-LOW,MCS-HLT-UNKNOWN" in text
     assert "synthetic_private_reason" not in text
-    empty = "\n".join(health_watch._alert_lines(
+    empty = "\n".join(health_alert_text._alert_lines(
         {"status": "degraded", "alert": True, "disk_alert": False, "disk_low": False,
          "state_reasons": [], "health_at": 3600}))
     assert "照会コード: MCS-HLT-UNKNOWN" in empty
 
 
 def test_cloud_resume_and_doctor_guidance_are_complete_existing_commands():
-    text = "\n".join(health_watch._reason_rows({}, ["cloud_llm_auth_error"]))
+    text = "\n".join(health_alert_text._reason_rows({}, ["cloud_llm_auth_error"]))
     assert "python3 mcs/ops/mcs_setup.py cloud-llm resume --confirm-human --reason '確認理由'" in text
-    pending = "\n".join(health_watch._reason_rows({}, ["notification_pending"]))
+    pending = "\n".join(health_alert_text._reason_rows({}, ["notification_pending"]))
     assert "python3 mcs/ops/mcs_setup.py doctor" in pending
 
 
@@ -1228,7 +1229,7 @@ def test_cloud_resume_and_doctor_guidance_are_complete_existing_commands():
 ])
 def test_lineworks_restart_guidance_follows_the_host_os(monkeypatch, platform, present, absent):
     monkeypatch.setattr(sys, "platform", platform)
-    text = "\n".join(health_watch._reason_rows(
+    text = "\n".join(health_alert_text._reason_rows(
         {"status": "degraded", "notify_transport": "lineworks"}, ["worker_start_failed"]))
     if present:
         assert present in text and absent not in text
@@ -1240,12 +1241,12 @@ def test_attachment_ocr_failure_guidance_uses_only_the_verified_pair():
     base = {"status": "degraded", "alert": True, "disk_alert": False, "disk_low": False,
             "state_reasons": ["attachment_ocr_processing_failed"],
             "last_ok_at": 0, "health_at": 3600}
-    legacy = "\n".join(health_watch._reason_rows(base, ["attachment_ocr_processing_failed"]))
+    legacy = "\n".join(health_alert_text._reason_rows(base, ["attachment_ocr_processing_failed"]))
     assert "表の行列対応" not in legacy and "自動再試行" not in legacy
     report = {**base, "attachment_ocr": {
         "state": "failed", "reason": "attachment_ocr_processing_failed", "pending_failed": 3,
         "failure_reason_counts": {"output_schema_table_overlap": 2}, "exhausted_failed": 1}}
-    text = "\n".join(health_watch._reason_rows(report, ["attachment_ocr_processing_failed"]))
+    text = "\n".join(health_alert_text._reason_rows(report, ["attachment_ocr_processing_failed"]))
     assert "観測範囲の記録のうち2件は表の行列対応を確定できず未採用です" in text
     assert "元の添付を確認してください" in text
     assert "照会コード" in text and "doctor --share" in text
@@ -1262,14 +1263,14 @@ def test_attachment_ocr_failure_guidance_uses_only_the_verified_pair():
     mixed = {**base, "attachment_ocr": {
         "failure_reason_counts": {"output_schema_table_overlap": 1, "engine_inference_failed": 2},
         "exhausted_failed": 0}}
-    mixed_text = "\n".join(health_watch._reason_rows(mixed, ["attachment_ocr_processing_failed"]))
+    mixed_text = "\n".join(health_alert_text._reason_rows(mixed, ["attachment_ocr_processing_failed"]))
     assert "表の行列対応を確定できず未採用" in mixed_text
     assert "あわせてOCRの設定・実行環境と直近の実行結果を確認してください" in mixed_text
     # exhausted alone keeps the general guidance and stays unjoined to overlap
     exhausted_only = {**base, "attachment_ocr": {
         "failure_reason_counts": {"timeout": 2}, "exhausted_failed": 2,
         "pending_failed": 2, "queue_status": "known"}}
-    exhausted_text = "\n".join(health_watch._reason_rows(
+    exhausted_text = "\n".join(health_alert_text._reason_rows(
         exhausted_only, ["attachment_ocr_processing_failed"]))
     assert "OCRの設定・実行環境と直近の実行結果を確認してください" in exhausted_text
     assert "自動再試行が上限に到達" not in exhausted_text
@@ -1280,15 +1281,15 @@ def test_attachment_ocr_failure_guidance_uses_only_the_verified_pair():
     for bad in ({"failure_reason_counts": {"output_schema_table_overlap": 1}},
                 {"failure_reason_counts": {"output_schema_table_overlap": 1}, "exhausted_failed": True},
                 {"failure_reason_counts": "x", "exhausted_failed": 1}):
-        bad_text = "\n".join(health_watch._reason_rows(
+        bad_text = "\n".join(health_alert_text._reason_rows(
             {**base, "attachment_ocr": bad}, ["attachment_ocr_processing_failed"]))
         assert "表の行列対応" not in bad_text and "自動再試行" not in bad_text
-    quiet = "\n".join(health_watch._reason_rows(
+    quiet = "\n".join(health_alert_text._reason_rows(
         {**base, "attachment_ocr": {"failure_reason_counts": {"other_reason": 2},
                                     "exhausted_failed": 0}},
         ["attachment_ocr_processing_failed"]))
     assert "表の行列対応" not in quiet and "自動再試行" not in quiet
-    alert = "\n".join(health_watch._alert_lines(report))
+    alert = "\n".join(health_alert_text._alert_lines(report))
     assert "照会コード: MCS-HLT-ATTACHMENT-OCR-PROCESSING-FAILED" in alert
 
 
@@ -1302,7 +1303,7 @@ def test_attachment_ocr_latest_run_failure_displays_without_a_valid_queue_breakd
                    {"failed": 1, "failure_reason_counts": "x", "exhausted_failed": 1},
                    {"failed": 1, "failure_reason_counts": {"timeout": 1}},
                    {"failed": 1, "pending_failed": "x"}):
-        text = "\n".join(health_watch._reason_rows(
+        text = "\n".join(health_alert_text._reason_rows(
             {**base, "attachment_ocr": broken}, ["attachment_ocr_processing_failed"]))
         assert "直近の実行で失敗した記録が1件あります（未解消の記録に含まれ得ます）" in text, broken
 
@@ -1319,7 +1320,7 @@ def test_attachment_ocr_unproven_retry_never_displays_as_still_retrying():
         "state": "failed", "reason": "attachment_ocr_processing_failed",
         "pending_failed": 1, "queue_status": "known",
         "failure_reason_counts": {"timeout": 1}, "exhausted_failed": 1}}
-    text = "\n".join(health_watch._reason_rows(report, ["attachment_ocr_processing_failed"]))
+    text = "\n".join(health_alert_text._reason_rows(report, ["attachment_ocr_processing_failed"]))
     assert "再試行を続ける記録" not in text
     assert "再試行の停止が確認されていない" not in text
     assert "未解消の記録が1件（再試行の停止状況は確認できていません）" in text
@@ -1330,7 +1331,7 @@ def test_attachment_ocr_unproven_retry_never_displays_as_still_retrying():
 def test_combined_disk_warning_is_explained_once_without_suppressing_it(reasons):
     report = {'status': 'degraded', 'alert': True, 'disk_alert': True, 'disk_low': True,
               'state_reasons': reasons, 'disk_free_mb': 100, 'health_at': 0}
-    text = '\n'.join(health_watch._alert_lines(report))
+    text = '\n'.join(health_alert_text._alert_lines(report))
     assert text.count('MCS-HLT-DISK-LOW') == 1
     assert text.count('ディスクの空き容量が不足しています') == 1
     assert '100 MB' in text
@@ -1340,7 +1341,7 @@ def test_combined_disk_warning_is_explained_once_without_suppressing_it(reasons)
 def test_malformed_reason_values_are_unknown_instead_of_crashing_the_alert(reason):
     report = {'status': 'degraded', 'alert': True, 'disk_alert': False, 'disk_low': False,
               'state_reasons': [reason], 'health_at': 0}
-    text = '\n'.join(health_watch._alert_lines(report))
+    text = '\n'.join(health_alert_text._alert_lines(report))
     assert 'MCS-HLT-UNKNOWN' in text and text.endswith('コード: degraded unknown')
     assert 'synthetic_private_reason' not in text
 
@@ -1356,7 +1357,7 @@ def test_attachment_ocr_display_separates_retrying_stopped_and_latest_failure():
         "pending_failed": 33, "failed": 1, "queue_status": "known",
         "failure_reason_counts": {"output_schema_table_overlap": 13, "timeout": 20},
         "exhausted_failed": 20, "policy_rejected_exhausted": 13}}
-    text = "\n".join(health_watch._reason_rows(report, ["attachment_ocr_processing_failed"]))
+    text = "\n".join(health_alert_text._reason_rows(report, ["attachment_ocr_processing_failed"]))
     assert "再試行の停止が確認されていない未解消の記録が20件" in text
     assert "再試行を続ける記録" not in text
     assert "再試行が止まっている記録が13件" in text
@@ -1373,7 +1374,7 @@ def test_attachment_ocr_partial_observation_states_counts_are_observed_range_onl
         "state": "failed", "reason": "attachment_ocr_processing_failed",
         "pending_failed": 5, "failed": 0, "queue_status": "partial",
         "failure_reason_counts": {"timeout": 5}, "exhausted_failed": 2}}
-    text = "\n".join(health_watch._reason_rows(report, ["attachment_ocr_processing_failed"]))
+    text = "\n".join(health_alert_text._reason_rows(report, ["attachment_ocr_processing_failed"]))
     assert "未解消の記録が5件（再試行の停止状況は確認できていません）" in text
     assert "再試行を続ける記録" not in text
     assert "件数は確認できた範囲のものです" in text
@@ -1383,12 +1384,12 @@ def test_attachment_ocr_partial_observation_states_counts_are_observed_range_onl
     detailless = {**base, "attachment_ocr": {
         "state": "failed", "reason": "attachment_ocr_processing_failed",
         "pending_failed": 3, "failed": 1, "queue_status": "partial"}}
-    detailless_text = "\n".join(health_watch._reason_rows(
+    detailless_text = "\n".join(health_alert_text._reason_rows(
         detailless, ["attachment_ocr_processing_failed"]))
     assert "未解消の記録が3件（再試行の停止状況は確認できていません）" in detailless_text
     assert "件数は確認できた範囲のものです" in detailless_text
     assert "直近の実行で失敗した記録が1件あります" in detailless_text
     assert "表の行列対応" not in detailless_text
     detailless["attachment_ocr"]["pending_failed"] = 0
-    empty = "\n".join(health_watch._reason_rows(detailless, ["attachment_ocr_processing_failed"]))
+    empty = "\n".join(health_alert_text._reason_rows(detailless, ["attachment_ocr_processing_failed"]))
     assert "件数は確認できた範囲のものです" in empty and "直近の実行で失敗した記録が1件" in empty

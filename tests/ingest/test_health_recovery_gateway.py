@@ -12,6 +12,7 @@ import environment_diagnostics
 import health_delivery
 import health_recovery as recovery
 import health_watch
+import health_alert_text
 import writer_lock
 from mcs_util import payload_hash
 
@@ -491,7 +492,7 @@ REAL_LOADER = recovery._load_gateway_restart
 def test_real_watch_entry_runs_gateway_recovery_only_with_live_send(gateway, monkeypatch, argv, acts):
     monkeypatch.setattr(health_watch, "_load_config", lambda _: gateway["cfg"])
     monkeypatch.setattr(health_watch, "evaluate", lambda **kw: _report())
-    monkeypatch.setattr(health_watch, "_alert_lines", lambda report: [])
+    monkeypatch.setattr(health_alert_text, "_alert_lines", lambda report: [])
     assert health_watch.main(["--home", str(gateway["home"]), *argv]) == 0
     assert bool(gateway["calls"]) is acts
 

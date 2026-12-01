@@ -6,6 +6,9 @@ import pathlib
 import pytest
 
 import semantic_evaluation as evaluation
+import semantic_acceptance
+import semantic_evaluation_records
+import semantic_facts
 from semantic_testkit import CRITERIA, MANIFEST, _record
 
 
@@ -34,7 +37,7 @@ def test_cross_split_identity_is_rejected():
     second = copy.deepcopy(_record())
     second["case_id"] = "case-2"
     second["split"] = "dev"
-    with pytest.raises(evaluation.EvaluationError, match="account_id_cross_split"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="account_id_cross_split"):
         evaluation.evaluate_records([_record(), second], MANIFEST, CRITERIA)
 
 
@@ -106,14 +109,14 @@ def test_gate_uses_held_out_test_metrics():
 def test_attachment_paths_are_relative_and_never_opened():
     record = _record()
     record["bundle"]["attachments"][0]["path"] = "../outside.bin"
-    with pytest.raises(evaluation.EvaluationError, match="attachment_path"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="attachment_path"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
 
 def test_attachment_context_must_precede_its_message():
     record = _record()
     record["bundle"]["attachments"][0]["context_before"] = ["m1"]
-    with pytest.raises(evaluation.EvaluationError,
+    with pytest.raises(semantic_evaluation_records.EvaluationError,
                        match="attachment_context_not_before"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
@@ -180,8 +183,8 @@ def test_missing_case_telemetry_cannot_be_hidden_by_other_cases(missing):
 def test_omitted_metric_list_uses_all_supported_metrics():
     criteria = copy.deepcopy(CRITERIA)
     criteria.pop("required_metrics")
-    normalized = evaluation.validate_criteria(criteria)
-    assert normalized["required_metrics"] == list(evaluation.METRICS)
+    normalized = semantic_evaluation_records.validate_criteria(criteria)
+    assert normalized["required_metrics"] == list(semantic_acceptance.METRICS)
     assert evaluation.evaluate_records([_record("human")], MANIFEST, criteria)["gate"]["pass"]
 
 
@@ -204,10 +207,10 @@ def test_runtime_aggregation_preserves_run_account_and_patient_boundaries():
     assert metrics["patient_jev_requests"]["total"] == 12
     assert metrics["run_elapsed_s"]["p50"] == 150
     assert metrics["run_elapsed_s"]["missing"] == 1
-    with pytest.raises(evaluation.EvaluationError, match="duplicate_run"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="duplicate_run"):
         evaluation.evaluate_runs(rows + [rows[0]])
     rows[0]["result"]["semantic"]["job_metrics"][0]["elapsed_s"] = float("nan")
-    with pytest.raises(evaluation.EvaluationError, match="job_elapsed_s_invalid"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="job_elapsed_s_invalid"):
         evaluation.evaluate_runs(rows)
 
 
@@ -230,13 +233,13 @@ def test_runtime_token_totals_expose_partial_usage_without_zero_imputation():
     assert usage["run"]["unreported_requests"] == 2
     assert usage["run"]["missing_jobs"] == 1
     jobs[0]["usage"]["reported_requests"] = 3
-    with pytest.raises(evaluation.EvaluationError, match="job_usage_request_mismatch"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="job_usage_request_mismatch"):
         evaluation.evaluate_runs(rows)
 
 
 def test_human_minimum_cannot_be_filled_by_calibration_cases():
     report = evaluation.evaluate_records([_record("human")], MANIFEST, CRITERIA)
-    criteria = evaluation.validate_criteria(dict(CRITERIA, min_human_labels=2))
+    criteria = semantic_evaluation_records.validate_criteria(dict(CRITERIA, min_human_labels=2))
     gate = evaluation._gate(report, criteria, {"human": 200, "synthetic": 0})
     assert "human_labels_insufficient" in gate["reasons"]
 
@@ -248,7 +251,7 @@ def test_report_binds_actual_criteria_even_if_version_is_reused():
     second = evaluation.evaluate_records([_record("human")], MANIFEST, changed)
     assert first["criteria_version"] == second["criteria_version"]
     assert first["criteria_sha256"] != second["criteria_sha256"]
-    assert second["criteria"] == evaluation.validate_criteria(changed)
+    assert second["criteria"] == semantic_evaluation_records.validate_criteria(changed)
     assert first["criteria_sha256"] == evaluation.evaluate_records(
         [_record("human")], MANIFEST, dict(reversed(list(CRITERIA.items()))))["criteria_sha256"]
 
@@ -345,7 +348,7 @@ def test_fake_human_label_without_receipt_rejected():
     labels must bind a durable labelling receipt."""
     record = _record("human")
     del record["label"]["receipt"]
-    with pytest.raises(evaluation.EvaluationError,
+    with pytest.raises(semantic_evaluation_records.EvaluationError,
                        match="label_human_receipt_required"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
@@ -359,7 +362,7 @@ def test_fake_human_label_without_receipt_rejected():
 def test_malformed_human_receipt_rejected(receipt):
     record = _record("human")
     record["label"]["receipt"] = receipt
-    with pytest.raises(evaluation.EvaluationError,
+    with pytest.raises(semantic_evaluation_records.EvaluationError,
                        match="label_human_receipt"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
@@ -389,7 +392,7 @@ def test_unannotated_importance_cannot_shrink_recall_denominator(value):
         record["label"]["facts"][0].pop("important")
     else:
         record["label"]["facts"][0]["important"] = value
-    with pytest.raises(evaluation.EvaluationError, match="label_fact_importance_required"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="label_fact_importance_required"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
 
@@ -398,29 +401,29 @@ def test_unrepresentable_telemetry_is_validation_error(field):
     record = _record()
     target = record["candidate"] if field == "latency_ms" else record["candidate"]["usage"]
     target[field] = 10**1000
-    with pytest.raises(evaluation.EvaluationError, match="invalid"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="invalid"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
 
 def test_invalid_minimum_is_not_hidden_by_same_metric_maximum():
     criteria = copy.deepcopy(CRITERIA)
     criteria["minimums"]["defer_rate"] = float("nan")
-    with pytest.raises(evaluation.EvaluationError, match="criteria_threshold_invalid"):
-        evaluation.validate_criteria(criteria)
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="criteria_threshold_invalid"):
+        semantic_evaluation_records.validate_criteria(criteria)
 
 
 @pytest.mark.parametrize("evidence", ["ev-1", [None]])
 def test_malformed_evidence_cannot_count_as_closure(evidence):
     record = _record("human")
     record["candidate"]["facts"][0]["evidence_ids"] = evidence
-    with pytest.raises(evaluation.EvaluationError, match="evidence"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="evidence"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
 
 def test_run_duration_aggregation_rejects_overflow():
     rows = [{"account_id": "a", "result": {"run_id": i, "elapsed_s": 1e308}}
             for i in range(2)]
-    with pytest.raises(evaluation.EvaluationError, match="run_elapsed_s"):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match="run_elapsed_s"):
         evaluation.evaluate_runs(rows)
 
 
@@ -435,7 +438,7 @@ def _lifecycle_record(count=41):
                            mandatory=i == 1)
                       for i in range(1, count + 1)]
     ids = [f["fact_id"] for f in candidate["facts"]]
-    for stage in evaluation.LIFECYCLE_STAGES:
+    for stage in semantic_evaluation_records.LIFECYCLE_STAGES:
         candidate[f"{stage}_fact_ids"] = list(ids)
     candidate["claims"] = [candidate["claims"][0]]
     label["claims"] = [dict(label["claims"][0], covered_gold_fact_ids=ids)]
@@ -451,7 +454,7 @@ def test_complete_lifecycle_passes():
                                         "missing_observations": 0}
 
 
-@pytest.mark.parametrize("stage", evaluation.LIFECYCLE_STAGES)
+@pytest.mark.parametrize("stage", semantic_evaluation_records.LIFECYCLE_STAGES)
 def test_late_nonmandatory_fact_cannot_disappear_between_stages(stage):
     # Given a synthetic case whose late fact f41 is not mandatory.
     record = _lifecycle_record()
@@ -482,7 +485,7 @@ def test_extra_stage_fact_is_lifecycle_failure():
     assert "fact_lifecycle_incomplete" in report["gate"]["reasons"]
 
 
-@pytest.mark.parametrize("stage", evaluation.LIFECYCLE_STAGES)
+@pytest.mark.parametrize("stage", semantic_evaluation_records.LIFECYCLE_STAGES)
 def test_missing_stage_observation_fails_closed(stage):
     """Pre-v3 records without a stage list (e.g. no verified_fact_ids)
     still score, but the absent observation is never imputed."""
@@ -504,7 +507,7 @@ def test_missing_stage_observation_fails_closed(stage):
 def test_verified_fact_ids_validated_like_other_stages(value, code):
     record = _record()
     record["candidate"]["verified_fact_ids"] = value
-    with pytest.raises(evaluation.EvaluationError, match=code):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match=code):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
 
 
@@ -544,9 +547,9 @@ def test_relation_hit_uses_normalized_fact_ids():
 
 def test_candidate_self_loop_detected_after_normalization():
     record = _record("human")
-    rel_type = sorted(evaluation.RELATION_TYPES)[0]
+    rel_type = sorted(semantic_facts.RELATION_TYPES)[0]
     record["candidate"]["relations"] = [
         {"left_fact_id": "f1", "right_fact_id": "f1 ", "type": rel_type}]
-    with pytest.raises(evaluation.EvaluationError,
+    with pytest.raises(semantic_evaluation_records.EvaluationError,
                        match="candidate_relation_self_loop"):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)

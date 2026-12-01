@@ -1,6 +1,6 @@
 """Adverb negations must preserve explicit double-negation concerns."""
 import pytest
-import mcs_signals
+import signal_detectors
 
 
 @pytest.mark.parametrize("text", [
@@ -11,12 +11,12 @@ import mcs_signals
     "残薬が特にない訳ではない。",
 ])
 def test_explicit_double_negation_retains_adherence_concern(text):
-    assert mcs_signals._adherence_phrases(text)
+    assert signal_detectors._adherence_phrases(text)
 
 
 @pytest.mark.parametrize("text", ["飲み忘れは全くない。", "残薬が全くない。"])
 def test_simple_negation_still_has_no_concern(text):
-    assert not mcs_signals._adherence_phrases(text)
+    assert not signal_detectors._adherence_phrases(text)
 
 
 @pytest.mark.parametrize("text", [
@@ -25,7 +25,7 @@ def test_simple_negation_still_has_no_concern(text):
     "本人は服薬管理が難しくなく、自分で続けている。",
 ])
 def test_adjective_negation_is_not_a_concern(text):
-    assert not mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert not signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 @pytest.mark.parametrize("text", [
@@ -37,7 +37,7 @@ def test_adjective_negation_is_not_a_concern(text):
     "本人は飲み忘れがないわけではない。",
 ])
 def test_adjective_concern_and_double_negation_are_kept(text):
-    assert mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 @pytest.mark.parametrize("text", [
@@ -52,7 +52,7 @@ def test_adjective_concern_and_double_negation_are_kept(text):
     "本人は飲み忘れがなくはない。",
 ])
 def test_adjective_double_negation_and_worry_are_kept(text):
-    assert mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 # Decision: only a completed negation is suppressed. 「難しくはない」「難しくもない」
@@ -65,11 +65,11 @@ def test_adjective_double_negation_and_worry_are_kept(text):
     "本人は服薬管理が難しかった。",
 ])
 def test_contrastive_and_past_forms_stay_concerns(text):
-    assert mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 def test_polite_past_negation_is_not_a_concern():
-    assert not mcs_signals._adherence_phrases(
+    assert not signal_detectors._adherence_phrases(
         "本人は服薬管理が難しくありませんでした。", patient_name="架空患者")
 
 
@@ -82,11 +82,11 @@ def test_polite_past_negation_is_not_a_concern():
     "本人は服薬管理が難しくなければ様子見。",
 ])
 def test_other_person_question_conditional_are_not_concerns(text):
-    assert not mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert not signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 def test_terminal_capability_concern_is_unchanged():
-    assert "服薬管理できない" in mcs_signals._adherence_phrases(
+    assert "服薬管理できない" in signal_detectors._adherence_phrases(
         "本人は服薬管理できない。", patient_name="架空患者")
 
 
@@ -99,7 +99,7 @@ def test_terminal_capability_concern_is_unchanged():
     "本人は服薬管理が難しくないかと心配しています。",
 ])
 def test_affirmative_judgement_boundary_keeps_concern(text):
-    assert mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 @pytest.mark.parametrize("text", [
@@ -110,7 +110,7 @@ def test_affirmative_judgement_boundary_keeps_concern(text):
     "飲み忘れがないか心配はありません。",
 ])
 def test_affirmative_judgement_boundary_drops_concern(text):
-    assert not mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert not signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 # 「〜ないと断言/断定/言い切れない」 cannot establish the negation, so the
@@ -126,7 +126,7 @@ def test_affirmative_judgement_boundary_drops_concern(text):
     "飲み忘れがないと断言できない。",
 ])
 def test_uncertainty_tail_keeps_concern(text):
-    assert mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 @pytest.mark.parametrize("text", [
@@ -135,7 +135,7 @@ def test_uncertainty_tail_keeps_concern(text):
     "本人は服薬管理が難しくないと言えます。",
 ])
 def test_asserted_negation_drops_concern(text):
-    assert not mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert not signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 # A particle may sit between 心配 and its negation (「心配はしていません」),
@@ -150,7 +150,7 @@ def test_asserted_negation_drops_concern(text):
     "飲み忘れがないか心配はしているわけではありません。",
 ])
 def test_negated_worry_particle_and_proposition_drop_concern(text):
-    assert not mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert not signal_detectors._adherence_phrases(text, patient_name="架空患者")
 
 
 # Worry double negations negate the negation itself, so the concern stays.
@@ -160,4 +160,4 @@ def test_negated_worry_particle_and_proposition_drop_concern(text):
     "本人は服薬管理が難しくないか心配しないこともない。",
 ])
 def test_worry_double_negation_keeps_concern(text):
-    assert mcs_signals._adherence_phrases(text, patient_name="架空患者")
+    assert signal_detectors._adherence_phrases(text, patient_name="架空患者")

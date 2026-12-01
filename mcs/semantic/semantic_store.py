@@ -737,7 +737,8 @@ def _loop_completion_manifest(db, pid, bundle, targets, scfg, *, facts_by_target
 
 def _intake_held(db, pid, root) -> bool:
     import semantic_intake_hold
-    return semantic_intake_hold.has_unstored(db, pid) or semantic_intake_hold.has_held_root(db, pid, root)
+    import semantic_intake_unstored
+    return semantic_intake_unstored.has_unstored(db, pid) or semantic_intake_hold.has_held_root(db, pid, root)
 
 
 def _raw_extraction_held(db, pid, mid, scfg, cfg) -> bool:

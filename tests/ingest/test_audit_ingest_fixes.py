@@ -1,5 +1,6 @@
 """Synthetic regressions for the ingest audit fixes (temp DB + stubs only)."""
 import collection_stages
+import command_drain
 import mcs_contract
 import json
 import time
@@ -67,8 +68,8 @@ def test_commands_drain_in_submission_order(tmp_path, monkeypatch):
         req = read(path)
         seen.append(req["command_id"])
         return req
-    monkeypatch.setattr(job_ops.mcs_requests, "read_command", spy)
-    job_ops.drain_commands(db, {"errors": []}, str(cmd_dir))
+    monkeypatch.setattr(command_drain.mcs_requests, "read_command", spy)
+    command_drain.drain_commands(db, {"errors": []}, str(cmd_dir))
     assert seen == sent
     db.close()
 
@@ -96,7 +97,7 @@ def test_legacy_commands_precede_numbered_commands_without_reordering_each_group
             assert mcs_requests.enqueue(req, str(cmd_dir))["outcome"] == "queued"
         result = {"errors": []}
 
-        job_ops.drain_commands(db, result, str(cmd_dir))
+        command_drain.drain_commands(db, result, str(cmd_dir))
 
         rows = db.db.execute("SELECT content,meta FROM artifacts WHERE kind='semantic_control' "
                              "ORDER BY artifact_id").fetchall()
@@ -113,9 +114,9 @@ def test_legacy_commands_precede_numbered_commands_without_reordering_each_group
 def _drained(db, cmd_dir, monkeypatch):
     seen = []
     read = mcs_requests.read_command
-    monkeypatch.setattr(job_ops.mcs_requests, "read_command",
+    monkeypatch.setattr(command_drain.mcs_requests, "read_command",
                         lambda path: seen.append(read(path)["cmd"]) or read(path))
-    job_ops.drain_commands(db, {"errors": []}, str(cmd_dir))
+    command_drain.drain_commands(db, {"errors": []}, str(cmd_dir))
     return seen
 
 

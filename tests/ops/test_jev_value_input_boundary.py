@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import mcs_setup
+import setup_fact_source
 import semantic_evaluation
 import semantic_jev
 from ops_testkit import bounded_python
@@ -130,7 +131,7 @@ assert not Path(sys.argv[2]).exists()
 
 
 def test_evaluation_input_rejects_growth_after_stat(monkeypatch):
-    monkeypatch.setattr(mcs_setup, "EVALUATION_INPUT_BYTES", 64)
-    monkeypatch.setattr(mcs_setup, "read_regular_nofollow", lambda *a: b" " * 65)
+    monkeypatch.setattr(setup_fact_source, "EVALUATION_INPUT_BYTES", 64)
+    monkeypatch.setattr(setup_fact_source, "read_regular_nofollow", lambda *a: b" " * 65)
     with pytest.raises(ValueError, match="evaluation_input_too_large"):
-        mcs_setup._evaluation_input("synthetic-path")
+        setup_fact_source._evaluation_input("synthetic-path")

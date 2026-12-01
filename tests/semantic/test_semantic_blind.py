@@ -8,7 +8,7 @@ import stat
 import pytest
 
 import semantic_blind as blind
-from semantic_evaluation import EvaluationError
+from semantic_evaluation_records import EvaluationError
 
 
 def test_blind_packet_separates_key_and_refuses_mixed_inputs(tmp_path):

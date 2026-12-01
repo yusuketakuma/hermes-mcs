@@ -7,6 +7,7 @@ import pytest
 
 import health_delivery as delivery
 import health_watch
+import health_alert_text
 
 from test_health_delivery import CFG, NOW, STARTED, _attempt, _render, _observe  # noqa: F401
 from test_health_delivery import world as world  # noqa: F811,F401
@@ -117,5 +118,5 @@ def test_alert_lines_explain_update_window_reading(world):
     (world.data / "update_in_progress.marker").write_text("{}")
     result = _observe(world)
     report = {"watched_at": NOW, "delivery_observation": result}
-    lines = health_watch._delivery_observation_lines(report)
+    lines = health_alert_text._delivery_observation_lines(report)
     assert any("更新・復元中のため配送記録を読んでいません" in line for line in lines)

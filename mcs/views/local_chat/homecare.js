@@ -34,10 +34,8 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。"};
 async function hcPost(op, body) {
-  const reply = await fetch(`api/hc/${op}`, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
-    headers: {"Content-Type": "application/json", "X-MCS-CSRF": hc.csrf}, body: JSON.stringify({...body, actor: hc.actor})});
-  const data = await reply.json().catch(() => ({}));
-  if (!reply.ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
+  const {ok, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
+  if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
   return data;
 }
 

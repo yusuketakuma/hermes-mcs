@@ -6,6 +6,7 @@ import json
 import pytest
 
 import mcs_signals
+import signal_detectors
 import signal_policy
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ops_testkit import DAY, NOW, _msg
@@ -146,14 +147,14 @@ def test_engagement_batch_boundary_suppression(seeded, monkeypatch, name):
     are registered requests: both stay suppressed and neighbours are not."""
     led, th = seeded
     order = []
-    real = mcs_signals._engagement_checker
+    real = signal_detectors._engagement_checker
 
     def spy(db, candidates, profs, orgs):
         candidates = list(candidates)
         order.extend(row[1] for row in candidates)
         return real(db, candidates, profs, orgs)
 
-    monkeypatch.setattr(mcs_signals, "_engagement_checker", spy)
+    monkeypatch.setattr(signal_detectors, "_engagement_checker", spy)
     mids = {int(k.rsplit(":", 1)[1])
             for k, _ in getattr(mcs_signals, name)(led.db, NOW, th, {})}
     assert len(order) > 257
