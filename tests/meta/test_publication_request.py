@@ -153,9 +153,11 @@ def test_package_verifies_candidate_source_manifest_before_bundle_with_publisher
     assert verify in package and bundle in package
     assert package.index(verify) < package.index(bundle)
     step = package.split(verify, 1)[1].split(bundle, 1)[0]
-    assert "json.load(open('work/build-request.json'))['source']['commit']" in step
+    assert "cd \"$RUNNER_TEMP\"" in step
+    assert "os.environ[\"BUILD_REQUEST\"]" in step
     assert "git rev-parse HEAD" in step
     assert "[ \"$ACTUAL\" != \"$EXPECTED\" ]" in step
+    assert "exit 1" in step
     assert "publisher-src/mcs/ops/release_owner_source.py" in step
     assert "--check --repo \"$GITHUB_WORKSPACE\"" in step
     assert "publisher-src/mcs/ops/release_owner_source.py \\\n            --check" in step
