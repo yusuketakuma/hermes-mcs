@@ -112,6 +112,39 @@ def test_maintenance_lock_refusal_preserves_wait_and_short_circuit(monkeypatch, 
     }
 
 
+def test_maintenance_waits_for_release_then_revives(tmp_path, monkeypatch, capsys):
+    descriptor = os.open(tmp_path / "synthetic.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    acquire_calls = []
+    sleeps = []
+    events = []
+
+    def acquire():
+        acquire_calls.append(True)
+        return None if len(acquire_calls) == 1 else descriptor
+
+    def construct(_):
+        events.append("construct")
+        return SimpleNamespace(close=lambda: events.append("close"))
+
+    def revive(_):
+        events.append("revive")
+        return {"revived": 1, "skipped_cap": 0}
+
+    monkeypatch.setattr(errors, "acquire_run_lock", acquire)
+    monkeypatch.setattr(errors.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(contract, "_writer_current", lambda **_: True)
+    monkeypatch.setattr(resident, "Ledger", construct)
+    monkeypatch.setattr(resident, "revive_failed", revive)
+    monkeypatch.setattr(resident.sys, "argv", ["extract_llm", "--revive-failed"])
+    assert resident.main() == 0
+    assert len(acquire_calls) == 2
+    assert sleeps == [writer_lock.RUN_LOCK_POLL_S]
+    assert events == ["construct", "revive", "close"]
+    assert json.loads(capsys.readouterr().out)["revived"] == 1
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+
+
 def test_final_maintenance_guard_is_reported_without_reprobe(tmp_path, monkeypatch, capsys):
     descriptor = os.open(tmp_path / "synthetic.lock", os.O_CREAT | os.O_RDWR, 0o600)
     checks = []

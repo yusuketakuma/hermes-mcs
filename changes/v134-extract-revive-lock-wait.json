@@ -5,7 +5,7 @@
   "upgrade": "追加操作は不要です。待機してもlockを取得できない場合は、従来どおり復帰せず安全に終了します。",
   "details": [
     "復帰対象の選別・再試行上限・cooldown・条件付き更新は変更しません。",
-    "lock待機は6時間ごとの定期復帰にだけ適用し、常駐workerのwrite待機時間は変更しません。"
+    "lock待機は抽出失敗復帰コマンドに適用し、常駐workerのwrite待機時間は変更しません。"
   ],
   "refs": ["mcs/extract/llm/extract_llm_resident.py"]
 }
