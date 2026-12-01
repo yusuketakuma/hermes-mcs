@@ -280,7 +280,7 @@ PUB10 `resolve_build_request(event, policy, github_read) -> BuildRequest`
 4. 厳密`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`、各数値は2^31-1以下、全長64以下。先頭ゼロ、vなし、prereleaseを通常入口で拒否する。
 5. `refs/tags/<tag>`を取得。annotated tagはtypeとSHAを追って最大8段、循環/非commit終端を拒否。生tag_oidと最終source_commitを両方保存する。
 6. upstreamの実source SHAとpeel結果が一致することを検証。必要情報が曖昧なら公開しない。`target_commitish=main`は証明に使わない。
-7. 読取り時のmain_snapshot_shaを固定し、隔離Gitでtargetがその祖先であることを確認する。mainが後へ進むこと自体で拒否しない。
+7. 受入票へ固定されたmain_snapshot_shaを正本として引き継ぎ、隔離Gitでtargetがその祖先であることを確認する。snapshotはtagの子孫になり得るため、検証Gitはtag履歴だけでなくmain由来の履歴を取得し、snapshotがmainから到達可能であることも確認する。identify実行時点のmain再読取り結果と一致しないこと、またはmainが後へ進むこと自体で拒否しない。
 8. `acceptance_id`で対象SHAへの正式受入を取得する。次節のmode/coverageを検証。
 9. タグの再読取り結果が同じであることを確認し、request_idを計算して返す。
 

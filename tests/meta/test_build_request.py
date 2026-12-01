@@ -112,6 +112,18 @@ def test_composed_path_produces_request(env, monkeypatch):
     assert out['request_id'] == req['request_id']
 
 
+def test_main_progress_after_acceptance_does_not_stop_identify(env, monkeypatch):
+    advanced_main = 'e' * 40
+    routes = [('/git/ref/tags/v1.2.3',
+               {'object': {'type': 'commit', 'sha': COMMIT}}),
+              ('/git/ref/heads/main',
+               {'object': {'type': 'commit', 'sha': advanced_main}})]
+    req, calls = _resolve(env, monkeypatch, routes)
+    assert req['source']['commit'] == COMMIT
+    assert req['source']['main_snapshot_sha'] == MAIN
+    assert not any('/git/ref/heads/main' in url for url in calls)
+
+
 def test_request_id_deterministic(env, monkeypatch):
     _resolve(env, monkeypatch, _lightweight_routes())
     first = json.loads(Path(env['out']).read_text())['request_id']
