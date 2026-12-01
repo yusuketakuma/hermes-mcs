@@ -1,4 +1,5 @@
 """Mandatory notification observations use the existing bounded tick connection."""
+import builtins
 import json
 import sqlite3
 
@@ -390,6 +391,21 @@ def test_observed_pending_zero_stays_healthy(stored, tmp_path):
     path.write_text(json.dumps(report))
     watched = health_watch.classify_health(str(path), NOW + 1, 1800)
     assert watched["status"] == "ok" and watched["notify_pending"] == 0
+
+
+def test_extract_import_does_not_spend_the_sql_budget(stored, monkeypatch):
+    clock = [100.0]
+    original_import = builtins.__import__
+
+    def slow_extract_import(name, *args, **kwargs):
+        if name == "extract_llm":
+            clock[0] += health_report.HEALTH_SQL_BUDGET_S + 1
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", slow_extract_import)
+    monkeypatch.setattr(health_report.time, "monotonic", lambda: clock[0])
+    report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})
+    assert report["extract_v2_coverage"]["status"] == "recorded"
 
 
 def test_coverage_joins_count_distinct_messages(stored, monkeypatch):
