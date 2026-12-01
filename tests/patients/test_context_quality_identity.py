@@ -29,7 +29,9 @@ __all__ = ['world']
 POLICY_CFG = {'semantic': {'mode': 'assist', 'project_ids': [1]}}
 CHECKING_PATH = {
     'semantic_audit._probability', 'semantic_audit._patient_quality_sources',
-    'semantic_audit._patient_quality_facts', 'semantic_audit.patient_source_question_keys',
+    'semantic_audit._patient_quality_facts', 'semantic_audit._patient_wire_facts',
+    'semantic_audit._patient_wire_fact', 'semantic_audit._patient_source_question_keys_v1',
+    'semantic_audit.patient_source_question_keys',
     'semantic_audit.patient_source_quality_pages', 'semantic_audit.patient_source_quality_identity',
     'semantic_audit.audit_patient_quality_page', 'semantic_audit.audit_patient_summary_chunk',
     'semantic_jev.choice_question', 'semantic_jev.evaluate_once_more', 'semantic_jev.validate_answers',

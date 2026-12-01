@@ -10,9 +10,12 @@ import cloud_policy
 import openai_client
 import original_source_keys
 import patient_context_artifacts as artifacts
+import patient_context_quality_controller
+import patient_context_refresh_readiness
 import patient_context_refresh_state as state
+import semantic_audit
 from anthropic_context_testkit import (
-    _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, cloud, runtime, source_repair,
+    CFG, _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, cloud, drain, runtime, source_repair, step,
 )
 from test_context_cloud_update_identity import finish, real_cloud, receipts
 from test_context_summary_sources import _ocr_local
@@ -23,6 +26,29 @@ from test_patient_context_refresh import _raw_proof, _semantic_proof, seed
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 __all__ = ['cloud', 'runtime', 'source_repair', 'real_cloud']
+
+
+_CURRENT_IDENTITY = semantic_audit.patient_source_quality_identity
+
+
+def _format_one_identity(*args, question_format=1, **kwargs):
+    return _CURRENT_IDENTITY(*args, question_format=question_format, **kwargs)
+
+
+def _format_one_question_keys(body, *, source_input_key, assessment):
+    return semantic_audit._patient_source_question_keys_v1(body, source_input_key=source_input_key,
+                                                           assessment=assessment)
+
+
+@pytest.fixture
+def format_one_questions():
+    """Judge and repair with format-1 questions, as versions before the format was recorded did."""
+    patch = pytest.MonkeyPatch()
+    patch.setattr(semantic_audit, 'patient_source_quality_identity', _format_one_identity)
+    patch.setattr(semantic_audit, 'patient_source_question_keys', _format_one_question_keys)
+    patch.setattr(semantic_audit, 'PATIENT_SOURCE_QUESTION_FORMAT', 1)
+    yield patch
+    patch.undo()
 
 
 @pytest.fixture(params=['karte', 'attachment_ocr'])
@@ -151,3 +177,64 @@ def test_repair_origin_missing_source_signature_has_a_fixed_validation_error(pai
         artifacts.verify_source_repair_rows(ledger.db, 1, key, origin, rows)
     assert not ledger.db.in_transaction
     assert receipts(ledger) == before and len(posts) == sent
+
+
+def test_a_repair_accepted_before_the_format_was_recorded_still_replays(format_one_questions, paid_external):
+    ledger, _cfg, posts, key, origin, rows = paid_external
+    # Today's code, and the header as a version before the format was recorded wrote it.
+    format_one_questions.undo()
+    assert origin.pop('source_question_format') == 1 and semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT == 2
+    before, sent = receipts(ledger), len(posts)
+    original = original_source_keys.source(ledger.db, 1, key)
+    ledger.db.execute('BEGIN')
+    try:
+        artifacts.verify_source_repair_rows(ledger.db, 1, key, origin, rows)
+        with pytest.raises(ValueError, match='^patient_context_source_repair_invalid$'):
+            artifacts.verify_source_repair_rows(ledger.db, 1, key, {**origin, 'source_question_format': 2}, rows)
+    finally:
+        ledger.db.rollback()
+    assert receipts(ledger) == before and len(posts) == sent
+    assert original is not None
+
+
+@pytest.mark.parametrize('checkpoint,recorded_format', [('scanning', False), ('sealing', True)])
+def test_format_one_source_repair_resumes_and_gets_a_format_two_audit(
+        runtime, source_repair, monkeypatch, format_one_questions, checkpoint, recorded_format):
+    led, _, _ = runtime
+    monkeypatch.setitem(CFG['cloud_llm'], 'provider_profiles', {'anthropic': {
+        'patient_context': 'sonnet-high', 'quality_repair': 'sonnet-high'}})
+    if checkpoint == 'sealing':
+        format_one_questions.setattr(patient_context_quality_controller, '_source_repair_seal',
+                                     lambda *a: ('deferred', None))
+    for _ in range(25):
+        outcome = step(runtime)
+        rows = led.artifacts(state.SOURCE_REPAIR, project_id=1)
+        if rows and json.loads(rows[0]['content'])['phase'] == checkpoint:
+            break
+    else:
+        pytest.fail(f'legacy repair did not reach {checkpoint}: {outcome}')
+    format_one_questions.undo()
+    header = rows[0]
+    assert json.loads(header['meta'])['source_question_format'] == 1
+    if not recorded_format:
+        with led.db:
+            led.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.source_question_format') WHERE kind IN (?,?)",
+                           (state.SOURCE_REPAIR,
+                            state.SOURCE_REPAIR_CANDIDATE))
+    before = len(source_repair['sent'])
+    assert before == (1 if checkpoint == 'scanning' else 2)
+    first_current_request = len(led.synthetic_jev_requests)
+
+    drain(runtime)
+
+    assert len(source_repair['sent']) == len(led.artifacts('cloud_usage_reserve', project_id=1)) == 2
+    headers = led.artifacts(state.SOURCE_REPAIR, project_id=1)
+    assert len(headers) == 1 and headers[0]['artifact_id'] == header['artifact_id']
+    assert json.loads(headers[0]['content'])['phase'] == 'ready'
+    assert json.loads(headers[0]['meta']).get('source_question_format') == (1 if recorded_format else None)
+    coverage = [body['state'] for body in led.synthetic_jev_requests[first_current_request:]
+                if body['state']['target']['id'] == 'source_coverage']
+    assert len(coverage) == 2  # current FAIL on original facts, then current PASS on the repaired facts
+    assert all('message_id' not in page['context'][0] for page in coverage)
+    assert {_REPAIR_HOME, _REPAIR_BED} == {fact['text'] for fact in coverage[-1]['target']['candidate_facts']}
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)

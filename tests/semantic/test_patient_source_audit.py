@@ -73,7 +73,8 @@ def test_support_and_coverage_preserve_subject_negation_unknown_time_and_all_att
     planned = list(plan(sources[0], facts))
     actual = planned[0]['state']['target']['facts'][0]['fact']
     expected = {key: value for key, value in facts[0].items()
-                if key not in ('found_at', 'found_workday_id', 'discovery')}
+                if key not in ('found_at', 'found_workday_id', 'discovery', 'project_id', 'message_id',
+                               'content_hash', 'source_key')}
     assert actual == planned[-1]['state']['target']['candidate_facts'][0] == expected
     assert actual['quote_span'] == facts[0]['quote_span'] and actual['evidence_span'] == facts[0]['evidence_span']
     assert actual['temporal']['event_time'] == 'unknown'
@@ -118,7 +119,30 @@ def test_coverage_logical_id_binds_the_actual_source_occurrence(change):
         source['source_key'] = 'karte:11'
         for fact in facts:
             fact['source_key'] = source['source_key']
-    assert list(plan(source, facts))[-1]['fact_ids'] != first
+    if change in ('post', 'hash', 'karte_occurrence'):
+        # Identifiers are not sent: the occurrence is bound through source_input_key,
+        # which patient_source_quality_identity derives from them.
+        assert list(plan(source, facts))[-1]['fact_ids'] == first
+        assert list(plan(source, facts, source_input_key='c' * 64))[-1]['fact_ids'] != first
+    else:
+        assert list(plan(source, facts))[-1]['fact_ids'] != first
+
+
+def test_source_page_payload_excludes_identifiers():
+    _, facts, sources = sample()
+    sources[0].update(sender_id=7, parent_id=3, posted_at_ts=1.0, sender_name='synthetic sender')
+    for fact in facts:
+        fact.update(sender='synthetic sender', posted_at=sources[0]['posted_at'], posted_at_ts=1.0)
+    identifiers = {'project_id', 'message_id', 'content_hash', 'source_key', 'sender', 'sender_id',
+                   'sender_name', 'parent_id', 'posted_at_ts'}
+    for page in plan(sources[0], facts):
+        [context] = page['state']['context']
+        assert set(context) == {'id', 'role', 'text', 'body_hash', 'source', 'body_state', 'posted_at'}
+        target = page['state']['target']
+        sent = [entry['fact'] for entry in target['facts']] + target.get('candidate_facts', [])
+        for fact in sent:
+            assert not identifiers & set(fact) and 'posted_at' not in fact
+        assert 'synthetic sender' not in str(page['state'])
 
 
 @pytest.mark.parametrize('problem', ['patient', 'message', 'source', 'hash', 'evidence', 'quote', 'duplicate',
@@ -346,3 +370,29 @@ def test_actual_request_question_binding_rejects_malformed_or_foreign_material(c
         assessment['daily_request_budget'] = 3000
     with pytest.raises(ValueError, match='patient_source_question_invalid'):
         audit.patient_source_question_keys(body, source_input_key=SOURCE_INPUT_KEY, assessment=assessment)
+
+
+def test_format_one_pages_are_planned_exactly_as_they_were_sent():
+    # A source repair accepted under format 1 is proven against its original judgement's
+    # identity, so format 1 must still plan the same pages and keys. The digest was taken
+    # from the format-1 code before identifiers left the request.
+    _, facts, sources = sample()
+    source = dict(sources[0], sender_id=7, parent_id=3, posted_at_ts=1.0)
+    for fact in facts:
+        fact.update(found_at=1.0, discovery='new_report')
+    pages = list(audit.patient_source_quality_pages(source, facts, source_input_key='d' * 64,
+                                                    assessment={'code': 'e' * 64, 'policy': 'f' * 64},
+                                                    question_format=1))
+    assert payload_hash([[page['fact_ids'], page['state'], page['questions'], page['passing_choices'],
+                          page['question_keys']] for page in pages]) == (
+        '3a8376258583f86e5213f6af44b2bf59a7da1e9e39a2a7aff67dcb1a95937720')
+    assert pages[0]['state']['context'][0]['sender_name'] == 'synthetic sender'
+
+
+@pytest.mark.parametrize('question_format', [0, 3, '2', True])
+def test_an_unknown_question_format_is_refused(question_format):
+    _, facts, sources = sample()
+    with pytest.raises(ValueError, match='patient_source_page_invalid'):
+        list(audit.patient_source_quality_pages(sources[0], facts, source_input_key='d' * 64,
+                                                assessment={'code': 'e' * 64, 'policy': 'f' * 64},
+                                                question_format=question_format))
