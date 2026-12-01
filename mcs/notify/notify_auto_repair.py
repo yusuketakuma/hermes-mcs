@@ -119,9 +119,12 @@ def _drain(db, cfg, now, state, *, scan_limit=SCAN_LIMIT, close_limit=CLOSE_LIMI
            budget_s=SCAN_BUDGET_S):
     result = {"candidates": 0, "scanned": 0, "acknowledged": 0,
               "eligible": 0, "applied": 0, "deadline_exceeded": False, "errors": {}}
-    if notify_tracking_ack.applied_receipt_count(db, notify_tracking_ack.AUTO_COMMAND) + close_limit > AUTO_RECEIPT_BUDGET:
+    receipt_count = notify_tracking_ack.applied_receipt_count(db, notify_tracking_ack.AUTO_COMMAND)
+    remaining_receipts = AUTO_RECEIPT_BUDGET - receipt_count
+    if remaining_receipts <= 0:
         result["errors"] = {"auto_receipt_budget_exceeded": 1}
         return result, state["cursor"]
+    close_limit = min(close_limit, remaining_receipts)
     rows = _candidate_rows(db, cfg)
     result["candidates"] = len(rows)
     if not rows:

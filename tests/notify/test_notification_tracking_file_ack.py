@@ -169,6 +169,16 @@ def test_auto_repair_uses_the_shared_writer_lock(history, monkeypatch):
     assert paths == [os.path.join(home, 'data', 'run.lock')]
 
 
+def test_auto_repair_uses_remaining_receipt_budget(history, monkeypatch):
+    import notify_auto_repair
+    monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: notify_auto_repair.AUTO_RECEIPT_BUDGET - 19)
+    db_path = history.db.execute('PRAGMA database_list').fetchone()[2]
+    home = str(Path(db_path).parent.parent)
+    result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
+    assert result['last_result']['applied'] == 1
+    assert result['last_result']['errors'] == {}
+
+
 def test_auto_repair_stops_before_receipt_observation_budget(history, monkeypatch):
     import notify_auto_repair
     monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: notify_auto_repair.AUTO_RECEIPT_BUDGET)
