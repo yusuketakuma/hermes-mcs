@@ -21,6 +21,8 @@ HELPERS = (
     'patient_context_quality_controller', 'rollup_builder', 'cloud_usage_accounting',
     'cloud_history_scope', 'semantic_usage_receipts', 'cloud_send_admission',
     'patient_context_selection', 'patient_context_quality_identity',
+    'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_refresh_work',
+    'patient_context_refresh_save',
 )
 CFG = {'cloud_llm': {'mode': 'off'}}
 

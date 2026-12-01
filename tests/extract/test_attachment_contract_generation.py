@@ -61,6 +61,8 @@ UNBOUND = frozenset({
     'extraction_predicates', 'medication_queries', 'karte_summary_queries',
     'cloud_profile_contract', 'cloud_request_guard', 'cloud_usage_record', 'cloud_usage_tally',
     'cloud_backlog_codes', 'cloud_backlog_pool', 'cloud_backlog_locks',
+    'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_refresh_work',
+    'patient_context_refresh_save',
 })
 
 # The bytes of every bound source reviewed for the current generation. An edit of a bound source

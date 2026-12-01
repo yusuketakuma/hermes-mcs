@@ -7,6 +7,7 @@ import pytest
 import cloud_policy
 import extract_llm
 import patient_context_refresh as refresh
+import patient_context_refresh_selection as refresh_selection
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
@@ -78,8 +79,8 @@ def test_patient_selection_resolves_once_after_out_of_scope_patient(runtime, mon
     plans = iter([1, 2])
     monkeypatch.setattr(refresh.context_schedule, 'plan', lambda *args: {'project_id': next(plans), 'next': None})
     monkeypatch.setattr(refresh.context_schedule, 'advance_turn', lambda *args: None)
-    monkeypatch.setattr(refresh, '_advance_patient_scan', lambda ledger, expected, *args, **kwargs: expected)
-    monkeypatch.setattr(refresh, '_scan_covered', lambda *args: False)
+    monkeypatch.setattr(refresh_selection, '_advance_patient_scan', lambda ledger, expected, *args, **kwargs: expected)
+    monkeypatch.setattr(refresh_selection, '_scan_covered', lambda *args: False)
     monkeypatch.setattr(state, '_out_of_scope', lambda snapshot: False)
     monkeypatch.setattr(state, '_published_version', lambda *args: 0)
     def pending(db, pid, cfg, *, cloud_scan, observed_out=None, **kwargs):
