@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import rollup_scan
 import rollup_builder
+import rollup_source_pages
 from common_testkit import ledger_fixture
 
 
@@ -18,10 +19,11 @@ def scan_clock(monkeypatch):
     fake_time = SimpleNamespace(**vars(rollup_builder.time))
     fake_time.monotonic = lambda: clock.mono
     monkeypatch.setattr(rollup_builder, "time", fake_time)
+    monkeypatch.setattr(rollup_source_pages, "time", fake_time)
 
     def dirty(_db, project_id, _now, *, deadline=None):
         clock.mono += clock.cost[project_id]
-        rollup_builder._check_deadline(deadline)
+        rollup_source_pages._check_deadline(deadline)
         clock.done.add(project_id)
         return False
 

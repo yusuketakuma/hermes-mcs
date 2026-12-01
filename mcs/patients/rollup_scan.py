@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 
 import inference_version as inference
 import rollup_builder
+import rollup_source_pages
 from drug_map import KIND as REF_KIND, generation_signature
 from mcs_util import loads_dict, strict_json
 from rollup_coverage import _content_identity, config_generation
@@ -69,7 +70,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
 
     def check(project_id, check_now):
         try:
-            with rollup_builder._freshness_snapshot(db):
+            with rollup_source_pages._freshness_snapshot(db):
                 if (_dirty_project_snapshot(db, project_id, check_now, **({"deadline": deadline} if deadline is not None else {}))
                         or (isinstance(cfg, dict) and not _config_current(db, project_id, cfg))):
                     dirty.add(project_id)
@@ -95,14 +96,14 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
     current = None
     try:
         for index, project_id in enumerate(ids):
-            rollup_builder._check_deadline(deadline)
+            rollup_source_pages._check_deadline(deadline)
             current = index
             check(project_id, observed_now)
-            rollup_builder._check_deadline(deadline)
+            rollup_source_pages._check_deadline(deadline)
             checked.add(project_id)
             current = None
             next_project_id = ids[(index + 1) % len(ids)]
-    except rollup_builder.RollupDeadlineExceeded:
+    except rollup_source_pages.RollupDeadlineExceeded:
         if current is not None:
             # Resume at the interrupted patient; step past it only when it alone
             # consumed the slice or was already cut off, so one slow input cannot pin the cursor.
@@ -121,7 +122,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
         return result(ids)
 
     # A common final snapshot prevents unrelated commits from invalidating every patient.
-    with rollup_builder._freshness_snapshot(db):
+    with rollup_source_pages._freshness_snapshot(db):
         closing_ids = _rollup_patient_ids(db)
         hold(initial - set(closing_ids), "patient_removed")
         closing_now = rollup_builder.time.time() if now is None else now
@@ -131,12 +132,12 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
         try:
             for project_id in ids:
                 if project_id in candidates:
-                    rollup_builder._check_deadline(deadline)
+                    rollup_source_pages._check_deadline(deadline)
                     rechecked += 1
                     check(project_id, closing_now)
-                    rollup_builder._check_deadline(deadline)
+                    rollup_source_pages._check_deadline(deadline)
                     checked.add(project_id)
-        except rollup_builder.RollupDeadlineExceeded:
+        except rollup_source_pages.RollupDeadlineExceeded:
             hold(candidates - checked, "deadline")
             return result(list(dict.fromkeys([*ids, *closing_ids])))
     terminal_ids = _rollup_patient_ids(db)
@@ -174,7 +175,7 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
     content = json.dumps({"next": scan.next_project_id, "stalled": sorted([pid, n] for pid, n in stalled.items())})
     previous_wait = None
     try:
-        rollup_builder._check_deadline(commit_deadline)
+        rollup_source_pages._check_deadline(commit_deadline)
         if commit_deadline is not None:
             previous_wait = db.execute("PRAGMA busy_timeout").fetchone()[0]
             wait_ms = min(previous_wait, max(0, int((commit_deadline - rollup_builder.time.monotonic()) * 1000)))
@@ -189,8 +190,8 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
                            (content, rollup_builder.time.time(), row[0]))
             elif row is None:
                 ledger.artifact_add_tx(collection_stages.WALK_CURSOR_KIND, content, meta={"stage": "rollup"})
-            rollup_builder._check_deadline(commit_deadline)
-    except rollup_builder.RollupDeadlineExceeded:
+            rollup_source_pages._check_deadline(commit_deadline)
+    except rollup_source_pages.RollupDeadlineExceeded:
         pass
     except sqlite3.OperationalError as error:
         code = getattr(error, "sqlite_errorcode", None)

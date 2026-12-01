@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import inference_dependency_loss as dependency_loss
 import inference_version as inference
 import rollup_builder
+import rollup_source_pages
 from drug_map import KIND as REF_KIND, generation_signature
 from mcs_queries import JST
 from mcs_util import payload_hash, strict_json
@@ -18,7 +19,7 @@ from semantic_projection import PROJECTION_VERSION
 
 def inference_coverage(db, project_id: int, *, now=None) -> dict:
     """Verify the saved rollup against current inputs on the caller's connection."""
-    with rollup_builder._freshness_snapshot(db):
+    with rollup_source_pages._freshness_snapshot(db):
         return _inference_coverage_snapshot(db, project_id, now=now)
 
 

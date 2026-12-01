@@ -53,57 +53,61 @@ from stats_math import finite_number as finite_number
 
 
 import rollup_builder as rollup_builder
+import rollup_source_pages
 from rollup_builder import (
     KIND as KIND,
     MEASUREMENT_REPORT_LIMIT as MEASUREMENT_REPORT_LIMIT,
     PERIOD_CHECK_VERSION as PERIOD_CHECK_VERSION,
     PHARMACY_STATE_LIMIT as PHARMACY_STATE_LIMIT,
-    RollupDeadlineExceeded as RollupDeadlineExceeded,
     RollupSourceChanged as RollupSourceChanged,
     RollupSourceUnverified as RollupSourceUnverified,
     STALE_DAYS as STALE_DAYS,
-    _DATED_MEASUREMENT as _DATED_MEASUREMENT,
     _LEGACY_KEYS as _LEGACY_KEYS,
-    _MAX_EMPTY_HTML_CHARS as _MAX_EMPTY_HTML_CHARS,
-    _PULSE_LABEL as _PULSE_LABEL,
-    _REPLY_STAGE as _REPLY_STAGE,
-    _VITAL_UNCERTAIN_PREFIX as _VITAL_UNCERTAIN_PREFIX,
-    _VITAL_UNCERTAIN_TAIL as _VITAL_UNCERTAIN_TAIL,
-    _acquisition_state as _acquisition_state,
-    _attachment_count as _attachment_count,
     _build_rollup as _build_rollup,
-    _check_deadline as _check_deadline,
-    _clinical_artifact_refs as _clinical_artifact_refs,
     _clinical_axes as _clinical_axes,
     _clinical_reference as _clinical_reference,
     _close_rollup_cursor as _close_rollup_cursor,
     _collect_requests as _collect_requests,
-    _current_extraction_page as _current_extraction_page,
-    _dated_vitals as _dated_vitals,
     _dicts as _dicts,
-    _empty_body_proof_rows as _empty_body_proof_rows,
-    _empty_body_proofs as _empty_body_proofs,
-    _freshness_snapshot as _freshness_snapshot,
-    _has_patient_vital as _has_patient_vital,
     _invalid_sqlite_text as _invalid_sqlite_text,
-    _match_request_replies as _match_request_replies,
-    _measurement_source_bound as _measurement_source_bound,
-    _measurement_source_page as _measurement_source_page,
-    _measurement_sources_bound as _measurement_sources_bound,
     _med_bucket as _med_bucket,
     _med_states as _med_states,
-    _no_artifact_fence as _no_artifact_fence,
-    _noncurrent_vital_reference as _noncurrent_vital_reference,
     _period_candidates as _period_candidates,
-    _posted_measurement_day as _posted_measurement_day,
-    _rollup_inputs as _rollup_inputs,
-    _rollup_source_pages as _rollup_source_pages,
     _stored_lab_ok as _stored_lab_ok,
     _symptom_ts as _symptom_ts,
     _unrefreshed_ids as _unrefreshed_ids,
-    _unresolved_model as _unresolved_model,
     build_rollup as build_rollup
 )
+from rollup_source_pages import (
+    RollupDeadlineExceeded as RollupDeadlineExceeded,
+    _MAX_EMPTY_HTML_CHARS as _MAX_EMPTY_HTML_CHARS,
+    _acquisition_state as _acquisition_state,
+    _attachment_count as _attachment_count,
+    _check_deadline as _check_deadline,
+    _clinical_artifact_refs as _clinical_artifact_refs,
+    _current_extraction_page as _current_extraction_page,
+    _empty_body_proof_rows as _empty_body_proof_rows,
+    _empty_body_proofs as _empty_body_proofs,
+    _freshness_snapshot as _freshness_snapshot,
+    _measurement_source_bound as _measurement_source_bound,
+    _measurement_source_page as _measurement_source_page,
+    _measurement_sources_bound as _measurement_sources_bound,
+    _no_artifact_fence as _no_artifact_fence,
+    _rollup_inputs as _rollup_inputs,
+    _rollup_source_pages as _rollup_source_pages,
+    _unresolved_model as _unresolved_model
+)
+from rollup_vitals import (
+    _DATED_MEASUREMENT as _DATED_MEASUREMENT,
+    _PULSE_LABEL as _PULSE_LABEL,
+    _VITAL_UNCERTAIN_PREFIX as _VITAL_UNCERTAIN_PREFIX,
+    _VITAL_UNCERTAIN_TAIL as _VITAL_UNCERTAIN_TAIL,
+    _dated_vitals as _dated_vitals,
+    _has_patient_vital as _has_patient_vital,
+    _noncurrent_vital_reference as _noncurrent_vital_reference,
+    _posted_measurement_day as _posted_measurement_day
+)
+from rollup_request_replies import _REPLY_STAGE as _REPLY_STAGE, _match_request_replies as _match_request_replies
 from rollup_source_signature import (_REF_SIG_SQL, _has_projection, _message_source_signature, _newest_source_ts,
                                      _publication_source_signature)
 from rollup_coverage import _completion_valid_until, _content_identity, config_generation
@@ -174,7 +178,7 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
     meta.generated_at when a newer source would otherwise keep it dirty."""
     if ledger.db.in_transaction:
         raise sqlite3.OperationalError("inference_rollup_transaction_owned")
-    rollup_builder._check_deadline(deadline)
+    rollup_source_pages._check_deadline(deadline)
     cfg = copy.deepcopy(cfg)
     config = config_generation(cfg)
     timed = {"deadline": deadline} if deadline is not None else {}
@@ -190,7 +194,7 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
         ref_sig = ledger.db.execute(_REF_SIG_SQL.format(pid="?"),
                                     (REF_KIND, project_id)).fetchone()[0]
         d = build_rollup(ledger.db, project_id, cfg=cfg, **timed)
-        rollup_builder._check_deadline(deadline)
+        rollup_source_pages._check_deadline(deadline)
         valid_until = _completion_valid_until(ledger.db, project_id, d["generated_at"], d)
         if ledger.db.total_changes != changes:
             raise rollup_builder.RollupSourceChanged('inference_rollup_source_changed')
@@ -210,7 +214,7 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
     new.pop("generated_at", None)
 
     def check_publication():
-        rollup_builder._check_deadline(deadline)
+        rollup_source_pages._check_deadline(deadline)
         if valid_until is None:
             raise rollup_builder.RollupSourceUnverified('rollup_expiry_unverified')
         observed = rollup_builder.time.time()
@@ -325,14 +329,14 @@ def rebuild_many(ledger, project_ids, *, deadline: float | None = None,
     for index, pid in enumerate(project_ids):
         started = None
         try:
-            rollup_builder._check_deadline(deadline)
+            rollup_source_pages._check_deadline(deadline)
             if timings is not None and max_patient_s is not None:
                 try:
                     started = time.monotonic()
                 except Exception:
                     max_patient_s = None
             rebuild(ledger, pid, cfg=cfg, **({"deadline": deadline} if deadline is not None else {}))
-        except rollup_builder.RollupDeadlineExceeded:
+        except rollup_source_pages.RollupDeadlineExceeded:
             if source_unknown is not None:
                 source_unknown.extend(project_ids[index:])
                 if source_unknown_reasons is not None:

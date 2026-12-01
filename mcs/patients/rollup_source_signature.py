@@ -8,6 +8,7 @@ import sqlite3
 
 import inference_dependency_loss as dependency_loss
 import rollup_builder
+import rollup_source_pages
 
 
 # derive replaces med_ref by DELETE+INSERT, so any rewrite raises MAX(id)
@@ -36,11 +37,11 @@ def _newest_source_ts(db, project_id: int) -> float:
 
 def _message_source_signature(db, project_id, now, *, deadline=None):
     """Rollup inputs and deletion heuristic, excluding mere message observation time."""
-    rollup_builder._check_deadline(deadline)
-    with rollup_builder._freshness_snapshot(db):
+    rollup_source_pages._check_deadline(deadline)
+    with rollup_source_pages._freshness_snapshot(db):
         try:
             value = _message_source_signature_snapshot(db, project_id, now, deadline=deadline)
-            rollup_builder._check_deadline(deadline)
+            rollup_source_pages._check_deadline(deadline)
             return value
         except sqlite3.Error as error:
             if rollup_builder._invalid_sqlite_text(error):
@@ -91,7 +92,7 @@ def _extraction_source_signature(db, project_id, *, deadline=None):
           ('extract_v1','extract_llm','canonical_projection','semantic_facts_v4')
         ORDER BY a.artifact_id
     """, (project_id,)):
-        rollup_builder._check_deadline(deadline)
+        rollup_source_pages._check_deadline(deadline)
         if type(row[0]) is not int or row[0] != row[-1]:
             raise rollup_builder.RollupSourceUnverified('rollup_artifact_rowid_unverified')
         for value in row[:4]:
@@ -122,7 +123,7 @@ def _extraction_source_signature(db, project_id, *, deadline=None):
                 try:
                     with db.blobopen('artifacts', field, row[0], readonly=True) as blob:
                         while remaining:
-                            rollup_builder._check_deadline(deadline)
+                            rollup_source_pages._check_deadline(deadline)
                             chunk = blob.read(min(32768, remaining))
                             if not chunk or len(chunk) > remaining:
                                 raise rollup_builder.RollupSourceUnverified('rollup_artifact_blob_truncated')
@@ -156,7 +157,7 @@ def _body_source_fingerprint(db, rowid, body_type, *, deadline=None):
         try:
             with db.blobopen('messages', 'body_text', rowid, readonly=True) as body:
                 while chunk := body.read(32768):
-                    rollup_builder._check_deadline(deadline)
+                    rollup_source_pages._check_deadline(deadline)
                     decoder.decode(chunk, final=False)
                     digest.update(chunk)
                 decoder.decode(b'', final=True)
@@ -200,17 +201,17 @@ def _message_source_signature_snapshot(db, project_id, now, *, deadline=None):
         m.updated_seen
       FROM messages m WHERE m.project_id=? ORDER BY m.posted_at_ts DESC, m.message_id DESC
     """, (project_id,)):
-        rollup_builder._check_deadline(deadline)
+        rollup_source_pages._check_deadline(deadline)
         rows.append((*row[:4], _body_source_fingerprint(db, row[4], row[12], deadline=deadline), *row[5:]))
     html_available = any(row[1] == "body_html" for row in db.execute("PRAGMA table_info(messages)"))
-    empty_proofs = rollup_builder._empty_body_proofs(db, project_id, html_available=html_available, deadline=deadline)
+    empty_proofs = rollup_source_pages._empty_body_proofs(db, project_id, html_available=html_available, deadline=deadline)
     empty_sources = [(r[0], empty_proofs.get(r[0], False))
                      for r in rows if r[11] == "full" and r[13] == 1]
-    payload = (tuple(patient) if patient else None, rollup_builder._acquisition_state(db, project_id), [tuple(a) for a in context],
+    payload = (tuple(patient) if patient else None, rollup_source_pages._acquisition_state(db, project_id), [tuple(a) for a in context],
                _extraction_source_signature(db, project_id, deadline=deadline),
                registered_data(db, "aggregate", project_id, None),
                [tuple(r[:-1]) for r in rows],
-               rollup_builder._attachment_count(db, project_id), empty_sources,
+               rollup_source_pages._attachment_count(db, project_id), empty_sources,
                rollup_builder._unrefreshed_ids([(r[0], r[-1]) for r in rows], now),
                dependency_loss.read(db, project_id)["signature"])
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
@@ -253,7 +254,7 @@ def _publication_source_signature(db, project_id, *, deadline=None):
         raise rollup_builder.RollupSourceUnverified('rollup_encoding_unverified')
     digest = hashlib.sha256()
     for table, scope, params in scopes:
-        rollup_builder._check_deadline(deadline)
+        rollup_source_pages._check_deadline(deadline)
         schema = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
         digest.update(table.encode('ascii') + b'\0')
         if schema is None:
@@ -274,7 +275,7 @@ def _publication_source_signature(db, project_id, *, deadline=None):
         with contextlib.closing(db.execute(
                 f'SELECT _rowid_,{selected} FROM {table} WHERE {scope} ORDER BY _rowid_', params)) as rows:
             for row in rows:
-                rollup_builder._check_deadline(deadline)
+                rollup_source_pages._check_deadline(deadline)
                 if type(row[0]) is not int:
                     raise rollup_builder.RollupSourceUnverified('rollup_publication_rowid_unverified')
                 digest.update(b'row\0' + str(row[0]).encode('ascii') + b'\0')
@@ -293,7 +294,7 @@ def _publication_source_signature(db, project_id, *, deadline=None):
                     with db.blobopen(table, field, row[0], readonly=True) as blob:
                         remaining = size
                         while remaining:
-                            rollup_builder._check_deadline(deadline)
+                            rollup_source_pages._check_deadline(deadline)
                             chunk = blob.read(min(32768, remaining))
                             if not chunk or len(chunk) > remaining:
                                 raise rollup_builder.RollupSourceUnverified('rollup_publication_blob_truncated')
@@ -304,5 +305,5 @@ def _publication_source_signature(db, project_id, *, deadline=None):
                         if decoder is not None:
                             decoder.decode(b'', final=True)
         digest.update(b'end\0')
-    rollup_builder._check_deadline(deadline)
+    rollup_source_pages._check_deadline(deadline)
     return digest.hexdigest()

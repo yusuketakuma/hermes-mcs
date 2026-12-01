@@ -18,7 +18,7 @@ import rollup
 import rollup_coverage
 import rollup_scan
 import rollup_source_signature
-import rollup_builder
+import rollup_source_pages
 from common_testkit import make_ledger
 from extract_testkit import _hash, _message
 
@@ -240,7 +240,7 @@ def test_acquisition_signature_uses_one_borrowed_snapshot_during_other_writer(st
     baseline = rollup_source_signature._message_source_signature(store.db, 1, 1)
     path = store.db.execute("PRAGMA database_list").fetchone()[2]
     other = sqlite3.connect(path)
-    original = rollup_builder._acquisition_state
+    original = rollup_source_pages._acquisition_state
     changed = False
 
     def mutate_after_first_read(db, project_id):
@@ -251,7 +251,7 @@ def test_acquisition_signature_uses_one_borrowed_snapshot_during_other_writer(st
             changed = True
         return original(db, project_id)
 
-    monkeypatch.setattr(rollup_builder, "_acquisition_state", mutate_after_first_read)
+    monkeypatch.setattr(rollup_source_pages, "_acquisition_state", mutate_after_first_read)
     try:
         assert rollup_source_signature._message_source_signature(store.db, 1, 1) == baseline
         assert changed and not store.db.in_transaction

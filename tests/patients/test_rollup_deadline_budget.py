@@ -1,6 +1,7 @@
 """Synthetic deadline deferral preserves source fences and transaction ownership."""
 
 import rollup_builder
+import rollup_source_pages
 from contextlib import closing
 import sqlite3
 
@@ -185,7 +186,7 @@ def test_streamed_source_signature_checks_deadline(tmp_path, monkeypatch, kind):
 
 def test_default_build_preserves_legacy_page_reader_call_contract(tmp_path, monkeypatch):
     with closing(_seed(tmp_path)) as ledger:
-        original = rollup_builder._rollup_source_pages
+        original = rollup_source_pages._rollup_source_pages
         calls = []
         def legacy(db, pid, cursor, first_page, cfg, *, html_available):
             calls.append(True)

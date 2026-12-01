@@ -8,7 +8,8 @@ import extract_llm_runner
 import extract_llm_source_contract
 import extract_llm_store
 
-import rollup_builder
+import rollup_request_replies
+import rollup_source_pages
 import json
 
 import pytest
@@ -492,7 +493,7 @@ def test_rollup_reply_work_is_bounded_by_returned_requests(db, monkeypatch):
             calls.append(key)
             return super().get(key, default)
 
-    monkeypatch.setattr(rollup_builder, "_REPLY_STAGE", Stages(rollup_builder._REPLY_STAGE))
+    monkeypatch.setattr(rollup_request_replies, "_REPLY_STAGE", Stages(rollup_request_replies._REPLY_STAGE))
     rows = rollup.build_rollup(db.db, 1)["recent_requests"]
     assert [row["ctx"] for row in rows] == (
         [f"合成ルール{i}" for i in range(4)] + [f"合成依頼{i:03d}" for i in range(11)])
@@ -819,9 +820,9 @@ def test_rollup_decodes_in_bounded_pages_and_preserves_source_order(monkeypatch)
         assert kinds == ['extract_llm'] * len(rows)
         return [row['message_id'] % 2 == 0 for row in rows]
 
-    monkeypatch.setattr(rollup_builder, 'decode_current_extractions', decode)
-    monkeypatch.setattr(rollup_builder, '_measurement_sources_bound', bound)
-    inputs = rollup_builder._rollup_inputs(None, messages, arts, {}, None)
+    monkeypatch.setattr(rollup_source_pages, 'decode_current_extractions', decode)
+    monkeypatch.setattr(rollup_source_pages, '_measurement_sources_bound', bound)
+    inputs = rollup_source_pages._rollup_inputs(None, messages, arts, {}, None)
     first = next(inputs)
     assert first[0]['message_id'] == 0 and first[-1] is True
     assert decoded == list(range(64))
