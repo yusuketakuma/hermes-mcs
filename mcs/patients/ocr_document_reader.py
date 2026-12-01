@@ -35,7 +35,7 @@ def bind(item, sources, *, schema, field_label):
 
 def _read(db, project_id, cfg, limit):
     coverage = {'state': 'unknown', 'attachments_examined': 0, 'documents': 0, 'excluded': 0,
-                'pending': 0, 'original_pruned': 0, 'limited': False, 'complete': False}
+                'pending': 0, 'original_pruned': 0, 'tables_unrecovered': 0, 'limited': False, 'complete': False}
     result = {'project_id': project_id, 'documents': [], 'coverage': coverage, 'excluded_documents': []}
     policy = attachment_ocr.rejection_policy(cfg)
     if policy:
@@ -87,6 +87,7 @@ def _read(db, project_id, cfg, limit):
             coverage['pending'] += 1
         result['documents'].append({'document': document, 'sources': sources, 'ready': ready})
         coverage['documents'] += 1
+        coverage['tables_unrecovered'] += attachment_ocr.tables_unrecovered(document['pages'])
     coverage['complete'] = not (coverage['pending'] or coverage['limited'])
     return result
 

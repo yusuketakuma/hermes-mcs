@@ -31,7 +31,8 @@ def _read(db, pid, mids, cfg, cursor, limit):
     policy = attachment_ocr.rejection_policy(cfg)
     direction, boundary = _cursor(cursor, policy)
     result = {'sources': [], 'prev_cursor': None, 'next_cursor': None,
-              'scanned': 0, 'pending': 0, 'excluded': 0, 'original_pruned': 0, 'limited': False,
+              'scanned': 0, 'pending': 0, 'excluded': 0, 'original_pruned': 0, 'tables_unrecovered': 0,
+              'limited': False,
               'state': 'unknown', 'range_complete': False, 'excluded_documents': []}
     if policy:
         result.update(policy_binding=policy, policy_rejected=0, clinical_review='not_proven')
@@ -123,6 +124,8 @@ def _read(db, pid, mids, cfg, cursor, limit):
                 else:
                     selected.append(source)
                     displayed.append(position)
+            # A lookahead page left beyond the display limit is not counted.
+            result['tables_unrecovered'] += page.get('tables_unrecovered', 0)
             first_seen, last_seen = first_seen or position, position
         if more:
             break
