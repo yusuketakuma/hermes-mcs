@@ -145,7 +145,7 @@ def test_shared_summary_and_stamp_projection(snapshot, monkeypatch):
 
 def test_local_chat_read_route_uses_grouped_summary_and_legacy_fallback(snapshot):
     grouped = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
-    assert grouped == ["自由文概要", "依頼・指示: 看護師へ連絡", "バイタル・測定: 体温 37.1℃"]
+    assert grouped == ["依頼・指示: 看護師へ連絡", "自由文概要", "バイタル・測定: 体温 37.1℃"]
     fallback = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
     assert any(line.startswith("閾値超過の測定値") for line in fallback)
     assert not any(line.startswith("バイタル・測定:") for line in fallback)
