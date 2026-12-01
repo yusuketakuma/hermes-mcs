@@ -446,7 +446,8 @@ function attachmentChip(groups = [], ocr = []) {
   const total = sum(groups, groups.map(item => item.state)), failed = sum(groups, ["failed"]), pending = sum(groups, ["pending"]);
   if (!total) return null;
   const ocrFailed = sum(ocr, ["failed"]), ocrPending = sum(ocr, ["unprocessed"]);
-  const missing = [failed && `取得失敗 ${failed}`, pending && `未取得 ${pending}`, ocrFailed && `OCR失敗 ${ocrFailed}`, ocrPending && `OCR未作成 ${ocrPending}`].filter(Boolean);
+  const ocrTables = (ocr || []).reduce((total, item) => total + (item.tables_unrecovered || 0), 0);
+  const missing = [failed && `取得失敗 ${failed}`, pending && `未取得 ${pending}`, ocrFailed && `OCR失敗 ${ocrFailed}`, ocrPending && `OCR未作成 ${ocrPending}`, ocrTables && `読み取れなかった表 ${ocrTables}`].filter(Boolean);
   return chip(`添付 ${total}件${missing.length ? `（${missing.join("・")}）` : ""}`, missing.length ? "warn" : "muted");
 }
 const viewedReasons = {care_team_not_current: "ケアチーム情報が最新ではありません", reactors_not_current: "スタンプを押した人の情報が最新ではありません", care_team_profession_unknown: "職種の分からない担当者がいます"};
@@ -594,9 +595,11 @@ function attachmentEntry(file) {
     entry.append(link);
   }
   if (ocr.state === "complete" && ocr.original_available === false) entry.append(el("p", "原本ファイルは保持期間を過ぎています。文字記録だけが残っています。", "state-note"));
+  if (ocr.tables_unrecovered) entry.append(el("p", `読み取れなかった表が ${ocr.tables_unrecovered}件あり、文字記録に含まれていません。原本を確認してください。`, "state-note"));
   for (const page of ocr.pages || []) {
     entry.append(el("h4", `${page.page}ページ`, "ocr-page"));
     entry.append(el("p", page.text == null ? "このページの文字は記録されていません" : page.text || "（文字なし）", page.text ? "ocr-text" : page.text == null ? "state-note" : "ocr-empty"));
+    if (page.tables_unrecovered) entry.append(el("p", `このページの表 ${page.tables_unrecovered}件は読み取れなかったため含まれていません`, "state-note"));
   }
   const medical = ocr.medical || {};
   const headings = [...new Set((medical.sections || []).map(item => item.heading).filter(Boolean))];

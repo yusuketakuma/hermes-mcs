@@ -207,7 +207,7 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
 
 # A policy-rejected OCR result names its proof and policy binding; the workspace needs the state and the room.
 _OCR_KEYS = ("state", "page_count", "artifact_id", "original_available", "pages", "medical",
-             "reason", "original_project_url")
+             "reason", "original_project_url", "tables_unrecovered")
 
 
 def _ocr(ocr):
@@ -343,7 +343,8 @@ def _summary_state(db, mid, reads):
 
 def _attachments_ocr(db, project, attachment_ids, reads):
     """``[{state, count}]`` of the post's attachments' OCR states, or None when the settings that decide a
-    policy exclusion cannot be read."""
+    policy exclusion cannot be read. A state whose documents left tables unrecovered also carries
+    ``tables_unrecovered``."""
     from attachment_ocr import view as ocr_view
 
     if not attachment_ids:
@@ -351,11 +352,14 @@ def _attachments_ocr(db, project, attachment_ids, reads):
     cfg = reads.cfg()
     if cfg is None:
         return None
-    counts = {}
+    groups = {}
     for attachment_id in attachment_ids:
-        state = ocr_view(db, attachment_id, project_id=project, cfg=cfg)["state"]
-        counts[state] = counts.get(state, 0) + 1
-    return [{"state": state, "count": n} for state, n in counts.items()]
+        status = ocr_view(db, attachment_id, project_id=project, cfg=cfg)
+        group = groups.setdefault(status["state"], {"state": status["state"], "count": 0})
+        group["count"] += 1
+        if status.get("tables_unrecovered"):
+            group["tables_unrecovered"] = group.get("tables_unrecovered", 0) + status["tables_unrecovered"]
+    return list(groups.values())
 
 
 def _stamps(metadata, actors):

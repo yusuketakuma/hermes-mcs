@@ -30,11 +30,13 @@ MAX_PAGES = 30
 MAX_TABLE_ENTRIES = 10000
 FAILURE_RETRY_S = 86400
 _STATES = {"complete", "empty", "failed", "unavailable", "unsupported"}
-# original_pruned: the retained original was pruned before any OCR record existed,
-# so no run can produce one; it is settled as not obtained, never as reviewed.
+# original_pruned: the retained original was pruned before any OCR record existed, or
+# while its latest record was a table-overlap failure that only a re-run could replace
+# (see _predates_table_recovery), so no run can produce text; it is settled as not
+# obtained, never as reviewed.
 EXCLUDED_STATES = frozenset({"unsupported", "rejected_by_policy", "original_pruned"})
 # Every state view() can report: stored document states plus not-yet-run, policy
-# rejection and a settled original pruned before OCR.
+# rejection and a settled original pruned before OCR text could be produced.
 VIEW_STATES = frozenset(_STATES | {"unprocessed", "rejected_by_policy", "original_pruned"})
 
 # Optional packages are imported only in the separate, network-denied runtime.
@@ -232,12 +234,19 @@ def _valid_pages(pages):
         for number, page in enumerate(pages, 1):
             if (not isinstance(page, dict) or type(page.get("page")) is not int or page["page"] != number
                     or not isinstance(page.get("text"), str) or page.get("text_hash") != _hash(page["text"])
-                    or page.get("engine") not in ("pdf_text", "yomitoku")):
+                    or page.get("engine") not in ("pdf_text", "yomitoku")
+                    or "tables_unrecovered" in page and (type(page["tables_unrecovered"]) is not int
+                                                         or page["tables_unrecovered"] < 1)):
                 return False
             size += len(page["text"].encode("utf-8"))
     except UnicodeError:
         return False
     return size <= MAX_OUTPUT
+
+
+def tables_unrecovered(pages):
+    """Count the tables left out of these validated pages because their cells could not be placed."""
+    return sum(page.get("tables_unrecovered", 0) for page in pages)
 
 
 def _completed(doc):
@@ -312,8 +321,10 @@ def view(db, attachment_id, project_id=None, include_text=False, *, cfg=None):
         return {"state": "unavailable", "page_count": 0}
     doc = current(db, attachment_id, project_id)
     if doc:
+        unrecovered = tables_unrecovered(doc["pages"])
         result = {"state": doc["state"], "page_count": len(doc["pages"]),
-                  "artifact_id": doc["artifact_id"], "original_available": doc["original_available"]}
+                  "artifact_id": doc["artifact_id"], "original_available": doc["original_available"],
+                  **({"tables_unrecovered": unrecovered} if unrecovered else {})}
         if include_text:
             import medical_document
             result["pages"] = doc["pages"]
@@ -324,24 +335,26 @@ def view(db, attachment_id, project_id=None, include_text=False, *, cfg=None):
         return rejection
     prior = _latest(db, source)
     if source['state'] == 'pruned':
-        # Only a pruned original without any OCR record is settled; a recorded
-        # failure or mismatch stays unavailable (pending) and a format the
+        # A pruned original without any OCR record, or whose latest record is a
+        # table-overlap failure only a re-run could replace, is settled; another
+        # recorded failure or mismatch stays unavailable (pending) and a format the
         # runtime already refused stays unsupported.
-        state = ('original_pruned' if prior is None
-                 else 'unsupported' if _matching(prior, source) and prior['state'] == 'unsupported'
+        matching = _matching(prior, source)
+        state = ('original_pruned' if prior is None or matching and _predates_table_recovery(prior)
+                 else 'unsupported' if matching and prior['state'] == 'unsupported'
                  else 'unavailable')
         return {'state': state, 'page_count': 0, 'original_available': False}
     return {"state": prior["state"] if _matching(prior, source) and prior["state"] not in ("complete", "empty")
             else "unprocessed", "page_count": 0}
 
 
-def awaiting_result(db, attachment_id, *, cfg=None):
+def awaiting_result(db, attachment_id):
     """Tell whether an enabled OCR run may still produce this retained original's result."""
     source = _source(db, attachment_id)
     if source is None or source["state"] != "downloaded" or current(db, attachment_id) is not None:
         return False
-    if rejected_failure(db, attachment_id, cfg=cfg) is not None:
-        return False
+    # A policy-rejected table-overlap failure is re-run once (see _due), so it
+    # still awaits a result like any other failure.
     prior = _latest(db, source)
     return not (_matching(prior, source) and prior["state"] == "unsupported")
 
@@ -411,6 +424,34 @@ def _without_redundant_cells(cells):
     return kept if len(kept) < len(cells) else None
 
 
+def _placed_table_text(cells):
+    """Table text, or None while cells still overlap after dropping only provably redundant ones."""
+    try:
+        return _table_text(cells)
+    except ValueError as error:
+        if str(error) != "output_schema_table_overlap":
+            raise
+    reduced = _without_redundant_cells(cells)
+    if reduced is None:
+        return None
+    try:
+        return _table_text(reduced)
+    except ValueError as error:
+        if str(error) != "output_schema_table_overlap":
+            raise
+    return None
+
+
+def _unrecovered_table_text(cells):
+    """What a table whose cells cannot be placed contributes to the page text: nothing.
+
+    Text whose grid position is unknown is never attached to a guessed column, so no
+    cell text is emitted and no block is added; the page counts the table instead.
+    This is the one place to change if an unrecovered table should leave a marker.
+    """
+    return None
+
+
 def _table_text(cells):
     rows, height, entries, content_size = {}, 0, 0, 0
     for cell in cells:
@@ -454,9 +495,10 @@ def _table_text(cells):
 
 
 def _document_text(document):
+    """Page text of one OCR document and the number of tables left out as unrecovered."""
     if not isinstance(document, dict):
         raise ValueError("output_schema")
-    blocks, output_size = [], 0
+    blocks, output_size, unrecovered = [], 0, 0
     for key in ("paragraphs", "tables", "figures"):
         items = document.get(key, [] if key == "figures" else None)
         if not isinstance(items, list):
@@ -471,7 +513,7 @@ def _document_text(document):
                 if not isinstance(text, str):
                     raise ValueError("output_schema")
             elif key == "figures":
-                text = _document_text({"paragraphs": item.get("paragraphs"), "tables": []})
+                text = _document_text({"paragraphs": item.get("paragraphs"), "tables": []})[0]
             else:
                 cells = item.get("cells")
                 if (not isinstance(cells, list) or len(cells) > MAX_TABLE_ENTRIES
@@ -480,18 +522,17 @@ def _document_text(document):
                         or cell.get("contents") is not None and not isinstance(cell["contents"], str)
                         for cell in cells)):
                     raise ValueError("output_schema")
-                try:
-                    text = _table_text(cells)
-                except ValueError as error:
-                    reduced = _without_redundant_cells(cells) if str(error) == "output_schema_table_overlap" else None
-                    if reduced is None:
-                        raise
-                    text = _table_text(reduced)
+                text = _placed_table_text(cells)
+                if text is None:
+                    unrecovered += 1
+                    text = _unrecovered_table_text(cells)
+                    if text is None:
+                        continue
             output_size += len(text.encode("utf-8")) + bool(blocks)
             if output_size > MAX_OUTPUT:
                 raise ValueError("output_schema")
             blocks.append((index if item.get("order") is None else item["order"], text))
-    return "\n".join(text for _, text in sorted(blocks, key=lambda item: item[0]))
+    return "\n".join(text for _, text in sorted(blocks, key=lambda item: item[0])), unrecovered
 
 
 def _parse_output(raw):
@@ -509,10 +550,12 @@ def _parse_output(raw):
     for item in items:
         if not isinstance(item, dict):
             raise ValueError("output_schema")
-        text = item.get("text") if item.get("engine") == "pdf_text" else _document_text(item.get("document"))
+        text, unrecovered = ((item.get("text"), 0) if item.get("engine") == "pdf_text"
+                             else _document_text(item.get("document")))
         if not isinstance(text, str):
             raise ValueError("output_schema")
-        pages.append({"page": item.get("page"), "engine": item.get("engine"), "text": text, "text_hash": _hash(text)})
+        pages.append({"page": item.get("page"), "engine": item.get("engine"), "text": text, "text_hash": _hash(text),
+                      **({"tables_unrecovered": unrecovered} if unrecovered else {})})
     if not _valid_pages(pages):
         raise ValueError("output_schema")
     return pages
@@ -637,13 +680,24 @@ def _data_root(ledger):
     return Path(path).resolve().parent
 
 
+def _predates_table_recovery(doc):
+    """A recorded table-overlap failure: current parsing leaves such a table unrecovered
+    instead, so the record can only come from before that rule and one re-run replaces it."""
+    return doc.get("state") == "failed" and doc.get("reason") == "output_schema_table_overlap"
+
+
 def _due(doc, source, *, retry_failed_before=None):
+    """Keep ordinary retry timing; a failure no current run can reproduce is due at once."""
     if not _matching(doc, source):
         return True
     if doc["state"] in ("complete", "empty"):
         return not _completed(doc)
     if doc["state"] == "unsupported":
         return False
+    # Regardless of attempts, next_try, policy exclusion or acknowledgement: the
+    # re-run records another reason or a result, so this cannot repeat.
+    if _predates_table_recovery(doc):
+        return True
     attempts, next_try = doc.get("attempts"), doc.get("next_try")
     if (type(attempts) is not int or not 1 <= attempts <= 3
             or type(next_try) not in (int, float) or next_try < 0
@@ -668,23 +722,6 @@ def _due(doc, source, *, retry_failed_before=None):
 
 
 
-def _retry_due(db, doc, source, cfg, *, retry_failed_before=None):
-    """Keep ordinary retry timing; stop only a current proven exhausted policy exclusion."""
-    if not _due(doc, source, retry_failed_before=retry_failed_before):
-        return False
-    if (not _matching(doc, source) or doc.get("state") != "failed"
-            or doc.get("reason") != "output_schema_table_overlap"
-            or type(doc.get("attempts")) is not int or doc["attempts"] != 3):
-        return True
-    # _due already validates both timestamps before a matching failed cutoff can pass.
-    if retry_failed_before is not None and doc["_recorded_at"] < retry_failed_before:
-        return True
-    if rejection_policy(cfg) is None:
-        return True
-    rejected = rejected_failure(db, source["attachment_id"], source["project_id"], cfg=cfg)
-    return rejected is None or rejected["artifact_id"] != doc["artifact_id"]
-
-
 def _settings_current(settings):
     try:
         live = load_config()
@@ -703,9 +740,10 @@ _RUNTIME_REASONS = frozenset({
     "engine_version", "input_limits",
     "output_limits", "output_schema", "runtime_symlink_loop",
     "engine_load_failed", "engine_inference_failed", "input_decode_failed",
-    "output_schema_table_overlap",
 })
-FAILURE_REASONS = _RUNTIME_REASONS | {"timeout", "local_processing_failed"}
+# output_schema_table_overlap is only read from records made before unrecovered
+# tables were left out of the page text; it is never recorded again (see _due).
+FAILURE_REASONS = _RUNTIME_REASONS | {"timeout", "local_processing_failed", "output_schema_table_overlap"}
 
 
 def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, retry_failed_before=None):
@@ -742,9 +780,8 @@ def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, r
                         or any(latest[key] != source[key] for key in ("message_id", "sha256", "bytes"))
                         or doc.get("input_occurrence") is not None
                         and doc["input_occurrence"] != _source_occurrence(ledger.db, latest)
-                        or not _retry_due(ledger.db, _latest(ledger.db, latest), latest,
-                            {"attachment_ocr": settings}, **({"retry_failed_before": retry_failed_before}
-                            if retry_failed_before is not None else {}))):
+                        or not _due(_latest(ledger.db, latest), latest, **({"retry_failed_before": retry_failed_before}
+                                    if retry_failed_before is not None else {}))):
                     return False
                 dependencies = capture_dependencies_tx(ledger.db, attachment_id=source["attachment_id"])
                 ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
@@ -826,8 +863,8 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
             if source is None:
                 continue
             prior = _latest(ledger.db, source)
-            if not _retry_due(ledger.db, prior, source, cfg, **({"retry_failed_before": retry_failed_before}
-                    if retry_failed_before is not None else {})):
+            if not _due(prior, source, **({"retry_failed_before": retry_failed_before}
+                        if retry_failed_before is not None else {})):
                 continue
             occurrence = _source_occurrence(ledger.db, source)
             if "downloaded_at" in source and source["downloaded_at"] is not None and occurrence is None:

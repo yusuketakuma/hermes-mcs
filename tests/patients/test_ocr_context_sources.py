@@ -146,6 +146,16 @@ def test_patient_context_status_shows_the_original_pruned_count(source_store):
     assert '添付 1件（内容の点検完了・OCR文字起こし完了 0件・原本未取得 1件）' in lines
 
 
+def test_patient_context_status_shows_the_unrecovered_table_count(source_store):
+    import notify_views
+    led, _, _ = source_store
+    processing = {**mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG), 'tables_unrecovered': 2}
+    ev = {'coverage': {'context': {'attachments': {'count': 1, 'analysis': 'complete', 'processing': processing}}}}
+    lines = notify_views.context_status_lines(led.db, 1, ev, history=False)
+    assert any('添付 1件（内容の点検完了・OCR文字起こし完了' in line and '・読み取れなかった表 2件）' in line
+               for line in lines)
+
+
 @pytest.mark.parametrize(('state', 'pruned', 'complete', 'excluded'), [
     # A due retry on a retained original is still OCR work, whatever the record calls it.
     ('unavailable', False, False, 0),

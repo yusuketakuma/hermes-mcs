@@ -387,13 +387,12 @@ def test_partial_cohort_and_expired_read_budget_never_prove_complete_ack(case):
         case.db.rollback()
 
 
-def test_ack_never_changes_overlap_rejection(case):
+def test_ack_never_changes_how_an_overlapping_table_is_read(case):
     operator.apply(case.root, request(case))
     document = {'paragraphs': [], 'tables': [{'cells': [
         {'row': 1, 'col': 1, 'contents': '合成A'},
         {'row': 1, 'col': 1, 'contents': '合成B'}]}]}
-    with pytest.raises(ValueError, match='output_schema_table_overlap'):
-        ocr._document_text(document)
+    assert ocr._document_text(document) == ('', 1)
     assert observed(case)['acknowledged_exhausted'] == 1
 
 
