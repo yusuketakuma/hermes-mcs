@@ -5,7 +5,7 @@ import time
 import pytest
 
 from ingest_testkit import _ledger, _message
-from ledger import job_reason_class
+from ledger_jobs import job_reason_class
 
 
 @pytest.mark.parametrize("code,expected", [

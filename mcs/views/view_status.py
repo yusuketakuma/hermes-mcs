@@ -21,7 +21,7 @@ def _reason(value):
 
 
 def status(view, pid, limit, cursor):
-    from ledger import job_reason_class, job_reason_code
+    from ledger_jobs import job_reason_class, job_reason_code
 
     reason_column = ("reason_code" if any(
         col[1] == "reason_code" for col in view.db.execute(

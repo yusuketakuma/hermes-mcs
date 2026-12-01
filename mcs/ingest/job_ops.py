@@ -199,7 +199,7 @@ def merge_full_replies(adapter, msgs, delay, deadline, stats, ledger=None):
 # ---------- job drains ----------
 
 def _job_failure_reason(error: MCSError) -> str:
-    from ledger import job_reason_code
+    from ledger_jobs import job_reason_code
 
     if job_reason_code(error.kind):
         return error.kind
