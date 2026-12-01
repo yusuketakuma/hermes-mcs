@@ -6,7 +6,7 @@
   "details": [
     "対象は現在の配送先・カード・試行・後続配送・part内容・元の否定承認receiptの証拠を適用直前に再照合できる過去のnot_sentだけです。",
     "復元保留・更新中・証拠不一致・結果不明・処理中のpartは自動で閉じません。本文partは自動で閉じません。",
-    "自動処理は専用の内部receiptを残し、人承認receiptとは actor と human_confirmed=false で区別します。自動receiptは512件の上限に達すると安全停止し、監視集計の読取上限を使い切りません。"
+    "自動処理は専用の内部receiptを残し、人承認receiptとは actor と human_confirmed=false で区別します。自動receiptは512件の上限に達すると安全停止します。監視集計の読取上限は手動分との合計で4096件ですが、自動処理はそのうち512件を超えて使いません。"
   ],
   "refs": ["mcs/notify/notify_auto_repair.py", "mcs/notify/notify_tracking_ack.py", "mcs/ingest/health_watch.py"]
 }
