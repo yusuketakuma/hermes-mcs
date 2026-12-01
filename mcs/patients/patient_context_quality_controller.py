@@ -1175,9 +1175,10 @@ def _quality_pages(st):
     current = st.current
     by_id = {fact["id"]: fact for fact in initial["facts"]}
     by_source = {(source["source"], context_plan.source_key(source)): source for source in initial["sources"]}
-    pages = initial["pages"] if st.source is not None else [None] * math.ceil(len(identity["fact_ids"]) / 12)
+    size = semantic_audit._PATIENT_SUMMARY_CHUNK_LIMIT
+    pages = initial["pages"] if st.source is not None else [None] * math.ceil(len(identity["fact_ids"]) / size)
     for page_index, page in enumerate(pages):
-        ids = page["fact_ids"] if page is not None else identity["fact_ids"][page_index * 12:page_index * 12 + 12]
+        ids = page["fact_ids"] if page is not None else identity["fact_ids"][page_index * size:(page_index + 1) * size]
         page_key = patient_context_refresh_state._digest(ids)
         prior = patient_context_quality_receipts._quality_answers(
             ledger.db, pid, identity["audit_key"], ids, purpose=purpose, identity=identity)
