@@ -77,6 +77,7 @@
 | `mcs/ops/diagnostics/` | 添付・クラウド・環境・実行状態の読取り診断 |
 | `mcs/ops/commands/` | 操作・依頼・失敗ジョブのCLIと共通契約 |
 | `mcs/ops/services/` | 常駐処理の構成と照合・適用 |
+| `mcs/ops/local_chat/` | ローカルチャットの機能別処理（在宅記録APIと職員セッション、依頼操作、スタンプ操作）。入口・通信・認証・振り分けは直下の`mcs_local_chat`が持つ |
 | `mcs/medications/drug_info.py` | 公開医薬品情報の照会 |
 
 `settings_migration_reconcile.py`は旧ランチャーの固定入口として直下に残します。`release_auto_bridge.py`は従来のmodule起動入口と復旧用ファイル一覧の固定配置として直下に残します。`status_fields.json`は固定CLIとの隣接読取りを維持します。CSDC専用コードの配置は専任担当の所有範囲を保ちます。

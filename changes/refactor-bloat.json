@@ -6,5 +6,10 @@
   "details": [
     "ローカルチャットの HTTP 処理を、通信・認証・振り分け（mcs_local_chat）と、在宅記録 API・依頼操作・スタンプ操作の各モジュールに分けました。"
   ],
-  "refs": ["mcs/ops/mcs_local_chat.py", "mcs/ops/local_chat_homecare.py", "mcs/ops/local_chat_requests.py", "mcs/ops/local_chat_stamps.py"]
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/ops/local_chat/local_chat_requests.py",
+    "mcs/ops/local_chat/local_chat_stamps.py"
+  ]
 }
