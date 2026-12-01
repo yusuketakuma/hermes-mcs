@@ -450,7 +450,7 @@ def test_unverifiable_launchd_stop_keeps_the_old_agent_and_starts_nothing(
     calls, args = _standalone_services(monkeypatch, tmp_path, config(), loaded={label})
     fixture_loaded = service_launchd.agent_loaded
     monkeypatch.setattr(service_launchd, 'agent_loaded',
-                        lambda name, **_service_kwargs: real_loaded(name) if name == label else fixture_loaded(name))
+                        lambda name, **service_kwargs: real_loaded(name, **service_kwargs) if name == label else fixture_loaded(name))
     fixture_run = mcs_setup.subprocess.run
 
     def run(argv, **kw):
