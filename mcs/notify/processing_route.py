@@ -333,7 +333,8 @@ def header_problem(header):
     progress = header.get("context_progress")
     return (header.get("processing_status") not in ("complete", "processing", "preparing")
             or any(header["provider_states"][key] in PROBLEM_STATES for key in header["visible_providers"])
-            or (progress is not None and (progress["held"] or progress["stage"] == "unknown")))
+            or (progress is not None and (progress["held"] or progress["stage"] == "unknown"
+            or progress.get("reason") in ("paused", "cloud", "quality", "failure", "wait"))))
 
 
 def compact_header_parts(header, quiet=False):

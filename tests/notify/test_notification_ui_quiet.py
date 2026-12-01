@@ -131,3 +131,10 @@ def test_urgent_notice_and_history_previews_follow_preview_privacy(privacy, expe
     assert history == {"full": "合成 花子 — 初回履歴を取得中\n保存済み 1件",
                        "initial": "合○ 花○ — 初回履歴を取得中\n保存済み 1件",
                        "minimal": "MCS: 初回履歴"}[privacy]
+
+
+def test_context_wait_reason_keeps_quiet_header_visible():
+    progress = _progress(45)
+    progress['reason'] = 'cloud'
+    header = _header('complete', progress=progress)
+    assert '👤 45% ☁' in processing_route.compact_header(header, quiet=True)

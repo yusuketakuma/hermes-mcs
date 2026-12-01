@@ -7,11 +7,11 @@ READMEの推奨通知先はSlack。先頭の全体像と、確認・担当、操
 
 PNGは日本語フォントやSVGの描画差に左右されず表示できるREADME用。
 対応するSVGと生成スクリプトを編集用のソースとして保持する。
-カード見出しの日時・投稿数と同じ欄に、投稿ごとの短い処理状態と、カードを初めて作成した時点の文脈の進捗を表示する。文脈の進捗は`👤 73%`のように示し、AnthropicやOpenAIのアイコンは表示しない。ローカル・Jevのアイコンは、その投稿で実行を確認できた場合に表示する。
+カード見出しの日時・投稿数と同じ欄に、投稿ごとの短い処理状態と、カードを作成または独立した理由で更新した時点の文脈の進捗を表示する。文脈の進捗は`👤 73%`のように示し、AnthropicやOpenAIのアイコンは表示しない。ローカル・Jevのアイコンは、その投稿で実行を確認できた場合に表示する。
 
 01は元投稿の処理が完了し、問題がないため処理状況の欄を出さない例。後から作成した返信カードは投稿の処理中で「◐ 未完了」だけを表示する。02は元投稿が「◐ 未完了」、返信が「? 状況未取得」で文脈5%、03は「! 要確認」で文脈・サービスの欄をすべて表示する例。数値と時系列はすべて架空で、実際の処理結果ではない。投稿の処理が未完了・不明の例では部分的な抽出結果を載せず、要約の待ち状態を示す。
 
-文脈の割合はカード作成時点の記録で、後の進捗だけを理由に既存カードを更新しない。後から作る返信カードには、その返信カードの作成時点の割合を表示する。新しい入力が加わると対象範囲と処理段階が変わり、割合が下がることがある。01・02の返信は、新しい入力のローカル処理と品質確認がまだ揃わず5%の例で、先に作成した元投稿カードの73%は変えない。投稿の処理完了や文脈の進捗は、医療上の情報や対応がすべて揃ったことを意味しない。
+文脈の割合は後の進捗だけを理由に既存カードを更新しない。別の理由でカードを更新するときは最新の割合を使い、後から作る返信カードにはその作成時点の割合を表示する。新しい入力が加わると対象範囲と処理段階が変わり、割合が下がることがある。01・02の返信は、新しい入力のローカル処理と品質確認がまだ揃わず5%の例。投稿の処理完了や文脈の進捗は、医療上の情報や対応がすべて揃ったことを意味しない。
 
 ◐は投稿の処理が未完了、!は要確認、?は状況未確認を表し、送信前の待機と実行中を推測で区別しない。✓は実行を確認済み、●は複数投稿のうち使用を確認できたことを表す。投稿の処理状態・サービスの実行状態・文脈の進捗は区別する。カード最上部のアイコンは、カード形式6以降のカードでは状態に合わせて💬（未確認・担当なし）・👤（担当中）・✅（今の内容が確認済み）になる。確認は確認ボタンの記録で、作業の完了ではない。01は💬、02の元投稿は担当・確認済みの✅の例。
 
@@ -45,7 +45,7 @@ PNGは日本語フォントやSVGの描画差に左右されず表示できるRE
 
 | 画面 | 根拠 |
 |---|---|
-| `01-overview` | `mcs/notify/notify_cards.py`の`_split_reply_targets`、`notify_card_threads._bind_reply_thread`、`notify_card_identity.reply_source`（元の投稿のカードと、スレッド内の返信カード）、`docs/guides/USER_GUIDE.md`、`adapters/slack/delivery.py`の`_attachment_part`・`_file_group`（非公開の準備と、同じカードへのファイル群表示）、`mcs/notify/notify_part_order.py`の`face_posts`（投稿ごとの要約と原文をカード本文へ。スタンプは下部の共通エリアに集約。見出しの添付件数と、要約を含まない投稿見出し）、`adapters/slack/presentation.py`の`render_parts`・`_folded_original`（スタンプ行は小さな補足表示、原文は`原文（N字）`の折りたたみブロック）、`present_slack.face_block_count`（収まらない投稿はスレッド本文へ）、`mcs/notify/processing_route.py`の`context_progress_text`・`compact_header`と`notify_card_renders._frozen_context_progress`（投稿処理とは別に、初回カード作成時の文脈の進捗を保持） |
+| `01-overview` | `mcs/notify/notify_cards.py`の`_split_reply_targets`、`notify_card_threads._bind_reply_thread`、`notify_card_identity.reply_source`（元の投稿のカードと、スレッド内の返信カード）、`docs/guides/USER_GUIDE.md`、`adapters/slack/delivery.py`の`_attachment_part`・`_file_group`（非公開の準備と、同じカードへのファイル群表示）、`mcs/notify/notify_part_order.py`の`face_posts`（投稿ごとの要約と原文をカード本文へ。スタンプは下部の共通エリアに集約。見出しの添付件数と、要約を含まない投稿見出し）、`adapters/slack/presentation.py`の`render_parts`・`_folded_original`（スタンプ行は小さな補足表示、原文は`原文（N字）`の折りたたみブロック）、`present_slack.face_block_count`（収まらない投稿はスレッド本文へ）、`mcs/notify/processing_route.py`の`context_progress_text`・`compact_header`と`notify_card_renders._frozen_context_progress`（投稿処理とは別に、再描画時の文脈の進捗を保持） |
 | `02-notification` | `mcs/notify/notify_render.py`の`card_content`・`_thread_context`と`notify_card_footer._footer`（概要・投稿ごとの要約・状態の区画）、`adapters/slack/cards.py`（区画間の区切り線、`確認する`・`担当する`のボタンと、タスク作成などの「操作を選ぶ…」、`MCSで開く`のテキストリンク）、`notify_render.STATE_ICONS`（見出しのアイコン）、`structured_view.structured_lines`の`request_first`と`grouped`（区分別要約では`依頼・指示`を要約の先頭に）、`mcs/notify/notify_action_tokens.py`の`ACTIONS`、`mcs/stamps/stamp_format.py`（スタンプの件数・表示）、`mcs/views/message_metadata.py`（自分の投稿数） |
 | `03-actions` | `notify_card_renders._stamp_target`・`_action_rows`・`adapters/slack/cards.py`（観測済みスタンプのエリアに送信用`static_select`を配置。メニュー展開→最新投稿への種類選択の2段階。runnerのラベルで絵文字と名前を表示し、自分の種類は`✓（取消）`）。1投稿を示す新形式では5種類だけを表示する。「🗂 別の投稿」は複数投稿をまとめた従来形式に保持する。`確認する`・`担当する`はボタン、タスク作成などの通常操作は元の順で選択メニューへ。患者の検索は常に含み、全体の新着集計・自分のタスク・未確認一覧は集計カードだけ。その他の表示項目は状態・設定に依存 |
 | `04-task-form` | `adapters/common/forms.py`の`modal_fields`、`adapters/slack/actions.py`の`_open_modal` |
