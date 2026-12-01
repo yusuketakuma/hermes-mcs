@@ -360,7 +360,9 @@ def compact_header_parts(header, quiet=False):
     fallback = provider_text(states, visible, sequence)
     text = header["text"][:-len(fallback)].removesuffix(" · ")
     if 'context_progress' in header:
-        text = re.sub(r'(👤 (?:[0-9]+%|—)) 保留', r'\1 ' + STATUS_ICONS['paused'], text)
+        # U+FE0F keeps legacy 保留 (two codepoints, six UTF-8 bytes) the same width as
+        # the replacement icon, so a sealed LINE WORKS overflow split still replans exactly.
+        text = re.sub(r'(👤 (?:[0-9]+%|—)) 保留', r'\1 ' + STATUS_ICONS['paused'] + '\ufe0f', text)
         # The frozen context value remains text on every transport.
         ordered = [key for key in visible if key in ('jev', 'local')]
     else:

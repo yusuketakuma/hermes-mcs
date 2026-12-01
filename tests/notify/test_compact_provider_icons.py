@@ -110,11 +110,14 @@ def test_v3_header_keeps_frozen_percent_hold_and_filters_states():
                 "source_sig": "a" * 64, "observed_at": 1.0}
     parts = _v3_parts(states, progress, "解析中 · 👤 45% 保留 · Jev 要確認 · 💻 不明")
     elements = render_parts(parts, card_kind="thread")[0]["elements"]
-    assert elements[0]["text"] == "◐ 未完了 · 👤 45% ⏸"
+    assert elements[0]["text"] == "◐ 未完了 · 👤 45% ⏸️"
+    unnormalized = elements[0]["text"].replace("👤 45% ⏸️", "👤 45% 保留")
+    assert len(elements[0]["text"]) == len(unnormalized)
+    assert len(elements[0]["text"].encode()) == len(unnormalized.encode())
     images = [e for e in elements if e["type"] == "image"]
     assert [e["image_url"] for e in images] == [_JEV_URL]
     assert images[0]["alt_text"] == "Jev 要確認"
-    assert [e["text"] for e in elements if e["type"] == "plain_text"] == ["◐ 未完了 · 👤 45% ⏸", "⚠"]
+    assert [e["text"] for e in elements if e["type"] == "plain_text"] == ["◐ 未完了 · 👤 45% ⏸️", "⚠"]
 
 
 def test_v3_header_matches_text_compact_header_except_the_jev_name():
@@ -172,7 +175,7 @@ def test_discord_header_shows_jev_thumbnail_and_keeps_text(monkeypatch):
     assert thumb.media == _JEV_URL and thumb.description == "Jev 実行済み"
     texts = [item.content for child in children
              for item in (child, *getattr(child, "children", ())) if hasattr(item, "content")]
-    assert "◐ 未完了 · 👤 45% ⏸ · Jev ✓  💻 ✓" in texts
+    assert "◐ 未完了 · 👤 45% ⏸️ · Jev ✓  💻 ✓" in texts
     assert spec == before
 
 
@@ -205,14 +208,14 @@ def test_discord_body_matching_header_text_stays_plain(monkeypatch):
                 "source_sig": "a" * 64, "observed_at": 1.0}
     spec = _discord_header_spec(states, progress, "解析中 · 👤 45% 保留 · Jev 実行済み · 💻 実行済み")
     spec["parts"]["containers"].append(
-        {"type": "text", "text": "◐ 未完了 · 👤 45% ⏸ · Jev ✓  💻 ✓"})
+        {"type": "text", "text": "◐ 未完了 · 👤 45% ⏸️ · Jev ✓  💻 ✓"})
     children = _discord_children(cards.build_view(spec))
     thumbs = [c for c in children
               if isinstance(getattr(c, "accessory", None), fake.ui.Thumbnail)]
     assert len(thumbs) == 1
     texts = [item.content for child in children
              for item in (child, *getattr(child, "children", ())) if hasattr(item, "content")]
-    assert texts.count("◐ 未完了 · 👤 45% ⏸ · Jev ✓  💻 ✓") == 2
+    assert texts.count("◐ 未完了 · 👤 45% ⏸️ · Jev ✓  💻 ✓") == 2
 
 
 def test_discord_header_falls_back_to_text_without_thumbnail_support(monkeypatch):
