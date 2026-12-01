@@ -1,6 +1,6 @@
 """AT054: the real tick preserves ordinary work when semantic budget waits."""
 import extract_llm_runner
-import collection_stages
+import command_drain
 import semantic_jev
 import json
 import sys
@@ -8,13 +8,13 @@ import sys
 import pytest
 
 import extract_llm
-import job_ops
 import ledger
 import mcs_adapter
 import local_backup
 import maintenance
 import notify_flush
 import run_check
+from run_check_stage_testkit import _patch_run_check
 
 
 class _BudgetJev:
@@ -77,18 +77,15 @@ def test_real_tick_keeps_extraction_and_semantic_pending_on_budget_wait(
         "ATTACH_DIR": data / "attachments", "LOCKFILE": data / "run.lock",
         "CONF_PATH": config, "CACHE": tmp_path / "absent-token.json",
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(data / "backups"))
     for name, value in {
         "SNAPSHOT_DIR": data / "snapshots",
         "LOGFILE": data / "run.log",
     }.items():
         monkeypatch.setattr(maintenance, name, str(value))
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(
-        job_ops, "drain_commands",
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, "drain_commands",
         lambda db, result: drain(db, result, str(data / "cmd")),
     )
     monkeypatch.setattr(run_check, "MCSAdapter", Adapter)

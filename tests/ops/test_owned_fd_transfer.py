@@ -201,6 +201,7 @@ def test_successful_key_fd_handoff_preserves_borrowed_descriptor(tmp_path, monke
 def test_shared_owned_stream_failure_closes_at_actual_entry(tmp_path, monkeypatch, fault, cut):
     import safe_io
     import service_management
+    import service_runtime_gate
 
     source = tmp_path / "source"
     source.write_bytes(b"synthetic source")
@@ -246,7 +247,7 @@ def test_shared_owned_stream_failure_closes_at_actual_entry(tmp_path, monkeypatc
             elif cut == "regular_read":
                 safe_io.read_regular_nofollow(source, 4096, ValueError)
             elif cut == "recovery_tool":
-                return service_management.recovery_owned(paths=paths)
+                return service_runtime_gate.recovery_owned(paths=paths)
             else:
                 return service_management.retire_to_snapshot({}, cfg={}, paths=paths)
         if cut in ("recovery_tool", "service_manifest") and fault is OSError:

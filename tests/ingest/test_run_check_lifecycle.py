@@ -3,7 +3,10 @@ import extract_llm_resident
 import extract_llm_runner
 import writer_lock
 import restore_evidence
-import collection_stages
+import run_stage_budget
+import run_snapshot_gate
+import run_command_modes
+import command_drain
 import update_launch
 import health_report
 import mcs_contract
@@ -22,7 +25,7 @@ import ledger
 import mcs_adapter
 import notify_flush
 import run_check
-from run_check_stage_testkit import _point_run_check_at
+from run_check_stage_testkit import _point_run_check_at, _patch_run_check
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
 
 
@@ -57,17 +60,15 @@ def test_tick_real_storage_snapshot_and_replay(tmp_path, monkeypatch, capsys):
         "ATTACH_DIR": data / "attachments", "LOCKFILE": data / "run.lock",
         "CONF_PATH": config, "CACHE": tmp_path / "absent-token.json",
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(data / "backups"))
     for name, value in {
         "SNAPSHOT_DIR": data / "snapshots",
         "LOGFILE": data / "run.log",
     }.items():
         monkeypatch.setattr(maintenance, name, str(value))
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, "drain_commands", lambda db, result:
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, "drain_commands", lambda db, result:
                         drain(db, result, str(data / "cmd")))
     monkeypatch.setattr(run_check, "MCSAdapter", Adapter)
     monkeypatch.setattr(extract_llm, "llm_extract", lambda body, **_: None)
@@ -179,11 +180,10 @@ def test_tail_command_failure_marks_run_partial(tmp_path, monkeypatch, capsys):
         "HEALTH_FILE": data / "health.json", "CONF_PATH": config,
         "MCSAdapter": Adapter, "stage_derive": lambda *a, **k: None,
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value)
+        _patch_run_check(monkeypatch, name, str(value)
                             if isinstance(value, Path) else value)
-    for name in ("drain_commands", "seed_discovery", "run_discovery",
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **k: None)
+    for name in ("seed_discovery", "run_discovery",
                  "run_reply_jobs", "run_history_jobs", "run_reconcile_jobs",
                  "seed_trickle"):
         monkeypatch.setattr(job_ops, name, lambda *a, **k: None)
@@ -237,9 +237,7 @@ def test_consent_hold_tick_freezes_all_but_approve(tmp_path, monkeypatch,
         "ATTACH_DIR": data / "attachments", "LOCKFILE": data / "run.lock",
         "CONF_PATH": config, "CACHE": tmp_path / "absent-token.json",
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(run_check, "MCSAdapter",
                         lambda *a, **k: pytest.fail(
                             "adapter must not be built during the hold"))
@@ -247,8 +245,8 @@ def test_consent_hold_tick_freezes_all_but_approve(tmp_path, monkeypatch,
                                phase="awaiting_consent")
     cmd = data / "cmd"
     cmd.mkdir()
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, "drain_commands",
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, "drain_commands",
                         lambda db, result, **kw: drain(db, result, str(cmd), **kw))
     # an unrelated op stays queued — its writes would be wiped by the swap
     mcs_requests.enqueue(
@@ -306,15 +304,13 @@ def test_overdue_tick_defers_later_stages_but_records_run_and_health(
     monkeypatch.setattr(run_check, "MCSAdapter",
                         lambda **kwargs: SimpleNamespace(set_deadline=lambda deadline: None))
     def slow_fetch(*args):
-        clock[0] += run_check.RUN_DEADLINE_S + 1
+        clock[0] += run_stage_budget.RUN_DEADLINE_S + 1
 
     monkeypatch.setattr(run_check, "_stage_fetch", slow_fetch)
     later = Mock()
     for name in ("_run_jobs", "stage_derive", "_deliver", "with_relogin",
                  "_run_semantic", "_run_metadata_shadow", "_housekeeping"):
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, later)
+        _patch_run_check(monkeypatch, name, later)
     # the real _finish_run decides the stored status; only its I/O tail is stubbed
     import maintenance
     import notify_cards
@@ -447,8 +443,9 @@ def test_entry_reports_only_observed_writer_refusal(
     monkeypatch.setattr(writer_lock, "acquire_run_lock", lambda path: fd)
     if cause == "marker":
         (data / writer_lock.UPDATE_MARKER_NAME).write_text("SYNTHETIC_SECRET_MUST_NOT_APPEAR")
-    for name in ("Ledger", "MCSAdapter", "_commands_only", "_entry_code_current"):
+    for name in ("Ledger", "MCSAdapter", "_entry_code_current"):
         monkeypatch.setattr(run_check, name, lambda *a, **k: pytest.fail("entry gate crossed"))
+    monkeypatch.setattr(run_command_modes, "_commands_only", lambda *a, **k: pytest.fail("entry gate crossed"))
     monkeypatch.setattr(sys, "argv", ["run_check"] + (["--commands-only"] if mode == "commands" else []))
     try:
         assert run_check.main() == 3
@@ -533,18 +530,18 @@ def test_command_worker_catches_short_lock_window_without_crossing_update(
     if fence == "marker":
         (data / writer_lock.UPDATE_MARKER_NAME).write_text("synthetic update")
 
-    def commands(held_fd, deadline):
+    def commands(held_fd, deadline, code_stamp):
         calls.append((held_fd, deadline, clock[0]))
         os.close(held_fd)
         return 0
 
-    monkeypatch.setattr(run_check, "_commands_only", commands)
+    monkeypatch.setattr(run_command_modes, "_commands_only", commands)
     monkeypatch.setattr(sys, "argv", ["run_check", "--commands-only"])
     try:
         assert run_check.main() == (0 if fence is None else 3)
         if fence is None:
             assert len(calls) == 1 and calls[0][0] == fd
-            assert calls[0][1] == 100 + run_check.RUN_DEADLINE_S
+            assert calls[0][1] == 100 + run_stage_budget.RUN_DEADLINE_S
             assert calls[0][2] > 100  # lock waiting spent this same budget
             assert capsys.readouterr().out == ""
         else:
@@ -568,11 +565,11 @@ def test_command_worker_does_not_reset_budget_after_slow_entry_check(
     monkeypatch.setattr(run_check.time, "monotonic", lambda: clock[0])
 
     def slow_entry_check():
-        clock[0] += run_check.RUN_DEADLINE_S + 1
+        clock[0] += run_stage_budget.RUN_DEADLINE_S + 1
         return True
 
     monkeypatch.setattr(run_check, "_entry_code_current", slow_entry_check)
-    monkeypatch.setattr(run_check, "_commands_only", lambda *args: calls.append(args) or 0)
+    monkeypatch.setattr(run_command_modes, "_commands_only", lambda *args: calls.append(args) or 0)
     monkeypatch.setattr(sys, "argv", ["run_check", "--commands-only"])
     assert run_check.main() == 3
     assert calls == []
@@ -606,7 +603,7 @@ def test_scheduled_worker_keeps_full_budget_after_waiting_for_writer(
     monkeypatch.setattr(run_check, "Ledger", refuse_ledger)
     monkeypatch.setattr(sys, "argv", ["run_check", "--no-notify"])
     assert run_check.main() == 1
-    assert deadlines == [100 + run_check.LOCK_WAIT_S + run_check.RUN_DEADLINE_S]
+    assert deadlines == [100 + run_check.LOCK_WAIT_S + run_stage_budget.RUN_DEADLINE_S]
     with pytest.raises(OSError):
         os.fstat(fd)
 
@@ -660,9 +657,7 @@ def test_run_lock_lost_ends_tick_without_later_stages(
                         lambda **kwargs: SimpleNamespace(set_deadline=lambda deadline: None))
     for name in ("_stage_fetch", "_run_jobs", "stage_derive", "_deliver",
                  "with_relogin"):
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, lambda *a, **k: None)
+        _patch_run_check(monkeypatch, name, lambda *a, **k: None)
 
     def lost(*a, **k):
         raise RunLockLost(held=held, updated=updated)
@@ -670,9 +665,7 @@ def test_run_lock_lost_ends_tick_without_later_stages(
     monkeypatch.setattr(run_check, "_run_semantic", lost)
     later = Mock()
     for name in ("_run_metadata_shadow", "_housekeeping", "_finish_run"):
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, later)
+        _patch_run_check(monkeypatch, name, later)
     monkeypatch.setattr(sys, "argv", ["run_check", "--no-notify"])
     assert run_check._main() == 1
     later.assert_not_called()
@@ -710,15 +703,15 @@ def test_commands_snapshot_keeps_original_deadline_and_dirty_on_failure(
         def close(self):
             pass
 
-    monkeypatch.setattr(run_check, "Ledger", FakeLedger)
-    monkeypatch.setattr(run_check, "_db_identity", lambda ledger: ("synthetic", 1, 1))
-    monkeypatch.setattr(run_check, "_config", lambda: {})
+    monkeypatch.setattr(run_command_modes, "Ledger", FakeLedger)
+    monkeypatch.setattr(run_snapshot_gate, "_db_identity", lambda ledger: ("synthetic", 1, 1))
+    monkeypatch.setattr(run_command_modes, "load_config", lambda *a: {})
     monkeypatch.setattr(run_check, "_hard_deadline", lambda: None)
     for name in ("ensure_dirs", "recover", "publish_flags", "publish_restore_holds"):
         monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
     for name in ("restore_awaiting_consent", "restore_pending"):
         monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
-    monkeypatch.setattr(job_ops, "drain_commands", lambda *a, **kw: None)
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cards, "gc", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda ledger: 42)
@@ -739,7 +732,7 @@ def test_commands_snapshot_keeps_original_deadline_and_dirty_on_failure(
     monkeypatch.setattr(maintenance, "refresh_snapshot", refresh)
     fd = os.open(str(tmp_path / "synthetic.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     deadline = time.monotonic() - 1
-    assert run_check._commands_only(fd, deadline) == code
+    assert run_command_modes._commands_only(fd, deadline, run_check._CODE_STAMP) == code
     assert calls == [(True, deadline, True)]       # only the commands worker opts in
     assert bool(clears) is cleared
     out = capsys.readouterr().out
@@ -775,16 +768,16 @@ def test_commands_housekeeping_yields_run_lock_to_queued_tick(
         def close(self):
             pass
 
-    monkeypatch.setattr(run_check, "Ledger", FakeLedger)
-    monkeypatch.setattr(run_check, "_db_identity", lambda ledger: ("synthetic", 1, 1))
-    monkeypatch.setattr(run_check, "_config", lambda: {})
+    monkeypatch.setattr(run_command_modes, "Ledger", FakeLedger)
+    monkeypatch.setattr(run_snapshot_gate, "_db_identity", lambda ledger: ("synthetic", 1, 1))
+    monkeypatch.setattr(run_command_modes, "load_config", lambda *a: {})
     monkeypatch.setattr(run_check, "_hard_deadline", lambda: None)
     for name in ("ensure_dirs", "recover", "publish_flags",
                  "publish_restore_holds"):
         monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
     for name in ("restore_awaiting_consent", "restore_pending"):
         monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
-    monkeypatch.setattr(job_ops, "drain_commands", lambda *a, **kw: None)
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cards, "gc",
                         lambda *a, **kw: pytest.fail("gc ran without the lock"))
@@ -801,7 +794,7 @@ def test_commands_housekeeping_yields_run_lock_to_queued_tick(
     monkeypatch.setattr(run_check.os, "close", closing)
     monkeypatch.setattr(run_check.writer_lock, "wait_run_lock", lambda *a, **kw: None)
     fd = os.open(str(tmp_path / "synthetic.lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    assert run_check._commands_only(fd, time.monotonic() + 60) == 0
+    assert run_command_modes._commands_only(fd, time.monotonic() + 60, run_check._CODE_STAMP) == 0
     assert fd in released                       # the original lock was given back
     result = json.loads(capsys.readouterr().out)
     assert result["ok"] is True and result["commands"] == 0

@@ -10,6 +10,7 @@ import time
 from contextlib import closing
 import pytest
 import job_ops
+import command_drain
 import ledger
 import mcs_adapter
 from ingest_testkit import _ledger, _message, _unread_patient
@@ -28,7 +29,7 @@ def test_default_command_drain_follows_mcs_root_and_preserves_other_root(tmp_pat
     code = """
 import json
 import _mcs_path
-import job_ops
+import command_drain
 from ledger import Ledger
 from mcs_util import DB
 store = Ledger(DB)
@@ -37,7 +38,7 @@ try:
     # import requests must not manufacture a registration stub (C16).
     store.ensure_patient(700001)
     result = {'errors': []}
-    job_ops.drain_commands(store, result)
+    command_drain.drain_commands(store, result)
     print(json.dumps({'projects': [row[0] for row in store.db.execute(
         'SELECT project_id FROM fetch_jobs WHERE kind=?', ('history',))],
         'errors': result['errors']}))
@@ -91,7 +92,7 @@ def test_explicit_command_promotes_existing_trickle_job(tmp_path):
         "cmd": "import", "project_id": 1, "days": 14, "pages": 20
     }), encoding="utf-8")
 
-    job_ops.drain_commands(db, {"errors": []}, str(cmd_dir))
+    command_drain.drain_commands(db, {"errors": []}, str(cmd_dir))
 
     payload = json.loads(db.history_job(1)["payload"])
     assert payload["page"] == 7
@@ -151,7 +152,7 @@ def test_import_command_recovers_a_deep_existing_job_payload(tmp_path):
         command = cmd_dir / "synthetic.json"
         command.write_text(json.dumps({"cmd": "import", "project_id": 1, "pages": 20}))
         result = {"errors": []}
-        job_ops.drain_commands(db, result, str(cmd_dir))
+        command_drain.drain_commands(db, result, str(cmd_dir))
         payload = db.job_payload("history", 1)
         assert payload["page"] == 1 and payload["pages"] == 20
         assert db.job_state("history", 1) == "pending"
@@ -1188,7 +1189,7 @@ def test_consent_hold_defers_everything_but_restore_approve(
         monkeypatch.setattr(update_launch, 'spawn_detached',
                             lambda**_lif05_paths: spawned.append(1))
         result = {"errors": []}
-        job_ops.drain_commands(db, result, str(cmd_dir))
+        command_drain.drain_commands(db, result, str(cmd_dir))
 
         assert result["command_commands"] == 1        # consent only
         assert result["ops_commands"] == 1

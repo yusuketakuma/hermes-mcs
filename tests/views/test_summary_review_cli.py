@@ -6,7 +6,7 @@ import io
 import json
 import uuid
 
-import job_ops
+import command_drain
 import ledger
 import mcs_view
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -45,7 +45,7 @@ def test_comparison_cli_and_confirmed_adoption(tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(mcs_view.sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(command).encode())))
         assert mcs_view.main(args + ["control", "adopt_summary", "--project", "1", "--confirm-human"]) == 0
         assert json.loads(capsys.readouterr().out)["outcome"] == "queued"
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snap"))
         assert mcs_view.main(args + ["comparison", "--project", "1", "--message-id", "1"]) == 0
         assert json.loads(capsys.readouterr().out)["candidate"]["adopted"]

@@ -1,5 +1,6 @@
 """In-run login recovery budgets, replay journals and outage catch-up contracts."""
 import collection_stages
+import session_recovery
 import health_report
 import mcs_contract
 import json
@@ -8,11 +9,12 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
+import command_drain
 import job_ops
 import ledger
 import run_check
 from ingest_testkit import _ledger, _message, _unread_patient
-from run_check_stage_testkit import _always_expired, _expire_once, _health_unread_at
+from run_check_stage_testkit import _always_expired, _expire_once, _health_unread_at, _patch_run_check
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
 
 
@@ -20,14 +22,14 @@ def test_session_expired_alert_throttled(tmp_path):
     """A dead session alerts once per hour, not once per tick — the run
     row and health file still record every expiry."""
     db = _ledger(tmp_path)
-    assert collection_stages.queue_session_expired(db, 1, "d") is True
-    assert collection_stages.queue_session_expired(db, 2, "d") is False
+    assert session_recovery.queue_session_expired(db, 1, "d") is True
+    assert session_recovery.queue_session_expired(db, 2, "d") is False
     db.db.execute(
         "UPDATE notify_outbox SET created_at=?"
         " WHERE kind='session_expired'",
-        (time.time() - collection_stages.ALERT_MIN_INTERVAL_S - 1,))
+        (time.time() - session_recovery.ALERT_MIN_INTERVAL_S - 1,))
     db.db.commit()
-    assert collection_stages.queue_session_expired(db, 3, "d") is True
+    assert session_recovery.queue_session_expired(db, 3, "d") is True
     n = db.db.execute(
         "SELECT COUNT(*) c FROM notify_outbox"
         " WHERE kind='session_expired'").fetchone()["c"]
@@ -52,7 +54,7 @@ def test_with_relogin_recovers_and_replays_stage(tmp_path):
 
     adapter = SimpleNamespace(auto_login=lambda **kw: "ok")
     result = {"errors": [], "run_id": 7}
-    assert collection_stages.with_relogin(
+    assert session_recovery.with_relogin(
         adapter, db, result, "history_jobs", stage) == "done"
     assert len(calls) == 2
     row = db.db.execute(
@@ -86,7 +88,7 @@ def test_relogin_replay_drops_the_aborted_attempts_records(tmp_path):
         mark_patient_read=lambda *a, **k: None)
     result = {"errors": [], "incomplete": [], "messages": 0,
               "new_messages": 0, "marked_read": [], "run_id": 7}
-    collection_stages.with_relogin(
+    session_recovery.with_relogin(
         adapter, db, result, "unread", collection_stages.stage_unread, adapter, db,
         result, time.monotonic() + 30,
         db.begin_run(None), mark_read=False)
@@ -120,7 +122,7 @@ def test_relogin_replay_keeps_job_drain_failures(tmp_path):
         fetch_thread_window=lambda pid, parent, start_page=1: mcs_contract.MessageBatch(
             fetch_thread(pid, parent), pages=1, reached=True))
     result = {"errors": [], "run_id": 7}
-    collection_stages.with_relogin(
+    session_recovery.with_relogin(
         adapter, db, result, "reply_jobs", job_ops.run_reply_jobs,
         adapter, db, result, time.monotonic() + 60)
     assert expired == [1]
@@ -134,7 +136,7 @@ def test_relogin_journals_heal_facts_without_seeding(tmp_path, monkeypatch):
     adapter = SimpleNamespace(auto_login=lambda **kw: "ok", healed_tabs=1,
                               chrome_restarted=True)
     result = {"errors": [], "run_id": 9}
-    assert collection_stages.attempt_relogin(
+    assert session_recovery.attempt_relogin(
         adapter, db, result, "unread", mcs_contract.SessionExpired(status=403)) == "ok"
     assert result["relogin_attempts"][0]["healed_tabs"] == 1
     assert result["relogin_attempts"][0]["chrome_restarted"] is True
@@ -200,7 +202,7 @@ def test_with_relogin_failed_login_escalates_with_state(tmp_path):
         raise mcs_contract.SessionExpired(status=403)
 
     with pytest.raises(mcs_contract.SessionExpired) as exc:
-        collection_stages.with_relogin(adapter, db, result, "discovery", stage)
+        session_recovery.with_relogin(adapter, db, result, "discovery", stage)
     assert exc.value.detail == "auto_login=keychain_locked"
     assert db.db.execute("SELECT COUNT(*) FROM notify_outbox"
                          ).fetchone()[0] == 0
@@ -221,7 +223,7 @@ def test_with_relogin_no_double_attempt_for_stage_owned_login(tmp_path):
         raise mcs_contract.SessionExpired("auto_login=manual_required")
 
     with pytest.raises(mcs_contract.SessionExpired) as exc:
-        collection_stages.with_relogin(adapter, db, result, "unread", stage)
+        session_recovery.with_relogin(adapter, db, result, "unread", stage)
     assert exc.value.detail == "auto_login=manual_required"
     assert calls == []
     db.close()
@@ -240,7 +242,7 @@ def test_with_relogin_reexpiry_after_recovery_aborts(tmp_path):
         raise mcs_contract.SessionExpired(status=403)
 
     with pytest.raises(mcs_contract.SessionExpired) as exc:
-        collection_stages.with_relogin(adapter, db, result, "unread", stage)
+        session_recovery.with_relogin(adapter, db, result, "unread", stage)
     assert exc.value.detail == "auto_login=ok_then_expired"
     assert len(calls) == 2
     db.close()
@@ -265,18 +267,18 @@ def test_with_relogin_budget_caps_attempts_per_run(tmp_path):
             return "done"
         return stage
 
-    for _ in range(collection_stages.RELOGIN_MAX_PER_RUN):
-        assert collection_stages.with_relogin(
+    for _ in range(session_recovery.RELOGIN_MAX_PER_RUN):
+        assert session_recovery.with_relogin(
             adapter, db, result, "unread", once_fail()) == "done"
-    assert len(logins) == collection_stages.RELOGIN_MAX_PER_RUN
+    assert len(logins) == session_recovery.RELOGIN_MAX_PER_RUN
 
     def expired():
         raise mcs_contract.SessionExpired(status=403)
 
     with pytest.raises(mcs_contract.SessionExpired) as exc:
-        collection_stages.with_relogin(adapter, db, result, "unread", expired)
+        session_recovery.with_relogin(adapter, db, result, "unread", expired)
     assert exc.value.detail == ""      # raw — no further attempt made
-    assert len(logins) == collection_stages.RELOGIN_MAX_PER_RUN
+    assert len(logins) == session_recovery.RELOGIN_MAX_PER_RUN
     db.close()
 
 
@@ -285,15 +287,15 @@ def test_session_recovered_alert_not_throttled(tmp_path):
     possibly-visible session_expired alert, so suppressing it would
     leave a stale manual-login demand standing in the channel."""
     db = _ledger(tmp_path)
-    collection_stages._alert_session_recovered(db, 1, "d")
-    collection_stages._alert_session_recovered(db, 2, "d")
+    session_recovery._alert_session_recovered(db, 1, "d")
+    session_recovery._alert_session_recovered(db, 2, "d")
     rows = db.db.execute(
         "SELECT kind FROM notify_outbox WHERE kind='session_recovered'"
         ).fetchall()
     assert len(rows) == 2
     # session_expired itself stays throttled
-    assert collection_stages.queue_session_expired(db, 3, "d") is True
-    assert collection_stages.queue_session_expired(db, 4, "d") is False
+    assert session_recovery.queue_session_expired(db, 3, "d") is True
+    assert session_recovery.queue_session_expired(db, 4, "d") is False
     db.close()
 
 
@@ -306,7 +308,7 @@ def test_attempt_relogin_journals_exception_type_without_private_detail(tmp_path
 
     adapter = SimpleNamespace(auto_login=boom)
     result = {"errors": [], "run_id": 1}
-    state = collection_stages.attempt_relogin(
+    state = session_recovery.attempt_relogin(
         adapter, db, result, "unread",
         mcs_contract.SessionExpired(status=403))
     assert state == "failed"
@@ -366,11 +368,10 @@ def test_tick_recovers_session_mid_run_and_notifies(tmp_path, monkeypatch,
         "MCSAdapter": lambda *a, **k: adapter,
         "stage_derive": lambda *a, **k: None,
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value)
+        _patch_run_check(monkeypatch, name, str(value)
                             if isinstance(value, Path) else value)
-    for name in ("drain_commands", "seed_discovery", "run_discovery",
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **k: None)
+    for name in ("seed_discovery", "run_discovery",
                  "run_reply_jobs", "run_history_jobs", "run_reconcile_jobs",
                  "seed_trickle"):
         monkeypatch.setattr(job_ops, name, lambda *a, **k: None)
@@ -414,12 +415,12 @@ def test_attempt_relogin_owns_run_budget(tmp_path):
     result = {"errors": [], "run_id": 1,
               "relogin_attempts": [
                   {"stage": "earlier", "error": "e", "state": "ok"}
-                  for _ in range(collection_stages.RELOGIN_MAX_PER_RUN)]}
-    assert collection_stages.attempt_relogin(
+                  for _ in range(session_recovery.RELOGIN_MAX_PER_RUN)]}
+    assert session_recovery.attempt_relogin(
         adapter, db, result, "run",
         mcs_contract.SessionExpired(status=403)) == "budget_exhausted"
     assert logins == []
-    assert len(result["relogin_attempts"]) == collection_stages.RELOGIN_MAX_PER_RUN
+    assert len(result["relogin_attempts"]) == session_recovery.RELOGIN_MAX_PER_RUN
     assert db.db.execute("SELECT COUNT(*) FROM notify_outbox"
                          ).fetchone()[0] == 0
     db.close()
@@ -473,11 +474,10 @@ def test_main_relogin_budget_covers_run_boundary(tmp_path, monkeypatch,
         "MCSAdapter": lambda *a, **k: adapter,
         "stage_derive": lambda *a, **k: None,
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value)
+        _patch_run_check(monkeypatch, name, str(value)
                             if isinstance(value, Path) else value)
-    for name in ("drain_commands", "seed_discovery", "run_discovery",
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **k: None)
+    for name in ("seed_discovery", "run_discovery",
                  "run_reply_jobs", "run_history_jobs", "run_reconcile_jobs",
                  "seed_trickle"):
         monkeypatch.setattr(job_ops, name, lambda *a, **k: None)
@@ -501,7 +501,7 @@ def test_main_relogin_budget_covers_run_boundary(tmp_path, monkeypatch,
 
     assert run_check.main() == 2
     out = json.loads(capsys.readouterr().out)
-    assert adapter.logins == collection_stages.RELOGIN_MAX_PER_RUN
+    assert adapter.logins == session_recovery.RELOGIN_MAX_PER_RUN
     assert [a["stage"] for a in out["relogin_attempts"]] == [
         "unread", "backfill", "discovery"]
     assert "auto_login=budget_exhausted" in out["errors"][-1]
@@ -513,7 +513,7 @@ def test_main_relogin_budget_covers_run_boundary(tmp_path, monkeypatch,
         "SELECT kind FROM notify_outbox ORDER BY rowid")]
     # session_recovered is intentionally unthrottled: one per REAL
     # recovery, none for the declined boundary attempt
-    assert kinds == ["session_recovered"] * collection_stages.RELOGIN_MAX_PER_RUN \
+    assert kinds == ["session_recovered"] * session_recovery.RELOGIN_MAX_PER_RUN \
         + ["session_expired"]
     row = db.db.execute(
         "SELECT status, error FROM runs ORDER BY run_id DESC LIMIT 1"
@@ -534,7 +534,7 @@ def test_relogin_journal_carries_chrome_and_keychain_facts(tmp_path):
         chrome_error="BootstrapError",
         chrome_singleton_lock=True, keychain_locked=True)
     result = {"errors": [], "run_id": 7}
-    state = collection_stages.attempt_relogin(
+    state = session_recovery.attempt_relogin(
         adapter, db, result, "unread",
         mcs_contract.SessionExpired(status=403))
     assert state == "failed"
@@ -556,7 +556,7 @@ def test_relogin_journal_omits_absent_facts(tmp_path):
         chrome_error="", chrome_singleton_lock=False,
         keychain_locked=False)
     result = {"errors": [], "run_id": 7}
-    collection_stages.attempt_relogin(
+    session_recovery.attempt_relogin(
         adapter, db, result, "unread",
         mcs_contract.SessionExpired(status=403))
     assert result["relogin_attempts"] == [
@@ -570,12 +570,12 @@ def test_relogin_on_a_mismatched_account_never_announces_recovery(tmp_path, monk
     import mcs_account
     db = _ledger(tmp_path)
     sent = []
-    monkeypatch.setattr(collection_stages, "_alert_session_recovered",
+    monkeypatch.setattr(session_recovery, "_alert_session_recovered",
                         lambda *a, **k: sent.append(True))
     adapter = SimpleNamespace(auto_login=lambda **k: "ok")
     monkeypatch.setattr(mcs_account, "session_account_ok", lambda a, c: False)
     result = {"errors": [], "run_id": 1}
-    state = collection_stages.attempt_relogin(
+    state = session_recovery.attempt_relogin(
         adapter, db, result, "unread", mcs_contract.SessionExpired(status=403))
     assert state == "account_mismatch"
     assert result["account_mismatch"] is True and "account_mismatch" in result["errors"]

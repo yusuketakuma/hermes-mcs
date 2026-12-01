@@ -13,6 +13,7 @@ import mcs_signals
 import notify_views
 import rollup
 import run_check
+import run_derive
 from ingest_testkit import _ledger
 from medications_testkit import _dictionary, _fail_dictionary_io, _seed, store as store
 
@@ -45,12 +46,12 @@ def test_dictionary_candidates_are_derived_before_rollup_and_retired_when_disabl
     try:
         _seed(db, names=("架空薬",))
         result = {"errors": []}
-        run_check.stage_derive(db, result, 100, config, llm_budget_cap=0)
+        run_derive.stage_derive(db, result, 100, config, llm_budget_cap=0)
         assert result["errors"] == []
         assert observed[0][0] == {1}
         assert observed[0][1][0]["cands"][0]["code"] == "fictional-ingredient"
         assert result["drug_map"]["done"] == 1
-        run_check.stage_derive(db, {"errors": []}, 100, {}, llm_budget_cap=0)
+        run_derive.stage_derive(db, {"errors": []}, 100, {}, llm_budget_cap=0)
         assert observed[1] == ({1}, [])
     finally:
         db.close()
@@ -63,7 +64,7 @@ def test_invalid_dictionary_setting_retires_candidates_and_returns_safe_reason(t
     db = _ledger(tmp_path)
     try:
         result = {"errors": []}
-        run_check.stage_derive(db, result, 100, {"drug_map": {"path": "PRIVATE_CANARY"}},
+        run_derive.stage_derive(db, result, 100, {"drug_map": {"path": "PRIVATE_CANARY"}},
                                llm_budget_cap=0)
         assert result["errors"] == ["drug_map: invalid_config"]
         assert result["drug_map"]["status"] == "invalid"
@@ -88,7 +89,7 @@ def test_dictionary_io_failure_retires_old_candidates_and_recovers(store, tmp_pa
         _fail_dictionary_io(scoped, path, failure)
         scoped.setattr(drug_map, "_LOADED", [None, None])
         result = {"errors": []}
-        run_check.stage_derive(store, result, 100, config, llm_budget_cap=0)
+        run_derive.stage_derive(store, result, 100, config, llm_budget_cap=0)
     assert result["errors"] == ["drug_map: invalid_dictionary"]
     assert result["drug_map"]["status"] == "invalid"
     assert str(path) not in json.dumps(result)
@@ -96,7 +97,7 @@ def test_dictionary_io_failure_retires_old_candidates_and_recovers(store, tmp_pa
     body = notify_views.patient_summary_text(store.db, 1, cfg=config)[1]
     assert "架空成分甲" not in body and "キラナ" in body
     recovered = {"errors": []}
-    run_check.stage_derive(store, recovered, 100, config, llm_budget_cap=0)
+    run_derive.stage_derive(store, recovered, 100, config, llm_budget_cap=0)
     assert recovered["errors"] == [] and recovered["drug_map"]["status"] == "ok"
     assert "架空成分甲" in notify_views.patient_summary_text(store.db, 1, cfg=config)[1]
 
@@ -115,7 +116,7 @@ def test_deep_dictionary_returns_safe_tick_diagnostic_without_db_writes(tmp_path
     try:
         before = tuple(db.db.iterdump())
         result = {"errors": []}
-        run_check.stage_derive(db, result, 100, config, llm_budget_cap=0)
+        run_derive.stage_derive(db, result, 100, config, llm_budget_cap=0)
         assert result["errors"] == ["drug_map: invalid_dictionary"]
         assert result["drug_map"] == {"status": "invalid", "done": 0, "pids": []}
         assert str(path) not in json.dumps(result)
@@ -140,7 +141,7 @@ def _stage_drug_map(tmp_path, monkeypatch, derived):
     db = _ledger(tmp_path)
     try:
         result = {"errors": []}
-        run_check.stage_derive(db, result, 100, {}, llm_budget_cap=0)
+        run_derive.stage_derive(db, result, 100, {}, llm_budget_cap=0)
         return result, health_report.build_health(db.db, result, "partial", cfg={})
     finally:
         db.close()
@@ -171,12 +172,12 @@ def test_no_time_before_medication_scan_defers_without_reporting_a_stall(tmp_pat
         _seed(db)
         dictionary = _dictionary(tmp_path)
         monkeypatch.setattr(drug_map, "configured", lambda cfg: (dictionary, None))
-        monkeypatch.setattr(run_check, "_optional_work_deadline", lambda *args: 1)
+        monkeypatch.setattr(run_derive, "_optional_work_deadline", lambda *args: 1)
         monkeypatch.setattr(run_check.time, "monotonic", lambda: 1)
         monkeypatch.setattr(extract, "run_pending", lambda *args, **kwargs: {"done": 0, "pids": []})
         monkeypatch.setattr(mcs_signals, "evaluate", lambda *args, **kwargs: {})
         result = {"errors": []}
-        run_check.stage_derive(db, result, 100, {}, llm_budget_cap=0)
+        run_derive.stage_derive(db, result, 100, {}, llm_budget_cap=0)
         assert "derive_medications" in result["deferred_stages"]
         assert "drug_map: no_progress" not in result["errors"]
         assert result["drug_map"]["progressed"] is False

@@ -1037,7 +1037,7 @@ def test_corrupt_repair_receipt_does_not_grant_a_new_attempt(repair):
 def test_unknown_quality_request_survives_later_tick_reopen_day_and_cleanup(quality_owner, monkeypatch, fault):
     from contextlib import closing
     import ledger
-    import maintenance
+    import history_retention
     led, clock, cfg, doc, sends, behavior = quality_owner
     if fault == 'checkpoint':
         behavior['negative'] = True
@@ -1064,7 +1064,7 @@ def test_unknown_quality_request_survives_later_tick_reopen_day_and_cleanup(qual
         assert len(led.artifacts(patient_context_refresh_state.QUALITY)) == len(led.artifacts(patient_context_refresh_state.QUALITY_FAIL)) == 1
         assert sends[0] == ['q0', 'q1'] and sends[1] == ['q1']
     clock.wall += 9 * 86400
-    maintenance.prune_history(led.db, now=time.time() + 9 * 86400)
+    history_retention.prune_history(led.db, now=time.time() + 9 * 86400)
     # A resolved negative can be pruned from usage; its immutable QUALITY/FAIL remains.
     assert len(led.artifacts('semantic_usage')) >= 1
     path = led.db.execute('PRAGMA database_list').fetchone()[2]

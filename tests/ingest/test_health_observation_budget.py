@@ -1,4 +1,5 @@
 """Mandatory notification observations use the existing bounded tick connection."""
+import builtins
 import json
 import sqlite3
 
@@ -6,6 +7,7 @@ import pytest
 
 import health_report
 import health_watch
+import health_alert_text
 import notify_recovery
 import notify_scope
 import status_snapshot
@@ -391,6 +393,21 @@ def test_observed_pending_zero_stays_healthy(stored, tmp_path):
     assert watched["status"] == "ok" and watched["notify_pending"] == 0
 
 
+def test_extract_import_does_not_spend_the_sql_budget(stored, monkeypatch):
+    clock = [100.0]
+    original_import = builtins.__import__
+
+    def slow_extract_import(name, *args, **kwargs):
+        if name == "extract_llm":
+            clock[0] += health_report.HEALTH_SQL_BUDGET_S + 1
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", slow_extract_import)
+    monkeypatch.setattr(health_report.time, "monotonic", lambda: clock[0])
+    report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})
+    assert report["extract_v2_coverage"]["status"] == "recorded"
+
+
 def test_coverage_joins_count_distinct_messages(stored, monkeypatch):
     """The join-driven coverage COUNTs must keep EXISTS semantics: a message
     with several matching artifacts still counts once."""
@@ -725,7 +742,7 @@ def _stall_alert(tmp_path, jobs):
                                 "state_reasons": ["semantic_backlog_stalled"],
                                 "semantic_jobs": jobs}))
     report = health_watch.classify_health(str(path), NOW + 1, 1800)
-    lines = health_watch._alert_lines({**report, "alert": True, "disk_alert": False})
+    lines = health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False})
     return report, next(line for line in lines if line.startswith("・意味チェック"))
 
 

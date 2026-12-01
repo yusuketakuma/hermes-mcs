@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 import ledger
-import semantic_evaluation as evaluation
+import semantic_acceptance
 import semantic_facts as sf
 import semantic_jev as jev
 import mcs_test_guard as test_guard
@@ -320,7 +320,7 @@ MANIFEST = {
 
 CRITERIA = {
     "version": "criteria-v1",
-    "required_metrics": list(evaluation.METRICS),
+    "required_metrics": list(semantic_acceptance.METRICS),
     "minimums": {
         "important_fact_recall": 1.0,
         "final_recall": 1.0,

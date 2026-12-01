@@ -9,6 +9,7 @@ import pytest
 from common_testkit import ledger_fixture
 import mcs_requests
 import mcs_signals
+import signal_store
 import mcs_stats
 from ops_testkit import DAY, NOW, _msg
 import signal_policy
@@ -80,7 +81,7 @@ def test_real_detector_lifecycle_suppression_and_stats_do_not_interfere(led):
     resolved = mcs_signals.evaluate(led, cfg, now=NOW + 5)
     assert counts(resolved) == dict(open=0, opened=0, superseded=0, resolved=1,
                                     notify_enqueued=0, notify_digest_merged=0)
-    row = mcs_signals.latest_signal_states(led.db)[key]
+    row = signal_store.latest_signal_states(led.db)[key]
     assert row["resolution"]["cause"] == "request_registered"
     assert row["resolution"]["observed_causes"] == ["request_registered"]
     before = led.db.total_changes
@@ -138,7 +139,7 @@ def test_resolution_cause_is_grounded_without_changing_detection(led, change, ca
     # Then: this always resolves once, but only a grounded cause is attributed.
     assert result["resolved"] == 1
     assert result["errors"] == []
-    row = next(c for c in mcs_signals.latest_signal_states(led.db).values()
+    row = next(c for c in signal_store.latest_signal_states(led.db).values()
                if c["type"] == "pharmacist_request_unanswered")
     assert row["resolution"]["cause"] == cause
     assert feedback(led.db, at)["by_type"]["pharmacist_request_unanswered"]["resolution_causes"] == {cause: 1}
@@ -160,7 +161,7 @@ def test_resolved_dismissal_recurrence_and_supersession_are_separate(led):
     key = "comm_concentration:1:current"
     assert dismiss(led, key, NOW + 3)["outcome"] == "applied"
     assert mcs_signals.evaluate(led, {}, now=NOW + 4 * DAY)["resolved"] == 1
-    row = mcs_signals.latest_signal_states(led.db)[key]
+    row = signal_store.latest_signal_states(led.db)[key]
     assert row["resolution"]["cause"] == "volume_below_threshold"
     assert row["resolution"]["prior_state"] == "dismissed"
     for mid in range(30, 40):
@@ -187,7 +188,7 @@ def test_missing_measurement_evidence_never_changes_resolution_decision(led):
     assert counts(result) == dict(open=0, opened=0, superseded=0, resolved=1,
                                   notify_enqueued=0, notify_digest_merged=0)
     assert result["errors"] == []
-    signal = next(iter(mcs_signals.latest_signal_states(led.db).values()))
+    signal = next(iter(signal_store.latest_signal_states(led.db).values()))
     assert signal["resolution"]["cause"] == "evidence_missing"
 
 

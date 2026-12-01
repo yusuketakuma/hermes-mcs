@@ -14,10 +14,11 @@ import notify_flush
 import notify_sender
 import semantic_blind as blind
 import semantic_evaluation as evaluation
+import semantic_evaluation_records
 import semantic_lifecycle as lifecycle
 import semantic_publication
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from semantic_evaluation import EvaluationError
+from semantic_evaluation_records import EvaluationError
 from semantic_render import mandatory_render, render_notice
 from semantic_testkit import (CRITERIA, MANIFEST, _ledger, _message, _patient,
                               _record, v2_doc, v2_fact)
@@ -108,7 +109,7 @@ def test_full_chain_yields_equal_sets_and_complete_evaluator_lifecycle(
         _receipt(db, event_id, "accepted", len(chunks))
         before = list(db.db.iterdump())
         record = _record(source="human")
-        for stage in evaluation.LIFECYCLE_STAGES:
+        for stage in semantic_evaluation_records.LIFECYCLE_STAGES:
             del record["candidate"][f"{stage}_fact_ids"]
         record["artifact_ids"] = {"final_id": final_id}
         source = tmp_path / "candidate-records.jsonl"
@@ -181,7 +182,7 @@ def _cli(tmp_path, final_id, config=None):
     """semantic_blind --lifecycle-snapshot on a 40-fact candidate record;
     returns (annotated record, evaluator report)."""
     record = _record(source="human")
-    for stage in evaluation.LIFECYCLE_STAGES:
+    for stage in semantic_evaluation_records.LIFECYCLE_STAGES:
         del record["candidate"][f"{stage}_fact_ids"]
     record["candidate"]["facts"].extend(
         {"fact_id": f"f{i}"} for i in range(3, 41))
@@ -367,7 +368,7 @@ def test_artifact_binding_is_checked(tmp_path):
                                 meta={"fingerprint": "another"})
         record = copy.deepcopy(_record())
         record["artifact_ids"] = {"final_id": final_id, "candidate_id": other}
-        for stage in evaluation.LIFECYCLE_STAGES:
+        for stage in semantic_evaluation_records.LIFECYCLE_STAGES:
             del record["candidate"][f"{stage}_fact_ids"]
         with pytest.raises(EvaluationError, match="artifact_source_mismatch"):
             lifecycle.attach_lifecycle(str(tmp_path / "ledger.db"), [record])

@@ -12,7 +12,7 @@ import pytest
 
 import extract
 import mcs_util
-import run_check
+import run_derive
 from extract_testkit import _hash, _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
 
@@ -73,14 +73,14 @@ def test_stage_derive_rule_pass_follows_the_scope(tmp_path, monkeypatch, cfg, ex
     with closing(_ledger(tmp_path)) as db:
         _seed(db)
         result = {"errors": []}
-        run_check.stage_derive(db, result, time.monotonic() + 600, loaded, llm_budget_cap=0)
+        run_derive.stage_derive(db, result, time.monotonic() + 600, loaded, llm_budget_cap=0)
         assert result["extracted"] == len(expected) and _current(db) == expected
         assert len(calls) == 1 and set(calls[0]) == {"deadline", "scope_sql"}
         # an open scope passes an empty fragment, so the rule query is byte-identical
         assert (calls[0]["scope_sql"] == "") is (expected == ALL)
         # a second tick finds nothing more to rebuild under the same scope
         again = {"errors": []}
-        run_check.stage_derive(db, again, time.monotonic() + 600, loaded, llm_budget_cap=0)
+        run_derive.stage_derive(db, again, time.monotonic() + 600, loaded, llm_budget_cap=0)
         assert again["extracted"] == 0
 
 
@@ -102,6 +102,6 @@ def test_an_empty_or_unset_scope_runs_rules_and_llm_exactly_as_before(tmp_path, 
     assert upgrade_scope.selection_sql(upgrade_scope.live(), "rule") == ""
     with closing(_ledger(tmp_path)) as db:
         result = {"errors": [], "realtime_ids": [1]}
-        run_check.stage_derive(db, result, time.monotonic() + 600, loaded)
+        run_derive.stage_derive(db, result, time.monotonic() + 600, loaded)
         assert seen[:2] == [("rules", ""), ("llm", None)]
         assert not any(e.startswith(("extract:", "extract_llm:")) for e in result["errors"])

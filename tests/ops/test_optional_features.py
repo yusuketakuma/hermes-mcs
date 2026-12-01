@@ -13,6 +13,7 @@ import pytest
 import config_edit
 import mcs_config
 import mcs_setup
+import setup_doctor
 import mcs_util
 import safe_io
 import setup_wizard
@@ -96,9 +97,9 @@ def test_the_csdc_guidance_runs_only_when_enabled_after_interactive_success():
 
 
 def test_doctor_reports_the_choice_not_a_registration_state():
-    assert mcs_setup._doctor_optional_features({}) == {
+    assert setup_doctor._doctor_optional_features({}) == {
         "csdc": {"choice": "default", "guidance_shown": False, "release_default": False}}
-    assert mcs_setup._doctor_optional_features({"optional_features": {"csdc": True}})["csdc"] == {
+    assert setup_doctor._doctor_optional_features({"optional_features": {"csdc": True}})["csdc"] == {
         "choice": "explicit", "guidance_shown": True, "release_default": False}
 
 

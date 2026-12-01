@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import semantic_evaluation as evaluation
+import semantic_acceptance
 import semantic_facts as sf
 from semantic_testkit import v2_fact
 
@@ -267,7 +268,7 @@ def test_gate_denies_promotion_without_human_labels():
                 "label_version": "label-v1"}
     criteria = {
         "version": "criteria-v1",
-        "required_metrics": list(evaluation.METRICS),
+        "required_metrics": list(semantic_acceptance.METRICS),
         "min_human_labels": 1,
     }
     record = {
@@ -298,7 +299,7 @@ def test_missing_mandatory_fact_is_silent_drop_not_recall():
                 "candidate_version": "candidate-v1",
                 "label_version": "label-v1"}
     criteria = {"version": "criteria-v1",
-                "required_metrics": list(evaluation.METRICS),
+                "required_metrics": list(semantic_acceptance.METRICS),
                 "min_human_labels": 1}
     record = {
         "case_id": "case-1", "split": "test",

@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-import health_report
+import backlog_health
 from semantic_qc import KIND_JEV_HEALTH_RECOVERY
 from common_testkit import ledger_fixture
 
@@ -25,7 +25,7 @@ def _add(db, kind, meta, created_at):
 def _expected(db):
     row = db.db.execute(ORACLE).fetchone()
     kind = row[0] if row else None
-    return kind if kind in health_report._JEV_BLOCK_KINDS else None
+    return kind if kind in backlog_health._JEV_BLOCK_KINDS else None
 
 
 SCENARIOS = {
@@ -56,7 +56,7 @@ def test_bounded_read_returns_what_the_full_scan_returns(db, name):
     for row in SCENARIOS[name]:
         _add(db, *row)
     db.db.commit()
-    assert health_report.jev_block_reason(db.db) == _expected(db)
+    assert backlog_health.jev_block_reason(db.db) == _expected(db)
 
 
 def test_expected_answers_for_the_named_cases(db):
@@ -67,7 +67,7 @@ def test_expected_answers_for_the_named_cases(db):
         for row in rows:
             _add(db, *row)
         db.db.commit()
-        answers[name] = health_report.jev_block_reason(db.db)
+        answers[name] = backlog_health.jev_block_reason(db.db)
     assert answers["time_reversed"] == "payment_required"
     assert answers["time_reversed_ok_last"] is None
     assert answers["same_time"] == "payment_required"
@@ -95,20 +95,20 @@ def test_only_a_completed_qc_with_a_recorded_jev_request_clears_the_previous_blo
         ("extract_qc_wait", '{"qc":"done","jev_requests":1}'),
     ]:
         _add(db, kind, meta, 400)
-        assert health_report.jev_block_reason(db.db) == "payment_required"
+        assert backlog_health.jev_block_reason(db.db) == "payment_required"
     _add(db, "extract_qc", '{"qc":"done","jev_requests":1}', 200)
-    assert health_report.jev_block_reason(db.db) is None
+    assert backlog_health.jev_block_reason(db.db) is None
     _add(db, KIND_JEV_HEALTH_RECOVERY, '{"jev_requests":1}', 100)
-    assert health_report.jev_block_reason(db.db) is None
+    assert backlog_health.jev_block_reason(db.db) is None
     _add(db, "semantic_assess", '{"technical_status":"error","error_kind":"auth_error"}', 100)
-    assert health_report.jev_block_reason(db.db) == "auth_error"
+    assert backlog_health.jev_block_reason(db.db) == "auth_error"
 
 
 def _sent_query(db):
     statements = []
     db.db.set_trace_callback(statements.append)
     try:
-        health_report.jev_block_reason(db.db)
+        backlog_health.jev_block_reason(db.db)
     finally:
         db.db.set_trace_callback(None)
     query, = statements
@@ -148,14 +148,14 @@ def test_worst_shapes_stay_bounded_by_the_rows_above_the_candidate(db):
     db.db.commit()
     full = _steps(db, ORACLE)
     current = _steps(db, _sent_query(db))
-    assert health_report.jev_block_reason(db.db) == "payment_required" == _expected(db)
+    assert backlog_health.jev_block_reason(db.db) == "payment_required" == _expected(db)
     assert current * 20 < full
     # the reverse worst shape: the newest-by-time row has the smallest id, so the scan
     # reads every row above it — still the same answer as the full scan
     db.db.execute("UPDATE artifacts SET created_at=99999 WHERE artifact_id=(SELECT MIN(artifact_id) "
                   "FROM artifacts WHERE kind='semantic_assess')")
     db.db.commit()
-    assert health_report.jev_block_reason(db.db) == _expected(db)
+    assert backlog_health.jev_block_reason(db.db) == _expected(db)
 
 
 def test_a_missing_kind_time_index_is_an_error_not_a_silent_none(db):
@@ -165,4 +165,4 @@ def test_a_missing_kind_time_index_is_an_error_not_a_silent_none(db):
     db.db.execute("DROP INDEX idx_artifacts_kind_created")
     db.db.commit()
     with pytest.raises(sqlite3.OperationalError, match="no such index"):
-        health_report.jev_block_reason(db.db)
+        backlog_health.jev_block_reason(db.db)

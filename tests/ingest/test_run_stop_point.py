@@ -6,10 +6,13 @@ from types import SimpleNamespace
 import pytest
 
 import collection_diagnostics as diagnostics
-import collection_stages
+import session_recovery
+import run_stage_budget
 import health_report
 import health_watch
+import health_alert_text
 import mcs_setup
+import setup_doctor
 import notify_flush
 import run_check
 from ingest_testkit import _ledger
@@ -41,12 +44,12 @@ def test_run_stage_and_relogin_step_tag_the_escaping_error():
 
     result = {"errors": []}
     with pytest.raises(RuntimeError) as raised:
-        run_check._run_stage(result, "jobs", time.monotonic() + 60,
-                             collection_stages.with_relogin, None, ledger, result,
+        run_stage_budget._run_stage(result, "jobs", time.monotonic() + 60,
+                             session_recovery.with_relogin, None, ledger, result,
                              "reply_jobs", failing)
     assert diagnostics.stop_point(raised.value, "x")["stage"] == "reply_jobs"
     with pytest.raises(RuntimeError) as raised:
-        run_check._run_stage(result, "deliver", time.monotonic() + 60, failing)
+        run_stage_budget._run_stage(result, "deliver", time.monotonic() + 60, failing)
     assert diagnostics.stop_point(raised.value, "x")["stage"] == "deliver"
 
 
@@ -65,7 +68,7 @@ def test_failed_run_records_stop_in_health_and_alert(tmp_path, monkeypatch):
     monkeypatch.setattr(health_report, "prev_health", lambda: {})
     monkeypatch.setattr(health_report, "attachment_free_mb", lambda path=None: 10000)
     alerts = []
-    monkeypatch.setattr(collection_stages, "queue_run_alert",
+    monkeypatch.setattr(session_recovery, "queue_run_alert",
                         lambda *a, **k: alerts.append(k["stop"]))
     result = {"errors": [], "notify": {}}
     error = _stopped("deliver")
@@ -95,7 +98,7 @@ def test_alert_names_the_stopped_stage_and_the_cause_specific_step(tmp_path):
     stop = {"stage": "unread", "category": "network"}
     report = health_watch.classify_health(_health(tmp_path, "failed", stop), 1000, 600)
     assert report["run_stop"] == stop
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "・収集の実行が失敗しました（止まった処理: 未読投稿の取得）" in text
     assert "　・通信: MCSとの通信に失敗しました" in text
     assert "　　→ 次回の収集で再試行されます。続く場合はネットワーク接続を確認" in text
@@ -112,7 +115,7 @@ def test_stop_from_a_successful_record_is_ignored(tmp_path):
     report = health_watch.classify_health(
         _health(tmp_path, "ok", {"stage": "unread", "category": "network"}), 1000, 600)
     assert report["run_stop"] is None
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "止まった処理" not in text and "data/mcs.log の末尾を確認" in text
 
 
@@ -134,9 +137,9 @@ def test_immediate_notice_shows_stage_cause_and_step_without_raw_detail():
 
 def test_doctor_reports_the_last_stop(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
-    monkeypatch.setattr(mcs_setup.time, "time", lambda: 1000)
+    monkeypatch.setattr(setup_doctor.time, "time", lambda: 1000)
     _health(tmp_path, "failed", {"stage": "derive", "category": "postprocess"})
-    result = mcs_setup._doctor_collection({}, probe=True)
+    result = setup_doctor._doctor_collection({}, probe=True, home=mcs_setup.HOME)
     assert result["stop"] == {"stage": "derive", "category": "postprocess"}
 
 

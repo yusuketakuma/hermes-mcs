@@ -21,11 +21,12 @@ import config_edit
 import mcs_runtime
 import mcs_util
 import service_contract
+import service_launchd
 import service_management
 from cli_args import JapaneseArgumentParser
 from safe_io import atomic_write
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from adapters.sdc.connector import Connector  # noqa: E402
@@ -167,8 +168,8 @@ def service(enabled, root, *, note=print, reconcile_only=False, expected_owner=N
     body = service_management.desired_agents(service_management.service_substitutions(cfg, paths=paths), cfg, paths=paths)[service_contract.SDC_LABEL]
     dst = str(Path(paths.agents_dir) / (service_contract.SDC_LABEL + '.plist'))
     Path(paths.agents_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
-    service_management.write_service_file(dst, body)
-    if not service_management.agent_reconcile(service_contract.SDC_LABEL, dst, note, False, paths=paths):
+    service_launchd.write_service_file(dst, body)
+    if not service_launchd.agent_reconcile(service_contract.SDC_LABEL, dst, note, False, paths=paths):
         raise ValueError('SDC_LOCAL_START_UNCONFIRMED')
 
 

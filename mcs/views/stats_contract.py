@@ -11,6 +11,18 @@ from mcs_queries import JST
 
 DEFINITION_VERSION = "2026-10-17"
 DETAIL_LIMIT = 100
+# engineering caps (A-8): top categories 100 max, time buckets 120 — row-count
+# caps bound the response size
+CATEGORY_LIMIT = 100
+BUCKET_LIMIT = 120
+
+
+def as_of_day(scope):
+    """Return the local calendar day only when the stored timestamp is representable."""
+    try:
+        return datetime.fromtimestamp(scope["as_of"], JST).date()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
 
 
 def ratio(num: int, den: int, unit: str) -> dict:

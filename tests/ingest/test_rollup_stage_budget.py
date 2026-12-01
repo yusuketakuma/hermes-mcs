@@ -9,9 +9,13 @@ import drug_map
 import extract
 import health_report
 import health_watch
+import health_alert_text
 import mcs_signals
 import rollup
 import run_check
+from run_check_stage_testkit import _patch_run_check
+import run_stage_budget
+import run_derive
 import snapshots
 from extract_testkit import _ledger
 
@@ -50,14 +54,14 @@ def test_derive_reserves_verification_and_existing_tail_for_every_stage(tmp_path
         monkeypatch.setattr(rollup, "rebuild_many", rebuild)
         monkeypatch.setattr(mcs_signals, "evaluate", signals)
         result = {"errors": []}
-        run_check.stage_derive(ledger, result, 480, {}, llm_budget_cap=0)
+        run_derive.stage_derive(ledger, result, 480, {}, llm_budget_cap=0)
         assert seen == pytest.approx({"rules": 148, "drugs": 296 / 3, "scan": 296 / 3,
                                      "scan_commit": 592 / 3, "rebuild": 592 / 3, "signals": 296})
         assert result["rollup_scan"]["state"] == "unknown"
         assert result["rollup_scan"]["unknown_reasons"] == {"deadline": 1}
         assert result["errors"] == ["deadline_deferred:rollup_scan"]
         assert result["deferred_stages"] == ["rollup_scan"]
-        assert run_check.RUN_DEADLINE_S == 480
+        assert run_stage_budget.RUN_DEADLINE_S == 480
     finally:
         ledger.close()
 
@@ -85,14 +89,14 @@ def test_derive_takes_the_publish_reserve_only_when_the_publish_is_held(
         monkeypatch.setattr(rollup, "rebuild_many", lambda *a, **k: 0)
         monkeypatch.setattr(mcs_signals, "evaluate", stage("signals", {"errors": []}))
         result = {"errors": []}
-        run_check.stage_derive(ledger, result, 480, {}, llm_budget_cap=0)
+        run_derive.stage_derive(ledger, result, 480, {}, llm_budget_cap=0)
         # released: only the fixed tail stays before the unchanged run cap
         assert seen == pytest.approx({"rules": work / 2, "drugs": work / 3,
                                       "scan": work / 3, "signals": work})
         assert result["snapshot_reserve"] == ("released" if deferrable else "kept")
         # decided once, for when the finish publish runs (the run deadline)
         assert len(asked) == 1 and asked[0] == pytest.approx(time.time() + 480, abs=5)
-        assert run_check.RUN_DEADLINE_S == 480
+        assert run_stage_budget.RUN_DEADLINE_S == 480
     finally:
         ledger.close()
 
@@ -124,7 +128,7 @@ def test_derive_reserves_rebuild_time_and_excludes_unknown_touched(tmp_path, mon
         monkeypatch.setattr(rollup, "scan_fair_dirty_projects", scan)
         monkeypatch.setattr(rollup, "rebuild_many", rebuild)
         result = {"errors": [], "trickle_imports": [{"pid": 2}]}
-        run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+        run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
 
         # 20 seconds for snapshot verification and 30 for the existing tail.
         assert seen["commit_deadline"] == seen["rebuild_deadline"] == pytest.approx(320 / 3)
@@ -167,7 +171,7 @@ def test_real_scan_timeout_preserves_time_to_rebuild_confirmed_dirty(tmp_path, m
         monkeypatch.setattr(rollup, "_dirty_project_snapshot", dirty)
         monkeypatch.setattr(rollup, "rebuild", rebuild)
         result = {"errors": []}
-        run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+        run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
 
         assert scans == [1, 2]
         assert len(rebuilt) == 1 and rebuilt[0] == pytest.approx((1, 190 / 3, 320 / 3))
@@ -208,7 +212,7 @@ def test_cursor_busy_does_not_skip_confirmed_dirty_rebuild(tmp_path, monkeypatch
         monkeypatch.setattr(ledger, "artifact_add_tx", busy_cursor)
         monkeypatch.setattr(rollup, "rebuild", rebuild)
         result = {"errors": []}
-        run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+        run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
 
         assert rebuilt == [1]
         assert result["rollups"] == 1
@@ -223,8 +227,8 @@ def test_cursor_busy_does_not_skip_confirmed_dirty_rebuild(tmp_path, monkeypatch
 @pytest.fixture
 def derive_case(tmp_path, monkeypatch):
     ledger = _ledger(tmp_path)
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, 'DB', ledger.db.execute('PRAGMA database_list').fetchone()[2])
+    _patch_run_check(monkeypatch, 'HOME', str(tmp_path))
+    _patch_run_check(monkeypatch, 'DB', ledger.db.execute('PRAGMA database_list').fetchone()[2])
     monkeypatch.setattr(snapshots, 'snapshot_verify_timeout_s', lambda path: 20)
     monkeypatch.setattr(run_check.time, 'monotonic', lambda: 20)
     monkeypatch.setattr(extract, 'run_pending', lambda *a, **k: {'done': 0, 'pids': [2, 3]})
@@ -251,7 +255,7 @@ def derive_case(tmp_path, monkeypatch):
         monkeypatch.setattr(rollup, 'scan_fair_dirty_projects', scan)
         monkeypatch.setattr(rollup, 'rebuild_many', rebuild)
         result = {'errors': [], 'incomplete': []}
-        run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+        run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
         return result, rebuilt
 
     try:
@@ -376,7 +380,7 @@ def test_scan_deadline_stays_partial_and_reaches_existing_health_deferred_guidan
                                'state_reasons': ['stage_errors'], 'collection_diagnostics': block}))
     report = health_watch.classify_health(str(path), 3710, 600)
     assert report['status'] == 'degraded'
-    lines = '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
+    lines = '\n'.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert '時間内に終わらず先送り' in lines and '異常ではありません' in lines
     assert '対処不要。次回以降に実行されます' in lines
     assert '収集後の処理が失敗しました' not in lines
@@ -421,7 +425,7 @@ def test_rollup_source_change_is_reevaluation_pending_not_stage_error(tmp_path, 
         monkeypatch.setattr(rollup, "rebuild_many", lambda ledger, ids, **kw:
                             (kw["source_changed"].extend(ids), 0)[1])
         result = {"errors": []}
-        run_check.stage_derive(store, result, time.monotonic() + 600, {}, llm_budget_cap=0)
+        run_derive.stage_derive(store, result, time.monotonic() + 600, {}, llm_budget_cap=0)
         assert result["errors"] == ["rollup_source_changed"]
         assert result["rollup_source_changed"] == 1
         health = health_report.build_health(store.db, result, "partial", cfg={})

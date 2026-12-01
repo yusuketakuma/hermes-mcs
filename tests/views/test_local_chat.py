@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import re
 import subprocess
 
 import pytest
@@ -223,7 +224,7 @@ def test_assets_are_static_and_patient_text_is_not_html():
     obj.do_GET()
     assert result[0][0] == 200
     assert b"synthetic" not in result[0][1]
-    js = (chat.ASSETS / "app.js").read_text()
+    js = "".join((chat.ASSETS / name).read_text() for name, _ in chat.FILES.values() if name.endswith(".js"))
     assert "textContent" in js and "innerHTML" not in js
     assert "localStorage" not in js and "sessionStorage" not in js
 
@@ -249,7 +250,7 @@ def test_http_unreadable_settings_are_unavailable_not_defaults(monkeypatch):
     monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(
         mcs_util.ProviderSettingsUnreadable("provider_settings_unreadable")))
     obj.do_GET()
-    assert result == [(503, b'{"error":"config_unreadable"}', "application/json")]
+    assert result == [(503, b'{"error": "config_unreadable"}', "application/json")]
 
 
 def test_headers_forbid_cache_external_resources_and_embedding():
@@ -318,12 +319,22 @@ def test_workspace_identifies_itself_and_explains_current_recommendation(capsys)
     assert "MCS訪問薬剤管理" in help_text and "現時点では利用を推奨していません。" in help_text
 
 
+_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js")
+
+
+def test_page_loads_scripts_in_dependency_order():
+    """boot.js starts the page, so every file it calls must load before it."""
+    html = (chat.ASSETS / "index.html").read_text()
+    assert tuple(re.findall(r'<script src="([^"]+)" defer></script>', html)) == _SCRIPT_ORDER
+    assert all(name in {asset for asset, _ in chat.FILES.values()} for name in _SCRIPT_ORDER)
+
+
 def test_browser_dom_contracts():
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
     subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                    str(chat.ASSETS / "app.js"), str(chat.ASSETS / "homecare.js")],
+                    *(str(chat.ASSETS / name) for name in _SCRIPT_ORDER if name != "pharmacy.js")],
                    check=True, capture_output=True, text=True)
 
 

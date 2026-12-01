@@ -7,7 +7,7 @@ from contextlib import closing
 import pytest
 
 import extract_llm
-import run_check
+import run_derive
 from ingest_testkit import _ledger
 
 
@@ -29,7 +29,7 @@ def test_realtime_limit_includes_batch_fallback(tmp_path, monkeypatch, batch_k, 
     with closing(_ledger(tmp_path)) as ledger:
         result = {"errors": [], "realtime_ids": [1]}
         # The tick reserves half its remaining time for downstream clinical work.
-        run_check.stage_derive(ledger, result, time.monotonic() + 2 * budget + 120, {},
+        run_derive.stage_derive(ledger, result, time.monotonic() + 2 * budget + 120, {},
                                llm_budget_cap=budget, run_lock_fd=71)
     assert len(seen) == 1
     assert seen[0]["limit"] == expected

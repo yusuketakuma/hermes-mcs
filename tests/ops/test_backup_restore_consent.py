@@ -5,7 +5,7 @@ import update_lifecycle_context
 import update_planning
 import update_preflight
 import update_restore
-import collection_stages
+import command_drain
 import restore_evidence
 from contextlib import closing
 import json
@@ -370,8 +370,8 @@ def test_nonprivate_destination_revokes_adoption(restored):
 @pytest.mark.parametrize("consented", [False, True])
 def test_runner_begin_run_requires_actual_backup_consent(restored, monkeypatch,
                                                          capsys, consented):
-    import job_ops
     import run_check
+    from run_check_stage_testkit import _patch_run_check
 
     if consented:
         resumed(restored, approved(restored))
@@ -380,10 +380,8 @@ def test_runner_begin_run_requires_actual_backup_consent(restored, monkeypatch,
         "LOCKFILE": restored / "run.lock", "ATTACH_DIR": restored / "attachments",
         "CACHE": restored / "absent-token", "CONF_PATH": restored / "absent-config",
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (run_check),
-            name, str(path))
-    monkeypatch.setattr(job_ops, "drain_commands", lambda *a, **kw: None)
+        _patch_run_check(monkeypatch, name, str(path))
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **kw: None)
 
     class Adapter:
         def __init__(self, **kwargs):

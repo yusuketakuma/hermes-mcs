@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+import cloud_budget_cli
 import cloud_cli as cli
+import cloud_provider_cli
 import cloud_policy
 import config_edit
 import mcs_util
@@ -24,29 +26,29 @@ def conf(tmp_path, monkeypatch):
 
 
 def _run(**kw):
-    return cli.budget_command(SimpleNamespace(daily_usd=kw.get("daily"), monthly_usd=kw.get("monthly")))
+    return cloud_budget_cli.budget_command(SimpleNamespace(daily_usd=kw.get("daily"), monthly_usd=kw.get("monthly")))
 
 
 def test_provider_selection_and_split_preserve_total_and_existing_settings(conf, capsys):
     args = SimpleNamespace(provider="auto", priority="anthropic,openai", anthropic_daily_usd="20",
         anthropic_monthly_usd="60", openai_daily_usd="5", openai_monthly_usd="15")
-    assert cli.providers_command(args) == 0
+    assert cloud_provider_cli.providers_command(args) == 0
     cfg = json.loads(conf.read_text())
     assert cfg["notify"] == {"synthetic": True}
     assert cfg["cloud_llm"]["provider_budgets"]["openai"] == {"daily_cost_limit_usd": 5, "monthly_cost_limit_usd": 15}
     shown = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert shown["daily_cost_limit_usd"] == 80 and shown["monthly_cost_limit_usd"] == 350
     args.provider = "openai"
-    assert cli.providers_command(args) == 0
+    assert cloud_provider_cli.providers_command(args) == 0
     shown = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert shown["provider"] == "openai" and shown["model"] == "gpt-6-luna"
 
 
 def test_provider_split_over_total_or_partial_caps_never_saves(conf):
     before = conf.read_bytes()
-    assert cli.providers_command(SimpleNamespace(provider="auto", openai_daily_usd="81", openai_monthly_usd="15")) == 1
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider="auto", openai_daily_usd="81", openai_monthly_usd="15")) == 1
     assert conf.read_bytes() == before
-    assert cli.providers_command(SimpleNamespace(provider="openai", openai_daily_usd="5")) == 1
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider="openai", openai_daily_usd="5")) == 1
     assert conf.read_bytes() == before
 
 
@@ -157,7 +159,7 @@ def test_unreadable_split_is_not_shown_or_written(conf, monkeypatch, capsys, act
     elif action == "budget_write":
         result = _run(daily="2")
     else:
-        result = cli.providers_command(SimpleNamespace(provider="openai" if action == "provider_write" else None))
+        result = cloud_provider_cli.providers_command(SimpleNamespace(provider="openai" if action == "provider_write" else None))
     captured = capsys.readouterr()
     assert result != 0 and conf.read_bytes() == before and pending.exists()
     assert "synthetic-private-canary" not in captured.out + captured.err
@@ -223,7 +225,7 @@ def _verified_state(conf):
 def test_valid_split_cli_edits_preserve_unedited_providers_jev_and_key(verified_split, capsys):
     conf, providers, _, _, key = verified_split
     key_before = key.read_bytes()
-    assert cli.providers_command(SimpleNamespace(provider=None)) == 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider=None)) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["provider_budgets"]["openai"]["daily_cost_limit_usd"] == 0
     assert shown["provider"] == "openai"
@@ -231,7 +233,7 @@ def test_valid_split_cli_edits_preserve_unedited_providers_jev_and_key(verified_
     state = _verified_state(conf)
     assert state["common"]["cloud_llm"]["daily_cost_limit_usd"] == 2
     assert state["providers"] == providers and key.read_bytes() == key_before
-    assert cli.providers_command(SimpleNamespace(provider="openai", openai_daily_usd="1")) == 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider="openai", openai_daily_usd="1")) == 0
     state = _verified_state(conf)
     assert state["common"]["cloud_llm"]["provider"] == "openai"
     assert state["providers"]["anthropic"] == providers["anthropic"]
@@ -242,7 +244,7 @@ def test_valid_split_cli_edits_preserve_unedited_providers_jev_and_key(verified_
 
 def test_split_priority_and_model_removal_preserve_pins(verified_split):
     conf, providers, _, _, _ = verified_split
-    assert cli.providers_command(SimpleNamespace(provider="auto", priority="openai,anthropic")) == 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider="auto", priority="openai,anthropic")) == 0
     state = _verified_state(conf)
     assert state["common"]["cloud_llm"]["provider_order"] == ["openai", "anthropic"]
     assert state["providers"] == providers
@@ -261,7 +263,7 @@ def test_split_provider_cli_expected_detects_concurrent_change(verified_split, m
         authority.write_text(json.dumps(proof))
         return original(changes, defaults, expected=expected, origin=origin)
     monkeypatch.setattr(config_edit, "apply", concurrent)
-    assert cli.providers_command(SimpleNamespace(provider="openai")) != 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider="openai")) != 0
     state = _verified_state(conf)
     assert state["common"]["cloud_llm"]["mode"] == "off" and state["providers"] == providers
     assert all(path.read_bytes() == raw for path, raw in previous.items())
@@ -269,7 +271,7 @@ def test_split_provider_cli_expected_detects_concurrent_change(verified_split, m
 
 def test_the_reextract_reopening_needs_a_period_budget_and_can_be_ended(conf, capsys):
     def run(**kw):
-        return cli.budget_command(SimpleNamespace(daily_usd=None, monthly_usd=None, **kw))
+        return cloud_budget_cli.budget_command(SimpleNamespace(daily_usd=None, monthly_usd=None, **kw))
     before = conf.read_bytes()
     assert run(reextract_backlog_until="2999-01-01") == 1          # no period budget: nothing saved
     assert conf.read_bytes() == before
@@ -294,7 +296,7 @@ def test_daily_monthly_caps_allow_both_windows_after_explicit_period_removal(con
     conf.write_text(json.dumps(cfg))
 
     def run(**options):
-        return cli.budget_command(SimpleNamespace(**options))
+        return cloud_budget_cli.budget_command(SimpleNamespace(**options))
 
     assert run(period_usd="60", reextract_backlog_until="2999-01-01",
                semantic_backlog_until="2999-01-01") == 0
@@ -325,19 +327,19 @@ def test_backlog_setting_blockers_do_not_claim_live_key_or_accounting_status(mon
         key: "2999-01-01T00:00:00+09:00"}}
     monkeypatch.setattr(cloud_policy, "provider_key", lambda *a: pytest.fail("not a key observation"))
     settings = cloud_policy.cloud_config(cfg)[0]
-    assert cli._backlog_setting_blockers(settings, route) == []
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route) == []
     settings.update(mode="off", routes=[], project_ids=[])
-    assert cli._backlog_setting_blockers(settings, route) == [
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route) == [
         "cloud_mode_not_on", "route_missing", "project_scope_empty"]
     settings[key] = "2000-01-01T00:00:00+09:00"
-    assert "window_ended" in cli._backlog_setting_blockers(settings, route)
+    assert "window_ended" in cloud_budget_cli._backlog_setting_blockers(settings, route)
 
 
 def test_profile_cli_preserves_legacy_alias_and_other_purposes(conf, capsys):
     cfg = json.loads(conf.read_text())
     cfg["cloud_llm"].update(provider="openai", profiles={"backlog": "sol-medium"})
     conf.write_text(json.dumps(cfg))
-    assert cli.providers_command(SimpleNamespace(openai_patient_context_profile="sol-high")) == 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(openai_patient_context_profile="sol-high")) == 0
     saved = json.loads(conf.read_text())["cloud_llm"]
     assert saved["profiles"] == {"backlog": "sol-medium", "patient_context": "sol-high"}
     assert saved["provider_profiles"]["openai"] == saved["profiles"]
@@ -349,7 +351,7 @@ def test_split_profile_cli_updates_both_providers_without_changing_selection_or_
     conf, _, _, _, key = verified_split
     before = _verified_state(conf)
     key_before = key.read_bytes()
-    assert cli.providers_command(SimpleNamespace(openai_patient_context_profile="sol-high",
+    assert cloud_provider_cli.providers_command(SimpleNamespace(openai_patient_context_profile="sol-high",
         anthropic_backlog_profile="haiku-medium")) == 0
     after = _verified_state(conf)
     assert after["providers"]["openai"]["profiles"]["patient_context"] == "sol-high"
@@ -363,7 +365,7 @@ def test_split_profile_cli_updates_both_providers_without_changing_selection_or_
 
 def test_invalid_provider_profile_is_refused_before_saving(conf):
     before = conf.read_bytes()
-    assert cli.providers_command(SimpleNamespace(openai_patient_context_profile="haiku-medium")) == 1
+    assert cloud_provider_cli.providers_command(SimpleNamespace(openai_patient_context_profile="haiku-medium")) == 1
     assert conf.read_bytes() == before
 
 
@@ -385,7 +387,7 @@ def _records(conf):
 
 def test_split_saves_record_their_origin_and_changed_limits(verified_split, capsys):
     conf, providers, _, _, _ = verified_split
-    assert cli.providers_command(SimpleNamespace(provider=None, openai_daily_usd="0.5")) == 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider=None, openai_daily_usd="0.5")) == 0
     shown = json.loads(capsys.readouterr().out)
     record, = _records(conf)
     assert record["origin"] == "cloud_llm_providers" and record["command_id"] is None
@@ -408,7 +410,7 @@ def test_split_saves_record_their_origin_and_changed_limits(verified_split, caps
         "origin": "cloud_llm_budget", "command_id": None, "operation": record["operation"],
         "changes": {"cloud_llm.daily_cost_limit_usd": {"before": "absent", "after": 5},
                     "cloud_llm.monthly_cost_limit_usd": {"before": "absent", "after": None}}}
-    assert cli.budget_command(SimpleNamespace(until="2026-12-31")) == 0
+    assert cloud_budget_cli.budget_command(SimpleNamespace(until="2026-12-31")) == 0
     capsys.readouterr()
     record = _records(conf)[0]
     assert record["changed"] == ["cloud_llm.until"]
@@ -420,7 +422,7 @@ def test_limit_record_states_distinguish_no_record_from_no_change(conf, verified
     assert _run() == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["last_limit_change"]["state"] == "no_record" and shown["limits_match_record"] is None
-    assert cli.providers_command(SimpleNamespace(provider="openai")) == 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider="openai")) == 0
     shown = json.loads(capsys.readouterr().out)
     assert _records(conf)[0]["changed"] == []
     assert shown["last_limit_change"]["state"] == "unchanged" and shown["limits_match_record"] is True
@@ -451,7 +453,7 @@ def test_settings_matching_no_recorded_save_are_reported_without_claiming_a_caus
     assert "考えられます" in shown["limits_record_note"] and "記録を残さない保存" in shown["limits_record_note"]
     assert _run(monthly="50") == 0 and _run(monthly="60") == 0
     capsys.readouterr()
-    assert cli.budget_command(SimpleNamespace(history=5)) == 0
+    assert cloud_budget_cli.budget_command(SimpleNamespace(history=5)) == 0
     shown = json.loads(capsys.readouterr().out)
     newest, middle, oldest = shown["limit_history"]["records"]
     assert newest["changes"] == {"cloud_llm.monthly_cost_limit_usd": {"before": 50, "after": 60}}
@@ -471,7 +473,7 @@ def test_a_reverted_change_is_not_taken_for_the_save_before_it(verified_split, c
     # 10 then back to 5: the later save restores the state the save to 10 started from.
     assert _run(daily="10") == 0 and _run(daily="5") == 0
     capsys.readouterr()
-    assert cli.budget_command(SimpleNamespace(history=3)) == 0
+    assert cloud_budget_cli.budget_command(SimpleNamespace(history=3)) == 0
     shown = json.loads(capsys.readouterr().out)
     back, up = shown["limit_history"]["records"]
     assert back["changes"]["cloud_llm.daily_cost_limit_usd"] == {"before": 10, "after": 5}
@@ -513,7 +515,7 @@ def test_a_save_in_progress_is_not_compared(verified_split, monkeypatch, capsys)
 
 @pytest.mark.parametrize("history", [0, 101, "5"])
 def test_history_count_is_bounded(verified_split, capsys, history):
-    assert cli.budget_command(SimpleNamespace(history=history)) == 1
+    assert cloud_budget_cli.budget_command(SimpleNamespace(history=history)) == 1
     assert "--history" in capsys.readouterr().out
 
 
@@ -526,8 +528,8 @@ def test_parser_reads_history_count():
 def test_change_records_hold_no_secret_or_settings_text(verified_split, capsys):
     conf, _, _, _, key = verified_split
     assert _run(daily="2") == 0
-    assert cli.providers_command(SimpleNamespace(provider="openai", anthropic_monthly_usd="20")) == 0
-    assert cli.budget_command(SimpleNamespace(until="2026-12-31")) == 0
+    assert cloud_provider_cli.providers_command(SimpleNamespace(provider="openai", anthropic_monthly_usd="20")) == 0
+    assert cloud_budget_cli.budget_command(SimpleNamespace(until="2026-12-31")) == 0
     capsys.readouterr()
     canary = key.read_text().split("=", 1)[1].strip().encode()
     staged = [path for path in conf.parent.glob("data/.provider-settings-stage-*/**/*") if path.is_file()]

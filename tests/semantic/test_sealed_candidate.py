@@ -17,6 +17,7 @@ import pytest
 
 import semantic_candidate as candidate
 import semantic_evaluation as evaluation
+import semantic_evaluation_records
 import semantic_holdout as holdout
 import semantic_snapshot as snapshot
 from semantic_policy import semantic_config
@@ -62,7 +63,7 @@ def test_duplicate_receipt_cannot_count_twice():
     first = _record('human')
     second = copy.deepcopy(first)
     second['case_id'] = 'second'
-    with pytest.raises(evaluation.EvaluationError, match='label_receipt_duplicate'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='label_receipt_duplicate'):
         evaluation.evaluate_records([first, second], MANIFEST, CRITERIA)
 
 
@@ -172,17 +173,17 @@ def test_local_snapshot_runs_real_helpers_with_stubbed_models_and_keeps_missing_
     assert result['records'][0]['patient_state_ab']['off_fingerprint'] != result['records'][0]['patient_state_ab']['on_fingerprint']
     reviewed = copy.deepcopy(result['records'])
     reviewed[0]['candidate']['status'] = 'complete'
-    with pytest.raises(evaluation.EvaluationError, match='review_prediction_changed'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='review_prediction_changed'):
         snapshot.score(result, reviewed, cfg, CRITERIA)
 
 
 def test_runner_rejects_remote_endpoint_before_inference():
-    with pytest.raises(evaluation.EvaluationError, match='loopback_model_required'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='loopback_model_required'):
         snapshot.generate({}, {'local_llm': {'url': 'https://example.com/v1/chat/completions'}})
 
 
 def test_runner_never_reads_private_sources_inside_repo():
-    with pytest.raises(evaluation.EvaluationError, match='private_local_path_required'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='private_local_path_required'):
         snapshot._private(str(Path(__file__)))
 
 
@@ -195,10 +196,10 @@ def test_metrics_report_contains_no_original_text():
 def test_fully_synthetic_manifest_cannot_be_relabelled_real():
     record = _record('human')
     record['data_origin'] = 'real_authorized'
-    with pytest.raises(evaluation.EvaluationError, match='data_origin_mismatch'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='data_origin_mismatch'):
         evaluation.evaluate_records([record], MANIFEST, CRITERIA)
     manifest = {**MANIFEST, 'data_origin': 'real_authorized', 'source': 'fully_synthetic'}
-    with pytest.raises(evaluation.EvaluationError, match='manifest_data_origin_mismatch'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='manifest_data_origin_mismatch'):
         evaluation.evaluate_records([record], manifest, CRITERIA)
 
 
@@ -315,7 +316,7 @@ def test_generated_priority_is_scored_from_guarded_output(monkeypatch, body, exp
 def test_ai_priority_contract_is_boolean(side):
     row = _record()
     row[side]['ai_priority'] = 'high'
-    with pytest.raises(evaluation.EvaluationError, match=side + '_ai_priority_invalid'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match=side + '_ai_priority_invalid'):
         evaluation.evaluate_records([row], MANIFEST, CRITERIA)
 
 
@@ -332,7 +333,7 @@ def test_ai_priority_accuracy_counts_effective_flags_not_raw_urgency():
 
 def test_snapshot_never_opens_shared_admission_database(monkeypatch):
     monkeypatch.setenv('MCS_LLM_ADMISSION', '1')
-    with pytest.raises(evaluation.EvaluationError, match='shared_admission_evaluation_forbidden'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='shared_admission_evaluation_forbidden'):
         snapshot.generate({}, {})
 
 
@@ -362,7 +363,7 @@ def test_snapshot_origin_mismatch_rejected_before_any_model(monkeypatch, origin,
     manifest = {**MANIFEST, 'holdout_manifest_sha256': payload_hash(holdout.holdout_payload([record]))}
     if manifest_origin is not None:
         manifest['data_origin'] = manifest_origin
-    with pytest.raises(evaluation.EvaluationError, match='manifest_data_origin_mismatch'):
+    with pytest.raises(semantic_evaluation_records.EvaluationError, match='manifest_data_origin_mismatch'):
         snapshot.generate({'records': [record], 'manifest': manifest, 'data_origin': origin}, {})
 
 

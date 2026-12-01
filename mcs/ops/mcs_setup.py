@@ -38,16 +38,10 @@ import getpass as getpass
 import subprocess as subprocess
 import hashlib
 import json
-import math
 import os
 import re
-import sqlite3
 import sys
-import shlex
-import time
-from contextlib import closing
 from pathlib import Path
-from typing import Literal, TypedDict
 
 # The old updater imports these helpers before migrating its Python runtime.
 if sys.version_info < (3, 10):
@@ -63,8 +57,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
-import semantic_transport
 
+import setup_check_warnings
+import setup_doctor
+import setup_fact_source
 import setup_wizard
 from setup_integration import (
     _hermes_config_get as _hermes_config_get,
@@ -105,12 +101,11 @@ from setup_config_snapshot import (
     _init_save_config as _init_save_config,
 )
 import service_management
+import service_runtime_gate
 import mcs_util
 from mcs_util import env_value as env_value
 from mcs_config import transport_enabled as transport_enabled
 from lifecycle_io import KEYCHAIN_SERVICE as KEYCHAIN_SERVICE
-import service_contract
-import lifecycle_io
 from cli_args import JapaneseArgumentParser
 from mcs_config import validate_config, validate_notify
 import environment_diagnostics
@@ -118,20 +113,9 @@ import mcs_runtime
 import runtime_inspection
 
 from mcs_util import (CONF_PATH, HOME, REPO)
-from safe_io import read_json_nofollow, read_regular_nofollow
 
 ENV_PATH = os.path.join(HOME, ".env")
 CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-
-EVALUATION_INPUT_BYTES = 8 * 1024 * 1024
-
-
-def _evaluation_input(path) -> bytes:
-    """Read one complete bounded evaluation file without following links or FIFOs."""
-    raw = read_regular_nofollow(path, EVALUATION_INPUT_BYTES, ValueError)
-    if len(raw) > EVALUATION_INPUT_BYTES:
-        raise ValueError("evaluation_input_too_large")
-    return raw
 
 
 def check_environment(cfg: dict) -> tuple[list[str], list[str]]:
@@ -542,437 +526,14 @@ def _discard_slack_hold(args) -> int:
     return 0 if receipt['outcome'] == 'applied' else 1
 
 
-def _shipped_g6_criteria() -> tuple[dict, str]:
-    """The shipped G6 criteria, normalized and hashed exactly as
-    semantic_evaluation embeds them in a report (criteria_sha256)."""
-    import semantic_evaluation
-    with open(G6_CRITERIA_PATH, encoding="utf-8") as f:
-        criteria = semantic_evaluation.validate_criteria(json.load(f))
-    return criteria, semantic_evaluation.criteria_sha256(criteria)
-
-
 def cmd_fact_source(args) -> int:
-    """Set semantic.fact_source with an evidence gate for ``canonical``.
-
-    Production promotion is pinned: ``--gate-evidence`` must be a
-    semantic_evaluation report scored against the shipped G6 criteria
-    (criteria_sha256 match) whose gate passed with no reasons on at
-    least min_human_labels human-labelled cases.  Synthetic, failing or
-    foreign-criteria reports can never mint the token, and the written
-    config is validated fail-closed before it lands.
-    """
-    import config_edit
-    import safe_io
-    split_initial = None
-    try:
-        if mcs_util._provider_config_active(CONF_PATH):
-            cfg, split_initial = _init_split_snapshot()
-            base = None
-        else:
-            try:
-                os.lstat(CONF_PATH)
-            except FileNotFoundError:
-                base, cfg = None, {}
-            else:
-                raw_config, base = config_edit._snapshot(CONF_PATH)
-                cfg = config_edit._parse(raw_config)
-            if mcs_util._provider_config_active(CONF_PATH):
-                raise config_edit.ConfigConflict('config_changed')
-    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        print("解析結果の採用方法: config.json を読み取れないため保存していません。設定を確認してください")
-        return 1
-    existing_sem = cfg.get("semantic")
-    if existing_sem is not None and not isinstance(existing_sem, dict):
-        print("解析結果の採用方法: config.jsonのsemanticの形式が不正です。"
-              "変更前にファイルを修正してください")
-        return 1
-    sem = cfg.setdefault("semantic", {})
-    source = args.fact_source
-    if source == "canonical":
-        if not args.gate_evidence:
-            print("検証済み解析結果の採用には--gate-evidenceが必要です "
-                  "（人が正解を付けた評価で合格した"
-                  "semantic_evaluationレポート）")
-            return 1
-        try:
-            raw = _evaluation_input(args.gate_evidence)
-            from semantic_candidate import strict_json
-            report = strict_json(raw)
-        except (OSError, ValueError, RecursionError) as e:
-            print(f"評価証拠を読み取れません。指定ファイルを確認してください（{type(e).__name__}）")
-            return 1
-        gate = report.get("gate") if isinstance(report, dict) else None
-        provenance = report.get("label_provenance") \
-            if isinstance(report, dict) else None
-        human = provenance.get("human", 0) \
-            if isinstance(provenance, dict) else 0
-        if not isinstance(report, dict) \
-                or not report.get("schema_version") \
-                or not isinstance(gate, dict) or gate.get("pass") is not True \
-                or gate.get("g6_eligible") is not True \
-                or type(human) is not int or human < 1:
-            print("人が正解を付けたデータでの評価に合格していません。採用条件を満たす評価証拠が必要です")
-            return 1
-        try:
-            criteria, criteria_sha = _shipped_g6_criteria()
-        except Exception as e:
-            # the gate cannot be judged without its criteria — fail closed
-            print(f"配布されているG6評価基準を読み取れません "
-                  f"({type(e).__name__}: {e})")
-            return 1
-        reasons = gate.get("reasons")
-        problem = None
-        if report.get("criteria_sha256") != criteria_sha \
-                or report.get("criteria_version") != criteria["version"]:
-            problem = ("配布されているG6評価基準での採点ではありません "
-                       f"({os.path.relpath(G6_CRITERIA_PATH, REPO_ROOT)})")
-        elif human < criteria["min_human_labels"]:
-            problem = (f"人が正解を付けたデータは{human}件で、必要件数に達していません。必要件数: "
-                       f"{criteria['min_human_labels']}")
-        elif not isinstance(reasons, list) or reasons:
-            problem = "評価の不合格理由が残っています"
-        if problem:
-            print(f"評価証拠を受け付けられません。評価条件を確認してください（詳細: {problem}）")
-            return 1
-        from semantic_candidate import promotion_problem, token, record_approval
-        sem["fact_source"] = source
-        try:
-            problem = promotion_problem(cfg, report)
-        except (ValueError, TypeError, KeyError, OSError, AttributeError):
-            problem = "invalid_report"
-        if problem:
-            print(f"評価証拠を受け付けられません。評価条件を確認してください（詳細: {problem}）")
-            return 1
-        if (getattr(args, 'confirm_human', False) is not True
-                or getattr(args, 'reason', None) != 'reviewed_sealed_holdout'):
-            print('人による確認と理由の指定が必要です: --confirm-human --reason reviewed_sealed_holdout')
-            return 1
-        sem["fact_source_evidence"] = report
-        sem["fact_source_gate"] = token(cfg, report)
-    else:
-        sem.pop("fact_source_gate", None)
-        sem.pop("fact_source_evidence", None)
-        sem.pop("fact_source_approval", None)
-    sem["fact_source"] = source
-    approval_attempted = False
-    publication_started = False
-    try:
-        # Match the former writer's ability to create a missing parent directory.
-        os.makedirs(os.path.dirname(CONF_PATH) or ".", exist_ok=True)
-        with config_edit._edit_lock(CONF_PATH) as lock_fd:
-            current_state = _locked_current_state(split_initial, base)
-            current_state()
-            if source == "canonical":
-                approval_attempted = True
-                try:
-                    sem['fact_source_approval'] = record_approval(cfg, report)
-                except (OSError, ValueError, TypeError, RecursionError):
-                    print("承認記録の保存結果を確認できません。設定は保存していません。"
-                          "承認記録を確認してください")
-                    return 1
-            # The canonical validator requires the separate approval receipt.
-            errors, _ = validate_config(cfg)
-            sem_errors = [e for e in errors
-                          if e.startswith(("config: semantic", "semantic:"))]
-            if sem_errors:
-                print("意味解析の設定に誤りがあるため設定は保存していません。修正してください: "
-                      + "; ".join(sem_errors)
-                      + ("。承認記録が保存された可能性があります" if approval_attempted else ""))
-                return 1
-            body = json.dumps(cfg, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + '\n'
-            if len(body.encode("utf-8")) > mcs_util.CONFIG_MAX_BYTES:
-                raise ValueError("config_too_large")
-            current = current_state()
-            if split_initial is not None:
-                prepared = _init_split_changes(split_initial[1], cfg)
-                publication_started = True
-                _publish_split_config(current, prepared, lock_fd, origin='setup_fact_source')
-            elif base is None:
-                publication_started = True
-                safe_io.publish_new_bytes(CONF_PATH, body.encode("utf-8"))
-            else:
-                def write_checked(handle):
-                    handle.write(body)
-                    current_state()
-                publication_started = True
-                safe_io.atomic_write(CONF_PATH, write_checked, 0o600,
-                                     tmp_prefix=".svc.", makedirs=False)
-    except config_edit.ConfigConflict:
-        print("設定が変更されたか、別の設定保存が進行中のため設定は保存していません。"
-              + ("承認記録が保存された可能性があります。" if approval_attempted else "")
-              + "設定を確認してから再実行してください")
-        return 1
-    except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        print(("設定の保存結果を確認できません。" if publication_started else "設定は保存していません。")
-              + ("承認記録が保存された可能性があります。" if approval_attempted else "")
-              + "設定を確認してから再実行してください")
-        return 1
-    print(f"解析結果の採用方法を保存しました: semantic.fact_source = {source}"
-          + (f"（評価証拠の識別子: {sem['fact_source_gate']}）"
-             if source == "canonical" else ""))
-    return 0
+    """Set semantic.fact_source with an evidence gate for ``canonical``."""
+    return setup_fact_source.cmd_fact_source(args, conf_path=CONF_PATH)
 
 
 def cmd_jev_value(args) -> int:
-    """Run the Jev incremental-value evaluation over a labelled bench
-    corpus and write the evidence report.
-
-    The run uses the configured local LLM for extraction and a real Jev
-    client when TYPESAFE_API_KEY is set; without it the audit cannot be
-    evaluated and the report honestly records evaluated=False — never a
-    synthetic pass."""
-    import semantic_jev as jev
-    import semantic_evaluation
-    if not math.isfinite(args.deadline) or args.deadline <= 0:
-        print("追加解析の評価: 制限時間は0より大きい有限の数値で指定してください")
-        return 1
-    try:
-        raw = _evaluation_input(args.cases)
-        payload = json.loads(raw)
-    except (OSError, ValueError, RecursionError):
-        print("追加解析の評価: 評価ケースを読み取れません。指定ファイルを確認してください")
-        return 1
-    cases = payload.get("cases") if isinstance(payload, dict) else None
-    if not isinstance(cases, list) or not cases:
-        print("追加解析の評価: ファイルにcasesのリストがありません")
-        return 1
-    if not semantic_evaluation.bundled_synthetic_cases(cases):
-        print("追加解析の評価: 配布されている完全合成の評価ケースを使用してください")
-        return 1
-    from contextlib import nullcontext
-    key = jev.api_key(HOME)
-    context = (jev.live_client(key, operation="jev_value", root=HOME) if key else nullcontext(None))
-    try:
-        with context as jev_client:
-            report = semantic_evaluation.evaluate_jev_incremental(
-                cases, semantic_transport.llm_chat, jev_client, deadline_s=args.deadline)
-    except jev.JevError as error:
-        print("追加解析の評価: Jevの利用条件を確認してください（" + error.kind + "）")
-        return 2
-    report["cases_source"] = os.path.basename(args.cases)
-    report["label_provenance"] = {"human": 0,
-                                  "synthetic": len(cases)}
-    try:
-        semantic_evaluation.write_report(args.out, report)
-    except OSError as e:
-        print(f"追加解析の評価: レポートを保存できません。保存先を確認してください（{e}）")
-        return 1
-    audit = report["audit"]
-    print(f"追加解析の評価: ケース数={report['cases']} "
-          f"評価済み={report['evaluated']} "
-          f"ルールで検出={audit['deterministic_findings']} "
-          f"Jevで追加検出={audit['jev_incremental_findings']} "
-          f"-> {args.out}")
-    return 0 if report["evaluated"] else 2
-
-
-def _semantic_queue_warnings(db, sem: dict, now: float):
-    """Yield stalled-job warnings for enabled, due work in the selected projects."""
-    projects = sem.get("project_ids", [])
-    if projects == []:
-        return
-    scope, params = "", []
-    if isinstance(projects, list):
-        scope = " AND project_id IN (" + ",".join("?" for _ in projects) + ")"
-        params = projects
-    enabled_kinds = (("extract_qc", sem.get("extract_qc") == "annotate"),
-                     ("semantic", sem.get("mode", "off") != "off"))
-    for kind, enabled in enabled_kinds:
-        if not enabled:
-            continue
-        row = db.execute(
-            "SELECT COUNT(*), MIN(MAX(updated_at,next_try)) FROM fetch_jobs "
-            "WHERE kind=? AND state='pending' AND next_try<=?" + scope,
-            (kind, now, *params)).fetchone()
-        if not (row and row[0]):
-            continue
-        pending, oldest = row
-        done_24h = db.execute(
-            "SELECT COUNT(*) FROM fetch_jobs WHERE kind=? "
-            "AND state='done' AND updated_at>?" + scope,
-            (kind, now - 86400, *params)).fetchone()[0]
-        age_d = (now - oldest) / 86400 if oldest else 0
-        try:
-            latest_run = db.execute(
-                "SELECT MAX(created_at) FROM artifacts WHERE kind='semantic_drain_run'"
-            ).fetchone()[0]
-        except sqlite3.Error:
-            latest_run = None
-        if latest_run:
-            observed = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(latest_run))
-            observer = shlex.quote(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                "semantic_observe.py"))
-            progress = (f"最終実行記録は{observed}、直近24時間の完了は{done_24h}件です。"
-                        f"詳細は python3 {observer} で確認してください")
-        else:
-            progress = ("semantic_drain_run の実行記録がなく、進捗を確認できません。"
-                        "drain の進捗は extract_drain*.log ではなく実行記録に保存されます")
-        if done_24h == 0 and age_d >= 1:
-            yield (f"{kind}: 待機{pending}件、"
-                   f"{age_d:.1f}日間進捗がありません。{progress}")
-        elif age_d > 3:
-            yield (f"{kind}: 待機{pending}件、実行可能な処理の最長待ち時間は"
-                   f"{age_d:.1f}日です。{progress}")
-
-
-def _extract_queue_warnings(db, cfg):
-    """Distinguish admitted extraction work from raw pending sources, without proving readiness."""
-    import extract_llm
-    import upgrade_scope
-    scope = upgrade_scope.resolve(cfg)
-    if scope.error:
-        yield "AI解析の更新対象を確認できません。解析設定を確認してください"
-        return
-    scope_sql = upgrade_scope.selection_sql(scope, "llm")
-    # Both counts share one SQL snapshot and the same raw pending population.
-    # The selection fragment changes only upgrade work, never source readiness.
-    raw, admitted = db.execute(
-        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN 1" + scope_sql
-        + " THEN 1 ELSE 0 END),0) FROM messages m WHERE " + extract_llm.pending_pred(db)
-    ).fetchone()
-    excluded = raw - admitted
-    if excluded:
-        yield (f"AI解析の未完了は{raw}件です（更新対象の待機{admitted}件・"
-               f"更新対象外の過去世代{excluded}件）。"
-               "更新対象外でも解析済みにはならず、患者コンテキストの準備判定は変わりません")
-    if admitted > 500:
-        yield (f"AI解析の待機は{admitted}件です。"
-               "解析処理（ai.mcs.extract-drainer*）は実行可能な新しい投稿から処理します。"
-               "待機件数と最近の進捗を確認してください")
-
-
-def _fact_pipeline_warnings(db, sem: dict):
-    """Yield missing-output warnings for the configured shadow/canonical stages."""
-    fact_source = sem.get("fact_source", "legacy")
-    if sem.get("mode", "off") == "off" or fact_source == "legacy":
-        return
-    # Shadow produces v2 documents; canonical must also publish projections.
-    llm_done, v2, canon = db.execute(
-        "SELECT COUNT(*) FILTER (WHERE kind='extract_llm'),"
-        " COUNT(*) FILTER (WHERE kind='semantic_facts_v2'),"
-        " COUNT(*) FILTER (WHERE kind='canonical_projection')"
-        " FROM artifacts WHERE kind IN ('extract_llm',"
-        " 'semantic_facts_v2','canonical_projection')"
-    ).fetchone()
-    if llm_done > 50 and v2 == 0:
-        yield ("比較用の意味解析結果がありません。"
-               f"{llm_done}件のAI解析結果に対してsemantic_facts_v2は0件です。"
-               "意味解析の実行が"
-               "確認できません。意味解析の待機列と実行間隔を確認してください")
-    if fact_source == "canonical" and v2 > 0 and canon == 0:
-        yield ("検証済み解析結果を採用する設定ですが、canonical_projection"
-               "の生成結果が0件です。公開条件を満たしていない可能性があります。"
-               "v4_diagnostic / semantic_auditで確認してください")
-
-
-def _queue_warnings(cfg: dict | None = None) -> list[str]:
-    """Read queue health without creating a ledger or mutating its contents.
-
-    Missing ledgers are silent. Read failures retain earlier findings and
-    append an unreadable warning; every opened connection is closed.
-    """
-    out = []
-    db_path = os.path.join(HOME, "data", "ledger.db")
-    if not os.path.exists(db_path):
-        return out
-    try:
-        with closing(sqlite3.connect(
-                Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            now = time.time()
-            from semantic_policy import runtime_config
-            sem = runtime_config(cfg or {}, root=HOME)[0]
-            out.extend(_semantic_queue_warnings(db, sem, now))
-            out.extend(_extract_queue_warnings(db, cfg))
-            out.extend(_fact_pipeline_warnings(db, sem))
-            from upgrade_scope import doctor_warnings
-            out.extend(doctor_warnings(db, cfg))
-    except Exception as e:
-        out.append(f"待機処理の状態を読み取れません（{type(e).__name__}）")
-    return out
-
-
-def _journal_warnings() -> list[str]:
-    """Name delivery journals with a torn or unparsable line (read-only).
-
-    Such a file keeps every send of its worker held (fail closed); recovery
-    is the manual procedure in hermes_plugin/README.md, never automatic."""
-    import notify_journal
-    import notify_spool
-    try:
-        tainted = notify_journal.tainted_journal_files(
-            notify_spool.notify_dirs(os.path.join(HOME, "data")),
-            deadline=time.monotonic() + 2)
-    except (OSError, ValueError) as e:
-        return [f"配送記録（journal）を確認できません（{type(e).__name__}）"]
-    if not tainted:
-        return []
-    return ["配送記録（journal）に途中で切れた行または読めない行があり、該当する送信を保留しています: "
-            + ", ".join(os.path.relpath(path, HOME) for path in tainted)
-            + "。hermes_plugin/README.md の復旧手順（ファイルの複製保存と人による照合）に従ってください"]
-
-
-_INSTALL_PROGRESS_STAGE_JA = {
-    "brew": "基本ソフトの準備（Homebrew）",
-    "runtime": "実行環境",
-    "plugin": "操作カード用プラグイン",
-    "log_helper": "実行ログの配置",
-    "llm": "ローカルAI（llama-server）",
-    "services": "常駐サービス",
-    "recovery": "復旧ツールと監視",
-    "options": "導入設定の記録",
-}
-
-
-_INSTALL_PROGRESS_LIMIT = 4096
-_INSTALL_PROGRESS_INVOCATIONS = {"install", "update"}
-
-
-def _install_progress_unreadable():
-    return "導入の途中経過の記録を確認できませんでした。install.sh の状態を確認してください"
-
-
-def _install_progress_warning():
-    """Last installer stage if its run stopped before completion.
-
-    The journal cannot prove whether its run is still alive, so the
-    warning states only recorded facts and leaves the wait/resume
-    decision to the operator — never a time-based interruption claim.
-    """
-    path = os.path.join(HOME, "data", "install_progress.json")
-    try:
-        progress = read_json_nofollow(path, _INSTALL_PROGRESS_LIMIT)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, RecursionError):
-        return _install_progress_unreadable()
-    if (not isinstance(progress, dict)
-            or type(progress.get("version")) is not int
-            or progress.get("version") != 1):
-        return _install_progress_unreadable()
-    status = progress.get("status")
-    stage = progress.get("stage")
-    invocation = progress.get("invocation")
-    run_id = progress.get("run_id")
-    updated = progress.get("updated_at")
-    if not all(isinstance(value, str) for value in (status, stage, invocation)):
-        return _install_progress_unreadable()
-    consistent = ((status == "running" and stage in _INSTALL_PROGRESS_STAGE_JA)
-                  or (status == "complete" and stage == "done"))
-    if (not consistent
-            or invocation not in _INSTALL_PROGRESS_INVOCATIONS
-            or not isinstance(run_id, str) or not run_id
-            or isinstance(updated, bool)
-            or not isinstance(updated, (int, float))
-            or (isinstance(updated, float) and not math.isfinite(updated))):
-        return _install_progress_unreadable()
-    if status != "running":
-        return None
-    label = _INSTALL_PROGRESS_STAGE_JA.get(stage, "途中の段階")
-    if invocation == "update":
-        return (f"更新処理の導入記録が{label}の段階で残っています。完了は記録されていません。"
-                "実行中の場合は終了を待ち、mcs recover で状態を確認してください")
-    return (f"導入の記録が{label}の段階で残っています。完了は記録されていません。"
-            "実行中の場合は完了を待ち、終了していれば install.sh を同じ引数で再実行すると途中から再開します")
+    """Run the Jev incremental-value evaluation and write the evidence report."""
+    return setup_fact_source.cmd_jev_value(args, home=HOME)
 
 
 def _root_permission_errors() -> list[str]:
@@ -1002,13 +563,14 @@ def cmd_check(args) -> int:
         return 1
     # blocker priority: what every scheduled job runs on, then the
     # config itself, then machine probes, then deployment drift
-    e0, w0 = service_management.check_runtime(cfg, paths=_service_paths())
+    e0, w0 = service_runtime_gate.check_runtime(cfg, paths=_service_paths())
     e1, w1 = validate_config(cfg)
     e2, w2 = check_environment(cfg)
     e3, w3 = service_management.script_drift(paths=_service_paths()) if cfg.get("runtime_mode", "hermes") in ("hermes", "standalone") else ([], [])
     errors = e0 + e1 + e2 + e3 + _root_permission_errors()
-    warnings = w0 + w1 + w2 + w3 + _queue_warnings(cfg) + _journal_warnings()
-    progress_warning = _install_progress_warning()
+    warnings = (w0 + w1 + w2 + w3 + setup_check_warnings._queue_warnings(cfg, home=HOME)
+                + setup_check_warnings._journal_warnings(home=HOME))
+    progress_warning = setup_check_warnings._install_progress_warning(home=HOME)
     if progress_warning is not None:
         warnings.append(progress_warning)
     import jev_model_updates
@@ -1031,182 +593,6 @@ def cmd_check(args) -> int:
     print("設定確認: " + ("要修正" if errors else "正常")
           + f" （問題{len(errors)}件、注意{len(warnings)}件）")
     return 1 if errors else 0
-
-
-class DoctorCheck(TypedDict):
-    status: Literal["healthy", "warning", "blocked", "not_checked"]
-    errors: int
-    warnings: int
-
-
-def _doctor_check(errors: list[str], warnings: list[str]) -> DoctorCheck:
-    """Discard arbitrary diagnostic text at the shared-output boundary."""
-    return {"status": "blocked" if errors else "warning" if warnings else "healthy",
-            "errors": len(errors), "warnings": len(warnings)}
-
-
-def _doctor_v3_status(cfg: dict):
-    """v3 release owner状態のread-only DTO。正本はcontrol_root配下。"""
-    try:
-        import release_auto_status as v3_status
-        from runtime_entry import control_root
-        return v3_status.status_dto_at(str(control_root()))
-    except Exception:
-        return {'schema_version': 'mcs.release-status-local.v1',
-                'state': 'unreadable', 'phase': None, 'reason': None,
-                'verified_release': None, 'pending_outbox': None,
-                'consent': None, 'health': None}
-
-
-_CONTEXT_REFRESH_COUNTS = ("initial_pending", "delta_pending", "history_pending",
-                   "audit_pending", "failed", "complete", "invalid")
-_CONTEXT_REFRESH_LANE_CODES = ("length_stop", "unsupported", "other_failure", "split", "repair")
-
-
-def _bounded_read(db, read):
-    """Run one read-only diagnostic step under its own 1-second SQL budget; failure is None, never zero.
-
-    ``read`` receives that budget's ``time.monotonic()`` deadline."""
-    deadline = time.monotonic() + 1
-    db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-    try:
-        return read(deadline)
-    except (OSError, ValueError, TypeError, sqlite3.Error):
-        return None
-    finally:
-        db.set_progress_handler(None, 0)
-
-
-def _doctor_context_refresh(cfg: dict, *, probe: bool) -> dict:
-    """患者コンテキスト作成を、明示診断時だけ読取り専用で件数確認する。
-
-    `states` is the cheap per-state count of last stored outcomes; `counts` is the
-    optional per-patient work scan and stays None when it does not finish in time.
-    `partial` holds the counts of the patients checked before that scan stopped
-    (with `checked` and `total`), never a total."""
-    from patient_context_refresh import options
-    result = {"status": "not_checked", **options(cfg), "counts": None, "partial": None,
-              "lanes": None, "states": None}
-    if not probe:
-        return result
-    result["status"] = "unknown"
-    try:
-        ledger = Path(HOME) / "data" / "ledger.db"
-        if ledger.is_symlink():
-            return result
-        with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True,
-                                     timeout=1)) as db:
-            from patient_context_refresh import lane_metrics, status
-            import patient_context_status
-            db.row_factory = sqlite3.Row
-            states = _bounded_read(db, lambda _deadline: patient_context_status.state_counts(db))
-            lanes = _bounded_read(db, lambda _deadline: lane_metrics(db)["lanes"])
-            raw = _bounded_read(db, lambda deadline: status(db, cfg, deadline=deadline))
-    except (OSError, ValueError, TypeError, sqlite3.Error):
-        return result
-    result["states"] = patient_context_status.sanitize(states)
-    scan = raw.get("scan") if isinstance(raw, dict) else None
-    if isinstance(scan, dict) and type(scan.get("checked")) is int and type(scan.get("total")) is int \
-            and 0 <= scan["checked"] <= scan["total"] and scan.get("complete") is (scan["checked"] == scan["total"]) \
-            and all(type(raw.get(key)) is int and raw[key] >= 0 for key in _CONTEXT_REFRESH_COUNTS):
-        counts = {key: raw[key] for key in _CONTEXT_REFRESH_COUNTS}
-        if scan["complete"]:
-            result["counts"] = counts
-        elif scan["checked"]:  # nothing checked is no reading, never zero counts
-            result["partial"] = {"checked": scan["checked"], "total": scan["total"], "counts": counts}
-    # fixed lane codes and counts only; a malformed block stays unknown, not zero
-    result["lanes"] = {lane: {code: lanes[lane][code] for code in _CONTEXT_REFRESH_LANE_CODES}
-                       for lane in "ABC"} if isinstance(lanes, dict) and all(
-        isinstance(lanes.get(lane), dict) and all(
-            type(lanes[lane].get(code)) is int and lanes[lane][code] >= 0
-            for code in _CONTEXT_REFRESH_LANE_CODES) for lane in "ABC") else None
-    # a problem already seen in the checked part of a stopped scan is still a problem
-    scanned = result["counts"] or (result["partial"] or {}).get("counts")
-    problem = bool(scanned and (scanned["failed"] or scanned["invalid"])) or bool(
-        result["states"] and patient_context_status.has_problem(result["states"]))
-    # healthy needs both readings: a missing or partial work-queue scan is unknown, never fine
-    result["status"] = ("warning" if problem else "unknown" if None in (result["states"], result["counts"])
-                        else "healthy")
-    return result
-
-
-def _context_refresh_lines(result: dict) -> list[str]:
-    """Doctor display of patient context counts; an unobtained count is said so, never shown as 0."""
-    if result["status"] == "not_checked":
-        return []
-    lines = []
-    counts, partial, states = result["counts"], result.get("partial"), result["states"]
-    names = ("初回未生成", "差分待ち", "過去走査待ち", "根拠点検待ち", "失敗", "完了", "読めない記録")
-    if counts is not None:
-        lines.append("、".join(f"{name}{counts[key]}件" for key, name in zip(_CONTEXT_REFRESH_COUNTS, names)))
-    elif partial is not None:
-        lines.append(f"作業待ちの件数: 患者{partial['total']}人のうち{partial['checked']}人まで確認"
-                     "（確認した範囲の件数です。残りは時間内に確認できず、0件とは扱いません）: "
-                     + "、".join(f"{name}{partial['counts'][key]}件"
-                                for key, name in zip(_CONTEXT_REFRESH_COUNTS, names)))
-    else:
-        lines.append("作業待ちの件数: 時間内に確認できませんでした（0件とは扱いません）")
-    if states is None:
-        lines.append("記録上の状態: 確認できませんでした（0件とは扱いません）")
-        return lines
-    part = states["partition"]
-    lines.append(f"記録上の状態（最後に保存された結果、対象{states['patients_total']}人）: "
-                 f"公開済み{part['published']}人、作成途中{part['in_progress']}人、保留{part['held']}人、"
-                 f"解析失敗{part['failed']}人、依存の不足が未解消{part['dependency_gap']}人、"
-                 f"読めない記録あり{part['invalid']}人、未着手{part['no_record']}人")
-    if states["dependency_loss"]["patients"]:
-        lines.append(f"依存喪失の記録を保持している患者 {states['dependency_loss']['patients']}人"
-                     "（解除可否は未分類、注意には数えません）")
-
-    def reasons(*blocks):
-        merged = {}
-        for block in blocks:
-            for code, n in block["codes"].items():
-                merged[code] = merged.get(code, 0) + n
-        return "、".join(f"{code} {n}件" for code, n in sorted(merged.items()))
-    held = (states["summary_held"], states["scan_held"])
-    if any(block["codes"] for block in held):
-        lines.append(f"保留の理由別（要約は患者、資料は投稿の件数）: {reasons(*held)}")
-    failed = (states["summary_failed"], states["scan_failed"])
-    if any(block["codes"] for block in failed):
-        lines.append(f"解析失敗の理由別（要約は患者、資料は投稿の件数）: {reasons(*failed)}")
-    if states["invalid_rows"]:
-        lines.append(f"読めない行 {states['invalid_rows']}件（完了には数えません）")
-    return lines
-
-
-def _doctor_collection(cfg: dict, *, probe: bool) -> dict:
-    """Read the latest bounded collection observation only when explicitly requested."""
-    result = {"status": "not_checked", "counts": None, "stop": None}
-    if not probe:
-        return result
-    from health_policy import HEALTH_REL, freshness_deadline
-    from health_watch import classify_health
-    observed = classify_health(os.path.join(HOME, HEALTH_REL), time.time(), freshness_deadline(cfg))
-    result["status"] = "stale" if observed["status"] == "stale" else "unknown"
-    if observed["status"] not in ("ok", "degraded", "failed"):
-        return result
-    result["stop"] = observed.get("run_stop")
-    counts = observed.get("collection_diagnostics")
-    if counts is None:
-        return result
-    errors, incomplete = counts["errors"], counts["incomplete"]
-    if errors["state"] != "known" or incomplete["state"] != "known":
-        result["counts"] = counts
-        return result
-    result["status"] = "warning" if errors["total"] or incomplete["projects"] else "healthy"
-    result["counts"] = counts
-    return result
-
-
-def _doctor_optional_features(cfg) -> dict:
-    """The guidance choice per optional feature; never a registration or operating state."""
-    from mcs_config import OPTIONAL_FEATURE_DEFAULTS, feature_enabled
-    values = cfg.get("optional_features") if isinstance(cfg, dict) else None
-    return {name: {"choice": ("explicit" if isinstance(values, dict)
-                              and type(values.get(name)) is bool else "default"),
-                   "guidance_shown": feature_enabled(cfg, name), "release_default": default}
-            for name, default in OPTIONAL_FEATURE_DEFAULTS.items()}
 
 
 def cmd_features(args) -> int:
@@ -1292,241 +678,9 @@ def cmd_features(args) -> int:
 
 def cmd_doctor(args) -> int:
     """Local read-only diagnostics; explicit probes return only safe counts."""
-    try:
-        cfg = _diagnostic_config()
-    except mcs_util.ProviderSettingsUnreadable as error:
-        legacy_unreadable = isinstance(error, _DiagnosticConfigUnreadable)
-        checks = {scope: {"status": "not_checked", "errors": 0, "warnings": 0}
-                  for scope in ("interpreter", "runtime", "recovery_runtime", "llm", "services",
-                                "credentials", "data", "card_worker", "restore_delivery")}
-        checks["configuration"] = {"status": "blocked", "errors": 1, "warnings": 0}
-        report = {"mode": "invalid", "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
-                  "checks": checks, "collection": {"status": "not_checked", "counts": None, "stop": None},
-                  "runtimes": {"selected": None, "recovery": None, "desired_recovery": None},
-                  "patient_context": {"status": "not_checked", "enabled": None, "publication": None,
-                                      "counts": None, "partial": None, "lanes": None, "states": None},
-                  "optional_features": None, "operations": None, "card_worker": None,
-                  "providers": None, "source": None,
-                  "recovery_selection": {"explicit": None, "matches_deployed": None},
-                  "reason": "configuration_unreadable" if legacy_unreadable else "provider_settings_unreadable"}
-        if getattr(args, "share", False):
-            from support_diagnostics import shared_report
-            print(json.dumps(shared_report(report), ensure_ascii=False, indent=2))
-        elif getattr(args, "json", False):
-            print(json.dumps(report, ensure_ascii=False, indent=2))
-        else:
-            problem = "設定ファイルを読み取れないか、形式が不正です" if legacy_unreadable else "提供元設定を確認できません"
-            print(f"動作診断: 要修正（{problem}。設定を保持して確認してください）")
-        return 1
-    config_errors, config_warnings = validate_config(cfg)
-    import cloud_cli
-    providers = cloud_cli.diagnostics(cfg, root=HOME, probe="data" in set(getattr(args, "probe", None) or []))
-    checks: dict[str, DoctorCheck] = {
-        "configuration": _doctor_check(config_errors, config_warnings),
-        "interpreter": _doctor_check(
-            [] if mcs_runtime.sqlite_wal_safe(sqlite3.sqlite_version_info)
-            else ["SQLite WAL-reset fix missing"], []),
-    }
-    selected = None
-    recovery = None
-    checks["recovery_runtime"] = {"status": "not_checked", "errors": 0, "warnings": 0}
-    try:
-        mcs_runtime.mode(cfg)
-    except ValueError:
-        mode = "invalid"
-        checks["runtime"] = _doctor_check(["runtime mode invalid"], [])
-    else:
-        mode = mcs_runtime.mode(cfg)
-        selected = runtime_inspection.probe_python(service_management.selected_python(cfg, paths=_service_paths()))
-        why = mcs_runtime.runtime_problem(selected)
-        checks["runtime"] = _doctor_check([why] if why else [], [])
-        if sys.platform == "darwin" and os.path.isfile(
-                os.path.join(AGENTS_DIR, f"{service_contract.RECOVERY_LABEL}.plist")):
-            recovery = runtime_inspection.recovery_runtime(
-                os.path.join(AGENTS_DIR, f"{service_contract.RECOVERY_LABEL}.plist"), checkout=REPO_ROOT)
-            why = mcs_runtime.runtime_problem(recovery, recovery=True)
-            checks["recovery_runtime"] = _doctor_check([why] if why else [], [])
-    probes = frozenset(getattr(args, "probe", None) or [])
-    for scope in ("llm", "services", "credentials", "data"):
-        checks[scope] = {"status": "not_checked", "errors": 0, "warnings": 0}
-    if not config_errors and mode != "invalid":
-        if "llm" in probes:
-            checks["llm"] = _doctor_check(*environment_diagnostics.check_llm(cfg))
-        if "services" in probes:
-            if sys.platform == "darwin":
-                domain = lifecycle_io.run_bounded(["launchctl", "print", f"gui/{os.getuid()}"],
-                              timeout=10)
-                if domain.returncode:
-                    checks["services"]["warnings"] = 1
-                else:
-                    checks["services"] = _doctor_check(*service_management.check_runtime(cfg, paths=_service_paths()))
-            elif mcs_runtime.standalone(cfg):
-                checks["services"] = _doctor_check(*service_management.check_runtime(cfg, paths=_service_paths()))
-    # No paths, values, messages from validators/subprocesses, IDs or raw
-    # responses cross this boundary. Only process IDs/source hashes are exposed
-    # by the explicit source probe; application/patient IDs stay private.
-    # Unchecked scopes never imply health.
-    desired = None
-    matches = None
-    if not config_errors and "recovery_python" in cfg:
-        desired = runtime_inspection.probe_python(runtime_inspection.recovery_python(cfg))
-        why = mcs_runtime.runtime_problem(desired, recovery=True)
-        checks["desired_recovery_runtime"] = _doctor_check([why] if why else [], [])
-        if os.path.lexists(os.path.join(AGENTS_DIR, f"{service_contract.RECOVERY_LABEL}.plist")):
-            try:
-                matches = runtime_inspection.recovery_executable(runtime_inspection.read_recovery_plist(
-                    os.path.join(AGENTS_DIR, f"{service_contract.RECOVERY_LABEL}.plist"))) == runtime_inspection.recovery_python(cfg)
-            except (OSError, ValueError, TypeError):
-                matches = False
-            checks["recovery_selection"] = _doctor_check(
-                ["desired/deployed recovery selection drift"] if not matches else [], [])
-    runtimes: dict[str, mcs_runtime.RuntimeFacts | None] = {
-        "selected": selected, "recovery": recovery, "desired_recovery": desired}
-    from operational_status import stored_status, status_lines
-    operations = stored_status(HOME, cfg)
-    from card_worker_status import diagnose
-    # An invalid config cannot name the worker owner; the restore hold needs no cfg.
-    worker = diagnose(os.path.join(HOME, 'data'), {} if config_errors else cfg,
-                      probe_data='data' in probes and not config_errors)
-    if config_errors:
-        worker.update(state='unknown', reason='worker_start_unverified')
-    checks['card_worker'] = _doctor_check([], [worker['reason']]
-        if worker['state'] in ('unknown', 'disabled') else [])
-    checks['restore_delivery'] = _doctor_check([],
-        ['restore_delivery_unverified'] if worker['restore_delivery_held'] is None else
-        ['restore_delivery_held'] if worker['restore_delivery_held'] else [])
-    context_refresh_result = _doctor_context_refresh(cfg, probe="data" in probes and not config_errors)
-    collection = _doctor_collection(cfg, probe="data" in probes and not config_errors)
-    report = {"optional_features": _doctor_optional_features(cfg), "mode": mode, "python": sys.version.split()[0],
-              "sqlite": sqlite3.sqlite_version, "checks": checks,
-              "runtimes": runtimes,
-              "operations": operations, "v3": _doctor_v3_status(cfg),
-              "card_worker": worker,
-              "patient_context": context_refresh_result, "collection": collection, "providers": providers,
-              "source": environment_diagnostics.source_status(cfg, probe="services" in probes and not config_errors, paths=_service_paths()),
-              "recovery_selection": {"explicit": "recovery_python" in cfg,
-                                     "matches_deployed": matches}}
-    if getattr(args, "share", False):
-        from support_diagnostics import shared_report
-        print(json.dumps(shared_report(report), ensure_ascii=False, indent=2))
-    elif getattr(args, "json", False):
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        labels = {
-            "hermes": "Hermes経由", "standalone": "独立動作", "invalid": "設定不正",
-            "healthy": "正常", "warning": "注意あり", "blocked": "要修正",
-            "not_checked": "未確認", "unknown": "確認できません", "stale": "古い記録",
-            "started": "起動済み", "disabled": "停止・無効", "not_applicable": "対象外",
-            "worker_started": "配送処理の起動を確認しました",
-            "profile_mismatch": "使用するプロファイルが一致しません",
-            "owner_unverified": "配送の担当を確認できません",
-            "application_mismatch": "接続アプリが一致しません",
-            "standalone_owned": "独立動作が配送を担当しています",
-            "worker_start_failed": "配送処理の起動に失敗しました",
-            "worker_restart_required": "配送処理の再起動が必要です",
-            "worker_start_unverified": "配送処理の起動を確認できません",
-            "worker_not_hermes_owned": "Hermes経由の配送は対象外です",
-            "running_revision_unknown": "稼働中（読み込み済みの版は未確認）",
-            "requested": "再起動を要求済み", "failed": "失敗",
-            "supervisor_restart_verified": "管理プロセスの再起動を確認済み",
-            "configuration": "設定", "interpreter": "この診断の実行環境",
-            "runtime": "常駐処理の実行環境", "recovery_runtime": "復旧用の実行環境",
-            "selected": "選択した実行環境", "recovery": "復旧用の実行環境",
-            "llm": "ローカルAI", "services": "常駐処理", "credentials": "認証情報",
-            "data": "保存データ", "current": "現在の実行環境",
-        }
-        print(f"動作診断: 実行方法={labels.get(mode, mode)}、Python={report['python']}、SQLite={report['sqlite']}")
-        ntf = cfg.get("notify") if not config_errors else None
-        lineworks = isinstance(ntf, dict) and ntf.get("interactive") == "lineworks" \
-            and worker['state'] != 'not_applicable'
-        print(f"  通知の配送処理{'（LINE WORKSアダプター）' if lineworks else ''}: "
-              f"{labels.get(worker['state'], '未確認')}"
-              f"（{labels.get(worker['reason'], '診断コード: ' + worker['reason'])}）")
-        if lineworks:
-            # Same remedy text health_watch alerts show for the separate adapter.
-            from health_watch import _lineworks_actions
-            actions = _lineworks_actions()
-            if worker['reason'] in actions:
-                print(f"    対処: {actions[worker['reason']]}")
-        if worker['restore_delivery_held']:
-            print("  復元後の保留: 収集のみ継続し、配送は保留しています")
-        elif worker['restore_delivery_held'] is None:
-            print("  復元後の保留: 状態を確認できません")
-        import cloud_policy
-        import external_transfer
-        import provider_registry
-        for name, provider in providers.items():
-            print(f"  {name}: mode={provider['mode']}、キー={'登録済み' if provider['key_present'] else '未登録'}、"
-                  f"状態={provider['status']}")
-            if provider.get("block_reason") == external_transfer.HOLD_CODE:
-                # the cloud entry is named after the selected provider
-                held = "Jev" if name == "jev" else provider_registry.display_name(
-                    cloud_policy.resolve_selection(cfg, HOME)[2], "外部AI")
-                print("    " + external_transfer.hold_message(held, external_transfer.status(HOME)))
-            if provider.get("block_reason") == "no_api_key":
-                module = provider_registry.provider_module(name)
-                key_name = module.KEY_ENV if module is not None else "TYPESAFE_API_KEY"
-                print(f"    鍵が未登録のためローカルで処理中です。MCSの.envに{key_name}を権限0600で登録してください。")
-            if provider.get("price_recheck_due") and provider["key_present"] and provider["mode"] != "off":
-                if provider.get("price_valid"):
-                    print(f"    料金表の再確認期限が近づいています（{provider['price_valid_until']}まで、"
-                          f"残り{provider['price_days_remaining']}日）。期限を過ぎると新しいクラウド送信を止めます。"
-                          "公式料金を確認した更新版を適用してください。")
-                else:
-                    print(f"    料金表の再確認期限（{provider['price_valid_until']}）を過ぎたため、新しいクラウド送信を止めています。"
-                          "公式料金を確認した更新版を適用してください。")
-            for day in (provider.get("dry_run") or {}).get("days", []):
-                print(f"    ドライラン {day['day']}（JST）: {day['units']}単位・{day['requests']}要求相当、"
-                      f"入力{day['input_chars']}字／推定{day['estimated_input_tokens']}tokens、"
-                      f"出力上限{day['estimated_output_tokens']}tokens（実使用量ではありません）")
-        print(f"  患者コンテキスト作成: {labels.get(context_refresh_result['status'], '未確認')}、"
-              f"生成={'有効' if context_refresh_result['enabled'] else '無効'}、"
-              f"限定閲覧={'有効' if context_refresh_result['publication'] else '無効'}")
-        for line in _context_refresh_lines(context_refresh_result):
-            print("    " + line)
-        for name, feature in report["optional_features"].items():
-            choice = ("既定に従う" if feature["choice"] == "default" else "明示の選択")
-            print(f"  任意機能の案内（{name}）: {choice}、現在は案内を"
-                  f"{'表示' if feature['guidance_shown'] else '省略'}"
-                  "（登録・同意・稼働の状態はこの項目では判断しません）")
-        print(f"  収集の内訳: {labels.get(collection['status'], '未確認')}")
-        from collection_diagnostics import detail_lines, guidance, stop_explanation
-        stop = stop_explanation(collection["stop"])
-        if stop is not None:
-            stage, label, what, todo = stop
-            print(f"    前回の収集は「{stage}」で止まりました（{label}）: {what}")
-            print(f"      → {todo}")
-        if collection["counts"] is not None:
-            for section in ("errors", "incomplete"):
-                for line in detail_lines(collection["counts"], section):
-                    print("    " + line)
-            for label, n, what, todo in guidance(collection["counts"]) or ():
-                print(f"    ・{label}（{n}件）: {what}")
-                print(f"      → {todo}")
-        for line in status_lines(operations):
-            print(line)
-        source = report["source"]
-        dirty = {True: "あり", False: "なし", None: "未確認"}[source['disk']['dirty']]
-        print(f"  保存されているプログラムの版: {source['disk']['revision'] or '未確認'}、"
-              f"未コミットの変更={dirty}")
-        started_at = source['gateway']['started_at']
-        started = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(started_at)) if started_at else "未確認"
-        print(f"  接続サービス: {labels.get(source['gateway']['status'], '未確認')}、"
-              f"プロセスID={source['gateway']['pid'] or '未確認'}、開始時刻={started}、"
-              f"読み込み済みの版={source['gateway']['source_revision'] or '未確認'}")
-        print(f"  接続サービスの再起動: {labels.get(source['restart_request']['status'], '未確認')} "
-              "（管理プロセスの確認結果です。アプリの正常動作は別途確認が必要です）")
-        for role, facts in runtimes.items():
-            if facts is not None:
-                print(f"  {labels.get(role, role)}: Python={facts['python']}、SQLite={facts['sqlite']}、"
-                      f"接続ライブラリの版={json.dumps(facts['packages'])}")
-        for scope, check in checks.items():
-            print(f"  {labels.get(scope, scope)}: {labels[check['status']]} "
-                  f"（問題{check['errors']}件、注意{check['warnings']}件）")
-        print("設定の修正方法はmcs setup checkで確認してください。Python・SQLiteの問題はmcs installの導入手順を確認してください。"
-              "SQLiteは修正済みの対応系列（3.51.3以上、3.50.7以上、3.44.6以上）が必要です。"
-              "追加診断: --probe llm（AI）、--probe services（常駐処理）、--probe data（保存データ）")
-    return 1 if any(check["status"] == "blocked" for check in checks.values()) else 0
+    return setup_doctor.cmd_doctor(args, home=HOME, agents_dir=AGENTS_DIR, checkout=REPO_ROOT,
+                                   service_paths=_service_paths, read_config=_diagnostic_config,
+                                   validate=validate_config)
 
 
 # ---- scheduled services (launchd + hermes cron) -----------------------
@@ -1541,8 +695,6 @@ HERMES_PY = os.path.join(HERMES_HOME, "hermes-agent", "venv", "bin",
 SCRIPTS_DIR = os.path.join(HERMES_HOME, "scripts")
 AGENTS_DIR = os.path.expanduser("~/Library/LaunchAgents")
 REPO_ROOT = REPO
-G6_CRITERIA_PATH = os.path.join(REPO_ROOT, "evaluation",
-                                "g6-criteria-v2.json")
 
 # RESIDENT = KeepAlive drainers the updater quiesces/restarts itself;
 # WATCHER = WatchPaths/StartInterval jobs — verified loaded, never keep-alive.
@@ -1747,7 +899,7 @@ def _service_paths():
 
 def runtime_gate_errors(cfg, *, repair_recovery=False, update_repo=None, allow_runtime_migration=False):
     """Compatibility gate used by an older updater during runtime migration."""
-    return service_management.runtime_gate_errors(cfg, paths=_service_paths(),
+    return service_runtime_gate.runtime_gate_errors(cfg, paths=_service_paths(),
         repair_recovery=repair_recovery, update_repo=update_repo,
         allow_runtime_migration=allow_runtime_migration)
 

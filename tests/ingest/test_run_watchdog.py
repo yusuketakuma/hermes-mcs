@@ -8,6 +8,7 @@ import sys
 
 import pytest
 import run_check
+import run_stage_budget
 import run_interrupt
 from ledger import Ledger
 
@@ -114,9 +115,9 @@ def test_expired_stage_defers_work_but_finishes_and_records_elapsed(monkeypatch)
     monkeypatch.setattr(run_check.time, "monotonic", lambda: next(clock))
     result = {}
     work = Mock(return_value="done")
-    assert run_check._run_stage(result, "fetch", 102, work) == "done"
-    assert run_check._run_stage(result, "derive", 102, work) is None
-    assert run_check._run_stage(result, "finish", 102, work, required=True) == "done"
+    assert run_stage_budget._run_stage(result, "fetch", 102, work) == "done"
+    assert run_stage_budget._run_stage(result, "derive", 102, work) is None
+    assert run_stage_budget._run_stage(result, "finish", 102, work, required=True) == "done"
     assert work.call_count == 2
     assert result["deferred_stages"] == ["derive"]
     assert result["run"] == {

@@ -196,7 +196,7 @@ def test_period_budget_counts_all_spending_since_its_start_and_refuses_before_it
 def test_budget_command_sets_any_period_amount_and_end_date(tmp_path, monkeypatch, capsys):
     import json
     from types import SimpleNamespace
-    import cloud_cli
+    import cloud_budget_cli
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"mcs_login_id": "synthetic-login", "notify_target": "synthetic-target",
                                 "semantic": {"until": "2026-12-01T23:59:59+09:00"}}))
@@ -205,7 +205,7 @@ def test_budget_command_sets_any_period_amount_and_end_date(tmp_path, monkeypatc
 
     def run(**kw):
         args = {"daily_usd": None, "monthly_usd": None, "period_usd": None, "window_from": None, "until": None}
-        return cloud_cli.budget_command(SimpleNamespace(**{**args, **kw}))
+        return cloud_budget_cli.budget_command(SimpleNamespace(**{**args, **kw}))
 
     assert run(period_usd="80", window_from="2026-10-28", until="2026-10-30") == 0
     saved = json.loads(path.read_text())
@@ -304,9 +304,9 @@ def test_reserved_jev_paths_check_the_window_with_the_reservation_not_after_it(t
 
 
 def test_period_older_than_the_usage_history_stops_instead_of_undercounting(tmp_path, now):
-    import maintenance
+    import history_retention
     # Maintenance prunes cloud_usage after 62 days; the period must end before any counted row could go.
-    assert c.WINDOW_HISTORY_S < maintenance.CLOUD_USAGE_KEEP_S
+    assert c.WINDOW_HISTORY_S < history_retention.CLOUD_USAGE_KEEP_S
     def started(days):
         return datetime.fromtimestamp(NOW - days * 86400, c.JST).isoformat()
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
@@ -320,7 +320,7 @@ def test_budget_command_decides_a_new_period_start_under_the_edit_lock(tmp_path,
     import json
     from contextlib import contextmanager
     from types import SimpleNamespace
-    import cloud_cli
+    import cloud_budget_cli
     import config_edit
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"mcs_login_id": "synthetic-login", "notify_target": "synthetic-target"}))
@@ -338,7 +338,7 @@ def test_budget_command_decides_a_new_period_start_under_the_edit_lock(tmp_path,
             yield
     monkeypatch.setattr(config_edit, "_edit_lock", other_writer_first)
     args = {"daily_usd": None, "monthly_usd": None, "period_usd": "80", "window_from": None, "until": None}
-    assert cloud_cli.budget_command(SimpleNamespace(**args)) == 0
+    assert cloud_budget_cli.budget_command(SimpleNamespace(**args)) == 0
     saved = json.loads(path.read_text())["cloud_llm"]
     assert saved == {"window_start": "2026-10-20T00:00:00+09:00", "window_budget_usd": 80.0}
 
@@ -382,7 +382,7 @@ def test_first_exempt_only_section_keeps_the_config_generation():
 
 
 def test_pruned_usage_stops_a_period_that_started_before_it_even_after_the_clock_moves_back(tmp_path, now):
-    import maintenance
+    import history_retention
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         reservation = c.usage_reserver(ledger, _period(), route="patient_context", project_id=1, unit_key="u1")(
             {"model": c.MODEL, "max_tokens": 100}, 2)
@@ -390,7 +390,7 @@ def test_pruned_usage_stops_a_period_that_started_before_it_even_after_the_clock
         # The clock ran ahead and maintenance pruned rows from inside the period.
         import time
         ahead = time.time() + 86400          # past every row's real created_at
-        maintenance._prune_cloud_usage(ledger.db, ahead)
+        history_retention._prune_cloud_usage(ledger.db, ahead)
         assert not ledger.artifacts("cloud_usage_reserve")
         # Back at NOW the period looks young, but its counted history is gone.
         assert c.budget_block_reason(ledger, _period()) == "window_history_unverified"
@@ -399,11 +399,11 @@ def test_pruned_usage_stops_a_period_that_started_before_it_even_after_the_clock
         later = datetime.fromtimestamp(ahead + 86400, c.JST).isoformat()
         assert c.window_history_pruned(ledger, _period(window_start=later)) is False
         # A lower later cutoff never moves the mark back; an unreadable mark fails closed.
-        maintenance._prune_cloud_usage(ledger.db, NOW)
+        history_retention._prune_cloud_usage(ledger.db, NOW)
         ledger.db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES(?,?,?)",
                           ("cloud_usage_reserve", "{}", NOW - 10))
         ledger.db.commit()
-        maintenance._prune_cloud_usage(ledger.db, NOW)
+        history_retention._prune_cloud_usage(ledger.db, NOW)
         assert float(ledger.artifacts(c.PRUNE_MARK_KIND)[0]["content"]) == ahead
         ledger.db.execute("UPDATE artifacts SET content='x' WHERE kind=?", (c.PRUNE_MARK_KIND,))
         ledger.db.commit()
@@ -413,7 +413,7 @@ def test_pruned_usage_stops_a_period_that_started_before_it_even_after_the_clock
 @pytest.mark.parametrize("marks", [["x"], ["nan"], ["inf"], ["1.0", "nan"], ["1.0", "2.0"]])
 def test_a_broken_or_duplicate_prune_mark_stays_and_keeps_periods_stopped(tmp_path, now, marks):
     import time
-    import maintenance
+    import history_retention
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         for mark in marks:
             ledger.db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES(?,?,?)",
@@ -424,7 +424,7 @@ def test_a_broken_or_duplicate_prune_mark_stays_and_keeps_periods_stopped(tmp_pa
         broken = True
         later = datetime.fromtimestamp(time.time() + 3 * 86400, c.JST).isoformat()
         assert c.window_history_pruned(ledger, _period(window_start=later)) is broken
-        maintenance._prune_cloud_usage(ledger.db, time.time())
+        history_retention._prune_cloud_usage(ledger.db, time.time())
         # maintenance never overwrites a mark whose earlier range it cannot read
         assert sorted(row["content"] for row in ledger.artifacts(c.PRUNE_MARK_KIND)) == sorted(marks)
         assert c.window_history_pruned(ledger, _period(window_start=later)) is broken

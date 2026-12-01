@@ -7,6 +7,7 @@ import pytest
 
 import local_llm
 import mcs_setup
+import setup_doctor
 from ops_testkit import git_reads_or
 
 
@@ -20,8 +21,8 @@ def malformed_config(monkeypatch):
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: {
         "python": "3.14.8", "sqlite": "3.51.3",
         "packages": {"discord.py": None, "slack-bolt": None, "slack-sdk": None}})
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 3))
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version", "3.51.3")
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version", "3.51.3")
     monkeypatch.setattr(lifecycle_io, 'run_bounded', git_reads_or(lambda *a, **k: pytest.fail("service probe")))
     monkeypatch.setattr(local_llm, "bounded_request", lambda *a: pytest.fail("network"))
     return install

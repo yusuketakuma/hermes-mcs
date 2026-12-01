@@ -8,7 +8,7 @@ import pytest
 import attachment_ocr as ocr
 import attachment_ocr_ack as ack
 import attachment_report_reader
-import health_report
+import ocr_health
 import health_watch
 import mcs_queries
 import ocr_document_reader
@@ -114,7 +114,7 @@ def test_ack_and_policy_intersection_does_not_hide_another_timeout(case, monkeyp
     assert counts['policy_rejected_exhausted'] == 1 and counts['policy_rejected_unacknowledged'] == 0
     assert counts['unacknowledged_pending_failed'] == 1
     _status(case.data, **counts)
-    assert health_report.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
+    assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
 
 
 def test_policy_quiet_requires_live_settings_and_current_bounded_proof(case, monkeypatch):
@@ -124,16 +124,16 @@ def test_policy_quiet_requires_live_settings_and_current_bounded_proof(case, mon
     monkeypatch.setattr(ocr, 'load_config', lambda: live)
     counts = observed(case, cfg)
     _status(case.data, **counts)
-    result = health_report.attachment_ocr_health(str(case.data), cfg, 1000)
+    result = ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)
     assert result['reason'] == 'attachment_ocr_policy_excluded' and result['alert_required'] is False
     assert result['source_coverage'] == 'unrecovered' and result['clinical_review'] == 'not_proven'
     live['attachment_ocr']['reject_uncertain'] = False
-    stale = health_report.attachment_ocr_health(str(case.data), cfg, 1000)
+    stale = ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)
     assert stale['state'] == 'unknown' and stale.get('alert_required') is not False
     live['attachment_ocr']['reject_uncertain'] = True
     with case.db:
         case.db.execute('UPDATE attachments SET downloaded_at=2 WHERE attachment_id=1')
-    assert health_report.attachment_ocr_health(str(case.data), cfg, 1000)['state'] == 'unknown'
+    assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)['state'] == 'unknown'
 
 
 def test_rejected_only_report_pages_advance_both_directions_and_pin_policy(case):
@@ -170,7 +170,7 @@ def test_broken_ack_receipt_cannot_be_hidden_by_policy(case, monkeypatch):
     counts = observed(case, cfg)
     assert counts['policy_rejected_exhausted'] == 1 and counts['queue_status'] == 'partial'
     _status(case.data, **counts)
-    assert health_report.attachment_ocr_health(str(case.data), cfg, 1000).get('alert_required') is not False
+    assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000).get('alert_required') is not False
 
 
 def test_partial_cohort_and_new_run_failure_are_never_quieted(case, monkeypatch):
@@ -179,14 +179,14 @@ def test_partial_cohort_and_new_run_failure_are_never_quieted(case, monkeypatch)
     monkeypatch.setattr(ocr, 'load_config', lambda: cfg)
     counts = observed(case, cfg)
     _status(case.data, failed=1, **counts)
-    assert health_report.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
+    assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
     with case.db:
         case.db.executemany("INSERT INTO attachments(attachment_id,message_id,state,sha256,bytes,downloaded_at) "
                             "VALUES(?,1,'downloaded',?,32,1)", [(aid, 'a' * 64) for aid in range(2, 258)])
     counts = observed(case, cfg)
     assert counts['queue_status'] == 'partial'
     _status(case.data, **counts)
-    assert health_report.attachment_ocr_health(str(case.data), cfg, 1000).get('alert_required') is not False
+    assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000).get('alert_required') is not False
 
 
 def test_policy_only_gap_does_not_alert_but_other_failures_still_do(case, monkeypatch):
@@ -220,10 +220,10 @@ def test_initial_policy_exclusion_does_not_reclassify_exhaustion_or_grant_ack(ca
     finally:
         case.db.rollback()
     _status(case.data, **counts)
-    quiet = health_report.attachment_ocr_health(str(case.data), cfg, 1000)
+    quiet = ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)
     assert quiet['reason'] == 'attachment_ocr_policy_excluded' and quiet['alert_required'] is False
     _status(case.data, failed=1, **counts)
-    assert health_report.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
+    assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
 
 
 def test_first_proven_failure_is_excluded_and_real_selection_still_retries_to_success(case, monkeypatch):
@@ -357,7 +357,7 @@ def test_stopped_or_pruned_source_never_runs_ocr_and_preserves_failures(case, mo
     assert originals(case) == before
     if not pruned:
         _status(case.data, at=ocr.time.time(), **observed(case, cfg))
-        report = health_report.attachment_ocr_health(str(case.data), cfg, ocr.time.time())
+        report = ocr_health.attachment_ocr_health(str(case.data), cfg, ocr.time.time())
         assert report['state'] == 'failed' and report['reason'] == 'attachment_ocr_policy_excluded'
         assert report['alert_required'] is False
 

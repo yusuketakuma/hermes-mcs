@@ -23,7 +23,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401,E402  CLI entry: registers every subdir
 
-import mcs_signals  # noqa: E402
+import signal_store  # noqa: E402
 import self_identity
 import signal_policy  # noqa: E402
 import structured_view  # noqa: E402
@@ -264,7 +264,7 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
     rows, signal_mids = [], set()
     if signals_on:
         if latest is _UNREAD:
-            latest = mcs_signals.latest_signal_states(db)
+            latest = signal_store.latest_signal_states(db)
         for c in latest.values():
             mids = ((c.get("evidence") or {}).get("message_ids") or []) if c else []
             if not (c and c["state"] == "open" and ok(c["project_id"])
@@ -325,7 +325,7 @@ def _stale_open_unacked(db, now: float, *, latest=_UNREAD) -> list:
     signal_v1 row: a resolve+reopen keeps the original timestamp, which
     reads as 'this condition persists' rather than 'new alert'."""
     if latest is _UNREAD:
-        latest = mcs_signals.latest_signal_states(db)
+        latest = signal_store.latest_signal_states(db)
     open_by_key = {k: c for k, c in latest.items()
                    if c and c["state"] == "open"}
     if not open_by_key:
@@ -426,7 +426,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     by_type: dict = {False: {}, True: {}}
     stale_by: dict = {False: {}, True: {}}
     # one read of the signal history serves every digest section
-    latest = mcs_signals.latest_signal_states(db) if signals_on else _UNREAD
+    latest = signal_store.latest_signal_states(db) if signals_on else _UNREAD
     if signals_on:
         for c in latest.values():
             if c and c["state"] == "open" and ok(c["project_id"]) \

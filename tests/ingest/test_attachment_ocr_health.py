@@ -5,7 +5,9 @@ import os
 import pytest
 
 import health_report
+import ocr_health
 import health_watch
+import health_alert_text
 from ledger import Ledger
 
 
@@ -45,7 +47,7 @@ def test_interrupted_ocr_ack_read_waits_for_next_check(tmp_path, monkeypatch):
         db.execute("SELECT 1").fetchone()
 
     monkeypatch.setattr(attachment_ocr_ack, "database_identity", interrupted_read)
-    assert health_report._ocr_ack_current(tmp_path, {}) == "attachment_ocr_ack_recheck_incomplete"
+    assert ocr_health._ocr_ack_current(tmp_path, {}) == "attachment_ocr_ack_recheck_incomplete"
 
 
 def test_legacy_ack_status_missing_superseded_count_is_compatible_only_at_zero(tmp_path, monkeypatch):
@@ -59,16 +61,16 @@ def test_legacy_ack_status_missing_superseded_count_is_compatible_only_at_zero(t
     monkeypatch.setattr(attachment_ocr_ack, "database_identity", lambda db: "synthetic-db")
     monkeypatch.setattr(attachment_ocr_ack, "failure_counts", lambda *a, **k: dict(current))
     value = {key: item for key, item in current.items() if key != "superseded_acknowledgements"}
-    assert health_report._ocr_ack_current(tmp_path, value, None) is None
+    assert ocr_health._ocr_ack_current(tmp_path, value, None) is None
     current["superseded_acknowledgements"] = 1
-    assert health_report._ocr_ack_current(tmp_path, value, None) == "attachment_ocr_ack_reconfirm_required"
+    assert ocr_health._ocr_ack_current(tmp_path, value, None) == "attachment_ocr_ack_reconfirm_required"
 
 
 def test_disabled_never_reads_status_and_unknown_config_is_not_disabled(tmp_path, monkeypatch):
     monkeypatch.setattr(health_report.safe_io, "read_private_bytes", lambda *args, **kwargs:
                         pytest.fail("disabled OCR read status"))
-    assert health_report.attachment_ocr_health(str(tmp_path), {}, 1000) == {"state": "disabled"}
-    assert health_report.attachment_ocr_health(str(tmp_path), None, 1000)["state"] == "unknown"
+    assert ocr_health.attachment_ocr_health(str(tmp_path), {}, 1000) == {"state": "disabled"}
+    assert ocr_health.attachment_ocr_health(str(tmp_path), None, 1000)["state"] == "unknown"
 
 
 @pytest.mark.parametrize("kind,reason", [
@@ -106,7 +108,7 @@ def test_invalid_or_unhealthy_evidence_never_becomes_healthy_zero(tmp_path, kind
             path.write_text(json.dumps({"at": 1000}))
         else:
             _status(data, **updates[kind])
-    report = health_report.attachment_ocr_health(str(data), CFG, 3000 if kind == "stale" else 1000)
+    report = ocr_health.attachment_ocr_health(str(data), CFG, 3000 if kind == "stale" else 1000)
     assert report["state"] not in ("ok", "disabled")
     assert report["reason"] == "attachment_ocr_" + reason
     assert "synthetic-private" not in json.dumps(report)
@@ -135,7 +137,7 @@ def test_live_watcher_detects_missing_then_failure_then_recovery_with_dedup(tmp_
     _status(tmp_path / "data", failed=1)
     failed = health_watch.evaluate(str(tmp_path), 1002, cfg=CFG)
     assert failed["alert"] and "attachment_ocr_processing_failed" in failed["state_reasons"]
-    assert "添付の文字起こし" in "\n".join(health_watch._reason_rows(failed, failed["state_reasons"]))
+    assert "添付の文字起こし" in "\n".join(health_alert_text._reason_rows(failed, failed["state_reasons"]))
     _status(tmp_path / "data", at=1003)
     recovered = health_watch.evaluate(str(tmp_path), 1003, cfg=CFG)
     assert recovered["status"] == "ok" and not recovered["alert"]
@@ -165,7 +167,7 @@ def test_unobserved_queue_is_unknown_and_backoff_failure_remains_failed(tmp_path
             ({"queue_status": "partial"}, "unknown", "attachment_ocr_queue_unverified"),
             ({"pending_failed": 1}, "failed", "attachment_ocr_processing_failed")):
         _status(tmp_path, **updates)
-        report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+        report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
         assert report["state"] == state and report["reason"] == reason
 
 
@@ -173,11 +175,11 @@ def test_failure_diagnostics_preserve_unknown_reasons_and_partial_observation(tm
     diagnostic = {"failure_reason_counts": {"output_schema_table_overlap": 2, "timeout": 1},
                   "exhausted_failed": 2}
     _status(tmp_path, pending_failed=4, queue_status="partial")
-    prior = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    prior = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert prior["state"] == "failed"
     assert "failure_reason_counts" not in prior and "exhausted_failed" not in prior
     _status(tmp_path, pending_failed=4, queue_status="partial", **diagnostic)
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {**prior, **diagnostic}
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {**prior, **diagnostic}
 
 
 @pytest.mark.parametrize("updates,now", [
@@ -188,10 +190,10 @@ def test_failure_diagnostics_preserve_unknown_reasons_and_partial_observation(tm
 ])
 def test_empty_failure_diagnostics_do_not_override_health_outcome(tmp_path, updates, now):
     _status(tmp_path, **updates)
-    prior = health_report.attachment_ocr_health(str(tmp_path), CFG, now)
+    prior = ocr_health.attachment_ocr_health(str(tmp_path), CFG, now)
     diagnostic = {"failure_reason_counts": {}, "exhausted_failed": 0}
     _status(tmp_path, **updates, **diagnostic)
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, now) == {**prior, **diagnostic}
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, now) == {**prior, **diagnostic}
 
 
 @pytest.mark.parametrize("diagnostic", [
@@ -210,7 +212,7 @@ def test_empty_failure_diagnostics_do_not_override_health_outcome(tmp_path, upda
 ])
 def test_malformed_failure_diagnostics_are_corrupt_and_never_exposed(tmp_path, diagnostic):
     _status(tmp_path, pending_failed=2, **diagnostic)
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         "state": "unknown", "reason": "attachment_ocr_status_corrupt"}
 
 
@@ -219,7 +221,7 @@ def test_failure_diagnostics_require_observed_pending_count(tmp_path):
     value = json.loads(path.read_text())
     del value["pending_failed"]
     path.write_text(json.dumps(value))
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         "state": "unknown", "reason": "attachment_ocr_status_corrupt"}
 
 
@@ -227,14 +229,14 @@ def test_failure_diagnostics_require_observed_pending_count(tmp_path):
 def test_failure_diagnostics_cannot_exceed_queue_observation_limit(tmp_path, reason_count, exhausted):
     _status(tmp_path, pending_failed=257, failure_reason_counts={"timeout": reason_count},
             exhausted_failed=exhausted)
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         "state": "unknown", "reason": "attachment_ocr_status_corrupt"}
 
 
 def test_failure_diagnostics_accept_the_full_observation_limit(tmp_path):
     diagnostic = {"failure_reason_counts": {"timeout": 256}, "exhausted_failed": 256}
     _status(tmp_path, pending_failed=256, queue_status="partial", **diagnostic)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report["state"] == "failed" and report["pending_failed"] == 256
     assert {key: report[key] for key in diagnostic} == diagnostic
 
@@ -263,7 +265,7 @@ def test_drain_keeps_last_failure_snapshot_without_summing_it(tmp_path, monkeypa
     assert len(calls) == 2 and result["failed"] == 1 and result["queue_status"] == "partial"
     assert {key: result[key] for key in diagnostic} == diagnostic
     _status(tmp_path, **result)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report["state"] == "failed" and report["pending_failed"] == 1
     assert {key: report[key] for key in diagnostic} == diagnostic
 
@@ -271,34 +273,34 @@ def test_drain_keeps_last_failure_snapshot_without_summing_it(tmp_path, monkeypa
 @pytest.mark.parametrize("local_done,local_deferred,state", [(1, 0, "ok"), (0, 1, "deferred")])
 def test_local_inference_counts_are_valid_and_not_ocr_failure(tmp_path, local_done, local_deferred, state):
     _status(tmp_path, local_done=local_done, local_deferred=local_deferred)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report["state"] == state and report["failed"] == 0
     assert report["local_done"] == local_done and report["local_deferred"] == local_deferred
     if local_deferred:
         assert report["reason"] == "attachment_ocr_local_inference_deferred"
-        text = "\n".join(health_watch._reason_rows(report, [report["reason"]]))
+        text = "\n".join(health_alert_text._reason_rows(report, [report["reason"]]))
         assert "ローカル解析" in text
 
 
 def test_cloud_accounting_hold_is_visible_while_local_progresses(tmp_path):
     _status(tmp_path, local_done=2, local_deferred=0, paid_recovery_pending=True)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['state'] == 'deferred' and report['local_done'] == 2
     assert report['reason'] == 'attachment_ocr_accounting_deferred'
-    text = '\n'.join(health_watch._reason_rows(report, [report['reason']]))
+    text = '\n'.join(health_alert_text._reason_rows(report, [report['reason']]))
     assert '会計' in text and 'ローカル解析は継続' in text and '再送しません' in text
 
 
 @pytest.mark.parametrize('invalid', [1, 'true', None, []])
 def test_paid_recovery_marker_requires_explicit_boolean(tmp_path, invalid):
     _status(tmp_path, paid_recovery_pending=invalid)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['reason'] == 'attachment_ocr_status_corrupt'
 
 
 def test_memory_admission_hold_is_not_a_processing_failure(tmp_path):
     _status(tmp_path, reason='memory_deferred', deferred=1)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['state'] == 'deferred' and report['failed'] == 0
     assert report['reason'] == 'attachment_ocr_memory_deferred'
 
@@ -333,7 +335,7 @@ def test_drain_writer_refusal_remains_valid_after_success(tmp_path, monkeypatch,
     assert result['local_done'] == (job_stage == 'local')
     assert result['complete'] == (job_stage == 'ocr')
     _status(tmp_path, **result)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['state'] == 'ok'
     assert {key: report[key] for key in diagnostic} == diagnostic
     assert report['local_done'] == result['local_done']
@@ -348,7 +350,7 @@ def test_drain_writer_refusal_remains_valid_after_success(tmp_path, monkeypatch,
 ])
 def test_partial_writer_diagnostic_is_corrupt(tmp_path, fields):
     _status(tmp_path, **{key: WRITER_DIAGNOSTIC[key] for key in fields})
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         'state': 'unknown', 'reason': 'attachment_ocr_status_corrupt'}
 
 
@@ -356,7 +358,7 @@ def test_partial_writer_diagnostic_is_corrupt(tmp_path, fields):
 @pytest.mark.parametrize('invalid', [None, 1, []])
 def test_writer_diagnostic_requires_strings(tmp_path, field, invalid):
     _status(tmp_path, **{**WRITER_DIAGNOSTIC, field: invalid})
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         'state': 'unknown', 'reason': 'attachment_ocr_status_corrupt'}
 
 
@@ -370,7 +372,7 @@ def test_writer_diagnostic_requires_strings(tmp_path, field, invalid):
 ])
 def test_unknown_or_mismatched_writer_diagnostic_is_not_exposed(tmp_path, updates):
     _status(tmp_path, **{**WRITER_DIAGNOSTIC, **updates})
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         'state': 'unknown', 'reason': 'attachment_ocr_status_corrupt'}
 
 
@@ -382,7 +384,7 @@ def test_unknown_or_mismatched_writer_diagnostic_is_not_exposed(tmp_path, update
 def test_writer_diagnostic_keeps_canonical_reason_stage_pair(tmp_path, reason, stage):
     diagnostic = {**WRITER_DIAGNOSTIC, 'writer_reason': reason, 'writer_stage': stage}
     _status(tmp_path, **diagnostic)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['state'] == 'ok'
     assert {key: report[key] for key in diagnostic} == diagnostic
 
@@ -399,10 +401,10 @@ def test_writer_diagnostic_keeps_canonical_reason_stage_pair(tmp_path, reason, s
 ])
 def test_writer_diagnostic_does_not_override_health_outcome(tmp_path, updates, now):
     _status(tmp_path, **updates)
-    prior = health_report.attachment_ocr_health(str(tmp_path), CFG, now)
+    prior = ocr_health.attachment_ocr_health(str(tmp_path), CFG, now)
     assert prior['state'] != 'ok'
     _status(tmp_path, **updates, **WRITER_DIAGNOSTIC)
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, now) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, now) == {
         **prior, **WRITER_DIAGNOSTIC}
 
 
@@ -410,7 +412,7 @@ def test_writer_diagnostic_does_not_override_health_outcome(tmp_path, updates, n
 def test_verified_generation_fence_writer_blocked_is_deferred_not_failed(tmp_path, job_stage):
     fence = {**GENERATION_FENCE, 'writer_job_stage': job_stage}
     _status(tmp_path, reason='writer_blocked', local_deferred=1, **fence)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['state'] == 'deferred'
     assert report['reason'] == 'attachment_ocr_processing_deferred'
     assert report['failed'] == 0
@@ -427,33 +429,33 @@ def test_verified_generation_fence_writer_blocked_is_deferred_not_failed(tmp_pat
 ])
 def test_writer_blocked_without_verified_fence_or_with_failure_stays_failed(tmp_path, updates):
     _status(tmp_path, **updates)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['state'] == 'failed'
     assert report['reason'] == 'attachment_ocr_processing_failed'
 
 
 def test_generation_fence_status_still_obeys_freshness(tmp_path):
     _status(tmp_path, at=0, reason='writer_blocked', local_deferred=1, **GENERATION_FENCE)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 3000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 3000)
     assert report['state'] == 'unknown'
     assert report['reason'] == 'attachment_ocr_status_stale'
 
 
 def test_generation_fence_recovers_on_next_cycle(tmp_path):
     _status(tmp_path, reason='writer_blocked', local_deferred=1, **GENERATION_FENCE)
-    fenced = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    fenced = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert fenced['state'] == 'deferred'
     _status(tmp_path, at=1001)
-    recovered = health_report.attachment_ocr_health(str(tmp_path), CFG, 1001)
+    recovered = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1001)
     assert recovered['state'] == 'ok'
 
 
 def test_validated_partial_failure_snapshot_reaches_cause_specific_alert(tmp_path):
     _status(tmp_path, pending_failed=2, queue_status='partial',
             failure_reason_counts={'output_schema_table_overlap': 1}, exhausted_failed=1)
-    ocr = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    ocr = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert ocr['state'] == 'failed' and ocr['pending_failed'] == 2
-    lines = health_watch._reason_rows({'attachment_ocr': ocr}, ['attachment_ocr_processing_failed'])
+    lines = health_alert_text._reason_rows({'attachment_ocr': ocr}, ['attachment_ocr_processing_failed'])
     text = '\n'.join(lines)
     assert '表の行列対応を確定できず未採用' in text
     assert '観測範囲' in text and '1件' in text and '自動再試行が上限' not in text
@@ -474,7 +476,7 @@ def test_a_snapshot_deferral_written_by_the_ocr_job_is_deferred_not_corrupt(tmp_
     # mcs_ocr adds these diagnostics whenever its publish after new pages fails:
     # reading that as a corrupt status hid the real, self-clearing cause.
     _status(tmp_path, reason="snapshot_deferred", complete=1, local_done=0, local_deferred=0, **extra)
-    report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report["state"] == "deferred" and report["reason"] == "attachment_ocr_processing_deferred"
     assert "snapshot_failure" not in report and "snapshot_timing" not in report
 
@@ -486,7 +488,7 @@ def test_a_snapshot_deferral_written_by_the_ocr_job_is_deferred_not_corrupt(tmp_
 ])
 def test_malformed_snapshot_diagnostics_stay_corrupt(tmp_path, extra):
     _status(tmp_path, reason="snapshot_deferred", complete=1, **extra)
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         "state": "unknown", "reason": "attachment_ocr_status_corrupt"}
 
 
@@ -499,14 +501,14 @@ _UNCLASSIFIED_LOCAL_DEFER = ["・添付の文字起こし後のローカル解�
 
 def _local_deferred(tmp_path, **extra):
     _status(tmp_path, local_done=0, **{"local_deferred": 1, **extra})
-    return health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
+    return ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000)
 
 
 def test_status_without_breakdown_says_the_cause_is_unidentified(tmp_path):
     report = _local_deferred(tmp_path)
     assert report["state"] == "deferred" and report["reason"] == "attachment_ocr_local_inference_deferred"
     assert "local_deferred_reasons" not in report and "local_deferred_primary" not in report
-    assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+    assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 def test_valid_breakdown_is_exposed_with_its_primary_reason(tmp_path):
@@ -529,21 +531,21 @@ def test_invalid_breakdown_is_ignored_without_marking_the_status_corrupt(tmp_pat
     assert report["state"] == ("deferred" if total else "ok")
     assert "local_deferred_reasons" not in report and "local_deferred_primary" not in report
     if total:
-        assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+        assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 def test_every_known_reason_has_matching_guidance():
     import attachment_inference_deferral as deferral
-    assert set(health_watch._OCR_LOCAL_DEFER_JA) == set(deferral.LOCAL_DEFER_REASONS)
-    assert deferral.UNCLASSIFIED not in health_watch._OCR_LOCAL_DEFER_JA
-    assert set(health_watch._OCR_LLM_DEFER_JA) == set(deferral._LLM_STATUS_CODES)
+    assert set(health_alert_text._OCR_LOCAL_DEFER_JA) == set(deferral.LOCAL_DEFER_REASONS)
+    assert deferral.UNCLASSIFIED not in health_alert_text._OCR_LOCAL_DEFER_JA
+    assert set(health_alert_text._OCR_LLM_DEFER_JA) == set(deferral._LLM_STATUS_CODES)
 
 
-@pytest.mark.parametrize("code", sorted(health_watch._OCR_LOCAL_DEFER_JA))
+@pytest.mark.parametrize("code", sorted(health_alert_text._OCR_LOCAL_DEFER_JA))
 def test_primary_reason_selects_its_guidance(tmp_path, code):
     report = _local_deferred(tmp_path, local_deferred_reasons={code: 1})
-    observed, todo = health_watch._OCR_LOCAL_DEFER_JA[code]
-    rows = health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]])
+    observed, todo = health_alert_text._OCR_LOCAL_DEFER_JA[code]
+    rows = health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]])
     assert rows == [f"・添付の文字起こし後のローカル解析が保留されています（直近の実行の再確認: {observed}）",
                     f"　→ {todo}。文字起こしの失敗を示すものではありません"]
     assert "AI判定" not in "\n".join(rows)
@@ -553,7 +555,7 @@ def test_primary_reason_selects_its_guidance(tmp_path, code):
 def test_unconfirmed_reason_reports_an_unidentified_cause(tmp_path, reasons):
     report = _local_deferred(tmp_path, local_deferred=sum(reasons.values()), local_deferred_reasons=reasons)
     assert report["local_deferred_primary"] == "unclassified"
-    assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+    assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 def test_observed_call_reasons_are_shown_as_unconfirmed_observations(tmp_path):
@@ -561,7 +563,7 @@ def test_observed_call_reasons_are_shown_as_unconfirmed_observations(tmp_path):
                              local_deferred_reasons={"unclassified": 2},
                              local_llm_defer_reasons={"llm_deadline": 1, "llm_busy": 1})
     assert report["local_llm_defer_reasons"] == {"llm_deadline": 1, "llm_busy": 1}
-    rows = health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]])
+    rows = health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]])
     assert rows == ["・添付の文字起こし後のローカル解析が保留されています"
                     "（保留の原因は未特定。処理中の観測: 処理枠の競合1件・処理期限の超過1件）",
                     _GENERIC_LOCAL_DEFER[1]]
@@ -581,14 +583,14 @@ def test_unusable_observations_fall_back_to_the_unidentified_cause(tmp_path, obs
                              local_deferred_reasons={"unclassified": 1},
                              local_llm_defer_reasons=observed)
     assert "local_llm_defer_reasons" not in report
-    assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+    assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 @pytest.mark.parametrize("mode", [{"runtime_mode": "standalone"}, {"notify_transport": "lineworks"}])
 def test_reason_guidance_survives_runtime_specific_action_overrides(tmp_path, mode):
     report = _local_deferred(tmp_path, local_deferred_reasons={"memory_low": 1})
-    rows = health_watch._reason_rows({**report, "attachment_ocr": report, **mode}, [report["reason"]])
-    assert rows[1] == "　→ " + health_watch._OCR_LOCAL_DEFER_JA["memory_low"][1] + "。文字起こしの失敗を示すものではありません"
+    rows = health_alert_text._reason_rows({**report, "attachment_ocr": report, **mode}, [report["reason"]])
+    assert rows[1] == "　→ " + health_alert_text._OCR_LOCAL_DEFER_JA["memory_low"][1] + "。文字起こしの失敗を示すものではありません"
 
 
 def test_policy_with_superseded_but_missing_ack_counts_is_corrupt_not_keyerror(tmp_path):
@@ -600,5 +602,5 @@ def test_policy_with_superseded_but_missing_ack_counts_is_corrupt_not_keyerror(t
                   "policy_rejected_failed": 1, "policy_rejected_exhausted": 1,
                   "policy_rejected_unacknowledged": 0}
     _status(tmp_path, pending_failed=1, **diagnostic)
-    assert health_report.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
+    assert ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000) == {
         "state": "unknown", "reason": "attachment_ocr_status_corrupt"}

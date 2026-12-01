@@ -33,8 +33,8 @@ def run(root, cfg, *, current=None, admission=None, on_saved=None):
         if choice == "1":
             result = api_key_setup.run(root, admission=current)
         elif choice == "5":
-            import cloud_cli
-            result = cloud_cli.provider_dialog(root, admission=admission, on_saved=on_saved)
+            import cloud_provider_cli
+            result = cloud_provider_cli.provider_dialog(root, admission=admission, on_saved=on_saved)
         elif choice in ("2", "3"):
             if current is not None and not current():
                 print("設定が変更されたため、接続先の認証情報は保存していません。もう一度設定を開いてください。")

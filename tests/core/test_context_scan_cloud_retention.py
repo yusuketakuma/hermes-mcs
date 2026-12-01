@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-import maintenance
+import history_retention
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
 from test_maintenance_retention_cleanup import _ledger, _repair_accounting, _expire_repair_accounting
 
@@ -41,7 +41,7 @@ def _publish_repaired(db, pid, candidate_id):
 
 def _prune(db, now):
     _expire_repair_accounting(db, now)
-    maintenance._prune_cloud_usage(db.db, now - maintenance.CLOUD_USAGE_KEEP_S)
+    history_retention._prune_cloud_usage(db.db, now - history_retention.CLOUD_USAGE_KEEP_S)
     return {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
 
 
@@ -59,7 +59,7 @@ def test_current_citation_pins_the_whole_reservation_and_nothing_else(tmp_path, 
         same_patient = _repair_accounting(db, 1, 'b', header=False, slot=False)
         other_patient = _repair_accounting(db, 2, 'c', header=False, slot=False)
         citation = _cite(db, 1, cited, kind)
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
         remaining = _prune(db, now)
         assert _kept(cited) <= remaining and citation in remaining
         assert not {cited['dryrun'], cited['compare']}.intersection(remaining)
@@ -94,7 +94,7 @@ def test_spent_summary_repair_pins_its_reservation_with_or_without_a_published_r
         candidate = _candidate(db, 1)
         if published:
             _publish_repaired(db, 1, candidate)
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
         remaining = _prune(db, now)
         assert _kept(repaired) <= remaining
         assert not {repaired['dryrun'], repaired['compare']}.intersection(remaining)
@@ -112,7 +112,7 @@ def test_same_reservation_id_in_another_scope_is_retained_as_rejection_evidence(
         foreign = _repair_accounting(db, 2, 'a', header=False, slot=False)
         unrelated = _repair_accounting(db, 2, 'c', header=False, slot=False)
         _cite(db, 1, cited)
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
         remaining = _prune(db, now)
         assert _kept(cited) | _kept(foreign) <= remaining
         assert not set(unrelated.values()).intersection(remaining)
@@ -199,8 +199,8 @@ def test_a_young_local_replacement_record_is_pruned_with_its_expired_reservation
         stray = db.artifact_add('cloud_usage_disposition', '{}', project_id=2, meta={
             'project_id': 2, 'reservation_id': 'a' * 32, 'disposition': 'superseded_local'})
         db.db.commit()
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
-        maintenance._prune_cloud_usage(db.db, now - maintenance.CLOUD_USAGE_KEEP_S)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
+        history_retention._prune_cloud_usage(db.db, now - history_retention.CLOUD_USAGE_KEEP_S)
         remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
         # A replacement record says nothing once its reservation is gone: it leaves with it,
         # so no later reader meets a disposition without a reservation.

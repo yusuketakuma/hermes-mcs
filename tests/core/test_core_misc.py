@@ -9,7 +9,7 @@ from contextlib import closing
 from types import SimpleNamespace
 import pytest
 import inference_version as inference
-import job_ops
+import command_drain
 import ledger
 from ingest_testkit import _ledger, _message, _unread_patient, _att, _msg_at, _iso
 
@@ -50,7 +50,7 @@ def test_incomplete_command_is_retained(tmp_path):
     command.write_text('{"cmd":"import",', encoding="utf-8")
     result = {"errors": []}
 
-    job_ops.drain_commands(SimpleNamespace(), result, str(cmd_dir))
+    command_drain.drain_commands(SimpleNamespace(), result, str(cmd_dir))
 
     assert command.exists()
     assert result["errors"] == []
@@ -59,7 +59,7 @@ def test_incomplete_command_is_retained(tmp_path):
 @pytest.mark.parametrize("field", ["days", "pages"])
 def test_command_rejects_explicit_null(field):
     req = {"cmd": "import", "project_id": 1, field: None}
-    assert job_ops._valid_cmd(req) == (False, f"bad_{field}")
+    assert command_drain._valid_cmd(req) == (False, f"bad_{field}")
 
 
 def test_history_watermark_uses_epoch_column(tmp_path):

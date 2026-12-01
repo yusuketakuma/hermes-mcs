@@ -365,8 +365,8 @@ def _card_created(card):
 
 
 def _signal_tier(sig) -> str | None:
-    import mcs_signals
-    return mcs_signals.SIGNAL_TIERS.get(sig.get("type"))
+    import signal_store
+    return signal_store.SIGNAL_TIERS.get(sig.get("type"))
 
 
 def _thread_context(db, card, msgs, stored, *, legacy_scope=False) -> str:

@@ -1,7 +1,7 @@
 """H5: a submitted login that never validates is not re-sent with the
 same credential every tick. Stubs only — no Chrome, Keychain or MCS."""
 import mcs_authentication
-import collection_stages
+import session_recovery
 import mcs_contract
 import json
 import os
@@ -113,10 +113,10 @@ def test_backoff_detail_still_raises_the_manual_login_alert(tmp_path, monkeypatc
     result = {"errors": []}
     err = mcs_contract.SessionExpired("synthetic")
     with pytest.raises(mcs_contract.SessionExpired) as raised:
-        collection_stages.with_relogin(Stub(), db, result, "unread",
+        session_recovery.with_relogin(Stub(), db, result, "unread",
                                 lambda: (_ for _ in ()).throw(err))
     assert "auto_login=manual_required:backoff" in raised.value.detail
-    assert collection_stages.queue_session_expired(db, 1, raised.value.detail) is True
+    assert session_recovery.queue_session_expired(db, 1, raised.value.detail) is True
     db.close()
 
 

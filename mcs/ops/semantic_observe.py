@@ -388,7 +388,7 @@ def _jev_effect(c, days: int = 14, *, now=None) -> dict:
     them. Answers count each message's newest record in the window, so a
     resumed assessment carrying earlier answers is not counted twice. A
     count says what was recorded, not whether it changed a downstream result."""
-    from maintenance import USAGE_KEEP_S
+    from history_retention import USAGE_KEEP_S
     now = time.time() if now is None else now
     since = now - days * 86400
     request_days = min(days, USAGE_KEEP_S // 86400)

@@ -3,7 +3,7 @@ import json
 import extract_llm
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import mcs_signals
-import mcs_stats
+import stats_medications
 import structured_view
 import rollup
 from extract_testkit import _hash, _ledger, _message
@@ -86,7 +86,7 @@ def test_med_rows_skip_negated_and_nonpatient(tmp_path):
          "negated": False, "evidence": reports[2]},
     ]}, _hash(db))
     scope = {"since": None, "until": None, "project_id": None}
-    meds = [m["name"] for _, _, m, _ in mcs_stats._med_rows(db.db, scope)]
+    meds = [m["name"] for _, _, m, _ in stats_medications._med_rows(db.db, scope)]
     assert meds == ["A"]
     db.close()
 
@@ -149,7 +149,7 @@ def test_st_med_change_followup_filters(tmp_path):
     ).fetchone()[0]
     scope = {"since": None, "until": None, "project_id": None,
              "as_of": old_ts + 30 * 86400, "limit": 20}
-    st = mcs_stats.st_med_change_followup(db.db, scope)
+    st = stats_medications.st_med_change_followup(db.db, scope)
     assert st["change_mentions_7d_plus"]["numerator"] == 1
     assert st["no_followup_record"]["items"] == [
         {"project_id": 1, "message_id": 2}]

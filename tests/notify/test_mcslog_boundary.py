@@ -4,6 +4,7 @@ import json
 import pytest
 
 import health_watch
+import health_alert_text
 import notify_flush
 import notify_sender
 from ledger import Ledger
@@ -189,7 +190,7 @@ def test_health_unknown_codes_and_host_details_never_escape_and_counts_remain():
               'health_at': 3600, 'last_ok_at': 0,
               'streak': {'count': 4, 'first_at': 0}}
     before = json.dumps(report, sort_keys=True)
-    text = '\n'.join(health_watch._alert_lines(report))
+    text = '\n'.join(health_alert_text._alert_lines(report))
     assert private not in text and '原因未分類' in text
     assert '0件' in text and '待機中 2件' in text and '照合待ち' in text
     assert '自動で再送しません' in text
@@ -199,7 +200,7 @@ def test_health_unknown_codes_and_host_details_never_escape_and_counts_remain():
 
 
 def test_unknown_health_status_is_not_rendered_as_free_text():
-    text = '\n'.join(health_watch._alert_lines({'status': 'synthetic_patient_123', 'alert': True,
+    text = '\n'.join(health_alert_text._alert_lines({'status': 'synthetic_patient_123', 'alert': True,
                    'disk_alert': False, 'state_reasons': [], 'health_at': 0}))
     assert 'synthetic_patient_123' not in text and '状態を確認できません' in text
 
@@ -220,7 +221,7 @@ def test_standalone_recovery_does_not_fallback_to_patient_channel(monkeypatch, s
 
 
 def test_repeated_health_actions_are_listed_once_without_dropping_causes():
-    text = '\n'.join(health_watch._alert_lines({'status': 'degraded', 'alert': True,
+    text = '\n'.join(health_alert_text._alert_lines({'status': 'degraded', 'alert': True,
         'disk_alert': False, 'state_reasons': ['synthetic_patient_a', 'synthetic_patient_b'],
         'health_at': 3600}))
     assert text.count('原因未分類の異常があります') == 2

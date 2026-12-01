@@ -8,7 +8,7 @@ import sqlite3
 from contextlib import closing
 
 from mcs_util import payload_hash
-from semantic_evaluation import EvaluationError
+from semantic_evaluation_records import EvaluationError
 
 
 def policy_identity(cfg):

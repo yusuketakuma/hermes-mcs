@@ -84,7 +84,7 @@ def latest_signals(db, keys: list, project_id=None) -> dict:
 
     Missing or invalid latest rows stay absent; older states never revive.
     """
-    from mcs_signals import signal_content
+    from signal_store import signal_content
     out = {}
     for k in keys:
         if not isinstance(k, str) or not k:

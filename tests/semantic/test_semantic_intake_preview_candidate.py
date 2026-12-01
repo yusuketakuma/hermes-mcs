@@ -5,6 +5,7 @@ import sys
 import ledger
 import pytest
 import semantic_intake_hold as hold
+import semantic_intake_unstored
 import semantic
 from semantic_testkit import _message, _seeded
 
@@ -17,7 +18,7 @@ def test_preview_pages_fixed_events_and_never_claims_eligibility(tmp_path):
         db.save_messages([_message(3, parent=1)], project_id=1,
                          notify={'source': 'unread'}, semantic=True)
         db.semantic_seed(1, [3], {'source': 'history_import', 'notification_free': True})
-        hold.record_unstored(db, 1)
+        semantic_intake_unstored.record_unstored(db, 1)
         event = db.db.execute('SELECT MAX(event_id) FROM notify_outbox').fetchone()[0]
         with db.db:
             db.db.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (event,))

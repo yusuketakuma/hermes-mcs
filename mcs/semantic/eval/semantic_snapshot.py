@@ -19,7 +19,8 @@ import inference_version
 
 from mcs_util import payload_hash, valid_hash
 from semantic_candidate import candidate_fingerprint, metrics_only, strict_json
-from semantic_evaluation import EvaluationError, evaluate_records
+from semantic_evaluation import evaluate_records
+from semantic_evaluation_records import EvaluationError
 from semantic_holdout import holdout_payload
 from semantic_snapshot_contract import generated_run_hash, validate_generated_run  # noqa: F401
 import clinical_urgency

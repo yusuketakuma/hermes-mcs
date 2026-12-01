@@ -1,0 +1,58 @@
+"use strict";
+// Shared UI kit: DOM builders, time formatting, the CSRF POST and the polling loop. Loaded first; every other script uses it.
+const $ = id => document.getElementById(id);
+const fmt = (ts, options = {}) => ts == null ? "時刻未取得" : new Date(ts * 1000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo", ...options});
+// A date without the year when it falls in the current JST year: 11/18, otherwise 2025/11/18.
+const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
+// Times carry the year only when it is not the current JST year.
+const postTime = ts => fmt(ts, {...(ts != null && jstYear(ts * 1000) !== jstYear(Date.now()) ? {year: "numeric"} : {}), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+const shortDate = ts => fmt(ts, jstYear(ts * 1000) === jstYear(Date.now()) ? {month: "numeric", day: "numeric"} : {year: "numeric", month: "numeric", day: "numeric"});
+function el(tag, text, cls) {const node = document.createElement(tag); if (text != null) node.textContent = text; if (cls) node.className = cls; return node;}
+// Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
+function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
+function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
+  const box = el("section", null, ["card", wide && "card-wide", tone && `card-${tone}`].filter(Boolean).join(" "));
+  const head = el("div", null, "card-head");
+  head.append(el("h3", title));
+  if (actions.length) {const tools = el("div", null, "card-actions"); tools.append(...actions); head.append(tools);}
+  box.append(head, ...nodes);
+  return box;
+}
+function kv(pairs) {
+  const list = el("dl", null, "kv");
+  for (const [label, value] of pairs) {
+    if (value == null || value === "") continue;
+    const item = el("div");
+    const dd = el("dd");
+    if (typeof value === "object") dd.append(value); else dd.textContent = String(value);
+    item.append(el("dt", label), dd);
+    list.append(item);
+  }
+  return list;
+}
+function tabs(items, current, onPick) {
+  const strip = el("div", null, "tabs");
+  strip.setAttribute("role", "tablist");
+  for (const [key, label] of items) {
+    const tab = el("button", label, "tab");
+    tab.type = "button";
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(key === current));
+    tab.onclick = () => onPick(key);
+    strip.append(tab);
+  }
+  return strip;
+}
+// The page frame: mode, one-line heading, the main area and (on phones) the patient sheet.
+function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
+// A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, status, data}; data is {} when the reply is not JSON.
+async function csrfPost(route, body, csrf) {
+  const reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+    headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
+  const data = await reply.json().catch(() => ({}));
+  return {ok: reply.ok, status: reply.status, data};
+}
+// Runs step(attempt) now and again every `interval` ms until a step returns true. A step ends its own polling (a result, or running out of attempts).
+function pollUntil(step, interval = 4000, attempt = 0) {
+  Promise.resolve(step(attempt)).then(done => {if (!done) setTimeout(() => pollUntil(step, interval, attempt + 1), interval);});
+}

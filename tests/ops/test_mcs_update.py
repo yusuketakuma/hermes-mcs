@@ -13,6 +13,7 @@ import update_services
 import environment_diagnostics
 import scheduled_jobs
 import service_management
+import service_runtime_gate
 import owned_process
 import update_discovery
 import runtime_inspection
@@ -110,7 +111,7 @@ def test_standalone_precheck_does_not_require_hermes(updater, monkeypatch):
 @pytest.mark.parametrize("mode", ["hermes", "standalone"])
 def test_runtime_venv_accepts_old_checkout_without_log_helper(updater, mode):
     cfg = {"runtime_mode": mode}
-    selected = service_management.selected_python(cfg, paths=updater._service_paths())
+    selected = service_runtime_gate.selected_python(cfg, paths=updater._service_paths())
     venv = Path(selected).parent.parent
     checkout = venv.parent if mode == "hermes" else None
     if checkout is not None:

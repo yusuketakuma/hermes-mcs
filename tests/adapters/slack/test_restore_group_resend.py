@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import notify_cards
 import notify_spool
 import run_check
+import run_command_modes
 from adapters.common import envelopes, journal, registry
 from adapters.slack.delivery import DeliveryWorker
 from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
@@ -75,10 +76,10 @@ def _journal_everything_but_the_group(state, spec):
 def _commands_only(led, tmp_path, monkeypatch):
     import run_check_stage_testkit
     run_check_stage_testkit._point_run_check_at(tmp_path, monkeypatch)
-    monkeypatch.setattr(run_check, "_config", lambda: SLACK)
+    monkeypatch.setattr(run_command_modes, "load_config", lambda *a: SLACK)
     fd = os.open(str(tmp_path / "synthetic.lock"),
                  os.O_CREAT | os.O_RDWR, 0o600)
-    run_check._commands_only(fd, time.monotonic() + 60)  # closes fd itself
+    run_command_modes._commands_only(fd, time.monotonic() + 60, run_check._CODE_STAMP)  # closes fd itself
 
 
 def _group_updates(client, remotes):

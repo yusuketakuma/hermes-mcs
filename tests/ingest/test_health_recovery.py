@@ -7,6 +7,7 @@ import pytest
 
 import health_recovery as recovery
 import health_watch
+import health_alert_text
 import mcs_config
 import notify_spool
 import safe_io
@@ -438,6 +439,6 @@ def test_real_watch_main_requires_live_explicit_send(world, monkeypatch, argv, a
     report = _report()
     monkeypatch.setattr(health_watch, "_load_config", lambda _: {"runtime_mode": "standalone"})
     monkeypatch.setattr(health_watch, "evaluate", lambda **kw: deepcopy(report))
-    monkeypatch.setattr(health_watch, "_alert_lines", lambda report: [])
+    monkeypatch.setattr(health_alert_text, "_alert_lines", lambda report: [])
     assert health_watch.main(["--home", str(home), *argv]) == 0
     assert bool(calls) is acts and (home / recovery.STATE_REL).exists() is acts

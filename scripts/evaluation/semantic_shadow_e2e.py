@@ -44,6 +44,7 @@ def main() -> int:
         parser.error("--deadline must be finite and greater than zero")
 
     import semantic_evaluation
+    import semantic_evaluation_shadow
     import semantic_transport
 
     try:
@@ -80,7 +81,7 @@ def main() -> int:
             print("warning: TYPESAFE_API_KEY unset — audit stages will be INCOMPLETE", file=sys.stderr)
 
     with context as jev_client:
-        report = semantic_evaluation.run_shadow_e2e(
+        report = semantic_evaluation_shadow.run_shadow_e2e(
             cases, semantic_transport.llm_chat, jev_client, source=payload["source"],
             deadline_s=args.deadline)
     Path(args.out).write_text(

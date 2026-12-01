@@ -10,7 +10,8 @@ import uuid
 import pytest
 
 import health_report
-import job_ops
+import collection_diagnostics
+import command_drain
 import local_backup
 import maintenance
 import run_check
@@ -42,7 +43,7 @@ def test_constraint_error_quarantines_the_command_and_the_next_one_runs(db, tmp_
 
     monkeypatch.setattr(mcs_requests, "apply_command", apply)
     result = {"errors": []}
-    job_ops.drain_commands(db, result, cmd_dir=str(cmd))
+    command_drain.drain_commands(db, result, cmd_dir=str(cmd))
     assert len(calls) == 2
     assert sorted(p.name for p in cmd.iterdir()) == ["a.json.invalid"]
     assert result["errors"] == ["cmd_invalid: apply_failed IntegrityError"]
@@ -59,7 +60,7 @@ def test_api_misuse_error_propagates_and_keeps_the_command(db, tmp_path, monkeyp
 
     monkeypatch.setattr(mcs_requests, "apply_command", apply)
     with pytest.raises(sqlite3.ProgrammingError):
-        job_ops.drain_commands(db, {"errors": []}, cmd_dir=str(cmd))
+        command_drain.drain_commands(db, {"errors": []}, cmd_dir=str(cmd))
     assert sorted(p.name for p in cmd.iterdir()) == ["a.json"]
 
 
@@ -69,7 +70,7 @@ def test_crash_site_is_type_and_innermost_basename_line():
     try:
         inner()
     except RuntimeError as e:
-        site = run_check._crash_site(e)
+        site = collection_diagnostics.crash_site(e)
     assert site.startswith("RuntimeError@test_v129_ingest_stability.py:")
     assert site.rsplit(":", 1)[1].isdigit()
     assert "secret" not in site and "/" not in site
