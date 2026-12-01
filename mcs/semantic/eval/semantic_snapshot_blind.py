@@ -7,7 +7,7 @@ import random
 import uuid
 
 from mcs_util import payload_hash
-from semantic_evaluation import EvaluationError
+from semantic_evaluation_records import EvaluationError
 from semantic_holdout import holdout_payload
 from semantic_snapshot_contract import validate_generated_run
 

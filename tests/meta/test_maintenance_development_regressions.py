@@ -183,7 +183,7 @@ def test_shadow_cli_rejects_nonfinite_or_nonpositive_budget_before_model(
     cases.write_text(json.dumps({"source": "synthetic", "cases": [{"id": "synthetic", "body": "合成の投稿"}]}))
     calls = []
     monkeypatch.setitem(sys.modules, "semantic", SimpleNamespace(llm_chat=None))
-    monkeypatch.setitem(sys.modules, "semantic_evaluation", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "semantic_evaluation_shadow", SimpleNamespace(
         run_shadow_e2e=lambda *a, **kw: calls.append(kw) or {"cases": 1, "complete": 0}))
     monkeypatch.setattr(sys, "argv", ["shadow", "--cases", str(cases), "--out", str(output),
                                       f"--deadline={budget}"])
@@ -208,7 +208,7 @@ def test_shadow_cli_preserves_valid_operator_fixture_and_budget(monkeypatch, tmp
         return {"cases": 1, "complete": 0}
     model = object()
     monkeypatch.setitem(sys.modules, "semantic_transport", SimpleNamespace(llm_chat=model))
-    monkeypatch.setitem(sys.modules, "semantic_evaluation", SimpleNamespace(run_shadow_e2e=run))
+    monkeypatch.setitem(sys.modules, "semantic_evaluation_shadow", SimpleNamespace(run_shadow_e2e=run))
     monkeypatch.setattr(sys, "argv", ["shadow", "--cases", str(cases), "--out", str(output),
                                       f"--deadline={budget}"])
     assert module.main() == 0
@@ -226,7 +226,7 @@ def test_shadow_cli_unconfirmed_source_never_reaches_the_model(monkeypatch, tmp_
     cases.write_text(json.dumps(payload))
     calls = []
     monkeypatch.setitem(sys.modules, "semantic", SimpleNamespace(llm_chat=None))
-    monkeypatch.setitem(sys.modules, "semantic_evaluation", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "semantic_evaluation_shadow", SimpleNamespace(
         run_shadow_e2e=lambda *a, **kw: calls.append(kw) or {"cases": 1, "complete": 1}))
     monkeypatch.setattr(sys, "argv", ["shadow", "--cases", str(cases), "--out", str(output)])
     assert module.main() == 1
@@ -246,7 +246,7 @@ def test_shadow_cli_malformed_cases_stop_before_model(monkeypatch, tmp_path, cap
     cases.write_text(malformed)
     calls = []
     monkeypatch.setitem(sys.modules, "semantic", SimpleNamespace(llm_chat=None))
-    monkeypatch.setitem(sys.modules, "semantic_evaluation", SimpleNamespace(
+    monkeypatch.setitem(sys.modules, "semantic_evaluation_shadow", SimpleNamespace(
         run_shadow_e2e=lambda *a, **kw: calls.append(kw) or {"cases": 1, "complete": 0}))
     monkeypatch.setattr(sys, "argv", ["shadow", "--cases", str(cases), "--out", str(output)])
     assert module.main() == 1
@@ -274,7 +274,8 @@ def test_shadow_cli_jev_sends_only_the_bundled_synthetic_cases(monkeypatch, tmp_
     monkeypatch.setitem(sys.modules, "semantic_jev", SimpleNamespace(
         api_key=lambda: "synthetic", live_client=lambda *a, **kw: calls.append("live")))
     monkeypatch.setitem(sys.modules, "semantic_evaluation", SimpleNamespace(
-        bundled_synthetic_cases=semantic_evaluation.bundled_synthetic_cases,
+        bundled_synthetic_cases=semantic_evaluation.bundled_synthetic_cases))
+    monkeypatch.setitem(sys.modules, "semantic_evaluation_shadow", SimpleNamespace(
         run_shadow_e2e=lambda *a, **kw: calls.append("run") or {"cases": 1, "complete": 0}))
     monkeypatch.setattr(sys, "argv", ["shadow", "--cases", str(cases), "--out", str(output), "--jev"])
     assert module.main() == 1
