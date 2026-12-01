@@ -684,6 +684,7 @@ def test_skipped_patients_write_no_bookmark_and_admission_runs_outside_the_write
     assert 8 < first['wait_other_role'] <= refresh._ROLE_SKIP_LIMIT, first
     # At most one write per candidate, one for the skips at the end and one for a cancelled
     # query, never one per skipped patient.
+    assert writes, 'bookmark write spy was not called'
     assert len(writes) <= 10 and len(writes) < first['wait_other_role'], (len(writes), first)
     assert admitted and not any(admitted), admitted
 
