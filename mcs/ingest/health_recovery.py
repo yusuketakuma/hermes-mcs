@@ -191,7 +191,7 @@ def _within_launchd_tree(pid: int, service_pid: int, deadline: float) -> bool:
 
     current = pid
     seen = set()
-    for _ in range(8):
+    for _ in range(9):
         if current == service_pid:
             return True
         if current in seen:
@@ -262,7 +262,8 @@ def _gateway_observation(home: str, cfg: dict, now: float, *, deadline: float | 
     if _read_gateway_witness(path) != record or worker != {"state": expected, "reason": record["reason"]}:
         raise ValueError("witness_reason")
     identity = {"pid": service_pid, "started_at": service_birth}
-    return {**identity, "generation": payload_hash(identity), "healthy": expected == "started",
+    return {**identity, "generation": payload_hash(identity), "worker_started_at": birth,
+            "healthy": expected == "started",
             "reasons": [] if expected == "started" else ["worker_start_failed"]}
 
 

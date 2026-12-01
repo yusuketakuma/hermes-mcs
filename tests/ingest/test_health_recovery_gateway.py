@@ -191,6 +191,7 @@ def test_supervised_descendant_worker_is_accepted_but_service_identity_is_used(g
     live = recovery._gateway_observation(str(gateway["home"]), gateway["cfg"], NOW)
     assert live["pid"] == PID and live["started_at"] == BIRTH
     assert live["generation"] == payload_hash({"pid": PID, "started_at": BIRTH})
+    assert live["worker_started_at"] == worker_birth
     assert live["healthy"] is True and live["reasons"] == []
 
 
@@ -204,6 +205,15 @@ def test_descendant_worker_failure_requests_restart_of_launchd_service_pid(gatew
     out = _run(gateway)
     assert out["actions"] and gateway["calls"] == [(PID, _pending(gateway)["operation_id"])]
     assert _pending(gateway)["pid"] == PID and _pending(gateway)["started_at"] == BIRTH
+
+
+@pytest.mark.parametrize("depth,expected", [(8, True), (9, False)])
+def test_launchd_tree_depth_boundary_is_explicit(monkeypatch, depth, expected):
+    worker_pid = 2000
+    parents = {worker_pid + index: worker_pid + index + 1 for index in range(depth - 1)}
+    parents[worker_pid + depth - 1] = PID
+    monkeypatch.setattr(environment_diagnostics, "process_parent_pid", lambda pid, **kw: parents.get(pid))
+    assert recovery._within_launchd_tree(worker_pid, PID, 10**12) is expected
 
 
 def test_worker_outside_launchd_tree_never_acts(gateway, monkeypatch):
