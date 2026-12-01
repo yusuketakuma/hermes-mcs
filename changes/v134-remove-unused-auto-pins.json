@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "未使用の自動更新pin検証経路を削除",
+  "summary": "実際の自動更新 provisioning で使われない旧式のpin検証関数と用途一覧を削除し、有効期間・用途を検証する現行のv3検証経路だけを残します。",
+  "upgrade": "追加操作は不要です。現在の自動更新の検証条件は変更しません。",
+  "details": [
+    "削除した経路はコード内から参照されておらず、現行経路より弱い形状検査へ将来の呼出しが戻ることを防ぎます。",
+    "validate_auto_v3_pins と AUTO_V3_PURPOSES による現行の検証は変更しません。"
+  ],
+  "refs": ["mcs/ops/sdc_support_signatures.py"]
+}
