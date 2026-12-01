@@ -194,3 +194,20 @@ def test_skip_only_boundary_advances_at_a_one_item_budget(led, monkeypatch, pinn
     assert first[key] != cursor
     second = reader.read_page(led.db, 1, [100], cfg=cfg, cursor=first[key])
     assert _pages(second) == [(ready, 1)]
+
+
+def test_lookahead_page_beyond_the_display_limit_is_not_counted_as_unrecovered(led, monkeypatch, pinned_clock):
+    _, cfg, _ = _seed(led, monkeypatch, count=12)
+    row = led.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=?',
+                         (attachment_ocr.KIND,)).fetchone()
+    doc = json.loads(row['content'])
+    doc['pages'][5]['tables_unrecovered'] = 2    # page 6: the lookahead of the first window
+    doc['text_hash'] = attachment_ocr._hash(json.dumps(doc['pages'], ensure_ascii=False, sort_keys=True))
+    with led.db:
+        led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
+                       (json.dumps(doc), row['artifact_id']))
+    first = reader.read_page(led.db, 1, [100], cfg=cfg)
+    assert _pages(first) == [(7, page) for page in range(1, 6)]
+    assert first['tables_unrecovered'] == 0
+    second = reader.read_page(led.db, 1, [100], cfg=cfg, cursor=first['next_cursor'])
+    assert second['tables_unrecovered'] == 2

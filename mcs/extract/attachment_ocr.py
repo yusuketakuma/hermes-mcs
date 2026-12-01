@@ -470,17 +470,20 @@ def _table_text(cells):
         for offset in range(row_span):
             rows.setdefault(row + offset, []).append((col, col + col_span, content if offset == 0 else ""))
     # Count every missing separator before allocating padding from runtime indices.
-    size = content_size + max(0, height - 1)
+    size, overlapped = content_size + max(0, height - 1), False
     for row in rows.values():
         row.sort()
         end = 0
         for col, stop, _ in row:
-            if col < end:
-                raise ValueError("output_schema_table_overlap")
-            end = stop
+            # An overlap is reported only after the size check of every row: a
+            # table past the output limit stays a failure, never an unrecovered table.
+            overlapped = overlapped or col < end
+            end = max(end, stop)
         size += end - 1
         if size > MAX_OUTPUT:
             raise ValueError("output_schema")
+    if overlapped:
+        raise ValueError("output_schema_table_overlap")
     lines = []
     previous_row = 0
     for number, row in sorted(rows.items()):
@@ -503,6 +506,7 @@ def _document_text(document):
         items = document.get(key, [] if key == "figures" else None)
         if not isinstance(items, list):
             raise ValueError("output_schema")
+        left_out = 0
         for index, item in enumerate(items):
             if not isinstance(item, dict) or item.get("order") is not None and type(item["order"]) is not int:
                 raise ValueError("output_schema")
@@ -527,11 +531,13 @@ def _document_text(document):
                     unrecovered += 1
                     text = _unrecovered_table_text(cells)
                     if text is None:
+                        left_out += 1
                         continue
             output_size += len(text.encode("utf-8")) + bool(blocks)
             if output_size > MAX_OUTPUT:
                 raise ValueError("output_schema")
-            blocks.append((index if item.get("order") is None else item["order"], text))
+            # A table left out never takes the position of a block that follows it.
+            blocks.append((index - left_out if item.get("order") is None else item["order"], text))
     return "\n".join(text for _, text in sorted(blocks, key=lambda item: item[0])), unrecovered
 
 

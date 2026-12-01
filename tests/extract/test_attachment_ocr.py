@@ -332,6 +332,22 @@ def test_unrecovered_table_policy_is_one_function(monkeypatch):
     assert ocr._document_text(document) == ("合成段落\n（合成の目印）", 1)
 
 
+def test_overlapping_table_past_the_output_limit_still_fails_the_document(monkeypatch):
+    monkeypatch.setattr(ocr, "MAX_OUTPUT", 16)
+    cells = [{"row": 0, "col": 0, "col_span": 2, "contents": "A"},
+             {"row": 0, "col": 1, "contents": "B"}, {"row": 1, "col": 15, "contents": "C"}]
+    with pytest.raises(ValueError, match="^output_schema$"):
+        ocr._document_text({"paragraphs": [], "tables": [{"cells": cells}]})
+
+
+def test_table_left_out_never_moves_the_blocks_that_follow_it():
+    good = {"cells": [{"row": 0, "col": 0, "contents": "合成G"}]}
+    overlapping = {"cells": _OVERLAPPING_TABLES[0]}
+    paragraph = {"order": 1, "contents": "合成P"}
+    expected = ocr._document_text({"paragraphs": [paragraph], "tables": [good]})
+    assert ocr._document_text({"paragraphs": [paragraph], "tables": [overlapping, good]}) == (expected[0], 1)
+
+
 def test_malformed_cells_in_an_overlapping_table_still_fail_the_document():
     cells = [*_OVERLAPPING_TABLES[0], {"row": 0, "col": 3, "row_span": 0}]
     with pytest.raises(ValueError, match="^output_schema$"):

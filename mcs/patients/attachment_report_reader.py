@@ -113,7 +113,6 @@ def _read(db, pid, mids, cfg, cursor, limit):
                 result['limited'] = more = True
                 break
             result['scanned'] += 1
-            result['tables_unrecovered'] += page.get('tables_unrecovered', 0)
             if page['text'].strip():
                 key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
                 source = attachment_extraction.source(db, pid, key, cfg=cfg)
@@ -125,6 +124,8 @@ def _read(db, pid, mids, cfg, cursor, limit):
                 else:
                     selected.append(source)
                     displayed.append(position)
+            # A lookahead page left beyond the display limit is not counted.
+            result['tables_unrecovered'] += page.get('tables_unrecovered', 0)
             first_seen, last_seen = first_seen or position, position
         if more:
             break
