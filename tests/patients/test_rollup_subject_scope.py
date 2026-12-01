@@ -14,12 +14,14 @@ import pytest
 
 import clinical_values
 import extract
+import rules_message
 import extract_llm
 import extract_validation
 import inference_dependency_loss
 from extract_testkit import _message
 from common_testkit import make_ledger
 import rollup
+import rollup_scan
 
 
 @pytest.fixture
@@ -229,7 +231,7 @@ def test_unlocated_item_scans_a_long_body_once(heading_scans):
     body = "体温36.5℃、咳あり。" * 100
     assert clinical_values.patient_item_scope({}, body) == "patient"
     assert heading_scans.scans == 1  # was one full-body scan per clause end
-    extract.extract_message(body, "2026-09-01T09:00:00")
+    rules_message.extract_message(body, "2026-09-01T09:00:00")
     assert heading_scans.scans <= 3  # at most one more per provider_fields variant
 
 
@@ -271,7 +273,7 @@ def test_current_cache_with_mixed_scope_source_is_revalidated_on_read(store, mon
                            "AND project_id=1").fetchone()
     cached, meta = json.loads(row["content"]), row["meta"]
     assert json.loads(meta)["period_check_version"] == rollup.PERIOD_CHECK_VERSION
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     assert cached["latest_vitals"]["bt"] == 36.5
     original, calls = rollup.build_rollup, []
 

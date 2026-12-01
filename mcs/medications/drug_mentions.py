@@ -7,7 +7,7 @@ import sqlite3
 import time
 import unicodedata
 
-import clinical_values
+import clinical_medication_text
 import drug_map
 import extract_med_grounding
 import mcs_util
@@ -30,9 +30,9 @@ def _safe_label(value):
 
 
 def _expanded_end(body, start, end, alias):
-    base = clinical_values.medication_surface(alias)["base"]
+    base = clinical_medication_text.medication_surface(alias)["base"]
     for stop in range(end + 1, min(len(body), end + 32, start + 80) + 1):
-        surface = clinical_values.medication_surface(body[start:stop])
+        surface = clinical_medication_text.medication_surface(body[start:stop])
         if surface["base"] == base and (surface["form"] or surface["strength"]):
             end = stop
     return end

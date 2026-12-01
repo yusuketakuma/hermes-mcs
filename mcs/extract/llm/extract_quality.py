@@ -5,7 +5,7 @@ import json
 import re
 
 import clinical_values
-import extract
+import rules_message
 import extract_schema
 import extract_validation
 import extract_med_grounding
@@ -397,7 +397,7 @@ def _rx_superseded(prior, candidate, hints, body):
     action instead. Every other field (dose, freq, route, subject, negation) must stay equal."""
     if (not isinstance(hints, dict) or not isinstance(prior, dict) or not isinstance(candidate, dict)
             # v1 keeps 10 rx_actions: a full list cannot prove a drug has only one change
-            or len(hints.get("rx_actions") or []) >= extract.RX_ACTIONS_CAP):
+            or len(hints.get("rx_actions") or []) >= rules_message.RX_ACTIONS_CAP):
         return set()
     names = _rx_names(candidate, hints) | _rx_names(prior, hints)
     action_names = _rx_action_names(names, hints, body)

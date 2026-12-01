@@ -196,11 +196,11 @@ def test_unrelated_sentences_and_family_report_do_not_hide_patient_event(body):
 
 
 def test_rules_and_full_body_chunk_revalidation_hold_correction():
-    import extract
+    import rules_message
 
     body = '次の記載は誤りです。本人は退院しました。'
     piece = '本人は退院しました。'
-    rules = extract.extract_message(body, '2026-10-03T09:00:00+09:00')
+    rules = rules_message.extract_message(body, '2026-10-03T09:00:00+09:00')
     assert 'discharge' not in rules.get('events', [])
     assert any(record['kind'] == 'discharge' and record['unverified']
                for record in rules['event_records'])

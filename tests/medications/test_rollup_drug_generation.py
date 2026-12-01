@@ -7,6 +7,7 @@ import pytest
 
 import drug_map
 import rollup
+import rollup_scan
 import rollup_builder
 from medications_testkit import DOCUMENT, _dictionary, _seed, store as store
 from ingest_testkit import _message
@@ -33,7 +34,7 @@ def test_cursor_advance_does_not_redirty_all_patients(store, tmp_path, monkeypat
     clock = iter(range(1000))
     monkeypatch.setattr(drug_map.time, 'monotonic', lambda: next(clock))
     assert drug_map.derive(store, dictionary, deadline=4)['status'] == 'partial'
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     assert rollup.rebuild(store, 1) == aid
 
 
@@ -58,14 +59,14 @@ def test_generation_change_before_build_stays_dirty_then_settles(store, tmp_path
     assert _cached(store) == initial_cache
     assert store.db.execute("SELECT artifact_id FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()[0] == initial_id
     assert meta['med_ref_generation'] == before
-    assert rollup.dirty_projects(store) == [1]
+    assert rollup_scan.dirty_projects(store) == [1]
     monkeypatch.setattr(rollup, 'build_rollup', build)
     drug_map.derive(store, replacement)
     aid = rollup.rebuild(store, 1)
     data, meta = _cached(store)
     assert meta['med_ref_generation'] == drug_map.generation_signature(store.db)
     assert data['medications'][0]['ref']['dict_id'] == replacement.dict_id
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     assert rollup.rebuild(store, 1) == aid
 
 

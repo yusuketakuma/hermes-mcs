@@ -217,6 +217,7 @@ def test_unbound_old_pass_is_held_without_legacy_fallback(store):
 def test_all_stage_join_keeps_source_proofs_but_waits_for_rollup_witness(store, monkeypatch, proof_version, patient_state):
     import patient_context_refresh
     import rollup
+    import rollup_coverage
     _save(store)
     # This unit tests composition of owner proofs, not model generation.
     monkeypatch.setattr(semantic_store, 'reprocess_target_state', lambda *args, **kwargs: 'current')
@@ -225,7 +226,7 @@ def test_all_stage_join_keeps_source_proofs_but_waits_for_rollup_witness(store, 
         'publication_eligible': False, 'sources': {key: 0 for key in
             ('total', 'eligible', 'scanned', 'audited', 'pending', 'held', 'failed', 'incomplete', 'excluded')},
         'summary': {'current': True, 'published': False}, 'source_sig': 'synthetic', 'contract': {}})
-    monkeypatch.setattr(rollup, 'inference_coverage', lambda *args, **kw: pytest.fail('unproved rollup was used'))
+    monkeypatch.setattr(rollup_coverage, 'inference_coverage', lambda *args, **kw: pytest.fail('unproved rollup was used'))
     monkeypatch.setattr(rollup, 'rebuild', lambda *args, **kw: pytest.fail('existing rollup was replaced'))
     for _ in range(3):
         report = _replay(store)
@@ -677,13 +678,14 @@ def test_completion_joins_current_proofs_without_rewriting_or_dispatching(store,
 
 def test_model_change_invalidates_completion_until_normal_owner_rebuilds(store, monkeypatch):
     import rollup
+    import rollup_scan
     cfg = _completed_source(store, monkeypatch)
     done = _waiting(store, cfg)
     changed = {**cfg, 'local_llm': {'model': 'synthetic-next-model'}}
     report = _waiting(store, changed)
     assert report['complete'] is False and report['patient_counts'] == {'rollup_unverified': 1}
     assert report['seed_cursor'] == done['seed_cursor'] and _job(store) is None
-    scan = rollup.scan_dirty_projects(store, cfg=changed)
+    scan = rollup_scan.scan_dirty_projects(store, cfg=changed)
     assert scan.dirty == (1,)
     rollup.rebuild_many(store, scan.dirty, cfg=changed)
     assert _waiting(store, changed)['complete'] is True
@@ -762,14 +764,14 @@ def test_new_saved_tail_is_discovered_after_completion(store, monkeypatch):
 
 
 def test_patient_proof_race_never_adopts_completion(store, monkeypatch):
-    import rollup
+    import rollup_coverage
     cfg = _completed_source(store, monkeypatch)
     for _ in range(3):
         report = _replay(store, cfg)
         if report['phase'] == 'verify_patients':
             break
     before = drain._sched_state(store)['inference_reprocess']
-    original = rollup.completion_coverage
+    original = rollup_coverage.completion_coverage
     path = store.db.execute('PRAGMA database_list').fetchone()[2]
 
     def concurrent(db, pid, config):
@@ -782,7 +784,7 @@ def test_patient_proof_race_never_adopts_completion(store, monkeypatch):
             other.close()
         return proof
 
-    monkeypatch.setattr(rollup, 'completion_coverage', concurrent)
+    monkeypatch.setattr(rollup_coverage, 'completion_coverage', concurrent)
     assert _replay(store, cfg) == {'status': 'source_changed', 'complete': False, 'processed': 0}
     assert drain._sched_state(store)['inference_reprocess'] == before
 

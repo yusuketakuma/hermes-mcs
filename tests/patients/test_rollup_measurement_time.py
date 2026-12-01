@@ -15,7 +15,10 @@ import history_walk
 import notify_patient_summary
 import mcs_queries
 import rollup
-import rollup_builder
+import rollup_coverage
+import rollup_scan
+import rollup_source_signature
+import rollup_source_pages
 from common_testkit import make_ledger
 from extract_testkit import _hash, _message
 
@@ -176,10 +179,10 @@ def test_incomplete_acquisition_does_not_claim_latest_measurement(store):
 def test_saved_rollup_freshness_changes_when_acquisition_becomes_incomplete(store):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
-    assert rollup.inference_coverage(store.db, 1)["current"] is True
+    assert rollup_coverage.inference_coverage(store.db, 1)["current"] is True
     with store.db:
         store.db.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=1")
-    assert rollup.inference_coverage(store.db, 1)["current"] is False
+    assert rollup_coverage.inference_coverage(store.db, 1)["current"] is False
 
 
 @pytest.mark.parametrize("column,value", [
@@ -190,22 +193,22 @@ def test_saved_rollup_freshness_changes_when_acquisition_becomes_incomplete(stor
 def test_acquisition_change_marks_dirty_and_recovers_without_rebuild_loop(store, column, value):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
-    before = rollup._message_source_signature(store.db, 1, 1)
-    assert rollup.inference_coverage(store.db, 1)["current"]
+    before = rollup_source_signature._message_source_signature(store.db, 1, 1)
+    assert rollup_coverage.inference_coverage(store.db, 1)["current"]
     store.db.execute(f"UPDATE patients SET {column}=? WHERE project_id=1", (value,))
     assert store.db.in_transaction
-    assert rollup._message_source_signature(store.db, 1, 1) != before
-    assert 1 in rollup.dirty_projects(store)
-    assert not rollup.inference_coverage(store.db, 1)["current"]
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) != before
+    assert 1 in rollup_scan.dirty_projects(store)
+    assert not rollup_coverage.inference_coverage(store.db, 1)["current"]
     assert not rollup.build_rollup(store.db, 1, cfg={})["measurement_coverage"]["complete"]
     assert store.db.in_transaction
     store.db.rollback()
-    assert rollup._message_source_signature(store.db, 1, 1) == before
-    assert rollup.dirty_projects(store) == []
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == before
+    assert rollup_scan.dirty_projects(store) == []
     store.db.execute(f"UPDATE patients SET {column}=? WHERE project_id=1", (value,))
     store.db.commit()
     rollup.rebuild(store, 1, cfg={})
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     assert not rollup.build_rollup(store.db, 1, cfg={})["measurement_coverage"]["complete"]
 
 
@@ -214,30 +217,30 @@ def test_same_acquisition_job_count_is_equivalent_across_replacement_and_rollbac
     store.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state) VALUES('reply',1,1,'pending')")
     store.db.commit()
     rollup.rebuild(store, 1, cfg={})
-    before = rollup._message_source_signature(store.db, 1, 1)
+    before = rollup_source_signature._message_source_signature(store.db, 1, 1)
     store.db.execute("DELETE FROM fetch_jobs WHERE kind='reply' AND project_id=1 AND message_id=1")
     store.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state) VALUES('thread',1,2,NULL)")
     assert store.db.in_transaction
-    assert rollup._message_source_signature(store.db, 1, 1) == before
-    assert rollup.dirty_projects(store) == []
-    assert rollup.inference_coverage(store.db, 1)["current"]
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == before
+    assert rollup_scan.dirty_projects(store) == []
+    assert rollup_coverage.inference_coverage(store.db, 1)["current"]
     assert rollup.build_rollup(store.db, 1, cfg={})["measurement_coverage"]["pending_fetch_jobs"] == 1
     store.db.rollback()
-    assert rollup._message_source_signature(store.db, 1, 1) == before
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == before
     store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='reply' AND project_id=1")
     store.db.commit()
-    assert 1 in rollup.dirty_projects(store)
-    assert not rollup.inference_coverage(store.db, 1)["current"]
+    assert 1 in rollup_scan.dirty_projects(store)
+    assert not rollup_coverage.inference_coverage(store.db, 1)["current"]
     rollup.rebuild(store, 1, cfg={})
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
 
 
 def test_acquisition_signature_uses_one_borrowed_snapshot_during_other_writer(store, monkeypatch):
     _seed_out_of_order(store)
-    baseline = rollup._message_source_signature(store.db, 1, 1)
+    baseline = rollup_source_signature._message_source_signature(store.db, 1, 1)
     path = store.db.execute("PRAGMA database_list").fetchone()[2]
     other = sqlite3.connect(path)
-    original = rollup_builder._acquisition_state
+    original = rollup_source_pages._acquisition_state
     changed = False
 
     def mutate_after_first_read(db, project_id):
@@ -248,11 +251,11 @@ def test_acquisition_signature_uses_one_borrowed_snapshot_during_other_writer(st
             changed = True
         return original(db, project_id)
 
-    monkeypatch.setattr(rollup_builder, "_acquisition_state", mutate_after_first_read)
+    monkeypatch.setattr(rollup_source_pages, "_acquisition_state", mutate_after_first_read)
     try:
-        assert rollup._message_source_signature(store.db, 1, 1) == baseline
+        assert rollup_source_signature._message_source_signature(store.db, 1, 1) == baseline
         assert changed and not store.db.in_transaction
-        assert rollup._message_source_signature(store.db, 1, 1) != baseline
+        assert rollup_source_signature._message_source_signature(store.db, 1, 1) != baseline
     finally:
         other.close()
 
@@ -263,9 +266,9 @@ def test_dirty_scan_rechecks_changed_patient_without_invalidating_other_patients
     store.save_messages([_message(mid=3, project_id=2, body="合成の記録")])
     rollup.rebuild(store, 1, cfg={})
     rollup.rebuild(store, 2, cfg={})
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original = rollup._dirty_project_snapshot
+    original = rollup_scan._dirty_project_snapshot
     updates = []
 
     def mutate_after_read(db, project_id, now):
@@ -277,14 +280,14 @@ def test_dirty_scan_rechecks_changed_patient_without_invalidating_other_patients
             other.commit()
         return result
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", mutate_after_read)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", mutate_after_read)
     try:
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert 1 in set(scan.dirty) | set(scan.unknown)
         assert 2 not in set(scan.dirty) | set(scan.unknown)
         assert scan.rechecked == 2 and not store.db.in_transaction
-        monkeypatch.setattr(rollup, "_dirty_project_snapshot", original)
-        assert not rollup.scan_dirty_projects(store).incomplete
+        monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", original)
+        assert not rollup_scan.scan_dirty_projects(store).incomplete
     finally:
         other.close()
 
@@ -293,7 +296,7 @@ def test_dirty_scan_new_patient_during_scan_is_unknown(store, monkeypatch):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original = rollup._rollup_patient_ids
+    original = rollup_scan._rollup_patient_ids
     calls = []
 
     def add_patient_after_list(db):
@@ -305,9 +308,9 @@ def test_dirty_scan_new_patient_during_scan_is_unknown(store, monkeypatch):
             other.commit()
         return ids
 
-    monkeypatch.setattr(rollup, "_rollup_patient_ids", add_patient_after_list)
+    monkeypatch.setattr(rollup_scan, "_rollup_patient_ids", add_patient_after_list)
     try:
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert scan.incomplete and scan.dirty == () and scan.unknown == (3,)
         assert dict(scan.unknown_reasons) == {"new_patient": 1}
         assert not store.db.in_transaction
@@ -332,8 +335,8 @@ def test_corrupt_acquisition_is_unknown_without_stopping_other_patients(store, c
     store.db.commit()
     coverage = rollup.build_rollup(store.db, 1, cfg={})["measurement_coverage"]
     assert coverage["history_state"] == "unknown" and not coverage["complete"]
-    assert not rollup.inference_coverage(store.db, 1)["current"]
-    dirty = rollup.dirty_projects(store)
+    assert not rollup_coverage.inference_coverage(store.db, 1)["current"]
+    dirty = rollup_scan.dirty_projects(store)
     assert 1 in dirty and 2 not in dirty
 
 
@@ -359,7 +362,7 @@ def test_acquisition_fatal_sql_errors_propagate(store, code):
 def test_saved_rollup_freshness_changes_when_extraction_metadata_changes_in_place(store):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
-    assert rollup.inference_coverage(store.db, 1)["current"] is True
+    assert rollup_coverage.inference_coverage(store.db, 1)["current"] is True
     row = store.db.execute(
         "SELECT artifact_id,meta FROM artifacts WHERE kind='extract_llm' AND message_id=1"
     ).fetchone()
@@ -367,14 +370,14 @@ def test_saved_rollup_freshness_changes_when_extraction_metadata_changes_in_plac
     meta["invalidated"] = True
     with store.db:
         store.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row["artifact_id"]))
-    assert rollup.inference_coverage(store.db, 1)["current"] is False
-    assert 1 in rollup.dirty_projects(store)
+    assert rollup_coverage.inference_coverage(store.db, 1)["current"] is False
+    assert 1 in rollup_scan.dirty_projects(store)
 
 
 def test_extraction_signature_detects_in_place_content_and_borrows_transaction(store):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
-    original = rollup._message_source_signature(store.db, 1, 1)
+    original = rollup_source_signature._message_source_signature(store.db, 1, 1)
     row = store.db.execute(
         "SELECT artifact_id,content FROM artifacts WHERE kind='extract_llm' AND message_id=1"
     ).fetchone()
@@ -383,14 +386,14 @@ def test_extraction_signature_detects_in_place_content_and_borrows_transaction(s
     store.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
                      (json.dumps(content, ensure_ascii=False), row["artifact_id"]))
     assert store.db.in_transaction
-    assert rollup._message_source_signature(store.db, 1, 1) != original
-    assert not rollup.inference_coverage(store.db, 1)["current"]
-    assert 1 in rollup.dirty_projects(store)
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) != original
+    assert not rollup_coverage.inference_coverage(store.db, 1)["current"]
+    assert 1 in rollup_scan.dirty_projects(store)
     assert store.db.in_transaction
     store.db.rollback()
-    assert rollup._message_source_signature(store.db, 1, 1) == original
-    assert rollup.inference_coverage(store.db, 1)["current"]
-    assert 1 not in rollup.dirty_projects(store)
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == original
+    assert rollup_coverage.inference_coverage(store.db, 1)["current"]
+    assert 1 not in rollup_scan.dirty_projects(store)
 
 
 def test_legacy_history_floor_is_not_cohort_proof(store):
@@ -897,11 +900,11 @@ def test_other_patient_attachment_does_not_hide_current_patient_measurements(sto
 def test_legacy_attachment_schema_is_unknown_not_empty(store, missing_column):
     observation = "本人の2026-10-02測定で体温36.4℃でした。"
     _save(store, 1, "2026-10-03T09:00:00+09:00", observation, vitals={"bt": 36.4})
-    baseline = rollup._message_source_signature(store.db, 1, 1)
+    baseline = rollup_source_signature._message_source_signature(store.db, 1, 1)
     store.db.execute("DROP TABLE attachments")
     if missing_column:
         store.db.execute("CREATE TABLE attachments(attachment_id INTEGER)")
-    assert rollup._message_source_signature(store.db, 1, 1) != baseline
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) != baseline
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert out["measurement_coverage"]["attachment_count"] is None
     assert not out["measurement_coverage"]["complete"]
@@ -951,29 +954,29 @@ def test_signature_tracks_patient_attachment_presence_and_borrowed_rollback(stor
     store.ensure_patient(2)
     store.save_messages([_message(mid=2, project_id=2, body="合成", posted_at="2026-10-04T09:00:00+09:00")])
     rollup.rebuild(store, 1, cfg={})
-    assert 1 not in rollup.dirty_projects(store)
-    base = rollup._message_source_signature(store.db, 1, 1)
+    assert 1 not in rollup_scan.dirty_projects(store)
+    base = rollup_source_signature._message_source_signature(store.db, 1, 1)
     store.db.execute("INSERT INTO attachments(message_id,file_id,state) VALUES(2,'other','pending')")
-    assert rollup._message_source_signature(store.db, 1, 1) == base
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == base
     store.db.execute("INSERT INTO attachments(message_id,file_id,state) VALUES(1,'own','pending')")
-    assert rollup._message_source_signature(store.db, 1, 1) != base
-    assert 1 in rollup.dirty_projects(store)
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) != base
+    assert 1 in rollup_scan.dirty_projects(store)
     assert store.db.in_transaction
     store.db.rollback()
-    assert rollup._message_source_signature(store.db, 1, 1) == base
-    assert 1 not in rollup.dirty_projects(store)
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == base
+    assert 1 not in rollup_scan.dirty_projects(store)
 
 
 def test_signature_tracks_missing_body_type_without_changing_content_hash(store):
     _save(store, 1, "2026-10-03T09:00:00+09:00", "本人の2026-10-02測定で体温36.4℃でした。",
           vitals={"bt": 36.4})
-    base = rollup._message_source_signature(store.db, 1, 1)
+    base = rollup_source_signature._message_source_signature(store.db, 1, 1)
     original_hash = store.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
     store.db.execute("UPDATE messages SET body_text=NULL WHERE message_id=1")
-    assert rollup._message_source_signature(store.db, 1, 1) != base
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) != base
     assert store.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0] == original_hash
     store.db.rollback()
-    assert rollup._message_source_signature(store.db, 1, 1) == base
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == base
 
 
 @pytest.mark.parametrize("empty_html", ["", "<p> </p>"])
@@ -981,15 +984,15 @@ def test_empty_body_needs_matching_html_and_signature_tracks_in_place_mismatch(s
     _save(store, 1, "2026-10-03T09:00:00+09:00", "本人の2026-10-02測定で体温36.4℃でした。",
           vitals={"bt": 36.4})
     store.save_messages([_message(mid=2, project_id=1, body=empty_html, posted_at="2026-10-04T09:00:00+09:00")])
-    base = rollup._message_source_signature(store.db, 1, 1)
+    base = rollup_source_signature._message_source_signature(store.db, 1, 1)
     assert rollup.build_rollup(store.db, 1, cfg={})["measurement_coverage"]["complete"]
     store.db.execute("UPDATE messages SET body_html='合成の本文' WHERE message_id=2")
-    assert rollup._message_source_signature(store.db, 1, 1) != base
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) != base
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert out["measurement_coverage"]["incomplete_sources"] == 1
     assert not out.get("latest_vitals")
     store.db.rollback()
-    assert rollup._message_source_signature(store.db, 1, 1) == base
+    assert rollup_source_signature._message_source_signature(store.db, 1, 1) == base
 
 
 def test_empty_proofs_isolate_patient_and_preserve_invalid_rows(store):
@@ -1017,7 +1020,7 @@ def test_many_empty_messages_use_bounded_html_queries_per_reader(store):
         assert sum("SELECT message_id,content_hash,CASE WHEN typeof(body_html)" in sql
                    for sql in statements) == 2
         statements.clear()
-        rollup._message_source_signature(store.db, 1, 1)
+        rollup_source_signature._message_source_signature(store.db, 1, 1)
         assert sum("SELECT message_id,content_hash,CASE WHEN typeof(body_html)" in sql
                    for sql in statements) == 1
     finally:
@@ -1093,9 +1096,9 @@ def test_irrelevant_accounting_write_does_not_make_clean_patients_unknown(store,
     store.save_messages([_message(mid=3, project_id=2, body="合成の記録")])
     rollup.rebuild(store, 1, cfg={})
     rollup.rebuild(store, 2, cfg={})
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original = rollup._dirty_project_snapshot
+    original = rollup_scan._dirty_project_snapshot
 
     def account_after_read(db, project_id, now):
         result = original(db, project_id, now)
@@ -1103,9 +1106,9 @@ def test_irrelevant_accounting_write_does_not_make_clean_patients_unknown(store,
         other.commit()
         return result
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", account_after_read)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", account_after_read)
     try:
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert not scan.incomplete and scan.unknown == () and scan.dirty == ()
         assert scan.rechecked == 2 and not store.db.in_transaction
     finally:
@@ -1119,7 +1122,7 @@ def clean_scan_pair(store):
     store.save_messages([_message(mid=3, project_id=2, body="合成の記録")])
     rollup.rebuild(store, 1, cfg={})
     rollup.rebuild(store, 2, cfg={})
-    assert rollup.scan_dirty_projects(store, cfg={}).dirty == ()
+    assert rollup_scan.scan_dirty_projects(store, cfg={}).dirty == ()
     return store
 
 
@@ -1127,7 +1130,7 @@ def clean_scan_pair(store):
 def test_final_snapshot_rechecks_real_input_changes(clean_scan_pair, monkeypatch, change):
     store = clean_scan_pair
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original = rollup._dirty_project_snapshot
+    original = rollup_scan._dirty_project_snapshot
     changed = []
 
     def change_after_read(db, pid, now):
@@ -1145,9 +1148,9 @@ def test_final_snapshot_rechecks_real_input_changes(clean_scan_pair, monkeypatch
             other.commit()
         return result
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", change_after_read)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", change_after_read)
     try:
-        scan = rollup.scan_dirty_projects(store, cfg={})
+        scan = rollup_scan.scan_dirty_projects(store, cfg={})
         assert not scan.incomplete and scan.unknown == ()
         assert set(scan.dirty) == ({1, 2} if change == "shared_policy" else {1})
         assert not store.db.in_transaction
@@ -1158,7 +1161,7 @@ def test_final_snapshot_rechecks_real_input_changes(clean_scan_pair, monkeypatch
 def test_patient_added_during_final_snapshot_is_unknown(clean_scan_pair, monkeypatch):
     store = clean_scan_pair
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original_check, original_ids = rollup._dirty_project_snapshot, rollup._rollup_patient_ids
+    original_check, original_ids = rollup_scan._dirty_project_snapshot, rollup_scan._rollup_patient_ids
     checks, listings = [], []
 
     def account(db, pid, now):
@@ -1177,10 +1180,10 @@ def test_patient_added_during_final_snapshot_is_unknown(clean_scan_pair, monkeyp
             other.commit()
         return ids
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", account)
-    monkeypatch.setattr(rollup, "_rollup_patient_ids", add_during_closing)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", account)
+    monkeypatch.setattr(rollup_scan, "_rollup_patient_ids", add_during_closing)
     try:
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert scan.dirty == () and scan.unknown == (3,) and scan.incomplete
         assert dict(scan.unknown_reasons) == {"new_patient": 1}
         assert scan.rechecked == 2 and not store.db.in_transaction
@@ -1191,7 +1194,7 @@ def test_patient_added_during_final_snapshot_is_unknown(clean_scan_pair, monkeyp
 def test_removed_patient_cannot_be_returned_clean(clean_scan_pair, monkeypatch):
     store = clean_scan_pair
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original = rollup._dirty_project_snapshot
+    original = rollup_scan._dirty_project_snapshot
     deleted = []
 
     def remove_after_read(db, pid, now):
@@ -1203,9 +1206,9 @@ def test_removed_patient_cannot_be_returned_clean(clean_scan_pair, monkeypatch):
             deleted.append(True)
         return value
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", remove_after_read)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", remove_after_read)
     try:
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert scan.dirty == () and scan.unknown == (2,) and scan.incomplete
         assert dict(scan.unknown_reasons) == {"patient_removed": 1}
     finally:
@@ -1217,7 +1220,7 @@ def test_unverified_patient_stays_held_during_unrelated_commits(clean_scan_pair,
     store.db.execute("UPDATE messages SET body_text=CAST(x'80' AS TEXT) WHERE project_id=1")
     store.db.commit()
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original = rollup._dirty_project_snapshot
+    original = rollup_scan._dirty_project_snapshot
 
     def account(db, pid, now):
         result = original(db, pid, now)
@@ -1225,13 +1228,13 @@ def test_unverified_patient_stays_held_during_unrelated_commits(clean_scan_pair,
         other.commit()
         return result
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", account)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", account)
     try:
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert scan.dirty == () and scan.unknown == (1,) and scan.incomplete
         assert sum(dict(scan.unknown_reasons).values()) == 1
         with pytest.raises(sqlite3.OperationalError, match="rollup_scan_unknown"):
-            rollup.dirty_projects(store)
+            rollup_scan.dirty_projects(store)
         assert not store.db.in_transaction
     finally:
         other.close()
@@ -1245,11 +1248,11 @@ def test_scan_preserves_caller_read_snapshot(clean_scan_pair):
         store.db.execute("SELECT COUNT(*) FROM patients").fetchone()
         other.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=1")
         other.commit()
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert scan.dirty == () and scan.unknown == () and not scan.incomplete
         assert store.db.in_transaction
         store.db.rollback()
-        assert rollup.scan_dirty_projects(store).dirty == (1,)
+        assert rollup_scan.scan_dirty_projects(store).dirty == (1,)
     finally:
         store.db.rollback()
         other.close()
@@ -1261,11 +1264,11 @@ def test_scan_does_not_commit_caller_write_transaction(clean_scan_pair):
     try:
         store.db.execute("BEGIN IMMEDIATE")
         store.db.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=1")
-        scan = rollup.scan_dirty_projects(store)
+        scan = rollup_scan.scan_dirty_projects(store)
         assert scan.dirty == (1,) and store.db.in_transaction
         assert other.execute("SELECT fetch_state FROM patients WHERE project_id=1").fetchone()[0] == 'complete'
         store.db.rollback()
-        assert rollup.scan_dirty_projects(store).dirty == ()
+        assert rollup_scan.scan_dirty_projects(store).dirty == ()
     finally:
         store.db.rollback()
         other.close()
@@ -1274,7 +1277,7 @@ def test_scan_does_not_commit_caller_write_transaction(clean_scan_pair):
 def test_recheck_does_not_swallow_sql_failure(clean_scan_pair, monkeypatch):
     store = clean_scan_pair
     other = sqlite3.connect(store.db.execute("PRAGMA database_list").fetchone()[2])
-    original = rollup._dirty_project_snapshot
+    original = rollup_scan._dirty_project_snapshot
     calls = []
 
     def interrupted(db, pid, now):
@@ -1287,10 +1290,10 @@ def test_recheck_does_not_swallow_sql_failure(clean_scan_pair, monkeypatch):
             other.commit()
         return value
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", interrupted)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", interrupted)
     try:
         with pytest.raises(sqlite3.OperationalError, match='synthetic read interrupted'):
-            rollup.scan_dirty_projects(store)
+            rollup_scan.scan_dirty_projects(store)
         assert calls == [1, 2, 1] and not store.db.in_transaction
     finally:
         other.close()
@@ -1298,14 +1301,14 @@ def test_recheck_does_not_swallow_sql_failure(clean_scan_pair, monkeypatch):
 
 def test_same_connection_changes_keep_the_conservative_hold(clean_scan_pair, monkeypatch):
     store = clean_scan_pair
-    original = rollup._dirty_project_snapshot
+    original = rollup_scan._dirty_project_snapshot
 
     def mutate_self(db, pid, now):
         value = original(db, pid, now)
         db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('cloud_usage_result','{}',0)")
         return value
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", mutate_self)
-    scan = rollup.scan_dirty_projects(store)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", mutate_self)
+    scan = rollup_scan.scan_dirty_projects(store)
     assert scan.incomplete and scan.unknown == (1, 2) and scan.dirty == ()
     assert dict(scan.unknown_reasons) == {'same_connection_changed': 2}

@@ -6,6 +6,7 @@ import pytest
 from extract_testkit import _message, _hash
 from common_testkit import ledger_fixture
 import rollup
+import rollup_scan
 
 
 db = ledger_fixture(name="db", patients=(1,))
@@ -17,7 +18,7 @@ def _setup(db, now):
     db.artifact_add("extract_v1", json.dumps({"symptoms": []}),
                     project_id=1, message_id=1, meta={"hash": _hash(db, 1)})
     aid = rollup.rebuild(db, 1)
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
     now[0] += 60
     return aid
 
@@ -34,11 +35,11 @@ def test_llm_error_row_then_rebuild_is_clean(db, monkeypatch):
     content = _content(db)
     db.artifact_add("extract_llm", json.dumps({"error": "timeout"}),
                     project_id=1)
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     now[0] += 60
     assert rollup.rebuild(db, 1) == aid
     assert _content(db) == content
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
 
 
 def test_unchanged_resave_then_rebuild_is_clean(db, monkeypatch):
@@ -47,10 +48,10 @@ def test_unchanged_resave_then_rebuild_is_clean(db, monkeypatch):
     aid = _setup(db, now)
     db.save_messages([_message(mid=1, body="合成の投稿",   # unchanged
                                posted_at="2026-09-20T10:00:00+09:00")])
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
     now[0] += 60
     assert rollup.rebuild(db, 1) == aid
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
 
 
 @pytest.mark.parametrize('field,value', [
@@ -66,7 +67,7 @@ def test_metadata_changes_are_immediately_dirty(db, monkeypatch, field, value):
     setattr(message, field, value)
     db.save_messages([message])
     assert _hash(db, 1) == before
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
 
 def test_deletion_possibility_changes_are_immediate(db, monkeypatch):
@@ -82,12 +83,12 @@ def test_deletion_possibility_changes_are_immediate(db, monkeypatch):
     assert json.loads(_content(db))['unrefreshed_message_ids'] == []
     now[0] += 10
     db.save_messages([_message(mid=1, body='合成の投稿', posted_at='2026-09-20T10:00:00+09:00')])
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     rollup.rebuild(db, 1)
     assert json.loads(_content(db))['unrefreshed_message_ids'] == [2]
     now[0] += 10
     db.save_messages([older])
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     rollup.rebuild(db, 1)
     assert json.loads(_content(db))['unrefreshed_message_ids'] == []
 
@@ -100,7 +101,7 @@ def test_registered_data_state_change_is_immediately_dirty(db, monkeypatch):
     monkeypatch.setattr(registered_data, 'registered_data', lambda *a: registered)
     _setup(db, now)
     registered['records'][0]['state'] = 'stale'
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
 
 def test_patient_scope_change_is_immediately_dirty(db, monkeypatch):
@@ -109,7 +110,7 @@ def test_patient_scope_change_is_immediately_dirty(db, monkeypatch):
     _setup(db, now)
     with db.db:
         db.db.execute('UPDATE patients SET patient_name=? WHERE project_id=1', ('合成対象',))
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
 
 @pytest.mark.parametrize('change', ['new', 'edit', 'delete'])
@@ -121,7 +122,7 @@ def test_message_changes_are_immediately_dirty(db, monkeypatch, change):
                        body='' if change == 'delete' else '変更後の合成投稿',
                        state='deleted' if change == 'delete' else 'full')
     db.save_messages([message])
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
 
 def test_karte_observation_refresh_is_immediately_dirty(db, monkeypatch):
@@ -134,7 +135,7 @@ def test_karte_observation_refresh_is_immediately_dirty(db, monkeypatch):
     rollup.rebuild(db, 1)
     now[0] += 10
     db.karte_summary_store(1, 11, None)
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
 
 def test_reobservation_does_not_call_the_heavy_builder(db, monkeypatch):
@@ -151,7 +152,7 @@ def test_reobservation_does_not_call_the_heavy_builder(db, monkeypatch):
 
     monkeypatch.setattr(rollup, 'build_rollup', build)
     db.save_messages([_message(mid=1, body='合成の投稿', posted_at='2026-09-20T10:00:00+09:00')])
-    rollup.rebuild_many(db, rollup.dirty_projects(db))
+    rollup.rebuild_many(db, rollup_scan.dirty_projects(db))
     assert calls == []
     assert _content(db) == before
 

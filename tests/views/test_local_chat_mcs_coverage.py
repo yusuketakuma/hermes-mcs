@@ -770,7 +770,7 @@ def test_rollup_reads_registered_data_without_the_unfetched_items(tmp_path, monk
     # The rollup freshness signature hashes registered_data's default output: listing unfetched items for a
     # reader must not change it, or every such patient's rollup would read as stale.
     import registered_data as shared
-    import rollup
+    import rollup_source_signature
     path = tmp_path / "ledger.db"
     store = ledger.Ledger(str(path))
     a, b = {"id": 11, "name": "合成検査A"}, {"id": 12, "name": "合成検査B"}
@@ -792,10 +792,10 @@ def test_rollup_reads_registered_data_without_the_unfetched_items(tmp_path, monk
         real = shared.registered_data
         monkeypatch.setattr(shared, "registered_data", lambda *args, **kwargs: calls.append(kwargs) or real(
             *args, **kwargs))
-        first = rollup._message_source_signature_snapshot(store.db, 1, NOW)
+        first = rollup_source_signature._message_source_signature_snapshot(store.db, 1, NOW)
         assert calls == [{}]                         # the signature reads the stored targets only
         monkeypatch.setattr(shared, "registered_data", lambda *args, **kwargs: base)
-        assert rollup._message_source_signature_snapshot(store.db, 1, NOW) == first
+        assert rollup_source_signature._message_source_signature_snapshot(store.db, 1, NOW) == first
     finally:
         store.close()
 

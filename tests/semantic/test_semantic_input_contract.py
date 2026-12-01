@@ -1,5 +1,5 @@
 """Synthetic input-generation and audit completeness contracts (AT-003/035)."""
-import clinical_values
+import clinical_dates
 import semantic_audit
 import semantic_extraction
 import semantic_llm
@@ -98,6 +98,6 @@ def test_evidence_span_cannot_extend_past_original(tmp_path):
 
 
 def test_impossible_calendar_date_stays_unresolved():
-    assert clinical_values.absolute_date("2026-02-31") is None
-    assert clinical_values.absolute_date("2024-02-29") == "2024-02-29"
-    assert clinical_values.absolute_date("次回1月") is None
+    assert clinical_dates.absolute_date("2026-02-31") is None
+    assert clinical_dates.absolute_date("2024-02-29") == "2024-02-29"
+    assert clinical_dates.absolute_date("次回1月") is None

@@ -12,6 +12,7 @@ import mcs_config
 import mcs_signals
 import notify_patient_summary
 import rollup
+import rollup_scan
 import run_check
 import run_derive
 from ingest_testkit import _ledger
@@ -35,7 +36,7 @@ def test_dictionary_candidates_are_derived_before_rollup_and_retired_when_disabl
     monkeypatch.setattr(run_check.time, "monotonic", lambda: 1)
     monkeypatch.setattr(extract, "run_pending", lambda *args, **kwargs: {"done": 0, "pids": []})
     monkeypatch.setattr(mcs_signals, "evaluate", lambda *args, **kwargs: {})
-    monkeypatch.setattr(rollup, "scan_dirty_projects", lambda db, **kw: rollup.RollupScan((), (), False))
+    monkeypatch.setattr(rollup_scan, "scan_dirty_projects", lambda db, **kw: rollup_scan.RollupScan((), (), False))
     observed = []
     def rebuild(db, pids, **kwargs):
         observed.append((set(pids), drug_map.current_refs(db.db, 1)))

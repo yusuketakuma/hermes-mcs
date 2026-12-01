@@ -57,7 +57,7 @@ def _reject_old_approval(approved):
 @pytest.mark.parametrize("owner,member", [
     ("inference_version", "read_version"),
     ("clinical_events", "validate_record"),
-    ("rollup", "inference_coverage"),
+    ("rollup_coverage", "inference_coverage"),
     ("measurement_sources", "_labs"),
     ("measurement_timeline", "project_measurements"),
     ("intervention_schedule", "project"),

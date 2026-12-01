@@ -2,6 +2,7 @@
 import re
 
 import clinical_scope
+import clinical_medication_text
 import clinical_values
 from extract_med_grounding import _med_name_spans, flat_text
 from extract_request_grounding import _direct_request_covers, _listed_request_covers
@@ -117,7 +118,7 @@ class EvidenceChecks:
             claimed = flat_text(name) if name else ""
             if claimed and claimed != target_flat and claimed in folded:
                 return True
-        return any(flat_text(match[0]) != target_flat for match in clinical_values.written_medication_mentions(clause))
+        return any(flat_text(match[0]) != target_flat for match in clinical_medication_text.written_medication_mentions(clause))
 
     def _med_attribute_region(self, item, assertion, med_names) -> str:
         """Source text bounding one drug's own attribute wording.

@@ -2,14 +2,14 @@
 Fully synthetic bodies; no DB, network or model."""
 import pytest
 
-import extract
+import rules_message
 import structured_view
 
 POSTED = "2026-11-13T10:00:00+09:00"
 
 
 def _rule(body):
-    return extract.extract_message(body, POSTED)
+    return rules_message.extract_message(body, POSTED)
 
 
 def _card_symptoms(body, llm=None):
@@ -95,9 +95,9 @@ def test_visit_date_is_not_pulled_back_a_whole_year(body):
 def test_year_shift_is_only_a_dec_jan_wrap():
     from datetime import datetime
     posted = datetime.fromisoformat("2027-01-05T10:00:00+09:00")
-    assert extract._ymd(12, 28, 2027, posted, "past") == "2026-12-28"
-    assert extract._ymd(1, 4, 2026, datetime.fromisoformat("2026-12-30T10:00:00+09:00"), "future") == "2027-01-04"
-    assert extract._ymd(11, 10, 2026, datetime.fromisoformat(POSTED), "future") is None
+    assert rules_message._ymd(12, 28, 2027, posted, "past") == "2026-12-28"
+    assert rules_message._ymd(1, 4, 2026, datetime.fromisoformat("2026-12-30T10:00:00+09:00"), "future") == "2027-01-04"
+    assert rules_message._ymd(11, 10, 2026, datetime.fromisoformat(POSTED), "future") is None
 
 
 @pytest.mark.parametrize("posted, month, day, mode, expected", [
@@ -109,7 +109,7 @@ def test_year_shift_is_only_a_dec_jan_wrap():
 def test_a_year_crossing_date_resolves_but_a_recent_wrong_side_date_does_not(posted, month, day, mode, expected):
     from datetime import datetime
     when = datetime.fromisoformat(posted)
-    assert extract._ymd(month, day, when.year, when, mode) == expected
+    assert rules_message._ymd(month, day, when.year, when, mode) == expected
 
 
 @pytest.mark.parametrize("body, expected", [
@@ -146,4 +146,4 @@ def test_a_prn_instruction_is_still_not_a_symptom(body):
 def test_the_62_and_63_day_boundary_of_a_passed_plan_date(day, expected):
     from datetime import datetime
     when = datetime.fromisoformat("2026-11-20T10:00:00+09:00")
-    assert extract._ymd(9, day, 2026, when, "future") == expected
+    assert rules_message._ymd(9, day, 2026, when, "future") == expected

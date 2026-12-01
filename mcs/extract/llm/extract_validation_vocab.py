@@ -1,7 +1,7 @@
 """抽出項目の許容値・自由文の上限・出来事の手がかりなど、検証が共有する語彙を定める。"""
 import re
 
-import extract
+import rules_message
 
 _VITAL_KEYS = {"bt", "hr", "rr", "sbp", "dbp", "spo2", "bs"}
 
@@ -50,7 +50,7 @@ EVENT_CUES = {
     "discharge": re.compile(r"退院|出院|退所|退館"),
     "transfer": re.compile(r"転院|転棟|転所|搬送|施設間|移動|移り"),
     "exam": re.compile(
-        r"外来|" + extract.ENCOUNTER_CUE + r"|受診|検査|採血|レントゲン|エコー|心電図|"
+        r"外来|" + rules_message.ENCOUNTER_CUE + r"|受診|検査|採血|レントゲン|エコー|心電図|"
         r"CT|MRI|血液検査|尿検査|処置"),
     "visit": re.compile(r"訪問|往診|来訪|訪れ|伺|参り|到着|向かい|家に来"),
     # A bare 照会/疑義 is mostly not about a prescription (T9: 3/3 false cues);

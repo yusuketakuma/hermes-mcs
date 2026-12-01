@@ -17,6 +17,7 @@ import mcs_signals
 import notify_recovery_guidance
 import notify_delivery_health
 import rollup
+import rollup_scan
 import run_check
 import run_derive
 import snapshots
@@ -60,7 +61,7 @@ def test_slow_rules_and_llm_leave_medication_rollup_and_signal_slices(tmp_path, 
 
     def scan(*a, **kwargs):
         assert clock[0] < kwargs["deadline"] < kwargs["commit_deadline"] < 270
-        return rollup.RollupScan((), (), False)
+        return rollup_scan.RollupScan((), (), False)
 
     def rebuild(*a, **kwargs):
         seen.append("rollup")
@@ -76,7 +77,7 @@ def test_slow_rules_and_llm_leave_medication_rollup_and_signal_slices(tmp_path, 
     monkeypatch.setattr(drug_map, "derive", medications)
     monkeypatch.setattr(extract_llm, "run_pending", llm)
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
-    monkeypatch.setattr(rollup, "scan_fair_dirty_projects", scan)
+    monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", scan)
     monkeypatch.setattr(rollup, "rebuild_many", rebuild)
     monkeypatch.setattr(mcs_signals, "evaluate", signals)
     ledger = _ledger(tmp_path)
@@ -153,7 +154,7 @@ def test_complete_realtime_call_keeps_clinical_tail(tmp_path, monkeypatch, remai
     monkeypatch.setattr(extract_llm, "legacy_admissions", lambda *a: None)
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', extract_llm.legacy_admissions)
     monkeypatch.setattr(extract_llm_resident, 'legacy_admissions', extract_llm.legacy_admissions)
-    monkeypatch.setattr(rollup, "scan_fair_dirty_projects", lambda *a, **kw: rollup.RollupScan((), (), False))
+    monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", lambda *a, **kw: rollup_scan.RollupScan((), (), False))
     monkeypatch.setattr(rollup, "rebuild_many", lambda *a, **kw: 0)
     monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **kw: {})
     budgets = []

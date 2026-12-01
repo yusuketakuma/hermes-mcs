@@ -18,6 +18,7 @@ import sqlite3
 from contextlib import closing
 import pytest
 import extract
+import rules_message
 import extract_llm as llm
 import cloud_inference
 import inference_version as inference
@@ -156,7 +157,7 @@ def test_rule_source_change_during_extraction_does_not_commit(source, monkeypatc
 def test_rule_run_rechecks_selected_occurrence_before_writing(source, monkeypatch, change):
     led, row = source
     original = _message(body=row['body_text'], posted_at=row['posted_at'])
-    real_extract = extract.extract_message
+    real_extract = rules_message.extract_message
 
     def infer(*args):
         if change == 'posted_at':

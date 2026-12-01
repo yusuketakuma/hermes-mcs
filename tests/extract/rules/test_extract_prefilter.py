@@ -241,8 +241,8 @@ def test_prefilter_still_settles_when_circuit_open(tmp_path, monkeypatch):
     "家に来てくださいました",
 ])
 def test_event_cue_bodies_never_low_signal(body):
-    import extract
-    hints = extract.extract_message(body, "2026-09-20T10:00:00+09:00")
+    import rules_message
+    hints = rules_message.extract_message(body, "2026-09-20T10:00:00+09:00")
     assert not extract_llm._low_signal(body, hints)
 
 

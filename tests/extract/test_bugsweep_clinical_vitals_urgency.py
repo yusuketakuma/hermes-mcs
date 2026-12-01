@@ -5,7 +5,8 @@ import pytest
 import clinical_display
 import clinical_urgency
 import clinical_values
-import extract
+import clinical_labs
+import rules_message
 import extract_validation
 import structured_view
 
@@ -14,7 +15,7 @@ TH = extract_validation._VITAL_THRESHOLDS_DEFAULT
 
 
 def _rule(body):
-    return extract.extract_message(body, POSTED)
+    return rules_message.extract_message(body, POSTED)
 
 
 @pytest.mark.parametrize("body, llm, line", [
@@ -90,7 +91,7 @@ def test_a_threshold_emergency_order_is_not_a_rule_emergency():
 
 def test_a_lab_threshold_order_is_not_quote_supported():
     body = "Cr 1.2mg/dL以上で減量"
-    assert clinical_values.lab_candidate("Cr", "1.2", "mg/dL", body)["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate("Cr", "1.2", "mg/dL", body)["confirmation"] == "unverified"
 
 
 @pytest.mark.parametrize("body", ["SpO2 85%以下で推移しています", "SpO2 90%を切った", "SpO2 85%"])

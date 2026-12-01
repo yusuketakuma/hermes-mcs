@@ -539,8 +539,8 @@ def test_rule_hints_ride_the_prompt_as_candidates(monkeypatch):
 def test_v1_vitals_ha_connector_and_pulse():
     """'脈は48' — the topic marker は sits between the label and the
     value; the pulse reading must land on hr (and never bs)."""
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "Spo2の低下はなく98％キープ。脈は48回／分です。",
         "2026-02-28T16:08:39+09:00")
     assert d["vitals"]["hr"] == 48
@@ -550,8 +550,8 @@ def test_v1_vitals_ha_connector_and_pulse():
 def test_v1_vitals_no_vein_false_positive():
     """静脈/動脈 are vessels, not pulse labels — '静脈は20G確保' must
     not surface as a heart rate."""
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "静脈は20Gで確保しました", "2026-02-28T16:08:39+09:00")
     assert (d.get("vitals") or {}).get("hr") is None
 

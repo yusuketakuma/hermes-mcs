@@ -18,13 +18,13 @@ _V1_CATEGORY_FIELDS = {
 
 def _symptom_names(source, names):
     """Keep symptom reports; an explicit PRN instruction alone is not a symptom report."""
-    import extract
+    import rules_message
     result = []
     for name in names:
         if not isinstance(name, str) or not name:
             continue
         for match in re.finditer(re.escape(name), source):
-            if extract.symptom_is_drug_class(source, match.end()):
+            if rules_message.symptom_is_drug_class(source, match.end()):
                 continue
             tail = re.split(r"[。！？!?;；\n]", source[match.end():], maxsplit=1)[0]
             contingency = re.match(
@@ -47,8 +47,8 @@ def _v1_hint_items(source: str, posted_at: str) -> list:
     They enter the same normalisation path as model output with
     provenance ``extract_v1`` — union, never replacement.
     """
-    import extract
-    hints = extract.extract_message(source, posted_at or "")
+    import rules_message
+    hints = rules_message.extract_message(source, posted_at or "")
     if not isinstance(hints, dict):
         return []
     items = []
@@ -65,7 +65,7 @@ def _v1_hint_items(source: str, posted_at: str) -> list:
                 " ".join(p for p in (str(med.get("name") or ""),
                                      str(med.get("dose") or "")) if p),
                 med.get("name"))
-    for name in _symptom_names(source, list(extract.symptom_matches(source))):
+    for name in _symptom_names(source, list(rules_message.symptom_matches(source))):
         add("symptom_state", str(name), name)
     vit = hints.get("vitals")
     if isinstance(vit, dict):
@@ -82,12 +82,12 @@ def _v1_hint_items(source: str, posted_at: str) -> list:
 
 def _v1_category_signals(source: str, posted_at: str) -> set:
     """Mandatory categories with a deterministic extract_v1 signal."""
-    import extract
-    hints = extract.extract_message(source, posted_at or "")
+    import rules_message
+    hints = rules_message.extract_message(source, posted_at or "")
     if not isinstance(hints, dict):
         return set()
     signals = {category for category, fields in _V1_CATEGORY_FIELDS.items()
             if any(hints.get(field) for field in fields)}
-    if _symptom_names(source, list(extract.symptom_matches(source))):
+    if _symptom_names(source, list(rules_message.symptom_matches(source))):
         signals.add("symptom_state")
     return signals

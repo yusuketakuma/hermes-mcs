@@ -1,6 +1,7 @@
 """Synthetic source-time rollup cases, with independent expected clinical states."""
 
 import rollup_builder
+import rollup_source_pages
 from contextlib import closing
 import json
 
@@ -245,7 +246,7 @@ def test_unbound_artifact_reference_is_explicit_unknown_not_current(tmp_path, mo
     with closing(_ledger(tmp_path)) as ledger:
         body = "本人は現在合成薬A5mgを服用中です。"
         _save(ledger, 1, body, {"meds": [_med(body)]})
-        monkeypatch.setattr(rollup_builder, "_clinical_artifact_refs", lambda *a: {})
+        monkeypatch.setattr(rollup_source_pages, "_clinical_artifact_refs", lambda *a: {})
         view = rollup.build_rollup(ledger.db, 1)
         assert not view.get("medications")
         assert _doses(view, "unverified_medications") == {"5mg"}

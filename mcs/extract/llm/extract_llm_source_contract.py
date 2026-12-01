@@ -234,6 +234,27 @@ _LOADED_SOURCE_PATHS.update({
     'patient_context_quality_controller': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_quality_controller.py'),
     'patient_context_quality_identity': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_quality_identity.py'),
     'rollup_builder': str(Path(__file__).resolve().parents[2] / 'patients' / 'rollup_builder.py'),
+    'semantic_job_run': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_run.py'),
+    'semantic_job_assessment': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_assessment.py'),
+    'semantic_job_summary': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_summary.py'),
+    'semantic_job_audit': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_audit.py'),
+    'semantic_job_promotion': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_promotion.py'),
+    'semantic_circuit': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_circuit.py'),
+    'semantic_jev_window': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_jev_window.py'),
+    'semantic_audit_rules': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_audit_rules.py'),
+    'semantic_projection_provenance': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_projection_provenance.py'),
+    'semantic_request_following': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_request_following.py'),
+    'rollup_source_pages': str(Path(__file__).resolve().parents[2] / 'patients' / 'rollup_source_pages.py'),
+    'rollup_vitals': str(Path(__file__).resolve().parents[2] / 'patients' / 'rollup_vitals.py'),
+    'rollup_request_replies': str(Path(__file__).resolve().parents[2] / 'patients' / 'rollup_request_replies.py'),
+    'extraction_predicates': str(Path(__file__).resolve().parents[2] / 'core' / 'extraction_predicates.py'),
+    'medication_queries': str(Path(__file__).resolve().parents[2] / 'core' / 'medication_queries.py'),
+    'karte_summary_queries': str(Path(__file__).resolve().parents[2] / 'core' / 'karte_summary_queries.py'),
+    'clinical_medication_text': str(Path(__file__).resolve().parents[1] / 'clinical' / 'clinical_medication_text.py'),
+    'clinical_dates': str(Path(__file__).resolve().parents[1] / 'clinical' / 'clinical_dates.py'),
+    'clinical_labs': str(Path(__file__).resolve().parents[1] / 'clinical' / 'clinical_labs.py'),
+    'clinical_care_detail': str(Path(__file__).resolve().parents[1] / 'clinical' / 'clinical_care_detail.py'),
+    'rules_message': str(Path(__file__).resolve().parents[1] / 'rules' / 'rules_message.py'),
 })
 
 
@@ -256,6 +277,7 @@ _HOLD_SOURCES = frozenset({
     "patient_state_context", "patient_context", "clinical_values", "clinical_urgency",
     "clinical_scope", "clinical_events", "clinical_allergies", "clinical_chunking", "intervention_schedule",
     "semantic_quantities", "semantic_facts",
+    "clinical_medication_text", "clinical_dates", "clinical_labs", "clinical_care_detail", "rules_message",
     "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"})
 
 

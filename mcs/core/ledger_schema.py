@@ -44,7 +44,7 @@ _FTS_AU_SQL = f"""
     WHERE NOT EXISTS(SELECT 1 FROM messages_fts
                      WHERE rowid=new.message_id);
   END"""
-# rollup._dirty_project_snapshot names this index with INDEXED BY.
+# rollup_scan._dirty_project_snapshot names this index with INDEXED BY.
 # Keep the line break: sqlite_master stores this text and schema shapes compare it.
 ARTIFACTS_LOOKUP_INDEX_SQL = ("CREATE INDEX IF NOT EXISTS idx_artifacts_lookup\n"
                               "            ON artifacts(kind, project_id, message_id);")

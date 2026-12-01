@@ -2,6 +2,7 @@
 import json
 
 import extract
+import rules_message
 import rollup
 from extract_testkit import _hash, _ledger, _message
 from patient_context import context_items, extract_context
@@ -13,7 +14,7 @@ def test_multiline_sections_preserve_history_negation_and_long_detail():
             "アレルギー：なし\n現病歴\n" + detail + "\n"
             "■未対応の見出し\n混ぜない情報\n"
             "服薬管理：家族が管理。\n方針：本人は通所を希望、家族は未確認。")
-    doc = extract.extract_message(body, "2026-10-06T10:00:00+09:00")
+    doc = rules_message.extract_message(body, "2026-10-06T10:00:00+09:00")
     items = doc["patient_context"]
     assert [x["category"] for x in items] == [
         "history", "allergies", "course", "medication_management", "preferences"]

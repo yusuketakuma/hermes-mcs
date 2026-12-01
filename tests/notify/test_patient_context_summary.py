@@ -1,5 +1,6 @@
 """Private summary excerpts stay source-current and omit identifier categories."""
 import extract
+import patient_context
 import notify_patient_summary
 import rollup
 from extract_testkit import _ledger, _message
@@ -58,7 +59,7 @@ def test_unclassified_memo_is_not_reported_as_no_record(tmp_path):
         led.db.execute("UPDATE patients SET karte_id=100 WHERE project_id=1")  # summaries bind to the linked karte
         comment = "合成疾患で療養中。歩行には介助を要します。"
         led.karte_summary_store(1, 100, {"comment": comment, "updated_at": "2026-10-08"})
-        assert extract.extract_context(comment) == []
+        assert patient_context.extract_context(comment) == []
         _, text = notify_patient_summary.patient_summary_text(led.db, 1, cfg={})
         assert "まとめに反映された情報なし" in text
         assert "・記載なし" not in text

@@ -1,27 +1,28 @@
 """Build a source-bound patient rollup from a single borrowed snapshot."""
 import contextlib
 from datetime import date, datetime, timedelta
-import hashlib
-import json
 import re
 import sqlite3
 import sys
 import time
 import clinical_scope
-from clinical_values import (VITAL_PATTERNS, fold_surface, lab_analyte, lab_candidate,
-                             patient_item_scope, patient_current_vitals, vital_match_values, written_day)
+from clinical_values import patient_item_scope, patient_current_vitals
+from clinical_medication_text import fold_surface
+from clinical_labs import lab_analyte, lab_candidate
 import patient_context
 import patient_context_projection as context_state
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
-import initial_import_state
-import history_walk
 from patient_context import context_items, extract_context, merged_context
-from mcs_queries import (decode_current_extractions, EXTRACTION_KINDS_SQL, JST, karte_summary_current, karte_summary_block,
-                         item_unverified, current_extract_pred, current_fact_pred, extraction_consumer_content)
-from mcs_util import html_to_text, locate_quote_span, loads_dict
+from mcs_queries import JST, karte_summary_current, karte_summary_block, item_unverified
+from mcs_util import locate_quote_span
 from self_identity import normalize_sender_id
-from drug_map import (KIND as REF_KIND, current_refs)
+from drug_map import current_refs
+from rollup_source_pages import (_acquisition_state, _attachment_count, _check_deadline, _empty_body_proofs,
+                                 _rollup_source_pages)
+from rollup_vitals import (_dated_vitals, _has_patient_vital, _noncurrent_vital_reference, _note_post_day,
+                           _posted_measurement_day)
+from rollup_request_replies import _match_request_replies
 
 
 KIND = "patient_rollup"
@@ -37,121 +38,10 @@ _LEGACY_KEYS = {"current_med_period": "med_period_candidate",
                 "possibly_deleted": "unrefreshed_message_ids"}
 
 
-_REPLY_STAGE = {k: i for i, k in enumerate(
-    ("ack", "intent", "progress", "answer", "done", "cancel"))}
-
-
 PHARMACY_STATE_LIMIT = 100
 
 
 MEASUREMENT_REPORT_LIMIT = 100
-
-
-_MAX_EMPTY_HTML_CHARS = 80000
-
-
-@contextlib.contextmanager
-def _freshness_snapshot(db):
-    """Borrow a consistent read snapshot without committing a caller transaction."""
-    db.execute("SAVEPOINT rollup_freshness_read")
-    try:
-        yield
-    except BaseException:
-        try:
-            db.execute("RELEASE rollup_freshness_read")
-        except sqlite3.Error:
-            pass  # Preserve the original read error if SQLite closed the savepoint.
-        raise
-    else:
-        db.execute("RELEASE rollup_freshness_read")
-
-
-def _acquisition_state(db, project_id):
-    """Compute exactly the acquisition evidence used by measurement coverage."""
-    columns = {row[1] for row in db.execute("PRAGMA table_info(patients)")}
-    required = {"fetch_state", "fetch_reason", "history_floor", "initial_import"}
-    patient = (db.execute("SELECT fetch_state,fetch_reason,history_floor FROM patients WHERE project_id=?",
-                          (project_id,)).fetchone() if required <= columns else None)
-    status = (patient[0] if patient and patient[0] in
-              ("complete", "incomplete", "failed", "pending", "forbidden") else "unknown")
-    history = "unknown"
-    pending = None
-    complete = bool(patient and patient[0] == "complete" and patient[1] in (None, "")
-                    and patient[2] == -1)
-    if complete:
-        try:
-            capture = initial_import_state.progress(db, project_id)
-            complete = bool(capture is None or capture.get("capture_phase") == "complete"
-                            and history_walk.capture_proof(capture.get("capture_proof"), project_id,
-                                                           capture["cohort_id"]))
-            if complete:
-                history = "legacy_floor" if capture is None else "complete_cohort"
-                pending = db.execute("SELECT COUNT(*) FROM fetch_jobs WHERE project_id=? "
-                                     "AND kind IN ('history','thread','reply') AND state IS NOT 'done'",
-                                     (project_id,)).fetchone()[0]
-                complete = pending == 0
-            elif capture and capture.get("capture_phase") in ("capturing", "held"):
-                history = capture["capture_phase"]
-        except sqlite3.OperationalError as error:
-            if dependency_loss.fatal_read_error(error):
-                raise
-            complete = False
-        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
-            complete = False
-    return complete, status, history, pending
-
-
-def _attachment_count(db, project_id):
-    """Return None when the attachment schema cannot establish coverage."""
-    columns = {row[1] for row in db.execute("PRAGMA table_info(attachments)")}
-    if "message_id" not in columns:
-        return None
-    return db.execute("SELECT COUNT(*) FROM attachments a JOIN messages m ON m.message_id=a.message_id "
-                      "WHERE m.project_id=?", (project_id,)).fetchone()[0]
-
-
-def _empty_body_proofs(db, project_id, *, html_available, message_ids=None, discard=False, deadline=None):
-    """Stream bounded empty-body HTML and retain only per-message proof results."""
-    proofs = {}
-    with contextlib.closing(_empty_body_proof_rows(
-            db, project_id, html_available=html_available, message_ids=message_ids, deadline=deadline)) as rows:
-        for mid, valid in rows:
-            if not discard:
-                proofs[mid] = valid
-    return proofs
-
-
-def _empty_body_proof_rows(db, project_id, *, html_available, message_ids=None, ordered=False, deadline=None):
-    """Yield bounded source proofs, optionally in the rollup message order."""
-    if not html_available:
-        return
-    scope = " AND message_id IN (SELECT value FROM json_each(?))" if message_ids is not None else ""
-    params = (_MAX_EMPTY_HTML_CHARS, project_id, json.dumps(message_ids)) if message_ids is not None else (
-        _MAX_EMPTY_HTML_CHARS, project_id)
-    cursor = db.execute("SELECT message_id,content_hash,CASE WHEN typeof(body_html)='text' "
-                        "AND length(body_html)<=? AND instr(body_html,char(0))=0 THEN body_html END "
-                        "FROM messages WHERE project_id=? AND body_state='full' AND body_text=''" + scope
-                        + (" ORDER BY posted_at_ts DESC,message_id DESC" if ordered else ""),
-                        params)
-    try:
-        for mid, content_hash, source_html in cursor:
-            _check_deadline(deadline)
-            valid = False
-            if isinstance(source_html, str) and isinstance(content_hash, str):
-                try:
-                    valid = (hashlib.sha256(source_html.encode()).hexdigest() == content_hash
-                             and html_to_text(source_html) == "")
-                except (UnicodeError, ValueError):
-                    pass
-            yield mid, valid
-    except BaseException:
-        try:
-            cursor.close()
-        except sqlite3.Error:
-            pass  # Preserve the original SQLite failure.
-        raise
-    else:
-        cursor.close()
 
 
 def _dicts(value) -> list[dict]:
@@ -199,440 +89,6 @@ def _stored_lab_ok(r) -> bool:
             and all(r.get(k) is None or isinstance(r.get(k), str) for k in ("unit", "evidence", "measured_on")))
 
 
-_DATED_MEASUREMENT = re.compile(
-    r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
-    r"(?:に|の)?\s*(?:測定|検査|採血)(?:で|の結果|結果|時|に|は|：|:|\s)"
-)
-
-
-_VITAL_UNCERTAIN_TAIL = re.compile(
-    r"^\s*(?:(?:は|が|も)?(?:現在|本日)?\s*)?"
-    r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
-    r"(?:は|が)?(?:未確認|不明|未測定|未実施)|"
-    r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"
-    r"(?:です|でした)?(?:という|との)?(?:記載|数値|値)?(?:は|が)?(?:誤り|訂正|撤回)|"
-    r"(?:の)?測定(?:は|を)?(?:していない|していません|せず|しない|予定))"
-)
-
-
-_VITAL_UNCERTAIN_PREFIX = re.compile(r"(?:未測定|未確認|推定|推測)(?:の|された)?\s*$")
-
-
-_PULSE_LABEL = r"(?<![A-Za-z])P(?![A-Za-z])[:：は]?\s*(\d{2,3})(?![\d.．])"
-
-
-_no_artifact_fence = object()
-
-
-_unresolved_model = object()
-
-
-def _measurement_source_bound(db, m, kind, cfg, *, artifact_ref=_no_artifact_fence,
-                              expected_model=_unresolved_model):
-    """Require current model and complete extraction in the borrowed snapshot."""
-    if kind != "extract_llm" or not isinstance(cfg, dict):
-        return False  # No policy proof for canonical projections or absent config.
-    row = db.execute(
-        "SELECT a.artifact_id,a.meta,a.model FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-        "WHERE a.kind=? AND m.project_id=? AND m.message_id=? "
-        + (current_fact_pred("a", "m") if kind in ("semantic_facts_v4", "canonical_projection")
-           else current_extract_pred("a", "m"))
-        + " ORDER BY a.artifact_id DESC LIMIT 1", (kind, m["project_id"], m["message_id"])).fetchone()
-    if artifact_ref is not _no_artifact_fence and (row is None or row['artifact_id'] != artifact_ref):
-        return False
-    meta = loads_dict(row['meta']) if row else None
-    if not isinstance(meta, dict) or not isinstance(meta.get("source_binding"), str):
-        return False
-    try:
-        import extract_llm
-        if expected_model is _unresolved_model:
-            expected_model = extract_llm.resolved_model(cfg)
-        model = meta.get("actual_model")
-        source = db.execute("SELECT * FROM messages WHERE project_id=? AND message_id=?",
-                            (m["project_id"], m["message_id"])).fetchone()
-        # The local model may change without invalidating a stored extraction.
-        return (isinstance(model, str) and bool(model) and model == row["model"]
-                and isinstance(expected_model, str) and bool(expected_model)
-                and meta["source_binding"] == dependency_loss.source_binding(db, m["project_id"], m["message_id"])
-                and source is not None
-                and extract_llm.progress_for_message(db, source, model=model).get("state") == "complete")
-    except sqlite3.OperationalError as error:
-        if dependency_loss.fatal_read_error(error):
-            raise
-        return False
-
-
-def _measurement_sources_bound(db, messages, kinds, refs, cfg, *, expected_model=_unresolved_model):
-    """Check ordered source rows in bounded pages on the caller's snapshot."""
-    result = [False] * len(messages)
-    if not isinstance(cfg, dict):
-        return result
-    if expected_model is _unresolved_model:
-        import extract_llm
-        expected_model = extract_llm.resolved_model(cfg)
-    if type(expected_model) is not str or not expected_model:
-        return result
-    for offset in range(0, len(messages), 64):
-        page = messages[offset:offset + 64]
-        page_kinds = kinds[offset:offset + 64]
-        try:
-            page_result = _measurement_source_page(db, page, page_kinds, refs, expected_model)
-        except Exception as error:
-            if not dependency_loss.retryable_batch_read_error(error):
-                raise
-            # A batch error may belong to a later row. Replay the page in
-            # original order so an earlier single-row error is not hidden.
-            page_result = [_measurement_source_bound(db, row, kind, cfg,
-                                                    artifact_ref=refs.get((row['message_id'], 'extract_llm')),
-                                                    expected_model=expected_model)
-                           if row['body_state'] == 'full' and row['body_text'] else False
-                           for row, kind in zip(page, page_kinds)]
-        result[offset:offset + len(page)] = page_result
-    return result
-
-
-def _rollup_inputs(db, messages, arts, refs, cfg, *, expected_model=_unresolved_model):
-    """Decode one bounded page once and retain the same source ordering."""
-    if expected_model is _unresolved_model:
-        expected_model = None
-        if isinstance(cfg, dict):
-            import extract_llm
-            expected_model = extract_llm.resolved_model(cfg)
-    for offset in range(0, len(messages), 64):
-        page = messages[offset:offset + 64]
-        blobs = [arts.get(row['message_id'], {}) for row in page]
-        decoded = [decode_current_extractions(item) for item in blobs]
-        kinds = [next((kind for kind in ('semantic_facts_v4', 'canonical_projection', 'extract_llm')
-                       if kind in item), None) if value[3]
-                 else ('extract_v1' if 'extract_v1' in item else None)
-                 for item, value in zip(blobs, decoded)]
-        bound = _measurement_sources_bound(db, page, kinds, refs, cfg, expected_model=expected_model)
-        yield from zip(page, blobs, decoded, kinds, bound)
-
-
-def _current_extraction_page(db, project_id, message_ids):
-    """Read current extractions for a message page in the original artifact order."""
-    arts = {}
-    for row in db.execute(f"""
-        SELECT a.message_id,a.kind,a.content FROM artifacts a
-        JOIN messages m ON m.message_id=a.message_id
-        WHERE m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?))
-          AND a.kind IN ({EXTRACTION_KINDS_SQL}) {current_extract_pred()}
-          AND (a.kind IN ('extract_v1','extract_llm') OR (1=1 {current_fact_pred()}))
-        ORDER BY a.artifact_id
-    """, (project_id, json.dumps(message_ids))):
-        arts.setdefault(row['message_id'], {})[row['kind']] = row['content']
-    return arts
-
-
-def _rollup_source_pages(db, project_id, cursor, first_page, cfg, *, html_available, deadline=None):
-    """Consume one source page at a time on the caller's existing snapshot."""
-    expected_model = None
-    if isinstance(cfg, dict):
-        import extract_llm
-        expected_model = extract_llm.resolved_model(cfg)
-    with contextlib.closing(_empty_body_proof_rows(
-            db, project_id, html_available=html_available, ordered=True, deadline=deadline)) as proof_rows:
-        page = first_page
-        while page:
-            _check_deadline(deadline)
-            ids = [row['message_id'] for row in page]
-            arts = _current_extraction_page(db, project_id, ids)
-            refs = _clinical_artifact_refs(db, project_id, arts, ids)
-            ref_mids = {row[0] for row in db.execute(
-                "SELECT DISTINCT a.message_id FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-                "WHERE a.kind=? AND m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?))",
-                (REF_KIND, project_id, json.dumps(ids)))}
-            empty_proofs = {}
-            if html_available:
-                for row in page:
-                    if row['body_state'] == 'full' and row['body_text'] == '':
-                        proof = next(proof_rows, None)
-                        if proof is None or proof[0] != row['message_id']:
-                            raise sqlite3.OperationalError('rollup_empty_proof_order_changed')
-                        empty_proofs[proof[0]] = proof[1]
-            for item in _rollup_inputs(db, page, arts, refs, cfg, expected_model=expected_model):
-                yield (*item, refs, ref_mids, empty_proofs)
-            page = cursor.fetchmany(64)
-        if next(proof_rows, None) is not None:
-            raise sqlite3.OperationalError('rollup_empty_proof_order_changed')
-
-
-def _measurement_source_page(db, page, kinds, refs, expected_model):
-    import extract_llm
-    result = [False] * len(page)
-    selected = [(i, row, refs.get((row['message_id'], 'extract_llm')))
-                for i, (row, kind) in enumerate(zip(page, kinds))
-                if kind == 'extract_llm' and row['body_state'] == 'full' and row['body_text']]
-    ids = list(dict.fromkeys(artifact_id for _, _, artifact_id in selected if artifact_id is not None))
-    if not ids:
-        return result
-    params = ','.join('?' for _ in ids)
-    metadata = {row['artifact_id']: row for row in db.execute(
-        f'SELECT a.artifact_id,a.project_id,a.message_id,a.kind,a.meta,a.model '
-        f'FROM artifacts a JOIN messages m ON m.message_id=a.message_id '
-        f'WHERE a.artifact_id IN ({params}) AND a.kind=\'extract_llm\' '
-        + current_extract_pred('a', 'm')
-        + " AND a.artifact_id=(SELECT b.artifact_id FROM artifacts b WHERE b.kind='extract_llm' "
-        + "AND b.message_id=m.message_id " + current_extract_pred('b', 'm')
-        + ' ORDER BY b.artifact_id DESC LIMIT 1)', ids)}
-    candidates = []
-    for i, row, artifact_id in selected:
-        artifact = metadata.get(artifact_id)
-        if (artifact is None or artifact['kind'] != 'extract_llm'
-                or artifact['message_id'] != row['message_id']
-                or artifact['project_id'] not in (None, row['project_id'])):
-            continue
-        meta = loads_dict(artifact['meta'])
-        if (not isinstance(meta, dict) or not isinstance(meta.get('source_binding'), str)
-                or not isinstance(meta.get('actual_model'), str) or not meta['actual_model']
-                or artifact['model'] != meta['actual_model']):
-            continue
-        candidates.append((i, row, meta['source_binding'], meta['actual_model']))
-    bindings = dependency_loss.source_bindings(
-        db, [(row['project_id'], row['message_id']) for _, row, _, _ in candidates])
-    # A stored extraction keeps the model it was made with (same as the single-row path).
-    ready = {}
-    for (i, row, expected, model), actual in zip(candidates, bindings):
-        if expected == actual:
-            ready.setdefault(model, []).append((i, row))
-    for model, items in ready.items():
-        progress = extract_llm.progress_for_messages(db, [row for _, row in items], model=model)
-        for (i, _), state in zip(items, progress):
-            result[i] = state.get('state') == 'complete'
-    return result
-
-
-def _note_post_day(m):
-    """投稿日(JST, ISO)。投稿がそれより後の測定を伝えることはない上限。"""
-    ts = m["posted_at_ts"]
-    if type(ts) not in (int, float):
-        return None
-    try:
-        return datetime.fromtimestamp(ts, JST).date().isoformat()
-    except (ValueError, OverflowError, OSError):
-        return None
-
-
-def _posted_measurement_day(m, value):
-    if not isinstance(value, str) or type(m["posted_at_ts"]) not in (int, float):
-        return None
-    try:
-        date.fromisoformat(value)
-        posted = _note_post_day(m)
-        return value if posted is not None and value <= posted else None
-    except (ValueError, OverflowError, OSError):
-        return None
-
-
-def _dated_vitals(m, values, patient_name):
-    """Return (source_bound, date) for a single panel; date may be unknown."""
-    from measurement_sources import _adjacent_measurement_retraction
-
-    body = m["body_text"]
-    if not isinstance(body, str) or not values:
-        return False, None
-    spans = []
-    for key, value in values.items():
-        pattern_key = "sbp" if key == "dbp" else key
-        pattern = VITAL_PATTERNS.get(pattern_key)
-        if pattern is None:
-            return False, None
-        patterns = (pattern, _PULSE_LABEL) if key == "hr" else (pattern,)
-        matches = [match for candidate in patterns for match in re.finditer(candidate, body, re.I)
-                   if vital_match_values(pattern_key, match).get(key) == value
-                   and clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
-                                                           measurement=True) == "patient"]
-        if len(matches) != 1:
-            return False, None
-        assertion = clinical_scope.source_assertion_span(body, matches[0].group())
-        if assertion is None:
-            return False, None
-        left, right = assertion
-        if (_VITAL_UNCERTAIN_PREFIX.search(body[left:matches[0].start()])
-                or _VITAL_UNCERTAIN_TAIL.search(body[matches[0].end():right])
-                or _adjacent_measurement_retraction(body, assertion, target=key)):
-            return False, None
-        spans.append(matches[0].span())
-    start = max((body.rfind(mark, 0, min(s for s, _ in spans)) for mark in "。！？!?;；\n"), default=-1) + 1
-    end_match = re.search(r"[。！？!?;；\n]", body[max(e for _, e in spans):])
-    end = max(e for _, e in spans) + end_match.start() if end_match else len(body)
-    clause = body[start:end]
-    if any(not start <= s < e <= end for s, e in spans):
-        return False, None
-    marker = list(_DATED_MEASUREMENT.finditer(clause))
-    day = written_day(clause)
-    if (len(marker) != 1 or day is None or day[0] != "ymd"
-            or clause[marker[0].end():min(s for s, _ in spans) - start].strip()
-            or written_day(marker[0].group(1)) != day
-            or context_state.paired_date_conflict(clause, m["posted_at_ts"])):
-        return True, None
-    # The date can carry a different owner from the measurement label:
-    # "家族の2026-09-19測定でP72" must not become the patient's pulse.
-    date_start = start + marker[0].start(1)
-    date_end = start + marker[0].end(1)
-    if clinical_scope.patient_source_scope(body, date_start, date_end,
-                                            patient_name=patient_name, measurement=True) != "patient":
-        return False, None
-    return True, _posted_measurement_day(m, day[1].isoformat())
-
-
-def _has_patient_vital(body, patient_name):
-    if not isinstance(body, str):
-        return False
-
-    def written(key, match):
-        values = vital_match_values(key, match)
-        if values or key != "sbp":
-            return bool(values)
-        # 「血圧 11/20.」は月/日の日付であって測定値ではない。日付になり得ない
-        # ペア（80/80 など）も書かれた読み値として残す: 抽出が落とした記載を
-        # 「記載なし」と扱うと、古い確定パネルが最新のように見えてしまう。
-        sbp, dbp = int(match[1]), int(match[2])
-        try:
-            date(2000, sbp, dbp)
-        except ValueError:
-            return True
-        return False
-
-    return any(clinical_scope.patient_source_scope(body, *match.span(), patient_name=patient_name,
-                                                    measurement=True) == "patient"
-               for key, pattern in (*VITAL_PATTERNS.items(), ("pulse", _PULSE_LABEL))
-               for match in re.finditer(pattern, body, re.I)
-               if written(key, match))
-
-
-def _noncurrent_vital_reference(body, values):
-    """Classify only unambiguous single-sentence owner, plan or past cues."""
-    if not isinstance(body, str) or not isinstance(values, dict) or set(values) != {"bt"}:
-        return None
-    text = body.strip()
-    if re.search(r"[。！？!?;；\n]\s*\S", text):
-        return None
-    matches = list(re.finditer(VITAL_PATTERNS["bt"], text, re.I))
-    if len(matches) != 1 or vital_match_values("bt", matches[0]).get("bt") != values["bt"]:
-        return None
-    # A second person or second measurement makes the sentence ambiguous.
-    if len([match for pattern in (*VITAL_PATTERNS.values(), _PULSE_LABEL)
-            for match in re.finditer(pattern, text, re.I)]) != 1:
-        return None
-    if re.match(r"^家族の\d{4}[-/年]", text) and not re.search(r"本人|患者|利用者", text):
-        return "other"
-    if not re.match(r"^本人(?:は|の)", text) or re.search(r"家族|他者|他人", text):
-        return None
-    if re.search(r"(?:以前|過去|既往)", text[:matches[0].start()]):
-        return "historical_unknown"
-    if ("測定" not in text[:matches[0].start()]
-            and re.fullmatch(r"\s*の測定を予定しています[。\s]*", text[matches[0].end():])):
-        return "planned"
-    return None
-
-
-def _match_request_replies(db, project_id, req_thread, requests, messages, now, *, cfg=None):
-    """Annotate uniquely matched requests with current Loop relation evidence, and mark unevaluable replies."""
-    from request_loops import effective_loop_states, latest_policy
-    import semantic_jev as jev
-
-    kinds = {"acknowledges": "ack", "progress_report": "progress",
-             "answers_question": "answer", "completion_report": "done",
-             "cancellation_report": "cancel"}
-    counts = {}
-    for row in requests:
-        if not isinstance(row.get("ctx"), str):
-            continue
-        key = (row["mid"], row["ctx"])
-        counts[key] = counts.get(key, 0) + 1
-    wanted = {(row["mid"], row["ctx"]) for row, _root, _ts, sender in req_thread
-              if isinstance(row.get("ctx"), str) and sender is not None
-              and counts[(row["mid"], row["ctx"])] == 1}
-    candidates = {}
-    policy = latest_policy(db)
-    sources = [] if not wanted else db.execute(
-        "SELECT artifact_id,project_id,message_id,content,meta FROM artifacts a "
-        "WHERE kind='loop_candidate' AND project_id=? AND EXISTS ("
-        "SELECT 1 FROM json_each(?) requested WHERE "
-        "a.message_id=json_extract(requested.value,'$[0]') AND "
-        "CASE WHEN json_valid(a.content) THEN json_extract(a.content,'$.description') END="
-        "json_extract(requested.value,'$[1]'))", (project_id, json.dumps(sorted(wanted)))).fetchall()
-    source_mids = {source["artifact_id"]: source["message_id"] for source in sources}
-    for loop in effective_loop_states(db, sources, policy=policy,
-                                     relation_limit=None, eligible_only=True):
-        key = (source_mids[loop["artifact_id"]], loop["description"])
-        candidates.setdefault(key, []).append(loop)
-    by_id = {m["message_id"]: m for m in messages}
-    threads = {}
-    for m in messages:
-        threads.setdefault(m["parent_id"] or m["message_id"], []).append(m)
-    for row, root, ts, sender in req_thread:
-        if not isinstance(row.get("ctx"), str):
-            continue
-        key = (row["mid"], row["ctx"])
-        matched = candidates.get(key, [])
-        # Later posts by someone else in the thread: the replies a relation evaluation must cover.
-        later = {m["message_id"] for m in threads.get(root, ())
-                 if m["message_id"] != row["mid"] and m["body_state"] != "deleted"
-                 and m["posted_at_ts"] is not None and 0 < ts < m["posted_at_ts"] <= now
-                 and (sender is None or normalize_sender_id(m["sender_id"]) != sender)}
-        if sender is None or counts[key] != 1 or len(matched) != 1:
-            if later:  # replies exist but none could be matched to this request
-                row["reply_evaluation"] = "unavailable"
-                row["reply_evaluation_unavailable"] = len(later)
-            continue
-        seen = []
-        reply_events = []
-        # Only a current, valid, conclusive relation evaluation covers a
-        # trigger: unclear, stale or invalid evidence leaves the reply
-        # unevaluated. `unrelated` evaluations are hidden from
-        # relation_events; request_loops exposes their current trigger ids
-        # on the candidate so no per-request query is needed.
-        evaluated = set(matched[0].get("unrelated_trigger_ids") or ())
-        for event in matched[0]["relation_events"]:
-            relation = event.get("relation")
-            kind = kinds.get(relation) if isinstance(relation, str) else None
-            trigger = by_id.get(event.get("trigger_message_id"))
-            confidence = jev.finite_value(event.get("confidence"))
-            if (event.get("stale") or relation == "unclear" or not trigger
-                    or type(event.get("loop_artifact_id")) is not int
-                    or event["loop_artifact_id"] != matched[0]["artifact_id"]
-                    or not isinstance(event.get("trigger_revision"), str)
-                    or not event["trigger_revision"]
-                    or confidence is None or not 0 <= confidence <= 1
-                    or not isinstance(event.get("reported_relation"), str)
-                    or event["reported_relation"] not in jev.LOOP_RELATION_OPTIONS
-                    or event["reported_relation"] != relation
-                    or trigger["body_state"] not in (None, "full")
-                    or (trigger["parent_id"] or trigger["message_id"]) != root):
-                continue
-            evaluated.add(event.get("trigger_message_id"))
-            if not kind:
-                continue
-            other = normalize_sender_id(trigger["sender_id"])
-            at = trigger["posted_at_ts"]
-            if other is not None and other != sender and at is not None and 0 < ts < at <= now:
-                seen.append((at, kind))
-                reply_events.append({"message_id": trigger["message_id"],
-                                     "revision": event["trigger_revision"],
-                                     "loop_artifact_id": event["loop_artifact_id"],
-                                     "posted_at": trigger["posted_at"],
-                                     "posted_at_ts": at, "relation": relation,
-                                     "reply_state": kind})
-        if seen:
-            reply_events.sort(key=lambda event: (event["posted_at_ts"], event["message_id"], event["relation"]))
-            times = {}
-            for event in reply_events:
-                times[event["posted_at_ts"]] = times.get(event["posted_at_ts"], 0) + 1
-            for event in reply_events:
-                event["same_time_unordered"] = times[event["posted_at_ts"]] > 1
-            row["reply_events"] = reply_events
-            row["reply_state"] = max((kind for _, kind in seen), key=_REPLY_STAGE.get)
-            if {kind for _, kind in seen} >= {"done", "cancel"}:
-                row["reply_conflict"] = True
-        elif later - evaluated:
-            # not yet evaluated, rejected or stale: unknown, not "no reply"
-            row["reply_evaluation"] = "unavailable"
-            row["reply_evaluation_unavailable"] = len(later - evaluated)
-
-
 _NEGATED_CANCEL = re.compile(r"(?:で|に|と)?(?:は|も)?(?:なら|あり|し|なり|され)?(?:ない|なく|ません|ず)|(?:では|じゃ)")
 
 # A predicate that already ended a clause before a comma marks a different
@@ -646,7 +102,7 @@ _CLAUSE_PREDICATE_COMMA = re.compile(
 
 def _cancelled_visit_dates(body, patient_name=None):
     """Visit dates this post marks cancelled, postponed or undecided: (month, day) or ISO when a year is written."""
-    from extract import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
+    from rules_message import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
     out, previous = set(), None
     for match in re.finditer(r"(?<!\d)(?:(\d{4})[-－/／年])?(\d{1,2})[-－/／月](\d{1,2})(?!\d)日?", body):
         year, month, day = (int(v) if v else None for v in match.groups())
@@ -690,15 +146,6 @@ def _close_rollup_cursor(cursor):
     except sqlite3.Error:
         if not active_error:
             raise
-
-
-class RollupDeadlineExceeded(TimeoutError):
-    pass
-
-
-def _check_deadline(deadline):
-    if deadline is not None and time.monotonic() >= deadline:
-        raise RollupDeadlineExceeded("rollup_deadline_exceeded")
 
 
 def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, deadline=None) -> dict:
@@ -1200,23 +647,6 @@ def _clinical_reference(fact):
             "attributes": {key: fact["reported"][key] for key in
                 ("name", "text", "dose", "freq", "route", "prn", "subject", "status", "action", "negated", "unverified", "onset", "duration")
                 if key in fact["reported"]}}
-
-
-def _clinical_artifact_refs(db, project_id, blobs, message_ids=None):
-    """Read current source identities once for the same borrowed snapshot as the DTO blobs."""
-    scope = " AND m.message_id IN (SELECT value FROM json_each(?))" if message_ids is not None else ""
-    params = (project_id, json.dumps(message_ids)) if message_ids is not None else (project_id,)
-    return {(row["message_id"], row["kind"]): row["artifact_id"] for row in db.execute(f"""
-        SELECT a.artifact_id,a.message_id,a.kind,a.content FROM artifacts a JOIN messages m ON m.message_id=a.message_id
-        WHERE m.project_id=? AND a.kind IN ('extract_v1','extract_llm','canonical_projection','semantic_facts_v4')
-        {current_extract_pred()}
-        AND (a.kind IN ('extract_v1','extract_llm') OR (1=1 {current_fact_pred()}))
-        {scope} ORDER BY a.artifact_id""", params)
-    # raw bytes first — the consumer-form comparison only rescues a blob
-    # already stripped of internal proof keys; it must not re-decode.
-    if (row["content"] == blobs.get(row["message_id"], {}).get(row["kind"])
-            or extraction_consumer_content(row["content"]) == extraction_consumer_content(
-                blobs.get(row["message_id"], {}).get(row["kind"])))}
 
 
 class RollupSourceUnverified(ValueError):

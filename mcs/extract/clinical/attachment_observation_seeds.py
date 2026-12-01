@@ -1,7 +1,7 @@
 """Seed OCR observations from shared source-verified laboratory and vital records."""
 import re
 
-import clinical_values
+import clinical_dates
 from clinical_scope import source_axes
 from mcs_util import positive
 
@@ -38,8 +38,8 @@ def seeds(document, source):
                 or record["status"] not in ("current", "past") or not quote
                 or not isinstance(unit, str) or not unit or unit not in quote):
             continue
-        written = clinical_values.measurement_day(quote)
-        dates = list(clinical_values._DATE.finditer(quote))
+        written = clinical_dates.measurement_day(quote)
+        dates = list(clinical_dates._DATE.finditer(quote))
         if (written is None or written[0] != "ymd" or len(dates) != 1
                 or record["measured_on"] != written[1].isoformat()):
             continue
