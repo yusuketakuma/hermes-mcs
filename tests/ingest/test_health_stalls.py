@@ -10,6 +10,8 @@ import pytest
 
 import mcs_signals
 import run_check
+import run_stage_budget
+import run_derive
 from common_testkit import ledger_fixture
 
 OLD = time.time() - 7 * 3600
@@ -272,7 +274,7 @@ def test_signal_detector_errors_reach_run_errors(db, monkeypatch):
     monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {
         "open": 0, "errors": ["handoff:ValueError"]})
     result = {"errors": []}
-    run_check.stage_derive(db, result, time.monotonic() + 600, {})
+    run_derive.stage_derive(db, result, time.monotonic() + 600, {})
     assert "signals: handoff:ValueError" in result["errors"]
 
 
@@ -303,7 +305,7 @@ def test_signal_deadline_deferral_reaches_health_before_run_deadline(db, monkeyp
         ("request_overdue", finished), ("request_aging", unrun)))
     result = {"errors": []}
     cfg = {"signals": {"notify": False}}
-    run_check._run_stage(result, "derive", 200, run_check.stage_derive,
+    run_stage_budget._run_stage(result, "derive", 200, run_derive.stage_derive,
                          db, result, 200, cfg, llm_budget_cap=0)
 
     assert result["signals"]["errors"] == []
@@ -319,7 +321,7 @@ def test_signal_deadline_deferral_reaches_health_before_run_deadline(db, monkeyp
     assert "run_deadline_exceeded" not in health["state_reasons"]
     assert health["run"]["deferred_stages"] == ["signals"]
 
-    run_check._run_stage(result, "deliver", 150, unrun)
+    run_stage_budget._run_stage(result, "deliver", 150, unrun)
     assert result["errors"] == ["deadline_deferred:signals,deliver"]
     assert result["deferred_stages"] == ["signals", "deliver"]
 

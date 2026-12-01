@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 
 import backup_names
-import job_ops
+import command_drain
 import mcs_util
 import notify_reconcile
 import notify_recovery
@@ -33,12 +33,12 @@ def test_commands_only_waits_then_rejects_out_of_horizon_absence(led, tmp_path, 
     cmd_dir.mkdir(exist_ok=True)
     queued = cmd_dir / "resolve.json"
     queued.write_text(json.dumps(req))
-    drain = job_ops.drain_commands
+    drain = command_drain.drain_commands
 
     def drain_fixture(ledger, result, **kwargs):
         return drain(ledger, result, str(cmd_dir), **kwargs)
 
-    monkeypatch.setattr(job_ops, "drain_commands", drain_fixture)
+    monkeypatch.setattr(command_drain, "drain_commands", drain_fixture)
     monkeypatch.setattr(mcs_util, "load_config", lambda *a, **k: SLACK)
     monkeypatch.setattr(run_check.maintenance, "refresh_snapshot", lambda *a, **k: "deferred")
     _restore_from(None, backup_names.JOURNAL_HORIZON_MAX_S + 86400, data=root)

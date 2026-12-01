@@ -23,7 +23,7 @@ import semantic_store
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ledger import Ledger, publish_snapshot
 from mcs_contract import Message
-import job_ops
+import command_drain
 import semantic_loops
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.run import GatewayRunner
@@ -160,7 +160,7 @@ async def test_native_discord_confirmation_uses_snapshot_and_durable_inbox(tmp_p
         interaction.id = 11  # confirmation is a separate human interaction
         assert (await invoke(confirmation))['ok']
         assert db.db.execute('SELECT count(*) FROM requests').fetchone()[0] == 0
-        job_ops.drain_commands(db, {'errors': []}, str(inbox))
+        command_drain.drain_commands(db, {'errors': []}, str(inbox))
         assert db.db.execute('SELECT count(*) FROM requests').fetchone()[0] == 1
         receipt = json.loads(db.db.execute('SELECT receipt_json FROM command_receipts').fetchone()[0])
         assert receipt['reason'] == preview['payload']['reason']
@@ -168,7 +168,7 @@ async def test_native_discord_confirmation_uses_snapshot_and_durable_inbox(tmp_p
         assert receipt['loop_ref']['artifact_id'] == candidate['artifact_id']
         # Re-delivery of the same confirmed operation must not create another request.
         assert (await invoke(confirmation))['ok']
-        job_ops.drain_commands(db, {'errors': []}, str(inbox))
+        command_drain.drain_commands(db, {'errors': []}, str(inbox))
         assert db.db.execute('SELECT count(*) FROM requests').fetchone()[0] == 1
         assert len(db.artifacts('request_loop_link', project_id=1)) == 1
         publish_snapshot(str(db_path), str(tmp_path / 'snapshots'))
@@ -182,7 +182,7 @@ async def test_native_discord_confirmation_uses_snapshot_and_durable_inbox(tmp_p
         command = {key: completion[key] for key in ('payload', 'payload_hash', 'origin')}
         command.update(op='request', phase='confirm')
         assert (await invoke(command))['ok']
-        job_ops.drain_commands(db, {'errors': []}, str(inbox))
+        command_drain.drain_commands(db, {'errors': []}, str(inbox))
         publish_snapshot(str(db_path), str(tmp_path / 'snapshots'))
         loops = await invoke({'op': 'read', 'kind': 'loops', 'project_id': 1})
         assert loops['result']['items'][0]['linked_requests'][0]['status'] == 'done'
@@ -200,7 +200,7 @@ async def test_native_discord_confirmation_uses_snapshot_and_durable_inbox(tmp_p
             command.update(op='control', phase='confirm')
             confirmed = await invoke(command)
             assert confirmed['ok']
-            job_ops.drain_commands(db, {'errors': []}, str(inbox))
+            command_drain.drain_commands(db, {'errors': []}, str(inbox))
             publish_snapshot(str(db_path), str(tmp_path / 'snapshots'))
             receipt = await invoke({'op': 'read', 'kind': 'receipt', 'project_id': 1,
                                     'command_id': confirmed['receipt']['command_id'],
@@ -224,7 +224,7 @@ async def test_native_discord_confirmation_uses_snapshot_and_durable_inbox(tmp_p
         command.update(op='control', phase='confirm')
         for _ in range(2):
             assert (await invoke(command))['ok']
-            job_ops.drain_commands(db, {'errors': []}, str(inbox))
+            command_drain.drain_commands(db, {'errors': []}, str(inbox))
         publish_snapshot(str(db_path), str(tmp_path / 'snapshots'))
         operations = await invoke({'op': 'read', 'kind': 'operations', 'project_id': 1})
         retried = next(item for item in operations['result']['items'] if item['job_id'] == job_id)
@@ -259,7 +259,7 @@ async def test_native_discord_confirmation_uses_snapshot_and_durable_inbox(tmp_p
         outbox_before = [tuple(row) for row in db.db.execute('SELECT * FROM notify_outbox')]
         for _ in range(2):
             assert (await invoke(command))['ok']
-            job_ops.drain_commands(db, {'errors': []}, str(inbox))
+            command_drain.drain_commands(db, {'errors': []}, str(inbox))
         assert len(db.artifacts('semantic_adoption', project_id=1)) == 1
         assert [tuple(row) for row in db.db.execute('SELECT * FROM notify_outbox')] == outbox_before
         publish_snapshot(str(db_path), str(tmp_path / 'snapshots'))

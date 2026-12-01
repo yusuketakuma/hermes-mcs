@@ -18,6 +18,7 @@ from self_identity import record_station_staff
 from message_observations import get_message_metadata
 from collection_stages import stage_metadata_shadow
 import run_check
+from run_check_stage_testkit import _patch_run_check
 import message_observations
 
 
@@ -606,9 +607,7 @@ def test_scheduled_tick_and_deep_share_shadow_after_semantic(
     for key, value in {"HOME": str(tmp_path), "DB": str(tmp_path / "data/ledger.db"),
                        "ATTACH_DIR": str(tmp_path / "data/attachments"),
                        "LOCKFILE": str(tmp_path / "data/run.lock")}.items():
-        monkeypatch.setattr(
-            collection_stages if key in {"ATTACH_DIR", "with_relogin"} else (run_check),
-            key, value)
+        _patch_run_check(monkeypatch, key, value)
     adapter = shadow_adapter(lambda pid, mid: message(mid))
     monkeypatch.setattr(run_check, "MCSAdapter", lambda **kwargs: adapter)
     monkeypatch.setattr(run_check, "_config", lambda: {"metadata_shadow": enabled})
@@ -617,9 +616,7 @@ def test_scheduled_tick_and_deep_share_shadow_after_semantic(
     events = []
     for name in ("_stage_fetch", "_run_jobs", "stage_derive", "with_relogin",
                  "_housekeeping", "_write_health"):
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (run_check),
-            name, lambda *args, **kwargs: None)
+        _patch_run_check(monkeypatch, name, lambda *args, **kwargs: None)
     monkeypatch.setattr(run_check, "_deliver", lambda *args: events.append("delivery"))
     monkeypatch.setattr(run_check, "_run_semantic", lambda *args, **kwargs: events.append("semantic"))
 

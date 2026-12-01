@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import collection_stages
+import session_recovery
 import health_report
 import health_watch
 import job_ops
@@ -420,7 +421,7 @@ def test_unstored_without_unique_index_fails_closed():
 def test_relogin_replay_does_not_hide_unstored_failure(monkeypatch, path):
     result = _result()
     ledger = SimpleNamespace(db=SimpleNamespace(in_transaction=False))
-    monkeypatch.setattr(collection_stages, 'attempt_relogin', lambda *a: 'ok')
+    monkeypatch.setattr(session_recovery, 'attempt_relogin', lambda *a: 'ok')
     calls = []
 
     def stage():
@@ -432,7 +433,7 @@ def test_relogin_replay_does_not_hide_unstored_failure(monkeypatch, path):
             raise mcs_contract.SessionExpired('synthetic')
         return mcs_contract.UnreadSnapshot(int(time.time()), [_unread_patient(1)])
 
-    collection_stages.with_relogin(object(), ledger, result, path, stage)
+    session_recovery.with_relogin(object(), ledger, result, path, stage)
     assert len(calls) == 2
     assert result['incomplete'] == [1]
     assert 'project 1: semantic_intake_diagnostic_unpersisted' in result['errors']

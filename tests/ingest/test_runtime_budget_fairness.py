@@ -18,6 +18,7 @@ import notify_recovery
 import notify_scope
 import rollup
 import run_check
+import run_derive
 import snapshots
 from ingest_testkit import _ledger
 
@@ -81,7 +82,7 @@ def test_slow_rules_and_llm_leave_medication_rollup_and_signal_slices(tmp_path, 
     ledger = _ledger(tmp_path)
     try:
         result = {"errors": [], "realtime_ids": [1]}
-        run_check.stage_derive(ledger, result, 300, {})
+        run_derive.stage_derive(ledger, result, 300, {})
         assert seen == ["rules", "llm", "medications", "rollup", "signals"]
         assert result["errors"] == ["deadline_deferred:derive_medications"]
         assert result["deferred_stages"] == ["derive_medications"]
@@ -164,7 +165,7 @@ def test_complete_realtime_call_keeps_clinical_tail(tmp_path, monkeypatch, remai
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
     ledger = _ledger(tmp_path)
     try:
-        run_check.stage_derive(ledger, {"errors": [], "realtime_ids": [1]}, remaining + 30, {})
+        run_derive.stage_derive(ledger, {"errors": [], "realtime_ids": [1]}, remaining + 30, {})
         assert budgets == ([] if expected is None else [expected])
     finally:
         ledger.close()

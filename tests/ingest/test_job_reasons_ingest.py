@@ -4,6 +4,7 @@ import json
 import time
 
 import job_ops
+import command_drain
 from ingest_testkit import _ledger, _message
 
 
@@ -80,7 +81,7 @@ def test_import_deepen_fails_corrupt_job_with_invalid_payload(tmp_path, monkeypa
         cmd_dir.mkdir()
         (cmd_dir / "synthetic.json").write_text(
             json.dumps({"cmd": "import", "project_id": 1}))
-        job_ops.drain_commands(db, {"errors": []}, str(cmd_dir))
+        command_drain.drain_commands(db, {"errors": []}, str(cmd_dir))
         assert fails == [{"reason_code": "invalid_payload"}]
     finally:
         db.close()

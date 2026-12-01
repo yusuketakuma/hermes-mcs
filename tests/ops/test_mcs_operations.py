@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from ledger import Ledger
-import job_ops
+import command_drain
 import mcs_queries
 import mcs_requests
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
@@ -1112,13 +1112,13 @@ def test_retry_storage_failure_keeps_spool_and_later_command(tmp_path, monkeypat
 
         monkeypatch.setattr(mcs_operations, 'read_retry_payload', fail_read)
         with pytest.raises(sqlite3.OperationalError, match='synthetic read failure'):
-            job_ops.drain_commands(db, {'errors': []}, cmd_dir=str(cmd_dir))
+            command_drain.drain_commands(db, {'errors': []}, cmd_dir=str(cmd_dir))
         assert sorted(p.name for p in cmd_dir.glob('*.json')) == queued
         assert dict(_job(db, job_id)) == before
         assert db.db.execute('SELECT COUNT(*) FROM command_receipts').fetchone()[0] == 0
         assert not mcs_queries.paused(db, 1)
         monkeypatch.setattr(mcs_operations, 'read_retry_payload', original)
-        job_ops.drain_commands(db, {'errors': []}, cmd_dir=str(cmd_dir))
+        command_drain.drain_commands(db, {'errors': []}, cmd_dir=str(cmd_dir))
         assert list(cmd_dir.glob('*.json')) == []
         assert db.db.execute('SELECT COUNT(*) FROM command_receipts').fetchone()[0] == 2
         assert mcs_queries.paused(db, 1)
@@ -1296,7 +1296,7 @@ def test_drain_commands_routes_ops_through_receipt_path(tmp_path):
     mcs_requests.enqueue(req, str(cmd_dir))
 
     result = {"errors": []}
-    job_ops.drain_commands(db, result, str(cmd_dir))
+    command_drain.drain_commands(db, result, str(cmd_dir))
     receipt = db.db.execute(
         "SELECT outcome FROM command_receipts WHERE command_id=?",
         (req["command_id"],)).fetchone()
@@ -1643,7 +1643,7 @@ def test_restore_approve_drains_during_consent_hold(tmp_path, monkeypatch):
     monkeypatch.setattr(update_launch, 'spawn_detached',
                         lambda**_lif05_paths: spawned.append(1))
     result = {"errors": []}
-    job_ops.drain_commands(db, result, str(cmd_dir))
+    command_drain.drain_commands(db, result, str(cmd_dir))
     assert result["command_commands"] == 1       # only the consent op
     assert spawned == [1]                        # updater re-launched
     left = [p.name for p in cmd_dir.glob("*.json")]

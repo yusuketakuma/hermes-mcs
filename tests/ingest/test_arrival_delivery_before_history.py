@@ -9,7 +9,10 @@ from types import SimpleNamespace
 import pytest
 
 import collection_stages
-import job_ops
+import session_recovery
+import run_stage_budget
+import run_derive
+import command_drain
 import mcs_contract
 import notify_flush
 import run_check
@@ -49,7 +52,7 @@ def test_arrival_reaches_slack_before_history_and_tail_still_delivers(tmp_path, 
         fetch_history=lambda *a, **k: mcs_contract.MessageBatch([arrival], reached=True),
         self_profile=lambda: {"sender_id": 1, "name": "synthetic", "stations": []})
     monkeypatch.setattr(run_check, "MCSAdapter", lambda **kwargs: adapter)
-    monkeypatch.setattr(collection_stages, "outage_since", lambda: None)
+    monkeypatch.setattr(session_recovery, "outage_since", lambda: None)
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *args: False)
 
     world = None
@@ -87,13 +90,13 @@ def test_arrival_reaches_slack_before_history_and_tail_still_delivers(tmp_path, 
     monkeypatch.setattr(run_check.time, "sleep", pass_worker_poll)
     monkeypatch.setattr(notify_flush, "flush", observe_flush)
     monkeypatch.setattr(collection_stages, "stage_backfill", backfill)
-    monkeypatch.setattr(run_check, "stage_derive", derive)
+    monkeypatch.setattr(run_derive, "stage_derive", derive)
     monkeypatch.setattr(collection_stages, "stage_karte_summary", lambda *a, **k: None)
     monkeypatch.setattr(run_check, "_housekeeping", lambda *a: None)
     monkeypatch.setattr(run_check, "_write_health", lambda *a, **k: None)
     monkeypatch.setattr(run_check, "_finish_run", lambda *a, **k: "ok")
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, "drain_commands", lambda store, result: drain(store, result, str(data / "cmd")))
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, "drain_commands", lambda store, result: drain(store, result, str(data / "cmd")))
 
     code = run_check.main()
     result = json.loads(capsys.readouterr().out)
@@ -124,7 +127,7 @@ def test_early_delivery_gates_do_not_flush_or_wait(tmp_path, monkeypatch, case):
             store.outbox_hold(eid, "send_outcome_unknown")
         if case == "restore":
             notify_spool.mark_restored(str(data), phase="restored")
-        monkeypatch.setattr(collection_stages, "outage_since", lambda: None)
+        monkeypatch.setattr(session_recovery, "outage_since", lambda: None)
         monkeypatch.setattr(collection_stages, "stage_unread", lambda *a, **kw: None)
         monkeypatch.setattr(notify_flush, "flush", lambda *a, **kw: pytest.fail("unexpected early flush"))
         monkeypatch.setattr(run_check.time, "sleep", lambda *a: pytest.fail("unexpected worker wait"))
@@ -157,13 +160,13 @@ def test_early_delivery_error_preserves_collection_and_transaction_gate(tmp_path
                                     else sqlite3.SQLITE_OK)
         else:
             monkeypatch.setattr(notify_spool, "restore_pending", marker)
-        monkeypatch.setattr(collection_stages, "outage_since", lambda: None)
+        monkeypatch.setattr(session_recovery, "outage_since", lambda: None)
         monkeypatch.setattr(collection_stages, "stage_unread", lambda *a, **kw: collected.append(1))
         monkeypatch.setattr(notify_flush, "flush", lambda *a, **kw: pytest.fail("unguarded flush"))
         args = SimpleNamespace(jobs_only=False, no_notify=False, mark_read=False, no_backfill=True)
         result = {"errors": []}
         if fail_at == "open_transaction":
-            with pytest.raises(run_check.TickTransactionOpen):
+            with pytest.raises(run_stage_budget.TickTransactionOpen):
                 run_check._stage_fetch(None, store, args, {}, result, time.monotonic() + 30, 1, False, None)
             assert not collected and store.db.in_transaction
         else:

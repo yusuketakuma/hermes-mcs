@@ -217,7 +217,7 @@ def test_channel_metadata_must_match_configured_scope(tmp_path, change):
 
 
 def test_slash_preview_confirmation_and_receipt_use_existing_core(tmp_path):
-    import job_ops
+    import command_drain
     from ledger import Ledger, publish_snapshot
     from mcs_contract import Message
 
@@ -255,11 +255,11 @@ def test_slash_preview_confirmation_and_receipt_use_existing_core(tmp_path):
         result = await invoke(confirm)
         assert result["ok"] and result["phase"] == "confirm"
         assert ledger.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 0
-        job_ops.drain_commands(ledger, {"errors": []}, str(data / "cmd"))
+        command_drain.drain_commands(ledger, {"errors": []}, str(data / "cmd"))
         receipt = json.loads(ledger.db.execute("SELECT receipt_json FROM command_receipts").fetchone()[0])
         assert receipt["actor"] == "discord:1001" and receipt["reason"] == "原文を本人が確認した"
         assert (await invoke(confirm))["ok"]
-        job_ops.drain_commands(ledger, {"errors": []}, str(data / "cmd"))
+        command_drain.drain_commands(ledger, {"errors": []}, str(data / "cmd"))
         assert ledger.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 1
         await scope.close()
         await host.close()

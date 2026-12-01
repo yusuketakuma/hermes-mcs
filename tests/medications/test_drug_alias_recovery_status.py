@@ -5,7 +5,7 @@ import uuid
 import pytest
 
 import drug_alias
-import job_ops
+import command_drain
 import mcs_drug
 import mcs_requests
 import ledger
@@ -37,12 +37,12 @@ def test_queue_retry_and_receipt_report_recovery_hold(corpus, tmp_path, monkeypa
     connection = store.db
     store.db = _commit_fault(connection, committed)
     try:
-        job_ops.drain_commands(store, result, str(inbox))
+        command_drain.drain_commands(store, result, str(inbox))
     finally:
         store.db = connection
     assert result['errors'] == ['drug_alias_commit_unknown']
     assert list(inbox.glob('*.json'))
-    job_ops.drain_commands(store, result, str(inbox))
+    command_drain.drain_commands(store, result, str(inbox))
     assert not list(inbox.glob('*.json'))
     snapshot = ledger.publish_snapshot(str(tmp_path / 'data/ledger.db'), str(tmp_path / 'snapshots'))
     monkeypatch.setattr(mcs_drug, 'HOME', str(tmp_path))
@@ -64,7 +64,7 @@ def test_queue_stops_if_unknown_commit_left_transaction_open(corpus, tmp_path):
     store.db = _commit_fault(connection, None)
     try:
         with pytest.raises(mcs_requests.AliasCommitUnknown):
-            job_ops.drain_commands(store, result, str(inbox))
+            command_drain.drain_commands(store, result, str(inbox))
     finally:
         store.db = connection
     assert result['errors'] == ['drug_alias_commit_unknown']
@@ -90,7 +90,7 @@ def test_unreadable_retirements_hold_only_alias_command(corpus, tmp_path, monkey
     mcs_requests.enqueue(other, inbox)
     before = config.read_bytes()
     result = {'errors': []}
-    job_ops.drain_commands(store, result, str(inbox))
+    command_drain.drain_commands(store, result, str(inbox))
     remaining = list(inbox.glob('*.json'))
     assert len(remaining) == 1 and json.loads(remaining[0].read_text()) == req
     assert store.db.execute('SELECT 1 FROM command_receipts WHERE command_id=?',
@@ -100,7 +100,7 @@ def test_unreadable_retirements_hold_only_alias_command(corpus, tmp_path, monkey
     assert other_receipt['outcome'] == 'applied'
     assert config.read_bytes() == before
     assert result['errors'] == [f'alias_retirement_{problem}']
-    job_ops.drain_commands(store, result, str(inbox))
+    command_drain.drain_commands(store, result, str(inbox))
     assert result['errors'] == [f'alias_retirement_{problem}']
     assert len(list(inbox.glob('*.json'))) == 1
 
@@ -131,7 +131,7 @@ def test_retirement_error_with_open_transaction_stops_queue(corpus, tmp_path):
     result = {'errors': []}
     try:
         with pytest.raises(mcs_requests.AliasRetirementUnavailable):
-            job_ops.drain_commands(store, result, str(inbox))
+            command_drain.drain_commands(store, result, str(inbox))
     finally:
         store.db = connection
     assert connection.in_transaction and result['errors'] == ['alias_retirement_invalid']
@@ -166,14 +166,14 @@ def test_queued_rollback_retires_earlier_unknown_apply_before_retry(corpus, tmp_
     store.db = OneFault()
     result = {'errors': []}
     try:
-        job_ops.drain_commands(store, result, str(inbox))
+        command_drain.drain_commands(store, result, str(inbox))
     finally:
         store.db = connection
     assert result['errors'] == ['drug_alias_commit_unknown']
     assert len(list(inbox.glob('*.json'))) == 1
     assert req['command_id'] in mcs_requests.alias_retired_commands(connection)
     assert json.loads(config.read_text()) == cfg
-    job_ops.drain_commands(store, result, str(inbox))
+    command_drain.drain_commands(store, result, str(inbox))
     assert not list(inbox.glob('*.json')) and json.loads(config.read_text()) == cfg
     assert 'cmd_invalid: alias_recovery_retired' in result['errors']
 

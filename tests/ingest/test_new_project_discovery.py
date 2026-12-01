@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import collection_stages
+import session_recovery
 import history_walk
 import initial_import_state
 import job_ops
@@ -265,7 +266,9 @@ def test_latest_unread_across_pages_gets_fetched_with_one_registration_commit(db
             registered.clear()
 
     db.db.set_trace_callback(count_registration_commits)
-    monkeypatch.setattr(collection_stages, "time", SimpleNamespace(monotonic=lambda: len(commits)))
+    fake_time = SimpleNamespace(monotonic=lambda: len(commits))
+    monkeypatch.setattr(collection_stages, "time", fake_time)
+    monkeypatch.setattr(session_recovery, "time", fake_time)  # list_unread's with_relogin
     result = {"errors": [], "messages": 0, "new_messages": 0, "incomplete": []}
     collection_stages.stage_unread(Adapter(), db, result, 2, db.begin_run(None))
     assert calls == [(102, 100), (1, 100)]

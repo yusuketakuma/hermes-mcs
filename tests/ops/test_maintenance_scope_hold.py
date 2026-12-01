@@ -10,6 +10,7 @@ import health_report
 import local_backup
 import maintenance
 import run_check
+from run_check_stage_testkit import _patch_run_check
 from common_testkit import make_ledger
 
 
@@ -37,7 +38,7 @@ def test_scope_hold_reports_partial_and_still_attempts_checkpoint(tmp_path, monk
     previous_daily = now - maintenance.DB_MAINT_INTERVAL_S - 1
     state_path.write_text(json.dumps({'daily_at': previous_daily}))
     monkeypatch.setattr(maintenance, 'DB_MAINT_STATE', str(state_path))
-    monkeypatch.setattr(run_check, 'DB', str(tmp_path / 'ledger.db'))
+    _patch_run_check(monkeypatch, 'DB', str(tmp_path / 'ledger.db'))
     monkeypatch.setattr(run_check, '_hard_deadline', lambda: None)
     monkeypatch.setattr(local_backup, 'daily_backup', lambda *_a, **_k: None)
     monkeypatch.setattr(maintenance, 'prune_attachments', lambda *_a, **_k: 0)

@@ -365,11 +365,15 @@ _SPLIT_LEDGER_WRITERS = {
     "ops/update/update_execution.py": {"_postcheck"},
     "ops/update/update_lifecycle_context.py": {"_enqueue_notice", "_NOTICE_CHILD"},
     "ops/update/update_restore.py": {"_reconcile_restored"},
+    # run_check's consent-only and commands-only modes open the writer Ledger.
+    "ingest/run_command_modes.py": {"_consent_store", "_commands_only"},
 }
 _SPLIT_SQLITE_WRITERS = {
     # The home-care records database is separate from the ledger and its snapshots; only its opener writes.
     "homecare/core/homecare_store.py": {"connect"},
     "ops/ocr_failure_ack.py": {"apply"},
+    # The consent drain writes its receipt through the live ledger opened bare (rw).
+    "ingest/run_command_modes.py": {"_consent_store"},
     "ops/update/update_restore.py": {"_cancel_unsent_notices", "_replace_database"},
 }
 

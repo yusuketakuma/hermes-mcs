@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 import collection_diagnostics as diagnostics
-import collection_stages
+import session_recovery
+import run_stage_budget
 import health_report
 import health_watch
 import mcs_setup
@@ -41,12 +42,12 @@ def test_run_stage_and_relogin_step_tag_the_escaping_error():
 
     result = {"errors": []}
     with pytest.raises(RuntimeError) as raised:
-        run_check._run_stage(result, "jobs", time.monotonic() + 60,
-                             collection_stages.with_relogin, None, ledger, result,
+        run_stage_budget._run_stage(result, "jobs", time.monotonic() + 60,
+                             session_recovery.with_relogin, None, ledger, result,
                              "reply_jobs", failing)
     assert diagnostics.stop_point(raised.value, "x")["stage"] == "reply_jobs"
     with pytest.raises(RuntimeError) as raised:
-        run_check._run_stage(result, "deliver", time.monotonic() + 60, failing)
+        run_stage_budget._run_stage(result, "deliver", time.monotonic() + 60, failing)
     assert diagnostics.stop_point(raised.value, "x")["stage"] == "deliver"
 
 
@@ -65,7 +66,7 @@ def test_failed_run_records_stop_in_health_and_alert(tmp_path, monkeypatch):
     monkeypatch.setattr(health_report, "prev_health", lambda: {})
     monkeypatch.setattr(health_report, "attachment_free_mb", lambda path=None: 10000)
     alerts = []
-    monkeypatch.setattr(collection_stages, "queue_run_alert",
+    monkeypatch.setattr(session_recovery, "queue_run_alert",
                         lambda *a, **k: alerts.append(k["stop"]))
     result = {"errors": [], "notify": {}}
     error = _stopped("deliver")

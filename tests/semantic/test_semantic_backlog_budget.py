@@ -30,6 +30,8 @@ import extract_llm
 import cloud_inference
 import local_llm
 import run_check
+import run_stage_budget
+import run_derive
 import semantic
 import semantic_drain
 from semantic_testkit import _FakeJev, _cfg, _llm, _seeded
@@ -39,7 +41,7 @@ def test_backlog_reacquire_outwaits_a_whole_tick():
     """The tick may wait LOCK_WAIT_S for the lock and then hold it for
     RUN_DEADLINE_S; a shorter reacquire bound discards finished work."""
     assert semantic_drain.RUN_LOCK_REACQUIRE_S >= (
-        run_check.RUN_DEADLINE_S + run_check.LOCK_WAIT_S)
+        run_stage_budget.RUN_DEADLINE_S + run_check.LOCK_WAIT_S)
     assert semantic_drain.RUN_LOCK_REACQUIRE_S > writer_lock.RUN_LOCK_REACQUIRE_S
 
 
@@ -596,8 +598,7 @@ def test_semantic_work_goes_first_while_semantic_jobs_run(monkeypatch, base):
     recently notified arrivals (the tick's realtime set); once no semantic
     job has run for SEMANTIC_FIRST_S, re-extraction resumes. A restricted
     admission set (e.g. a canonical cohort) is only narrowed, never widened."""
-    import run_check
-    assert extract_llm._ARRIVAL_CARRY_S == run_check.REALTIME_CARRY_S
+    assert extract_llm._ARRIVAL_CARRY_S == run_derive.REALTIME_CARRY_S
     admitted = _admitted_per_pass(monkeypatch, [
         {"job_metrics": [{"kind": "semantic", "status": "done"}]},
         {"job_metrics": [{"kind": "extract_qc", "status": "done"}]},  # QC turn

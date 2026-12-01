@@ -2,6 +2,8 @@
 torn cmd files are quarantined, and housekeeping runs past the deadline
 once the daily backup is overdue. Synthetic stubs only — no real MCS."""
 import collection_stages
+import run_stage_budget
+import command_drain
 import notify_spool
 import health_report
 import json
@@ -13,8 +15,8 @@ import pytest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import job_ops
 import run_check
+from run_check_stage_testkit import _patch_run_check
 from common_testkit import ledger_fixture
 
 
@@ -75,10 +77,10 @@ def test_torn_cmd_file_is_quarantined_after_an_hour(db, tmp_path):
     fresh, torn = cmd / "a.json", cmd / "b.json"
     fresh.write_text('{"cmd": ')
     torn.write_text('{"cmd": ')
-    old = time.time() - job_ops.CMD_TORN_S - 60
+    old = time.time() - command_drain.CMD_TORN_S - 60
     os.utime(torn, (old, old))
     result = {"errors": []}
-    job_ops.drain_commands(db, result, cmd_dir=str(cmd))
+    command_drain.drain_commands(db, result, cmd_dir=str(cmd))
     assert sorted(p.name for p in cmd.iterdir()) == ["a.json", "b.json.invalid"]
     assert result["errors"] == ["cmd_invalid: unparsable"]
 
@@ -94,9 +96,7 @@ def test_overdue_backup_makes_housekeeping_run_past_the_deadline(
                         "ATTACH_DIR": data / "attachments",
                         "LOCKFILE": data / "run.lock",
                         "HEALTH_FILE": data / "health.json"}.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     data.mkdir()
     clock = [100.0]
     monkeypatch.setattr(run_check.time, "monotonic", lambda: clock[0])
@@ -107,13 +107,11 @@ def test_overdue_backup_makes_housekeeping_run_past_the_deadline(
     monkeypatch.setattr(run_check, "MCSAdapter",
                         lambda **kw: SimpleNamespace(set_deadline=lambda d: None))
     monkeypatch.setattr(run_check, "_stage_fetch", lambda *a: clock.__setitem__(
-        0, clock[0] + run_check.RUN_DEADLINE_S + 1))
+        0, clock[0] + run_stage_budget.RUN_DEADLINE_S + 1))
     later, housekeeping = Mock(), Mock()
     for name in ("_run_jobs", "stage_derive", "_deliver", "with_relogin",
                  "_run_semantic", "_run_metadata_shadow"):
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, later)
+        _patch_run_check(monkeypatch, name, later)
     monkeypatch.setattr(run_check, "_housekeeping", housekeeping)
     monkeypatch.setattr(local_backup, "backup_overdue", lambda: True)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
@@ -146,7 +144,7 @@ def test_command_whose_apply_fails_deterministically_is_quarantined(db, tmp_path
         raise ValueError("synthetic corrupt receipt")
     monkeypatch.setattr(mcs_requests, "apply_command", corrupt)
     result = {"errors": []}
-    job_ops.drain_commands(db, result, cmd_dir=str(cmd))
+    command_drain.drain_commands(db, result, cmd_dir=str(cmd))
     assert sorted(p.name for p in cmd.iterdir()) == ["a.json.invalid"]
     assert result["errors"] == ["cmd_invalid: apply_failed ValueError"]
 
@@ -158,5 +156,5 @@ def test_command_whose_apply_fails_deterministically_is_quarantined(db, tmp_path
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(mcs_requests, "apply_command", locked)
     with pytest.raises(sqlite3.OperationalError):
-        job_ops.drain_commands(db, {"errors": []}, cmd_dir=str(cmd))
+        command_drain.drain_commands(db, {"errors": []}, cmd_dir=str(cmd))
     assert (cmd / "b.json").exists()

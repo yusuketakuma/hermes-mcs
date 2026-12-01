@@ -3,6 +3,7 @@ import extract_llm_provider
 import extract_llm_resident
 import extract_llm_runner
 import collection_stages
+import run_derive
 import semantic_drain
 import health_report
 import mcs_contract
@@ -18,7 +19,7 @@ import mcs_adapter
 import mcs_download
 import run_check
 from ingest_testkit import _ledger, _message, _unread_patient, _att
-from run_check_stage_testkit import _capped_run, _certified_capped_db, _pending_attachments, _pinned_history_adapter, _sem_args, _sem_setup, _stub_llm_lane
+from run_check_stage_testkit import _capped_run, _certified_capped_db, _pending_attachments, _pinned_history_adapter, _sem_args, _sem_setup, _stub_llm_lane, _patch_run_check
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
 from run_check_stage_testkit import _point_run_check_at as _point_run_check_at
 from run_check_stage_testkit import _MemoAdapter as _MemoAdapter
@@ -447,7 +448,7 @@ def test_stage_derive_two_lanes(tmp_path, monkeypatch):
                         lambda body, **_: {"summary": "s"})
     monkeypatch.setattr(extract_llm_runner, 'llm_extract', extract_llm.llm_extract)
     result = {"errors": [], "realtime_ids": [1]}
-    run_check.stage_derive(db, result, time.monotonic() + 150)
+    run_derive.stage_derive(db, result, time.monotonic() + 150)
     assert result["extracted"] == 1
     assert result["extract_llm"]["done"] == 1
     assert db.artifacts("extract_v1", message_id=1)
@@ -474,7 +475,7 @@ def test_stage_derive_admission_by_fact_source(tmp_path, monkeypatch,
     monkeypatch.setattr(extract_llm, "run_pending", run_pending)
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
     result = {"errors": [], "realtime_ids": [1]}
-    run_check.stage_derive(db, result, time.monotonic() + 150,
+    run_derive.stage_derive(db, result, time.monotonic() + 150,
                            cfg={"semantic": semantic})
     assert "admitted" in seen and seen["admitted"] == expected
     db.close()
@@ -488,7 +489,7 @@ def test_stage_derive_reports_gc_error_without_losing_extraction_result(tmp_path
         "gc_error": "extract_stale_gc_failed"})
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
     result = {"errors": [], "realtime_ids": [1]}
-    run_check.stage_derive(db, result, time.monotonic() + 150, cfg={})
+    run_derive.stage_derive(db, result, time.monotonic() + 150, cfg={})
     assert result["extract_llm"]["done"] == 1
     assert "extract_llm: extract_stale_gc_failed" in result["errors"]
     db.close()
@@ -498,7 +499,7 @@ def test_stage_derive_reports_gc_error_without_losing_extraction_result(tmp_path
 def test_stage_derive_limits_rows_to_budget(tmp_path, monkeypatch, cap, limit):
     db = _ledger(tmp_path)
     calls = _stub_llm_lane(monkeypatch)
-    run_check.stage_derive(db, {"errors": [], "realtime_ids": [1]}, time.monotonic() + 600, {},
+    run_derive.stage_derive(db, {"errors": [], "realtime_ids": [1]}, time.monotonic() + 600, {},
                            llm_budget_cap=cap)
     assert calls[0]["limit"] == limit and calls[0]["budget_s"] == cap
     assert calls[0]["oldest_first"] is False
@@ -509,7 +510,7 @@ def test_stage_derive_skips_llm_lane_when_pinned_slot_busy(tmp_path, monkeypatch
     db = _ledger(tmp_path)
     calls = _stub_llm_lane(monkeypatch, busy=True)
     result = {"errors": [], "realtime_ids": [1]}
-    run_check.stage_derive(db, result, time.monotonic() + 600, {})
+    run_derive.stage_derive(db, result, time.monotonic() + 600, {})
     assert calls == []
     assert result["extract_llm"] == {"done": 0, "failed": 0, "left": -1,
                                      "pids": [], "skipped_busy": True}
@@ -526,10 +527,10 @@ def test_stage_derive_carries_recent_notified_arrivals(tmp_path, monkeypatch):
     db.db.execute("UPDATE messages SET notified_at=? WHERE message_id=1",
                   (now - 60,))
     db.db.execute("UPDATE messages SET notified_at=? WHERE message_id=2",
-                  (now - run_check.REALTIME_CARRY_S - 60,))
+                  (now - run_derive.REALTIME_CARRY_S - 60,))
     db.db.commit()
     calls = _stub_llm_lane(monkeypatch)
-    run_check.stage_derive(db, {"errors": []}, time.monotonic() + 600, {})
+    run_derive.stage_derive(db, {"errors": []}, time.monotonic() + 600, {})
     assert calls[0]["admitted_ids"] == {1}
     db.close()
 
@@ -546,7 +547,7 @@ def test_stage_derive_legacy_admission_fails_closed(tmp_path, monkeypatch,
                                                      cfg, admitted):
     db = _ledger(tmp_path)
     calls = _stub_llm_lane(monkeypatch)
-    run_check.stage_derive(db, {"errors": [], "realtime_ids": [1]}, time.monotonic() + 600, cfg)
+    run_derive.stage_derive(db, {"errors": [], "realtime_ids": [1]}, time.monotonic() + 600, cfg)
     assert calls[0]["admitted_ids"] == admitted
     db.close()
 
@@ -690,7 +691,7 @@ def test_semantic_run_leaves_tail_reserve(tmp_path, monkeypatch):
     run_check._run_semantic(db, _sem_args(), {}, result, deadline, True)
     # The shared size-based calculation must preserve the 60s minimum.
     assert seen["deadline"] <= deadline - 60
-    assert seen["deadline"] == run_check._snapshot_work_deadline(db, deadline)
+    assert seen["deadline"] == run_derive._snapshot_work_deadline(db, deadline)
     db.close()
 
 
@@ -716,7 +717,7 @@ def test_snapshot_work_deadline_delegates_to_shared_helper(tmp_path):
     db = _ledger(tmp_path)
     deadline = time.monotonic() + 400
     source_db = db.db.execute("PRAGMA database_list").fetchone()[2]
-    assert run_check._snapshot_work_deadline(db, deadline) == (
+    assert run_derive._snapshot_work_deadline(db, deadline) == (
         snapshots.snapshot_work_deadline(deadline, source_db))
     db.close()
 
@@ -1125,7 +1126,7 @@ def test_semantic_late_lock_retake_leaves_the_tick_running(tmp_path, monkeypatch
     cfg = _cfg("shadow", summary_mode="shadow", loop_mode="off")
     conf = tmp_path / "config.json"
     conf.write_text(json.dumps(cfg), encoding="utf-8")
-    monkeypatch.setattr(run_check, "CONF_PATH", str(conf))
+    _patch_run_check(monkeypatch, "CONF_PATH", str(conf))
 
     class HookedJev(_FakeJev):
         supports_attempt_hooks = True

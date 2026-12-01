@@ -7,6 +7,7 @@ import sys
 from contextlib import closing
 
 import job_ops
+import command_drain
 import notify_spool
 from ledger import Ledger
 from mcs_contract import MessageBatch
@@ -28,7 +29,7 @@ def test_deeper_single_page_command_restarts_and_imports_old_cutoff_gap(tmp_path
         (commands / "deepen.json").write_text(json.dumps(
             {"cmd": "import", "project_id": 1, "days": 14, "pages": 1}))
         result = {"errors": []}
-        job_ops.drain_commands(ledger, result, str(commands))
+        command_drain.drain_commands(ledger, result, str(commands))
         calls = []
 
         class Adapter:
@@ -63,7 +64,7 @@ def test_stopped_ordinary_import_uses_new_request_payload_and_retry_budget(tmp_p
         commands.mkdir()
         (commands/'ordinary.json').write_text(json.dumps({'cmd':'import','project_id':1,'days':days,'pages':1}))
         result = {'errors':[]}
-        job_ops.drain_commands(store,result,str(commands))
+        command_drain.drain_commands(store,result,str(commands))
         restarted = store.job_pending('history',1)
         assert result['errors'] == [] and restarted['job_id'] == job['job_id']
         assert restarted['attempts'] == 0 and restarted['reason_code'] is None
@@ -143,7 +144,7 @@ def test_explicit_import_restarts_stopped_initial_walk_without_losing_scope_or_s
         commands.mkdir()
         (commands/'restart.json').write_text(json.dumps({'cmd':'import','project_id':1,'days':14,'pages':1}))
         result = {'errors':[]}
-        job_ops.drain_commands(store,result,str(commands))
+        command_drain.drain_commands(store,result,str(commands))
         current = store.job_payload('history',1)
         if invalid == 'scope':
             assert result['errors'] == ['cmd_invalid: invalid_payload']
@@ -166,7 +167,7 @@ def test_explicit_import_restarts_stopped_initial_walk_without_losing_scope_or_s
         assert initial_import_state.load(store.db,1)['boundary_ts'] == original['boundary_ts']
         assert 'capture_proof' not in initial_import_state.load(store.db,1)
         # The consumed command cannot repeatedly clear later scan progress.
-        job_ops.drain_commands(store,result,str(commands))
+        command_drain.drain_commands(store,result,str(commands))
         assert store.job_payload('history',1) == current
         class Adapter(mcs_adapter.MCSAdapter):
             def _get(self,path,params=None,extend_session=True):

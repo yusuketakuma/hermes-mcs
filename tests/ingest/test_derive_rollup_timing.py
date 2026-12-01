@@ -8,6 +8,7 @@ import extract
 import mcs_signals
 import rollup
 import run_check
+import run_derive
 import snapshots
 from extract_testkit import _ledger
 
@@ -42,7 +43,7 @@ def test_derive_rollup_timing_has_remaining_budget_and_no_stage_double_count(tim
     monkeypatch.setattr(rollup, "scan_fair_dirty_projects", scan)
     monkeypatch.setattr(rollup, "rebuild", rebuild)
     result = {"errors": []}
-    run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+    run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
     assert deadlines == pytest.approx([190 / 3, 320 / 3])
     assert result["rollup_timing"] == {
         "scan_s": 2.123, "rebuild_s": 3.247, "rebuild_budget_s": 84.543,
@@ -73,7 +74,7 @@ def test_derive_failure_retains_available_timing_and_existing_error(timing_case,
     monkeypatch.setattr(rollup, "scan_fair_dirty_projects", scan)
     monkeypatch.setattr(rollup, "rebuild", rebuild)
     result = {"errors": []}
-    run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+    run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
     expected = {"scan_s": 3.0} if fail_scan else {
         "scan_s": 3.0, "rebuild_budget_s": 83.667, "rebuild_s": 4.0,
         "rebuilt": 0, "deferred": 2, "max_patient_s": 4.0,
@@ -97,7 +98,7 @@ def test_scan_clock_failure_does_not_replace_original_failure(timing_case, monke
 
     monkeypatch.setattr(rollup, "scan_fair_dirty_projects", scan)
     result = {"errors": []}
-    run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+    run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
     assert result["errors"] == ["rollup: ValueError"]
     assert "rollup_timing" not in result
     assert "synthetic-private" not in str(result)
@@ -114,11 +115,11 @@ def test_derive_records_realtime_llm_and_signals_seconds(timing_case, monkeypatc
         clock[0] += 4.5
         return {"errors": []}
 
-    monkeypatch.setattr(run_check, "_derive_realtime_llm", realtime)
+    monkeypatch.setattr(run_derive, "_derive_realtime_llm", realtime)
     monkeypatch.setattr(mcs_signals, "evaluate", signals)
     monkeypatch.setattr(rollup, "scan_fair_dirty_projects",
                         lambda *a, **k: rollup.RollupScan((), (), False, ()))
     result = {"errors": []}
-    run_check.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+    run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
     assert result["stage_elapsed_s"]["derive_llm"] == 7.25
     assert result["stage_elapsed_s"]["derive_signals"] == 4.5

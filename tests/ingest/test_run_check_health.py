@@ -12,7 +12,7 @@ import extract_llm
 import notify_flush
 import run_check
 from ingest_testkit import _ledger, _message
-from run_check_stage_testkit import _lagging_patient, _pinned_history_adapter
+from run_check_stage_testkit import _lagging_patient, _pinned_history_adapter, _patch_run_check
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
 
 # build_health treats a missing config as honest OCR 'unknown' (degraded);
@@ -270,9 +270,7 @@ def test_begin_run_failure_closes_writer_and_reports_safe_error(tmp_path, monkey
     for name, value in {"HOME": tmp_path, "DB": data / "ledger.db",
                         "ATTACH_DIR": data / "attachments", "LOCKFILE": data / "run.lock",
                         "HEALTH_FILE": data / "health.json"}.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
 
     def fail_begin(*args, **kwargs):
         raise RuntimeError("SYNTHETIC_PRIVATE_CANARY")

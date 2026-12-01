@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import extract
-import job_ops
+import command_drain
 import ledger
 import mcs_requests as requests
 import mcs_view
@@ -36,7 +36,7 @@ def test_snapshot_migration_readonly_and_generation(tmp_path):
     pending = inbox / "pending.json"
     pending.write_bytes(requests.canonical(_create(db)))
     with pytest.raises(RuntimeError, match="request_schema_not_ready"):
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
     assert pending.exists()
     db.close()
     with pytest.raises(ValueError, match="snapshot_upgrade_required"):
@@ -306,7 +306,7 @@ def test_inbox_rejections_faults_and_commit_before_unlink(tmp_path, monkeypatch,
         req = {**create, **patch, "command_id": str(uuid.uuid4())}
         (inbox / "invalid.json").write_bytes(requests.canonical(req))
         result = {"errors": []}
-        job_ops.drain_commands(db, result, str(inbox))
+        command_drain.drain_commands(db, result, str(inbox))
         assert result["errors"] == ["cmd_invalid: " + code]
         assert requests.apply_command(db, req)["error"] == code
     with pytest.raises(ValueError, match="duplicate_key"):
@@ -345,19 +345,19 @@ def test_inbox_rejections_faults_and_commit_before_unlink(tmp_path, monkeypatch,
                          sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_INSERT and table == "command_receipts"
                          else sqlite3.SQLITE_OK)
     with pytest.raises(sqlite3.DatabaseError):
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
     db.db.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
     assert db.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 0
     assert len(list(inbox.glob("*.json"))) == 3
     # Distinct payload is quarantined by the host receipt, not file replacement.
     real_unlink = os.unlink
-    monkeypatch.setattr(job_ops.os, "unlink", lambda *_: (_ for _ in ()).throw(PermissionError()))
+    monkeypatch.setattr(command_drain.os, "unlink", lambda *_: (_ for _ in ()).throw(PermissionError()))
     result = {"errors": []}
-    job_ops.drain_commands(db, result, str(inbox))
+    command_drain.drain_commands(db, result, str(inbox))
     assert db.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 1
     assert len(list(inbox.glob("*.json"))) == 3
-    monkeypatch.setattr(job_ops.os, "unlink", real_unlink)
-    job_ops.drain_commands(db, {"errors": []}, str(inbox))
+    monkeypatch.setattr(command_drain.os, "unlink", real_unlink)
+    command_drain.drain_commands(db, {"errors": []}, str(inbox))
     assert not list(inbox.glob("*.json"))
     assert db.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 1
     view = _snapshot(db, tmp_path)
@@ -404,7 +404,7 @@ def test_real_cli_snapshot_queue_host_receipt(tmp_path):
     view = mcs_view.View(tmp_path / "snapshots/ledger-snapshot.db")
     assert view.read("receipt", project=1, command_id=queued["command_id"], payload_hash=queued["payload_hash"])["outcome"] == "not_processed_or_not_in_snapshot"
     view.close()
-    job_ops.drain_commands(db, {"errors": []}, str(inbox))
+    command_drain.drain_commands(db, {"errors": []}, str(inbox))
     view = _snapshot(db, tmp_path)
     assert view.read("receipt", project=1, command_id=queued["command_id"], payload_hash=queued["payload_hash"])["outcome"] == "applied"
     assert view.read("requests", project=1)["items"][0]["title"] == payload["title"]
@@ -418,7 +418,7 @@ def test_real_cli_snapshot_queue_host_receipt(tmp_path):
     changed = subprocess.run(command + ["requests", "update", "--project", "1", "--confirm-human"],
                              input=json.dumps(update), capture_output=True, text=True, check=True)
     assert json.loads(changed.stdout)["outcome"] == "queued"
-    job_ops.drain_commands(db, {"errors": []}, str(inbox))
+    command_drain.drain_commands(db, {"errors": []}, str(inbox))
     view = _snapshot(db, tmp_path)
     completed = view.read("requests", project=1)["items"][0]
     assert (completed["status"], completed["revision"], completed["due_date"]) == ("done", 2, None)

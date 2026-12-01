@@ -1,0 +1,241 @@
+"""収集実行の派生段（ルール抽出・リアルタイムLLM抽出・薬剤対応・rollup・signals）を作業期限の内側で進める。"""
+import math
+import os
+import time
+
+import extract_validation
+import maintenance
+from mcs_util import CONF_PATH, HOME, load_config
+from run_stage_budget import _defer_stage, _require_closed_transaction, _run_stage, _stage_timer
+
+REALTIME_CARRY_S = 86400      # notified arrivals stay on the realtime slot this long
+
+
+def _snapshot_work_deadline(ledger, deadline: float) -> float:
+    """Latest monotonic time optional work may run until: the run deadline
+    minus the source-size snapshot verification budget and the fixed tail."""
+    import snapshots
+    source_db = ledger.db.execute("PRAGMA database_list").fetchone()[2]
+    return snapshots.snapshot_work_deadline(deadline, source_db)
+
+
+def _optional_work_deadline(ledger, result, deadline: float) -> float:
+    """Work deadline for derive and realtime semantic. Once per run, when
+    the finish publish will be held by SNAPSHOT_MIN_INTERVAL_S anyway, the
+    verify reserve goes to this work and the finish keeps no publish
+    (``snapshot_reserve`` = 'released'); otherwise it stays 'kept'."""
+    import snapshots
+    work_deadline = _snapshot_work_deadline(ledger, deadline)
+    if "snapshot_reserve" not in result:
+        # the finish publish runs about when this run's deadline falls
+        finish_at = time.time() + max(0.0, deadline - time.monotonic())
+        source_db = ledger.db.execute("PRAGMA database_list").fetchone()[2]
+        released = maintenance.snapshot_publish_deferrable(
+            source_db, now=finish_at, deadline=min(work_deadline, time.monotonic() + 10))
+        result["snapshot_reserve"] = "released" if released else "kept"
+    if result["snapshot_reserve"] == "released":
+        return deadline - snapshots.SNAPSHOT_WORK_TAIL_S
+    return work_deadline
+
+
+def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd):
+    """Give this tick's realtime arrivals the bounded local LLM slice."""
+    try:
+        import extract_llm
+        remain = work_deadline - time.monotonic()
+        budget = min(llm_budget_cap, max(0, remain) / 2)
+        if budget < extract_llm._MIN_CALL_S:
+            # Keep a complete call viable while reserving clinical follow-up time.
+            budget = min(llm_budget_cap, extract_llm._MIN_CALL_S, max(0, remain) * 0.9)
+        idle = {"done": 0, "failed": 0, "left": -1, "pids": []}
+        # This tick's arrivals plus earlier notified arrivals a busy or
+        # one-call tick left behind — the realtime slot reaches them
+        # without waiting for a background lane to free up.
+        realtime = set(result.get("realtime_ids", [])) | {
+            r[0] for r in ledger.db.execute(
+                "SELECT message_id FROM messages WHERE notified_at >= ?",
+                (time.time() - REALTIME_CARRY_S,))}
+        with extract_llm.local_llm.scheduling_scope(os.path.join(HOME, "data"), realtime=True):
+            if budget < extract_llm._MIN_CALL_S or not realtime:
+                result["extract_llm"] = idle
+            elif extract_llm.pinned_slot_busy(time.monotonic() + budget):
+                result["extract_llm"] = {**idle, "skipped_busy": True}
+            else:
+                # T18: under the v4 engine (fact_source=canonical) the legacy
+                # v3 extractor admits NOTHING new; one helper with the drainer,
+                # fail-closed on an errored semantic config. No cfg (direct
+                # callers) keeps the per-key defaults, as before.
+                admitted = extract_llm.legacy_admissions(ledger, cfg or {})
+                # A fragmented batch can contain one row and retry it as a single.
+                per_row_budget = (extract_llm._batch_need_s(1) + extract_llm._MIN_CALL_S
+                                 if extract_llm._BATCH_K >= 2 else extract_llm._MIN_CALL_S)
+                result["extract_llm"] = extract_llm.run_pending(
+                    ledger, limit=max(1, int(budget // per_row_budget)),
+                    budget_s=budget, admitted_ids=(
+                        realtime if admitted is None else realtime & admitted),
+                    # Only realtime arrivals use this slot, newest first.
+                    # Existing claim leases exclude in-flight work.
+                    oldest_first=False, batch_k=extract_llm._BATCH_K, allow_cloud=False,
+                    vital_policy=extract_validation.vital_threshold_policy(cfg), run_lock_fd=run_lock_fd)
+                if result["extract_llm"].get("gc_error") == "extract_stale_gc_failed":
+                    result["errors"].append("extract_llm: extract_stale_gc_failed")
+    except Exception as e:
+        result["errors"].append(f"extract_llm: {type(e).__name__}")
+
+
+def stage_derive(ledger, result, deadline, cfg=None,
+                 llm_budget_cap: float = 90, run_lock_fd=None):
+    """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
+
+    The rule pass supplies pattern-based hints before LLM extraction.
+    Each phase leaves time for downstream clinical work. Medication
+    mapping uses this tick's latest extraction before rollups and signals.
+    The LLM pass also mints extract_v1 when the rule pass has not."""
+    def transaction_pending():
+        _require_closed_transaction(ledger, result)
+
+    transaction_pending()
+    # Keep the existing run cap and verification policy. Derived work yields
+    # early enough for size-based snapshot validation (unless this run's
+    # publish is held by the interval) and the existing tail.
+    work_deadline = _optional_work_deadline(ledger, result, deadline)
+    try:
+        import extract
+        import upgrade_scope
+        # Leave a fair share for medication mapping, rollups and signals.
+        rule_deadline = time.monotonic() + max(0, work_deadline - time.monotonic()) / 2
+        # The host extract.upgrade_scope, read as the LLM selection reads it,
+        # keeps a closed scope's earlier rule versions; open passes "" (query unchanged).
+        rule_scope = upgrade_scope.selection_sql(upgrade_scope.live(), "rule")
+        ex = _run_stage(result, "derive_rules", work_deadline,
+                        lambda: extract.run_pending(ledger, deadline=rule_deadline, scope_sql=rule_scope),
+                        required=True)
+        result["extracted"] = ex["done"]
+        result["extracted_pids"] = ex["pids"]
+        if ex.get("reconcile_error") is not None:
+            result["errors"].append("intervention_reconcile_failed")
+    except Exception as e:
+        result["errors"].append(f"extract: {type(e).__name__}")
+
+    transaction_pending()
+    with _stage_timer(result, "derive_llm", work_deadline):
+        _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd)
+
+    transaction_pending()
+    try:
+        import drug_map
+        dictionary, error = drug_map.configured(cfg)
+        invalid = error is not None
+        if invalid:
+            result["errors"].append(f"drug_map: {error}")
+        map_start = time.monotonic()
+        map_budget = max(0, work_deadline - map_start) / 3
+        result["drug_map"] = _run_stage(
+            result, "derive_medications", work_deadline,
+            lambda: drug_map.derive(ledger, dictionary, deadline=map_start + map_budget), required=True)
+        if invalid:
+            result["drug_map"]["status"] = "invalid"
+        elif result["drug_map"]["status"] == "partial":
+            # A cursor stall requires time allocated to this scan.
+            if map_budget == 0 or result["drug_map"].get("progressed"):
+                _defer_stage(result, "derive_medications")
+            else:
+                result["errors"].append("drug_map: no_progress")
+    except Exception as e:
+        result["errors"].append(f"drug_map: {type(e).__name__}")
+
+    transaction_pending()
+    # rebuild rollups for patients whose underlying data changed —
+    # union of touched-this-run + dirty detection (Oracle B23)
+    rollup_timing = {}
+    try:
+        import rollup
+        touched = set(result.get("extracted_pids", []))
+        touched |= set(result.get("extract_llm", {}).get("pids", []))
+        touched |= set(result.get("drug_map", {}).get("pids", []))
+        for k in ("cmd_imports", "trickle_imports"):
+            touched |= {c["pid"] for c in result.get(k, [])}
+        scan_start = time.monotonic()
+        # Rollups yield before the remaining signal evaluation slice.
+        rollup_deadline = scan_start + max(0, work_deadline - scan_start) * 2 / 3
+        scan_deadline = scan_start + max(0, rollup_deadline - scan_start) / 2
+        try:
+            scan = rollup.scan_fair_dirty_projects(ledger, cfg=cfg, deadline=scan_deadline,
+                                                   commit_deadline=rollup_deadline)
+        finally:
+            try:
+                elapsed = time.monotonic() - scan_start
+                if math.isfinite(elapsed):
+                    rollup_timing["scan_s"] = round(max(0, elapsed), 3)
+            except Exception:
+                pass  # Observation must not replace a scan failure.
+        touched.difference_update(scan.unknown)
+        rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched)]))
+        result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
+                                 "unknown_observed": len(scan.unknown),
+                                 "unknown_reasons": dict(scan.unknown_reasons),
+                                 "rechecked": scan.rechecked}
+        if scan.incomplete:
+            if scan.unknown and dict(scan.unknown_reasons) == {"deadline": len(scan.unknown)}:
+                _defer_stage(result, "rollup_scan")
+            else:
+                result["errors"].append("rollup: scan_unknown")
+        source_changed = []
+        source_unknown = []
+        source_unknown_reasons = {}
+        rebuild_start = None
+        try:
+            rebuild_start = time.monotonic()
+            budget = rollup_deadline - rebuild_start
+            if math.isfinite(budget):
+                rollup_timing["rebuild_budget_s"] = round(max(0, budget), 3)
+        except Exception:
+            pass
+        try:
+            result["rollups"] = rollup.rebuild_many(
+                ledger, rebuild_ids, deadline=rollup_deadline, source_changed=source_changed,
+                source_unknown=source_unknown, source_unknown_reasons=source_unknown_reasons,
+                cfg=cfg, timings=rollup_timing)
+        finally:
+            try:
+                elapsed = time.monotonic() - rebuild_start
+                if math.isfinite(elapsed):
+                    rollup_timing["rebuild_s"] = round(max(0, elapsed), 3)
+            except Exception:
+                pass  # Keep the partial counts and the original rebuild outcome.
+        if source_changed:
+            result["rollup_source_changed"] = len(source_changed)
+            result["errors"].append("rollup_source_changed")
+        if source_unknown:
+            result["rollup_source_unknown"] = len(source_unknown)
+            if (not set(source_unknown_reasons) <= {"deadline", "source_unverified"}
+                    or any(type(count) is not int or count <= 0
+                           for count in source_unknown_reasons.values())
+                    or sum(source_unknown_reasons.values()) != len(source_unknown)):
+                source_unknown_reasons = {"source_unverified": len(source_unknown)}
+            result["rollup_source_unknown_reasons"] = source_unknown_reasons
+            if source_unknown_reasons == {"deadline": len(source_unknown)}:
+                _defer_stage(result, "rollup_rebuild")
+            else:
+                result["errors"].append("rollup: source_unknown")
+    except Exception as e:
+        result["errors"].append(f"rollup: {type(e).__name__}")
+    finally:
+        if rollup_timing:
+            result["rollup_timing"] = rollup_timing
+
+    transaction_pending()
+    # prospective review candidates — lifecycle-persisted signal_v1
+    # artifacts; notify intents only when config signals.notify is set
+    try:
+        import mcs_signals
+        with _stage_timer(result, "derive_signals", work_deadline):
+            result["signals"] = mcs_signals.evaluate(
+                ledger, cfg or load_config(CONF_PATH), deadline=work_deadline)
+        result["errors"].extend(
+            f"signals: {e}" for e in result["signals"].get("errors") or [])
+        if result["signals"].get("detectors_deferred"):
+            _defer_stage(result, "signals")
+    except Exception as e:
+        result["errors"].append(f"signals: {type(e).__name__}")
+    transaction_pending()
