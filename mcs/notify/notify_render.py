@@ -503,7 +503,8 @@ def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
     records = attachment_ocr_records(db, mid)
     if records:
         block["text"] += "\n📎 文字起こし " + " · ".join(
-            f"{_ocr_label(record)} {len(record['pages'])}ページ {_ocr_analysis_label(record, legacy=legacy_ocr)}" if record["pages"]
+            f"{_ocr_label(record)} {len(record['pages'])}ページ{_ocr_unrecovered_label(record)} "
+            f"{_ocr_analysis_label(record, legacy=legacy_ocr)}" if record["pages"]
             else _ocr_label(record) for record in records)
         rejected = next((record['rejection'] for record in records if record.get('rejection')), None)
         if rejected:
@@ -556,6 +557,12 @@ def _ocr_label(record):
     return OCR_STATE_LABELS.get(record["state"], "状態不明")
 
 
+def _ocr_unrecovered_label(record):
+    import attachment_ocr
+    count = attachment_ocr.tables_unrecovered(record["pages"])
+    return f"（読み取れなかった表 {count}件）" if count else ""
+
+
 def _ocr_analysis_label(record, *, legacy=False):
     pages = record['analysis']
     if not pages:
@@ -582,11 +589,15 @@ def original_post_text(db, mid, message):
     sections = [body, SECTION_RULE, "📎 添付の文字起こし"]
     for record in records:
         name = inline_text(record["name"] or "添付ファイル", 120)
-        sections.append(f"{name} · {_ocr_label(record)} {_ocr_analysis_label(record)}".rstrip())
+        sections.append(f"{name} · {_ocr_label(record)}{_ocr_unrecovered_label(record)} "
+                        f"{_ocr_analysis_label(record)}".rstrip())
         if record.get("rejection"):
             sections.append("原本の投稿: " + record["rejection"]["original_project_url"])
         for page in record["pages"]:
             sections.extend([f"{page['page']}ページ", page["text"]])
+            if page.get("tables_unrecovered"):
+                sections.append(f"（このページの表 {page['tables_unrecovered']}件は読み取れなかったため含まれていません。"
+                                "原本を確認してください）")
     return "\n".join(sections)
 
 

@@ -512,6 +512,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
     detail_findings: dict[int, list] = {}
     verdicts: dict[int, dict] = {}
     incomplete = False
+    held_member_targets = {}    # target -> the member-bound refusal that held it
     hard_fail = False   # non-retryable Jev error — bound the retries
     not_sent = None     # a summary/repair could not dispatch (see below)
     retryable_failure = False
@@ -630,6 +631,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
             # The member's own paid unit or provenance held — never a local
             # result and never a job-level stop: other targets still run.
             _why(diagnostics, error.stage)
+            held_member_targets[mid] = error.stage
             incomplete = resource_wait = True
             continue
         if stage["outcome"] is not None:
@@ -735,6 +737,11 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                     retryable_failure = True
                 break
     if incomplete:
+        if (held_member_targets and set(held_member_targets) == set(all_targets)
+                and not hard_fail and not retryable_failure and not_sent is None):
+            # Every target met its own member-bound refusal before any summary:
+            # the drain can judge the hold of a multi-target job from them.
+            diagnostics["held_target_codes"] = dict(held_member_targets)
         if hard_fail:
             return "failed"
         if retryable_failure:
@@ -821,6 +828,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
                 # member-bound hold (own paid unit/provenance): this target
                 # waits without a summary or PENDING write — later targets run
                 _why(diagnostics, sent_error.stage)
+                held_member_targets[mid] = sent_error.stage
                 incomplete = resource_wait = True
                 continue
             not_sent = sent_error
@@ -1183,6 +1191,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
             # member-bound hold in the reserved repair path: this target
             # waits without consuming audit state — later targets still run
             _why(diagnostics, held_error.stage)
+            held_member_targets[mid] = held_error.stage
             incomplete = resource_wait = True
             continue
         if empty_repair and status == "PENDING":
@@ -1217,13 +1226,16 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
     diagnostics.pop("target", None)
     if incomplete:
         target_codes = diagnostics.get("target_codes") or {}
-        if (held_empty_targets and set(results) | held_empty_targets == set(all_targets)
+        held_targets = held_empty_targets | held_member_targets.keys()
+        if (held_targets and set(results) | held_targets == set(all_targets)
                 and all(r["status"] in ("PASS", "NEEDS_REVIEW", "SKIPPED") for r in results.values())
                 and all(mid in target_codes for mid in held_empty_targets)
                 and not hard_fail and not retryable_failure and not_sent is None):
-            # Every target either finished or was held with its own cause:
-            # the drain can judge a multi-target hold from these codes.
-            diagnostics["held_target_codes"] = {mid: target_codes[mid] for mid in held_empty_targets}
+            # Every target either finished or was held with its own cause
+            # (an empty-summary repair or a member's own paid unit): the
+            # drain can judge a multi-target hold from these codes.
+            diagnostics["held_target_codes"] = {
+                **{mid: target_codes[mid] for mid in held_empty_targets}, **held_member_targets}
         if results:
             try:
                 guard("partial_promote")
@@ -1405,7 +1417,8 @@ NOT_SENT_BACKOFF_S = 3600
 # (CloudNotSent, or a send blocked before reservation). A refused call of
 # these stages is timed like any call but is not evidence that a model ran
 # or a request left; only one the transport marks ``settled_repeat`` is
-# known to wait on an input change.
+# known to wait on an input change, and one it marks ``worker_wait`` on a
+# send this process may not make.
 UNSENT_HOLD_STAGES = frozenset({"cloud_unit_unresolved"})
 
 
@@ -1504,10 +1517,14 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                             unsent = getattr(error, "stage", None) in UNSENT_HOLD_STAGES
                             if unsent:
                                 # The long wait needs every such refusal of
-                                # this pass proven a settled repeat.
+                                # this pass proven a settled repeat or a send
+                                # only another process may make.
+                                worker_wait = getattr(error, "worker_wait", False) is True
                                 diagnostics["unsent_settled"] = (
                                     diagnostics.get("unsent_settled", True)
-                                    and getattr(error, "settled_repeat", False) is True)
+                                    and (worker_wait or getattr(error, "settled_repeat", False) is True))
+                                if worker_wait:
+                                    diagnostics["unsent_worker_wait"] = True
                             raise
                         finally:
                             if llm_timing is not None:

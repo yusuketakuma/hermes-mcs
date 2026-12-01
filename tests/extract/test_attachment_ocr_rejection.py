@@ -226,9 +226,8 @@ def test_initial_policy_exclusion_does_not_reclassify_exhaustion_or_grant_ack(ca
     assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
 
 
-def test_first_proven_failure_is_excluded_and_real_selection_still_retries_to_success(case, monkeypatch):
-    cfg = configured()
-    clock = [10000.0]
+def _runnable(case, monkeypatch, cfg, clock):
+    """Let run_pending reach a stub runtime for attachment 1 with a fully synthetic original."""
     monkeypatch.setattr(ocr.time, 'time', lambda: clock[0])
     monkeypatch.setattr(ocr, 'load_config', lambda: cfg)
     monkeypatch.setattr(ocr, '_settings_current', lambda settings: settings == cfg['attachment_ocr'])
@@ -244,139 +243,184 @@ def test_first_proven_failure_is_excluded_and_real_selection_still_retries_to_su
     image.write_bytes(blob)
     image.chmod(0o600)
     digest = hashlib.sha256(blob).hexdigest()
-    legacy = {**case.doc, 'input_sha256': digest, 'input_bytes': len(blob), 'next_try': 0}
     with case.db:
         case.db.execute('UPDATE attachments SET sha256=?,bytes=?,local_path=? WHERE attachment_id=1',
                         (digest, len(blob), str(image)))
-        case.db.execute('UPDATE artifacts SET content=?,created_at=1 WHERE artifact_id=?',
-                        (json.dumps(legacy), case.artifact))
-    assert ocr.view(case.db, 1, cfg=cfg)['state'] == 'failed'
-    before = originals(case)
-    calls = []
+    case.doc.update(input_sha256=digest, input_bytes=len(blob))
+
+
+def _stuck(case, clock, *, attempts=3, reason='output_schema_table_overlap'):
+    """A recorded failure whose ordinary retry is still days away at the current clock."""
+    bind(case, attempts=attempts, reason=reason)
+    with case.db:
+        case.db.execute("UPDATE artifacts SET created_at=?,content=json_set(content,'$.next_try',?) "
+                        'WHERE artifact_id=?', (clock[0] - 1, clock[0] + 10 * ocr.FAILURE_RETRY_S, case.artifact))
+    return ocr._latest(case.db, ocr._source(case.db, 1))
+
+
+def _drain(case, cfg):
+    """Give both selection cursors a bounded turn; return the summed counts."""
+    total = {}
+    for _ in range(3):
+        for key, value in ocr.run_pending(case.ledger, cfg).items():
+            if type(value) is int:
+                total[key] = total.get(key, 0) + value
+    return total
+
+
+def _complete_runtime(calls, text='完全合成の回復済み資料。'):
     def runtime(*args):
         calls.append(1)
-        if len(calls) == 1:
-            raise ValueError('output_schema_table_overlap')
-        text = '完全合成の回復済み資料。'
         return [{'page': 1, 'engine': 'yomitoku', 'text': text, 'text_hash': ocr._hash(text)}]
-    monkeypatch.setattr(ocr, '_runtime', runtime)
-    first = ocr.run_pending(case.ledger, cfg, retry_failed_before=clock[0])
-    assert first['failed'] == 1 and len(calls) == 1
-    failed = ocr._latest(case.db, ocr._source(case.db, 1))
-    assert failed['attempts'] == 1 and ocr.view(case.db, 1, cfg=cfg)['state'] == 'rejected_by_policy'
-    assert originals(case)[:-1] == before
-    saved = originals(case)
-    assert ocr.run_pending(case.ledger, cfg)['failed'] == 0 and len(calls) == 1
-    clock[0] = failed['next_try']
-    # Activity and attachment-ID cursors each get a bounded wrap before reuse.
-    for _ in range(3):
-        recovered = ocr.run_pending(case.ledger, cfg)
-        if recovered['complete']:
-            break
-    assert recovered['complete'] == 1 and len(calls) == 2
-    assert ocr.current(case.db, 1)['state'] == 'complete'
-    assert ocr.view(case.db, 1, cfg=cfg)['state'] == 'complete'
-    assert originals(case)[:-1] == saved
+    return runtime
 
 
-def _retry_case(case, monkeypatch, *, attempts=3, reason='output_schema_table_overlap'):
-    bind(case, attempts=attempts, reason=reason)
-    source = ocr._source(case.db, 1)
-    prior = ocr._latest(case.db, source)
-    monkeypatch.setattr(ocr.time, 'time', lambda: prior['_recorded_at'] + ocr.FAILURE_RETRY_S + 1)
-    return source, prior
-
-
-@pytest.mark.parametrize('attempts,expected', [(1, True), (2, True), (3, False)])
-def test_only_exhausted_proven_policy_failures_stop_retrying(case, monkeypatch, attempts, expected):
-    source, prior = _retry_case(case, monkeypatch, attempts=attempts)
-    before, changes = originals(case), case.db.total_changes
-    assert ocr._retry_due(case.db, prior, source, configured()) is expected
-    assert originals(case) == before and case.db.total_changes == changes
-    assert ocr._due(prior, source)   # the pre-existing daily schedule itself stays unchanged
-
-
-@pytest.mark.parametrize('fault', ['policy_off', 'config_missing', 'source_changed', 'runtime_changed',
-                                  'meta_changed', 'timeout', 'stale_selected'])
-def test_changed_or_unproven_policy_exclusions_keep_the_original_retry(case, monkeypatch, fault):
-    source, prior = _retry_case(case, monkeypatch, reason='timeout' if fault == 'timeout' else 'output_schema_table_overlap')
+@pytest.mark.parametrize('attempts,acknowledged,policy', [
+    (1, False, True), (2, False, False), (3, False, True), (3, True, True), (3, True, False)])
+def test_recorded_overlap_failure_is_rerun_once_whatever_its_schedule_policy_or_ack(
+        case, monkeypatch, attempts, acknowledged, policy):
     cfg = configured()
-    if fault == 'policy_off':
-        cfg['attachment_ocr']['reject_uncertain'] = False
-    elif fault == 'config_missing':
-        cfg = None
-    elif fault == 'source_changed':
-        with case.db:
-            case.db.execute('UPDATE attachments SET downloaded_at=2 WHERE attachment_id=1')
-        source = ocr._source(case.db, 1)
-    elif fault == 'runtime_changed':
-        monkeypatch.setattr(ocr, 'RUNTIME_CONTRACT', 'synthetic-new-runtime')
-    elif fault == 'meta_changed':
-        with case.db:
-            case.db.execute("UPDATE artifacts SET meta='{}' WHERE artifact_id=?", (case.artifact,))
-    elif fault == 'stale_selected':
-        prior = {**prior, 'artifact_id': prior['artifact_id'] + 1}
-    assert ocr._retry_due(case.db, prior, source, cfg)
+    cfg['attachment_ocr']['reject_uncertain'] = policy
+    clock = [10 ** 9]
+    _runnable(case, monkeypatch, cfg, clock)
+    prior = _stuck(case, clock, attempts=attempts)
+    if acknowledged:
+        assert operator.apply(case.root, request(case))['outcome'] == 'applied'
+    # Until the re-run the old record keeps its existing presentation.
+    assert ocr.view(case.db, 1, cfg=cfg)['state'] == ('rejected_by_policy' if policy else 'failed')
+    # The original stays retained for the re-run, even while policy excludes it.
+    assert ocr.awaiting_result(case.db, 1)
+    assert ocr._due(prior, ocr._source(case.db, 1))
+    before = originals(case)
+    calls = []
+    monkeypatch.setattr(ocr, '_runtime', _complete_runtime(calls))
+    assert _drain(case, cfg)['complete'] == 1 and len(calls) == 1
+    assert originals(case)[:-1] == before
+    assert ocr.view(case.db, 1, cfg=cfg)['state'] == 'complete'
+    assert not ocr.awaiting_result(case.db, 1)
+    # The new record is complete: nothing repeats, now or after the daily window.
+    clock[0] += 3 * ocr.FAILURE_RETRY_S
+    assert _drain(case, cfg).get('complete', 0) == 0 and len(calls) == 1
 
 
-def test_manual_cutoff_bypasses_policy_stop_once_for_the_same_failure(case, monkeypatch):
-    source, prior = _retry_case(case, monkeypatch)
-    cutoff = prior['_recorded_at'] + 1
-    assert ocr._retry_due(case.db, prior, source, configured(), retry_failed_before=cutoff)
-    with case.db:
-        case.db.execute('UPDATE artifacts SET created_at=? WHERE artifact_id=?', (cutoff, case.artifact))
-    latest = ocr._latest(case.db, source)
-    assert not ocr._retry_due(case.db, latest, source, configured(), retry_failed_before=cutoff)
+@pytest.mark.parametrize('attempts,expected_attempts,wait', [
+    (1, 2, 3600), (3, 3, ocr.FAILURE_RETRY_S)])
+def test_rerun_that_fails_otherwise_keeps_bounded_attempts_and_ordinary_retry(
+        case, monkeypatch, attempts, expected_attempts, wait):
+    cfg = configured()
+    clock = [10 ** 9]
+    _runnable(case, monkeypatch, cfg, clock)
+    _stuck(case, clock, attempts=attempts)
+    calls = []
+
+    def fail(*args):
+        calls.append(clock[0])
+        raise ValueError('engine_inference_failed')
+    monkeypatch.setattr(ocr, '_runtime', fail)
+    assert _drain(case, cfg)['failed'] == 1 and len(calls) == 1
+    latest = ocr._latest(case.db, ocr._source(case.db, 1))
+    assert latest['reason'] == 'engine_inference_failed' and latest['attempts'] == expected_attempts
+    assert latest['next_try'] == clock[0] + wait
+    # Not a policy target any more: ordinary pending failure, ordinary timing.
+    assert ocr.view(case.db, 1, cfg=cfg)['state'] == 'failed'
+    clock[0] += wait - 1
+    assert _drain(case, cfg).get('failed', 0) == 0 and len(calls) == 1
+    clock[0] += 1
+    assert _drain(case, cfg)['failed'] == 1 and len(calls) == 2
+    assert ocr._latest(case.db, ocr._source(case.db, 1))['attempts'] == min(expected_attempts + 1, 3)
 
 
-@pytest.mark.parametrize('attempts,reason', [(1, 'output_schema_table_overlap'), (2, 'output_schema_table_overlap'), (3, 'timeout')])
-def test_non_target_retry_does_not_read_policy_proof(case, monkeypatch, attempts, reason):
-    source, prior = _retry_case(case, monkeypatch, attempts=attempts, reason=reason)
-    monkeypatch.setattr(ocr, 'rejected_failure', lambda *a, **k: pytest.fail('unrelated retry read policy proof'))
-    assert ocr._retry_due(case.db, prior, source, configured())
+def test_rerun_of_an_overlapping_table_only_page_is_empty_with_the_table_counted(case, monkeypatch):
+    cfg = configured()
+    clock = [10 ** 9]
+    _runnable(case, monkeypatch, cfg, clock)
+    _stuck(case, clock)
+    overlapping = {'cells': [{'row': 0, 'col': 0, 'col_span': 2, 'contents': '合成A'},
+                             {'row': 0, 'col': 1, 'contents': '合成B'}]}
+    raw = json.dumps({'engine_version': ocr.ENGINE_VERSION, 'pages': [
+        {'page': 1, 'engine': 'yomitoku', 'document': {'paragraphs': [], 'tables': [overlapping]}}]})
+    monkeypatch.setattr(ocr, '_runtime', lambda *args: ocr._parse_output(raw))
+    assert _drain(case, cfg)['empty'] == 1
+    document = ocr.current(case.db, 1)
+    assert document['state'] == 'empty' and document['pages'][0]['text'] == ''
+    assert document['pages'][0]['tables_unrecovered'] == 1
+    view = ocr.view(case.db, 1, cfg=cfg)
+    assert view['state'] == 'empty' and view['tables_unrecovered'] == 1
+    coverage = mcs_queries.attachment_ocr_coverage(case.db, 1, cfg)
+    # The patient-context coverage is part of the scan contract: it stays unchanged here.
+    assert 'tables_unrecovered' not in coverage and coverage['ocr_complete'] == 1
+    assert ocr_document_reader.read(case.db, 1, cfg=cfg)['coverage']['tables_unrecovered'] == 1
+    assert attachment_report_reader.read_page(case.db, 1, [1], cfg=cfg)['tables_unrecovered'] == 1
+    # The empty document is not shown as having nothing in it: the unread table is counted.
+    import notify_views
+    report = notify_views.attachment_report_view(case.db, 1, [1], cfg=cfg)
+    assert report['items'] == []
+    assert any('読み取れなかった表 1件' in note for note in report['notes'])
+    assert '合成A' not in json.dumps(document, ensure_ascii=False)
 
 
-@pytest.mark.parametrize('pruned', [False, True])
-def test_stopped_or_pruned_source_never_runs_ocr_and_preserves_failures(case, monkeypatch, pruned):
-    source, prior = _retry_case(case, monkeypatch)
+@pytest.mark.parametrize('reason', ['timeout', 'engine_load_failed', 'output_schema', 'local_processing_failed'])
+@pytest.mark.parametrize('attempts', [1, 3])
+def test_other_failures_keep_ordinary_retry_timing(case, monkeypatch, reason, attempts):
+    cfg = configured()
+    clock = [10 ** 9]
+    _runnable(case, monkeypatch, cfg, clock)
+    prior = _stuck(case, clock, attempts=attempts, reason=reason)
+    source = ocr._source(case.db, 1)
+    assert not ocr._due(prior, source)
+    clock[0] = prior['next_try']
+    assert ocr._due(prior, source)
+    calls = []
+    monkeypatch.setattr(ocr, '_runtime', _complete_runtime(calls))
+    clock[0] = prior['next_try'] - 1
+    assert _drain(case, cfg).get('complete', 0) == 0 and calls == []
+
+
+@pytest.mark.parametrize('reason,state', [('output_schema_table_overlap', 'original_pruned'),
+                                          ('timeout', 'unavailable')])
+def test_pruned_original_with_overlap_failure_is_settled_not_pending(case, monkeypatch, reason, state):
+    bind(case, reason=reason)
     cfg = configured()
     monkeypatch.setattr(ocr, 'load_config', lambda: cfg)
     monkeypatch.setattr(ocr.writer_lock, 'updater_state', lambda: (False, 1))
     monkeypatch.setattr(ocr.os.path, 'isfile', lambda path: True)
     monkeypatch.setattr(ocr.os, 'access', lambda *a: True)
-    monkeypatch.setattr(ocr, '_runtime', lambda *a: pytest.fail('stopped source ran OCR'))
-    if pruned:
-        with case.db:
-            case.db.execute("UPDATE attachments SET state='pruned' WHERE attachment_id=1")
-        source = ocr._source(case.db, 1)
-        assert ocr._retry_due(case.db, prior, source, cfg)   # no proof: existing due retained
+    monkeypatch.setattr(ocr, '_runtime', lambda *a: pytest.fail('a pruned original ran OCR'))
+    with case.db:
+        case.db.execute("UPDATE attachments SET state='pruned' WHERE attachment_id=1")
     before = originals(case)
+    view = ocr.view(case.db, 1, cfg=cfg)
+    assert view == {'state': state, 'page_count': 0, 'original_available': False}
+    assert not ocr.awaiting_result(case.db, 1)
+    coverage = mcs_queries.attachment_ocr_coverage(case.db, 1, cfg)
+    docs = ocr_document_reader.read(case.db, 1, cfg=cfg)['coverage']
+    if state == 'original_pruned':
+        # Settled as not obtained (no run can replace it), never as reviewed or pending.
+        assert coverage['complete'] and coverage['excluded'] == coverage['original_pruned'] == 1
+        assert docs['complete'] and docs['original_pruned'] == 1 and docs['pending'] == 0
+    else:
+        assert not coverage['complete'] and coverage['pending'] == 1
     for _ in range(3):
         result = ocr.run_pending(case.ledger, cfg)
-        assert result['failed'] == result['complete'] == 0
+        assert result['failed'] == result['complete'] == 0 and result['pending_failed'] == 0
     assert originals(case) == before
-    if not pruned:
-        _status(case.data, at=ocr.time.time(), **observed(case, cfg))
-        report = ocr_health.attachment_ocr_health(str(case.data), cfg, ocr.time.time())
-        assert report['state'] == 'failed' and report['reason'] == 'attachment_ocr_policy_excluded'
-        assert report['alert_required'] is False
 
 
-def test_competing_exhausted_failure_is_rechecked_before_settle(case, monkeypatch):
-    source, prior = _retry_case(case, monkeypatch, attempts=2)
+def test_competing_newer_failure_is_rechecked_before_settle(case, monkeypatch):
     cfg = configured()
+    clock = [10 ** 9]
+    monkeypatch.setattr(ocr.time, 'time', lambda: clock[0])
     monkeypatch.setattr(ocr, 'load_config', lambda: cfg)
     monkeypatch.setattr(ocr.writer_lock, 'updater_state', lambda: (False, 1))
-    assert ocr._retry_due(case.db, prior, source, cfg)
-    bind(case, attempts=3)   # a competing writer reaches the policy stop during OCR
+    prior = _stuck(case, clock)
+    source = ocr._source(case.db, 1)
+    assert ocr._due(prior, source)
+    # A competing writer records an ordinary exhausted failure while this run's OCR is in flight.
+    newer = {**case.doc, 'reason': 'timeout', 'attempts': 3, 'next_try': clock[0] + ocr.FAILURE_RETRY_S,
+             'input_occurrence': ocr._source_occurrence(case.db, source)}
+    case.ledger.artifact_add(ocr.KIND, json.dumps(newer), project_id=1, message_id=1,
+                             meta={'attachment_id': 1, 'input_occurrence': newer['input_occurrence']})
     before = originals(case)
-    proposed = {**prior, 'attempts': 3, 'input_occurrence': ocr._source_occurrence(case.db, source)}
+    proposed = {**prior, 'attempts': 3, 'input_occurrence': newer['input_occurrence']}
     assert not ocr._settle(case.ledger, source, proposed, case.data, (False, 1), cfg['attachment_ocr'])
     assert originals(case) == before
-
-
-def test_waiting_retry_never_reads_rejection_proof(case, monkeypatch):
-    source, prior = _retry_case(case, monkeypatch)
-    monkeypatch.setattr(ocr.time, 'time', lambda: prior['_recorded_at'])
-    monkeypatch.setattr(ocr, 'rejected_failure', lambda *a, **k: pytest.fail('waiting retry read policy proof'))
-    assert not ocr._retry_due(case.db, prior, source, configured())
