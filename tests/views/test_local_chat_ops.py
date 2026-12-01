@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import ledger
+import local_chat_homecare as hc
 import mcs_local_chat as chat
 import mcs_util
 import request_build
@@ -65,7 +66,7 @@ def call(server, method, path, body=None, cookie=None, login="nurse@example.inva
             ("Sec-Fetch-Site", "same-origin"),
             ("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("X-MCS-CSRF", "synthetic-csrf")]
     if cookie is not None:
-        rows.append(("Cookie", f"{chat.SESSION_COOKIE}={cookie}"))
+        rows.append(("Cookie", f"{hc.SESSION_COOKIE}={cookie}"))
     for name, value in rows + ([(IDENT, login)] if login else []):
         obj.headers[name] = value
     obj.rfile = BytesIO(data)

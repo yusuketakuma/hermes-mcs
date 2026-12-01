@@ -249,7 +249,7 @@ def test_http_unreadable_settings_are_unavailable_not_defaults(monkeypatch):
     monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(
         mcs_util.ProviderSettingsUnreadable("provider_settings_unreadable")))
     obj.do_GET()
-    assert result == [(503, b'{"error":"config_unreadable"}', "application/json")]
+    assert result == [(503, b'{"error": "config_unreadable"}', "application/json")]
 
 
 def test_headers_forbid_cache_external_resources_and_embedding():

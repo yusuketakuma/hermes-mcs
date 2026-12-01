@@ -1,0 +1,183 @@
+"""ローカルチャットの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
+import json
+import sqlite3
+from urllib.parse import parse_qs
+
+from mcs_view import View
+import homecare_api
+import homecare_sessions
+import homecare_store
+import local_chat_view
+
+SESSION_COOKIE = "mcs_staff_session"
+
+
+def one_param(params, name, default=None):
+    """The single value of ``name`` popped from parsed query ``params``; a repeated name is refused."""
+    values = params.pop(name, [default])
+    if len(values) != 1:
+        raise ValueError("bad_arguments")
+    return values[0]
+
+
+def mcs_patients(snapshot, allowed):
+    view = View(snapshot)
+    try:
+        return local_chat_view.patient_names(view, allowed)
+    finally:
+        view.close()
+
+
+def _homecare_id(value):
+    """The same positive-id interpretation as the ledger routes, or None."""
+    from homecare_records import record_id
+    try:
+        return record_id(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ids(rows):
+    return [project for project in (_homecare_id(row.get("project_id")) for row in rows or ()) if project is not None]
+
+
+def mcs_subject(method, route, query, body, result):
+    """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
+
+    Only the routes that resolve MCS rooms are recorded here; pure ledger lists do not
+    become MCS reads merely because they sit under api/hc/.
+    """
+    result = result or {}
+    if method == "GET" and route == "patients":
+        ids = list(dict.fromkeys(_ids(result.get("items"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route in ("patient", "sheet"):
+        # A linked room outside the current MCS scope carries no name, but the link itself
+        # still tells the reader which MCS room belongs to this patient.
+        ids = _ids([result.get("mcs") or {}]) + _ids(result.get("candidates"))
+        if route == "patient":
+            ids += _ids(result.get("history"))
+        ids = list(dict.fromkeys(ids))
+        return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
+    if method == "GET" and route == "linked":
+        values = parse_qs(query or "", max_num_fields=5).get("project") or []
+        project = _homecare_id(values[0]) if len(values) == 1 else None
+        return (project, [project]) if project is not None else None
+    if method == "POST" and route in ("link", "unlink"):
+        project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
+        if project is not None:
+            return project, [project]
+    return None
+
+
+def answer(server, method, route, query=None, body=None):
+    """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart."""
+    if server.homecare is None:
+        raise ValueError("bad_request")
+    registry = server.homecare_registry
+    db = homecare_store.connect(server.homecare, registry.modules)
+    try:
+        if method == "GET":
+            params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
+            params = {key: one_param(params, key) for key in list(params)}
+            return homecare_api.read(db, route, params, registry=registry,
+                                     mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed))
+        return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
+                                  mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
+                                  route_settings=server.route_settings)
+    finally:
+        db.close()
+
+
+def session_user(server, raw_cookie, login):
+    """The active staff member this session cookie authenticates for this Tailscale login, or None.
+
+    A Tailscale header alone never authenticates: the cookie must be a live server-side session
+    whose registered login is this request's login."""
+    if not raw_cookie:
+        return None
+    db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
+    try:
+        return homecare_sessions.resolve(db, raw_cookie, login)
+    finally:
+        db.close()
+
+
+def session_cookie(header):
+    """The session token of the Cookie header, never logged or echoed."""
+    if not header:
+        return None
+    for part in header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == SESSION_COOKIE and value:
+            return value
+    return None
+
+
+def enroll(handler, body):
+    """Redeem a single-use enrollment token and set the staff session cookie."""
+    if not isinstance(body, dict) or not isinstance(body.get("token"), str):
+        handler._error(400, "bad_request")
+        return
+    server = handler.server
+    db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
+    try:
+        try:
+            session, staff = homecare_sessions.redeem(
+                db, body["token"], handler.login, registry=server.homecare_registry, name=body.get("name"))
+        except ValueError as exc:
+            handler._denied(handler.login, "enrollment_failed")
+            handler._error(403, str(exc))
+            return
+    except (OSError, sqlite3.Error):
+        handler._error(503, "storage_unavailable")
+        return
+    finally:
+        db.close()
+    cookie = f"{SESSION_COOKIE}={session}; HttpOnly; Secure; SameSite=Strict; Path=/"
+    payload = json.dumps({"ok": True, "user": {"staff_id": staff["staff_id"], "name": staff["name"]}},
+                         ensure_ascii=False).encode()
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Set-Cookie", cookie)
+    handler.send_header("Content-Length", str(len(payload)))
+    handler.end_headers()
+    handler.wfile.write(payload)
+
+
+def _record(handler, method, route, subject, outcome):
+    """Whether the MCS rooms of ``subject`` were recorded (always true outside resident mode)."""
+    if subject is None or not handler.server.tailnet_host:
+        return True
+    project, patients = subject
+    return handler._audit("view" if method == "GET" else "command", "homecare." + route,
+                          project_id=project, patients=patients, outcome=outcome)
+
+
+def handle(handler, method, route, query=None, body=None):
+    """Answer one api/hc/ request; answers that used MCS rooms are recorded before they are returned."""
+    allowed = handler.server.allowed
+    pre_recorded = False
+    if method == "POST" and route in ("link", "unlink"):
+        # The write validates against MCS rooms before it mutates the ledger.  Record
+        # that access before the mutation: if the log is unavailable nothing is written.
+        subject = mcs_subject(method, route, query, body, None)
+        if subject is not None:
+            outcome = "project_not_allowed" if allowed is not None and subject[0] not in allowed else "submit"
+            if not _record(handler, method, route, subject, outcome):
+                handler._error(503, "access_log_unavailable")
+                return
+            pre_recorded = True
+    try:
+        result = answer(handler.server, method, route, query, body)
+    except homecare_store.Conflict as exc:
+        handler._json(409, homecare_api.error_body(exc))
+    except ValueError as exc:
+        handler._json(400, homecare_api.error_body(exc))
+    except (OSError, sqlite3.Error):
+        handler._error(503, "storage_unavailable")
+    else:
+        if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok"):
+            handler._json(200, result)
+        else:
+            handler._error(503, "access_log_unavailable")

@@ -22,6 +22,7 @@ import homecare_store
 import homecare_team as team
 import homecare_visits as visits
 import pharmacy_prescriptions as prescriptions
+import local_chat_homecare as hc
 import mcs_local_chat as chat
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -472,7 +473,7 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
         ("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
         ("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("X-MCS-CSRF", "synthetic-csrf")]
     if cookie is not None:
-        rows = rows + [("Cookie", f"{chat.SESSION_COOKIE}={cookie}")]
+        rows = rows + [("Cookie", f"{hc.SESSION_COOKIE}={cookie}")]
     for name, value in rows + ([(chat.IDENTITY, login)] if login else []):
         obj.headers[name] = value
     obj.rfile = BytesIO(data)
@@ -596,7 +597,7 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     # A read that cannot be recorded is withheld; the refusal of another room still answers as a refusal.
     (tmp_path / "access_log").chmod(0o755)
     assert resident_request(server, "GET", "/api/timeline?project=1", cookie=cookie) == (
-        503, b'{"error":"access_log_unavailable"}')
+        503, b'{"error": "access_log_unavailable"}')
     assert resident_request(server, "GET", "/api/timeline?project=2", cookie=cookie)[0] == 400
     assert access_log.failure(tmp_path) is not None
 
@@ -610,7 +611,7 @@ def test_resident_homecare_mcs_references_are_recorded_before_answers(server, tm
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     target = patient(db, me["staff_id"])
     db.close()
-    monkeypatch.setattr(chat, "mcs_patients",
+    monkeypatch.setattr(hc, "mcs_patients",
                         lambda snapshot, allowed: [{"project_id": 1, "patient_name": "合成 花子"}])
 
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
@@ -648,7 +649,7 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     links.link(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成確認")
     db.close()
     # The linked room has left the current snapshot scope: no name is returned, but its id is.
-    monkeypatch.setattr(chat, "mcs_patients", lambda snapshot, allowed: [])
+    monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
     assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None}
     entries = list(access_log.read(tmp_path))
@@ -686,7 +687,7 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
     db = homecare_store.connect(server.homecare, REGISTRY.modules)
     target = patient(db, me["staff_id"])
     db.close()
-    monkeypatch.setattr(chat, "mcs_patients",
+    monkeypatch.setattr(hc, "mcs_patients",
                         lambda snapshot, allowed: [{"project_id": 1, "patient_name": "合成 花子"}])
     status, data = resident_request(server, "POST", "/api/hc/link",
                                     {"patient": target["patient_id"], "project": "1", "reason": "合成確認"}, cookie=cookie)
@@ -1334,5 +1335,5 @@ def test_unpublished_snapshot_reads_fail_closed_as_unavailable(tmp_path):
     handler._send = lambda *args: sent.append(args)
     handler._mcs("patients", "")
     assert sent[0][0] == 503
-    assert sent[0][1] == b'{"error":"snapshot_unavailable"}'
+    assert sent[0][1] == b'{"error": "snapshot_unavailable"}'
 
