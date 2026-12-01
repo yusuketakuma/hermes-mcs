@@ -129,10 +129,14 @@ def _answering(monkeypatch, led, calls, answers):
     monkeypatch.setattr(anthropic_client.AnthropicClient, "request", request)
 
 
-def _paid_extract(led, cfg, job, member):
+def _no_local(*args, **kwargs):
+    pytest.fail("paid local fallback")
+
+
+def _paid_extract(led, cfg, job, member, local_fallback=_no_local):
     with legacy_cloud_routes(), transport.inference_targets("synthetic-generation"):
         with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
-                                         local_fallback=lambda *a, **kw: pytest.fail("paid local fallback")) as chat:
+                                         local_fallback=local_fallback) as chat:
             transport.set_inference_target(member["message_id"], "facts")
             return extraction.extract_facts_resumable(chat, member, ledger=led, project_id=1,
                                                       source_fingerprint="synthetic-fp")
@@ -195,8 +199,13 @@ def test_repeatedly_rejected_paid_answer_stays_bounded(cloud, monkeypatch):
     for _ in range(cloud_policy.FAILED_SEND_BILLED_LIMIT):
         assert _paid_extract(led, cfg, job, member)["failure_reason"] == "model"
     assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
-    with pytest.raises(runtime.LLMNotSent):
-        _paid_extract(led, cfg, job, member)
+    # The paid unit that can never be sent again ends here: only the local
+    # lane answers, and nothing more is sent or billed.
+    local_prompts = []
+    local_answer = json.dumps({"facts": [], "category_presence": {}})
+    _paid_extract(led, cfg, job, member,
+                  local_fallback=lambda prompt, *a, **kw: local_prompts.append(prompt) or local_answer)
+    assert len(local_prompts) == 1
     assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
     assert len(rows(led, "cloud_usage_validation_failure")) == cloud_policy.FAILED_SEND_BILLED_LIMIT
 
