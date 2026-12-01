@@ -453,7 +453,7 @@ P0 計画は「作り直しは P0 と v2 の配備の後に1回」（P0 計画�
 12. `adapters/common/paths.py:65` の一時ファイルの接頭辞は `.atomic-` です。一方 `mcs/core/maintenance.py:261,295` が掃除するのは、mcs の `.atomic.`（`safe_io.py:55`）だけです。adapters の一時ファイルを掃除する経路が、どこにも文書化されていません。
 13. `hermes_plugin/README.md:283` の journal 復旧手順に、LINE WORKS の state の場所がありません。
 14. `changes/archive/1.1.0/admission-live-fence-20261030.json:5` は open_epoch の信頼できる呼出元を前提にしていますが、実装されていません。`deployment/launchagents/README.md:156` も、epoch を開ける方法を示していません。
-15. `ledger_schema.py:339` は kind を `'reply' | 'history'` としていますが、実際には semantic・extract_qc・extract_claim などの kind も使われています。
+15. `ledger_schema.py:139` は kind を `'reply' | 'history'` としていますが、実際には semantic・extract_qc・extract_claim などの kind も使われています。
 16. `docs/roadmap/extraction.md:39` は旧ファイルの位置（`extract_llm.py:95`）を指していますが、実体は `extract_llm_prompts.py` にあります。
 17. 患者コンテキストの修復プロンプト（D3）は、同じ文字列が2か所に重複しています（`patient_context_quality_controller.py:81-83` と `patient_context_refresh_readiness.py:81-83`）。receipt を文字列の完全一致で照合しているので、片方だけ直すと照合が壊れます。
 18. `extract/eval/pattern_cards.py:139` のコメント「not yet runtime DETAIL_KEYS」は古くなっています。該当のキーは、すでに `patient_context.py:110-120` にあります。

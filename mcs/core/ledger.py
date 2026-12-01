@@ -59,15 +59,6 @@ SCHEMA_VERSION = 12
 # head reconciliation walk
 HEAD_SYNC_OVERLAP_S = 120
 
-# Stamp re-read interval follows the thread's newest post, on roots and
-# replies alike. Older threads are checked less often; after the final
-# tier no further re-read occurs and the last observation is retained.
-# 第2層: a complete actor set older than this is refetched even when the
-# post's counts and self flag look unchanged — actors can swap silently
-
-
-
-
 # WAL size a checkpoint truncates back to (bytes)
 JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
 
