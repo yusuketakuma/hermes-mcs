@@ -219,7 +219,7 @@ def inference_requests() -> list:
 # so its refusals cannot taint cloud receipts either.  Admission verdicts are
 # dynamic (llm_admission:<state>) and checked by prefix at the discard site.
 _PRESEND_REFUSAL_STAGES = frozenset({
-    "cloud_not_sent", "cloud_unit_unresolved", "cloud_owner_transaction",
+    "cloud_not_sent", "cloud_unit_unresolved", "cloud_superseded_local", "cloud_owner_transaction",
     "cloud_deadline", "cloud_budget_blocked", "cloud_pricing_unverified", "checkpoint_unverified",
     "cloud_capacity", "cloud_profile_unavailable", "realtime_target",
     "probe_unsent", "long_output_needs_budget", "llm_turn_busy",
@@ -232,7 +232,7 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 # the job's generation/permission/lease. A member-level hold must not stop
 # the other members' pass: the held member waits, the rest still run.
 MEMBER_HOLD_STAGES = frozenset({
-    "cloud_unit_unresolved", "cloud_target_unverified", "realtime_target",
+    "cloud_unit_unresolved", "cloud_superseded_local", "cloud_target_unverified", "realtime_target",
     "cloud_fallback_unavailable", "cloud_capacity", "cloud_guard",
     "cloud_profile_unavailable"})
 

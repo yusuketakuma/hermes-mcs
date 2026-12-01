@@ -556,3 +556,50 @@ def test_real_cloud_unresolved_heads_yield_and_only_settled_repeats_wait(
         led.semantic_seed(1, [_CLOUD_HEADS[0]], {"source": "history_import"})
         row = _row(led, heads[0])
         assert row["state"] == "pending" and row["next_try"] <= time.time()
+
+
+def test_every_target_of_a_thread_waiting_on_the_worker_waits_an_hour(tmp_path, monkeypatch):
+    """Through the real processor: both targets of a two-target job meet a paid
+    unit only the backlog worker may send. Each target's own cause is a
+    deterministic hold, so the job waits the hour here and names the worker,
+    exactly as a one-target job does. Without the per-target accounting a
+    multi-target thread was re-selected every minute and stayed hidden from
+    the worker."""
+    from semantic_testkit import _PassJev, _canonical_cfg, _seeded_two
+
+    def answer(root, prompt):
+        error = runtime.LLMNotSent('cloud_unit_unresolved')
+        error.worker_wait = True
+        raise error
+
+    monkeypatch.setattr(semantic_transport, '_LLM_FAILURE', None)
+    db = _seeded_two(tmp_path)
+    try:
+        _cloud_lane(monkeypatch, answer)
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+            return semantic_drain.run_due(db, _canonical_cfg(), {"errors": []},
+                                          time.monotonic() + 300, jev_client=_PassJev(),
+                                          lane='backlog', max_jobs=1)
+        # the first pass saves the assessments it pays; the repeat spends nothing
+        run()
+        out = run()
+        assert out['deferred'] == 1
+        row = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        assert json.loads(row['payload'])['targets'] == [1, 2]
+        assert row['state'] == 'pending' and row['attempts'] == 0
+        assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
+        assert row['reason_code'] == semantic_transport.WORKER_WAIT_REASON
+    finally:
+        db.close()
+
+
+def test_a_superseded_member_is_a_member_hold_that_keeps_paid_answers():
+    """The cloud-only lane hands a superseded member to a local lane: that
+    refusal is bound to the member and proves nothing was dispatched, so the
+    paid answers already taken for other members of the same pass stay."""
+    stage = 'cloud_superseded_local'
+    assert stage in semantic_transport.MEMBER_HOLD_STAGES
+    assert stage in semantic_transport._PRESEND_REFUSAL_STAGES
