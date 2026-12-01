@@ -214,6 +214,8 @@ canonical v3/v4の既存事実にもoptional patient_contextを同じ事実引�
 - すでに処分記録（`superseded_local`・`discarded_scope`・`discarded_workday`）のある要求は、新しい行を書かずに通す。破棄済みの回答は採用できないため、その単位はローカルで完了できる。
 - 入力の一致を確認できない旧形式の予約、整合しない会計、別の単位が持つ同じ入力の要求は置き換えず、従来どおり保留する。
 
+支払い済みの回答が単位自身の検証に通らない場合（`patient_context_refresh._VALIDATION_FAILURES`）は、停止理由のないまま上の表の「従来どおり」になる。走査では、より細かい区間に分け直せないときの形式の誤り（`patient_context_invalid_items`）、修復後も原文で裏付けられない項目（`patient_context_unsupported_items`）、分割できない項目（`patient_context_unsplittable_assertion`）、概況では出力切れ（`patient_context_length_stop`）、不正な回答（`patient_context_invalid_response`）、根拠外の選択（`patient_context_unsupported_summary`）が対象で、その回答の予約に検証失敗（`cloud_policy.VALIDATION_FAILURE_KIND`）を記録する。記録は周回の保存で行うため、その周回の厳密な照合はまだ回答を支払い済みとして拒否し、`patient_context_cloud_not_sent` で終える（ローカルで処理できない場合は単位の失敗として、資料は走査の記録の `attempts`・`next_try` で再試行を待つ）。記録した回答は回収しない（`cloud_policy.recover_response`）。次の周回は同じ要求を課金して送り直し、送り直しは初回を含めて `FAILED_SEND_BILLED_LIMIT` 回までとする。上限に達した要求は課金履歴の停止（`repeat_failed`）となり、ローカルが上の規則でその要求を置き換える。これ以外の理由で停止理由のないまま照合に拒否された単位は、引き続き人の確認を待つ。
+
 保存の順序（`patient_context_refresh._run_due_unit` の保存用トランザクション）:
 
 1. 置き換えを許した読取り専用の照合を行う。拒否ならロールバックして終える。
