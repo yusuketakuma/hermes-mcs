@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from contextlib import nullcontext
 
 from mcs_contract import MCSError, SessionExpired
-from mcs_adapter import thread_page_budget
+from mcs_read_api import thread_page_budget
 from ledger import TERMINAL_BODY_STATES
 from mcs_util import loads_dict
 

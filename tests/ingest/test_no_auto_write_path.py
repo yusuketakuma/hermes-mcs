@@ -48,7 +48,8 @@ DELIVERY_SURFACES = ("mcs/notify", "adapters", "hermes_plugin",
                      "mcs_standalone", "lineworks_adapter")
 DELIVERY_ALLOWED_ADAPTER_NAMES = {"project_url"}
 NETWORK_MODULES = {"mcs_adapter", "mcs_worker", "mcs_cdp", "mcs_download", "run_check", "init_data",
-                   "cross_lists", "project_metadata", "mcs_authentication"}
+                   "cross_lists", "project_metadata", "mcs_authentication", "mcs_read_api",
+                   "mcs_reaction_actors"}
 
 
 # Scheduled launchers (LaunchAgents, cron-style shell wrappers) and the
