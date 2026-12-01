@@ -95,17 +95,52 @@ def test_full_fence_retains_hold_seen_in_updater_check(current_guard, monkeypatc
 
 def test_maintenance_lock_refusal_preserves_wait_and_short_circuit(monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(errors, "acquire_run_lock", lambda: calls.append("acquire") or None)
-    monkeypatch.setattr(resident.time, "sleep", lambda seconds: calls.append(("sleep", seconds)))
+
+    def no_lock(wait_s, **kwargs):
+        calls.append((wait_s, sorted(kwargs)))
+        return None, wait_s
+
+    monkeypatch.setattr(writer_lock, "poll_run_lock", no_lock)
     monkeypatch.setattr(contract, "_writer_current", lambda **_: pytest.fail("guard probed after no lock"))
     monkeypatch.setattr(resident, "Ledger", lambda *_: pytest.fail("ledger opened"))
     monkeypatch.setattr(resident.sys, "argv", ["extract_llm", "--revive-failed"])
     assert resident.main() == 1
-    assert calls == ["acquire"]  # wait_s=0 is one try, no idle sleep before giving up
+    assert calls == [(resident._REVIVE_LOCK_WAIT_S, ["acquire", "clock", "deadline"])]
     assert json.loads(capsys.readouterr().out) == {
         "ok": False, "error": "writer_unavailable",
         "writer_reason": "run_lock_not_acquired", "writer_stage": "write_lock",
     }
+
+
+def test_maintenance_waits_for_release_then_revives(tmp_path, monkeypatch, capsys):
+    descriptor = os.open(tmp_path / "synthetic.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    sleeps = []
+    events = []
+
+    def acquire():
+        events.append("acquire")
+        return None if events.count("acquire") == 1 else descriptor
+
+    def construct(_):
+        events.append("construct")
+        return SimpleNamespace(close=lambda: events.append("close"))
+
+    def revive(_):
+        events.append("revive")
+        return {"revived": 1, "skipped_cap": 0}
+
+    monkeypatch.setattr(errors, "acquire_run_lock", acquire)
+    monkeypatch.setattr(errors.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(contract, "_writer_current", lambda **_: True)
+    monkeypatch.setattr(resident, "Ledger", construct)
+    monkeypatch.setattr(resident, "revive_failed", revive)
+    monkeypatch.setattr(resident.sys, "argv", ["extract_llm", "--revive-failed"])
+    assert resident.main() == 0
+    assert sleeps == [writer_lock.RUN_LOCK_POLL_S]
+    assert events == ["acquire", "acquire", "construct", "revive", "close"]
+    assert json.loads(capsys.readouterr().out)["revived"] == 1
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
 
 
 def test_final_maintenance_guard_is_reported_without_reprobe(tmp_path, monkeypatch, capsys):
