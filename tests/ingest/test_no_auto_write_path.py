@@ -47,6 +47,8 @@ OWN_REQUEST_CLIENTS = {Path("adapters/lineworks/client.py"),
 DELIVERY_SURFACES = ("mcs/notify", "adapters", "hermes_plugin",
                      "mcs_standalone", "lineworks_adapter")
 DELIVERY_ALLOWED_ADAPTER_NAMES = {"project_url"}
+# A text search over source files for the MCS host name (not URL validation).
+_MCS_HOST = re.compile(re.escape("medical-care.net"))
 NETWORK_MODULES = {"mcs_adapter", "mcs_worker", "mcs_cdp", "mcs_download", "run_check", "init_data",
                    "cross_lists", "project_metadata", "mcs_authentication", "mcs_read_api",
                    "mcs_reaction_actors"}
@@ -283,7 +285,7 @@ def test_mcs_origin_literal_is_confined():
     found = set()
     for rel in _production_files():
         for _node, text in _string_constants(_parse(rel)):
-            if "medical-care.net" in text:
+            if _MCS_HOST.search(text):
                 found.add(rel)
     assert found <= {ADAPTER, AUTH, CONTRACT, DOWNLOAD}, sorted(map(str, found))
 
@@ -448,7 +450,7 @@ def test_launchers_never_address_mcs_directly():
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        if "medical-care.net" in text or "/api/v2t" in text:
+        if _MCS_HOST.search(text) or "/api/v2t" in text:
             hits.append(str(path.relative_to(ROOT)))
     assert not hits, hits
 
