@@ -1397,4 +1397,7 @@ def main(argv: list | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # launched by path: health_alert_text and health_recovery import this module
+    # back by name, so they must get this instance rather than a second copy
+    sys.modules.setdefault("health_watch", sys.modules[__name__])
     sys.exit(main())

@@ -10,7 +10,6 @@ import pytest
 
 import attachment_ocr as ocr
 import attachment_ocr_ack as ack
-import health_report
 import ocr_health
 import health_watch
 import ocr_failure_ack as operator
@@ -523,7 +522,7 @@ def test_deadline_crossed_by_last_ack_is_not_a_complete_or_suppressible_observat
     case.db.rollback()
     assert counts['queue_status'] == 'partial'
     clock.now = 0
-    monkeypatch.setattr(health_report, 'time', fake_time)
+    monkeypatch.setattr(ocr_health, 'time', fake_time)
     report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
     assert report['state'] == 'unknown' and report.get('alert_required') is not False
 
