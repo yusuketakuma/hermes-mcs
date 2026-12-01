@@ -7,7 +7,7 @@ Synthetic fixtures + temp DB only.
 """
 import extract_llm_runner
 import llm_availability
-import extract_validation
+import extract_validation_vocab
 import json
 import time
 
@@ -248,7 +248,7 @@ def test_event_cue_bodies_never_low_signal(body):
 
 def test_every_event_cue_match_is_not_low_signal():
     # invariant: the prefilter is a superset of the validator's cues
-    for kind, cue in extract_validation.EVENT_CUES.items():
+    for kind, cue in extract_validation_vocab.EVENT_CUES.items():
         for token in cue.pattern.replace("(?:", "").replace(")", "") \
                 .split("|"):
             body = f"本日{token}の件"

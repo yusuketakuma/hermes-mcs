@@ -5,6 +5,7 @@ import pytest
 import clinical_events
 import clinical_scope
 import extract_validation
+import extract_request_grounding
 import intervention_schedule
 
 
@@ -45,7 +46,7 @@ def test_real_conditions_and_questions_are_kept(body, target, period):
 def _request(body, action, kind="request"):
     start = body.index(action)
     end = start + len(action)
-    return extract_validation._request_expression_covers(body, (action, start, end, end), action, kind)
+    return extract_request_grounding._request_expression_covers(body, (action, start, end, end), action, kind)
 
 
 @pytest.mark.parametrize("body", [

@@ -115,6 +115,7 @@ import _mcs_path  # noqa: F401
 import extract_bench_assertions as assertions
 import extract_bench_stored as stored_outputs
 import extract_validation
+import extract_validation_vocab
 
 DEFAULT_CASES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "..", "..", "..", "evaluation",
@@ -669,12 +670,12 @@ def _section_valid(section, *, forbid: bool = False) -> bool:
         section["event_records"] = records
     replies = section.pop("reply", None)
     for r in (replies if isinstance(replies, list) else [replies]):
-        if r is not None and _reply_kind(r) not in extract_validation._REPLY_KINDS:
+        if r is not None and _reply_kind(r) not in extract_validation_vocab._REPLY_KINDS:
             return False
     for r in section.get("requests") or []:
         # an explicit null is the documented 'must be absent' pin
         if isinstance(r, dict) and r.get("kind") is not None \
-                and r["kind"] not in extract_validation._REQ_KINDS:
+                and r["kind"] not in extract_validation_vocab._REQ_KINDS:
             return False
     # bench-only lab keys _validate ignores: a typo ("false", 2026/10/01)
     # would make a forbid label match nothing and pass vacuously
@@ -716,7 +717,7 @@ def _text_labels_valid(section: dict) -> bool:
     if "vitals" in section:
         vitals = section["vitals"]
         if (not isinstance(vitals, dict) or not vitals
-                or set(vitals) - extract_validation._VITAL_KEYS
+                or set(vitals) - extract_validation_vocab._VITAL_KEYS
                 or any(type(value) not in (int, float) for value in vitals.values())):
             return False
     return True

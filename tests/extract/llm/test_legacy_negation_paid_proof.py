@@ -11,6 +11,7 @@ import cloud_inference
 import cloud_policy
 import extract_llm as worker
 import extract_llm_engine
+import extract_field_validator
 import extract_llm_progress
 import extract_llm_qc
 import mcs_util
@@ -408,7 +409,7 @@ def test_guarded_checkpoint_divergence_refuses_paid_dispatch(routed, monkeypatch
 
 
 def test_retained_repaired_leaf_replays_legacy_default_false_without_rebilling(routed, monkeypatch, tmp_path):
-    symptoms = worker.extract_validation.Validator.symptoms
+    symptoms = extract_field_validator.Validator.symptoms
     def legacy_symptoms(self, document, out):
         old = copy.deepcopy(document)
         for item in old.get('symptoms', []):
@@ -416,7 +417,7 @@ def test_retained_repaired_leaf_replays_legacy_default_false_without_rebilling(r
                 item.update(negated=False, unverified=True)
         return symptoms(self, old, out)
     with monkeypatch.context() as legacy:
-        legacy.setattr(worker.extract_validation.Validator, 'symptoms', legacy_symptoms)
+        legacy.setattr(extract_field_validator.Validator, 'symptoms', legacy_symptoms)
         ledger, row, context, result, meta, qc_id, prior, chunks, sends = _repair_run(
             routed, monkeypatch, tmp_path, {'sbp': 120})
     assert len(sends) == 2

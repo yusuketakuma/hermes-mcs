@@ -8,6 +8,8 @@ import clinical_values
 import extract
 import extract_schema
 import extract_validation
+import extract_med_grounding
+import extract_validation_vocab
 import inference_version as inference
 from mcs_queries import med_is_patient_current
 from mcs_util import locate_quote_span
@@ -291,7 +293,7 @@ def completeness_issues(v, hints, body):
              and _current_cue(body, med.get("evidence"))}
     for med in hints.get("medications") or []:
         name = med.get("name") if isinstance(med, dict) else None
-        if (isinstance(name, str) and not extract_validation.nonspecific_med_name(name)
+        if (isinstance(name, str) and not extract_med_grounding.nonspecific_med_name(name)
                 and name not in names and _current_cue(body, name)):
             issues.append(f"本文の薬剤候補「{name}」が未収載です。原文で再確認してください")
     issues += _rx_action_gaps(v, hints, body)
@@ -312,7 +314,7 @@ _PHARMACY_DETAIL_CUES = {
     "storage_status": re.compile(r"(?:冷蔵|室温|冷凍)(?:で)?保管|薬(?:剤)?の保管状況"),
     "storage_place": re.compile(r"冷蔵庫|(?:服薬|薬)カレンダー|配薬ボックス|お薬箱|薬(?:剤)?の(?:保管場所|置き場)"),
     "medication_manager": re.compile(r"(?:薬(?:剤)?の管理|服薬管理)[^。！？!?;；\n]{0,60}(?:が|担当|行)"),
-    "inquiry_result": extract_validation.EVENT_CUES["prescription_inquiry"],
+    "inquiry_result": extract_validation_vocab.EVENT_CUES["prescription_inquiry"],
     "interaction_check": re.compile(r"相互作用|重複(?:投薬|処方)"),
 }
 
@@ -1056,7 +1058,7 @@ def _neutral_med_grounded(med, body):
     if (not isinstance(quote, str) or locate_quote_span(body, quote) is None
             or clinical_values.patient_item_scope(med, body, surface=med.get("name")) != "patient"
             or not _current_cue(body, quote)
-            or not _rx_bounded(extract_validation.flat_text(med["name"]), extract_validation.flat_text(quote))):
+            or not _rx_bounded(extract_med_grounding.flat_text(med["name"]), extract_med_grounding.flat_text(quote))):
         return False
     if med.get("dose") is not None and (
             not isinstance(med["dose"], str) or not any(
