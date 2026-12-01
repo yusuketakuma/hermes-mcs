@@ -11,9 +11,9 @@ import cloud_inference
 import cloud_policy
 import cloud_send_admission as admission
 import mcs_util
-import semantic_runtime
 from ledger import Ledger
 from test_cloud_response_recovery import legacy_cloud_routes, paid as paid  # noqa: F401
+import semantic_circuit
 
 SETTINGS = {"daily_request_budget": 10, "daily_cost_limit_usd": 5.0, "monthly_cost_limit_usd": 50.0,
             "window_budget_usd": None, "window_start": None, "provider": "anthropic",
@@ -71,7 +71,7 @@ def _block_codes():
                      cloud_policy.setting_block_reason, cloud_policy.budget_block_reason):
         codes |= _string_returns(function)
     # every failure class a cloud circuit may hold (global_block_reason returns it), or circuit_open
-    codes |= set(semantic_runtime._CIRCUIT_FAILURE_CLASSES) | set(semantic_runtime._CLOUD_CIRCUIT_CLASSES)
+    codes |= set(semantic_circuit._CIRCUIT_FAILURE_CLASSES) | set(semantic_circuit._CLOUD_CIRCUIT_CLASSES)
     return codes
 
 

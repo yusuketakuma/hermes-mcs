@@ -25,6 +25,7 @@ from anthropic_context_testkit import CFG, cloud, price_window, runtime, _REAL_S
 import patient_context_refresh_sources as context_sources
 from test_context_summary_sources import _ocr_local
 from test_patient_context_refresh import _raw_proof, _semantic_proof, document, seed, stamp, step
+import semantic_jev_window
 
 # These tests follow one source through scan, audit and overview in that order.
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
@@ -281,7 +282,7 @@ def _write_past_jev_deadline(monkeypatch, tmp_path):
     conf.write_text(json.dumps({'semantic': {'until': '2000-01-01T00:00:00+09:00'}}))
     monkeypatch.setattr(mcs_util, 'CONF_PATH', str(conf))
     with pytest.raises(semantic_jev.JevError, match='budget_exceeded') as raised:
-        semantic_runtime._jev_window_check()
+        semantic_jev_window._jev_window_check()
     assert raised.value.detail == 'semantic_until_expired'
 
 

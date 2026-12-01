@@ -12,13 +12,24 @@ from dataclasses import dataclass
 import inspect
 import json
 import math
-import os
 import time
 import uuid
 from contextlib import suppress
 
-from mcs_util import loads_dict, payload_hash, strict_json, valid_hash
-from llm_retry import CLOUD_MAX_ATTEMPTS
+from mcs_util import loads_dict, payload_hash, valid_hash
+# Callers outside this area (semantic_drain, patient context, cloud_policy,
+# semantic) still read the circuit and window checks through this module.
+from semantic_circuit import (
+    _CIRCUIT_FAILURE_CLASSES as _CIRCUIT_FAILURE_CLASSES,
+    _circuit_state as _circuit_state,
+    _record_cloud_circuit_result_tx as _record_cloud_circuit_result_tx,
+    circuit_open as circuit_open,
+    record_circuit_result as record_circuit_result,
+)
+from semantic_jev_window import (
+    _daily_cap_check,
+    _jev_window_check as _jev_window_check,
+)
 from semantic_usage_receipts import (
     MAX_SQL_INTEGER as MAX_SQL_INTEGER,
     JevReservation as JevReservation,
@@ -364,214 +375,6 @@ def transition(ledger, token: JobToken, action: str,
         return transition_tx(ledger, token, action, retry_in, max_attempts)
 
 
-_CIRCUIT_ARTIFACT_KIND = "semantic_circuit"
-_CIRCUIT_FAILURE_LIMIT = CLOUD_MAX_ATTEMPTS
-_CIRCUIT_COOLDOWN_SECONDS = 300.0
-_CIRCUIT_RETRYABLE_KINDS = frozenset({"rate_limited", "transport", "timeout"})
-_CIRCUIT_FAILURE_CLASSES = _CIRCUIT_RETRYABLE_KINDS | {
-    "http_402", "http_429", "http_529", "http_5xx"
-}
-# Classes only the cloud circuit records: contract errors count; the other three latch.
-_CLOUD_CIRCUIT_CLASSES = frozenset({"auth_error", "payment_required", "pricing_unverified", "contract_error"})
-
-
-def _circuit_now(now) -> float:
-    if now is None:
-        return time.time()
-    try:
-        valid = (type(now) in (int, float) and math.isfinite(float(now)))
-    except OverflowError:
-        valid = False
-    if not valid:
-        raise ValueError("circuit_time_invalid")
-    return float(now)
-
-
-def _circuit_status(error) -> int:
-    status = getattr(error, "status", None)
-    if status is None:
-        status = getattr(error, "code", None)
-    return status if type(status) is int and 100 <= status <= 599 else 0
-
-
-def _circuit_failure_class(error) -> str | None:
-    """Return a bounded failure label, never the error/detail text."""
-    if error is None:
-        return None
-    if getattr(error, "kind", "") == "payment_required":
-        # not retryable within a job, but every call fails until the
-        # account is settled: open the circuit like a persistent 5xx
-        return "http_402"
-    retryable = getattr(error, "retryable", None)
-    if retryable is not None and retryable is not True:
-        return None
-    status = _circuit_status(error)
-    if status == 429:
-        return "http_429"
-    if status == 529:
-        return "http_529"
-    if 500 <= status <= 599:
-        return "http_5xx"
-    if status:
-        # An HTTP status outside the retryable set is terminal even when a
-        # caller attached a misleading ``transport`` kind.
-        return None
-    kind = getattr(error, "kind", None)
-    if kind == "rate_limited":
-        return "http_429"
-    if kind in ("transport", "timeout"):
-        return kind
-    if isinstance(error, TimeoutError):
-        return "timeout"
-    if isinstance(error, OSError):      # URLError included
-        return "transport"
-    return None
-
-
-def _circuit_state(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND) -> dict:
-    row = ledger.db.execute(
-        "SELECT content,created_at FROM artifacts WHERE kind=? AND project_id IS NULL "
-        "AND message_id IS NULL ORDER BY artifact_id DESC LIMIT 1",
-        (kind,)).fetchone()
-    if row is None:
-        return {"consecutive_failures": 0, "open_until": 0.0,
-                "failure_class": None}
-    try:
-        state = strict_json(row["content"] or "{}")
-        count = state.get("consecutive_failures")
-        open_until = state.get("open_until", 0.0)
-        failure_class = state.get("failure_class")
-        if (not isinstance(state, dict) or type(count) is not int or count < 0
-                or type(open_until) not in (int, float)
-                or not math.isfinite(float(open_until))
-                or (failure_class is not None
-                    and failure_class not in (_CIRCUIT_FAILURE_CLASSES |
-                        (_CLOUD_CIRCUIT_CLASSES if kind == "cloud_circuit" else set())))
-                or (kind == "cloud_circuit"
-                    and failure_class in {"auth_error", "payment_required", "pricing_unverified"}
-                    and open_until <= _circuit_now(now))):
-            raise ValueError
-        return {"consecutive_failures": min(count, _CIRCUIT_FAILURE_LIMIT),
-                "open_until": float(open_until),
-                "failure_class": failure_class}
-    except (AttributeError, OverflowError, TypeError, ValueError, RecursionError,
-            json.JSONDecodeError):
-        # A malformed circuit record is fail-closed for one bounded cooldown.
-        # Its artifact timestamp survives a process restart, so corruption
-        # cannot turn into a permanent outage and can be healed by the next
-        # successful Jev call after the cooldown.
-        try:
-            created_at = float(row["created_at"])
-            if not math.isfinite(created_at):
-                raise ValueError
-        except (KeyError, OverflowError, TypeError, ValueError):
-            created_at = _circuit_now(now)
-        return {"consecutive_failures": _CIRCUIT_FAILURE_LIMIT,
-                "open_until": 1e30 if kind == "cloud_circuit" else created_at + _CIRCUIT_COOLDOWN_SECONDS,
-                "failure_class": "pricing_unverified" if kind == "cloud_circuit" else "malformed"}
-
-
-def _circuit_is_open(state: dict, now: float) -> bool:
-    return float(state.get("open_until", 0.0)) > now
-
-
-def _write_circuit_state(ledger, state: dict, now: float, *, kind=_CIRCUIT_ARTIFACT_KIND) -> None:
-    payload = {
-        "consecutive_failures": int(state["consecutive_failures"]),
-        "open_until": float(state["open_until"]),
-        "failure_class": state.get("failure_class"),
-        "updated_at": now,
-    }
-    write = ledger.artifact_add_tx if kind == "cloud_circuit" else ledger.artifact_add
-    write(
-        kind,
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
-                   allow_nan=False),
-        model="jev" if kind == _CIRCUIT_ARTIFACT_KIND else "",  # circuit row is provider-neutral
-        meta={"state": "open" if payload["open_until"] > now else "closed"},
-    )
-
-
-def circuit_open(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND) -> bool:
-    """Return whether the durable Jev circuit is within its cooldown."""
-    current = _circuit_now(now)
-    return _circuit_is_open(_circuit_state(ledger, current, kind=kind), current)
-
-
-def record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, reset=False) -> bool:
-    """Persist one result; cloud read/write owns one immediate transaction.
-
-    Cloud rejects a borrowed active transaction without committing caller work.
-    Terminal cloud failures survive successful results until explicit reset;
-    the existing Jev cooldown and transaction behavior remain unchanged.
-    """
-    if kind != "cloud_circuit":
-        return _record_circuit_result(ledger, error, now, kind=kind, reset=reset)
-    if ledger.db.in_transaction:
-        raise RuntimeError("cloud_circuit_transaction_active")
-    ledger.db.execute("BEGIN IMMEDIATE")
-    with ledger.db:
-        return _record_cloud_circuit_result_tx(ledger, error, now, reset=reset)
-
-
-def _record_cloud_circuit_result_tx(ledger, error, now=None, *, reset=False) -> bool:
-    """Update the cloud circuit inside its caller's active transaction."""
-    if not ledger.db.in_transaction:
-        raise RuntimeError("cloud_circuit_transaction_required")
-    return _record_circuit_result(ledger, error, now, kind="cloud_circuit", reset=reset)
-
-
-def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, reset=False) -> bool:
-    """Persist one Jev result and return the resulting open state.
-
-    Retryable rate-limit/5xx/transport/timeout failures count; cloud circuits
-    also count contract errors and hold auth/payment/pricing failures.
-    Error details are reduced to a fixed class label before storage.
-    ``None`` represents a successful Jev call and resets the consecutive
-    failure count.
-    """
-    current = _circuit_now(now)
-    state = _circuit_state(ledger, current, kind=kind)
-    terminal = {"auth_error", "payment_required", "pricing_unverified"}
-    if (kind == "cloud_circuit" and not reset
-            and state["failure_class"] in terminal):
-        return True
-    if kind == "cloud_circuit" and getattr(error, "kind", "") in terminal:
-        updated = {"consecutive_failures": _CIRCUIT_FAILURE_LIMIT,
-                   "open_until": 1e30, "failure_class": error.kind}
-        _write_circuit_state(ledger, updated, current, kind=kind)
-        return True
-    failure_class = _circuit_failure_class(error)
-    if (kind == "cloud_circuit" and getattr(error, "kind", "") == "contract_error"
-            # A refusal belongs to its unit's input, not to the provider's health.
-            and getattr(error, "detail", "") != "refusal"
-            # Only a 200 contract violation is provider-health evidence; a
-            # non-retryable 4xx (e.g. input too large) is the unit's own request.
-            and _circuit_status(error) == 200):
-        failure_class = "contract_error"
-    if error is None:
-        if kind == "cloud_circuit" and not reset and _circuit_is_open(state, current):
-            return True
-        if state["consecutive_failures"] == 0 and not _circuit_is_open(state, current):
-            return False
-        clean = {"consecutive_failures": 0, "open_until": 0.0,
-                 "failure_class": None}
-        _write_circuit_state(ledger, clean, current, kind=kind)
-        return False
-    if failure_class is None or _circuit_is_open(state, current):
-        return _circuit_is_open(state, current)
-    failures = state["consecutive_failures"]
-    if state["open_until"] > 0 and current >= state["open_until"]:
-        failures = 0
-    failures = min(_CIRCUIT_FAILURE_LIMIT, failures + 1)
-    open_until = (current + _CIRCUIT_COOLDOWN_SECONDS
-                  if failures >= _CIRCUIT_FAILURE_LIMIT else 0.0)
-    updated = {"consecutive_failures": failures, "open_until": open_until,
-               "failure_class": failure_class}
-    _write_circuit_state(ledger, updated, current, kind=kind)
-    return open_until > current
-
-
 def job_deadline(scfg: dict, tick_deadline: float) -> float:
     """Apply both the shared tick and this job's execution budget."""
     try:
@@ -672,102 +475,6 @@ def reserve_artifact(ledger, check, write):
     with ledger.db:
         check()
         return write()
-
-
-def _daily_cap_check(ledger, limit: int, retryable: bool = False, *, config_path=None):
-    """Refuse a reservation once today's durable count reaches `limit`."""
-    from semantic_jev import JevError
-    from semantic_store import jev_usage_today
-    try:
-        used = jev_usage_today(ledger)
-    except ValueError:
-        raise JevError("budget_exceeded", "semantic_usage_invalid", retryable=retryable) from None
-    if used >= limit:
-        raise JevError("budget_exceeded", "daily_cap", retryable=retryable)
-    _jev_window_check(retryable, config_path=config_path)
-
-
-def _jev_window_check(retryable: bool = False, *, config_path=None):
-    """Refuse a new Jev request after semantic.until in that installation's live config.
-
-    Checked with each attempt's reservation (the step right before it is
-    sent), or at the attempt itself for callers that do not reserve."""
-    from semantic_jev import JevError
-    import mcs_util
-    path = mcs_util.CONF_PATH if config_path is None else str(config_path)
-    absolute_path = os.path.abspath(path)
-    try:
-        # Explicit config paths can name another MCS root. Never inspect the
-        # current installation when the caller bound this request elsewhere.
-        observed = None
-        if os.path.basename(absolute_path) == "config.json":
-            import provider_settings
-            root = os.path.dirname(absolute_path)
-            observed = provider_settings.probe(root)
-            if observed["state"] == "pending":
-                raise ValueError("provider_settings_pending")
-        if observed is not None and observed["state"] == "requires_checked_read":
-            import cloud_policy
-            import semantic_jev
-            owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-            state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
-            if state["mode"] != "split":
-                raise ValueError("provider_settings_unverified")
-            until = state["providers"]["jev"].get("until")
-        else:
-            if not os.path.lexists(path):
-                if observed is not None and provider_settings.probe(root) != observed:
-                    raise ValueError("provider_settings_changed")
-                return
-            cfg = mcs_util.load_config_checked(path)
-            if observed is not None and provider_settings.probe(root) != observed:
-                raise ValueError("provider_settings_changed")
-            block = cfg.get("semantic") if isinstance(cfg, dict) else None
-            if cfg is None or (block is not None and not isinstance(block, dict)):
-                raise ValueError("semantic_config_unreadable")
-            until = (block or {}).get("until")
-    except (OSError, ValueError, TypeError, RecursionError):
-        raise JevError("budget_exceeded", "semantic_config_unreadable", retryable=retryable) from None
-    if until is None:
-        return
-    try:
-        ended = time.time() >= mcs_util.until_epoch(until)
-    except (ValueError, OverflowError):
-        raise JevError("budget_exceeded", "semantic_until_invalid", retryable=retryable) from None
-    if ended:
-        raise JevError("budget_exceeded", "semantic_until_expired", retryable=retryable)
-
-
-def verify_jev_skip(ledger, skip_reason, scfg, *, lane=None, cfg_path=None) -> None:
-    """Confirm a job's recorded Jev skip still holds before it is written.
-
-    Raises ValueError("semantic_skip_reason_stale") when the reason no longer
-    holds (Jev became available), and JevError, ValueError or sqlite3.Error
-    when it cannot be verified; callers treat both as "do not write"."""
-    from semantic_jev import REVIEW_HELD, api_key
-    from semantic_policy import BACKLOG_BUDGET_RESERVE
-    from semantic_store import jev_usage_today
-    _jev_window_check(config_path=cfg_path)
-    used = jev_usage_today(ledger)
-    cap = scfg["daily_request_budget"]
-    if lane == "backlog":
-        cap -= math.ceil(cap * BACKLOG_BUDGET_RESERVE)
-    if ((skip_reason in ("daily_budget", "backlog_reserved") and used < cap)
-            or (skip_reason == "disabled" and scfg["daily_request_budget"] > 0)
-            or (skip_reason == "not_configured" and api_key())
-            or (skip_reason == REVIEW_HELD and not _live_jev_held(scfg, cfg_path))
-            or (skip_reason == "circuit_open" and (not circuit_open(ledger)
-                or _circuit_state(ledger)["failure_class"] not in _CIRCUIT_FAILURE_CLASSES))):
-        raise ValueError("semantic_skip_reason_stale")
-
-
-def _live_jev_held(scfg, cfg_path) -> bool:
-    """The facility review hold on Jev as the live config resolves it now."""
-    if cfg_path is None:
-        return scfg.get("jev_held") is True
-    from mcs_util import load_config
-    from semantic_policy import runtime_config
-    return runtime_config(load_config(cfg_path))[0].get("jev_held") is True
 
 
 # Guard stages right before a Jev request is reserved or sent ("jev_result",

@@ -6,6 +6,7 @@ from mcs_util import load_config, loads_dict
 from inference_version import (CURRENT_VERSION, VERSION_KEY, is_current)
 import semantic_jev as jev
 import semantic_runtime as runtime
+import semantic_jev_window
 import semantic_conversion as cohort
 import semantic_store
 import semantic_transport
@@ -115,8 +116,8 @@ class JobRun:
                 # Even a skipped call must not bypass a malformed/expired
                 # authorization window or an unreadable usage ledger.
                 try:
-                    runtime.verify_jev_skip(ledger, self.jev_skip, scfg, lane=self.lane,
-                                            cfg_path=self.cfg_path)
+                    semantic_jev_window.verify_jev_skip(ledger, self.jev_skip, scfg, lane=self.lane,
+                                                        cfg_path=self.cfg_path)
                 except (jev.JevError, ValueError, sqlite3.Error):
                     raise runtime.RuntimeOff(stage + ':jev_unverified') from None
             runtime.guard(
