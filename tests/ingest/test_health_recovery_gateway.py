@@ -43,6 +43,7 @@ def gateway(tmp_path, monkeypatch):
     monkeypatch.setattr(recovery.sys, "platform", "darwin")
     monkeypatch.setattr(environment_diagnostics, "launchd_pid", lambda target, **kw: native["pid"])
     monkeypatch.setattr(environment_diagnostics, "process_started_at", lambda pid, **kw: native["started_at"])
+    monkeypatch.setattr(environment_diagnostics, "process_parent_pid", lambda pid, **kw: None)
     monkeypatch.setattr(card_worker_status.os, "kill", lambda pid, sig: None)
 
     def request(data, agents, uid, *, expected_pid, request_id, update_lock_fd):
@@ -175,6 +176,51 @@ def test_absent_ambiguous_or_reused_native_process_never_acts(gateway, monkeypat
     results = iter(pids)
     monkeypatch.setattr(environment_diagnostics, "launchd_pid", lambda *a, **kw: next(results))
     monkeypatch.setattr(environment_diagnostics, "process_started_at", lambda *a, **kw: birth)
+    assert _run(gateway)["reason"] == "gateway_unavailable" and gateway["calls"] == []
+
+
+def test_supervised_descendant_worker_is_accepted_but_service_identity_is_used(gateway, monkeypatch):
+    worker_pid = PID + 2
+    middle_pid = PID + 1
+    worker_birth = BIRTH + 1
+    _record(gateway, reason="worker_started", pid=worker_pid, started_at=worker_birth)
+    births = {PID: BIRTH, worker_pid: worker_birth}
+    parents = {worker_pid: middle_pid, middle_pid: PID}
+    monkeypatch.setattr(environment_diagnostics, "process_started_at", lambda pid, **kw: births.get(pid))
+    monkeypatch.setattr(environment_diagnostics, "process_parent_pid", lambda pid, **kw: parents.get(pid))
+    live = recovery._gateway_observation(str(gateway["home"]), gateway["cfg"], NOW)
+    assert live["pid"] == PID and live["started_at"] == BIRTH
+    assert live["generation"] == payload_hash({"pid": PID, "started_at": BIRTH})
+    assert live["worker_started_at"] == worker_birth
+    assert live["healthy"] is True and live["reasons"] == []
+
+
+def test_descendant_worker_failure_requests_restart_of_launchd_service_pid(gateway, monkeypatch):
+    worker_pid = PID + 2
+    _record(gateway, pid=worker_pid, started_at=BIRTH + 1)
+    births = {PID: BIRTH, worker_pid: BIRTH + 1}
+    monkeypatch.setattr(environment_diagnostics, "process_started_at", lambda pid, **kw: births.get(pid))
+    monkeypatch.setattr(environment_diagnostics, "process_parent_pid",
+                        lambda pid, **kw: PID if pid == worker_pid else None)
+    out = _run(gateway)
+    assert out["actions"] and gateway["calls"] == [(PID, _pending(gateway)["operation_id"])]
+    assert _pending(gateway)["pid"] == PID and _pending(gateway)["started_at"] == BIRTH
+
+
+@pytest.mark.parametrize("depth,expected", [(8, True), (9, False)])
+def test_launchd_tree_depth_boundary_is_explicit(monkeypatch, depth, expected):
+    worker_pid = 2000
+    parents = {worker_pid + index: worker_pid + index + 1 for index in range(depth - 1)}
+    parents[worker_pid + depth - 1] = PID
+    monkeypatch.setattr(environment_diagnostics, "process_parent_pid", lambda pid, **kw: parents.get(pid))
+    assert recovery._within_launchd_tree(worker_pid, PID, 10**12) is expected
+
+
+def test_worker_outside_launchd_tree_never_acts(gateway, monkeypatch):
+    worker_pid = PID + 2
+    _record(gateway, pid=worker_pid, started_at=BIRTH + 1)
+    parents = {worker_pid: PID + 8, PID + 8: 1}
+    monkeypatch.setattr(environment_diagnostics, "process_parent_pid", lambda pid, **kw: parents.get(pid))
     assert _run(gateway)["reason"] == "gateway_unavailable" and gateway["calls"] == []
 
 

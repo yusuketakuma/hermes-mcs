@@ -420,11 +420,13 @@ def test_worker_reserves_status_time_and_forwards_witness_deadline(tmp_path, mon
 
     def observation(home, cfg, now, *, deadline):
         seen.append(deadline)
-        return {"healthy": True, "reasons": [], "started_at": STARTED}
+        return {"healthy": True, "reasons": [], "started_at": STARTED + 1,
+                "worker_started_at": STARTED}
 
     monkeypatch.setattr(health_recovery, "_gateway_observation", observation)
     deadline = time.monotonic() + 2
-    assert delivery._worker(tmp_path, CFG, NOW, deadline)["state"] == "started"
+    assert delivery._worker(tmp_path, CFG, NOW, deadline) == {
+        "state": "started", "reason": "worker_started", "started_at": STARTED}
     assert seen == [deadline - delivery._STATUS_S]
     assert delivery._worker(tmp_path, CFG, NOW, time.monotonic() + 0.5)["state"] == "unknown"
     assert len(seen) == 1

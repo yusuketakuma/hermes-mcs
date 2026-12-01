@@ -115,9 +115,9 @@ def _worker(home, cfg, now, deadline=None):
             return {"state": "unknown", "reason": "observation_timeout", "started_at": None}
         result = health_recovery._gateway_observation(str(home), cfg, now, deadline=witness_deadline)
         if result["healthy"] is True and result["reasons"] == []:
-            return {"state": "started", "reason": "worker_started", "started_at": result["started_at"]}
+            return {"state": "started", "reason": "worker_started", "started_at": result["worker_started_at"]}
         if result["healthy"] is False and result["reasons"] == ["worker_start_failed"]:
-            return {"state": "disabled", "reason": "worker_start_failed", "started_at": result["started_at"]}
+            return {"state": "disabled", "reason": "worker_start_failed", "started_at": result["worker_started_at"]}
     except ValueError as error:
         if error.args and error.args[0] in _WORKER_DETAIL_REASONS:
             return {"state": "unknown", "reason": error.args[0], "started_at": None}
