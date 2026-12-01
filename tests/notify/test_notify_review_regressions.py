@@ -1,5 +1,5 @@
 import json
-import notify_cards
+import notify_card_maintenance
 import notify_actions
 import notify_render
 from notify_testkit import (led, _settle_bodies, _seed_thread, _extract, _dispatch, _intent, _card, _latest_render, _begin, _receipt, _notif, _token_for, CFG, NOW)
@@ -18,7 +18,7 @@ def test_changed_extraction_refreshes_display_and_source(led):
     before = _card(led)
     _extract(led, 100, {"summary": "合成の訂正済み要約"}, kind="extract_llm")
     assert notify_render.source_fingerprint(led.db, before) != before["source_fp"]
-    notify_cards.sweep(led, CFG, now=NOW+1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW+1)
     after = _card(led)
     assert after["presentation_generation"] > before["presentation_generation"]
     assert after["source_generation"] > before["source_generation"]

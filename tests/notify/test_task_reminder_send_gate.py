@@ -9,6 +9,7 @@ import pytest
 
 import mcs_requests
 import notify_cards
+import notify_card_maintenance
 import notify_flush
 import notify_sender
 from notify_testkit import CFG, _add_request, _at, _delivered_card, _uuid, led
@@ -18,9 +19,9 @@ __all__ = ["led"]
 
 def _queued(led):
     _delivered_card(led)
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-09-20")) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-09-20")) == 0
     rid = _add_request(led, title="SYNTHETIC reminder", due="2026-10-01")
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-10-01")) == 1
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-10-01")) == 1
     ev = led.db.execute(
         "SELECT * FROM notify_outbox WHERE kind='task_reminder'").fetchone()
     return rid, ev
@@ -73,7 +74,7 @@ def test_unchanged_reminder_is_sent_once(led, monkeypatch):
     assert res["sent"] == 1 and len(captures) == 1
     assert "本日 2026-10-01" in captures[0] and state == "accepted"
     # the once-only marker still dedupes the enqueue side
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-10-01", 11)) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-10-01", 11)) == 0
 
 
 def test_revoked_card_drops_queued_reminder(led, monkeypatch):
@@ -90,9 +91,9 @@ def test_hour_boundary_waits_then_due_day_text_expires(led, monkeypatch):
     next morning the 本日 text is no longer true and the overdue stage
     takes over."""
     _delivered_card(led)
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-09-20")) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-09-20")) == 0
     _add_request(led, title="SYNTHETIC late", due="2026-10-01")
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-10-01", 20, 59)) == 1
     ev = led.db.execute(
         "SELECT * FROM notify_outbox WHERE kind='task_reminder'").fetchone()
@@ -102,7 +103,7 @@ def test_hour_boundary_waits_then_due_day_text_expires(led, monkeypatch):
     captures, res, state = _flush_one(led, monkeypatch, ev, CFG,
                                       _at("2026-10-02", 9))
     assert captures == [] and state == "suppressed"
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-10-02")) == 1
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-10-02")) == 1
 
 
 def test_inflight_reminder_keeps_unknown_outcome(led, monkeypatch):

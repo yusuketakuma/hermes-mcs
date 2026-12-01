@@ -32,8 +32,9 @@ from message_observations import get_message_metadata  # noqa: E402
 from message_metadata import mentions_self  # noqa: E402
 from stamp_format import others_reaction_count  # noqa: E402
 from stamp_contract import reaction_label, STAMP_EMOJI  # noqa: E402
-from notify_render import (SIGNAL_TYPE_LABEL, project_display_name, fit_parts, parts_text,  # noqa: E402
-                           plain_notice)
+from notify_render import fit_parts, parts_text  # noqa: E402
+from notify_signal_text import SIGNAL_TYPE_LABEL  # noqa: E402
+from notify_card_identity import plain_notice, project_display_name  # noqa: E402
 from notify_task_views import assignee_matches  # noqa: E402
 import clinical_urgency
 

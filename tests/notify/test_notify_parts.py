@@ -15,6 +15,7 @@ import uuid as _uuid_mod
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_render
 from notify_testkit import (
@@ -301,7 +302,7 @@ def test_card_failure_holds_dependents(led, tmp_path):
     assert led.db.execute(
         "SELECT parts_state FROM notification_renders WHERE delivery_id=?",
         (did,)).fetchone()["parts_state"] == "incomplete"
-    out = notify_cards.gc(led, CFG, now=NOW)
+    out = notify_card_maintenance.gc(led, CFG, now=NOW)
     assert out["spec_files"] >= 1 and not spec_path.exists()
 
 
@@ -351,11 +352,11 @@ def test_unknown_body_keeps_update_waiting_until_the_post_identity_is_known(led)
                          remote_id="synthetic-reply", n=364)["applied"]
     _msg(led, 300, parent=100, body="合成の追加返信")
     _dispatch(led, _intent(led, payload={"message_ids": [300]}))
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert _latest_render(led)["delivery_id"] == render["delivery_id"]
     assert _part_receipt(led, render, "body:0001",
                          remote_id="synthetic-root", n=365)["applied"]
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     update = _latest_render(led)
     assert update["op"] == "update"
     assert update["delivery_id"] != render["delivery_id"]
@@ -371,11 +372,11 @@ def test_unknown_thread_waits_for_its_identity_before_replanning(led):
                          remote_id=None, n=366)["applied"]
     assert _part(led, render["delivery_id"], "body:0001")["state"] == "held"
     _msg(led, 300, parent=100, body="合成の追加返信")
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert _latest_render(led)["delivery_id"] == render["delivery_id"]
     assert _part_receipt(led, render, "thread",
                          remote_id="synthetic-known-thread", n=367)["applied"]
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     update = _latest_render(led)
     assert update["delivery_id"] != render["delivery_id"]
     assert _spec(update)["delivery"]["thread_id"] == "synthetic-known-thread"
@@ -676,7 +677,7 @@ def test_backlog_reply_gets_its_own_post(led):
     _deliver_bodies(led, r1, "msg-1", n=170)
     _msg(led, 300, parent=100, body="履歴の返信")
     _msg(led, 301, parent=100, body="同時に取り込んだ返信")
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     r2 = _latest_render(led)
     assert r2["op"] == "update"
     assert _body_names(r2) == ["m:100#1", "m:101#1", "m:300#1", "m:301#1"]
@@ -728,7 +729,7 @@ def test_legacy_post_is_never_overwritten_by_a_later_backlog_reply(led):
         _msg(led, mid, parent=100, body=f"返信{mid}")
     _dispatch(led, _intent(led, payload={"message_ids": list(range(300, 309))}))
     _deliver_bodies(led, _latest_render(led), "msg-2", n=230)
-    notify_cards.sweep(led, CFG, now=NOW + 1)      # 309: backlog, no intent
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)      # 309: backlog, no intent
     names = _body_names(_latest_render(led))
     assert not any(n.startswith("legacy") for n in names)
     assert "m:309#1" in names
@@ -808,10 +809,10 @@ def test_sweep_issues_the_held_update_once_the_parts_land(led):
     led.db.execute("UPDATE messages SET body_text=?, content_hash=? "
                    "WHERE message_id=100", ("編集後の本文", "hash-edited"))
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert _latest_render(led)["delivery_id"] == r1["delivery_id"]
     _land_bodies(led, r1, n=162)
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     r2 = _latest_render(led)
     assert r2["op"] == "update"
     assert _prior_ids(r2) == {"body:0001": "msg-1", "body:0002": "msg-2"}
@@ -919,12 +920,12 @@ def test_reply_appended_by_the_old_rule_is_not_reposted(led, monkeypatch):
     _msg(led, 300, parent=100, body="履歴の返信")
     with monkeypatch.context() as m:
         m.setattr(notify_parts, "_body_groups", _old_body_groups)
-        notify_cards.sweep(led, CFG, now=NOW + 1)
+        notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
         r2 = _latest_render(led)
         assert _body_names(r2) == ["m:100#1", "m:101#1"]
         _deliver_bodies(led, r2, "msg-2", n=260)
     _msg(led, 301, parent=100, body="新しい履歴")
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     r3 = _latest_render(led)
     assert _body_names(r3) == ["m:100#1", "m:101#1", "m:301#1"]
     assert "履歴の返信" in _spec(r3)["parts"]["thread_body_parts"][1]
@@ -938,7 +939,7 @@ def test_old_appended_reply_paging_away_does_not_open_duplicate(led, monkeypatch
     _msg(led, 300, parent=100, body="旧結合済みの返信")
     with monkeypatch.context() as m:
         m.setattr(notify_parts, "_body_groups", _old_body_groups)
-        notify_cards.sweep(led, CFG, now=NOW + 1)
+        notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
         _deliver_bodies(led, _latest_render(led), "old-second", n=320)
     card = _card(led)
     prior = notify_parts.prior_body_posts(led.db, card)
@@ -1087,12 +1088,12 @@ def test_native_thread_layout_migrates_once_without_source_or_ack_generation_cha
     initial_presentation_generation = card["presentation_generation"]
     # chat_format v1's presentation marker migrates the card exactly once;
     # source and ack generations stay put and a later sweep is quiet.
-    assert notify_cards.sweep(led, CFG, now=NOW + 1)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 1)["updated"] == 1
     migrated = _card(led)
     assert migrated["source_generation"] == initial_source_generation
     assert migrated["presentation_generation"] == initial_presentation_generation + 1
     assert _latest_render(led)["delivery_id"] != first["delivery_id"]
-    assert notify_cards.sweep(led, CFG, now=NOW + 2)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 2)["updated"] == 0
 
 
 
@@ -1200,7 +1201,7 @@ def test_reply_summary_arrives_after_delivery_and_updates_its_existing_post(led,
         posts_before = list(world.client.thread_posts)
         count = led.db.execute("SELECT count(*) FROM notify_outbox").fetchone()[0]
         _extract(led, 101, {"summary": "合成返信の独立した要約"}, kind="extract_llm")
-        notify_cards.sweep(led, cfg, now=NOW + 1)
+        notify_card_maintenance.sweep(led, cfg, now=NOW + 1)
         fresh = _latest_render(led, reply["card_id"])
         spec = _spec(fresh)
         assert fresh["op"] == "update" and spec["delivery"]["message_id"] == reply_ts
@@ -1232,7 +1233,7 @@ def test_reply_summary_arrives_after_delivery_and_updates_its_existing_post(led,
             assert body.index("要約 処理待ち") < body.index("スタンプ 未取得") < body.index("本文")
     count = led.db.execute("SELECT count(*) FROM notify_outbox").fetchone()[0]
     _extract(led, 101, {"summary": "合成返信の独立した要約"}, kind="extract_llm")
-    notify_cards.sweep(led, cfg, now=NOW + 1)
+    notify_card_maintenance.sweep(led, cfg, now=NOW + 1)
     fresh = _latest_render(led)
     assert fresh["op"] == "update"
     spec = _spec(fresh)

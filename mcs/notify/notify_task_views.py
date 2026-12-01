@@ -6,11 +6,13 @@ import time
 from datetime import datetime
 from mcs_contract import project_url
 from mcs_queries import JST
-from mcs_util import fold_map, search_fold
+from mcs_util import fold_map,  search_fold
 from stamp_format import stamp_counts
 import notify_render
-from notify_render import render_source_generation, posted_time_label, inline_text, patient_label, project_display_name, room_url, source_fingerprint, actor_label, card_reaction_lines, card_reactions, today_jst
-from notify_patient_summary import _coverage_line as _coverage_line
+from notify_render import render_source_generation, source_fingerprint
+from notify_card_footer import actor_label, card_reaction_lines, card_reactions, today_jst
+from notify_card_identity import posted_time_label, inline_text, patient_label, project_display_name, room_url
+from notify_patient_summary import _coverage_line
 
 
 LIST_FETCH = 60            # items handed to the plugin; the rest -> more

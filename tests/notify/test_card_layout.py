@@ -9,8 +9,10 @@ import pytest
 
 import extract_llm
 import notify_cards
+import notify_card_maintenance
 import notify_card_renders
 import notify_render
+import notify_card_footer
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from notify_testkit import (
 
@@ -137,7 +139,7 @@ def test_signal_face_labels_type_and_state_in_japanese(led):
     _dispatch(led, _intent(led, "signal", payload={
         "signal_keys": ["s1", "s2"], "project_id": 1}))
     delivered_source(led, card_id=2, mids=(100,))
-    notify_cards.sweep(led, CFG, now=NOW)
+    notify_card_maintenance.sweep(led, CFG, now=NOW)
     texts = _texts(_spec(led))
     assert texts[0] == "🔔 アラート · 要確認"           # discharge is immediate
     assert "・【期限超過】note s1 · 解消" in texts[-1]
@@ -154,7 +156,7 @@ def test_signal_thread_posts_are_keyed_per_signal(led):
     _dispatch(led, _intent(led, "signal", payload={
         "signal_keys": ["s1", "s2"], "project_id": 1}))
     delivered_source(led, card_id=2, mids=(100,))
-    notify_cards.sweep(led, CFG, now=NOW)
+    notify_card_maintenance.sweep(led, CFG, now=NOW)
     names = [p["name"] for p in _spec(led)["parts"]["manifest"]
              if p["kind"] == "body_part"]
     assert len(names) == 4 and all(n.startswith("s:") for n in names)
@@ -191,10 +193,10 @@ def test_lineworks_card_member_names_repost_marker_and_more(led):
     # names: a configured member and an unknown one, never a mention
     card = _card(led)
     footer = [{"type": "text", "text": "✅ 確認: <@u-1>・<@u-2>"}]
-    out = notify_render.lineworks_member_names(footer[0]["text"],
+    out = notify_card_footer.lineworks_member_names(footer[0]["text"],
                                                cfg["notify"]["lineworks"]["user_names"])
     assert out == "✅ 確認: 田中・メンバー"
-    assert notify_render.actor_label("lineworks:40029600:u-1") == "<@u-1>"
+    assert notify_card_footer.actor_label("lineworks:40029600:u-1") == "<@u-1>"
     assert card["transport"] == "lineworks"
     marked = present_lineworks.mark_reposted(spec["parts"]["containers"])
     assert "🔄 更新版" in [c.get("text") for c in marked]
@@ -287,7 +289,7 @@ def test_lineworks_stamp_change_revises_only_changed_post(led, monkeypatch, off_
                        "VALUES(100,'capture',?,?,NULL)", (json.dumps(observed), NOW))
     actors = [{"actor_id": 7, "reaction_type": "viewed", "name": "合成人員"}]
     led.save_reaction_actors(100, actors, True, now=NOW)
-    assert notify_cards.sweep(led, LINEWORKS, now=NOW + 1)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 1)["updated"] == 1
     spec = json.loads(_latest_render(led)["spec_json"])
     root = next(p for p in spec["parts"]["manifest"] if p.get("name") == "m:100:header#1")
     reply = next(p for p in spec["parts"]["manifest"] if p.get("name") == "m:101:header#1")
@@ -306,14 +308,14 @@ def test_lineworks_stamp_change_revises_only_changed_post(led, monkeypatch, off_
     for part in spec["parts"]["manifest"][1:]:
         remote_id = part.get("prior_remote_id") or "lw:revision:" + part["part_id"]
         assert _apply(led, envelopes.part_receipt(claim, part, "delivered", remote_id=remote_id))["applied"]
-    assert notify_cards.sweep(led, LINEWORKS, now=NOW + 2)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 2)["updated"] == 0
     # Re-observation of unchanged counts is not a new immutable post.
     observed["reactions"]["observed_at"] = NOW + 600
     with led.db:
         led.db.execute("UPDATE message_metadata SET content=?,checked_at=? WHERE message_id=100",
                        (json.dumps(observed), NOW + 600))
     led.save_reaction_actors(100, actors, True, now=NOW + 600)
-    assert notify_cards.sweep(led, LINEWORKS, now=NOW + 601)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 601)["updated"] == 0
     # An unrelated reply update must also reuse the timestamp-only changed root.
     from notify_testkit import _extract
     if changed_field == "reply":
@@ -323,7 +325,7 @@ def test_lineworks_stamp_change_revises_only_changed_post(led, monkeypatch, off_
     else:
         with led.db:
             led.db.execute("UPDATE message_metadata SET last_error='network_error' WHERE message_id=100")
-    assert notify_cards.sweep(led, LINEWORKS, now=NOW + 602)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 602)["updated"] == 1
     revised = json.loads(_latest_render(led)["spec_json"])
     root = next(p for p in revised["parts"]["manifest"] if p.get("name") == "m:100:header#1")
     reply = next(p for p in revised["parts"]["manifest"] if p.get("name") == "m:101:header#1")
@@ -353,11 +355,11 @@ def test_layout7_lineworks_stamp_only_change_waits_for_the_next_repost(led, chan
                        "VALUES(100,'capture',?,?,NULL)", (json.dumps(observed), NOW))
     actors = [{"actor_id": 7, "reaction_type": "viewed", "name": "合成人員"}]
     led.save_reaction_actors(100, actors, True, now=NOW)
-    assert notify_cards.sweep(led, LINEWORKS, now=NOW + 1)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 1)["updated"] == 0
     from notify_testkit import _extract
     if changed_field == "actor":
         led.save_reaction_actors(100, [{**actors[0], "name": "合成更新名"}], True, now=NOW + 2)
-        assert notify_cards.sweep(led, LINEWORKS, now=NOW + 3)["updated"] == 0
+        assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 3)["updated"] == 0
         return
     if changed_field == "reply":
         _extract(led, 101, {"summary": "合成返信の新しい要約"}, kind="extract_llm")
@@ -369,7 +371,7 @@ def test_layout7_lineworks_stamp_only_change_waits_for_the_next_repost(led, chan
     else:
         with led.db:
             led.db.execute("UPDATE message_metadata SET last_error='network_error' WHERE message_id=100")
-    assert notify_cards.sweep(led, LINEWORKS, now=NOW + 3)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 3)["updated"] == 1
     if changed_field == "actors_failed":
         failed = notify_render.card_content(led.db, _card(led), cfg=LINEWORKS)["actor_fp"]
         with led.db:
@@ -395,7 +397,7 @@ def test_layout6_heading_icon_follows_the_card_state(led, monkeypatch, layout, s
         led.db.execute("INSERT INTO notification_triage(card_id,owner,state,revision,updated_at)"
                        " VALUES(1,'合成 担当','assigned',1,?)", (NOW,))
     if state == "acked":
-        monkeypatch.setattr(notify_render, "current_ackers", lambda *a: ["合成 確認"])
+        monkeypatch.setattr(notify_card_footer, "current_ackers", lambda *a: ["合成 確認"])
     content = notify_render.card_content(led.db, _card(led), cfg=CFG)
     assert content["containers"][0]["text"] == head
     assert content["card_state"] == state

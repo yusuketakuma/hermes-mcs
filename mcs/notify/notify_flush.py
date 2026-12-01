@@ -770,14 +770,15 @@ def _archive_close_unsent(ledger, ev) -> bool:
     never began; False leaves it for a send_outcome_unknown hold. Card-plane
     evidence lives in renders/attempts, not in the outbox progress."""
     import notify_cards
+    import notify_card_notices
     db, eid, now = ledger.db, ev["event_id"], time.time()
     with db:
         db.execute("BEGIN IMMEDIATE")
         if ev["kind"] == "urgent_notice" or ev["kind"] in notify_cards.NOTICE_KINDS:
-            renders = notify_cards._notice_renders(db, eid)
-            if not notify_cards._notice_unsent(db, renders):
+            renders = notify_card_notices._notice_renders(db, eid)
+            if not notify_card_notices._notice_unsent(db, renders):
                 return False
-            notify_cards._close_notice(db, eid, renders, now)
+            notify_card_notices._close_notice(db, eid, renders, now)
         else:
             if db.execute(
                     "SELECT 1 FROM notification_intent_cards ic "

@@ -8,6 +8,7 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_delivery_health
 from notify_testkit import (CFG, NOW, _begin, _dispatch, _intent, _latest_render, _msg, _patient,
 
@@ -176,7 +177,7 @@ def test_reply_during_create_waits_on_parts_then_completes(led):
     assert {k: v["count"] for k, v in breakdown["by_reason"].items()} == {"card_parts_pending": 1}
     # parts settle → the next sweep issues the update that carries the reply
     _settle_bodies(led, r1)
-    notify_cards.sweep(led, CFG, now=later)
+    notify_card_maintenance.sweep(led, CFG, now=later)
     r2 = led.db.execute("SELECT * FROM notification_renders ORDER BY render_rev DESC LIMIT 1").fetchone()
     assert r2["render_rev"] == 2 and "SYNTHETIC-LATE-REPLY" in r2["spec_json"]
     _begin(led, r2, n=2)

@@ -1,7 +1,7 @@
 """Fair sweep rotation cannot make old unacknowledged content recent again."""
 import pytest
 
-import notify_cards
+import notify_card_maintenance
 import notify_action_views
 import notify_task_views
 from notify_testkit import CFG, NOW, _delivered_card, led, pinned_clock
@@ -24,7 +24,7 @@ def test_unchanged_sweep_rotates_the_card_without_reviving_old_content(led):
     before = led.db.execute("SELECT desired_render_rev,source_generation,presentation_generation "
                             "FROM notification_cards").fetchone()[:]
     assert notify_task_views.unacked_view(led.db, "discord", NOW, [1])["items"] == []
-    notify_cards.sweep(led, CFG, now=NOW)
+    notify_card_maintenance.sweep(led, CFG, now=NOW)
     after = led.db.execute("SELECT desired_render_rev,source_generation,presentation_generation "
                            "FROM notification_cards").fetchone()[:]
     assert after == before

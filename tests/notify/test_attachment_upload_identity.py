@@ -6,6 +6,7 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_body_coverage
 import notify_spool
 from mcs_util import canonical, payload_hash
@@ -67,7 +68,7 @@ def collected_with_edit_witness(led, tmp_path, monkeypatch):
                        (NOW - 100, original["delivery_id"]))
         led.db.execute("UPDATE notification_renders SET updated_at=? WHERE delivery_id=?",
                        (NOW - 10, edit["delivery_id"]))
-    assert notify_cards.gc(led, SLACK, now=NOW + 3, limit=1)["spec_json_cleared"] == 1
+    assert notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=1)["spec_json_cleared"] == 1
     witness = led.db.execute("SELECT spec_json FROM notification_renders WHERE delivery_id=?",
                              (original["delivery_id"],)).fetchone()[0]
     assert "attachment_identity" in json.loads(witness)
@@ -886,7 +887,7 @@ def test_two_attachments_sequential_approval_then_gc_continuity(led, tmp_path, m
     assert set(states.values()) == {"delivered"}
     assert len(world.client.upload_calls) == uploads
     # GC clears sealed manifests; receipts still drive later recovery
-    assert notify_cards.gc(led, SLACK, now=NOW + 100, limit=10)["spec_json_cleared"] >= 1
+    assert notify_card_maintenance.gc(led, SLACK, now=NOW + 100, limit=10)["spec_json_cleared"] >= 1
     remotes = {r[0]: r[1] for r in led.db.execute(
         "SELECT part_id,remote_id FROM notification_render_parts WHERE delivery_id=? "
         "AND kind='attachment_part'", (held_render["delivery_id"],))}

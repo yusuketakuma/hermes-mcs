@@ -6,10 +6,11 @@ import sqlite3
 from clinical_display import vital_line
 from drug_map import candidate_note
 from rollup import current_cached_refs
-from mcs_queries import karte_summary_block, karte_summary_bound
-from patient_context import DETAIL_LABELS, LABELS, context_items, extract_context, pharmacy_state_items
+from mcs_queries import karte_summary_block,  karte_summary_bound
+from patient_context import DETAIL_LABELS,  LABELS,  context_items,  extract_context,  pharmacy_state_items
 from mcs_queries import incomplete_reply_roots
-from notify_render import inline_text, mmdd, project_display_name, today_jst
+from notify_card_footer import today_jst
+from notify_card_identity import inline_text, mmdd, project_display_name
 
 
 def patient_summary_text(db, project_id, *, cfg=None, now=None) -> tuple:

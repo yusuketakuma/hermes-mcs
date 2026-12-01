@@ -119,7 +119,7 @@ def test_group_unknown_is_human_resolvable_and_receipt_replay_has_no_new_publica
 @pytest.mark.parametrize("result", ["mark_delivered", "mark_not_sent"])
 def test_gc_keeps_unknown_group_spec_for_human_resolution(led, monkeypatch, result):
     from pathlib import Path
-    import notify_cards
+    import notify_card_maintenance
     import notify_recovery
     import notify_spool
     from notify_testkit import NOW
@@ -128,7 +128,7 @@ def test_gc_keeps_unknown_group_spec_for_human_resolution(led, monkeypatch, resu
     req, render, _ = group_unknown(led)
     path = Path(notify_spool.notify_dirs(notify_spool.data_root(led))["slack_render"]) / (req["delivery_id"] + ".json")
     original = path.read_bytes()
-    notify_cards.gc(led, now=NOW + 1)
+    notify_card_maintenance.gc(led, now=NOW + 1)
     saved = led.db.execute("SELECT spec_json,spec_published FROM notification_renders WHERE delivery_id=?",
                            (req["delivery_id"],)).fetchone()
     assert saved["spec_json"] == render["spec_json"] and saved["spec_published"] == 1

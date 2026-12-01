@@ -195,19 +195,19 @@ def _split_repair(db, *, new_group='m:100', changed=False):
 
 
 def test_split_group_proof_survives_gc_without_body_or_replay(led):
-    import notify_cards
+    import notify_card_maintenance
     import notify_spool
 
     old, new = _split_repair(led.db)
     before = led.db.total_changes
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW, SLACK)['total'] == 0
     assert led.db.total_changes == before
-    notify_cards.gc(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
     raw = notify_scope.render_row(led.db, new)['spec_json']
     assert set(json.loads(raw)) == {'body_delivery_coverage'}
     assert 'SYNTHETIC_PRIVATE_BODY' not in raw and 'thread_body_parts' not in raw
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
-    notify_cards.gc(led, SLACK, now=NOW + 3)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3)
     assert notify_scope.render_row(led.db, new)['spec_json'] == raw
     assert notify_spool.recover(led, SLACK, {})['republished'] == 0
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 4, SLACK)['total'] == 0
@@ -246,10 +246,10 @@ def test_split_proof_requires_complete_matching_group(stored, difference):
 @pytest.mark.parametrize('difference', ['old_hash', 'new_remote', 'new_unknown', 'new_scope',
                                        'payload_hash', 'version', 'extra_content'])
 def test_compact_split_proof_revalidates_saved_evidence(led, difference):
-    import notify_cards
+    import notify_card_maintenance
 
     old, new = _split_repair(led.db)
-    notify_cards.gc(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
     if difference == 'old_hash':
         led.db.execute("UPDATE notification_render_parts SET payload_sha256=? WHERE delivery_id=? AND part_id='body:0001'", ('a' * 64, old))
@@ -268,13 +268,13 @@ def test_compact_split_proof_revalidates_saved_evidence(led, difference):
         led.db.execute('UPDATE notification_renders SET spec_json=? WHERE delivery_id=?', (json.dumps(witness), new))
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 3, SLACK)['by_state']['not_sent'] == 2
     if difference == 'extra_content':
-        notify_cards.gc(led, SLACK, now=NOW + 4)
+        notify_card_maintenance.gc(led, SLACK, now=NOW + 4)
         assert notify_scope.render_row(led.db, new)['spec_json'] is None
 
 
 @pytest.mark.parametrize('difference', ['old_blob', 'new_blob', 'old_large_ordinal', 'new_large_ordinal'])
 def test_malformed_body_names_do_not_stop_health_or_gc(led, difference):
-    import notify_cards
+    import notify_card_maintenance
 
     old, new = _split_repair(led.db)
     delivery = old if difference.startswith('old_') else new
@@ -282,12 +282,12 @@ def test_malformed_body_names_do_not_stop_health_or_gc(led, difference):
     led.db.execute("UPDATE notification_render_parts SET name=? WHERE delivery_id=? AND part_id='body:0001'",
                    (name, delivery))
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW, SLACK)['by_state']['not_sent'] == 2
-    notify_cards.gc(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
 
 
 def test_compact_split_proof_cannot_move_to_another_matching_scope(led):
-    import notify_cards
+    import notify_card_maintenance
     from mcs_util import canonical, payload_hash
 
     old, new = _split_repair(led.db)
@@ -310,7 +310,7 @@ def test_compact_split_proof_cannot_move_to_another_matching_scope(led):
         other_chunks.append(original[offset:offset + row['bytes']].decode('utf-8'))
         offset += row['bytes']
     _seal_body_plan(led.db, other, other_chunks, retain=False)
-    notify_cards.gc(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
     assert 'body_delivery_coverage' in json.loads(notify_scope.render_row(led.db, new)['spec_json'])
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
     led.db.execute("UPDATE notification_renders SET channel_id='SYNTHETIC_OTHER' WHERE delivery_id=?", (new,))
@@ -325,14 +325,14 @@ def test_compact_split_proof_cannot_move_to_another_matching_scope(led):
     ('render_rev', 'synthetic-nonnumeric-revision'),
 ])
 def test_invalid_render_metadata_remains_unproven_without_stopping_health_or_gc(led, side, field, value):
-    import notify_cards
+    import notify_card_maintenance
 
     old, new = _split_repair(led.db)
     delivery = old if side == 'old' else new
     # Column names are the fixed parameter cases above, never external input.
     led.db.execute(f'UPDATE notification_renders SET {field}=? WHERE delivery_id=?', (value, delivery))
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW, SLACK)['by_state']['not_sent'] == 2
-    notify_cards.gc(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
     assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
 
 

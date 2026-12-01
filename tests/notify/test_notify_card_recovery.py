@@ -5,7 +5,7 @@ import notify_recovery
 import json
 import sqlite3
 import pytest
-import notify_cards
+import notify_card_maintenance
 import notify_scope
 import notify_delivery_health
 import notify_spool
@@ -172,7 +172,7 @@ def test_unknown_blocks_resend_until_resolved(led, tmp_path):
     assert _latest_render(led)["render_rev"] == 1
     # and a fresh begin on a re-issued render cannot happen: the
     # unsettled attempt still owns the card
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     assert _latest_render(led)["render_rev"] == 1
 
 
@@ -757,7 +757,7 @@ def test_body_replay_uses_live_source_and_revocation(led, tmp_path):
     second = notify_actions.apply_notification(led, req, CFG, now=NOW + 1)
     assert '（削除された投稿）' in second['body']
     assert ': 本文' not in second['body']
-    notify_cards.revoke_card(led.db, card['card_id'], NOW + 2)
+    notify_card_maintenance.revoke_card(led.db, card['card_id'], NOW + 2)
     led.db.commit()
     third = notify_actions.apply_notification(led, req, CFG, now=NOW + 3)
     assert third['outcome'] == 'rejected'
@@ -790,7 +790,7 @@ def test_body_text_not_retained_in_receipts_or_snapshot(led, tmp_path):
                    "WHERE message_id=100")
     led.db.commit()
     # the settled delivered render's frozen copy goes with the next gc
-    assert notify_cards.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 1
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 1
     assert _spec_json(led, did) is None
     snap_dir = tmp_path / "snap"
     snap_dir.mkdir()

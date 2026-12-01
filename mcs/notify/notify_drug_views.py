@@ -5,8 +5,8 @@ import json
 import structured_view
 import drug_map
 from drug_map import candidate_note
-from notify_render import posted_time_label, inline_text, patient_label
-from notify_task_views import SEARCH_HITS as SEARCH_HITS
+from notify_card_identity import posted_time_label, inline_text, patient_label
+from notify_task_views import SEARCH_HITS
 
 
 DRUG_KIND_JA = {"ingredient": "成分", "general_name": "一般名処方",

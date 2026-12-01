@@ -6,6 +6,7 @@ import pytest
 
 from adapters.common import envelopes
 import notify_cards
+import notify_card_maintenance
 import notify_parts
 import notify_spool
 import notify_transport
@@ -77,7 +78,7 @@ def caption_update(led, monkeypatch, cfg, error, kind="attachment_part"):
 def test_gc_retains_slack_caption_specs_until_unknown_is_resolved(led, monkeypatch, error, resolved):
     render, claim, target, path = caption_update(led, monkeypatch, SLACK, error)
     sealed = path.read_bytes()
-    notify_cards.gc(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 2)
     current = _latest_render(led)
     assert current["spec_json"] == render["spec_json"]
     assert current["payload_hash"] == render["payload_hash"]
@@ -89,7 +90,7 @@ def test_gc_retains_slack_caption_specs_until_unknown_is_resolved(led, monkeypat
                                      remote_id=target["prior_remote_id"] if resolved == "delivered" else None,
                                      error_code="synthetic_rejection" if resolved == "not_sent" else None)
     assert notify_transport.apply_part_receipt(led, receipt, SLACK, now=NOW + 3)["applied"]
-    result = notify_cards.gc(led, SLACK, now=NOW + 4)
+    result = notify_card_maintenance.gc(led, SLACK, now=NOW + 4)
     assert result["spec_json_cleared"] == 1 and result["spec_files"] == 1
     current = _latest_render(led)
     if resolved == "delivered":
@@ -116,7 +117,7 @@ def test_gc_retains_all_terminal_unknown_specs(led, monkeypatch, cfg, error, kin
     parts = [tuple(row) for row in led.db.execute(
         "SELECT * FROM notification_render_parts WHERE delivery_id=? ORDER BY part_id",
         (render["delivery_id"],))]
-    notify_cards.gc(led, cfg, now=NOW + 2)
+    notify_card_maintenance.gc(led, cfg, now=NOW + 2)
     current = _latest_render(led)
     assert current["spec_json"] == render["spec_json"]
     assert current["spec_published"] == 1

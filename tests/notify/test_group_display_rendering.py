@@ -6,10 +6,13 @@ import pytest
 
 import notify_action_context
 import notify_cards
+import notify_card_maintenance
 import notify_digest
 import notify_event_format
 import notify_history
 import notify_render
+import notify_signal_text
+import notify_card_identity
 import notify_views
 from notify_testkit import (CFG, NOW, _begin, _card, _dispatch, _intent,
                             _latest_render, _msg, _patient, _receipt, _seed_thread, led)
@@ -27,9 +30,9 @@ def test_group_name_is_only_a_display_name_and_refreshes_thread_fingerprint(led)
     card = {"kind": "thread", "project_id": 1, "root_message_id": 100}
     before = notify_render.source_fingerprint(led.db, card)
     _group(led)
-    assert notify_render.patient_name(led.db, 1) == "患者A"
-    assert notify_render.patient_label(led.db, 1) == "合成連絡室"
-    assert notify_render.patient_heading(led.db, 1) == "合成連絡室 #1"
+    assert notify_card_identity.patient_name(led.db, 1) == "患者A"
+    assert notify_card_identity.patient_label(led.db, 1) == "合成連絡室"
+    assert notify_signal_text.patient_heading(led.db, 1) == "合成連絡室 #1"
     assert notify_cards._thread_name(led.db, card).startswith("💬 合成連絡室")
     assert notify_render.source_fingerprint(led.db, card) != before
     after = notify_render.source_fingerprint(led.db, card)
@@ -43,15 +46,15 @@ def test_ideographic_space_in_group_name_displays_and_rename_changes_fingerprint
     card = {"kind": "thread", "project_id": 1, "root_message_id": 100}
     before = notify_render.source_fingerprint(led.db, card)
     _group(led, name="合成　連絡室")
-    assert notify_render.project_display_name(led.db, 1) == "合成 連絡室"
-    assert notify_render.patient_label(led.db, 1) == "合成 連絡室"
-    assert notify_render.patient_heading(led.db, 1) == "合成 連絡室 #1"
+    assert notify_card_identity.project_display_name(led.db, 1) == "合成 連絡室"
+    assert notify_card_identity.patient_label(led.db, 1) == "合成 連絡室"
+    assert notify_signal_text.patient_heading(led.db, 1) == "合成 連絡室 #1"
     assert notify_cards._thread_name(led.db, card).startswith("💬 合成 連絡室")
     current = notify_render.source_fingerprint(led.db, card)
     assert current != before
     led.db.execute("UPDATE patients SET group_name=? WHERE project_id=1", ("合成　別室",))
-    assert notify_render.project_display_name(led.db, 1) == "合成 別室"
-    assert notify_render.patient_heading(led.db, 1) == "合成 別室 #1"
+    assert notify_card_identity.project_display_name(led.db, 1) == "合成 別室"
+    assert notify_signal_text.patient_heading(led.db, 1) == "合成 別室 #1"
     assert notify_render.source_fingerprint(led.db, card) != current
 
 
@@ -59,10 +62,10 @@ def test_non_group_fingerprint_and_heading_are_unchanged(led):
     _seed_thread(led)
     card = {"kind": "thread", "project_id": 1, "root_message_id": 100}
     before = notify_render.source_fingerprint(led.db, card)
-    heading = notify_render.patient_heading(led.db, 1)
+    heading = notify_signal_text.patient_heading(led.db, 1)
     led.db.execute("UPDATE patients SET project_type='medical',group_id=101,group_name='合成室' WHERE project_id=1")
     assert notify_render.source_fingerprint(led.db, card) == before
-    assert notify_render.patient_heading(led.db, 1) == heading
+    assert notify_signal_text.patient_heading(led.db, 1) == heading
     assert notify_history._patient_identity(led.db, 1) == ["患者A", 0]
 
 
@@ -75,8 +78,8 @@ def test_invalid_group_data_never_uses_patient_label(led, group_id, name):
     _patient(led)
     led.db.execute("UPDATE patients SET project_type='group',group_id=?,group_name=? WHERE project_id=1",
                    (group_id, name))
-    assert notify_render.project_display_name(led.db, 1) == ""
-    assert notify_render.patient_heading(led.db, 1) == "project 1"
+    assert notify_card_identity.project_display_name(led.db, 1) == ""
+    assert notify_signal_text.patient_heading(led.db, 1) == "project 1"
     assert notify_history._patient_identity(led.db, 1) == ["", 0]
 
 
@@ -88,7 +91,7 @@ def test_group_name_cannot_create_mentions_or_ambiguous_action_targets(led):
     notify_action_context._confirm_target(led.db, context)
     assert "<@all>" not in context["target"]
     assert "project 1" in context["target"]
-    assert "<@all>" not in notify_render.patient_heading(led.db, 1)
+    assert "<@all>" not in notify_signal_text.patient_heading(led.db, 1)
 
 
 def test_old_snapshot_without_group_columns_preserves_label_and_identity():
@@ -98,13 +101,13 @@ def test_old_snapshot_without_group_columns_preserves_label_and_identity():
         db.execute("CREATE TABLE patients(project_id INTEGER PRIMARY KEY, patient_name TEXT, "
                    "station_name TEXT, is_archived INTEGER)")
         db.execute("INSERT INTO patients VALUES(1,'合成患者','合成施設',0)")
-        assert notify_render.project_display_name(db, 1) == "合成患者"
-        assert notify_render.patient_heading(db, 1) == "合成患者（合成施設）"
+        assert notify_card_identity.project_display_name(db, 1) == "合成患者"
+        assert notify_signal_text.patient_heading(db, 1) == "合成患者（合成施設）"
         assert notify_history._patient_identity(db, 1) == ["合成患者", 0]
         db.execute("ALTER TABLE patients ADD COLUMN project_type TEXT")
         db.execute("UPDATE patients SET project_type='group' WHERE project_id=1")
-        assert notify_render.project_display_name(db, 1) == ""
-        assert notify_render.patient_heading(db, 1) == "project 1"
+        assert notify_card_identity.project_display_name(db, 1) == ""
+        assert notify_signal_text.patient_heading(db, 1) == "project 1"
         assert notify_history._patient_identity(db, 1) == ["", 0]
     finally:
         db.close()
@@ -143,7 +146,7 @@ def test_display_identity_reads_type_and_name_in_one_statement(led):
     statements = []
     led.db.set_trace_callback(statements.append)
     try:
-        assert notify_render.project_display_name(led.db, 1) == "合成連絡室"
+        assert notify_card_identity.project_display_name(led.db, 1) == "合成連絡室"
     finally:
         led.db.set_trace_callback(None)
     reads = [sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]
@@ -165,7 +168,7 @@ def test_group_rename_waits_for_unsettled_delivery(led, state):
     card_before = _card(led)
     led.db.execute("UPDATE patients SET group_name='合成改名' WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     after = dict(_latest_render(led))
     assert after["delivery_id"] == before["delivery_id"]
     assert after["render_rev"] == before["render_rev"]

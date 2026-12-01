@@ -215,7 +215,7 @@ def test_old_delivered_card_waits_for_unsettled_attempt_before_v1(led):
     """A pre-v1 delivered card migrates to chat_format_version=1 only after
     its in-flight attempt settles: granted/unknown attempts freeze the
     re-render, a settled one lets the drift through."""
-    import notify_cards
+    import notify_card_maintenance
     _seed_thread(led, mids=(100,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}))
     _deliver(led)
@@ -235,7 +235,7 @@ def test_old_delivered_card_waits_for_unsettled_attempt_before_v1(led):
                        "VALUES(?,?,?,'" + state + "',?)",
                        ("a" * 16, render["delivery_id"], "cmd-x", NOW))
         led.db.commit()
-        assert notify_cards.sweep(led, CFG, now=NOW)["updated"] == 0
+        assert notify_card_maintenance.sweep(led, CFG, now=NOW)["updated"] == 0
         assert renders() == before
         led.db.execute("DELETE FROM notification_delivery_attempts "
                        "WHERE attempt_id=?", ("a" * 16,))
@@ -245,7 +245,7 @@ def test_old_delivered_card_waits_for_unsettled_attempt_before_v1(led):
                    "VALUES(?,?,?,'delivered',?)",
                    ("a" * 16, render["delivery_id"], "cmd-x", NOW))
     led.db.commit()
-    assert notify_cards.sweep(led, CFG, now=NOW)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW)["updated"] == 1
     latest = _latest_render(led)
     assert latest["render_rev"] > render["render_rev"]
     assert json.loads(latest["spec_json"])["parts"]["chat_format_version"] == 1

@@ -11,9 +11,12 @@ import signal_store
 import semantic_send_gate
 import semantic_render
 import structured_view
-from mcs_util import file_sha256, html_to_text
+from mcs_util import file_sha256,  html_to_text
 from mcs_util import positive
-from notify_render import SECTION_RULE, extraction_failed, live_notification_rows, project_display_name, project_identity, signal_evidence, thread_stamp_row
+from notify_render import SECTION_RULE, live_notification_rows, thread_stamp_row
+from notify_preview import extraction_failed
+from notify_signal_text import signal_evidence
+from notify_card_identity import project_display_name, project_identity
 import clinical_urgency
 from notify_system_text import _system_event_text
 
@@ -238,8 +241,8 @@ def _followup_files(ledger, payload: dict, project_id):
     files = _collect_files({a["message_id"]: [a]}, [a["message_id"]])
     if not files:
         raise semantic_send_gate.StaleSend("attachment_unsendable")
-    import notify_render
-    preview = notify_render.notification_preview(
+    import notify_preview
+    preview = notify_preview.notification_preview(
         ledger.db, {"kind": "thread", "project_id": a["project_id"]},
         {"shown": [a["message_id"]]})
     return (f"{preview}\n[MCS] 添付ファイル（後送）\n{a['name'] or 'file'}"), files
@@ -275,8 +278,8 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
     if ev["kind"] == "task_reminder":
         # the text is frozen at enqueue; the task, card or switch may
         # have changed while it waited
-        import notify_cards
-        stale = notify_cards.task_reminder_stale(
+        import notify_card_maintenance
+        stale = notify_card_maintenance.task_reminder_stale(
             ledger, config(), ev["event_id"])
         if stale == "outside_hours":
             raise semantic_send_gate.DeferredSend(stale)

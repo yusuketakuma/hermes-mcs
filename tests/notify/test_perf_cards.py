@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import ledger as _ledger
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_cmds
 
@@ -507,10 +508,10 @@ def test_perf_scale_stages(tmp_path, monkeypatch):
 
     res = {}
     t = time.perf_counter()
-    sweep_out = notify_cards.sweep(led, CFG, limit=n)
+    sweep_out = notify_card_maintenance.sweep(led, CFG, limit=n)
     t_sweep = time.perf_counter() - t
     t = time.perf_counter()
-    gc_out = notify_cards.gc(led, CFG, now=NOW)
+    gc_out = notify_card_maintenance.gc(led, CFG, now=NOW)
     t_gc = time.perf_counter() - t
     t = time.perf_counter()
     notify_spool.recover(led, CFG, res)
@@ -571,7 +572,7 @@ def test_sweep_contract_settled_cards(tmp_path, monkeypatch):
             _seed_patient(led, 1 + i)
             _seed_msg(led, 10_000 + i, 1 + i)
     _seed_settled_cards(led, n)
-    out = notify_cards.sweep(led, CFG, limit=n)
+    out = notify_card_maintenance.sweep(led, CFG, limit=n)
     assert out == {"scanned": n, "updated": 0, "republished": 0}
     led.close()
 
@@ -588,11 +589,11 @@ def test_sweep_contract_limit_and_rotation(tmp_path, monkeypatch):
             _seed_msg(led, 10_000 + i, 1 + i)
     _seed_settled_cards(led, n)
     first, second = NOW + 5, NOW + 10
-    out = notify_cards.sweep(led, CFG, limit=3, now=first)
+    out = notify_card_maintenance.sweep(led, CFG, limit=3, now=first)
     assert out == {"scanned": 3, "updated": 0, "republished": 0}
     covered = {r["card_id"] for r in led.db.execute(
         "SELECT card_id FROM notification_cards WHERE updated_at=?", (first,))}
-    out = notify_cards.sweep(led, CFG, limit=3, now=second)
+    out = notify_card_maintenance.sweep(led, CFG, limit=3, now=second)
     assert out == {"scanned": 3, "updated": 0, "republished": 0}
     covered |= {r["card_id"] for r in led.db.execute(
         "SELECT card_id FROM notification_cards WHERE updated_at=?", (second,))}

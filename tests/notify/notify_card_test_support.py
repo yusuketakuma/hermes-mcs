@@ -4,7 +4,7 @@ from __future__ import annotations
 import notify_recovery
 import notify_parts
 import json
-import notify_cards
+import notify_card_maintenance
 import notify_action_tokens
 import notify_actions
 from notify_testkit import (
@@ -63,7 +63,7 @@ def _deliver_update(led, tmp_path, message_id="m-9"):
     _receipt(led, render, "0" * 15 + "1", message_id=message_id)
     _settle_bodies(led, render)
     _msg(led, 103, 1, parent=100)          # drift -> update render
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     nxt = _latest_render(led)
     assert nxt["op"] == "update" and nxt["render_rev"] == 2
     return nxt

@@ -10,10 +10,9 @@ import uuid
 from mcs_contract import project_url
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict
-from notify_render import (
-    ACTION_FIRST_LAYOUT,
-    anchor_keys, card_content, content_fingerprint, masked_name, preview_privacy,
-    UNKNOWN_DATE, thread_notification_rows, mmdd, project_display_name, own_post, presenter, quiet_thread_card, reply_source)
+from notify_render import card_content, content_fingerprint, thread_notification_rows, presenter, quiet_thread_card
+from notify_preview import masked_name, preview_privacy
+from notify_card_identity import ACTION_FIRST_LAYOUT, anchor_keys, UNKNOWN_DATE, mmdd, project_display_name, own_post, reply_source
 import notify_parts
 import notify_action_context as action_context
 import notify_action_tokens as action_tokens
@@ -850,7 +849,8 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     content = card_content(db, card, cfg=cfg, **content_options)
     if (card["transport"] == "lineworks" and card["kind"] == "thread"
             and not content.get("urgent")):
-        from notify_render import structured_block, extraction_failed, progress_state
+        from notify_render import progress_state
+        from notify_preview import structured_block, extraction_failed
         pending = db.execute("SELECT message_id,first_seen,posted_at_ts,notify_age_excluded FROM messages WHERE project_id=? "
                              "AND (message_id=? OR parent_id=?)",
                              (card["project_id"], card["root_message_id"], card["root_message_id"])).fetchall()

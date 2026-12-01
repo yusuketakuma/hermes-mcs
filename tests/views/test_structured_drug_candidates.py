@@ -7,6 +7,7 @@ import pytest
 import drug_map
 import notify_event_format
 import notify_render
+import notify_preview
 import structured_view
 from medications_testkit import DOCUMENT, _dictionary, _seed, store as store
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -43,7 +44,7 @@ def test_chat_and_text_summaries_show_candidates_preserving_raw_dose_action_plan
         assert 'キラナ 5mg[開始][予定](内服・1日1回・頓服)' in text
         assert '成分候補: 架空成分甲［未確認・辞書 ' in text
         assert 'キラナ' in text  # the ingredient never replaces the surface-name row
-    card = notify_render.structured_block(store.db, 1)['text']
+    card = notify_preview.structured_block(store.db, 1)['text']
     assert 'キラナ 5mg[開始][予定](内服・1日1回・頓服)' in card
     assert '架空成分甲' not in card and '成分候補:' not in card
 
@@ -90,7 +91,7 @@ def test_render_currency_hides_stale_candidates_and_changes_source_fingerprint(s
     drug_map.derive(store, dictionary)
     before = source_fingerprint(store)
     assert '架空成分甲' in _text_notice(store)
-    assert '架空成分甲' not in notify_render.structured_block(store.db, 1)['text']
+    assert '架空成分甲' not in notify_preview.structured_block(store.db, 1)['text']
     if mode == 'switch':
         document = deepcopy(DOCUMENT)
         document['dict_id'] = 'fictional-next'
@@ -110,7 +111,7 @@ def test_render_currency_hides_stale_candidates_and_changes_source_fingerprint(s
         store.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), _facts_row[0]))
     store.db.commit()
     assert source_fingerprint(store) != before
-    for text in (_text_notice(store), notify_render.structured_block(store.db, 1)['text']):
+    for text in (_text_notice(store), notify_preview.structured_block(store.db, 1)['text']):
         assert '架空成分甲' not in text and 'キラナ 5mg[開始]' in text
 
 

@@ -8,6 +8,7 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_cmds
 import notify_render
 import notify_task_views
@@ -148,7 +149,7 @@ def test_unacked_lists_until_acknowledged(led):
 
     # new content since the ack -> unconfirmed again
     _msg(led, 102, parent=100)
-    notify_cards.sweep(led, CFG, now=NOW)
+    notify_card_maintenance.sweep(led, CFG, now=NOW)
     assert _click(led, digest, "unacked")["list"]["items"]
 
 

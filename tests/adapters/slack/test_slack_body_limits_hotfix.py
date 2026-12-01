@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_parts
 import notify_scope
 import notify_delivery_health
@@ -206,7 +207,7 @@ def test_sweep_replans_known_length_rejection_once_and_preserves_prior(led, monk
         with led.db:
             led.db.execute("UPDATE notification_renders SET spec_json=NULL WHERE delivery_id=?",
                            (failed["delivery_id"],))
-    result = notify_cards.sweep(led, SLACK, now=NOW + 2)
+    result = notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert result["updated"] == 1
     repaired = _latest_render(led)
     assert repaired["delivery_id"] != failed["delivery_id"]
@@ -225,7 +226,7 @@ def test_sweep_replans_known_length_rejection_once_and_preserves_prior(led, monk
         "SELECT name,remote_id FROM notification_render_parts WHERE delivery_id=? "
         "AND name LIKE 'm:100#%' ORDER BY idx", (repaired["delivery_id"],)).fetchall()
     assert "".join(posted[row["remote_id"]] for row in source_rows) == text
-    notify_cards.sweep(led, SLACK, now=NOW + 3)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 3)
     assert _latest_render(led)["delivery_id"] == repaired["delivery_id"]
     # The previous factual records stay intact; repair owns a fresh render.
     assert led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND name='m:100#1'",
@@ -233,7 +234,7 @@ def test_sweep_replans_known_length_rejection_once_and_preserves_prior(led, monk
     assert led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND name='m:100#1'",
                           (failed["delivery_id"],)).fetchone()[0] == "not_sent"
     before_gc = notify_delivery_health.incomplete_parts_health(led.db, NOW + 4, SLACK)
-    notify_cards.gc(led, SLACK, now=NOW + 5)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 5)
     after_gc = notify_delivery_health.incomplete_parts_health(led.db, NOW + 6, SLACK)
     assert (before_gc["total"], after_gc["total"]) == (0, 0)
 
@@ -241,7 +242,7 @@ def test_sweep_replans_known_length_rejection_once_and_preserves_prior(led, monk
 def test_unknown_length_attempt_is_never_replanned_or_released(led, monkeypatch):
     world, _, failed, _, _ = _old_failed_update(led, monkeypatch, MULTIBYTE, unknown=True)
     before = len(world.client.calls)
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert _latest_render(led)["delivery_id"] == failed["delivery_id"]
     assert len(world.client.calls) == before
     assert led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND name='m:100#1'",
@@ -256,7 +257,7 @@ def test_known_size_repair_waits_while_another_part_is_unknown(led, monkeypatch)
         "SELECT * FROM notification_render_parts WHERE delivery_id=? ORDER BY idx",
         (failed["delivery_id"],))]
     assert any(part["state"] == "unknown" for part in before)
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert _latest_render(led)["delivery_id"] == failed["delivery_id"]
     assert [dict(row) for row in led.db.execute(
         "SELECT * FROM notification_render_parts WHERE delivery_id=? ORDER BY idx",
@@ -268,6 +269,6 @@ def test_missing_gc_spec_without_wire_size_proof_does_not_guess(led, monkeypatch
     with led.db:
         led.db.execute("UPDATE notification_renders SET spec_json=NULL WHERE delivery_id=?",
                        (failed["delivery_id"],))
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert _latest_render(led)["delivery_id"] == failed["delivery_id"]
     assert not notify_parts.needs_wire_replan(led.db, notify_scope.card_row(led.db, 1), _latest_render(led))

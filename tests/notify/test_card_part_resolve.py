@@ -9,6 +9,7 @@ import mcs_requests
 import notify_spool
 import notify_transport as transport
 import notify_cards
+import notify_card_maintenance
 from notify_testkit import (CFG, NOW, _begin, _dispatch, _intent, _latest_render,
 
                             _part_receipt, _receipt, _seed_thread, _uuid, led as led)
@@ -519,7 +520,7 @@ def test_manual_caption_witness_survives_gc_without_text(led, monkeypatch, corru
     with monkeypatch.context() as patch:
         if legacy_private_witness:
             patch.setattr(notify_parts, "_sealed_attachment_identity", old_identity)
-        notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+        notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     raw = led.db.execute("SELECT spec_json FROM notification_renders WHERE delivery_id=?",
                          (req["delivery_id"],)).fetchone()[0]
     witness = json.loads(raw)
@@ -553,7 +554,7 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
     req.update(result="mark_delivered", remote_id=target["prior_remote_id"])
     req["evidence"].pop("proof")
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
-    notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     with led.db:
         specs = []
         notify_cards.issue_render(led.db, 1, SLACK, NOW + 4, specs, force=True)
@@ -568,7 +569,7 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
                   target["prior_remote_id"] if part["kind"] == "attachment_part" else f"synthetic-{part['index']}")
         assert transport.apply_part_receipt(led, envelopes.part_receipt(
             claim, part, "delivered", remote_id=remote), SLACK, now=NOW + 4)["applied"]
-    notify_cards.gc(led, SLACK, now=NOW + 5, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 5, limit=100)
     with led.db:
         later = []
         notify_cards.issue_render(led.db, 1, SLACK, NOW + 6, later, force=True)
@@ -580,7 +581,6 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
 @pytest.mark.parametrize("invalid", [None, "body", "attachment", "duplicate_body", "escaped_duplicate_body",
                                      "duplicate_attachment"])
 def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypatch, invalid):
-    import notify_cards
     import notify_body_coverage
     from slack_testkit import SLACK
 
@@ -588,7 +588,7 @@ def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypat
     req.update(result="mark_delivered", remote_id=target["prior_remote_id"])
     req["evidence"].pop("proof")
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
-    notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     row = led.db.execute("SELECT * FROM notification_renders WHERE delivery_id=?", (req["delivery_id"],)).fetchone()
     witness = json.loads(row["spec_json"])
     witness["body_delivery_coverage"] = {"version": 1, "payload_hash": row["payload_hash"],
@@ -619,7 +619,6 @@ def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypat
 
 @pytest.mark.parametrize("field", ["op", "route_epoch", "correlation", "card_kind"])
 def test_collected_attachment_witness_rejects_changed_sealed_binding(led, monkeypatch, field):
-    import notify_cards
     import notify_parts
     import notify_scope
     from slack_testkit import SLACK
@@ -628,7 +627,7 @@ def test_collected_attachment_witness_rejects_changed_sealed_binding(led, monkey
     req.update(result="mark_delivered", remote_id=target["prior_remote_id"])
     req["evidence"].pop("proof")
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
-    notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     with led.db:
         if field == "card_kind":
             led.db.execute("UPDATE notification_cards SET kind='signal' WHERE card_id=1")

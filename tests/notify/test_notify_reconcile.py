@@ -20,6 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_reconcile
 import notify_transport
@@ -524,7 +525,7 @@ def test_rebind_never_revives_a_revoked_card(world, result):
     notify_spool.mark_restored(str(world.data))
     notify_reconcile.reconcile_after_restore(world.led, CFG)
     with world.led.db:
-        notify_cards.revoke_card(world.led.db, render["card_id"], NOW)
+        notify_card_maintenance.revoke_card(world.led.db, render["card_id"], NOW)
     req = {"version": 1, "cmd": "ops.card_resolve",
            "command_id": str(__import__("uuid").uuid4()),
            "actor": "op-user", "human_confirmed": True,
@@ -884,7 +885,7 @@ def test_held_card_blocks_reissue(world):
     notify_spool.mark_restored(str(world.data))
     notify_reconcile.reconcile_after_restore(world.led, CFG)
     # drift the card — without the hold a new render would issue
-    notify_cards.sweep(world.led, CFG)
+    notify_card_maintenance.sweep(world.led, CFG)
     assert world.render()["state"] == "held"
 
 

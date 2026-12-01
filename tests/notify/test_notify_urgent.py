@@ -379,14 +379,14 @@ def test_shadow_does_not_send_or_consume_live_stage(world):
 
 
 def test_unknown_delivery_is_held_before_stale_cancellation_and_blocks_repeats(world):
-    import notify_cards
+    import notify_card_notices
     store, cfg, clock, calls = world
     _base(store)
     _fact(store)
     notify_urgent.maybe_enqueue(store, cfg)
     assert _flush_native(store, cfg, calls, outcome="unknown")["uncertain"] == 1
     event = _events(store)[0]
-    assert notify_cards._notice_renders(store.db, event["event_id"])[0]["state"] == "unknown"
+    assert notify_card_notices._notice_renders(store.db, event["event_id"])[0]["state"] == "unknown"
     cfg["urgency_escalation"]["mode"] = "off"
     with store.db:
         store.db.execute("UPDATE notify_outbox SET next_try=? WHERE event_id=?", (NOW, event["event_id"]))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import notify_cards
+import notify_card_maintenance
 import notify_delivery_health
 import present_lineworks
 from adapters.lineworks import cards as lineworks_cards
@@ -58,7 +59,7 @@ def test_one_failing_card_does_not_stop_the_sweep(led, monkeypatch):
 
     monkeypatch.setattr(notify_cards, "issue_render", issue)
     before = led.db.execute("SELECT source_generation FROM notification_cards WHERE card_id=1").fetchone()[0]
-    out = notify_cards.sweep(led, CFG, limit=50, now=NOW)
+    out = notify_card_maintenance.sweep(led, CFG, limit=50, now=NOW)
     assert seen[0] == 1 and len(seen) == out["scanned"] > 1   # the poison card comes first
     assert out["failed"] == [{"card_id": 1, "error": "card_sweep_card_failed", "type": "ValueError"}]
     assert "synthetic-poison" not in json.dumps(out)

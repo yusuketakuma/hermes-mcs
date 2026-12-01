@@ -24,6 +24,7 @@ from contextlib import suppress
 
 import mcs_requests
 import notify_cards
+import notify_card_maintenance
 import notify_scope
 import notify_spool
 import notify_action_tokens
@@ -678,7 +679,7 @@ def drain_int_commands(ledger, result, cfg, root, deadline=None,
         # skip it: begin/settle/resolve issue their own renders, and
         # recover + the tick sweep remain the unpublished-spec watchdog.
         try:
-            notify_cards.sweep(ledger, cfg)
+            notify_card_maintenance.sweep(ledger, cfg)
         except Exception as e:
             result.setdefault("errors", []).append(
                 f"cmd_int_sweep:{type(e).__name__}")

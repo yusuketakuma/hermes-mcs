@@ -8,6 +8,7 @@ import uuid
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_reconcile
 from notify_reconcile_testkit import CFG, NOW, _journal_claim, _journal_result, world
@@ -25,7 +26,7 @@ def _lost_render_hold(world):
     notify_spool.mark_restored(str(world.data))
     notify_reconcile.reconcile_after_restore(world.led, CFG)
     with world.led.db:
-        notify_cards.revoke_card(world.led.db, render["card_id"], NOW)
+        notify_card_maintenance.revoke_card(world.led.db, render["card_id"], NOW)
     db = world.led.db
     # the restore rewound to before the render/attempt existed; hold and card remain
     db.execute("PRAGMA foreign_keys=OFF")

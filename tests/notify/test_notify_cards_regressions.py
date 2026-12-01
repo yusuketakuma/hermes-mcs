@@ -18,6 +18,8 @@ import pytest
 
 import mcs_util
 import notify_cards
+import notify_card_maintenance
+import notify_card_notices
 import notify_card_renders
 import notify_digest
 from adapters.lineworks import cards as lwcards
@@ -55,7 +57,7 @@ def _revoke_thread_card(led):
     _dispatch(led, _intent(led))
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     assert _card(led)["delivery_state"] == "revoked"
     _msg(led, 102, 1, parent=100)
 
@@ -178,7 +180,7 @@ def test_profile_change_reissues_queued_slack_notice(led):
     moved = {**cfg, "notify": {**cfg["notify"], "slack": {
         **cfg["notify"]["slack"], "profile": "other"}}}
     notify_cards.dispatch_intent(led, dict(ev), moved, now=NOW)
-    first, second = notify_cards._notice_renders(led.db, ev["event_id"])
+    first, second = notify_card_notices._notice_renders(led.db, ev["event_id"])
     assert (first["state"], second["state"]) == ("cancelled", "queued")
     assert second["profile"] == "other"
 
@@ -197,7 +199,7 @@ def test_deferred_footer_uses_jst_on_utc_host(led, monkeypatch):
             "state,revision,last_actor,updated_at) "
             "VALUES(1,NULL,?,'deferred',1,'discord:1',?)", (until, NOW))
         led.db.commit()
-        notify_cards.sweep(led, CFG, now=NOW + 1)
+        notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
         text = json.dumps(_latest_render(led)["spec_json"], ensure_ascii=False)
     finally:
         monkeypatch.undo()

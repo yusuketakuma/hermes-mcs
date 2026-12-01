@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import notify_cards
+import notify_card_maintenance
 import notify_recovery
 import notify_spool
 from adapters.common import journal
@@ -106,7 +106,7 @@ def test_operator_recovery_does_not_guess_held_parts_unsent(led, block):
                                "WHERE delivery_id=? AND part_id=?", (render["delivery_id"], body["part_id"]))
     elif block == "revoked":
         with led.db:
-            notify_cards.revoke_card(led.db, render["card_id"], NOW)
+            notify_card_maintenance.revoke_card(led.db, render["card_id"], NOW)
     else:
         dirs = notify_spool.notify_dirs(notify_spool.data_root(led))
         witness = {"attempt_id": f"p:{render['delivery_id'].replace('-', '')}:{body['part_id']}",

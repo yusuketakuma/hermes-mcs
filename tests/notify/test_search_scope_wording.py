@@ -6,6 +6,7 @@ import pytest
 import attachment_ocr
 import notify_action_views
 import notify_render
+import notify_card_identity
 import notify_task_views
 import notify_patient_summary
 from mcs_contract import project_url
@@ -39,7 +40,7 @@ def test_completed_search_without_hit_names_the_searched_range(led):
     (None, "日時未取得"), ("", "日時未取得"), ("壊れ", "日時不明"), ("2026-09-24", "09-24 時刻不明"),
     ("2026-09-24T08:01", "09-24 08:01")])
 def test_post_time_words_an_unknown_time(posted_at, label):
-    assert notify_render.posted_time_label(posted_at) == label
+    assert notify_card_identity.posted_time_label(posted_at) == label
 
 
 def test_search_row_without_a_date_has_no_placeholder(led):

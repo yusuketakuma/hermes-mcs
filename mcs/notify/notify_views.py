@@ -17,9 +17,8 @@ from patient_context import DETAIL_LABELS, LABELS
 import patient_context_status
 from mcs_contract import project_url
 from mcs_queries import JST
-import notify_render
-from notify_render import (
-    inline_text, patient_label)
+import notify_card_identity
+from notify_card_identity import inline_text, patient_label
 from notify_patient_summary import REGISTERED_NAMES as REGISTERED_NAMES, REGISTERED_STATES as REGISTERED_STATES, REPLY_LABELS as REPLY_LABELS, _UNREAD as _UNREAD, _coverage_line as _coverage_line, _open_task_lines as _open_task_lines, _patient_context_lines as _patient_context_lines, _pharmacy_state_lines as _pharmacy_state_lines, _registered_clinical_lines as _registered_clinical_lines, _request_reply_lines as _request_reply_lines, fetch_reason_ja as fetch_reason_ja, karte_summary_status as karte_summary_status, patient_summary_text as patient_summary_text
 from notify_task_views import ARCHIVED_MARK as ARCHIVED_MARK, OCR_SEARCH_SETTINGS_UNREADABLE as OCR_SEARCH_SETTINGS_UNREADABLE, SEARCH_HITS as SEARCH_HITS, SEARCH_SCOPE_UNAVAILABLE as SEARCH_SCOPE_UNAVAILABLE, SOURCE_SCOPE_UNAVAILABLE as SOURCE_SCOPE_UNAVAILABLE, UNACKED_WINDOW_S as UNACKED_WINDOW_S, _snippet as _snippet, assignee_matches as assignee_matches, my_tasks_view as my_tasks_view, patient_search_view as patient_search_view, unacked_view as unacked_view
 from notify_drug_views import _DICTIONARY_STATE as _DICTIONARY_STATE, _candidate_line as _candidate_line, _medication_reference_lines as _medication_reference_lines, attachment_report_view as attachment_report_view, drug_search_available as drug_search_available, drug_search_view as drug_search_view, meds_view as meds_view
@@ -52,7 +51,7 @@ def _care_event_patient_label(db, project_id):
     columns = {row[1] for row in db.execute("PRAGMA table_info(patients)")}
     if "patient_name" not in columns:
         return "患者"
-    identity = notify_render.project_identity(db, project_id, bounded_patient=True)
+    identity = notify_card_identity.project_identity(db, project_id, bounded_patient=True)
     if identity is None:
         return "患者"
     if identity["group"]:

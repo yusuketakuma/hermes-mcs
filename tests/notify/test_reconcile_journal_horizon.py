@@ -10,7 +10,7 @@ import uuid
 import pytest
 
 import backup_names
-import notify_cards
+import notify_card_maintenance
 import notify_reconcile
 import notify_recovery
 import notify_spool
@@ -230,14 +230,14 @@ def test_delivered_card_with_pending_parts_is_made_resolvable(world):
     world.led.db.execute("UPDATE messages SET body_text=?, content_hash=? WHERE message_id=100",
                          ("編集後の本文", "f" * 64))
     world.led.db.commit()
-    notify_cards.sweep(world.led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(world.led, CFG, now=NOW + 1)
     assert _card_render(world)["delivery_id"] == render["delivery_id"]
     for n, part_id in enumerate(pending, start=1):
         plan = notify_recovery.card_part_resolve_plan(world.led, render["delivery_id"], part_id)
         assert "error" not in plan and plan["expected_state"] == "unknown"
         result = _part_resolve(world, plan, f"synthetic-{part_id}", n)
         assert result["outcome"] == "applied", result
-    notify_cards.sweep(world.led, CFG, now=NOW + 10)
+    notify_card_maintenance.sweep(world.led, CFG, now=NOW + 10)
     update = _card_render(world)
     assert update["delivery_id"] != render["delivery_id"] and update["op"] == "update"
 

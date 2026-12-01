@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 import notify_cards
+import notify_card_maintenance
+import notify_card_notices
 import notify_cmds
 import notify_scope
 import notify_spool
@@ -38,7 +40,7 @@ def test_part_delivered_after_revoke_keeps_its_remote_post(led):
     assert _receipt(led, render, f"{1:016x}", message_id="synthetic-card")["applied"]
     assert _part_receipt(led, render, "thread", remote_id="synthetic-thread")["applied"]
     with led.db:
-        notify_cards.revoke_card(led.db, render["card_id"], NOW)
+        notify_card_maintenance.revoke_card(led.db, render["card_id"], NOW)
     assert tuple(_part(led, render, "body:0001")[k] for k in ("state", "error_code")) == ("held", "card_revoked")
     # a foreign attempt never settles the revoked hold
     foreign = _part_receipt(led, render, "body:0001", remote_id="synthetic-body", aid="p:foreign:body:0001")
@@ -82,7 +84,7 @@ def test_restore_reflects_same_attempt_result_crossed_with_revoke(led):
     paid = f"p:{render['delivery_id'].replace('-', '')}:body:0001"
     root = _journal_body_result_crossing_revoke(led, render, paid)
     with led.db:
-        notify_cards.revoke_card(led.db, render["card_id"], NOW)
+        notify_card_maintenance.revoke_card(led.db, render["card_id"], NOW)
     assert tuple(_part(led, render, "body:0001")[k] for k in ("state", "error_code")) == ("held", "card_revoked")
     renders_before = led.db.execute(
         "SELECT COUNT(*) FROM notification_renders WHERE card_id=?",
@@ -110,7 +112,7 @@ def test_restore_holds_foreign_attempt_result_on_revoked_part(led):
     paid = "p:foreign:body:0001"
     root = _journal_body_result_crossing_revoke(led, render, paid)
     with led.db:
-        notify_cards.revoke_card(led.db, render["card_id"], NOW)
+        notify_card_maintenance.revoke_card(led.db, render["card_id"], NOW)
     notify_spool.mark_restored(root)
     rep = notify_reconcile.reconcile_after_restore(led, CFG)
     verdict = next((v for v in rep["verdicts"] if v["attempt_id"] == paid), None)
@@ -173,16 +175,16 @@ def test_receipt_crash_keeps_the_command_for_the_next_drain(led, monkeypatch):
 def test_moved_urgent_thread_denial_reissues_to_the_current_thread(world):
     store, cfg, event, _ = _alert(world)
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    render = notify_cards._notice_renders(store.db, event["event_id"])[0]
+    render = notify_card_notices._notice_renders(store.db, event["event_id"])[0]
     spec = os.path.join(notify_spool.notify_dirs(notify_spool.data_root(store))["discord_render"],
                         render["delivery_id"] + ".json")
     assert os.path.exists(spec)
     with store.db:
         store.db.execute("UPDATE notification_cards SET thread_id='another-thread'")
     assert _begin(store, render, n=1100, cfg=cfg)["error"] == "denied_urgent_thread_changed"
-    renders = notify_cards._notice_renders(store.db, event["event_id"])
+    renders = notify_card_notices._notice_renders(store.db, event["event_id"])
     assert [r["state"] for r in renders] == ["cancelled"] and not os.path.exists(spec)
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    fresh = notify_cards._notice_renders(store.db, event["event_id"])[-1]
+    fresh = notify_card_notices._notice_renders(store.db, event["event_id"])[-1]
     assert fresh["state"] == "queued" and fresh["delivery_id"] != render["delivery_id"]
     assert json.loads(fresh["spec_json"])["delivery"]["thread_id"] == "another-thread"

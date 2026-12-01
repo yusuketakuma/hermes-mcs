@@ -9,7 +9,7 @@ import ledger
 import ledger_schema
 import job_ops
 from common_testkit import make_ledger
-from notify_render import patient_heading
+from notify_signal_text import patient_heading
 
 
 def _rows(db):

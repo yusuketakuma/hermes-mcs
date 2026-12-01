@@ -11,6 +11,8 @@ import ledger
 import mcs_view
 import notify_digest
 import notify_render
+import notify_card_footer
+import notify_preview
 import notify_task_views
 from message_observations import get_message_metadata, get_metadata_shadow_status
 from stamp_format import thread_stamp_line
@@ -213,14 +215,15 @@ def test_stamps_and_busy_footer_fit_card_budget(
     for _ in range(5):
         _add_request(led, title="題" * 100, assignee="担" * 100,
                      due="2020-01-01")
-    monkeypatch.setattr(notify_render, "current_ackers", lambda *args: [
+    monkeypatch.setattr(notify_card_footer, "current_ackers", lambda *args: [
         f"discord:{10**18 + n}" for n in range(10)])
-    monkeypatch.setattr(notify_render, "feedback_pending", lambda *args: True)
+    monkeypatch.setattr(notify_card_footer, "feedback_pending", lambda *args: True)
     led.db.execute("INSERT INTO notification_triage"
                    "(card_id,owner,state,last_actor,updated_at) "
                    "VALUES(1,'discord:1000000000000000000','assigned','a',?)", (NOW,))
-    monkeypatch.setattr(notify_render, "structured_block", lambda *args, **_kw: {
-        "type": "text", "text": "合" * structured_length})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *args, **_kw: {
+            "type": "text", "text": "合" * structured_length})
     card = _card(led)
     source_fp = notify_render.source_fingerprint(led.db, card)
     first = notify_render.card_content(led.db, card)

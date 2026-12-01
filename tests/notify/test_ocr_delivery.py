@@ -122,7 +122,7 @@ def test_legacy_null_body_state_keeps_valid_ocr_visible(led):
 
 def test_slack_ocr_refresh_reuses_exact_file_id_and_collapsed_original(led, tmp_path):
     import asyncio
-    import notify_cards
+    import notify_card_maintenance
     from adapters.slack.presentation import thread_part_blocks
     from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
     from slack_testkit import SLACK, _attach as slack_attach, _granted_card, _mkworld
@@ -136,7 +136,7 @@ def test_slack_ocr_refresh_reuses_exact_file_id_and_collapsed_original(led, tmp_
     uploads = len(world.client.upload_calls)
     aid = led.db.execute("SELECT attachment_id FROM attachments").fetchone()[0]
     _save(led, aid)
-    assert notify_cards.sweep(led, SLACK, now=NOW + 1)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, SLACK, now=NOW + 1)["updated"] == 1
     spec = json.loads(_latest_render(led)["spec_json"])
     attachment = next(p for p in spec["parts"]["manifest"] if p["kind"] == "attachment_part")
     assert attachment["prior_remote_id"] == prior_fid

@@ -105,6 +105,7 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
     ``code_stamp`` is the source identity the entry point stamped before
     its imports; the housekeeping reacquire refuses any other generation."""
     import notify_cards
+    import notify_card_maintenance
     import notify_spool
     import notify_cmds
     try:
@@ -151,7 +152,7 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
             # (card_resolve, request.create) drift cards the same way —
             # re-render here or the change waits for the next tick
             try:
-                notify_cards.sweep(ledger, cfg)
+                notify_card_maintenance.sweep(ledger, cfg)
             except Exception as e:
                 result["errors"].append(f"cmd_sweep:{type(e).__name__}")
         _run_stage(result, "cmd_int_drain", deadline, lambda: notify_cmds.drain_int_commands(
@@ -186,7 +187,7 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
                 return 0 if result["ok"] else 1
         notify_spool.publish_flags(cfg, root)
         notify_spool.publish_restore_holds(ledger, root)
-        _run_stage(result, "cmd_card_gc", deadline, notify_cards.gc, ledger, cfg, required=True)
+        _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
         dirty = notify_cards.snapshot_dirty(ledger)
         if dirty:
             # same interval/urgent-key decision as the tick: a background

@@ -4,9 +4,9 @@ import initial_import_state
 import notify_scope
 import json
 from mcs_util import loads_dict
-from notify_render import (
-    anchor_keys, signal_evidence,
-    presenter, reply_source)
+from notify_render import presenter
+from notify_signal_text import signal_evidence
+from notify_card_identity import anchor_keys, reply_source
 import notify_action_context as action_context
 from notify_card_state import (
     LIVE_RENDER, RESEAT_S, _parts_in_flight, latest_render

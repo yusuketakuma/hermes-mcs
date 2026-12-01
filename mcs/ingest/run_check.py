@@ -543,7 +543,7 @@ def _deliver_arrivals(ledger, cfg, result, deadline, *, after_event=0):
 def _deliver(ledger, args, cfg, result, deadline):
     """Committed sends first — notify outbox flush, live-card sweep and
     card gc — ahead of any new semantic analysis (§19.1)."""
-    import notify_cards
+    import notify_card_maintenance
     import notify_digest
     try:
         # 🌅 queued even under --no-notify; the next flush sends it
@@ -561,7 +561,7 @@ def _deliver(ledger, args, cfg, result, deadline):
     if not args.no_notify:
         try:
             # ⏰ due/overdue task reminders join this tick's flush
-            n = notify_cards.task_reminders(ledger, cfg)
+            n = notify_card_maintenance.task_reminders(ledger, cfg)
             if n:
                 result["task_reminders"] = n
         except Exception as e:
@@ -575,7 +575,7 @@ def _deliver(ledger, args, cfg, result, deadline):
     try:
         # live-card sweep: edits/deletes, signal resolves, archive
         # revokes, deferral expiry, stuck spec repair — bounded
-        result["card_sweep"] = notify_cards.sweep(
+        result["card_sweep"] = notify_card_maintenance.sweep(
             ledger, cfg, limit=50)
         if result["card_sweep"].get("failed"):
             result["errors"].append("card_sweep: card_sweep_card_failed")
@@ -584,7 +584,7 @@ def _deliver(ledger, args, cfg, result, deadline):
     _require_closed_transaction(ledger, result)
     try:
         # expired tokens + settled spec payloads — bounded per tick
-        result["card_gc"] = notify_cards.gc(ledger, cfg)
+        result["card_gc"] = notify_card_maintenance.gc(ledger, cfg)
     except Exception as e:
         result["errors"].append(f"card_gc: {type(e).__name__}")
     _require_closed_transaction(ledger, result)

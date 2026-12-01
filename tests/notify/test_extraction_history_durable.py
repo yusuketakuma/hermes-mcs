@@ -18,6 +18,7 @@ import extract_llm
 import cloud_inference
 import extraction_refresh
 import notify_cards
+import notify_card_maintenance
 from notify_testkit import (CFG, NOW, _card, _deliver, _dispatch, _extract, _intent,
                             _latest_render, _msg, _receipt, _seed_thread, led, pinned_clock)
 from test_patient_history_cards import captured, legacy_grant, legacy_render, ready, seed
@@ -72,7 +73,7 @@ def test_failed_real_refresh_keeps_dirty_history_and_sweep_recovers(led, monkeyp
     assert _latest_render(led)['delivery_id'] == before['delivery_id']
     monkeypatch.setattr(notify_cards, 'rerender_message_cards', original)
     ready(monkeypatch, False)
-    notify_cards.sweep(led, CFG, now=NOW + 301)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 301)
     ui = json.loads(_card(led)['ui_state'])
     assert ui['history_latest']['phase'] == 'analyzing'
     assert not ui.get('history_source_dirty')
@@ -173,7 +174,7 @@ def test_unrelated_extraction_is_not_suppressed_by_quiet_job_flag(led):
                           "AND message_id=100").fetchone()[0] > old_artifact
     job = led.db.execute("SELECT payload FROM fetch_jobs WHERE kind='semantic' AND message_id=100").fetchone()
     assert json.loads(job['payload'])['notification_free'] is True
-    sweep = notify_cards.sweep(led, CFG, now=NOW + 301)
+    sweep = notify_card_maintenance.sweep(led, CFG, now=NOW + 301)
     after = _latest_render(led)
     assert sweep['updated'] == 1
     assert after['render_rev'] == before['render_rev'] + 1
@@ -208,7 +209,7 @@ def test_notification_free_reprocessing_does_not_hide_source_edit(led):
     with led.db:
         led.db.execute("UPDATE messages SET content_hash=?,body_text=? WHERE message_id=100",
                        ('a' * 64, '合成の訂正済み本文'))
-    notify_cards.sweep(led, CFG, now=NOW + 301)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 301)
     assert _latest_render(led)['render_rev'] > before
 
 

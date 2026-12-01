@@ -12,6 +12,7 @@ import sys
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_action_context
 import notify_action_tokens
@@ -23,6 +24,7 @@ import notify_event_format
 import notify_sender
 import mcs_util
 import notify_render
+import notify_card_footer
 import notify_transport
 from mcs_util import payload_hash
 from semantic_projection import PROJECTION_VERSION
@@ -87,14 +89,14 @@ def test_earlier_native_content_fp_drifts_layout_once_and_keeps_ack_source(led, 
                            "a": content.get("actor_fp")})
     card.update(content_fp=old_fp, source_fp=content["source_fp"])
     source_generation = card["source_generation"]
-    acknowledged = notify_render.current_ackers(led.db, card["card_id"], source_generation, content["shown"])
+    acknowledged = notify_card_footer.current_ackers(led.db, card["card_id"], source_generation, content["shown"])
     assert acknowledged == [actor]
     drift = notify_cards._generation_drift(card, content)
     assert drift["presentation_generation"] == card["presentation_generation"] + 1
     assert "source_generation" not in drift and "source_fp" not in drift
     card.update(drift)
     assert card["source_generation"] == source_generation
-    assert notify_render.current_ackers(led.db, card["card_id"], source_generation, content["shown"]) == acknowledged
+    assert notify_card_footer.current_ackers(led.db, card["card_id"], source_generation, content["shown"]) == acknowledged
     assert notify_cards._generation_drift(card, content) == {}
     changed = {**content, "preview_text": "別のプレビュー"}
     assert notify_cards._presentation_fp(card, changed) == card["content_fp"]
@@ -222,7 +224,7 @@ def test_tasks_view_is_live_and_not_persisted(led):
     import notify_testkit as kit
     spec = _delivered_card(led)
     kit._add_request(led, title="合成タスク1")
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     kit._deliver(led)
     spec = _spec(led)
     tok = _token_for(spec, "tasks")
@@ -347,7 +349,7 @@ def test_view_results_expire_after_an_hour(led):
     import time
     age = time.time() - os.stat(path).st_mtime
     assert notify_action_tokens.TOKEN_WRITE_S - notify_action_views.LIVE_RESULT_S - 60 < age
-    notify_cards.gc(led, CFG, now=time.time() + notify_action_views.LIVE_RESULT_S + 1)
+    notify_card_maintenance.gc(led, CFG, now=time.time() + notify_action_views.LIVE_RESULT_S + 1)
     assert not os.path.exists(path)
 
 

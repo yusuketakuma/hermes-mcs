@@ -16,6 +16,7 @@ import ledger
 import mcs_view
 import notify_digest
 import notify_render
+import notify_preview
 import notify_patient_summary
 import rollup
 from stamp_format import actor_line, thread_stamp_line
@@ -382,8 +383,9 @@ def test_every_post_reads_summary_then_stamps_then_body(led, monkeypatch):
     _post(led, 100, OTHER, ts=NOW - 100)
     _post(led, 101, SELF, ts=NOW - 50, parent=100)
     _meta(led, 100, reactions=[_r("accepted", 2, True), _r("good", 1)])
-    monkeypatch.setattr(notify_render, "structured_block", lambda db, mid, **_kw: {
-        "type": "text", "text": f"📋 要約\n・要約{mid}"})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda db, mid, **_kw: {
+            "type": "text", "text": f"📋 要約\n・要約{mid}"})
     _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}))
     body = notify_render.card_body_text(
         led.db, _card(led), {"shown": "[100, 101]"}, max_chars=None)[1]

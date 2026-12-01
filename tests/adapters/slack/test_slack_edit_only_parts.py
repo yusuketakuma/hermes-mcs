@@ -15,6 +15,7 @@ pytestmark = pytest.mark.thread_bodies
 def test_renamed_attachment_edits_existing_upload_across_two_updates(led, tmp_path, monkeypatch):
     import json
     import notify_cards
+    import notify_card_maintenance
     import notify_spool
     from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
     from slack_testkit import legacy_attachment_parts
@@ -72,7 +73,7 @@ def test_renamed_attachment_edits_existing_upload_across_two_updates(led, tmp_pa
                                (NOW - 100, first["delivery_id"]))
                 led.db.execute("UPDATE notification_renders SET updated_at=? WHERE delivery_id=?",
                                (NOW - 10, specs[0]["delivery_id"]))
-            result = notify_cards.gc(led, SLACK, now=NOW + 3, limit=1)
+            result = notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=1)
             assert result["spec_json_cleared"] == 1
             old = led.db.execute("SELECT spec_json FROM notification_renders WHERE delivery_id=?",
                                  (first["delivery_id"],)).fetchone()

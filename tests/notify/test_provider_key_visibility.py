@@ -4,7 +4,7 @@ import copy
 import pytest
 
 import mcs_util
-import notify_cards
+import notify_card_maintenance
 import notify_render
 import processing_route
 from adapters.slack.cards import validate
@@ -116,7 +116,7 @@ def test_removing_registered_key_redraws_delivered_card_on_sweep(led, monkeypatc
     assert _card(led)["delivery_state"] == "delivered"
 
     registered.remove(removed)
-    notify_cards.sweep(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 1)
     updated = _latest_render(led)
     assert updated["render_rev"] == original["render_rev"] + 1
     spec = _spec(led)

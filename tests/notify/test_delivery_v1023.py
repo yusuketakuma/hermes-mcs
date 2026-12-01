@@ -7,6 +7,7 @@ import json
 import pytest
 
 import notify_cards as cards
+import notify_card_maintenance
 import notify_delivery_health
 import notify_render
 import present_lineworks
@@ -43,7 +44,7 @@ def test_legacy_fingerprint_preserves_exhausted_and_held(led, monkeypatch):
     led.db.commit()
     before = dict(_card(led))
     monkeypatch.setattr(cards, "CARD_LAYOUT", 3)
-    assert cards.sweep(led, CFG, now=NOW + 1)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 1)["updated"] == 0
     assert _latest_render(led)["delivery_id"] == old["delivery_id"]
     assert _latest_render(led)["state"] == "held"
     assert _card(led)["source_generation"] == before["source_generation"]
@@ -101,7 +102,7 @@ def test_lw_first_summary_wait_expires(led):
     led.db.execute("UPDATE messages SET first_seen=?", (NOW,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), LINEWORKS)
     assert _latest_render(led) is None
-    cards.sweep(led, LINEWORKS, now=NOW + cards.LINEWORKS_SUMMARY_WAIT_S)
+    notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + cards.LINEWORKS_SUMMARY_WAIT_S)
     assert _latest_render(led) is not None
 
 
@@ -132,7 +133,7 @@ def test_lw_post_budget_preserves_original_and_emits_limit_notice(led, monkeypat
     initial = count
     for n in range(1, 8):
         if collect:
-            cards.gc(led, LINEWORKS, now=NOW + n)
+            notify_card_maintenance.gc(led, LINEWORKS, now=NOW + n)
             assert _latest_render(led)["spec_json"] is None
         revision[0] = n
         with led.db:
@@ -207,7 +208,7 @@ def test_old_provider_generation_waits_for_a_real_update(led, monkeypatch, layou
         led.db.execute("UPDATE notification_renders SET spec_json=? WHERE card_id=1",
                        (None if collected else json.dumps(spec),))
     before = dict(_card(led))
-    assert cards.sweep(led, CFG, now=NOW + 1)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 1)["updated"] == 0
     assert _card(led)["content_fp"] == old_fp
     assert _card(led)["presentation_generation"] == before["presentation_generation"]
     monkeypatch.setattr(processing_route, "visible_providers", lambda: ("anthropic", "jev", "local"))
@@ -232,7 +233,7 @@ def test_old_provider_generation_waits_for_a_real_update(led, monkeypatch, layou
     assert _card(led)["content_fp"] == cards._presentation_fp(
         _card(led), notify_render.card_content(led.db, _card(led), cfg=CFG), CFG)
     _deliver(led)
-    assert cards.sweep(led, CFG, now=NOW + 3)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 3)["updated"] == 0
 
 
 @pytest.mark.parametrize("layout", [1, 2, 3])
@@ -261,7 +262,7 @@ def test_v2_multipage_uses_old_separator_and_does_not_reopen(led, monkeypatch, l
         if held:
             led.db.execute("UPDATE notification_cards SET delivery_state='update_failed' WHERE card_id=1")
     original_id = _latest_render(led)["delivery_id"]
-    assert cards.sweep(led, CFG, now=NOW + 1)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 1)["updated"] == 0
     assert _latest_render(led)["delivery_id"] == original_id
     assert _card(led)["content_fp"] == old_fp
 
@@ -292,7 +293,7 @@ def test_late_providerless_generation_keeps_old_progress(led, monkeypatch, layou
         led.db.execute("UPDATE notification_cards SET source_fp=?,content_fp=? WHERE card_id=1",
                        (old["source_fp"], old_fp))
         led.db.execute("UPDATE notification_renders SET spec_json=NULL WHERE card_id=1")
-    assert cards.sweep(led, CFG, now=NOW + 1)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 1)["updated"] == 0
     assert _card(led)["content_fp"] == old_fp
 
 
@@ -308,7 +309,7 @@ def test_current_provider_generation_does_not_hide_key_visibility_change(led, mo
     monkeypatch.setattr(processing_route, "visible_providers", lambda: ("anthropic", "jev", "local"))
     # Registration still changes the stored presentation fingerprint; the
     # sealed compact header intentionally hides individual cloud services.
-    assert cards.sweep(led, CFG, now=NOW + 1)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, CFG, now=NOW + 1)["updated"] == 1
     assert _card(led)["content_fp"] != before["content_fp"]
     assert _card(led)["source_fp"] == before["source_fp"]
     spec = json.loads(_latest_render(led)["spec_json"])
@@ -387,7 +388,7 @@ def test_lw_new_reply_uses_same_durable_summary_wait(led):
     led.db.execute("UPDATE messages SET first_seen=? WHERE message_id=101", (NOW,))
     _dispatch(led, _intent(led, payload={"message_ids": [101]}), LINEWORKS)
     assert _latest_render(led)["delivery_id"] == original["delivery_id"]
-    cards.sweep(led, LINEWORKS, now=NOW + cards.LINEWORKS_SUMMARY_WAIT_S)
+    notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + cards.LINEWORKS_SUMMARY_WAIT_S)
     assert _latest_render(led)["delivery_id"] != original["delivery_id"]
 
 
@@ -425,7 +426,7 @@ def test_lw_gc_missing_spec_does_not_reuse_unproven_card_tokens(led):
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), LINEWORKS)
     original = deliver_lw(led, _latest_render(led))
     expiry = [tuple(r) for r in led.db.execute("SELECT token,expires_at FROM notification_action_tokens")]
-    cards.gc(led, LINEWORKS, now=NOW + 1)
+    notify_card_maintenance.gc(led, LINEWORKS, now=NOW + 1)
     assert _latest_render(led)["spec_json"] is None
     with led.db:
         led.db.execute("UPDATE message_metadata SET last_error='synthetic_failure' WHERE message_id=100")
@@ -460,7 +461,7 @@ def test_lw_continuous_replies_keep_individual_deadlines_and_pending_coverage(
         assert _latest_render(led) is None
     attachment_id = _attach(led, 102)
     for eligible, offset in ((100, 120), (101, 180), (102, 230)):
-        assert cards.sweep(led, LINEWORKS, now=NOW + offset)["updated"] == 1
+        assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + offset)["updated"] == 1
         render = _latest_render(led)
         spec = json.loads(render["spec_json"])
         shown = json.loads(led.db.execute("SELECT shown FROM notification_view_manifests WHERE manifest_id=?",
@@ -482,7 +483,7 @@ def test_lw_continuous_replies_keep_individual_deadlines_and_pending_coverage(
             if any(mid > eligible for mid in json.loads(intent["coverage"])):
                 assert intent["state"] == "pending" and intent["delivery_id"] is None
         if eligible < 102:
-            assert cards.sweep(led, LINEWORKS, now=NOW + offset + 1)["updated"] == 0
+            assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + offset + 1)["updated"] == 0
     assert {r[0] for r in led.db.execute("SELECT state FROM notification_intent_cards")} == {"delivered"}
 
 
@@ -506,19 +507,19 @@ def test_lw_expired_post_gets_one_later_summary_update(led, monkeypatch):
     _seed_thread(led, mids=(100,))
     led.db.execute("UPDATE messages SET first_seen=?", (NOW,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), LINEWORKS)
-    assert cards.sweep(led, LINEWORKS, now=NOW + 120)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 120)["updated"] == 1
     deliver_lw(led, _latest_render(led))
     _msg(led, 101, parent=100)
     led.db.execute("UPDATE messages SET first_seen=? WHERE message_id=101", (NOW + 120,))
     _dispatch(led, _intent(led, payload={"message_ids": [101]}), LINEWORKS, now=NOW + 120)
     _extract(led, 100, {"summary": "合成の完成した要約"}, kind="extract_llm")
-    assert cards.sweep(led, LINEWORKS, now=NOW + 121)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 121)["updated"] == 1
     revised = deliver_lw(led, _latest_render(led))
     assert any("合成の完成した要約" in text for text in revised["parts"]["thread_body_parts"])
     original = next(p for p in revised["parts"]["manifest"] if p.get("name") == "m:100#1")
     assert original["prior_remote_id"]
     assert all(p.get("name") != "m:101:header#1" for p in revised["parts"]["manifest"])
-    assert cards.sweep(led, LINEWORKS, now=NOW + 122)["updated"] == 0
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 122)["updated"] == 0
 
 
 def test_lw_ready_reply_does_not_miscount_waiting_root_as_missing(led):
@@ -553,7 +554,7 @@ def test_invalid_intent_coverage_never_binds_or_blocks_ready_posts(led, coverage
     led.db.execute("UPDATE notification_intent_cards SET coverage=? WHERE event_id=?",
                    (coverage, event["event_id"]))
     led.db.commit()
-    assert cards.sweep(led, LINEWORKS, now=NOW + 120)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 120)["updated"] == 1
     render = _latest_render(led)
     spec = json.loads(render["spec_json"])
     assert event["event_id"] not in spec["delivery"]["intent_event_ids"]

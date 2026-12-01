@@ -215,6 +215,7 @@ def test_generation_upgrade_and_retry_status_reaches_summary_and_shared_render(l
 def test_signal_and_digest_body_preserve_legacy_progress(led, monkeypatch, kind, layout, state, label):
     import json
     import notify_render
+    import notify_preview
     from notify_testkit import _signal_row
 
     _patient(led)
@@ -222,8 +223,9 @@ def test_signal_and_digest_body_preserve_legacy_progress(led, monkeypatch, kind,
     _signal_row(led, "synthetic-signal", mids=[1])
     monkeypatch.setattr(notify_render, "progress_state", lambda *_args: {
         "state": state, "completed": 1, "total": 3})
-    monkeypatch.setattr(notify_render, "structured_block", lambda *_args, **_kwargs: {
-        "type": "text", "text": "📋 要約\n合成症状"})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *_args, **_kwargs: {
+            "type": "text", "text": "📋 要約\n合成症状"})
     card = {"kind": kind, "project_id": 1, "layout": layout}
     body = notify_render.card_body_text(
         led.db, card, {"shown": json.dumps(["synthetic-signal"])}, stamps=False, cfg={})[1]

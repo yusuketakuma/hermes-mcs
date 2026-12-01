@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import ledger as _ledger
-import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_actions
 import notify_cmds
@@ -209,7 +209,7 @@ def test_delivery_denied_revoked_card(world):
     world.seed()
     world.dispatch()
     worker, reg, bot = world.mkworker()
-    notify_cards.revoke_card(world.led.db, 1, NOW)
+    notify_card_maintenance.revoke_card(world.led.db, 1, NOW)
     world.led.db.commit()
 
     async def run():
@@ -551,7 +551,7 @@ def test_revoke_op_deletes_message(world):
         world.led.db.execute(
             "UPDATE patients SET is_archived=1 WHERE project_id=1")
         world.led.db.commit()
-        notify_cards.sweep(world.led, CFG)
+        notify_card_maintenance.sweep(world.led, CFG)
         await _deliver(world, worker)
         return msg
 
@@ -714,7 +714,7 @@ def test_revoke_delete_404_is_delivered(world):
         world.led.db.execute(
             "UPDATE patients SET is_archived=1 WHERE project_id=1")
         world.led.db.commit()
-        notify_cards.sweep(world.led, CFG)
+        notify_card_maintenance.sweep(world.led, CFG)
         await _deliver(world, worker)
 
     asyncio.run(run())
@@ -1007,7 +1007,7 @@ def test_unknown_never_resends_late_success_binds_update(world):
     r = world.led.db.execute(
         "SELECT COUNT(*) c FROM notification_renders").fetchone()
     assert r["c"] == 1
-    notify_cards.sweep(world.led, CFG)
+    notify_card_maintenance.sweep(world.led, CFG)
     assert world.led.db.execute(
         "SELECT COUNT(*) c FROM notification_renders"
     ).fetchone()["c"] == 1
@@ -1040,7 +1040,7 @@ def test_unknown_never_resends_late_success_binds_update(world):
         "UPDATE messages SET body_text='追記あり',content_hash=? "
         "WHERE message_id=101", ("e" * 64,))
     world.led.db.commit()
-    notify_cards.sweep(world.led, CFG)
+    notify_card_maintenance.sweep(world.led, CFG)
     r2 = world.led.db.execute(
         "SELECT op,spec_json FROM notification_renders "
         "ORDER BY render_rev DESC LIMIT 1").fetchone()

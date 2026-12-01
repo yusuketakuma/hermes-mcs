@@ -6,6 +6,7 @@ import json
 import os
 import pytest
 import notify_cards
+import notify_card_maintenance
 import notify_card_renders
 import notify_delivery_health
 import notify_spool
@@ -244,7 +245,7 @@ def test_sweep_detects_edit_and_reissues(led, tmp_path):
     led.db.execute("UPDATE messages SET body_text='編集後', "
                    "content_hash='hx' WHERE message_id=100")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     nxt = _latest_render(led)
     assert nxt["render_rev"] == rev_before + 1 and nxt["op"] == "update"
     card = _card(led)
@@ -257,7 +258,7 @@ def test_sweep_revokes_archived_card(led):
     _dispatch(led, ev)
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     card = _card(led)
     assert card["delivery_state"] == "revoked"
     # never delivered -> nothing on Discord to delete: the queued create
@@ -281,9 +282,9 @@ def test_sweep_skips_content_for_settled_revoked_cards(
     _dispatch(led, _intent(led))
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     calls.clear()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     assert calls == []
     assert _latest_render(led)["render_rev"] == 1
 
@@ -293,7 +294,7 @@ def test_sweep_skips_content_after_revoke_delivered(
     _delivered_card(led, tmp_path)
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     rv = _latest_render(led)
     assert rv["op"] == "revoke"
     _begin(led, rv, n=2)
@@ -305,7 +306,7 @@ def test_sweep_skips_content_after_revoke_delivered(
                         lambda db, card, **kwargs: calls.append(card["card_id"])
                         or real(db, card, **kwargs))
     _msg(led, 105, 1, parent=100)            # drift is irrelevant now
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     assert calls == []
     assert _latest_render(led)["render_rev"] == rv["render_rev"]
 
@@ -317,7 +318,7 @@ def test_queued_render_cancelled_when_stale(led):
     r1 = _latest_render(led)
     assert r1["state"] == "queued"
     _msg(led, 104, 1, parent=100)            # content drifts pre-send
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     r1 = led.db.execute(
         "SELECT state FROM notification_renders WHERE render_rev=1"
     ).fetchone()
@@ -363,7 +364,7 @@ def test_update_and_revoke_specs_carry_message_identity(led, tmp_path):
     # archive -> revoke render also carries it
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     r3 = _latest_render(led)
     assert r3["op"] == "revoke"
     spec = json.loads(
@@ -380,7 +381,7 @@ def test_revoke_undelivered_card_completes_intent(led, tmp_path):
     _dispatch(led, ev)
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     card = _card(led)
     assert card["delivery_state"] == "revoked"
     # never delivered -> no Discord message to delete -> no render
@@ -442,11 +443,11 @@ def test_resend_budget_suspends_until_epoch_bump(led, tmp_path):
     assert card["delivery_state"] == "update_failed"
     # suspended: no auto-successor while the epoch is unchanged
     assert _latest_render(led)["render_rev"] == notify_cards.MAX_RESEND
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     assert _latest_render(led)["render_rev"] == notify_cards.MAX_RESEND
     # a route_epoch bump (operator changed routing config) re-opens it
     cfg2 = dict(CFG, notify=dict(CFG["notify"], route_epoch=2))
-    notify_cards.sweep(led, cfg2)
+    notify_card_maintenance.sweep(led, cfg2)
     nxt = _latest_render(led)
     assert nxt["render_rev"] == notify_cards.MAX_RESEND + 1
 
@@ -489,7 +490,7 @@ def test_denied_begins_do_not_burn_retry_budget(led, tmp_path):
 
 def test_refresh_on_revoked_card_rejected(led, tmp_path):
     card, spec = _delivered_card(led, tmp_path)
-    notify_cards.revoke_card(led.db, card["card_id"], NOW)
+    notify_card_maintenance.revoke_card(led.db, card["card_id"], NOW)
     led.db.commit()
     before = dict(_latest_render(led))
     r = notify_actions.apply_refresh(led, {
@@ -550,7 +551,7 @@ def test_message_gone_unbind_clears_thread(led, tmp_path):
         "thread_id": "th-1"}, CFG, now=NOW)
     assert r["thread_state"] == "created"
     _msg(led, 103, 1, parent=100)          # drift -> update render
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     upd = _latest_render(led)
     assert upd["op"] == "update"
     _begin(led, upd, n=61)
@@ -577,7 +578,7 @@ def test_gc_removes_old_cmd_results(led, tmp_path):
     fresh.write_text("{}")
     stale = notify_action_tokens.TOKEN_WRITE_S + 100
     os.utime(old, (NOW - stale, NOW - stale))
-    out = notify_cards.gc(led, CFG, now=NOW)
+    out = notify_card_maintenance.gc(led, CFG, now=NOW)
     assert out["result_files"] == 1
     assert not old.exists() and fresh.exists()
 
@@ -593,7 +594,7 @@ def test_gc_cmd_results_picks_by_age_not_name(led, tmp_path):
     old.write_text("{}")
     stale = notify_action_tokens.TOKEN_WRITE_S + 100
     os.utime(old, (NOW - stale, NOW - stale))
-    out = notify_cards.gc(led, CFG, now=NOW, limit=2)
+    out = notify_card_maintenance.gc(led, CFG, now=NOW, limit=2)
     assert out["result_files"] == 1
     assert not old.exists()
     assert len(list(res_dir.iterdir())) == 5
@@ -608,7 +609,7 @@ def test_sweep_detects_source_delete(led):
         "UPDATE messages SET body_state='deleted',content_hash=? "
         "WHERE message_id=101", ("d" * 64,))
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     r = _latest_render(led)
     assert r["render_rev"] == r0["render_rev"] + 1
     assert r["op"] == "update"
@@ -636,7 +637,7 @@ def test_sweep_detects_signal_lifecycle(led):
     # resolved — the evaluator's terminal transition
     _signal_row(led, "sig-1", state="resolved", mids=[100])
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     r = _latest_render(led)
     assert r["render_rev"] == r0["render_rev"] + 1
     assert r["op"] == "update"
@@ -644,14 +645,14 @@ def test_sweep_detects_signal_lifecycle(led):
     # superseded — a fresh open row on the same key
     _signal_row(led, "sig-1", state="open", mids=[100, 101])
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     r = _latest_render(led)
     assert r["render_rev"] == r0["render_rev"] + 2
 
     # dismissed — a human-gated transition row
     _signal_row(led, "sig-1", state="dismissed", mids=[100])
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 3)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 3)
     r = _latest_render(led)
     assert r["render_rev"] == r0["render_rev"] + 3
 
@@ -673,7 +674,7 @@ def test_signals_notify_off_cancels_queued_signal_render(led):
     assert r0["state"] == "queued"
     off = {"notify": CFG["notify"], "signals": {"notify": False}}
 
-    notify_cards.sweep(led, off, now=NOW + 1)
+    notify_card_maintenance.sweep(led, off, now=NOW + 1)
     r = _latest_render(led)
     assert r["delivery_id"] == r0["delivery_id"]
     assert r["state"] == "cancelled"
@@ -684,10 +685,10 @@ def test_signals_notify_off_cancels_queued_signal_render(led):
     # drift while off still issues nothing
     _signal_row(led, "sig-off", state="resolved", mids=[100])
     led.db.commit()
-    notify_cards.sweep(led, off, now=NOW + 2)
+    notify_card_maintenance.sweep(led, off, now=NOW + 2)
     assert _latest_render(led)["delivery_id"] == r0["delivery_id"]
 
-    notify_cards.sweep(led, CFG, now=NOW + 3)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 3)
     r1 = _latest_render(led)
     assert r1["delivery_id"] != r0["delivery_id"]
     assert r1["state"] == "queued"
@@ -699,7 +700,7 @@ def test_signals_notify_off_leaves_thread_cards_alone(led):
     _seed_thread(led)
     _dispatch(led, _intent(led))
     r0 = _latest_render(led)
-    notify_cards.sweep(led, {"notify": CFG["notify"],
+    notify_card_maintenance.sweep(led, {"notify": CFG["notify"],
                              "signals": {"notify": False}}, now=NOW + 1)
     assert _latest_render(led)["state"] == "queued"
     assert _latest_render(led)["delivery_id"] == r0["delivery_id"]
@@ -718,12 +719,12 @@ def test_sweep_defer_until_reopens_card(led):
     led.db.commit()
     # deferring itself is a footer change — the card re-renders to show
     # the hold before the deadline
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     r = _latest_render(led)
     assert r["render_rev"] == r0["render_rev"] + 1
     assert "保留中" in json.dumps(r["spec_json"], ensure_ascii=False)
     # past the deadline the hold lifts — another render drops the marker
-    notify_cards.sweep(led, CFG, now=NOW + 10)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 10)
     r = _latest_render(led)
     assert r["render_rev"] == r0["render_rev"] + 2
     assert "保留中" not in json.dumps(r["spec_json"], ensure_ascii=False)
@@ -750,7 +751,7 @@ def test_new_intent_with_unchanged_card_eventually_completes(led, tmp_path, phas
         _receipt(led, render, f'{1:016x}')
         _settle_bodies(led, render)
         # the covering update waits for the parts; a later sweep issues it
-        notify_cards.sweep(led, CFG, now=NOW + 1)
+        notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     latest = _latest_render(led)
     if latest['state'] == 'queued':
         _begin(led, latest, n=2)
@@ -772,8 +773,8 @@ def test_bounded_sweep_visits_unchanged_cards_fairly(led, tmp_path):
     led.db.execute("UPDATE messages SET body_text='変更',content_hash=? WHERE message_id=200",
                    ('f' * 64,))
     led.db.commit()
-    notify_cards.sweep(led, CFG, limit=1, now=NOW + 10)
-    notify_cards.sweep(led, CFG, limit=1, now=NOW + 20)
+    notify_card_maintenance.sweep(led, CFG, limit=1, now=NOW + 10)
+    notify_card_maintenance.sweep(led, CFG, limit=1, now=NOW + 20)
     assert _latest_render(led, 2)['render_rev'] > second['render_rev']
 
 
@@ -782,7 +783,7 @@ def test_old_route_epoch_cannot_grant_and_is_reissued(led, tmp_path):
     cfg2 = dict(CFG, notify=dict(CFG['notify'], route_epoch=2))
     denied = _begin(led, render, cfg=cfg2)
     assert not denied['granted']
-    notify_cards.sweep(led, cfg2, now=NOW + 1)
+    notify_card_maintenance.sweep(led, cfg2, now=NOW + 1)
     replacement = _latest_render(led)
     assert replacement['route_epoch'] == 2
     assert replacement['state'] == 'queued'
@@ -804,7 +805,7 @@ def test_refresh_rejects_other_deployment_scope(led, tmp_path, field):
 
 def test_failed_revoke_stays_revoked_after_retry_exhaustion(led, tmp_path):
     card, spec = _delivered_card(led, tmp_path)
-    notify_cards.revoke_card(led.db, card['card_id'], NOW)
+    notify_card_maintenance.revoke_card(led.db, card['card_id'], NOW)
     led.db.commit()
     # Emit the first delete; subsequent not_sent receipts retry it.
     specs = []
@@ -823,11 +824,11 @@ def test_failed_revoke_stays_revoked_after_retry_exhaustion(led, tmp_path):
         assert out['applied']
     assert _card(led)['delivery_state'] == 'revoked'
     exhausted = _latest_render(led)['render_rev']
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert _latest_render(led)['render_rev'] == exhausted
     # Explicit routing recovery still retries a DELETE, never an UPDATE.
     cfg2 = dict(CFG, notify=dict(CFG['notify'], route_epoch=2))
-    notify_cards.sweep(led, cfg2, now=NOW + 2)
+    notify_card_maintenance.sweep(led, cfg2, now=NOW + 2)
     assert _latest_render(led)['op'] == 'revoke'
     assert _latest_render(led)['state'] == 'queued'
 
@@ -850,7 +851,7 @@ def test_success_resets_consecutive_resend_budget(led, tmp_path):
     led.db.execute("UPDATE messages SET body_text='追記',content_hash=? WHERE message_id=100",
                    ('e' * 64,))
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     update = _latest_render(led)
     _begin(led, update, n=451)
     notify_transport.apply_transport_receipt(led, {
@@ -909,8 +910,8 @@ def test_bounded_gc_advances_past_deleted_terminal_spec_files(led, tmp_path):
             "WHERE delivery_id=?", (r["delivery_id"],))
         notify_parts.update_state(led.db, r["delivery_id"], NOW)
     led.db.commit()
-    notify_cards.gc(led, CFG, now=NOW + 10, limit=1)
-    notify_cards.gc(led, CFG, now=NOW + 20, limit=1)
+    notify_card_maintenance.gc(led, CFG, now=NOW + 10, limit=1)
+    notify_card_maintenance.gc(led, CFG, now=NOW + 20, limit=1)
     assert not any(path.exists() for path in paths)
 
 
@@ -918,7 +919,7 @@ def test_gc_eligible_payload_is_not_starved_by_unsettled_card(led, tmp_path):
     first = _deliverable(led, tmp_path)
     led.db.execute("UPDATE messages SET content_hash=? WHERE message_id=100", ('e' * 64,))
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert led.db.execute('SELECT state FROM notification_renders WHERE delivery_id=?',
                           (first['delivery_id'],)).fetchone()[0] == 'cancelled'
     # A second card's cancelled payload has a delivered successor and is eligible.
@@ -927,11 +928,11 @@ def test_gc_eligible_payload_is_not_starved_by_unsettled_card(led, tmp_path):
     old_second = _latest_render(led, 2)
     led.db.execute("UPDATE messages SET content_hash=? WHERE message_id=200", ('d' * 64,))
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     second = _latest_render(led, 2)
     _begin(led, second, n=2)
     _receipt(led, second, f'{2:016x}', message_id='m-2', n=10)
-    assert notify_cards.gc(led, CFG, now=NOW + 3, limit=1)['spec_json_cleared'] == 1
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 3, limit=1)['spec_json_cleared'] == 1
     assert led.db.execute('SELECT spec_json FROM notification_renders WHERE delivery_id=?',
                           (old_second['delivery_id'],)).fetchone()[0] is None
     assert led.db.execute('SELECT spec_json FROM notification_renders WHERE delivery_id=?',
@@ -943,14 +944,14 @@ def test_gc_keeps_delivered_body_until_parts_settle(led, tmp_path):
     assert json.loads(_spec_json(led, render["delivery_id"])
                       )["parts"]["thread_body_parts"]
     # thread/body parts still pending — the body stays replayable
-    assert notify_cards.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 0
     assert "本文" in _spec_json(led, render["delivery_id"])
     parts_before = led.db.execute(
         "SELECT part_id,payload_sha256,state FROM notification_render_parts "
         "WHERE delivery_id=? ORDER BY part_id",
         (render["delivery_id"],)).fetchall()
     _settle_parts(led, render)
-    assert notify_cards.gc(led, CFG, now=NOW + 2)["spec_json_cleared"] == 1
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 2)["spec_json_cleared"] == 1
     row = led.db.execute(
         "SELECT * FROM notification_renders WHERE delivery_id=?",
         (render["delivery_id"],)).fetchone()
@@ -963,21 +964,21 @@ def test_gc_keeps_delivered_body_until_parts_settle(led, tmp_path):
         (render["delivery_id"],)).fetchall()] == [
         (p[0], p[1]) for p in parts_before]
     # a repeated gc is a no-op
-    assert notify_cards.gc(led, CFG, now=NOW + 3)["spec_json_cleared"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 3)["spec_json_cleared"] == 0
 
 
 def test_gc_keeps_delivered_body_while_card_attempt_unsettled(led, tmp_path):
     render = _delivered_create(led, tmp_path)
     _settle_parts(led, render)
     _msg(led, 103, 1, parent=100)          # drift -> update render
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     nxt = _latest_render(led)
     assert nxt["op"] == "update"
     assert _begin(led, nxt, n=2)["granted"]
-    assert notify_cards.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 0
     assert _spec_json(led, render["delivery_id"]) is not None
     _receipt(led, nxt, f"{2:016x}", result="unknown", n=10)
-    assert notify_cards.gc(led, CFG, now=NOW + 2)["spec_json_cleared"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 2)["spec_json_cleared"] == 0
     assert _spec_json(led, render["delivery_id"]) is not None
 
 
@@ -989,20 +990,20 @@ def test_gc_keeps_delivered_body_under_restore_hold(led, tmp_path):
         "reason,held_at) VALUES(1,?,'synthetic',?)",
         (render["delivery_id"], NOW))
     led.db.commit()
-    assert notify_cards.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 0
     assert _spec_json(led, render["delivery_id"]) is not None
     notify_cards.release_holds(led.db, card_id=1, now=NOW + 2)
     led.db.commit()
-    assert notify_cards.gc(led, CFG, now=NOW + 3)["spec_json_cleared"] == 1
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 3)["spec_json_cleared"] == 1
     assert _spec_json(led, render["delivery_id"]) is None
 
 
 def test_card_updates_revokes_and_reconciles_after_body_gc(led, tmp_path):
     render = _delivered_create(led, tmp_path)
     _settle_parts(led, render)
-    assert notify_cards.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 1
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 1
     _msg(led, 103, 1, parent=100)          # stale card after gc
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     nxt = _latest_render(led)
     assert nxt["op"] == "update" and nxt["render_rev"] == 2
     spec = json.loads((tmp_path / "data" / "discord_render"
@@ -1015,7 +1016,7 @@ def test_card_updates_revokes_and_reconciles_after_body_gc(led, tmp_path):
     assert card["delivery_state"] == "delivered"
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     r3 = _latest_render(led)
     assert r3["op"] == "revoke" and r3["state"] == "queued"
     assert _begin(led, r3, n=3)["granted"]

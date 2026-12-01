@@ -11,6 +11,7 @@ import pytest
 
 import mcs_requests
 import notify_cards as cards
+import notify_card_maintenance
 import notify_spool
 import notify_cmds as cmds
 from adapters.common import envelopes, registry
@@ -142,7 +143,7 @@ def test_lineworks_scope_switch_does_not_retarget_old_card_or_grant(led):
     other["notify"]["lineworks"]["team_id"] = "99999999"
     ev = led.db.execute("SELECT * FROM notify_outbox").fetchone()
     assert _dispatch(led, ev, other)["error"] == "scope_mismatch"
-    cards.sweep(led, other, now=NOW)
+    notify_card_maintenance.sweep(led, other, now=NOW)
     assert _latest_render(led)["spec_json"] == render["spec_json"]
     assert _apply(led, envelopes.transport_begin(_claim(render)), other)["error"] == "denied_scope_mismatch"
     assert _dispatch(led, _intent(led, payload={"message_ids": [101]}), other)["dispatched"]
@@ -209,7 +210,7 @@ def test_lineworks_unknown_delivery_never_reissues_until_factual_resolution(led)
     assert _apply(led, envelopes.transport_begin(claim))["granted"]
     assert _apply(led, envelopes.transport_receipt(
         claim, "unknown", error_code="synthetic_connection_lost"))["applied"]
-    cards.sweep(led, LINEWORKS, now=NOW + 3600)
+    notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 3600)
     assert _latest_render(led)["delivery_id"] == render["delivery_id"]
     assert _card(led)["delivery_state"] == "delivery_unknown"
     assert _apply(led, envelopes.transport_begin(_claim(

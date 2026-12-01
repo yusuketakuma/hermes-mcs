@@ -7,6 +7,7 @@ from adapters.common import envelopes
 import initial_import_state
 import history_walk
 import notify_cards
+import notify_card_maintenance
 import notify_history
 import notify_render
 import notify_scope
@@ -175,7 +176,7 @@ def test_existing_urgency_contract_rejects_duplicates_stale_family_and_rule_over
     assert json.loads(_card(led)["ui_state"])["history_snapshot"]["high"] == 1
     _llm_extract(led, 1, {"urgency": "routine"})
     assert notify_render.source_fingerprint(led.db, _card(led)) != json.loads(_card(led)["ui_state"])["history_source_fp"]
-    notify_cards.sweep(led, CFG, now=NOW + 301)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 301)
     assert json.loads(_card(led)["ui_state"])["history_snapshot"]["high"] == 0
 
 
@@ -333,7 +334,7 @@ def test_delivered_pre_join_thread_is_not_updated_by_sweep(led):
     with led.db:
         initial_import_state.start_tx(led, 1, int(NOW), NOW, boundary_source="server")
         initial_import_state.classify_tx(led, 1, [1], NOW)
-    notify_cards.sweep(led, LINEWORKS, now=NOW + 301)
+    notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 301)
     assert _latest_render(led)["delivery_id"] == render["delivery_id"]
     assert _card(led)["delivery_state"] == "delivered"
 
@@ -497,7 +498,7 @@ def test_published_history_plan_cannot_gain_a_new_send_grant(led, cfg):
     assert denied["error"] == "denied_history_notification_disabled"
     assert _dispatch(led, event, cfg)["suppressed"]
     assert _latest_render(led)["state"] == "cancelled"
-    notify_cards.sweep(led, cfg, now=NOW + 301)
+    notify_card_maintenance.sweep(led, cfg, now=NOW + 301)
     assert not led.db.execute("SELECT 1 FROM notification_renders WHERE state='queued'").fetchone()
 
 
@@ -512,7 +513,7 @@ def test_inflight_history_is_settled_by_real_receipt_and_never_sends_a_successor
     assert _receipt(led, render, aid, result=result)["applied"]
     assert _latest_render(led)["state"] == result
     captured(led)
-    notify_cards.sweep(led, CFG, now=NOW + 301)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 301)
     assert led.db.execute("SELECT count(*) FROM notification_renders").fetchone()[0] == 1
     assert led.db.execute("SELECT count(*) FROM notify_outbox").fetchone()[0] == 1
 
@@ -529,7 +530,7 @@ def test_late_history_member_reopens_completed_summary_without_reopening_capture
     led.save_messages([_message(2, posted_at='2026-09-19T00:00:00+09:00')], project_id=1)
     assert initial_import_state.load(led.db, 1)["capture_phase"] == "complete"
     assert json.loads(_card(led)["ui_state"])["history_source_dirty"]
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert json.loads(_card(led)["ui_state"])["history_snapshot"]["saved"] == 2
 
 
@@ -560,12 +561,12 @@ def test_sweep_limits_heavy_refresh_attempts_even_when_no_spec_is_issued_and_rot
         observed.append(card['card_id'])
         return original(db,card,cfg,now)
     monkeypatch.setattr(notify_history,'snapshot',counted)
-    notify_cards.sweep(led,CFG,now=NOW+301)
+    notify_card_maintenance.sweep(led,CFG,now=NOW+301)
     assert observed == [1,2]
     assert _card(led,3)['updated_at'] < _card(led,1)['updated_at']
-    notify_cards.sweep(led,CFG,now=NOW+602)
+    notify_card_maintenance.sweep(led,CFG,now=NOW+602)
     assert observed == [1,2,3,4]
-    notify_cards.sweep(led,CFG,now=NOW+903)
+    notify_card_maintenance.sweep(led,CFG,now=NOW+903)
     assert observed == [1,2,3,4,5,1]
     assert led.db.execute('SELECT COUNT(*) FROM notification_renders').fetchone()[0] == 5
 
@@ -597,12 +598,12 @@ def test_sweep_expired_normal_defer_is_not_starved_by_four_due_history_cards(led
         return original(db,card,cfg,now)
     monkeypatch.setattr(notify_history,'snapshot',counted)
     monkeypatch.setattr(notify_history,'refresh_needed',lambda *args:True)
-    first = notify_cards.sweep(led,CFG,limit=3,now=NOW+301)
+    first = notify_card_maintenance.sweep(led,CFG,limit=3,now=NOW+301)
     assert first['scanned'] == 4  # One ordinary card plus three cheap history checks.
     assert observed == [1,2]
     triage = led.db.execute('SELECT state,revision FROM notification_triage WHERE card_id=?', (normal,)).fetchone()
     assert tuple(triage) == ('open',1)
-    second = notify_cards.sweep(led,CFG,limit=3,now=NOW+602)
+    second = notify_card_maintenance.sweep(led,CFG,limit=3,now=NOW+602)
     assert second['scanned'] == 4 and observed == [1,2,3,4]
     assert led.db.execute('SELECT revision FROM notification_triage WHERE card_id=?', (normal,)).fetchone()[0] == 1
 
@@ -637,6 +638,6 @@ def test_completed_history_checks_do_not_consume_the_two_render_slots(led, monke
         observed.append(card['card_id'])
         return original(db,card,cfg,now)
     monkeypatch.setattr(notify_history,'snapshot',counted)
-    notify_cards.sweep(led,CFG,limit=4,now=NOW+301)
+    notify_card_maintenance.sweep(led,CFG,limit=4,now=NOW+301)
     assert observed == [4]
     assert notify_history.refresh_needed(led.db,_card(led,4),NOW+302) is False

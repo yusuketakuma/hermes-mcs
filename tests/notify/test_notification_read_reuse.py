@@ -6,6 +6,7 @@ import pytest
 import notify_cards
 import notify_card_renders
 import notify_render
+import notify_preview
 from notify_testkit import (
     CFG, NOW, _begin, _card, _dispatch, _intent, _latest_render,
     _receipt, _seed_thread, led as led,
@@ -18,14 +19,15 @@ def test_preview_reuses_even_an_absent_urgency_without_mutating_input(led, monke
     calls = []
     monkeypatch.setattr(notify_render.clinical_urgency, "message_urgency",
                         lambda _db, mid: calls.append(mid) or verdict)
-    monkeypatch.setattr(notify_render, "structured_block", lambda *a, **kw: None)
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *a, **kw: None)
     cached = {100: verdict, 101: verdict}
     content = {"shown": [100, 101]}
     card = {"kind": "thread", "project_id": 1}
-    shared = notify_render.notification_preview(led.db, card, content, _urgencies=cached)
+    shared = notify_preview.notification_preview(led.db, card, content, _urgencies=cached)
     assert calls == []
     assert cached == {100: verdict, 101: verdict}
-    fresh = notify_render.notification_preview(led.db, card, content)
+    fresh = notify_preview.notification_preview(led.db, card, content)
     assert fresh == shared
     assert calls and len(calls) == len(set(calls))
 
@@ -35,9 +37,10 @@ def test_preview_reads_a_cache_miss_and_does_not_leak_it_to_the_caller(led, monk
     calls = []
     monkeypatch.setattr(notify_render.clinical_urgency, "message_urgency",
                         lambda _db, mid: calls.append(mid) or None)
-    monkeypatch.setattr(notify_render, "structured_block", lambda *a, **kw: None)
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *a, **kw: None)
     cached = {100: None}
-    notify_render.notification_preview(led.db, {"kind": "thread", "project_id": 1},
+    notify_preview.notification_preview(led.db, {"kind": "thread", "project_id": 1},
                                        {"shown": [100, 101]}, _urgencies=cached)
     assert calls == [101]
     assert cached == {100: None}

@@ -16,6 +16,7 @@ import mcs_requests
 import mcs_util
 import mcs_view
 import notify_cards
+import notify_card_maintenance
 import notify_delivery_health
 import notify_tracking_ack as tracking
 import present_slack
@@ -49,7 +50,7 @@ def past(led, monkeypatch):
     with led.db:
         led.db.execute('UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100',
                        (body, hashlib.sha256(body.encode()).hexdigest()))
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     asyncio.run(_granted_card(world.worker, led, world.root))
     successor = _latest_render(led)
     assert successor['render_rev'] > failed['render_rev'] and successor['state'] == 'delivered'

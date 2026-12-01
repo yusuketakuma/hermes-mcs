@@ -15,8 +15,8 @@ import notify_action_context as action_context
 import notify_action_tokens as tokens
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict
-from notify_render import (anchor_keys, card_body_text, card_content, own_post,
-                           source_fingerprint)
+from notify_render import card_body_text, card_content, source_fingerprint
+from notify_card_identity import anchor_keys, own_post
 from notify_scope import card_row, latest_signals, scope_matches
 from notify_action_views import LIVE_RESULT_S as LIVE_RESULT_S, _act_view as _act_view, _attachment_report_buttons, _patient_search as _patient_search, _private_button
 
