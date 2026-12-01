@@ -164,7 +164,14 @@ _NOT_SENT_REASONS = frozenset({"semantic_until_expired", "semantic_until_invalid
 # provably unsent requests were sealed. It may have been sent, so no late answer
 # is bound to it, and its questions may be asked once more.
 SUPERSEDED_UNRESOLVED = "unresolved_before_upgrade"
-_UNASKED_RESULTS = {"not_sent": _NOT_SENT_REASONS, "superseded": frozenset({SUPERSEDED_UNRESOLVED})}
+# A source reservation still without a result this long after it was made got no
+# answer: no Jev attempt or pass deadline lasts this long. It is sealed with this
+# disposition, no late answer is bound to it, and its questions may be asked once
+# more; a question asked again this way is not asked a third time.
+SUPERSEDED_UNANSWERED = "unanswered_after_wait"
+UNANSWERED_REASK_S = 6 * 3600
+_UNASKED_RESULTS = {"not_sent": _NOT_SENT_REASONS,
+                    "superseded": frozenset({SUPERSEDED_UNRESOLVED, SUPERSEDED_UNANSWERED})}
 # fetch_jobs (kind, project_id, message_id) of the record that the disposition ran
 _SUPERSEDE_MARKER = ("patient_source_quality_supersede", 0, 0)
 
@@ -682,6 +689,69 @@ def supersede_unresolved_source_requests_tx(db, now):
     db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,parent_id,payload,state,next_try,created_at,updated_at) "
                "VALUES(?,?,?,NULL,?,'done',NULL,?,?)",
                (*_SUPERSEDE_MARKER, json.dumps({"v": 1, "superseded": sealed}, separators=(",", ":")), now, now))
+    return sealed
+
+
+def _unanswered_source_requests(db, pid, identity, fact_ids):
+    """This source's valid requests still without a result, with their reservation time.
+
+    A request that asked a question already asked again after no answer is left out:
+    its outcome stays unknown."""
+    keys = _quality_identity(identity, purpose="source")
+    if (type(pid) is not int or pid <= 0 or not isinstance(fact_ids, (list, tuple, set, frozenset))
+            or any(not valid_hash(fid) or fid not in keys["question_keys"] for fid in fact_ids)):
+        raise ValueError("patient_source_question_invalid")
+    qkeys = sorted({keys["question_keys"][fid] for fid in fact_ids})
+    if not qkeys:
+        return []
+    unresolved, asked_again = [], set()
+    for usage_id, raw in _source_quality_rows(db, pid, keys["source_input_key"], qkeys).fetchall():
+        meta = _quality_json(raw)
+        request = _quality_bound(meta)
+        if (request is None or request["v"] != 2 or meta.get("operation") != "patient_source_quality"
+                or request["source_input_key"] != keys["source_input_key"]):
+            continue
+        asked = {question["question_key"] for question in request["questions"].values()}
+        if "quality_result" not in meta:
+            unresolved.append((usage_id, raw, meta, request, asked))
+        elif (_unasked_key(meta["quality_result"]) == "superseded"
+              and meta["quality_result"]["superseded"] == SUPERSEDED_UNANSWERED):
+            asked_again |= asked
+    found = []
+    for usage_id, raw, meta, request, asked in unresolved:
+        row = db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?", (usage_id,)).fetchone()
+        created = row[0] if row else None
+        if (asked & asked_again or type(created) not in (int, float) or not math.isfinite(created)):
+            continue
+        found.append((usage_id, raw, meta, request, asked, created))
+    return found
+
+
+def patient_source_reask_at(db, pid, identity, fact_ids):
+    """When a question of this source left without an answer may be asked once more, or None."""
+    requests = _unanswered_source_requests(db, pid, identity, fact_ids)
+    return min(created for *_, created in requests) + UNANSWERED_REASK_S if requests else None
+
+
+def seal_unanswered_source_requests_tx(db, pid, identity, fact_ids, now):
+    """Seal this source's requests left without a result for UNANSWERED_REASK_S, once per question.
+
+    Each sealed request's questions may be asked again; ``patient_source_answer_binding``
+    refuses a later answer for it. Returns the number sealed."""
+    if not db.in_transaction:
+        raise RuntimeError("patient_source_transaction_required")
+    sealed, asked_again = 0, set()
+    for usage_id, raw, meta, request, asked, created in _unanswered_source_requests(db, pid, identity, fact_ids):
+        if now - created < UNANSWERED_REASK_S or asked & asked_again:
+            continue
+        candidate = {**meta, "quality_result": {"answers": {}, "invalid": [], "superseded": SUPERSEDED_UNANSWERED}}
+        if not _quality_result(db, pid, candidate, request):
+            continue
+        updated = db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND kind='semantic_usage' AND meta=?",
+                             (json.dumps(candidate, separators=(",", ":")), usage_id, raw)).rowcount
+        sealed += updated
+        if updated:
+            asked_again |= asked
     return sealed
 
 

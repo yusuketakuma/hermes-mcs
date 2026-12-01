@@ -1768,3 +1768,28 @@ def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runt
         clock.mono += 61
     assert len(sent) == 1 and len(_local_sources(local_calls)) == 1
     assert _usage(ledger) == paid and not _dispositions(ledger) and not _scan_rows(ledger)
+
+
+def test_a_paid_history_refusal_reports_the_stop_before_it_and_how_the_request_compared(runtime, real_cloud, monkeypatch):
+    ledger, _, local_calls = runtime
+    cfg, posts = real_cloud
+    _cloud_context(runtime, real_cloud)
+    del cfg['cloud_llm']
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
+                        lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
+    _key_problem(monkeypatch, 'env_file_unreadable')
+    outcome = step(runtime, cfg=cfg)
+    assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
+        'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
+    # Observation only: the stop that sent the unit to the strict check, and how the refused
+    # request compared with the paid one it matched.
+    assert outcome['history_stop'] == 'env_file_unreadable', outcome
+    assert outcome['history_guard_match'] == 'logical_equal' and outcome['history_unit_key_cmp'] == 'same'
+    record = cloud_backlog._context_pass_observation(outcome)
+    assert record['history_stop'] == 'env_file_unreadable'
+    assert {key: record[key] for key in record if key.startswith('history_')} == {
+        key: outcome[key] for key in outcome if key.startswith('history_')}
+    assert not local_calls
+    forged = cloud_backlog._context_pass_observation({**outcome, 'history_stop': 'synthetic/raw',
+                                                      'history_primary_reason': 'synthetic raw'})
+    assert forged['history_stop'] == 'unclassified' and forged['history_primary_reason'] == 'unknown'

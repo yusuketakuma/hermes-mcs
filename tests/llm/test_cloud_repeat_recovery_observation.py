@@ -174,7 +174,7 @@ def test_guard_reports_the_comparison_it_used_without_inferred_recovery(tmp_path
     assert event['guard_match'] == kind
 
 
-@pytest.mark.parametrize('route,mid', [('semantic_backlog', 1), ('patient_context', 1), ('reextract', None)])
+@pytest.mark.parametrize('route,mid', [('semantic_backlog', 1), ('reextract', None)])
 def test_other_routes_and_unbound_messages_have_no_new_fields(tmp_path, monkeypatch, capsys, route, mid):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     with closing(_db(tmp_path)) as ledger:
@@ -187,6 +187,22 @@ def test_other_routes_and_unbound_messages_have_no_new_fields(tmp_path, monkeypa
         cloud_inference._history_read_error('request_send_block_reason', caught.value)
     event, = _events(capsys)
     assert not set(cloud_inference._HISTORY_OBSERVATIONS).intersection(event)
+
+
+def test_patient_context_reports_the_comparison_for_its_pass_record(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
+    with closing(_db(tmp_path)) as ledger:
+        with legacy_cloud_routes():
+            reservation = _reserve(ledger, 'synthetic prompt', route='patient_context', message_id=None)
+        cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_402', 'payment_required'))
+        with pytest.raises(cloud_client.CloudError) as caught:
+            cloud_policy._guard_repeated_request(ledger, reservation)
+        compared = caught.value.history_observation
+        assert compared['guard_match'] == 'logical_equal'
+        assert compared['unit_key_cmp'] == 'same'
+        cloud_inference._history_read_error('request_send_block_reason', caught.value)
+    event, = _events(capsys)
+    assert event['guard_match'] == 'logical_equal'
 
 
 def test_untrusted_observation_values_are_never_emitted(capsys):
