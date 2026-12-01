@@ -29,7 +29,8 @@ def test_worker_observed_even_when_delivery_consumes_its_budget(tmp_path, monkey
 
     def gateway(home, cfg, now, *, deadline):
         assert clock < deadline
-        return {"healthy": True, "reasons": [], "started_at": STARTED}
+        return {"healthy": True, "reasons": [], "started_at": STARTED,
+                "worker_started_at": STARTED}
 
     monkeypatch.setattr(delivery, "_delivery", slow_delivery)
     monkeypatch.setattr(delivery.health_recovery, "_gateway_observation", gateway)

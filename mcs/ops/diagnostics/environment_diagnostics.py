@@ -36,11 +36,7 @@ def plugin_newer_than_gateway(status_out: str, *, checkout: str, deadline=None) 
     return newest is not None and newest > started
 
 
-def process_started_at(pid: int, *, deadline=None) -> float | None:
-    """Local-time start of `pid` from `ps -o lstart=`, or None when unknown.
-
-    LC_ALL=C keeps the stamp in the English format strptime parses
-    (a ja_JP locale prints the weekday in kanji)."""
+def _process_probe_timeout(deadline) -> float | None:
     timeout = 10
     if deadline is not None:
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
@@ -49,6 +45,17 @@ def process_started_at(pid: int, *, deadline=None) -> float | None:
         if remaining <= 0:
             return None
         timeout = min(timeout, remaining)
+    return timeout
+
+
+def process_started_at(pid: int, *, deadline=None) -> float | None:
+    """Local-time start of `pid` from `ps -o lstart=`, or None when unknown.
+
+    LC_ALL=C keeps the stamp in the English format strptime parses
+    (a ja_JP locale prints the weekday in kanji)."""
+    timeout = _process_probe_timeout(deadline)
+    if timeout is None:
+        return None
     # Read-only ps needs a bounded observation, not a mutation lease's lost-reap hold.
     r = lifecycle_io.run_bounded(["ps", "-o", "lstart=", "-p", str(pid)], timeout=timeout,
              env={**os.environ, "LC_ALL": "C"})
@@ -59,6 +66,19 @@ def process_started_at(pid: int, *, deadline=None) -> float | None:
         return time.mktime(time.strptime(stamp, "%a %b %d %H:%M:%S %Y"))
     except (ValueError, OverflowError):
         return None
+
+
+def process_parent_pid(pid: int, *, deadline=None) -> int | None:
+    """Live parent PID of `pid` from `ps -o ppid=`, or None when unknown."""
+    timeout = _process_probe_timeout(deadline)
+    if timeout is None:
+        return None
+    r = lifecycle_io.run_bounded(["ps", "-o", "ppid=", "-p", str(pid)], timeout=timeout,
+             env={**os.environ, "LC_ALL": "C"})
+    if r.returncode != 0 or deadline is not None and time.monotonic() >= deadline:
+        return None
+    match = re.fullmatch(r"\s*(\d+)\s*", getattr(r, "stdout", "") or "")
+    return int(match.group(1)) if match and int(match.group(1)) > 0 else None
 
 
 # Sources the independent LINE WORKS adapter process loads (adapters/lineworks/__init__.py).
