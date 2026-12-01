@@ -30,20 +30,18 @@ META = "10-01〜 · {n}投稿 · 📎 2 · @自分宛て"
 SENDER = "佐藤さん（訪問看護・あおぞら）"
 POSTS = (
     (f"10-01 09:40 {SENDER}",
-     ("次回訪問時に残薬を確認してほしいとの連絡",
-      "要点: 残薬の確認 / 服薬カレンダーを共有",
-      "依頼: 確認依頼:次回訪問時に残薬を確認(期限:次回訪問時)",
-      "区分: 依頼・添付")),
+     ("依頼・指示: 確認:次回訪問時に残薬を確認(期限:次回訪問時)",
+      "自由文概要",
+      "要点: 残薬の確認 / 服薬カレンダーを共有")),
     ("10-01 10:05 鈴木さん（ケアマネ・ひなた）",
-     ("確認結果を担当者会議で共有してほしいとの連絡",
-      "区分: 連絡")),
+     ("依頼・指示: 共有:確認結果を担当者会議で共有",
+      "自由文概要")),
 )
 
 
 def request_first(bullets):
-    """Layout-6 Slack cards (structured_view request_first): 📌 依頼 leads."""
-    pinned = [f"📌 {b}" for b in bullets if b.startswith("依頼:")]
-    return pinned + [b for b in bullets if not b.startswith("依頼:")]
+    """Layout-6 Slack cards use the grouped IR order already present in the example."""
+    return list(bullets)
 
 
 STAMPS = ("スタンプ 👀2 田中・佐藤 / 🙆1 鈴木 · 10-01 10:00時点",
