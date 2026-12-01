@@ -18,6 +18,7 @@ import pytest
 import anthropic_client
 import cloud_policy
 import cloud_usage_tally
+import cloud_request_guard
 import cloud_client
 import extract_llm as worker
 import cloud_inference
@@ -89,7 +90,7 @@ def test_real_owner_reservation_and_response_across_midnight(runtime, cloud, mon
     fake_time = SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono,
                                 perf_counter=lambda: clock.mono,
                                 sleep=lambda seconds: setattr(clock, 'mono', clock.mono + seconds))
-    for module in (worker, cloud_policy, cloud_client, anthropic_client, ledger_module, semantic_runtime):
+    for module in (worker, cloud_policy, cloud_request_guard, cloud_usage_tally, cloud_client, anthropic_client, ledger_module, semantic_runtime):
         monkeypatch.setattr(module, 'time', fake_time)
         monkeypatch.setattr(cloud_inference, 'time', module.time)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)

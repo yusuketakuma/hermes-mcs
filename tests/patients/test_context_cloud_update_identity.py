@@ -12,6 +12,7 @@ import cloud_client
 import cloud_inference
 import cloud_policy
 import cloud_request_guard
+import cloud_usage_tally
 import extract_llm as worker
 import ledger as ledger_module
 import mcs_queries
@@ -67,7 +68,8 @@ def real_cloud(runtime, cloud, monkeypatch):
     fake_time = SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono,
                                perf_counter=lambda: clock.mono,
                                sleep=lambda seconds: setattr(clock, 'mono', clock.mono + seconds))
-    for module in (worker, cloud_inference, cloud_client, cloud_policy, anthropic_client,
+    for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard,
+                   cloud_usage_tally, anthropic_client,
                    ledger_module, semantic_jev, semantic_runtime, semantic_store, state):
         monkeypatch.setattr(module, 'time', fake_time)
     posts = []
