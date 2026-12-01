@@ -1,18 +1,18 @@
 """Deferred adoption guard: off-transaction evaluation fenced by cloud artifacts."""
 import extract_llm as llm
-import extract_llm_runner as runner
+import extract_llm_pass_guards as guards
 from inference_v1_writers_testkit import source as source
 
 
 def test_cloud_guard_fence_tracks_only_cloud_artifact_kinds(source):
     led, row = source
-    before = runner._cloud_guard_fence(led.db)
+    before = guards._cloud_guard_fence(led.db)
     led.artifact_add(llm.KIND, '{"summary":"合成"}', project_id=row["project_id"],
                      message_id=row["message_id"])
-    assert runner._cloud_guard_fence(led.db) == before
+    assert guards._cloud_guard_fence(led.db) == before
     led.artifact_add("cloud_usage_reserve", "{}", project_id=row["project_id"],
                      message_id=row["message_id"])
-    after = runner._cloud_guard_fence(led.db)
+    after = guards._cloud_guard_fence(led.db)
     assert after != before
     assert after["cloud_usage_reserve"][0] == 1
 
@@ -24,7 +24,7 @@ def test_deferred_guard_reuses_verdict_while_fence_holds():
         state["evals"] += 1
         return True
 
-    guard = runner._DeferredGuard(evaluate, lambda: dict(state["fence"]))
+    guard = guards._DeferredGuard(evaluate, lambda: dict(state["fence"]))
     guard.prepare()
     assert guard() is True and guard() is True
     assert state["evals"] == 1
@@ -37,7 +37,7 @@ def test_deferred_guard_rejects_when_fence_breaks():
         state["evals"] += 1
         return True
 
-    guard = runner._DeferredGuard(evaluate, lambda: dict(state["fence"]))
+    guard = guards._DeferredGuard(evaluate, lambda: dict(state["fence"]))
     guard.prepare()
     state["fence"] = {"cloud_usage_reserve": (2, 11)}
     assert guard() is False
@@ -57,7 +57,7 @@ def test_deferred_guard_fence_predates_evaluation():
         fence_state["k"] = (2, 2)   # cloud artifact commit during evaluation
         return True
 
-    guard = runner._DeferredGuard(evaluate, lambda: dict(fence_state))
+    guard = guards._DeferredGuard(evaluate, lambda: dict(fence_state))
     guard.prepare()
     assert guard() is False       # stale verdict is rejected, never reused
     assert len(evals) == 1
@@ -70,7 +70,7 @@ def test_deferred_guard_rejects_held_verdict_without_fence():
         state["evals"] += 1
         return state["evals"] > 1
 
-    guard = runner._DeferredGuard(evaluate, lambda: {"f": (1, 1)})
+    guard = guards._DeferredGuard(evaluate, lambda: {"f": (1, 1)})
     guard.prepare()
     assert guard() is False
     assert state["evals"] == 1
@@ -86,7 +86,7 @@ def test_deferred_guard_falls_back_when_prepare_fails():
             raise RuntimeError("synthetic prepare failure")
         return True
 
-    guard = runner._DeferredGuard(evaluate, lambda: {"f": (1, 1)})
+    guard = guards._DeferredGuard(evaluate, lambda: {"f": (1, 1)})
     guard.prepare()
     assert guard() is True
     assert state["evals"] == 2
@@ -99,7 +99,7 @@ def test_deferred_guard_reports_resolution_path():
         state["evals"] += 1
         return True
 
-    guard = runner._DeferredGuard(evaluate, lambda: dict(state["fence"]))
+    guard = guards._DeferredGuard(evaluate, lambda: dict(state["fence"]))
     guard.prepare()
     assert guard.path == "prepared"
     assert guard() is True and guard.path == "reuse"
@@ -107,7 +107,7 @@ def test_deferred_guard_reports_resolution_path():
     state["fence"] = {"k": (2, 2)}   # break between prepare and the check
     assert guard() is False and guard.path == "miss_reject"
 
-    direct = runner._DeferredGuard(evaluate, lambda: {})
+    direct = guards._DeferredGuard(evaluate, lambda: {})
     assert direct() is True and direct.path == "direct"
 
 
