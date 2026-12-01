@@ -714,9 +714,11 @@ def _unanswered_source_requests(db, pid, identity, fact_ids):
         asked = {question["question_key"] for question in request["questions"].values()}
         if "quality_result" not in meta:
             unresolved.append((usage_id, raw, meta, request, asked))
-        elif (_unasked_key(meta["quality_result"]) == "superseded"
-              and meta["quality_result"]["superseded"] == SUPERSEDED_UNANSWERED):
-            asked_again |= asked
+        else:
+            result = meta["quality_result"]
+            if (_unasked_key(result) == "superseded" and isinstance(result["superseded"], str)
+                    and result["superseded"] in _UNASKED_RESULTS["superseded"]):
+                asked_again |= asked
     found = []
     for usage_id, raw, meta, request, asked in unresolved:
         row = db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?", (usage_id,)).fetchone()
