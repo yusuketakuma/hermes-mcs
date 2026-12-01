@@ -1,6 +1,6 @@
 """Synthetic mcs discord worker delivery contracts with isolated shared fixtures."""
 from __future__ import annotations
-import notify_recovery
+import notify_card_resolve
 import asyncio
 import json
 import os
@@ -142,7 +142,7 @@ def test_restore_after_send_holds_until_reconcile(world):
            "channel_id": "42", "message_id": str(msg.id),
            "evidence": {"method": "remote_receipt",
                         "ref": f"msg:{msg.id}"}}
-    out = notify_recovery.apply_card_resolve(world.led, req, CFG)
+    out = notify_card_resolve.apply_card_resolve(world.led, req, CFG)
     assert out["outcome"] == "applied"
     card = dict(world.led.db.execute(
         "SELECT * FROM notification_cards WHERE card_id=1"
@@ -1017,7 +1017,7 @@ def test_unknown_never_resends_late_success_binds_update(world):
     attempt = world.led.db.execute(
         "SELECT attempt_id,delivery_id FROM notification_delivery_attempts"
     ).fetchone()
-    res = notify_recovery.apply_card_resolve(world.led, {
+    res = notify_card_resolve.apply_card_resolve(world.led, {
         "version": 1, "cmd": "ops.card_resolve",
         "command_id": "00000000-0000-4000-8000-0000000000aa",
         "actor": "op-user", "human_confirmed": True,

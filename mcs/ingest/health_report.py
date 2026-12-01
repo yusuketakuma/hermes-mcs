@@ -555,9 +555,9 @@ def patient_context_health(db, checked_cfg, now, source, seconds=None) -> dict:
 
 def part_holds_health(db, now, seconds=None) -> dict:
     """Held/unknown notification parts by fixed reason and retained specs (counts only)."""
-    import notify_recovery
+    import notify_recovery_guidance
     try:
-        report = bounded_health_read(db, lambda _check: notify_recovery.part_hold_report(db),
+        report = bounded_health_read(db, lambda _check: notify_recovery_guidance.part_hold_report(db),
                                      seconds=NOTIFICATION_OBSERVATION_S if seconds is None
                                      else min(seconds, NOTIFICATION_OBSERVATION_S))
     except Exception as exc:

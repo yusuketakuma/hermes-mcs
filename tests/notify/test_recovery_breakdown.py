@@ -10,6 +10,7 @@ import health_report
 import mcs_requests
 import notify_journal
 import notify_recovery
+import notify_attachment_confirm
 import notify_recovery_breakdown as breakdown
 import notify_delivery_health
 import notify_tracking_ack
@@ -158,7 +159,7 @@ def test_fixed_vocabulary_never_copies_stored_or_returned_text(stored, monkeypat
 
 def test_blocker_vocabulary_covers_every_plan_error():
     sources = "".join(inspect.getsource(fn) for fn in (
-        notify_recovery.card_part_resolve_plan, notify_recovery.attachment_identity_confirm_plan,
+        notify_recovery.card_part_resolve_plan, notify_attachment_confirm.attachment_identity_confirm_plan,
         notify_tracking_ack.target))
     codes = set(re.findall(r'\{"error": "([a-z_]+)"\}', sources))
     assert codes and codes <= set(breakdown.BREAKDOWN_BLOCKERS)

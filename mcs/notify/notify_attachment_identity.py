@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import json
-from mcs_util import payload_hash,  strict_json,  valid_hash
-from notify_scope import scope_fields,  scope_keys_allowed,  scope_matches,  stored_scope
-from notify_body_coverage import _body_witness_proofs,  _attachment_identity_witness_proofs
+from mcs_util import payload_hash, strict_json, valid_hash
+from notify_scope import scope_fields, scope_keys_allowed, scope_matches, stored_scope
+from notify_body_coverage import _body_witness_proofs, _attachment_identity_witness_proofs
 
 
 def _sealed_attachment_identity(row, card, *, manual_edit=False):
@@ -176,7 +176,7 @@ def _confirmed_upload_identities(db, card):
     the original request is reconstructed from the receipt, run through the
     command validator, and its digest must equal the stored payload_hash for the
     same command_id — a tampered or forged receipt_json alone never promotes."""
-    import notify_recovery
+    import notify_attachment_confirm
     confirmed = set()
     for raw, stored_digest, command_id in db.execute(
             "SELECT receipt_json,payload_hash,command_id FROM command_receipts WHERE outcome='applied' "
@@ -218,15 +218,15 @@ def _confirmed_upload_identities(db, card):
                "payload_sha256": receipt.get("payload_sha256"), "expected_state": "held",
                "evidence": receipt.get("evidence"),
                **{key: scope.get(key) for key in scope_fields("slack")}}
-        if (notify_recovery.validate_attachment_identity_confirm(req) is not None
+        if (notify_attachment_confirm.validate_attachment_identity_confirm(req) is not None
                 or payload_hash(req) != stored_digest):
             continue
         # The digest-verified request is the only identity source: history is
         # read from it, never from the receipt's unverified top-level copy.
-        history = notify_recovery._confirmed_history_rows(
+        history = notify_attachment_confirm._confirmed_history_rows(
             db, card, req["part_id"], req["attachment_id"],
             req["sha256"], req["bytes"], through_rev=req["through_rev"])
-        if (not history or notify_recovery._confirmed_history_digest(history)
+        if (not history or notify_attachment_confirm._confirmed_history_digest(history)
                 != req["history_sha256"]):
             continue
         # Promotion is bound to the exact rows the approval attested — a later

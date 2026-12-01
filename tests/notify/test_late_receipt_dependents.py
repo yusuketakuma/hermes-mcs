@@ -6,6 +6,7 @@ import pytest
 
 import notify_card_maintenance
 import notify_recovery
+import notify_card_resolve
 import notify_spool
 from adapters.common import journal
 from notify_testkit import (CFG, NOW, SCOPE, _begin, _dispatch, _intent,
@@ -47,7 +48,7 @@ def _prepare(led, dependency):
 
 
 def _resolve(led, req):
-    apply = (notify_recovery.apply_card_resolve if req["cmd"] == "ops.card_resolve"
+    apply = (notify_card_resolve.apply_card_resolve if req["cmd"] == "ops.card_resolve"
              else notify_recovery.apply_card_part_resolve)
     return apply(led, req, CFG, NOW + 1)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from mcs_util import positive
-from mcs_contract import project_url,  valid_group_name,  valid_id
+from mcs_contract import project_url, valid_group_name, valid_id
 
 
 # Card layouts 6 and 7: each post's summary leads with 📌 依頼 and 薬剤,

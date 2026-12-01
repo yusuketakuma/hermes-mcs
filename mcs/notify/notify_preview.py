@@ -5,10 +5,10 @@ import re
 from mcs_util import positive
 from mcs_util import valid_hash
 import structured_view
-from notify_scope import latest_signals,  notify_cfg
+from notify_scope import latest_signals, notify_cfg
 import clinical_urgency
 from notify_card_identity import inline_text, patient_label, posted_time_label
-from notify_signal_text import URGENCY_PLAIN, signal_evidence, signal_label,  signal_state_suffix
+from notify_signal_text import URGENCY_PLAIN, signal_evidence, signal_label, signal_state_suffix
 
 
 def _preview_post(text) -> str:

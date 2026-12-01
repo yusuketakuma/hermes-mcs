@@ -5,11 +5,11 @@ from notify_render_layout import MENTION_TOKEN_PATTERN
 import json
 import re
 import time
-from mcs_queries import EXTRACT_FEEDBACK_KIND,  JST,  feedback_current
+from mcs_queries import EXTRACT_FEEDBACK_KIND, JST, feedback_current
 from mcs_util import positive
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender
-from stamp_format import self_stamps,  stamp_counts
+from stamp_format import self_stamps, stamp_counts
 from notify_scope import latest_signals
 from notify_card_identity import anchor_keys, own_post
 from notify_signal_text import signal_evidence

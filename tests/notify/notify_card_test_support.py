@@ -1,7 +1,7 @@
 """Shared synthetic card lifecycle setup without collected tests."""
 from __future__ import annotations
 
-import notify_recovery
+import notify_card_resolve
 import notify_parts
 import json
 import notify_card_maintenance
@@ -43,7 +43,7 @@ def _delivered_card(led, tmp_path, cfg=CFG):
 
 def _resolve(led, render, attempt_id, result="mark_not_sent",
              n=30, evidence=None, scope=None):
-    return notify_recovery.apply_card_resolve(led, {
+    return notify_card_resolve.apply_card_resolve(led, {
         "version": 1, "cmd": "ops.card_resolve", "command_id": _uuid(n),
         "actor": "op-user", "human_confirmed": True,
         "reason": "operator verified",

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-import notify_recovery
+import notify_recovery_guidance
 import notify_delivery_health
 from test_incomplete_part_health import NOW, SLACK, _render, stored as stored
 from notify_testkit import (CFG, NOW as EVENT_NOW, _dispatch, _intent, _latest_render,
@@ -119,11 +119,11 @@ def test_unknown_worklist_is_bounded_and_never_exposes_unrecognized_error_text(s
 
 
 def test_guidance_retains_lineworks_and_preflight_proof_conditions():
-    lw = notify_recovery.recovery_guidance('attachment_part', 'lineworks', None, 'synthetic-attempt')
+    lw = notify_recovery_guidance.recovery_guidance('attachment_part', 'lineworks', None, 'synthetic-attempt')
     proof = lw['requirements']['mark_not_sent']
     assert proof['remote_absent_requires_duplicate_risk_accepted']
     assert proof['remote_absence_is_not_delivery_proof']
-    preflight = notify_recovery.recovery_guidance('attachment_part', 'slack', 'edit_target_unverified', 'a')
+    preflight = notify_recovery_guidance.recovery_guidance('attachment_part', 'slack', 'edit_target_unverified', 'a')
     assert preflight['requirements']['mark_not_sent']['conditional_proof'] == 'local_preflight_rejected'
     assert preflight['requirements']['mark_not_sent']['conditional_proof_requires_current_sealed_preflight']
 

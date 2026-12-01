@@ -2,6 +2,7 @@
 import json
 
 import notify_recovery
+import notify_recovery_guidance
 import notify_delivery_health
 import notify_spool
 from notify_testkit import CFG, led as led
@@ -109,9 +110,9 @@ def test_fixed_producer_codes_are_preserved(stored):
     _attempts(stored, delivery)
     item, = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']['items']
     assert item['error_code'] == 'file_group_unverified'
-    assert notify_recovery.recovery_guidance(
+    assert notify_recovery_guidance.recovery_guidance(
         'file_group', 'discord', 'file_group_unverified', 'a')['error_code'] == 'file_group_unverified'
-    assert notify_recovery.part_hold_report(stored)['parts']['unknown']['file_group_unverified'] == 1
+    assert notify_recovery_guidance.part_hold_report(stored)['parts']['unknown']['file_group_unverified'] == 1
 
 
 def test_unrecognized_code_still_collapses_without_leaking(stored):

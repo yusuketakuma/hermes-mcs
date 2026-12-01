@@ -1,5 +1,6 @@
 """Human-bound recovery of unknown parts, with synthetic ledger and journals."""
 import notify_recovery
+import notify_card_resolve
 import json
 from pathlib import Path
 
@@ -148,7 +149,7 @@ def test_unknown_card_remote_absent_can_be_human_resolved(led):
          'delivery_id':render['delivery_id'],'attempt_id':f'{1:016x}',
          'result':'mark_not_sent',**SCOPE,
          'evidence':{'method':'synthetic_lookup','ref':'synthetic-only','worker_stopped':True,'proof':'remote_absent'}}
-    result=notify_recovery.apply_card_resolve(led,req,CFG,NOW+1)
+    result=notify_card_resolve.apply_card_resolve(led,req,CFG,NOW+1)
     assert result['outcome']=='applied', result
 
 

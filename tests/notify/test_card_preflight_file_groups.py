@@ -96,13 +96,14 @@ def group_unknown(led):
 
 def test_group_unknown_is_human_resolvable_and_receipt_replay_has_no_new_publication(led, monkeypatch):
     import notify_recovery
+    import notify_recovery_guidance
     import notify_spool
     from notify_testkit import NOW
     from slack_testkit import SLACK
 
     req, render, _ = group_unknown(led)
     assert notify_recovery.validate_card_part_resolve(req) is None
-    guidance = notify_recovery.recovery_guidance("file_group", "slack", "timeouterror", req["attempt_id"])
+    guidance = notify_recovery_guidance.recovery_guidance("file_group", "slack", "timeouterror", req["attempt_id"])
     assert guidance["available"] and guidance["automatic_resend"] is False
     assert guidance["requirements"]["mark_delivered"]["remote_identity"] == "card_message_id_and_exact_file_set"
     published = []

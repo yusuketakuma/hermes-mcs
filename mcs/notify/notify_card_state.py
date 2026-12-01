@@ -291,3 +291,27 @@ def _reseat(db, event_id, now, reason: str) -> None:
         f"UPDATE notify_outbox SET next_try=?,{_WAIT_PROGRESS_SET},"
         "updated_at=? WHERE event_id=?",
         (now + RESEAT_S, reason, now, now, event_id))
+
+
+def _unstarted_cancelled_renders(db, card_id):
+    # Cancellation permanently denies a fresh begin; a claim alone grants
+    # nothing. Keep any send/part evidence blocking, including an old grant
+    # that an idempotent begin replay could still return to its worker.
+    return {row["delivery_id"] for row in db.execute("""
+        SELECT r.delivery_id FROM notification_renders r
+        WHERE r.card_id=? AND r.state='cancelled'
+          AND EXISTS(SELECT 1 FROM notification_render_parts p
+                     WHERE p.delivery_id=r.delivery_id AND p.state='pending')
+          AND NOT EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id
+                         AND (p.state!='pending' OR p.attempt_id IS NOT NULL OR p.remote_id IS NOT NULL))
+          AND NOT EXISTS(SELECT 1 FROM notification_delivery_attempts a
+                         WHERE a.delivery_id=r.delivery_id AND a.state!='not_sent')""", (card_id,))}
+
+
+def _preflight_unsettled_parts(db, card_id):
+    rows = db.execute("SELECT p.delivery_id,p.part_id,p.state,p.kind,p.error_code FROM notification_render_parts p "
+                      "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
+                      "WHERE r.card_id=? AND p.state IN ('pending','unknown') ORDER BY p.delivery_id,p.part_id",
+                      (card_id,)).fetchall()
+    cancelled = _unstarted_cancelled_renders(db, card_id)
+    return [row for row in rows if row["state"] == "unknown" or row["delivery_id"] not in cancelled]

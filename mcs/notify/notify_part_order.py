@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from mcs_util import positive
 from mcs_util import valid_hash
-from notify_scope import scope_matches,  stored_scope
+from notify_scope import scope_matches, stored_scope
 
 
 def face_posts(db, card, parts, content, present, *,

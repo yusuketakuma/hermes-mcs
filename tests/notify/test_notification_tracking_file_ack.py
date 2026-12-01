@@ -9,6 +9,7 @@ import pytest
 
 import notify_cards
 import notify_recovery
+import notify_attachment_confirm
 import notify_scope
 import notify_delivery_health
 import notify_tracking_ack as tracking
@@ -67,14 +68,14 @@ def history(led, monkeypatch, request, tmp_path):
                 "AND kind='attachment_part' AND state='held' AND attempt_id IS NULL "
                 "AND error_code='attachment_upload_identity_unverified' ORDER BY idx",
                 (held['delivery_id'],))):
-            plan = notify_recovery.attachment_identity_confirm_plan(
+            plan = notify_attachment_confirm.attachment_identity_confirm_plan(
                 led.db, held['delivery_id'], row['part_id'])
             assert 'error' not in plan, plan
             confirm = {**plan, 'command_id': _uuid(950 + n), 'actor': 'synthetic-operator',
                        'human_confirmed': True, 'reason': '合成の添付同一性確認',
                        'evidence': {'method': 'synthetic_remote_check', 'ref': 'synthetic',
                                     'worker_stopped': True}}
-            receipt = notify_recovery.apply_attachment_identity_confirm(led, confirm)
+            receipt = notify_attachment_confirm.apply_attachment_identity_confirm(led, confirm)
             assert receipt['outcome'] == 'applied', receipt.get('error')
     with led.db:
         queued = _latest_render(led)

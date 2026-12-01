@@ -59,6 +59,8 @@ import notify_part_receipts
 import notify_journal
 import notify_parts
 import notify_recovery
+import notify_card_resolve
+import notify_recovery_guidance
 
 _RESULT_VALUES = ("delivered", "not_sent", "unknown")
 _TERMINAL = ("delivered", "not_sent", "cancelled")
@@ -685,7 +687,7 @@ def _active_holds(db, text_held) -> tuple[list, int, bool]:
                       "delivery_id": r["delivery_id"],
                       "attempt_id": r["attempt_id"], "reason": r["reason"],
                       "scope": scope})
-        held_events = notify_recovery.hold_events(r)
+        held_events = notify_card_resolve.hold_events(r)
         if held_events is None:
             incomplete = True
         else:
@@ -766,7 +768,7 @@ def reconcile_after_restore(ledger, cfg, now=None) -> dict:
         if row["attempt_id"] in attempts:
             continue
         v = _apply_hold(db, row["attempt_id"], row["delivery_id"],
-                        notify_recovery.UNKNOWN_ATTEMPT_BEYOND_HORIZON if beyond_horizon
+                        notify_recovery_guidance.UNKNOWN_ATTEMPT_BEYOND_HORIZON if beyond_horizon
                         else "unknown_attempt", dirs, now)
         verdicts.append(v)
         held.append(v)
@@ -862,7 +864,7 @@ def reconcile_after_restore(ledger, cfg, now=None) -> dict:
         "by": marker.get("by"), "backup_path": marker.get("backup_path"),
         "counts": counts, "verdicts": verdicts,
         "held": open_holds,
-        "events_held": sum(len(notify_recovery.hold_events(h) or []) for h in hold_rows)
+        "events_held": sum(len(notify_card_resolve.hold_events(h) or []) for h in hold_rows)
                         + mass_held + len(text_held),
         "text_held": text_held,
         "parts_held": parts_held,

@@ -13,6 +13,8 @@ import backup_names
 import notify_card_maintenance
 import notify_reconcile
 import notify_recovery
+import notify_card_resolve
+import notify_recovery_guidance
 import notify_spool
 import notify_transport
 import notify_part_receipts
@@ -45,7 +47,7 @@ def _resolve(world, delivery_id, result, attempt_id=None, **extra):
            # a hold with no attempt is named by its delivery_id
            "delivery_id": delivery_id, "attempt_id": attempt_id or delivery_id,
            "result": result, **CFG["notify"]["discord"], **extra}
-    return notify_recovery.apply_card_resolve(world.led, req, CFG, now=NOW)
+    return notify_card_resolve.apply_card_resolve(world.led, req, CFG, now=NOW)
 
 
 def test_backup_older_than_the_cap_holds_every_unsettled_render(world):
@@ -224,8 +226,8 @@ def test_delivered_card_with_pending_parts_is_made_resolvable(world):
     notice = world.led.db.execute(
         "SELECT payload FROM notify_outbox WHERE kind='update_notice'").fetchone()
     assert "ops.card_part_resolve" in notice["payload"]
-    assert _HOLD in notify_recovery.PART_HOLD_REASONS
-    report = notify_recovery.part_hold_report(world.led)
+    assert _HOLD in notify_recovery_guidance.PART_HOLD_REASONS
+    report = notify_recovery_guidance.part_hold_report(world.led)
     assert report["parts"]["unknown"][_HOLD] == 3
     # The parts block the card's next update until an operator settles them.
     world.led.db.execute("UPDATE messages SET body_text=?, content_hash=? WHERE message_id=100",
@@ -289,7 +291,7 @@ def test_beyond_horizon_part_rejects_a_journal_only_absence_proof(world):
     notify_reconcile.reconcile_after_restore(world.led, CFG, now=NOW)
     plan = notify_recovery.card_part_resolve_plan(world.led, render["delivery_id"], "body:0001")
     assert "error" not in plan
-    guidance = notify_recovery.recovery_guidance("body_part", "discord", _HOLD, plan["attempt_id"])
+    guidance = notify_recovery_guidance.recovery_guidance("body_part", "discord", _HOLD, plan["attempt_id"])
     assert guidance["requirements"]["mark_not_sent"]["proof_any_of"] == ["api_rejected", "remote_absent"]
     check = notify_recovery.card_part_check(world.led, str(world.data), render["delivery_id"], "body:0001")
     # no journal row survives for the part, so the read-only check never passes
@@ -471,7 +473,7 @@ def test_slack_unstarted_file_group_stays_pending_but_is_reported_beyond_horizon
     assert [p["part_id"] for p in notify_reconcile._beyond_horizon_parts(led.db)[0]] == [group["part_id"]]
     assert len(notices()) == 1
     # the health-read hold report counts it by cause (state stays pending)
-    assert notify_recovery.part_hold_report(led)["parts"]["pending"][_HOLD] == 1
+    assert notify_recovery_guidance.part_hold_report(led)["parts"]["pending"][_HOLD] == 1
 
 
 # ---------- Discord group parts that cannot share a verified surface attempt ----------
@@ -495,8 +497,8 @@ def _assert_reported(led, receipt, render, part_ids, reason):
     listed = {p["part_id"]: p["reason"] for p in receipt["parts_unresolvable"]}
     assert all(listed[pid] == reason for pid in part_ids)
     assert not set(part_ids) & {p["part_id"] for p in receipt["parts_held"]}
-    assert reason in notify_recovery.PART_HOLD_REASONS
-    report = notify_recovery.part_hold_report(led)
+    assert reason in notify_recovery_guidance.PART_HOLD_REASONS
+    report = notify_recovery_guidance.part_hold_report(led)
     assert report["parts"]["unknown"][reason] == len(part_ids)
     notice = led.db.execute("SELECT payload FROM notify_outbox WHERE kind='update_notice'").fetchone()
     assert f"part 要調査={len(receipt['parts_unresolvable'])}件" in notice["payload"]
@@ -651,7 +653,7 @@ def test_horizon_attempt_row_hold_rejects_a_journal_only_absence_proof(world):
     _restore_from(world, backup_names.JOURNAL_HORIZON_MAX_S + 86400)
     notify_reconcile.reconcile_after_restore(world.led, CFG, now=NOW)
     hold = next(h for h in world.holds() if h["attempt_id"] == aid)
-    assert hold["reason"] == notify_recovery.UNKNOWN_ATTEMPT_BEYOND_HORIZON
+    assert hold["reason"] == notify_recovery_guidance.UNKNOWN_ATTEMPT_BEYOND_HORIZON
     receipt = _resolve(world, render["delivery_id"], "mark_not_sent", aid,
                        evidence={"method": "synthetic", "ref": "journal",
                                  "proof": "no_journal_started", "worker_stopped": True})
@@ -725,7 +727,7 @@ def test_slack_unstarted_file_group_beyond_horizon_refuses_a_journal_only_proof(
     assert led.db.execute("SELECT COUNT(*) FROM notify_outbox WHERE kind='update_notice'").fetchone()[0] == 1
     worklist = notify_recovery.recovery_worklist(led.db)
     assert [(item["part_id"], item["status"]) for item in worklist["items"]] == [(group["part_id"], "plannable")]
-    assert notify_recovery.part_hold_report(led)["parts"]["pending"][_HOLD] == 1
+    assert notify_recovery_guidance.part_hold_report(led)["parts"]["pending"][_HOLD] == 1
     assert notify_spool.restore_pending(str(data)) is None
     for _ in range(2):
         assert notify_spool.recover(led, SLACK, {})["republished"] == 0

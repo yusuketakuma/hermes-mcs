@@ -14,7 +14,7 @@ import extract_llm
 import health_report
 import health_watch
 import mcs_signals
-import notify_recovery
+import notify_recovery_guidance
 import notify_delivery_health
 import rollup
 import run_check
@@ -112,7 +112,7 @@ def test_notification_observations_precede_slow_global_health_reads(tmp_path, mo
         raise RuntimeError("observation_limit")
 
     monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", parts)
-    monkeypatch.setattr(notify_recovery, "part_hold_report", holds)
+    monkeypatch.setattr(notify_recovery_guidance, "part_hold_report", holds)
     monkeypatch.setattr(notify_delivery_health, "pending_breakdown", slow_outbox)
     ledger = _ledger(tmp_path)
     try:

@@ -8,7 +8,7 @@ import pytest
 import health_report
 import health_watch
 import health_alert_text
-import notify_recovery
+import notify_recovery_guidance
 import notify_delivery_health
 import status_snapshot
 from ingest_testkit import _ledger
@@ -85,7 +85,7 @@ def test_notification_readers_use_separate_time_budget(stored, monkeypatch, read
         else:
             _assert_unknown(report, "observation_limit")
     else:
-        monkeypatch.setattr(notify_recovery, "part_hold_report", read)
+        monkeypatch.setattr(notify_recovery_guidance, "part_hold_report", read)
         report = health_report.part_holds_health(stored, NOW)
         if recorded:
             assert report == {"parts": {}, "status": "recorded", "observed_at": NOW}

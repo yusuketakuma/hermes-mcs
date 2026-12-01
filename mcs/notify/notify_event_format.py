@@ -11,7 +11,7 @@ import signal_store
 import semantic_send_gate
 import semantic_render
 import structured_view
-from mcs_util import file_sha256,  html_to_text
+from mcs_util import file_sha256, html_to_text
 from mcs_util import positive
 from notify_render import SECTION_RULE, live_notification_rows, thread_stamp_row
 from notify_preview import extraction_failed

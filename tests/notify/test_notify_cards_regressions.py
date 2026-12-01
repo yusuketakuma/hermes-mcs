@@ -6,7 +6,7 @@ ledger only.
 """
 from __future__ import annotations
 
-import notify_recovery
+import notify_card_resolve
 
 import notify_parts
 import notify_part_chunks
@@ -238,9 +238,9 @@ def test_card_resolve_default_cfg_uses_conf_path(tmp_path, monkeypatch):
     def stop(_req):
         raise _Stop
 
-    monkeypatch.setattr(notify_recovery, "payload_hash", stop)
+    monkeypatch.setattr(notify_card_resolve, "payload_hash", stop)
     with pytest.raises(_Stop):
-        notify_recovery.apply_card_resolve(object(), {"command_id": "c"})
+        notify_card_resolve.apply_card_resolve(object(), {"command_id": "c"})
     assert seen == [conf]
 
 

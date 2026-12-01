@@ -9,12 +9,12 @@ import sys
 import notify_scope
 import notify_action_context as action_context
 import notify_action_tokens as tokens
-from mcs_util import canonical,  positive
-from mcs_util import loads_dict,  safe_error_code
+from mcs_util import canonical, positive
+from mcs_util import loads_dict, safe_error_code
 from notify_render import parts_text
 from notify_views import CONTEXT_SECTIONS
-from notify_drug_views import drug_search_available,  drug_search_view,  meds_view
-from notify_task_views import SEARCH_SCOPE_UNAVAILABLE,  SOURCE_SCOPE_UNAVAILABLE,  my_tasks_view,  patient_search_view,  unacked_view
+from notify_drug_views import drug_search_available, drug_search_view, meds_view
+from notify_task_views import SEARCH_SCOPE_UNAVAILABLE, SOURCE_SCOPE_UNAVAILABLE, my_tasks_view, patient_search_view, unacked_view
 from notify_patient_summary import patient_summary_text
 
 

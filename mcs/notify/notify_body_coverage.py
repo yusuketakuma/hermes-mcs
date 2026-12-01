@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 import re
 from mcs_util import positive
-from mcs_util import loads_dict,  payload_hash,  strict_json,  text_sha256,  valid_hash,  valid_text
-from notify_scope import render_row,  scope_fields,  scope_matches
+from mcs_util import loads_dict, payload_hash, strict_json, text_sha256, valid_hash, valid_text
+from notify_scope import render_row, scope_fields, scope_matches
 
 
 _BODY_GROUP = re.compile(r"((?:m:[1-9][0-9]{0,18}|s:[0-9a-f]{16})(?::header)?)#([1-9][0-9]{0,3})")

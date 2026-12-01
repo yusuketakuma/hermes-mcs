@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections import Counter
 
 import notify_recovery
+import notify_attachment_confirm
+import notify_recovery_guidance
 import notify_delivery_health
 import notify_tracking_ack
 from notify_scope import SUPPORTED_TRANSPORTS, card_row, render_row
@@ -56,7 +58,7 @@ def _classify(db, cfg, row):
     """Return (flow, plan_or_None, blocker_or_None) for one active row."""
     delivery_id, part_id, state = row["delivery_id"], row["part_id"], row["state"]
     if state == "held":
-        plan = _plan(lambda: notify_recovery.attachment_identity_confirm_plan(db, delivery_id, part_id))
+        plan = _plan(lambda: notify_attachment_confirm.attachment_identity_confirm_plan(db, delivery_id, part_id))
         if "error" not in plan:
             return "attachment_identity_plan", plan, None
         return "none", None, _blocker(plan["error"])
@@ -133,10 +135,10 @@ def recovery_breakdown(db, cfg, rows, *, checkpoint=lambda: None, limit=DEFAULT_
         if row["state"] not in by_state:
             continue
         by_state[row["state"]] += 1
-        code = notify_recovery.fixed_error_code(row["error_code"])
+        code = notify_recovery_guidance.fixed_error_code(row["error_code"])
         by_error[code] += 1
         by_transport[row["transport"] if row["transport"] in SUPPORTED_TRANSPORTS else "other"] += 1
-        by_kind[row["kind"] if row["kind"] in notify_recovery.RECOVERY_PART_KINDS else "other"] += 1
+        by_kind[row["kind"] if row["kind"] in notify_recovery_guidance.RECOVERY_PART_KINDS else "other"] += 1
         shared.append((row["card_id"], row["delivery_id"]))
         if classified >= limit:
             by_flow["unclassified"] += 1
@@ -157,7 +159,7 @@ def recovery_breakdown(db, cfg, rows, *, checkpoint=lambda: None, limit=DEFAULT_
                 groups[(plan["delivery_id"], plan["part_id"])] += 1
             if plan["expected_state"] == "not_sent":
                 proofs["dependency_rejected"] += 1
-            elif notify_recovery.preflight_proof_applies(row["transport"], row["kind"], row["error_code"]):
+            elif notify_recovery_guidance.preflight_proof_applies(row["transport"], row["kind"], row["error_code"]):
                 proofs["local_preflight_rejected"] += 1
                 preflight.setdefault(row["delivery_id"], set()).add(row["part_id"])
     batches = _preflight_batches(db, preflight, checkpoint)

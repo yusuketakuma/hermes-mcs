@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import notify_recovery
+import notify_recovery_guidance
 import notify_delivery_health
 import pytest
 from common_testkit import make_ledger
@@ -52,7 +53,7 @@ def _rows(db):
 def _observe(db):
     return (notify_delivery_health.layout_migration_counts(db),
             notify_delivery_health.incomplete_parts_health(db, 100_000),
-            notify_recovery.part_hold_report(db), notify_delivery_health.health_cards(db))
+            notify_recovery_guidance.part_hold_report(db), notify_delivery_health.health_cards(db))
 
 
 def _operations(db, query):
