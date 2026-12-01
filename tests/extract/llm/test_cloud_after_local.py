@@ -15,6 +15,7 @@ import pytest
 
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 import extract_llm as worker
 import mcs_util
 import semantic_candidate
@@ -227,7 +228,7 @@ def test_source_edit_between_selection_and_claim_cannot_send_old_input(local_the
 
 
 def _selected_contract(cfg):
-    selection, errors = cloud_policy.resolve_profile(cfg, route='reextract', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='reextract', purpose='backlog')
     assert not errors
     return worker.cloud_inference.cloud_provider_contract(selection=selection)
 

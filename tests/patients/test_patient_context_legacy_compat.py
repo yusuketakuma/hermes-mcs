@@ -3,7 +3,7 @@ import json
 
 import patient_context_refresh_state
 import patient_context_scan
-import cloud_backlog
+import cloud_backlog_codes
 import mcs_util
 import pytest
 
@@ -123,7 +123,7 @@ def test_safe_error_code_echoes_legacy_failure_family(code):
     'patient_context_cloud_not_sent', 'patient_context_source_repair_lock',
     'nightly_cloud_not_sent', 'nightly_source_repair_lock'])
 def test_context_pass_reasons_cover_both_failure_families(reason):
-    assert reason in cloud_backlog._CONTEXT_PASS_REASONS
+    assert reason in cloud_backlog_codes._CONTEXT_PASS_REASONS
 
 
 def test_legacy_source_signature_keeps_its_pre_original_field_set():

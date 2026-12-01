@@ -14,8 +14,10 @@ import time
 
 import pytest
 
-import cloud_backlog
+import cloud_backlog_pool
 import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
 import extract_llm_store
 import extract_llm as worker
 import external_transfer
@@ -397,7 +399,7 @@ def test_a_flipped_provider_preference_resumes_on_the_original_provider_once_its
     pin = json.loads(ledger.artifacts(worker.CLOUD_ATTEMPT_KIND)[0]['content'])['contract']
     assert pin['backlog']['provider'] == 'anthropic' and cloud_calls[0]['model'] == pin['backlog']['model']
     _both_providers(cfg, order=("openai", "anthropic"))
-    preferred = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
+    preferred = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
                                              ledger=ledger, ordered=True)[0]
     assert preferred['provider'] == 'openai', "real ordered resolution now prefers the other provider"
     assert _cloud_pass(ledger)['done'] == 0, "the pinned provider is still capped: it waits"
@@ -405,15 +407,15 @@ def test_a_flipped_provider_preference_resumes_on_the_original_provider_once_its
     lift()
     cfg['cloud_llm']['provider_budgets']['openai']['daily_cost_limit_usd'] = 0
     settings = cloud_policy.resolve_settings(cfg, worker.HOME)[0]
-    assert cloud_backlog.backlog_admits(worker.HOME, cfg, settings, ledger)
-    allowed, blocked = cloud_backlog._backlog_admission(worker.HOME, cfg, settings, ledger, "reextract")
+    assert cloud_backlog_pool.backlog_admits(worker.HOME, cfg, settings, ledger)
+    allowed, blocked = cloud_backlog_pool._backlog_admission(worker.HOME, cfg, settings, ledger, "reextract")
     assert blocked is None and allowed == {ledger.artifacts(worker.CLOUD_ATTEMPT_KIND)[0]['message_id']}
     def busy(db):
         raise sqlite3.OperationalError("database is locked")
 
     with monkeypatch.context() as patch:
         patch.setattr(extract_llm_store, "_open_cloud_attempts", busy)
-        assert cloud_backlog._backlog_admission(worker.HOME, cfg, settings, ledger, "reextract") == (
+        assert cloud_backlog_pool._backlog_admission(worker.HOME, cfg, settings, ledger, "reextract") == (
             None, "window_history_unverified")
     assert worker.run_pending(ledger, limit=1, budget_s=180, workers=1, background=True, cloud_only=True, admitted_ids=allowed)['done'] == 1
     assert not openai_calls, "nothing moves to the preferred provider"
@@ -443,7 +445,7 @@ def test_a_cap_refusal_before_the_first_request_leaves_the_post_eligible_under_a
     _locally_fixed(ledger)
     _flag_current(ledger)
     _open_window(cfg)
-    first = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME)[0]
+    first = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME)[0]
     # The provider cap admits the profile's bare maximum (the prepare check) but not the real request.
     bare = cloud_policy.max_cost(first['max_tokens'], input_bound=cloud_policy.INPUT_RESERVATION_MARGIN,
                                  model=first['model'])
@@ -470,9 +472,9 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
     openai_calls = _echo_providers(qc_window, monkeypatch)
     _open_window(cfg)
     _both_providers(cfg)
-    selection = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
+    selection = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
                                              ledger=ledger, ordered=True)[0]
-    pin = cloud_policy.route_contract(cfg, selection, route="reextract", purpose="backlog", root=worker.HOME)
+    pin = cloud_profile_contract.route_contract(cfg, selection, route="reextract", purpose="backlog", root=worker.HOME)
     assert pin['quality_repair']['provider'] == 'anthropic'
 
     def repair(unit_pin=pin):
@@ -483,7 +485,7 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
         return unit.spawn_quality_repair()
     prompt = "完全合成の修復依頼です。"
     first = repair()
-    assert cloud_policy.selection_contract(first.selection) == pin['quality_repair']
+    assert cloud_profile_contract.selection_contract(first.selection) == pin['quality_repair']
     assert first(prompt, deadline=time.monotonic() + 60, max_tokens=64)['text']
     assert len(cloud_calls) == 1 and _reservations(ledger) == 1
     # The preference flips: an unpinned repair would now go to the other provider...
@@ -491,12 +493,12 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
     assert repair(None).selection['provider'] == 'openai'
     # ...the pinned one keeps its contract and reuses its paid answer.
     again = repair()
-    assert cloud_policy.selection_contract(again.selection) == pin['quality_repair']
+    assert cloud_profile_contract.selection_contract(again.selection) == pin['quality_repair']
     assert again(prompt, deadline=time.monotonic() + 60, max_tokens=64)['reused_response'] is True
     assert len(cloud_calls) == 1 and _reservations(ledger) == 1 and not openai_calls
     # A changed repair profile no longer offers the contract, for the repair and the attempt it belongs to.
     cfg['cloud_llm']['provider_profiles'] = {'anthropic': {'quality_repair': 'haiku-medium'}}
-    assert [cloud_policy.resolve_contract(cfg, pin, route="reextract", purpose=purpose, root=worker.HOME).state
+    assert [cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose=purpose, root=worker.HOME).state
             for purpose in ("backlog", "quality_repair")] == ['gone', 'gone']
     with pytest.raises(cloud_inference.CloudFallback):
         repair()("完全合成の別の修復依頼です。", deadline=time.monotonic() + 60, max_tokens=64)
@@ -767,17 +769,17 @@ def test_a_paid_repair_whose_answer_was_saved_before_an_interruption_is_never_se
     _flag_current(ledger)
     _open_window(cfg)
     answers['cloud'] = OBSERVATIONS   # leaves the blood pressure out: the chunk needs a quality repair
-    real_record = cloud_policy.record_result
+    real_record = cloud_usage_record.record_result
 
     def interrupted(ledger_, reservation, metadata, **kwargs):
         value = real_record(ledger_, reservation, metadata, **kwargs)
         if reservation['max_tokens'] == cloud_policy.PURPOSE_MAX_TOKENS['quality_repair']:
             raise KeyboardInterrupt("synthetic interruption after the paid repair answer was saved")
         return value
-    monkeypatch.setattr(cloud_policy, "record_result", interrupted)
+    monkeypatch.setattr(cloud_usage_record, "record_result", interrupted)
     with pytest.raises(KeyboardInterrupt):
         _cloud_pass(ledger)
-    monkeypatch.setattr(cloud_policy, "record_result", real_record)
+    monkeypatch.setattr(cloud_usage_record, "record_result", real_record)
     assert len(cloud_calls) == 2 and _reservations(ledger) == 2, "the chunk and its repair were paid"
     assert ledger.artifacts('cloud_usage_result') and len(ledger.artifacts('cloud_usage_result')) == 2
     with ledger.db:
@@ -1014,10 +1016,10 @@ def _valid_pin(qc_window, monkeypatch):
     ledger, cfg, *_rest = qc_window
     monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic-key")
     _open_window(cfg)
-    selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog")
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
     assert selection is not None and not errors
-    pin = cloud_policy.route_contract(cfg, selection, route="reextract", purpose="backlog")
-    assert cloud_policy.resolve_contract(cfg, pin, route="reextract", purpose="backlog").state == "usable"
+    pin = cloud_profile_contract.route_contract(cfg, selection, route="reextract", purpose="backlog")
+    assert cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog").state == "usable"
     return cfg, pin
 
 
@@ -1026,18 +1028,18 @@ def test_a_malformed_provider_is_an_invalid_contract_never_an_error(qc_window, m
     import copy
     cfg, pin = _valid_pin(qc_window, monkeypatch)
     broken = {name: {**contract, "provider": bad} for name, contract in pin.items()}
-    state = cloud_policy.resolve_contract(cfg, broken, route="reextract", purpose="backlog")
+    state = cloud_profile_contract.resolve_contract(cfg, broken, route="reextract", purpose="backlog")
     assert (state.state, state.reason) == ("gone", "contract_invalid")
-    assert cloud_policy.route_contract(cfg, {"provider": bad}, route="reextract", purpose="backlog") is None
+    assert cloud_profile_contract.route_contract(cfg, {"provider": bad}, route="reextract", purpose="backlog") is None
     configured = copy.deepcopy(cfg)
     configured['cloud_llm']['provider'] = bad
-    assert cloud_policy.resolve_contract(configured, pin, route="reextract", purpose="backlog").state != "usable"
+    assert cloud_profile_contract.resolve_contract(configured, pin, route="reextract", purpose="backlog").state != "usable"
 
 
 @pytest.mark.parametrize("fallback", [{}, {"provider_unavailable": True, "cloud_llm": {"mode": "off"}}, None])
 def test_an_unreadable_configuration_keeps_a_contract_waiting(qc_window, monkeypatch, fallback):
     _cfg, pin = _valid_pin(qc_window, monkeypatch)
-    state = cloud_policy.resolve_contract(fallback, pin, route="reextract", purpose="backlog")
+    state = cloud_profile_contract.resolve_contract(fallback, pin, route="reextract", purpose="backlog")
     assert (state.state, state.reason) == ("waiting", "config_unavailable")
 
 
@@ -1241,12 +1243,12 @@ def test_an_explicit_model_of_the_pinned_provider_stays_usable_when_auto_would_p
     _open_window(cfg)
     _both_providers(cfg)
     cfg['cloud_llm']['model'] = openai_client.MODEL   # explicit, and OpenAI's
-    pin = cloud_policy.route_contract(cfg, {"provider": "openai"}, route="reextract", purpose="backlog")
+    pin = cloud_profile_contract.route_contract(cfg, {"provider": "openai"}, route="reextract", purpose="backlog")
     assert pin is not None and pin["backlog"]["provider"] == "openai"
-    assert cloud_policy.resolve_contract(cfg, pin, route="reextract", purpose="backlog").state == "usable"
+    assert cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog").state == "usable"
     review["value"] = _review("acknowledged", ["anthropic", "openai"])   # an approved Anthropic key appears
     assert "config: cloud_llm_model_invalid" in cloud_policy.resolve_settings(cfg)[1], "auto now picks Anthropic"
-    state = cloud_policy.resolve_contract(cfg, pin, route="reextract", purpose="backlog")
+    state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog")
     assert (state.state, state.selection["provider"]) == ("usable", "openai")
 
 
@@ -1315,7 +1317,7 @@ def test_a_changed_contract_ends_even_while_the_spending_cap_is_missing(qc_windo
     cfg['cloud_llm'].update(daily_cost_limit_usd=None, monthly_cost_limit_usd=None, window_budget_usd=None)
 
     def judged(contract):
-        state = cloud_policy.resolve_contract(cfg, contract, route="reextract", purpose="backlog",
+        state = cloud_profile_contract.resolve_contract(cfg, contract, route="reextract", purpose="backlog",
                                               root=worker.HOME, ledger=ledger)
         return state.state, state.reason
     assert judged(pin) == ("waiting", "cost_limit_required")

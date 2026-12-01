@@ -4,6 +4,7 @@ import json
 from collections import Counter
 
 import notify_render
+import notify_card_footer
 from notify_testkit import _card, _dispatch, _intent, _msg, _patient, led
 
 __all__ = ["led"]
@@ -21,7 +22,7 @@ def _multipage_card(led):
 
 def test_each_page_footer_is_read_once_and_matches_its_shown_set(led, monkeypatch):
     card = _multipage_card(led)
-    real_footer = notify_render._footer
+    real_footer = notify_card_footer._footer
     calls = Counter()
 
     def counted(db, card_row, shown, generation, *, stamp_details):

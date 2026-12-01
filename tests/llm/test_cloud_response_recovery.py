@@ -11,6 +11,9 @@ import cloud_backlog
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
+import cloud_usage_tally
 from ledger import Ledger
 from mcs_util import payload_hash
 from semantic_testkit import _message, _patient
@@ -42,7 +45,7 @@ def paid(tmp_path, monkeypatch):
 
     monkeypatch.setattr(anthropic_client, 'AnthropicClient',
                         lambda key, **kwargs: original(key, post_fn=post, **kwargs))
-    record = cloud_policy.record_result
+    record = cloud_usage_record.record_result
 
     class Restart(BaseException):
         pass
@@ -53,7 +56,7 @@ def paid(tmp_path, monkeypatch):
             raise Restart()
         return result
 
-    monkeypatch.setattr(cloud_policy, 'record_result', store)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', store)
 
     def unit(ledger, *, binding='original-input', owner='first', current=None, hook=None,
              route='reextract', purpose=None):
@@ -103,12 +106,12 @@ def test_post_response_observation_distinguishes_unknown_from_changed_scope(paid
         assert json.loads(result['content'])['text'] == '{"synthetic":"answer"}'
         assert bool(metadata.get('disposition')) is (observation == 'changed')
         assert provider.discarded is (observation == 'changed')
-        before = cloud_policy.usage_report(ledger)
+        before = cloud_usage_tally.usage_report(ledger)
     with closing(Ledger(path)) as ledger:
         if observation == 'unknown':
             answer = _ask(unit(ledger, owner='verified-restart'))
             assert answer['reused_response'] is True
-            assert cloud_policy.usage_report(ledger) == before
+            assert cloud_usage_tally.usage_report(ledger) == before
         else:
             with pytest.raises(cloud_client.CloudNotSent):
                 _ask(unit(ledger, owner='verified-restart'))
@@ -156,7 +159,7 @@ def test_temporary_send_gate_keeps_previously_paid_answer(paid, monkeypatch, wai
 @pytest.mark.parametrize('fault', ['empty_config', 'config_read', 'profile', 'key', 'source_read'])
 def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monkeypatch, fault):
     path, cfg, calls, _locks, _state, unit, _restart = paid
-    load, profile, key = cloud_inference.load_config, cloud_policy.resolve_profile, cloud_policy.selected_key
+    load, profile, key = cloud_inference.load_config, cloud_profile_contract.resolve_profile, cloud_policy.selected_key
     def observed_load():
         if calls and fault == 'empty_config':
             return {}
@@ -174,7 +177,7 @@ def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monke
     with closing(Ledger(path)) as ledger:
         with monkeypatch.context() as patch:
             patch.setattr(cloud_inference, 'load_config', observed_load)
-            patch.setattr(cloud_policy, 'resolve_profile', observed_profile)
+            patch.setattr(cloud_profile_contract, 'resolve_profile', observed_profile)
             patch.setattr(cloud_policy, 'selected_key', observed_key)
             provider = unit(ledger, current=current)
             with pytest.raises(cloud_inference.CloudObservationIncomplete), legacy_cloud_routes():
@@ -183,10 +186,10 @@ def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monke
         result = ledger.artifacts('cloud_usage_result')[0]
         assert json.loads(result['meta'])['http_class'] == 'http_200'
         assert not json.loads(result['meta']).get('disposition')
-        before = cloud_policy.usage_report(ledger)
+        before = cloud_usage_tally.usage_report(ledger)
         recovered = _ask(unit(ledger, owner='verified-restart'))
         assert recovered['reused_response'] is True
-        assert len(calls) == 1 and cloud_policy.usage_report(ledger) == before
+        assert len(calls) == 1 and cloud_usage_tally.usage_report(ledger) == before
 
 
 def test_transient_unknown_requires_a_new_authoritative_check_before_returning_answer(paid):
@@ -209,12 +212,12 @@ def test_transient_unknown_requires_a_new_authoritative_check_before_returning_a
 
 def test_explicit_scope_withdrawal_remains_final_even_if_profile_cannot_be_read(paid, monkeypatch):
     path, cfg, calls, _locks, _state, unit, _restart = paid
-    profile = cloud_policy.resolve_profile
+    profile = cloud_profile_contract.resolve_profile
     with closing(Ledger(path)) as ledger:
         with monkeypatch.context() as patch:
             patch.setattr(cloud_inference, 'load_config', lambda: (
                 {**cfg, 'cloud_llm': {**cfg['cloud_llm'], 'mode': 'off'}} if calls else cfg))
-            patch.setattr(cloud_policy, 'resolve_profile', lambda *a, **k: (
+            patch.setattr(cloud_profile_contract, 'resolve_profile', lambda *a, **k: (
                 (None, ['synthetic unavailable']) if calls else profile(*a, **k)))
             provider = unit(ledger)
             with pytest.raises(cloud_inference.CloudFallback, match='cloud_unit_changed'), legacy_cloud_routes():
@@ -236,7 +239,7 @@ def test_restart_reuses_atomic_paid_answer_without_capacity_reservation_or_new_b
         result = ledger.artifacts('cloud_usage_result')[0]
         assert json.loads(result['content'])['text'] == '{"synthetic":"answer"}'
         assert json.loads(result['content'])['text'] not in result['meta']
-        before = cloud_policy.usage_report(ledger)
+        before = cloud_usage_tally.usage_report(ledger)
     state['crash'] = False
     cfg['cloud_llm']['daily_cost_limit_usd'] = 0
     with closing(Ledger(path)) as ledger:
@@ -245,7 +248,7 @@ def test_restart_reuses_atomic_paid_answer_without_capacity_reservation_or_new_b
         assert answer['text'] == '{"synthetic":"answer"}'
         assert answer['reused_response'] is True
         assert provider.completed_reservations[0]['owner'] == {'lease': 'first'}
-        assert cloud_policy.usage_report(ledger) == before
+        assert cloud_usage_tally.usage_report(ledger) == before
         assert len(calls) == len(locks) == 1
 
 
@@ -257,16 +260,16 @@ def test_validation_failed_paid_answer_is_not_reused_and_allows_bounded_retry(pa
         reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
         ledger.db.execute('BEGIN')
         with ledger.db:
-            artifact_id = cloud_policy.record_validation_failure_tx(
+            artifact_id = cloud_usage_record.record_validation_failure_tx(
                 ledger, reservation, failure_reason='validation', repair_issues={'evidence': 2})
-            assert artifact_id == cloud_policy.record_validation_failure_tx(
+            assert artifact_id == cloud_usage_record.record_validation_failure_tx(
                 ledger, reservation, failure_reason='validation', repair_issues={'evidence': 2})
         with legacy_cloud_routes():
             second = _ask(unit(ledger, owner='retry-after-validation'))
         assert second['text'] == first['text'] and 'reused_response' not in second
         assert len(calls) == 2
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
-        failure = ledger.artifacts(cloud_policy.VALIDATION_FAILURE_KIND)[0]
+        failure = ledger.artifacts(cloud_usage_record.VALIDATION_FAILURE_KIND)[0]
         failure_meta = json.loads(failure['meta'])
         assert failure_meta['validation_failure'] is True
         assert failure_meta['failure_reason'] == 'validation'
@@ -287,9 +290,9 @@ def test_patient_context_validation_failure_follows_the_recovered_answer(paid):
         assert provider.completed_reservations == [second, first]
         ledger.db.execute('BEGIN')
         with ledger.db:
-            cloud_policy.record_validation_failure_tx(ledger, provider.answered_reservations[-1],
+            cloud_usage_record.record_validation_failure_tx(ledger, provider.answered_reservations[-1],
                                                        failure_reason='patient_context_invalid_response')
-        failure, = ledger.artifacts(cloud_policy.VALIDATION_FAILURE_KIND)
+        failure, = ledger.artifacts(cloud_usage_record.VALIDATION_FAILURE_KIND)
         assert json.loads(failure['meta'])['reservation_id'] == first['reservation_id']
         assert provider.answered_reservations == [second, first]
         assert provider('synthetic second', deadline=deadline, max_tokens=100)['reused_response']
@@ -304,14 +307,14 @@ def test_validation_failure_binding_mismatch_fails_closed(paid):
         reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
         ledger.db.execute('BEGIN')
         with ledger.db:
-            cloud_policy.record_validation_failure_tx(
+            cloud_usage_record.record_validation_failure_tx(
                 ledger, reservation, failure_reason='validation')
-        row = ledger.artifacts(cloud_policy.VALIDATION_FAILURE_KIND)[0]
+        row = ledger.artifacts(cloud_usage_record.VALIDATION_FAILURE_KIND)[0]
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.unit_key','tampered') "
                               "WHERE artifact_id=?", (row['artifact_id'],))
         with pytest.raises(cloud_policy.AnthropicError) as caught:
-            cloud_policy.recover_response(
+            cloud_usage_record.recover_response(
                 ledger, route=reservation['route'], project_id=1, message_id=1,
                 unit_key=reservation['unit_key'], input_binding=reservation['input_binding'],
                 request_fp=reservation['request_fp'],
@@ -343,7 +346,7 @@ def test_settled_paid_failure_resends_through_the_entry_as_a_new_billed_attempt(
         with legacy_cloud_routes():
             reservation = first.reserve(
                 first.client.body('synthetic prompt', first.selection['max_tokens'], None), 30)
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             'model': reservation['model'], 'request_fp': reservation['request_fp'],
             'usage': {'input_tokens': 10, 'output_tokens': 2},
             'http_class': 'http_200', 'request_id': None, 'error_kind': 'contract_error'})
@@ -382,7 +385,7 @@ def test_invalid_or_different_paid_evidence_never_replays_or_resends(paid, damag
             elif damage == 'discarded':
                 reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
                 ledger.db.execute('BEGIN')
-                cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+                cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
             elif damage == 'legacy':
                 ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.input_binding'),content='{}' "
                                   "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")

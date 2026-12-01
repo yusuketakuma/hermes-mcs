@@ -1,6 +1,6 @@
 """Extract and read source-bound patient context without inferring current clinical state."""
 import clinical_scope
-import clinical_values
+import clinical_medication_text
 import hashlib
 import json
 import math
@@ -402,11 +402,11 @@ def _storage_drug_argument(before: str) -> str | None:
     frame = _STORAGE_OBSERVATION.match(clause)
     if frame:
         clause = clause[frame.end():]
-    for match in clinical_values.written_medication_mentions(clause):
+    for match in clinical_medication_text.written_medication_mentions(clause):
         name = match[0]
         if (match.end() == len(clause) - 1 and clause[:match.start()] in ('', *(who + 'の' for who in _PATIENT_OWNERS))
-                and re.fullmatch(_THING, name) and not clinical_values.GENERIC_MEDICATION_FORM.fullmatch(name)):
-            return clinical_values.medication_surface(name)['base']
+                and re.fullmatch(_THING, name) and not clinical_medication_text.GENERIC_MEDICATION_FORM.fullmatch(name)):
+            return clinical_medication_text.medication_surface(name)['base']
     return None
 
 

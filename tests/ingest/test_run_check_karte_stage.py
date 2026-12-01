@@ -4,7 +4,7 @@ import mcs_contract
 import time
 import pytest
 import job_ops
-import ledger
+import ledger_karte_summary
 from ingest_testkit import _unread_patient, _msg_at, _iso
 from run_check_stage_testkit import _MemoAdapter, _karte_db, _run_stage
 from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
@@ -154,7 +154,7 @@ def test_karte_summary_project_error_is_recorded_not_partial(tmp_path):
                          "WHERE project_id=2").fetchone()[0] == 1
     assert db.karte_summary_due() == []
     db.db.execute("UPDATE patients SET karte_summary_failed_at=? WHERE project_id=2",
-                  (time.time() - ledger.KARTE_SUMMARY_BACKOFF_S - 1,))
+                  (time.time() - ledger_karte_summary.KARTE_SUMMARY_BACKOFF_S - 1,))
     db.db.commit()
     assert db.karte_summary_due() == [2]
     adapter.fail.clear()

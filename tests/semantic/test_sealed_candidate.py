@@ -701,7 +701,7 @@ def test_projection_lifecycle_definition_changes_only_new_worker_identity(monkey
     assert candidate.candidate_fingerprint({}) != before
 
 
-@pytest.mark.parametrize("module_name,name", [("clinical_values", "absolute_date"), ("semantic_facts", "entity_tokens"),
+@pytest.mark.parametrize("module_name,name", [("clinical_dates", "absolute_date"), ("semantic_facts", "entity_tokens"),
     *[("clinical_urgency", name) for name in ("clinical_urgency_quote", "urgent_request_quote",
       "patient_clinical_quotes", "patient_rule_urgency_quotes", "_typed_urgency_reasons",
       "message_urgency", "message_urgency_details", "urgency_qc_disagreement")]])

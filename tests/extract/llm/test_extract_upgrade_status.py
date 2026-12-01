@@ -12,7 +12,7 @@ import extract_llm as llm
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_projection import PROJECTION_VERSION
 from extract_testkit import _hash, _ledger, _message
-from mcs_queries import V4_PROJECTION_KIND
+from extraction_predicates import V4_PROJECTION_KIND
 
 
 @pytest.mark.parametrize("state", ["missing", "stale", "old", "retry", "backoff", "leased", "exhausted", "poison", "poison_meta"])

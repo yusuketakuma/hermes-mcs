@@ -8,7 +8,7 @@ import sqlite3
 import time
 import uuid
 
-import notify_scope
+import notify_delivery_health
 import notify_tracking_ack
 import safe_io
 import writer_lock
@@ -85,7 +85,7 @@ def _save_state(home: str, state: dict) -> None:
 
 
 def _candidate_rows(db, cfg):
-    rows = [row for row in notify_scope._incomplete_part_rows(db, cfg)
+    rows = [row for row in notify_delivery_health._incomplete_part_rows(db, cfg)
             if row["state"] == "not_sent"
             and row["kind"] in ("attachment_part", "file_group")
             and row["error_code"] in ("operator_part_resolve", "stage_receipt_missing")]

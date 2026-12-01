@@ -6,8 +6,9 @@ import json
 import pytest
 
 import cloud_usage_accounting
-import ledger_schema
+import ledger_cloud_usage_guard
 import cloud_policy as c
+import cloud_usage_tally
 from anthropic_client import MODEL
 from ledger import Ledger
 from test_cloud_policy import _late_results, _reserve, now
@@ -28,10 +29,10 @@ def test_late_result_tally_batches_retained_history(tmp_path, monkeypatch, now, 
             [(json.dumps({'reservation_id': f'{index:032x}'}), current - 86400)
              for index in range(1000)])
         ledger.db.commit()
-        expected = c.usage_report(ledger, now=current)
+        expected = cloud_usage_tally.usage_report(ledger, now=current)
         if not guard:
             ledger.db.execute('DROP TRIGGER cloud_usage_guard_delete')
-            assert ledger_schema.cloud_usage_guard_state(ledger.db) is None
+            assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) is None
         statements, decoded = [], []
         original = c._accounting_meta
 
@@ -39,11 +40,11 @@ def test_late_result_tally_batches_retained_history(tmp_path, monkeypatch, now, 
             decoded.append(1)
             return original(raw)
 
-        monkeypatch.setattr(c, '_accounting_meta', decode)
+        monkeypatch.setattr(cloud_usage_tally, '_accounting_meta', decode)
         monkeypatch.setattr(cloud_usage_accounting, '_accounting_meta', decode)
         ledger.db.set_trace_callback(statements.append)
         try:
-            tally = c._tally(ledger, current)
+            tally = cloud_usage_tally._tally(ledger, current)
         finally:
             ledger.db.set_trace_callback(None)
         assert not tally.invalid and not expected['pricing_unverified']
@@ -51,7 +52,7 @@ def test_late_result_tally_batches_retained_history(tmp_path, monkeypatch, now, 
         assert len(tally.orphans) == count
         checks = [sql for sql in statements if 'json_tree(meta)' in sql]
         lookups = [sql for sql in statements if "THEN json_extract(meta,'$.reservation_id') END IN" in sql]
-        indexed = [sql for sql in lookups if 'INDEXED BY ' + ledger_schema.CLOUD_USAGE_INDEX in sql]
+        indexed = [sql for sql in lookups if 'INDEXED BY ' + ledger_cloud_usage_guard.CLOUD_USAGE_INDEX in sql]
         guard_checks = [sql for sql in statements if sql.startswith('SELECT name,sql FROM sqlite_master')]
         # One batch binds the results, and one independently hashes prior bindings.
         assert len(lookups) == 2 * ((count + 899) // 900)
@@ -79,23 +80,23 @@ def test_unrelated_write_hashes_verified_prefix_only_once(tmp_path, monkeypatch,
                     meta={**reservation, 'reservation_id': f'{index:032x}', 'unit_key': str(index)})
         if not guard:
             ledger.db.execute('DROP TRIGGER cloud_usage_guard_delete')
-            assert ledger_schema.cloud_usage_guard_state(ledger.db) is None
-        original = c._tally(ledger, now)
+            assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) is None
+        original = cloud_usage_tally._tally(ledger, now)
         ledger.artifact_add('synthetic_observation', '{}')
         statements, hashed = [], []
-        canonical = c.canonical
+        canonical = cloud_usage_tally.canonical
 
         def encode(value):
             if isinstance(value, tuple) and len(value) == 7:
                 hashed.append(1)
             return canonical(value)
 
-        monkeypatch.setattr(c, 'canonical', encode)
+        monkeypatch.setattr(cloud_usage_tally, 'canonical', encode)
         ledger.db.set_trace_callback(statements.append)
         if transaction:
             ledger.db.execute('BEGIN IMMEDIATE')
         try:
-            tally = c._tally(ledger, now)
+            tally = cloud_usage_tally._tally(ledger, now)
         finally:
             if transaction:
                 ledger.db.rollback()

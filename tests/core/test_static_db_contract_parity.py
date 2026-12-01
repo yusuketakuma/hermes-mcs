@@ -4,7 +4,7 @@ import sqlite3
 import hashlib
 from pathlib import Path
 
-import ledger_schema
+import ledger_static_contract
 from contextlib import closing
 
 import pytest
@@ -98,8 +98,8 @@ def test_current_schema_passes_every_consumer(tmp_path):
     assert ledger.valid_mcs_db(path)
     assert _backup_accepts(path)
     assert _audit_accepts_schema(path)
-    assert ledger_schema.static_required_tables(ledger.SCHEMA_VERSION) <= {
-        *ledger_schema.STATIC_SOURCE_COLUMNS, *ledger_schema.STATIC_BASE_COLUMNS}
+    assert ledger_static_contract.static_required_tables(ledger.SCHEMA_VERSION) <= {
+        *ledger_static_contract.STATIC_SOURCE_COLUMNS, *ledger_static_contract.STATIC_BASE_COLUMNS}
 
 
 @pytest.mark.parametrize("version,has_initial_import,expected", [

@@ -6,6 +6,7 @@ import pytest
 
 import patient_context
 import rollup
+import rollup_scan
 from extract_testkit import _hash, _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
 
@@ -140,7 +141,7 @@ def test_old_results_and_unfetched_context_do_not_invent_pharmacy_values(tmp_pat
         with led.db:
             led.db.execute("UPDATE artifacts SET meta=json_set(meta, '$.period_check_version', 12) "
                            "WHERE kind='patient_rollup' AND project_id=1")
-        assert 1 in rollup.dirty_projects(led)
+        assert 1 in rollup_scan.dirty_projects(led)
         rollup.rebuild(led, 1)
         rollup.rebuild(led, 1)
         artifacts = led.artifacts("patient_rollup", project_id=1)

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_cmds
 import notify_spool
 from notify_testkit import CFG, NOW, _dispatch, _intent, _latest_render, _seed_thread
@@ -38,8 +39,8 @@ def test_gc_scans_cmd_results_outside_the_write_transaction(led, monkeypatch):
             seen.append(db.in_transaction)
         return real(path)
 
-    monkeypatch.setattr(notify_cards.os, "scandir", spy)
-    out = notify_cards.gc(led, CFG, now=NOW)
+    monkeypatch.setattr(notify_card_maintenance.os, "scandir", spy)
+    out = notify_card_maintenance.gc(led, CFG, now=NOW)
     assert seen == [False]
     assert out["result_files"] == 1 and not old.exists()
 
@@ -85,7 +86,7 @@ def _two_commands(led, tmp_path):
 def test_deterministic_storage_error_quarantines_only_that_command(led, tmp_path, monkeypatch):
     root = _two_commands(led, tmp_path)
     monkeypatch.setattr(notify_cmds, "validate_int", lambda req: None)
-    monkeypatch.setattr(notify_cards, "sweep", lambda *a, **k: None)
+    monkeypatch.setattr(notify_card_maintenance, "sweep", lambda *a, **k: None)
 
     def dispatch(ledger, req, cfg, root_):
         if req["command_id"] == "a.json":

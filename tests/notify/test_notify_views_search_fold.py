@@ -6,13 +6,14 @@ import sqlite3
 import pytest
 
 import inference_version as inference
-import notify_views
+import notify_task_views
+import notify_patient_summary
 import rollup
 from notify_testkit import NOW, _msg, _patient, led as led  # noqa: F401
 
 
 def _items(led, query):
-    return [i["text"] for i in notify_views.patient_search_view(led.db, 1, query)["items"]]
+    return [i["text"] for i in notify_task_views.patient_search_view(led.db, 1, query)["items"]]
 
 
 def test_search_matches_width_and_case_variants(led):
@@ -42,7 +43,7 @@ def test_search_bounds_matches_without_fetching_or_counting_all_bodies(led, monk
         reads.append(key)
         return original(db, pid, key, cfg)
     monkeypatch.setattr(patient_search, '_record', record)
-    result = notify_views.patient_search_view(led.db, 1, "合成検索語")
+    result = notify_task_views.patient_search_view(led.db, 1, "合成検索語")
     assert led.db.total_changes == before
     assert len(result["items"]) == patient_search.PAGE_SIZE and result['next_cursor']
     assert len(reads) == patient_search.PAGE_SIZE
@@ -60,9 +61,9 @@ def test_search_finishes_fetch_before_formatting_and_preserves_db_failure(led, m
         raise sqlite3.DatabaseError("synthetic row failure")
     formatted = []
     monkeypatch.setattr(patient_search, '_candidates', interrupted)
-    monkeypatch.setattr(notify_views, "_snippet", lambda *a, **k: formatted.append(a) or "preview")
+    monkeypatch.setattr(notify_task_views, "_snippet", lambda *a, **k: formatted.append(a) or "preview")
     with pytest.raises(sqlite3.DatabaseError, match="synthetic row failure"):
-        notify_views.patient_search_view(led.db, 1, "synthetic")
+        notify_task_views.patient_search_view(led.db, 1, "synthetic")
     assert formatted == []
 
 
@@ -81,9 +82,9 @@ def test_loop_candidate_counts_only_current_revision(led):
         led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,"
                        "meta,created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                        (json.dumps({"origin": {"revision": revision}}), NOW))
-        text = notify_views.patient_summary_text(led.db, 1)[1]
+        text = notify_patient_summary.patient_summary_text(led.db, 1)[1]
         assert "集約の現行性を確認できません" in text and "未完了のやり取りの候補" not in text
-        return "未完了のやり取りの候補" in "\n".join(notify_views._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
+        return "未完了のやり取りの候補" in "\n".join(notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
 
     assert mark("0" * 64) is False                     # stale generation
     assert mark(f"{101:064x}") is True                 # current content_hash

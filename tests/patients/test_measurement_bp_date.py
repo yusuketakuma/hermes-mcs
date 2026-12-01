@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-import clinical_values
+import clinical_dates
 import patient_context_projection
 import rollup
 from test_rollup_measurement_time import _save, store
@@ -22,13 +22,13 @@ def test_bp_prefix_reverse_scan_matches_original_unicode_regex():
     for left, label, separator, whitespace in product(before, labels, separators, spaces):
         prefix = left + label + separator + whitespace
         text = prefix + '90/60'
-        assert clinical_values._has_bp_date_prefix(text, len(prefix)) == bool(original.search(prefix))
+        assert clinical_dates._has_bp_date_prefix(text, len(prefix)) == bool(original.search(prefix))
 
 
 def test_many_bp_date_candidates_keep_one_date_and_no_false_conflict():
     body = '2026-10-02（本日）に' + '、'.join(['BP 90/60'] * 2000)
     posted = datetime.fromisoformat('2026-10-02T10:00:00+09:00').timestamp()
-    assert clinical_values.written_day(body) == ('ymd', date(2026, 10, 2))
+    assert clinical_dates.written_day(body) == ('ymd', date(2026, 10, 2))
     assert not patient_context_projection.paired_date_conflict(body, posted)
 
 
@@ -45,7 +45,7 @@ def test_many_bp_date_candidates_keep_one_date_and_no_false_conflict():
     ('血圧2026-10-02 90/60', None),
 ])
 def test_unambiguous_bp_does_not_hide_other_date_candidates(text, expected):
-    assert clinical_values.written_day(text) == expected
+    assert clinical_dates.written_day(text) == expected
 
 
 @pytest.mark.parametrize(('text', 'conflict'), [

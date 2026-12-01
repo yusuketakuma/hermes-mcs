@@ -14,7 +14,7 @@ import pytest
 
 import semantic_projection as projection
 import mcs_requests as requests
-from mcs_queries import current_fact_pred
+from extraction_predicates import current_fact_pred
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_testkit import (EV, _drained_old_version, _kind_rows, _seeded,
                               v2_doc, v2_fact)
@@ -354,7 +354,7 @@ def _disputed_doc(rel_type):
         "action_unknown", "action_hold", "action_consider",
         "action_absent", "contradiction", "unresolved", "no_quote"])
 def test_projection_never_asserts_unconfirmed_current_medication(doc):
-    from mcs_queries import med_is_patient_current
+    from medication_queries import med_is_patient_current
     out = projection.project_v2_doc_legacy(doc)
     for med in out.get("meds", []):
         assert not med_is_patient_current(med), med
@@ -381,7 +381,7 @@ def test_projection_adherence_and_cancel_semantics():
 
 
 def test_projection_confirmed_medication_stays_current():
-    from mcs_queries import med_is_patient_current
+    from medication_queries import med_is_patient_current
     quote = '本人は現在アムロジピンを継続しています。'
     doc = _doc([_fact('f1', valid_time='current')])
     doc['source']['body_codepoints'] = len(quote)
@@ -509,7 +509,7 @@ def test_old_projection_version_rows_are_superseded_on_rerun(tmp_path):
     import time
     import semantic_drain as drain
     import semantic_publication as v4
-    from mcs_queries import current_projection_id, current_v4_id
+    from extraction_predicates import current_projection_id, current_v4_id
     from semantic_policy import policy_fingerprint, semantic_config
     from semantic_testkit import _canonical_cfg, _llm_v2, _seeded_two
     from semantic_testkit import _PassJev
@@ -576,7 +576,7 @@ def test_old_projection_version_rows_are_superseded_on_rerun(tmp_path):
 
 
 def _current_ids(db, mid):
-    from mcs_queries import current_projection_id, current_v4_id
+    from extraction_predicates import current_projection_id, current_v4_id
     return db.db.execute(
         f"SELECT {current_projection_id()}, {current_v4_id()} "
         "FROM messages m WHERE m.message_id=?", (mid,)).fetchone()

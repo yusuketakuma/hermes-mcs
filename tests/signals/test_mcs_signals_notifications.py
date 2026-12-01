@@ -595,14 +595,14 @@ def test_held_digest_with_send_progress_not_salvaged(led):
 def test_signal_unit_text_renders_every_member(led):
     """A unit that cannot merge must render each member — never
     silently collapse to the first signal."""
-    import notify_flush
+    import notify_event_format
     _msg(led.db, 1, ts=NOW - 1 * DAY)
     _msg(led.db, 2, ts=NOW - 1 * DAY, chash="h2")
     s1 = {"type": "adherence_concern", "project_id": 1,
           "evidence": {"message_ids": [1]}, "note": "note-one"}
     s2 = {"type": "adherence_concern", "project_id": 1,
           "evidence": {"message_ids": [2]}, "note": "note-two"}
-    text = notify_flush._signal_unit_text(led, [s1, s2])
+    text = notify_event_format._signal_unit_text(led, [s1, s2])
     assert "note-one" in text and "note-two" in text
 
 

@@ -5,10 +5,10 @@ import json
 from datetime import datetime, timedelta
 from typing import TypedDict
 
-from mcs_queries import (CHANGE_ACTIONS, DAY_S, FACT_KINDS_SQL, JST, MED_ACTIONS,
-                         current_fact_pred, iter_period_ends,
-                         med_capability_evidence, med_is_patient_current,
-                         med_period_artifacts, transition_cooccurrences)
+from mcs_queries import DAY_S, JST
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
+from medication_queries import (CHANGE_ACTIONS, MED_ACTIONS, iter_period_ends, med_capability_evidence,
+                                med_is_patient_current, med_period_artifacts, transition_cooccurrences)
 import drug_map
 import stats_contract
 from clinical_values import patient_item_scope

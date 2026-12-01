@@ -5,7 +5,7 @@ import json
 import pytest
 
 import notify_card_renders as renders
-import notify_cards
+import notify_card_maintenance
 import notify_render
 import patient_context_progress as progress
 import processing_route
@@ -67,7 +67,7 @@ def test_progress_alone_never_changes_fingerprint_or_queues_an_update(led, monke
     before = _latest_render(led)
     fingerprint = notify_render.content_fingerprint(notify_render.card_content(led.db, _card(led), cfg=CFG))
     monkeypatch.setattr(progress, 'read', lambda *args: pytest.fail('frozen progress must not reread'))
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert _latest_render(led)['delivery_id'] == before['delivery_id']
     assert notify_render.content_fingerprint(notify_render.card_content(led.db, _card(led), cfg=CFG)) == fingerprint
     assert calls == [True]
@@ -146,7 +146,7 @@ def test_old_queued_ocr_plan_is_unchanged_until_an_independent_render_reason(led
     assert json.loads(old['spec_json'])['parts']['processing_display_version'] == 2
     monkeypatch.setattr(renders, '_context_progress_header', original)
     monkeypatch.setattr(progress, 'read', lambda *args: pytest.fail('queued old plan must not capture'))
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert dict(_latest_render(led)) == old
     assert not led.artifacts('patient_context_progress_snapshot_v1')
 

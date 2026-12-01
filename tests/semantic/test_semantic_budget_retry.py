@@ -479,6 +479,8 @@ def test_canonical_summary_repair_survives_interrupted_reaudit(tmp_path, monkeyp
     """The repair answer stays provable up to its reservation's read bound (over 256KiB too)."""
     import bounded_http
     import cloud_policy
+    import cloud_profile_contract
+    import cloud_usage_record
     import hashlib
     import openai_client
     import inference_dependency_loss
@@ -497,7 +499,7 @@ def test_canonical_summary_repair_survives_interrupted_reaudit(tmp_path, monkeyp
         "mode": "on", "project_ids": [1], "provider": "openai",
         "provider_budgets": {"openai": {"daily_cost_limit_usd": 25, "monthly_cost_limit_usd": 75}},
         "semantic_backlog_until": "2999-01-01T00:00:00+09:00"}}
-    selection, errors = cloud_policy.profile_for_settings(
+    selection, errors = cloud_profile_contract.profile_for_settings(
         cloud_cfg, cloud_cfg["cloud_llm"], route="semantic_backlog", purpose="quality_repair")
     assert not errors
     contract = cloud_inference.cloud_provider_contract(selection=selection)
@@ -523,7 +525,7 @@ def test_canonical_summary_repair_survives_interrupted_reaudit(tmp_path, monkeyp
                 db, cloud_cfg, route="semantic_backlog", project_id=1, message_id=1,
                 unit_key="semantic:synthetic", owner=owner, selection=selection)
             receipt = reserve(provider.body(prompt, selection["max_tokens"], None), 2)
-            cloud_policy.record_result(db, receipt, {
+            cloud_usage_record.record_result(db, receipt, {
                 "model": selection["model"], "request_fp": receipt["request_fp"], "http_class": "http_200",
                 "usage": {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12,
                           "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},

@@ -4,8 +4,9 @@ import json
 from types import SimpleNamespace
 
 import pytest
-import rollup
+import rollup_scan
 import rollup_builder
+import rollup_source_pages
 from common_testkit import ledger_fixture
 
 
@@ -18,20 +19,21 @@ def scan_clock(monkeypatch):
     fake_time = SimpleNamespace(**vars(rollup_builder.time))
     fake_time.monotonic = lambda: clock.mono
     monkeypatch.setattr(rollup_builder, "time", fake_time)
+    monkeypatch.setattr(rollup_source_pages, "time", fake_time)
 
     def dirty(_db, project_id, _now, *, deadline=None):
         clock.mono += clock.cost[project_id]
-        rollup_builder._check_deadline(deadline)
+        rollup_source_pages._check_deadline(deadline)
         clock.done.add(project_id)
         return False
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", dirty)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
     return clock
 
 
 def _tick(ledger, clock):
     clock.mono = 0.0
-    return rollup.scan_fair_dirty_projects(ledger, deadline=0.12, commit_deadline=10.0)
+    return rollup_scan.scan_fair_dirty_projects(ledger, deadline=0.12, commit_deadline=10.0)
 
 
 def _stored(ledger):

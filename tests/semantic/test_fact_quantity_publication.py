@@ -13,7 +13,7 @@ import semantic_publication as v4
 import structured_view
 import semantic_projection as projection
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import FACT_KINDS_SQL, current_fact_pred
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
 from semantic_testkit import (_PassJev, _canonical_cfg, _ledger, _llm_v2, _message,
                               _patient, _seeded_two, v2_doc, v2_fact)
 

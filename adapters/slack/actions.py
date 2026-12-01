@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
-from html import escape, unescape
+from html import unescape
 import json
 import os
 import re
@@ -19,8 +19,8 @@ from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM
                                  ja, preview_text, followup_waiting, split_body,
                                  view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
-from .delivery import _TS
-from .presentation import BLOCK_MAX, text_sections, context_list_blocks, render_parts
+from .presentation import BLOCK_MAX, escape_mrkdwn, text_sections, context_list_blocks, render_parts
+from .wire import _TS
 
 _LINK = re.compile("^" + re.escape(LINK_ACTION) + "$")
 _MENU = re.compile("^(?:" + "|".join(map(re.escape, (MENU_ACTION, STAMP_MENU_ACTION))) + ")$")
@@ -216,7 +216,7 @@ def _ephemeral_chunks(text):
     for chunk in split_body(text, _EPHEMERAL_MAX, max_chunks=None):
         out, cur = [], ""
         for char in chunk:
-            escaped = escape(char, quote=False)
+            escaped = escape_mrkdwn(char)
             if len(cur) + len(escaped) > _EPHEMERAL_MAX:
                 out.append(cur)
                 cur = ""
@@ -428,7 +428,7 @@ class Actions:
                    navigation=None, authorized=None) -> bool:
         if not text and not blocks and not navigation:
             return True
-        from .delivery import call_native  # same single Retry-After resend as cards
+        from .wire import call_native  # same single Retry-After resend as cards
         client = self._client()
         if client is None:
             self._log("followup_failed", error="retry_policy_unknown")

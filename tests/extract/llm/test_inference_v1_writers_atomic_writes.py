@@ -9,7 +9,7 @@ import extract
 import extract_llm as llm
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
-import mcs_queries
+import extraction_predicates
 from extract_testkit import _message
 from inference_v1_writers_testkit import _adoption_witness as _adoption_witness, _intervention_row as _intervention_row, _scheduler_payload as _scheduler_payload, _write_adopted as _write_adopted, _write_intervention_v1 as _write_intervention_v1, add as add, source as source
 
@@ -327,7 +327,7 @@ def test_v1_replacement_preserves_foreign_corrupt_row_and_replaces_null_scope(so
     assert not led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (null_id,)).fetchone()
     assert [null_id] in captured and all(foreign not in ids for ids in captured)
     current = led.db.execute("SELECT a.artifact_id,a.project_id FROM artifacts a JOIN messages m USING(message_id) "
-                             "WHERE a.kind=? " + mcs_queries.current_extract_pred(), (extract.KIND,)).fetchall()
+                             "WHERE a.kind=? " + extraction_predicates.current_extract_pred(), (extract.KIND,)).fetchall()
     assert len(current) == 1 and current[0]['project_id'] == row['project_id']
     if writer == 'llm':
         before = [tuple(r) for r in led.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]

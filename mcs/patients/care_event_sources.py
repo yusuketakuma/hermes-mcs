@@ -5,7 +5,7 @@ import care_event_timeline
 import extract_llm
 import inference_dependency_loss
 import initial_import_state
-from mcs_queries import FACT_KINDS_SQL, current_fact_pred
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
 from mcs_util import html_to_text, loads_dict, valid_hash
 
 _BODY_LIMIT = 20000
@@ -74,6 +74,7 @@ def _canonical_events(db, message, projection_row, cfg):
     import semantic_facts
     import semantic_policy
     import semantic_projection
+    import semantic_projection_provenance
     import semantic_publication
     import semantic_store
 
@@ -122,7 +123,7 @@ def _canonical_events(db, message, projection_row, cfg):
     # verified provider chain or a replayed QC repair, bound Jev audit.
     # rebuild_facts_v2_cached alone also accepts provider-absent legacy
     # documents, so doc-identity alone is not proof of verified producers.
-    provenance = semantic_publication._projection_provenance(
+    provenance = semantic_projection_provenance._projection_provenance(
         db, pid, mid, meta.get("fingerprint"), meta.get("policy_fingerprint"),
         member, raw, content)
     if not isinstance(provenance, dict) or provenance.get("complete") is not True \

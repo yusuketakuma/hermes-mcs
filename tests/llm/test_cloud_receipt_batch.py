@@ -5,8 +5,9 @@ import sqlite3
 import pytest
 
 import cloud_policy
+import cloud_usage_record
 import cloud_usage_accounting
-import ledger_schema
+import ledger_cloud_usage_guard
 from ledger import Ledger
 from test_cloud_policy import _reserve, _result, now
 
@@ -17,7 +18,7 @@ def _receipts(db, count):
     ids = []
     for i in range(count):
         reservation = _reserve(db, unit=f'synthetic-{i}')
-        cloud_policy.record_result(db, reservation, _result(reservation))
+        cloud_usage_record.record_result(db, reservation, _result(reservation))
         ids.append(db.db.execute(
             "SELECT MAX(artifact_id) FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()[0])
     return ids
@@ -32,7 +33,7 @@ def test_batch_preserves_individual_witnesses_and_one_global_scan(tmp_path, now,
         expected = {aid: cloud_policy.reservation_evidence(db.db, aid) for aid in ids}
         if not guard:
             db.db.execute('DROP TRIGGER cloud_usage_guard_delete')
-            assert ledger_schema.cloud_usage_guard_state(db.db) is None
+            assert ledger_cloud_usage_guard.cloud_usage_guard_state(db.db) is None
         statements = []
         before = db.db.total_changes
         db.db.execute('BEGIN')
@@ -45,10 +46,10 @@ def test_batch_preserves_individual_witnesses_and_one_global_scan(tmp_path, now,
             db.db.rollback()
         scans = sum('FROM artifacts WHERE kind IN' in s and 'json_tree(meta)' in s for s in statements)
         member_checks = sum('json_each(meta)' in s and 'reservation_id' in s for s in statements)
-        indexed = sum('INDEXED BY ' + ledger_schema.CLOUD_USAGE_INDEX in s for s in statements)
+        indexed = sum('INDEXED BY ' + ledger_cloud_usage_guard.CLOUD_USAGE_INDEX in s for s in statements)
         if guard:
             # one indexed lookup per accounting kind replaces the global validation scan
-            assert (scans, member_checks, indexed) == (0, 0, len(ledger_schema.CLOUD_USAGE_KINDS))
+            assert (scans, member_checks, indexed) == (0, 0, len(ledger_cloud_usage_guard.CLOUD_USAGE_KINDS))
         else:
             assert (scans, member_checks, indexed) == (1, 1, 0)
 

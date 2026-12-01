@@ -9,11 +9,13 @@ import extract_llm_selection
 import extract_llm_store
 import semantic_due_selection
 import semantic_job_processor
+import semantic_job_run
 import json
 import time
 import pytest
 import anthropic_client
 import cloud_policy
+import cloud_usage_record
 import extract_llm
 import cloud_inference
 import semantic_drain
@@ -64,7 +66,8 @@ def cloud(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_inference, 'load_config', lambda *a: cfg)
     monkeypatch.setattr(semantic_drain, "load_config", lambda *a: cfg)
     monkeypatch.setattr(semantic_due_selection, 'load_config', semantic_drain.load_config)
-    monkeypatch.setattr(semantic_job_processor, 'load_config', semantic_drain.load_config)
+    for _module in (semantic_job_processor, semantic_job_run):
+        monkeypatch.setattr(_module, 'load_config', semantic_drain.load_config)
     monkeypatch.setattr(cloud_policy, "api_key", lambda *a: "synthetic-key")
     monkeypatch.setattr(writer_lock, "updater_state", lambda: (False, 1))
     calls = []
@@ -102,7 +105,7 @@ def summary_receipt(ledger, owner, prompt, *, failed=False):
     body = {"model": anthropic_client.MODEL, "max_tokens": 100, "system": "synthetic system",
             "messages": [{"role": "user", "content": prompt}]}
     reservation = reserve(body, 2)
-    cloud_policy.record_result(ledger, reservation, {
+    cloud_usage_record.record_result(ledger, reservation, {
         "model": anthropic_client.MODEL, "request_fp": reservation["request_fp"],
         "usage": None if failed else {"input_tokens": 10, "output_tokens": 2},
         "http_class": "transport" if failed else "http_200",

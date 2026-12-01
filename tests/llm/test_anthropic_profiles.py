@@ -9,6 +9,9 @@ import pytest
 import anthropic_client as a
 import cloud_inference
 import cloud_policy as c
+import cloud_profile_contract
+import cloud_usage_record
+import cloud_usage_tally
 import cloud_usage_accounting as accounting
 import provider_settings
 import openai_client
@@ -17,7 +20,7 @@ from test_anthropic_runtime import routed as routed
 __all__ = ["routed"]
 # Captured at import: the routed fixture replaces both with stubs.
 _REAL_RESERVE = c.usage_reserver
-_REAL_RESULT = c.record_result
+_REAL_RESULT = cloud_usage_record.record_result
 
 
 def _cfg(**kw):
@@ -112,7 +115,7 @@ def test_profile_contracts_are_finite_per_provider(provider, model, effort, prof
 def test_anthropic_without_profiles_resolves_the_original_contract(route, purpose, model, effort, profile, limit):
     """An unset profiles block resolves the purpose defaults, including the
     purpose's output limit instead of leaving max_tokens unset."""
-    selection, errors = c.resolve_profile(_cfg(), route=route, purpose=purpose)
+    selection, errors = cloud_profile_contract.resolve_profile(_cfg(), route=route, purpose=purpose)
     assert not errors
     assert (selection["model"], selection["effort"], selection["profile"], selection["max_tokens"]) \
         == (model, effort, profile, limit)
@@ -130,7 +133,7 @@ def test_anthropic_without_profiles_resolves_the_original_contract(route, purpos
     ("semantic_backlog", "quality_repair", a.SONNET_MODEL, "high", 32768),
 ])
 def test_opted_in_anthropic_profiles_follow_the_owner_defaults(route, purpose, model, effort, limit):
-    selection, errors = c.resolve_profile(_cfg(provider_profiles={"anthropic": {}}), route=route, purpose=purpose)
+    selection, errors = cloud_profile_contract.resolve_profile(_cfg(provider_profiles={"anthropic": {}}), route=route, purpose=purpose)
     assert not errors
     assert (selection["model"], selection["effort"], selection["max_tokens"]) == (model, effort, limit)
     contract = cloud_inference.cloud_provider_contract(selection=selection)
@@ -139,7 +142,7 @@ def test_opted_in_anthropic_profiles_follow_the_owner_defaults(route, purpose, m
 
 def test_invalid_or_conflicting_profiles_fail_closed():
     bad = _cfg(provider_profiles={"anthropic": {"backlog": "sonnet-unknown"}})
-    assert c.resolve_profile(bad, route="reextract", purpose="backlog")[0] is None
+    assert cloud_profile_contract.resolve_profile(bad, route="reextract", purpose="backlog")[0] is None
     assert "config: cloud_llm_profiles_invalid" in c.cloud_config(bad, key_present=True)[1]
     conflict = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "openai",
                               "profiles": {"backlog": "luna-medium"},
@@ -168,7 +171,7 @@ def test_a_unit_settles_a_200_refusal_with_its_usage_and_sends_nothing_more(rout
     sent = []
     monkeypatch.setattr(a.time, "sleep", lambda _: None)
     monkeypatch.setattr(c, "usage_reserver", _REAL_RESERVE)
-    monkeypatch.setattr(c, "record_result", _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, "record_result", _REAL_RESULT)
 
     def post(body, timeout):
         sent.append(body["model"])
@@ -190,7 +193,7 @@ def test_a_unit_settles_a_200_refusal_with_its_usage_and_sends_nothing_more(rout
     assert meta["usage"]["input_tokens"] == 10 and meta["usage"]["output_tokens"] == 5
     assert meta["error_kind"] == "contract_error" and meta["http_class"] == "http_200"
     assert "answer_text_sha256_v1" not in meta                 # never adopted as an answer
-    report = c.usage_report(led)
+    report = cloud_usage_tally.usage_report(led)
     assert report["daily_requests"] == 1 and report["unresolved_requests"] == 0
 
 

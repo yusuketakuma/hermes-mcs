@@ -16,6 +16,7 @@ import semantic_loops as loops
 import semantic_projection as projection
 import semantic_publication as v4
 from semantic_testkit import _cfg, _ledger, _message, _patient
+import semantic_request_following
 
 TEXT = "架空担当Aから薬剤師へ、必要な場合に架空資料Xを明日までに確認してください。"
 DETAILS = {"request_to": "薬剤師", "request_from": "架空担当A",
@@ -182,7 +183,7 @@ def test_actual_synthetic_extraction_cache_replay_and_durable_staging(runtime):
         source_fingerprint=bundle["source_fingerprint"])
     assert len(calls) == 1  # cache consumed, no second inference dispatch
     assert cached["doc"] == result["doc"]
-    candidate = v4.stage_request_following(
+    candidate = semantic_request_following.stage_request_following(
         db, bundle, cached["doc"], policy="fixture-policy")
     request = next(r for r in candidate["projection"]["requests"]
                    if r["action"] == "架空資料Xを確認")
@@ -197,7 +198,7 @@ def test_actual_synthetic_extraction_cache_replay_and_durable_staging(runtime):
 
 def test_staging_is_callable_durable_idempotent_and_not_a_promotion(runtime):
     db, bundle, _, _, doc = runtime
-    candidate = v4.stage_request_following(db, bundle, _with_details(doc), policy="fixture-policy")
+    candidate = semantic_request_following.stage_request_following(db, bundle, _with_details(doc), policy="fixture-policy")
     assert candidate["projection"]["requests"][0]["to"] == "薬剤師"
     assert candidate["source"]["revision"] == bundle["members"][0]["revision"]
     assert candidate["source_doc_hash"] == semantic_facts.doc_hash(_with_details(doc))
@@ -205,7 +206,7 @@ def test_staging_is_callable_durable_idempotent_and_not_a_promotion(runtime):
     assert candidate["promotion_ready"] is False
     assert "human_200_g6" in candidate["required_promotion_gates"]
     assert "calibration" in candidate["required_promotion_gates"]
-    again = v4.stage_request_following(db, bundle, _with_details(doc), policy="fixture-policy")
+    again = semantic_request_following.stage_request_following(db, bundle, _with_details(doc), policy="fixture-policy")
     assert again == candidate
     rows = db.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (v4.KIND_V4_STAGE,)).fetchall()
     assert len(rows) == 1
@@ -240,7 +241,7 @@ def test_staging_refuses_forged_lineage_or_quote_before_any_write(runtime, damag
     else:
         policy = ""
     with pytest.raises(facts.ContractError, match="request_following_"):
-        v4.stage_request_following(db, bundle, doc, policy=policy)
+        semantic_request_following.stage_request_following(db, bundle, doc, policy=policy)
     assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind=?",
                          (v4.KIND_V4_STAGE,)).fetchone()[0] == 0
 
@@ -250,7 +251,7 @@ def test_staging_holds_old_thread_generation_after_edit_or_reply(runtime):
     db.save_messages([_message(2, parent=1, body="承知しました。まだ実施していません。")],
                      project_id=1)
     with pytest.raises(facts.ContractError, match="request_following_source_stale"):
-        v4.stage_request_following(db, bundle, _with_details(doc), policy="fixture-policy")
+        semantic_request_following.stage_request_following(db, bundle, _with_details(doc), policy="fixture-policy")
     assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind=?",
                          (v4.KIND_V4_STAGE,)).fetchone()[0] == 0
 
@@ -267,7 +268,7 @@ def test_default_loop_inputs_do_not_change_stored_identity_or_merge_reply(runtim
                               None, scfg, None) == (0, True)
     row = db.db.execute("SELECT content FROM artifacts WHERE kind='loop_candidate'").fetchone()
     original = json.loads(row[0])
-    v4.stage_request_following(db, bundle, new, policy=semantic_policy.policy_fingerprint(scfg))
+    semantic_request_following.stage_request_following(db, bundle, new, policy=semantic_policy.policy_fingerprint(scfg))
     assert json.loads(db.db.execute(
         "SELECT content FROM artifacts WHERE kind='loop_candidate'").fetchone()[0]) == original
     assert original["state"] == "PROPOSED" and original["assignee_text"] is None
@@ -281,7 +282,7 @@ def test_workflow_or_request_classification_does_not_synthesize_reply_or_close_l
     doc = _with_details(doc)
     doc["facts"][0]["workflow_status"] = workflow
     doc["facts"][0]["request_kind"] = "question"
-    candidate = v4.stage_request_following(db, bundle, doc, policy="fixture-policy")
+    candidate = semantic_request_following.stage_request_following(db, bundle, doc, policy="fixture-policy")
     assert candidate["projection"]["requests"][0]["kind"] == "question"
     assert candidate["projection"]["requests"][0]["unverified"] is True
     assert "reply" not in candidate["projection"]

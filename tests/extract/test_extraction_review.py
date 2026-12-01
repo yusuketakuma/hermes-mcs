@@ -11,6 +11,7 @@ import time
 import pytest
 
 import extract
+import rules_message
 import extract_bench
 import extract_llm
 from inference_dependency_loss import source_binding
@@ -190,7 +191,7 @@ def test_lease_covers_whole_batch_budget(db, monkeypatch):
 
 
 def test_missing_post_date_does_not_fabricate_regimen_year():
-    out = extract.extract_message("内服薬 9/1-9/14", "不明")
+    out = rules_message.extract_message("内服薬 9/1-9/14", "不明")
     assert all(not p.get("start") and not p.get("end")
                for p in out.get("med_periods", []))
 
@@ -209,7 +210,7 @@ def test_failed_benchmark_counts_safety_attribute_misses():
     ("内服薬2025/9/1-9/14", "2026-09-23", "2025-09-01", "2025-09-14"),
 ])
 def test_regimen_keeps_explicit_year_and_recent_wrapped_period(body, posted, start, end):
-    period = extract.extract_message(body, posted)["med_periods"][0]
+    period = rules_message.extract_message(body, posted)["med_periods"][0]
     assert (period["start"], period["end"]) == (start, end)
 
 
@@ -287,7 +288,7 @@ def test_chunk_merge_preserves_restart_and_separate_subjects():
      {'visit_date': '2026-12-28', 'next_planned': '2027-01-03'}),
 ])
 def test_visit_dates_require_a_valid_year_anchor(body, posted, expected):
-    result = extract.extract_message(body, posted)
+    result = rules_message.extract_message(body, posted)
     assert {key: result[key] for key in ('visit_date', 'next_planned')
             if key in result} == expected
 
@@ -371,7 +372,7 @@ def test_date_rule_revision_replaces_fabricated_year(db):
     ('至急対応が必要です', True),
 ])
 def test_urgency_requires_current_affirmative_evidence(body, high):
-    assert (extract.extract_message(body, '2026-10-04').get('urgency')
+    assert (rules_message.extract_message(body, '2026-10-04').get('urgency')
             == 'high') is high
 
 
@@ -504,7 +505,7 @@ def test_rule_revision_cut_by_deadline_keeps_old_artifact(db, monkeypatch):
     # The deadline passes once the first message is extracted, however many
     # times the pass reads the clock before and after it.
     now = [0]
-    real_extract = extract.extract_message
+    real_extract = rules_message.extract_message
 
     def extract_then_expire(*args, **kwargs):
         out = real_extract(*args, **kwargs)
@@ -555,7 +556,7 @@ def test_ambiguous_batch_index_retries_only_its_message(db, monkeypatch, workers
     ('不整脈は20回程度', 'hr'),
 ])
 def test_v1_vitals_reject_flow_units_and_findings(body, key):
-    vit = extract.extract_message(body, '2026-09-20T10:00:00+09:00') \
+    vit = rules_message.extract_message(body, '2026-09-20T10:00:00+09:00') \
         .get('vitals') or {}
     assert key not in vit
 
@@ -567,7 +568,7 @@ def test_v1_vitals_reject_flow_units_and_findings(body, key):
     ('脈 88', {'hr': 88}),
 ])
 def test_v1_vitals_keep_labelled_readings(body, expected):
-    assert extract.extract_message(
+    assert rules_message.extract_message(
         body, '2026-09-20T10:00:00+09:00')['vitals'] == expected
 
 
@@ -624,7 +625,7 @@ def test_rollup_vitals_do_not_fall_back_to_v1_over_llm_row(db):
      {'visit_date': '2026-09-18', 'next_planned': '2026-10-05'}),
 ])
 def test_planned_visit_is_not_a_past_visit_date(body, expected):
-    result = extract.extract_message(body, '2026-09-20T10:00:00+09:00')
+    result = rules_message.extract_message(body, '2026-09-20T10:00:00+09:00')
     assert {key: result[key] for key in ('visit_date', 'next_planned')
             if key in result} == expected
 
@@ -632,7 +633,7 @@ def test_planned_visit_is_not_a_past_visit_date(body, expected):
 def test_rule_pass_commits_in_chunks_and_resumes(db, monkeypatch):
     monkeypatch.setattr(extract, "_CHUNK", 3)
     db.save_messages([_message(mid=i, body=f"合成本文{i}") for i in range(1, 8)])
-    real, calls = extract.extract_message, []
+    real, calls = rules_message.extract_message, []
 
     def fail_on_fifth(body, posted):
         calls.append(body)

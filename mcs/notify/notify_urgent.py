@@ -13,6 +13,7 @@ import signal_evidence_queries
 import self_identity
 import notify_spool
 import notify_render
+from notify_values import valid_epoch
 from mcs_queries import (FACT_KINDS_SQL, JST, current_extract_pred,
                          current_fact_pred, json_or_null)
 from mcs_util import positive
@@ -77,10 +78,6 @@ def settings(cfg) -> _Settings | None:
             "repeat_min": numbers["repeat_min"],
             "room_cooldown_min": numbers["room_cooldown_min"],
             "max_repeats": integers["max_repeats"], "max_per_day": integers["max_per_day"]}
-
-
-def _time(value):
-    return type(value) in (int, float) and math.isfinite(value) and 0 < value < 253402214400
 
 
 def _current(db: sqlite3.Connection, mid: int) -> sqlite3.Row | None:
@@ -302,9 +299,9 @@ def _eligible(
     qc = clinical_urgency.urgency_qc_disagreement(ledger.db, mid)
     if qc and qc.get("jev") in ("routine", "unclear"):
         return None, "qc_overridden"
-    if not valid_hash(row["content_hash"]) or not _time(row["posted_at_ts"]):
+    if not valid_hash(row["content_hash"]) or not valid_epoch(row["posted_at_ts"]):
         return None, "source_identity_unknown"
-    if not _time(row["created_at"]) or row["created_at"] > now:
+    if not valid_epoch(row["created_at"]) or row["created_at"] > now:
         return None, "observation_time_unknown"
     base, initial = _base(ledger.db, row, now)
     if base is None:

@@ -531,7 +531,7 @@ def test_moved_source_contract_reopens_hold_without_losing_protected_assertions(
     ("semantic_render", "render_notice"),
     ("extract_schema", "SCHEMA"),
     ("extract_schema", "MEDICATION_TOKEN"),
-    ("extract_validation", "Validator"),
+    ("extract_field_validator", "Validator"),
     ("extract_quality", "quality_improves"),
     ("extract_quality", "completeness_resolved"),
     ("semantic_policy", "SCHED_KIND"),

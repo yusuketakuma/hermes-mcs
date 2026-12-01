@@ -5,6 +5,7 @@ import json
 import pytest
 
 import extract
+import rules_message
 import extract_validation as validation
 from extract_testkit import _hash, _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -16,7 +17,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
     "患者本人が本日循環器内科の外来に行きました。",
 ])
 def test_explicit_patient_outpatient_arrival_is_only_a_candidate_in_both_paths(body):
-    rule = extract.extract_message(body, "2026-10-26T10:00:00+09:00")
+    rule = rules_message.extract_message(body, "2026-10-26T10:00:00+09:00")
     llm = validation.validate({"events": ["exam"]}, body)
     for result in (rule, llm):
         assert result.get("events", []) == []
@@ -31,7 +32,7 @@ def test_explicit_patient_outpatient_arrival_is_only_a_candidate_in_both_paths(b
 @pytest.mark.parametrize("when", ["昨日", "先日"])
 def test_explicit_past_outpatient_report_is_not_projected_as_current(when):
     body = f"本人が{when}内科の外来に行ってきました。"
-    for result in (extract.extract_message(body, "2026-10-26T10:00:00+09:00"),
+    for result in (rules_message.extract_message(body, "2026-10-26T10:00:00+09:00"),
                    validation.validate({"events": ["exam"]}, body)):
         assert "exam" not in result.get("events", [])
         record, = result["event_records"]
@@ -72,7 +73,7 @@ def test_ambiguous_outpatient_or_visit_is_never_confirmed_as_patient_event(body)
         assert all(record.get("unverified") or record["subject"] != "patient"
                    or record["status"] != "current" or record["negated"] is not False
                    for record in result["event_records"])
-    rule = extract.extract_message(body, "2026-10-26T10:00:00+09:00")
+    rule = rules_message.extract_message(body, "2026-10-26T10:00:00+09:00")
     assert not ({"exam", "visit"} & set(rule.get("events", [])))
 
 
@@ -155,7 +156,7 @@ def test_canonical_outpatient_statement_cannot_borrow_an_unrelated_exam_cue():
 
 def test_explicit_examination_is_still_a_confirmed_patient_event():
     body = "本人が本日内科で診察を受けました。"
-    for result in (extract.extract_message(body, "2026-10-26T10:00:00+09:00"),
+    for result in (rules_message.extract_message(body, "2026-10-26T10:00:00+09:00"),
                    validation.validate({"events": ["exam"]}, body)):
         assert result["events"] == ["exam"]
         record, = result["event_records"]

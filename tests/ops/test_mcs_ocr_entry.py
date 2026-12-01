@@ -376,14 +376,14 @@ def _real_local_drain(tmp_path, monkeypatch, *, timeout_seconds=120):
 
 
 def test_admission_cause_survives_recheck_without_hitting_later_gates(tmp_path, monkeypatch):
-    import cloud_backlog
+    import cloud_backlog_pool
     import extract_llm
     ledger, cfg, token = _real_local_drain(tmp_path, monkeypatch)
     disk = iter([0, 1000])
     monkeypatch.setattr(attachment_inference, "_recover_paid_results", lambda *a, **kw: True)
     monkeypatch.setattr(extract_llm, "disk_floor_mb", lambda: 100)
     monkeypatch.setattr(extract_llm, "disk_free_mb", lambda db: next(disk))
-    monkeypatch.setattr(cloud_backlog, "memory_headroom",
+    monkeypatch.setattr(cloud_backlog_pool, "memory_headroom",
                         lambda: pytest.fail("memory gate must not be probed after disk deferral"))
     try:
         result = mcs_ocr._drain(ledger, cfg, token, mcs_ocr.time.monotonic() + 900, live_config=False)
@@ -402,13 +402,13 @@ def test_admission_cause_survives_recheck_without_hitting_later_gates(tmp_path, 
 ])
 def test_real_run_pending_reports_the_exact_stopping_admission_gate(
         tmp_path, monkeypatch, free, headroom, code):
-    import cloud_backlog
+    import cloud_backlog_pool
     import extract_llm
     ledger, cfg, token = _real_local_drain(tmp_path, monkeypatch)
     monkeypatch.setattr(attachment_inference, "_recover_paid_results", lambda *a, **kw: True)
     monkeypatch.setattr(extract_llm, "disk_floor_mb", lambda: 100.0)
     monkeypatch.setattr(extract_llm, "disk_free_mb", lambda db: free)
-    monkeypatch.setattr(cloud_backlog, "memory_headroom", lambda: headroom)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_headroom", lambda: headroom)
     try:
         result = mcs_ocr._drain(ledger, cfg, token, mcs_ocr.time.monotonic() + 900, live_config=False)
     finally:
@@ -418,13 +418,13 @@ def test_real_run_pending_reports_the_exact_stopping_admission_gate(
 
 
 def test_held_inference_lock_is_reported_once_without_diagnostic_reprobe(tmp_path, monkeypatch):
-    import cloud_backlog
+    import cloud_backlog_pool
     import extract_llm
     ledger, cfg, token = _real_local_drain(tmp_path, monkeypatch)
     monkeypatch.setattr(attachment_inference, "_recover_paid_results", lambda *a, **kw: True)
     monkeypatch.setattr(extract_llm, "disk_floor_mb", lambda: 100.0)
     monkeypatch.setattr(extract_llm, "disk_free_mb", lambda db: 1000.0)
-    monkeypatch.setattr(cloud_backlog, "memory_headroom", lambda: 1 << 30)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_headroom", lambda: 1 << 30)
     path = str(tmp_path / "attachment_inference_local.lock")
     real_acquire = mcs_ocr.writer_lock.acquire_run_lock
     held = real_acquire(path)
@@ -448,7 +448,7 @@ def test_held_inference_lock_is_reported_once_without_diagnostic_reprobe(tmp_pat
 
 def test_pending_paid_journal_lock_miss_preserves_flag_without_masking_disk_low(tmp_path, monkeypatch):
     import attachment_paid_results as journal
-    import cloud_backlog
+    import cloud_backlog_pool
     import extract_llm
     ledger, cfg, token = _real_local_drain(tmp_path, monkeypatch)
     pending_dir = tmp_path / "attachment_paid_results"
@@ -464,7 +464,7 @@ def test_pending_paid_journal_lock_miss_preserves_flag_without_masking_disk_low(
                         lambda path, **kw: real_wait(path, **{**kw, "wait_s": 0.0}))
     monkeypatch.setattr(extract_llm, "disk_floor_mb", lambda: 100.0)
     monkeypatch.setattr(extract_llm, "disk_free_mb", lambda db: 0.0)
-    monkeypatch.setattr(cloud_backlog, "memory_headroom", lambda: 1 << 30)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_headroom", lambda: 1 << 30)
     try:
         result = mcs_ocr._drain(ledger, cfg, token, mcs_ocr.time.monotonic() + 900, live_config=False)
     finally:
@@ -479,13 +479,13 @@ def test_pending_paid_journal_lock_miss_preserves_flag_without_masking_disk_low(
 @pytest.mark.parametrize("timeout_seconds", [120, 600])
 def test_separate_ocr_lock_refusal_never_overwrites_local_deferral_cause(
         tmp_path, monkeypatch, timeout_seconds):
-    import cloud_backlog
+    import cloud_backlog_pool
     import extract_llm
     ledger, cfg, token = _real_local_drain(tmp_path, monkeypatch, timeout_seconds=timeout_seconds)
     monkeypatch.setattr(attachment_inference, "_recover_paid_results", lambda *a, **kw: True)
     monkeypatch.setattr(extract_llm, "disk_floor_mb", lambda: 100.0)
     monkeypatch.setattr(extract_llm, "disk_free_mb", lambda db: 0.0)
-    monkeypatch.setattr(cloud_backlog, "memory_headroom", lambda: 1 << 30)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_headroom", lambda: 1 << 30)
 
     def ocr(*args, **kwargs):
         assert mcs_ocr.writer_lock.wait_run_lock(
@@ -525,7 +525,7 @@ def test_unproven_writer_or_transaction_deferral_stays_unclassified(tmp_path, mo
 def _defer_drain(monkeypatch, tmp_path, local):
     """Run one drain whose local stage is ``local`` against a real sqlite ledger."""
     import sqlite3
-    import cloud_backlog
+    import cloud_backlog_pool
     import extract_llm
     database = tmp_path / "synthetic.db"
     database.touch()
@@ -540,7 +540,7 @@ def _defer_drain(monkeypatch, tmp_path, local):
     monkeypatch.setattr(attachment_inference, "run_pending", local)
     monkeypatch.setattr(extract_llm, "disk_free_mb", lambda db: 10_000.0)
     monkeypatch.setattr(extract_llm, "disk_floor_mb", lambda: 100.0)
-    monkeypatch.setattr(cloud_backlog, "memory_headroom", lambda: 1 << 30)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_headroom", lambda: 1 << 30)
     cfg = {"attachment_ocr": {"enabled": True, "timeout_seconds": 120}}
     try:
         return mcs_ocr._drain(ledger, cfg, (False, 1), mcs_ocr.time.monotonic() + 600,

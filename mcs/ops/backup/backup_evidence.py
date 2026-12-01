@@ -23,7 +23,7 @@ import time
 from typing import TypedDict
 
 from ledger import SCHEMA_VERSION, valid_mcs_db
-from ledger_schema import static_contract_ok
+from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
 from mcs_queries import REPLY_GAP
 from stats_math import finite_number

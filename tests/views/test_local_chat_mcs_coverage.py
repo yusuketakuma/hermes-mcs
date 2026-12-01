@@ -374,10 +374,10 @@ def test_context_carries_status_karte_summary_and_allergies_first(snapshot, monk
     present = chat.response(snapshot, {1, 2}, "context", "project=2")["karte_summary"]
     assert present["state"] == "present" and present["comment"] == SUMMARY      # whole, not the 80-char line
     assert present["updater_profession"] == "看護師" and present["updated_at"].startswith("2026-11-01")
-    import notify_views
+    import notify_patient_summary
     view = mcs_view.View(snapshot)
     try:
-        assert notify_views.karte_summary_status(view.db, 4)["state"] == "not_fetched"
+        assert notify_patient_summary.karte_summary_status(view.db, 4)["state"] == "not_fetched"
     finally:
         view.close()
     sections = [{"category": c, "items": []} for c in ("demographics", "diagnoses", "history", "course", "allergies")]
@@ -608,11 +608,12 @@ def test_only_a_query_without_search_words_is_an_empty_search(snapshot, monkeypa
 def test_source_search_returns_each_range_s_unsearched_counts(snapshot, monkeypatch):
     import mcs_util
     import notify_views
+    import notify_task_views
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
     # no settings: OCR is off, attachments are not examined, so the OCR count is null, never 0
     assert chat.response(snapshot, {2}, "sources", "project=2&q=合成")["skipped"] == {
         "ocr_pending": None, "body_unavailable": 0, "unclassified": 0}
-    real = notify_views.patient_search_view
+    real = notify_task_views.patient_search_view
     monkeypatch.setattr(notify_views, "patient_search_view", lambda *a, **k: {
         **real(*a, **k), "skipped": {"ocr_pending": 2, "body_unavailable": 1, "unclassified": 0, "other": 9}})
     data = chat.response(snapshot, {2}, "sources", "project=2&q=合成")
@@ -786,7 +787,7 @@ def test_rollup_reads_registered_data_without_the_unfetched_items(tmp_path, monk
     # The rollup freshness signature hashes registered_data's default output: listing unfetched items for a
     # reader must not change it, or every such patient's rollup would read as stale.
     import registered_data as shared
-    import rollup
+    import rollup_source_signature
     path = tmp_path / "ledger.db"
     store = ledger.Ledger(str(path))
     a, b = {"id": 11, "name": "合成検査A"}, {"id": 12, "name": "合成検査B"}
@@ -808,23 +809,23 @@ def test_rollup_reads_registered_data_without_the_unfetched_items(tmp_path, monk
         real = shared.registered_data
         monkeypatch.setattr(shared, "registered_data", lambda *args, **kwargs: calls.append(kwargs) or real(
             *args, **kwargs))
-        first = rollup._message_source_signature_snapshot(store.db, 1, NOW)
+        first = rollup_source_signature._message_source_signature_snapshot(store.db, 1, NOW)
         assert calls == [{}]                         # the signature reads the stored targets only
         monkeypatch.setattr(shared, "registered_data", lambda *args, **kwargs: base)
-        assert rollup._message_source_signature_snapshot(store.db, 1, NOW) == first
+        assert rollup_source_signature._message_source_signature_snapshot(store.db, 1, NOW) == first
     finally:
         store.close()
 
 
 def test_source_search_with_unreadable_settings_says_ocr_is_unknown(snapshot, monkeypatch, tmp_path):
     import mcs_util
-    import notify_views
+    import notify_task_views
     path = tmp_path / "config.json"
     path.write_text("{", encoding="utf-8")
     real = mcs_util.config_read_state
     monkeypatch.setattr(mcs_util, "config_read_state", lambda: real(str(path)))
     data = chat.response(snapshot, {2}, "sources", "project=2&q=合成記録")
     assert data["state"] == "searched" and {item["message_id"] for item in data["items"]} == {30, 31}
-    assert notify_views.OCR_SEARCH_SETTINGS_UNREADABLE in data["notes"]
+    assert notify_task_views.OCR_SEARCH_SETTINGS_UNREADABLE in data["notes"]
     assert not any("設定で無効" in note for note in data["notes"])
     assert data["skipped"]["ocr_pending"] is None     # not examined, never an observed 0

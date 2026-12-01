@@ -8,6 +8,8 @@ import pytest
 import cloud_inference
 import extract_llm
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_record
 from anthropic_client import AnthropicError
 from test_anthropic_runtime import routed as routed
 from cloud_selection_progress_testkit import _cloud_pass as _cloud_pass, _select as _select, \
@@ -27,7 +29,7 @@ def _refuse(monkeypatch, refused, refusal):
     def guard(ledger, cfg, body, **kwargs):
         if kwargs.get("message_id") in refused:
             seen.append(kwargs["message_id"])
-            raise cloud_policy._classified(AnthropicError("budget_exceeded", "cloud_unit_unresolved"), refusal)
+            raise cloud_request_guard._classified(AnthropicError("budget_exceeded", "cloud_unit_unresolved"), refusal)
         return real(ledger, cfg, body, **kwargs)
     monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
     return seen
@@ -151,7 +153,7 @@ def test_replacement_needs_a_verified_refusal_and_no_work_in_the_whole_unit(unit
     ("result_missing", False), ("disposition", False), ("receipt_inconsistent", False),
 ])
 def test_only_the_guard_repeat_branch_marks_a_verified_repeat(refusal, verified):
-    error = cloud_policy._classified(AnthropicError("budget_exceeded", "cloud_unit_unresolved"), refusal)
+    error = cloud_request_guard._classified(AnthropicError("budget_exceeded", "cloud_unit_unresolved"), refusal)
     assert (error.kind, error.detail) == ("budget_exceeded", "cloud_unit_unresolved")
     assert error.verified_repeat is verified
     assert getattr(AnthropicError("budget_exceeded", "cloud_unit_unresolved"), "verified_repeat", False) is False
@@ -200,7 +202,7 @@ def _refuse_on_call(monkeypatch, message_id, refused_calls, refusal="repeat_succ
         if kwargs.get("message_id") == message_id:
             count["n"] += 1
             if count["n"] in refused_calls:
-                raise cloud_policy._classified(AnthropicError("budget_exceeded", "cloud_unit_unresolved"), refusal)
+                raise cloud_request_guard._classified(AnthropicError("budget_exceeded", "cloud_unit_unresolved"), refusal)
         return real(ledger, cfg, body, **kwargs)
     monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
     return count
@@ -279,7 +281,7 @@ def test_a_recovered_paid_answer_followed_by_a_refusal_never_frees_the_slot(rout
             return ({"reservation": {"reservation_id": "e" * 32}},
                     {"status": 200, "text": "", "finish_reason": "length"})
         return None
-    monkeypatch.setattr(cloud_policy, "recover_response", recover)
+    monkeypatch.setattr(cloud_usage_record, "recover_response", recover)
     _refuse_on_call(monkeypatch, head, set(range(1, 50)))
     report = _split_pass(led)
     assert recovered and report["refilled"] == 0
@@ -431,7 +433,7 @@ def test_a_recovered_answer_then_a_refused_quality_repair_never_frees_the_slot(c
             return ({"reservation": {"reservation_id": "e" * 32}},
                     {"status": 200, "text": '{"summary":"synthetic-recovered"}', "finish_reason": "stop"})
         return None
-    monkeypatch.setattr(cloud_policy, "recover_response", recover)
+    monkeypatch.setattr(cloud_usage_record, "recover_response", recover)
     monkeypatch.setattr(worker.extract_quality, "completeness_issues", lambda *_args: ["synthetic-missing"])
     monkeypatch.setattr(worker.extract_quality, "is_thin", lambda *_args: False)
     seen = _refuse(monkeypatch, {head}, "repeat_success")

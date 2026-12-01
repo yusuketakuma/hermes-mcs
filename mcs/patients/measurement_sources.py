@@ -7,6 +7,9 @@ import re
 import sqlite3
 
 import clinical_values
+import clinical_dates
+import clinical_labs
+import clinical_medication_text
 import extract_llm
 import inference_dependency_loss
 import initial_import_state
@@ -168,7 +171,7 @@ def _adjacent_measurement_retraction(body, span, *, target=None):
     label = r"(?:体温|脈拍|呼吸数|血圧|血糖|SpO2|酸素飽和度|酸素飽和)"
     target_class = clinical_values._VITAL_CLASS.get(target)
     if target_class is None and isinstance(target, str):
-        analyte = clinical_values.lab_analyte(target)
+        analyte = clinical_labs.lab_analyte(target)
         if analyte is not None:
             target_class = "bs" if analyte == "blood_glucose" else "lab_other"
     if _instrument_failure(sentence, target_class):
@@ -266,7 +269,7 @@ def _labs(message, doc, ref, patient_name, verified):
             continue
         span = locate_quote_span(body, quote) if isinstance(quote, str) else None
         actual = body[slice(*span)] if span else None
-        candidate = clinical_values.lab_candidate(name, item.get("value", ""), item.get("unit"), actual,
+        candidate = clinical_labs.lab_candidate(name, item.get("value", ""), item.get("unit"), actual,
                     unverified=item_unverified(item), subject=item.get("subject"), status=item.get("status"),
                     measured_on=item.get("measured_on"), condition=item.get("condition"),
                     patient_name=patient_name, source_body=body)
@@ -291,10 +294,10 @@ def _labs(message, doc, ref, patient_name, verified):
                          and context and not _UNCERTAIN.search(context) and not ambiguous_patient_context(body, anchor)
                          and not _correction_candidate(context)
                          and not _adjacent_measurement_retraction(body, span, target=name) and condition_ok)
-        observed = clinical_values.measurement_day(actual) if planned else None
+        observed = clinical_dates.measurement_day(actual) if planned else None
         measured_on = (observed[1].isoformat() if observed and observed[0] == "ymd" else
                        candidate["measured_on"])
-        key = clinical_values.lab_analyte(name) or clinical_values.fold_surface(name)
+        key = clinical_labs.lab_analyte(name) or clinical_medication_text.fold_surface(name)
         out.append(_source_record(message, ref, "lab", key, item.get("value"), item.get("unit"), quote, span,
                    name=name, measured_on=measured_on, condition=condition if source_ok else None,
                    status=period, subject=subject,
@@ -322,7 +325,7 @@ def _vitals(message, doc, ref, verified):
             span = (left, right.end() if right else len(body))
             quote = body[slice(*span)]
             subject, period = source_axes(body, *match.span())
-            date_value = clinical_values.measurement_day(quote)
+            date_value = clinical_dates.measurement_day(quote)
             measured = date_value[1].isoformat() if date_value and date_value[0] == "ymd" else None
             suffix = _UNIT.match(body[match.end():].lstrip())
             unit = suffix[0] if suffix else None

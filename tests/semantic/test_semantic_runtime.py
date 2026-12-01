@@ -15,6 +15,7 @@ import semantic
 import semantic_jev as jev
 import semantic_runtime as runtime
 from semantic_testkit import _cfg, _llm, _message, _seeded, _FakeJev, _seeded_two
+import semantic_circuit
 
 
 def _job(tmp_path):
@@ -443,18 +444,18 @@ def test_jev_explicit_budget_never_exceeds_the_user_hard_cap():
 def test_cloud_circuit_read_write_is_one_immediate_transaction(tmp_path, monkeypatch):
     db = Ledger(str(tmp_path / "circuit.db"))
     observed = []
-    original = runtime._circuit_state
+    original = semantic_circuit._circuit_state
 
     def read(*args, **kwargs):
         assert db.db.in_transaction
         observed.append("read")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(runtime, "_circuit_state", read)
+    monkeypatch.setattr(semantic_circuit, "_circuit_state", read)
     monkeypatch.setattr(db, "artifact_add", lambda *a, **k: pytest.fail("must not commit through artifact_add"))
     statements = []
     db.db.set_trace_callback(statements.append)
-    runtime.record_circuit_result(db, jev.JevError("transport", retryable=True), kind="cloud_circuit")
+    semantic_circuit.record_circuit_result(db, jev.JevError("transport", retryable=True), kind="cloud_circuit")
     assert observed == ["read"] and not db.db.in_transaction
     assert statements[0] == "BEGIN IMMEDIATE" and statements[-1] == "COMMIT"
     db.close()
@@ -465,7 +466,7 @@ def test_cloud_circuit_rejects_borrowed_transaction_without_committing(tmp_path)
     db.db.execute("BEGIN")
     db.artifact_add_tx("synthetic_caller_work", "{}")
     with pytest.raises(RuntimeError, match="cloud_circuit_transaction_active"):
-        runtime.record_circuit_result(db, None, kind="cloud_circuit")
+        semantic_circuit.record_circuit_result(db, None, kind="cloud_circuit")
     assert db.db.in_transaction
     db.db.rollback()
     assert not db.artifacts("synthetic_caller_work") and not db.artifacts("cloud_circuit")
@@ -480,7 +481,7 @@ def test_cloud_circuit_concurrent_failures_preserve_counts_and_terminal_stop(tmp
     def failure(kind):
         db = Ledger(path)
         try:
-            return runtime.record_circuit_result(db, jev.JevError(kind, retryable=kind == "transport"),
+            return semantic_circuit.record_circuit_result(db, jev.JevError(kind, retryable=kind == "transport"),
                                                   kind="cloud_circuit")
         finally:
             db.close()
@@ -488,15 +489,15 @@ def test_cloud_circuit_concurrent_failures_preserve_counts_and_terminal_stop(tmp
     with ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(failure, ["transport"] * 6))
     db = Ledger(path)
-    assert runtime._circuit_state(db, kind="cloud_circuit")["consecutive_failures"] == 6
-    assert runtime.circuit_open(db, kind="cloud_circuit")
-    runtime.record_circuit_result(db, None, kind="cloud_circuit", reset=True)
+    assert semantic_circuit._circuit_state(db, kind="cloud_circuit")["consecutive_failures"] == 6
+    assert semantic_circuit.circuit_open(db, kind="cloud_circuit")
+    semantic_circuit.record_circuit_result(db, None, kind="cloud_circuit", reset=True)
     db.close()
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(failure, ["auth_error", "transport"]))
     db = Ledger(path)
-    assert runtime._circuit_state(db, kind="cloud_circuit")["failure_class"] == "auth_error"
-    assert runtime.record_circuit_result(db, None, kind="cloud_circuit")
-    runtime.record_circuit_result(db, None, kind="cloud_circuit", reset=True)
-    assert not runtime.circuit_open(db, kind="cloud_circuit")
+    assert semantic_circuit._circuit_state(db, kind="cloud_circuit")["failure_class"] == "auth_error"
+    assert semantic_circuit.record_circuit_result(db, None, kind="cloud_circuit")
+    semantic_circuit.record_circuit_result(db, None, kind="cloud_circuit", reset=True)
+    assert not semantic_circuit.circuit_open(db, kind="cloud_circuit")
     db.close()

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import ledger
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_cmds
 import pytest
@@ -66,10 +67,10 @@ def test_revoked_card_never_resumes_pending_body_parts(tmp_path, monkeypatch, ar
                 if archive:
                     led.db.execute("UPDATE patients SET is_archived=1")
                     led.db.commit()
-                notify_cards.sweep(led, CONFIG, now=NOW + 1)
+                notify_card_maintenance.sweep(led, CONFIG, now=NOW + 1)
                 # withdrawn by the revoking sweep itself, not only by a later gc
                 assert spec_file.exists() is not archive
-                notify_cards.gc(led, CONFIG, now=NOW + 2)
+                notify_card_maintenance.gc(led, CONFIG, now=NOW + 2)
                 recovered = notify_spool.recover(led, CONFIG, {})
                 worker._perform_part = perform
                 worker._stopping = False

@@ -4,6 +4,7 @@ backlog reserve; QC and semantic share the backlog window fairly. With
 summary and loops off that work is QC alone: semantic jobs stay unrun.
 
 Synthetic only: temp ledger, Jev/LLM stubs, no services."""
+import cloud_backlog_pool
 import contextlib
 import json
 import os
@@ -149,7 +150,7 @@ def _resident_loop(monkeypatch, cfg, events, *, carry=False):
     monkeypatch.setattr(extract_llm_resident, "Ledger",
                         lambda *a: type("DB", (), {"close": lambda self: None})())
     monkeypatch.setattr(extract_llm_resident.time, "sleep", lambda *a: None)
-    monkeypatch.setattr(extract_llm_resident.cloud_backlog, "CloudBacklogPool",
+    monkeypatch.setattr(cloud_backlog_pool, "CloudBacklogPool",
                         lambda *a, **k: type("Pool", (), {"sync": lambda *a, **k: False,
                                                           "close": lambda self: None})())
 

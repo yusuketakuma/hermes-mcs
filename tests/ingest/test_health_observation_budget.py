@@ -8,8 +8,8 @@ import pytest
 import health_report
 import health_watch
 import health_alert_text
-import notify_recovery
-import notify_scope
+import notify_recovery_guidance
+import notify_delivery_health
 import status_snapshot
 from ingest_testkit import _ledger
 
@@ -70,7 +70,7 @@ def test_notification_readers_use_separate_time_budget(stored, monkeypatch, read
         return {"parts": {}}
 
     if reader == "cards":
-        monkeypatch.setattr(notify_scope, "health_cards", read)
+        monkeypatch.setattr(notify_delivery_health, "health_cards", read)
         report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})["cards"]
         if recorded:
             assert report["attempts_unsettled"] == 0
@@ -78,14 +78,14 @@ def test_notification_readers_use_separate_time_budget(stored, monkeypatch, read
             assert report["status"] == "unknown" and report["reason"] == "observation_limit"
             assert report["attempts_unsettled"] is None
     elif reader == "parts":
-        monkeypatch.setattr(notify_scope, "incomplete_parts_health", read)
+        monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", read)
         report = health_report.incomplete_parts_health(stored, NOW, {})
         if recorded:
             assert report == {**_empty(), "status": "recorded"}
         else:
             _assert_unknown(report, "observation_limit")
     else:
-        monkeypatch.setattr(notify_recovery, "part_hold_report", read)
+        monkeypatch.setattr(notify_recovery_guidance, "part_hold_report", read)
         report = health_report.part_holds_health(stored, NOW)
         if recorded:
             assert report == {"parts": {}, "status": "recorded", "observed_at": NOW}
@@ -110,7 +110,7 @@ def test_other_health_readers_keep_default_time_budget(stored, monkeypatch):
         checkpoint()
         pytest.fail("pending diagnostics must keep the original time budget")
 
-    monkeypatch.setattr(notify_scope, "pending_breakdown", read)
+    monkeypatch.setattr(notify_delivery_health, "pending_breakdown", read)
     report = health_report.pending_health(stored, NOW)
     assert report["pending"] == 0
     assert report["pending_by_reason"]["status"] == "unavailable"
@@ -127,7 +127,7 @@ def test_build_health_bounds_part_read_and_keeps_observed_zero_healthy(stored, m
             original_wait, int(health_report.NOTIFICATION_OBSERVATION_S * 1000))
         return _empty(now)
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", read)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", read)
     report = health_report.build_health(stored, {"errors": ["code_changed"], "notify": {}},
                                         "partial", cfg={})
     assert report["notify"]["incomplete_parts"] == {**_empty(), "status": "recorded"}
@@ -149,7 +149,7 @@ def test_failed_part_observation_is_unknown_without_losing_outer_transaction(sto
         db.execute("SELECT zeroblob(?)", (health_report.HEALTH_OBSERVATION_ROW_BYTES + 1,)).fetchone()
         pytest.fail("part read should stop at its existing observation bound")
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", read)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", read)
     parts = health_report.incomplete_parts_health(stored, NOW, {})
     _assert_unknown(parts, "observation_unavailable")
     assert "SYNTHETIC_PRIVATE_ERROR" not in json.dumps(parts)
@@ -176,7 +176,7 @@ def test_sql_deadline_clears_handler_and_preserves_connection(stored, monkeypatc
                    "FROM n WHERE x<2000) SELECT SUM(x) FROM n").fetchone()
         pytest.fail("SQL must be interrupted at the existing time budget")
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", read)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", read)
     _assert_unknown(health_report.incomplete_parts_health(stored, NOW), "observation_limit")
     assert stored.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == original_limit
     assert stored.execute("PRAGMA busy_timeout").fetchone()[0] == 7000
@@ -193,7 +193,7 @@ def test_unknown_parts_reach_producer_and_monitor_without_zero(stored, tmp_path,
     def fail(*args, **kwargs):
         raise RuntimeError("observation_limit")
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", fail)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", fail)
     result = {"errors": ["code_changed"], "notify": {}}
     report = health_report.build_health(stored, result, run_status, cfg={})
     _assert_unknown(report["notify"]["incomplete_parts"], "observation_limit")
@@ -237,7 +237,7 @@ def test_failed_card_read_is_unknown_and_reaches_monitor(stored, tmp_path, monke
                    "FROM n WHERE x<2000) SELECT SUM(x) FROM n").fetchone()
         pytest.fail("card SQL must be interrupted at the observation deadline")
 
-    monkeypatch.setattr(notify_scope, "health_cards", read)
+    monkeypatch.setattr(notify_delivery_health, "health_cards", read)
     report = health_report.build_health(stored, {"errors": [], "notify": {}}, run_status, cfg={})
     cards = report["cards"]
     assert cards["completion"]["status"] == "unknown"
@@ -311,7 +311,7 @@ def test_exhausted_sql_budget_reports_unknowns_never_fake_counts(stored, monkeyp
 def test_pending_count_exhaustion_is_unknown_not_a_fake_zero(stored, monkeypatch):
     def fail_breakdown(*args, **kwargs):
         raise RuntimeError("synthetic diagnostic failure")
-    monkeypatch.setattr(notify_scope, "pending_breakdown", fail_breakdown)
+    monkeypatch.setattr(notify_delivery_health, "pending_breakdown", fail_breakdown)
     clock = iter(range(100, 10000))
     monkeypatch.setattr(health_report.time, "monotonic", lambda: next(clock))
     report = health_report.pending_health(stored, NOW, seconds=0.001)
@@ -323,7 +323,7 @@ def test_pending_count_exhaustion_is_unknown_not_a_fake_zero(stored, monkeypatch
 def test_pending_count_failure_still_propagates_real_errors(stored, monkeypatch):
     def fail_breakdown(*args, **kwargs):
         raise RuntimeError("synthetic diagnostic failure")
-    monkeypatch.setattr(notify_scope, "pending_breakdown", fail_breakdown)
+    monkeypatch.setattr(notify_delivery_health, "pending_breakdown", fail_breakdown)
     monkeypatch.setattr(health_report.time, "monotonic", lambda: 100.0)
     stored.execute("DROP TABLE notify_outbox")
     with pytest.raises(sqlite3.Error):
@@ -449,11 +449,11 @@ def test_card_phase_markers_add_no_sql_or_delivery_changes(stored):
     statements = []
     stored.set_trace_callback(statements.append)
     try:
-        original = notify_scope.health_cards(stored, {})
+        original = notify_delivery_health.health_cards(stored, {})
         original_sql = list(statements)
         statements.clear()
         observation = {}
-        observed = notify_scope.health_cards(stored, {}, observation=observation)
+        observed = notify_delivery_health.health_cards(stored, {}, observation=observation)
     finally:
         stored.set_trace_callback(None)
     assert observed == original
@@ -470,7 +470,7 @@ def test_failed_card_phase_is_fixed_and_preserves_unknown(stored, monkeypatch, h
         clock[0] += 0.125
         raise ValueError("SYNTHETIC_PRIVATE_ERROR")
 
-    monkeypatch.setattr(notify_scope, helper, unavailable)
+    monkeypatch.setattr(notify_delivery_health, helper, unavailable)
     cards = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})["cards"]
     assert cards["observation"] == {"phase": phase, "budget_s": 2.0,
                                     "elapsed_s": 0.125, "remaining_s": 1.875,
@@ -486,7 +486,7 @@ def test_failed_latency_sample_keeps_card_verdict(stored, monkeypatch):
     def unavailable(*args):
         raise ValueError("SYNTHETIC_PRIVATE_ERROR")
 
-    monkeypatch.setattr(notify_scope, "_delivery_latency", unavailable)
+    monkeypatch.setattr(notify_delivery_health, "_delivery_latency", unavailable)
     report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})
     cards = report["cards"]
     assert cards.get("status") is None and cards["pending"] == 0 and cards["observed_at"] == NOW
@@ -532,7 +532,7 @@ def test_card_stop_classification_uses_causal_fixed_codes(stored, monkeypatch, f
             raise error
         pytest.fail("the synthetic observation should stop")
 
-    monkeypatch.setattr(notify_scope, "health_cards", read)
+    monkeypatch.setattr(notify_delivery_health, "health_cards", read)
     cards = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})["cards"]
     assert cards["observation"]["phase"] == "completion_counts"
     assert cards["observation"]["stop"] == stop
@@ -559,7 +559,7 @@ def test_card_phases_share_one_window_and_caller_deadline(stored, monkeypatch):
         clock[0] += 0.3
         return {"pending": 0}
 
-    monkeypatch.setattr(notify_scope, "health_cards", read)
+    monkeypatch.setattr(notify_delivery_health, "health_cards", read)
     cards = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok",
                                       cfg={}, deadline=100.5)["cards"]
     assert cards["observation"] == {"phase": "delivery_latency", "budget_s": 0.5,

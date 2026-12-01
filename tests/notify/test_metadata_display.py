@@ -11,7 +11,9 @@ import ledger
 import mcs_view
 import notify_digest
 import notify_render
-import notify_views
+import notify_card_footer
+import notify_preview
+import notify_task_views
 from message_observations import get_message_metadata, get_metadata_shadow_status
 from stamp_format import thread_stamp_line
 from notify_testkit import (
@@ -213,14 +215,15 @@ def test_stamps_and_busy_footer_fit_card_budget(
     for _ in range(5):
         _add_request(led, title="題" * 100, assignee="担" * 100,
                      due="2020-01-01")
-    monkeypatch.setattr(notify_render, "current_ackers", lambda *args: [
+    monkeypatch.setattr(notify_card_footer, "current_ackers", lambda *args: [
         f"discord:{10**18 + n}" for n in range(10)])
-    monkeypatch.setattr(notify_render, "feedback_pending", lambda *args: True)
+    monkeypatch.setattr(notify_card_footer, "feedback_pending", lambda *args: True)
     led.db.execute("INSERT INTO notification_triage"
                    "(card_id,owner,state,last_actor,updated_at) "
                    "VALUES(1,'discord:1000000000000000000','assigned','a',?)", (NOW,))
-    monkeypatch.setattr(notify_render, "structured_block", lambda *args, **_kw: {
-        "type": "text", "text": "合" * structured_length})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *args, **_kw: {
+            "type": "text", "text": "合" * structured_length})
     card = _card(led)
     source_fp = notify_render.source_fingerprint(led.db, card)
     first = notify_render.card_content(led.db, card)
@@ -257,7 +260,7 @@ def test_unacked_remains_unacked_and_partitions_within_patient(led, pinned_clock
     _dispatch(led, _intent(led, payload={"message_ids": [200]}))
     led.db.execute("UPDATE notification_cards SET message_id='delivered-2'")
     _metadata(led, 100, [_react("accepted")])
-    view = notify_views.unacked_view(led.db, "discord", now=NOW)
+    view = notify_task_views.unacked_view(led.db, "discord", now=NOW)
     assert view["head"] == ["未確認 2件（うち担当者あり 0件）",
                             "MCSで本人反応あり 1件"]
     assert view["notes"] == ["※ 本人反応があるカードは同患者内の末尾に表示します。"]
@@ -290,7 +293,7 @@ def test_shadow_watch_uses_current_ack_generation(led, pinned_clock):
             (manifest["render_rev"] + 1, manifest["source_generation"] + 1,
              manifest["presentation_generation"], manifest["shown"], NOW),
         ).lastrowid
-    assert len(notify_views.unacked_view(led.db, "discord", now=NOW)["items"]) == 1
+    assert len(notify_task_views.unacked_view(led.db, "discord", now=NOW)["items"]) == 1
     assert [row["message_id"] for row in message_observations.metadata_watch_targets(led.db, now=NOW)] == [100, 101]
     with led.db:
         led.db.execute(

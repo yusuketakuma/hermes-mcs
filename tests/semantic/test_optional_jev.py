@@ -1,7 +1,7 @@
 """Synthetic boundaries for optional Jev evaluation."""
 import pytest
 
-from semantic_audit import jev_skip_reason, optional_audit_status
+from semantic_audit_rules import jev_skip_reason, optional_audit_status
 from semantic_jev import JevError
 
 

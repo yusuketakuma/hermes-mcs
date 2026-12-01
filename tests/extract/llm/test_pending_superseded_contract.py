@@ -11,15 +11,18 @@ import anthropic_client
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
 from clinical_chunking import plan_chunks
 import extract_llm as worker
 import extract_llm_context
 import extract_llm_engine
 import extract_llm_historical
+import extract_llm_pass_guards
 import extract_llm_provider
 import extract_llm_runner
 import extraction_context as frames
-import mcs_queries
+import extraction_predicates
 from anthropic_runtime_testkit import _use_real_cloud_accounting
 from inference_dependency_loss import source_binding
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -211,7 +214,7 @@ def test_multi_piece_superseded_body_stays_held(routed):
 def _real_reserve(ledger, cfg, monkeypatch, prompt="完全合成の予約確認。"):
     _use_real_cloud_accounting(monkeypatch)
     cfg["cloud_llm"]["provider"] = "anthropic"
-    selection, errors = cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         cfg, route="reextract", purpose="backlog", root=worker.HOME)
     assert not errors and selection is not None
     reserve = cloud_policy.usage_reserver(
@@ -267,7 +270,7 @@ def test_owned_paid_history_still_migrates_to_local_final(routed, monkeypatch):
     _real_reserve(ledger, cfg, monkeypatch, prompt="完全合成の旧cloud要求。")
     before = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context",
                                      "cloud_usage_reserve", "cloud_usage_result"))
-    assert cloud_policy.owns_request(ledger.db, route="reextract",
+    assert cloud_request_guard.owns_request(ledger.db, route="reextract",
                                      project_id=1, message_id=1)
     prompts = []
 
@@ -281,7 +284,7 @@ def test_owned_paid_history_still_migrates_to_local_final(routed, monkeypatch):
     assert calls == [] and reserved == [] and results == []
     # the old paid unit is preserved exactly: ownership, reservation rows,
     # and every pre-existing checkpoint/frame row are byte-for-byte unchanged
-    assert cloud_policy.owns_request(ledger.db, route="reextract",
+    assert cloud_request_guard.owns_request(ledger.db, route="reextract",
                                      project_id=1, message_id=1)
     after = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context",
                                     "cloud_usage_reserve", "cloud_usage_result"))
@@ -289,7 +292,7 @@ def test_owned_paid_history_still_migrates_to_local_final(routed, monkeypatch):
         assert after[artifact_id] == snapshot
     current = ledger.db.execute(
         "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     assert len(current) == 1
@@ -316,7 +319,7 @@ def test_same_fingerprint_history_holds_the_migration(routed, monkeypatch):
     assert second["done"] == 0 and len(prompts) == 1   # guard fired before dispatch
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
 
@@ -352,7 +355,7 @@ def test_retired_cohort_runs_local_and_is_adopted(routed, monkeypatch):
     # independent reader: exactly one current extract artifact, adopted content
     current = ledger.db.execute(
         "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     assert len(current) == 1
@@ -394,7 +397,7 @@ def test_adoption_boundary_reverifies_and_rejects_a_late_hold(
     assert report["done"] == 0 and len(prompts) == 1 and len(guard_calls) == 3
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     after = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context"))
@@ -459,7 +462,7 @@ def test_failed_local_attempt_preserves_every_old_row(routed, monkeypatch):
         assert after[artifact_id] == snapshot
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
 
@@ -485,7 +488,7 @@ def test_parallel_superseded_jobs_complete_through_owner_guard(
     assert calls == [] and reserved == [] and results == []
     current = ledger.db.execute(
         "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     assert len(current) == 2
@@ -560,14 +563,14 @@ def test_superseded_hold_shortens_when_the_pending_set_changes(routed):
     _persist(ledger, row, frame, _old_context(row, frame))
     held = {**_scan_row(ledger, row), "_superseded_local": True}
     reasons = ("prepare_context_load_superseded",)
-    assert extract_llm_runner._prepare_hold_s(ledger, held, reasons) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, held, reasons) \
         == extract_llm_runner.REVIVE_COOLDOWN_S
     # a pending record a current contract can bind ends the long wait
     _persist(ledger, row, frame, _current_context(row, frame))
-    assert extract_llm_runner._prepare_hold_s(ledger, held, reasons) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, held, reasons) \
         == extract_llm_runner._PREPARE_HOLD_S
     # a row that was never tagged superseded keeps the short hold
-    assert extract_llm_runner._prepare_hold_s(ledger, _scan_row(ledger, row), reasons) \
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, _scan_row(ledger, row), reasons) \
         == extract_llm_runner._PREPARE_HOLD_S
 
 

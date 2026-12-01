@@ -4,6 +4,7 @@ from contextlib import closing
 
 import pytest
 
+import cloud_usage_tally
 import cloud_cli
 from ledger import Ledger
 
@@ -72,7 +73,7 @@ def test_missing_key_does_not_claim_a_backlog_stop(world, monkeypatch):
 def test_jev_observation_is_independent_of_cloud_accounting_failure(world, monkeypatch):
     ledger, root = world
     _usage(ledger, 9000)
-    monkeypatch.setattr(cloud_cli.policy, 'usage_report', lambda *a: (_ for _ in ()).throw(ValueError()))
+    monkeypatch.setattr(cloud_usage_tally, 'usage_report', lambda *a: (_ for _ in ()).throw(ValueError()))
     out = cloud_cli.diagnostics(_cfg(), root=root, probe=True)
     assert out['anthropic']['status'] == 'unknown'
     assert out['jev']['backlog_budget']['state'] == 'recorded'

@@ -7,7 +7,8 @@ import pytest
 
 import cloud_client
 import cloud_inference
-import cloud_policy
+import cloud_request_guard
+import cloud_usage_record
 from ledger import Ledger
 from mcs_util import payload_hash
 from test_cloud_response_recovery import legacy_cloud_routes, paid as paid
@@ -23,7 +24,7 @@ def _history(ledger):
 
 def _recover(ledger):
     reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
-    return cloud_policy.recover_response(ledger, route=reservation['route'], project_id=1,
+    return cloud_usage_record.recover_response(ledger, route=reservation['route'], project_id=1,
         message_id=1, unit_key=reservation['unit_key'], input_binding=reservation['input_binding'],
         request_fp=reservation['request_fp'])
 
@@ -49,7 +50,7 @@ def _damage(ledger, damage):
             if damage == 'missing_discarded':
                 ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_usage_result'")
             reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
-            cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
         elif damage == 'unsettled':
             reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
             ledger.db.execute("UPDATE artifacts SET content='{}', meta=json_remove(json_set(meta,"
@@ -127,7 +128,7 @@ def test_stale_missing_result_still_stays_closed(paid):
             _ask(unit(ledger))
         _damage(ledger, 'missing')
         reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
-        stale = time.time() - reservation['timeout_seconds'] - cloud_policy.RESULT_STALE_MARGIN_S - 1
+        stale = time.time() - reservation['timeout_seconds'] - cloud_request_guard.RESULT_STALE_MARGIN_S - 1
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve'", (stale,))
         with pytest.raises(ValueError, match='^cloud_result_missing$'):

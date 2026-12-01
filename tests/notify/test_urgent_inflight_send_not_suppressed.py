@@ -1,6 +1,7 @@
 """An urgent alert whose send is already granted/unknown must never be closed
 as suppressed by the thread-hold expiry (unknown != never sent). Synthetic."""
 import notify_cards
+import notify_card_notices
 import notify_scope
 import notify_transport
 from notify_testkit import _begin, _uuid
@@ -12,7 +13,7 @@ __all__ = ["led", "world"]
 def test_in_flight_alert_is_not_suppressed_when_thread_binding_lapses(world):
     store, cfg, event, _ = _alert(world)
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    render = notify_cards._notice_renders(store.db, event["event_id"])[0]
+    render = notify_card_notices._notice_renders(store.db, event["event_id"])[0]
     assert _begin(store, render, n=1100, cfg=cfg)["granted"]       # the send is on the wire
     with store.db:                                                 # the card's thread is lost meanwhile
         store.db.execute("UPDATE notification_cards SET thread_state='deleted'")

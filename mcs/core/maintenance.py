@@ -842,7 +842,7 @@ def _cloud_usage_order_index(db_path: str, deadline: float | None) -> str:
 
     Only after the daily pass and its state were saved, so a failed or interrupted
     build waits for the next daily pass instead of repeating every tick."""
-    import ledger_schema
+    import ledger_cloud_usage_guard
     if deadline is None or deadline - monotonic() < DB_MAINT_MIN_S:
         return "deadline"
     wait_s = min(5.0, max(0.0, deadline - monotonic()))
@@ -851,7 +851,7 @@ def _cloud_usage_order_index(db_path: str, deadline: float | None) -> str:
         con.execute(f"PRAGMA busy_timeout={int(wait_s * 1000)}")
         con.set_progress_handler(lambda: int(monotonic() >= deadline), 10000)
         try:
-            return ledger_schema.install_cloud_usage_order_index(con, deadline=deadline)
+            return ledger_cloud_usage_guard.install_cloud_usage_order_index(con, deadline=deadline)
         except sqlite3.OperationalError as error:
             if monotonic() >= deadline:
                 return "deadline"

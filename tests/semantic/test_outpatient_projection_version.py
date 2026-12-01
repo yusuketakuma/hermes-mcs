@@ -9,7 +9,7 @@ import semantic_projection as projection
 import semantic_publication as v4
 import semantic_candidate as candidate
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import current_projection_id, current_v4_id
+from extraction_predicates import current_projection_id, current_v4_id
 from semantic_testkit import _canonical_cfg, _drained_old_version, _kind_rows
 
 

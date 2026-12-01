@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from contextlib import nullcontext
 
 from mcs_contract import MCSError, SessionExpired
-from mcs_adapter import thread_page_budget
+from mcs_read_api import thread_page_budget
 from ledger import TERMINAL_BODY_STATES
 from mcs_util import loads_dict
 
@@ -199,7 +199,7 @@ def merge_full_replies(adapter, msgs, delay, deadline, stats, ledger=None):
 # ---------- job drains ----------
 
 def _job_failure_reason(error: MCSError) -> str:
-    from ledger import job_reason_code
+    from ledger_jobs import job_reason_code
 
     if job_reason_code(error.kind):
         return error.kind

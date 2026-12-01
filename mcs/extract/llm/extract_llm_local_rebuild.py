@@ -28,13 +28,15 @@ import time
 from types import SimpleNamespace
 
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_tally
 import inference_dependency_loss
 import inference_version as inference
 import mcs_queries
 from extract_llm_context import _context_contract
 from extract_llm_qc import _current, pending_pred
 from extract_llm_source_contract import KIND, UPGRADE_KIND, _INFERENCE_VERSION
-from mcs_queries import json_or_null
+from extraction_predicates import json_or_null
 from mcs_util import payload_hash, strict_json, valid_hash, valid_text
 
 # Proposed initial bundle size. Raise it only with dry-run evidence that a bundle of
@@ -147,7 +149,7 @@ def _work_left(db, row, stop):
 def _tally_valid(ledger, stop=()):
     """The month's accounting tally verifies; checked once per dry run, approval or permit."""
     try:
-        return not cloud_policy._tally(ledger).invalid
+        return not cloud_usage_tally._tally(ledger).invalid
     except stop:
         raise
     except (cloud_policy.AnthropicError, ArithmeticError, ValueError, TypeError, KeyError):
@@ -189,7 +191,7 @@ def _history_proof(ledger, project_id, message_id, stop=()):
         if _history_pruned(db):
             raise _Excluded('history_pruned')
         try:
-            rows = cloud_policy._verified_request_history(
+            rows = cloud_request_guard._verified_request_history(
                 ledger, route=ROUTE, project_id=project_id, message_id=message_id, unit_key=str(message_id))
         except cloud_policy.AnthropicError:
             raise _Excluded('receipt_inconsistent') from None
@@ -446,7 +448,7 @@ def warm_tally(ledger):
     approval re-checks it incrementally instead of recounting the whole month under the lock.
     Any failure is left for the approval itself, which recounts and fails closed."""
     try:
-        cloud_policy._tally(ledger)
+        cloud_usage_tally._tally(ledger)
     except (sqlite3.Error, cloud_policy.AnthropicError, ArithmeticError, ValueError, TypeError, KeyError):
         pass
 

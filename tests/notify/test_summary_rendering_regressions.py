@@ -4,10 +4,12 @@ import sys
 
 import pytest
 
-import notify_cards
+import notify_card_maintenance
+import notify_card_notices
 import notify_digest
 import notify_flush
 import notify_render
+import notify_signal_text
 import summary_review
 from adapters.common import summary
 from adapters.discord import cards as discord_cards
@@ -37,7 +39,7 @@ def _render(parts, transport, monkeypatch) -> str:
     if transport == "plain":
         return notify_render.parts_text(parts, "plain")
     scope = {**scopes[transport], "transport": transport}
-    spec = notify_cards._notice_spec(7, parts, CFG, scope, 1, transport)
+    spec = notify_card_notices._notice_spec(7, parts, CFG, scope, 1, transport)
     if transport == "slack":
         _, blocks = slack_cards.render(spec)
         assert len(blocks) <= 50
@@ -209,7 +211,7 @@ def test_late_urgency_updates_delivered_card_without_new_intent(led, kind):
     count = led.db.execute("SELECT count(*) FROM notify_outbox").fetchone()[0]
     # When: current AI high urgency lands after the first card was delivered.
     _extract(led, 100, CLINICAL_HIGH, kind="extract_llm")
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     # Then: an update of the existing card exposes the source; it is not a new alert.
     after = _latest_render(led)
     assert after["op"] == "update" and after["render_rev"] == before["render_rev"] + 1
@@ -247,7 +249,7 @@ def test_signal_card_and_message_notice_follow_same_current_urgency_source(
             and "🚨" not in text
     else:
         # the card tag and the text notice each keep the source distinct
-        assert notify_render.URGENCY_PLAIN[expected] in face
+        assert notify_signal_text.URGENCY_PLAIN[expected] in face
         assert ("緊急度高" if expected == "llm" else "🚨") in text
         assert "AI" not in face and "AI" not in text
 
@@ -333,6 +335,6 @@ def test_long_signal_explanation_cannot_hide_current_urgency_badge(led, source):
     spec = _spec(led)
     # Then: source-labeled urgency stays visible even after physical truncation.
     face = notify_render.display_text(spec["parts"])
-    assert notify_render.URGENCY_PLAIN[
+    assert notify_signal_text.URGENCY_PLAIN[
         "llm" if source == "extract_llm" else "rule"] in face
     assert notify_render._text_cost(spec["parts"]) <= notify_render.CARD_TEXT_BUDGET

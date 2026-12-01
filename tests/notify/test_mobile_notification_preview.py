@@ -5,6 +5,7 @@ import pytest
 
 from adapters.common import spec as contract
 import notify_render
+import notify_preview
 from notify_testkit import CFG, _dispatch, _intent, _latest_render, _seed_thread, led as led
 
 
@@ -15,10 +16,12 @@ def test_card_without_thread_seals_patient_sender_and_primary_request(led, monke
     with led.db:
         led.db.execute("UPDATE patients SET patient_name='合成患者' WHERE project_id=1")
         led.db.execute("UPDATE messages SET body_text=?,sender_name='合成看護師',organization='合成事業所',posted_at='2026-10-06T08:30:00+09:00' WHERE message_id=101", (raw,))
-    monkeypatch.setattr(notify_render, "extraction_failed", lambda *_args: state == "failed")
-    monkeypatch.setattr(notify_render, "structured_block", lambda *_args, **_kw: {
-        "type": "text", "text": "📋 要約\n・薬剤候補（未確認）: 合成薬\n・依頼候補（未確認）: 朝の薬の変更確認"}
-        if state == "ready" else None)
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "extraction_failed", lambda *_args: state == "failed")
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *_args, **_kw: {
+            "type": "text", "text": "📋 要約\n・薬剤候補（未確認）: 合成薬\n・依頼候補（未確認）: 朝の薬の変更確認"}
+            if state == "ready" else None)
     cfg = {**CFG, "notify": {**CFG["notify"], "card_thread": False}}
     assert _dispatch(led, _intent(led), cfg=cfg)["dispatched"]
     spec = json.loads(_latest_render(led)["spec_json"])
@@ -52,7 +55,7 @@ def test_deleted_or_unfetched_body_never_leaks_retained_source_in_preview(led, b
 
 def test_question_preview_keeps_verbatim_sentence_without_adding_a_clinical_answer():
     raw = "合成の前置きです。\n朝の薬は変更されていますか？\n本人確認の後に回答します。"
-    assert notify_render._preview_post(raw) == "朝の薬は変更されていますか？"
+    assert notify_preview._preview_post(raw) == "朝の薬は変更されていますか？"
 
 
 def test_unknown_organization_is_explicit_and_not_inferred_from_patient(led):
@@ -81,8 +84,9 @@ def test_long_source_fields_still_put_primary_fact_before_sender_and_time(led, m
     with led.db:
         led.db.execute("UPDATE patients SET patient_name=? WHERE project_id=1", ("患" * 30,))
         led.db.execute("UPDATE messages SET sender_name=?,organization=?,posted_at='2026-10-06T08:30:00+09:00' WHERE message_id=101", ("発" * 24, "所" * 24))
-    monkeypatch.setattr(notify_render, "structured_block", lambda *_args, **_kw: {
-        "type": "text", "text": "📋 要約\n・依頼候補（未確認）: 朝の薬の変更確認"})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *_args, **_kw: {
+            "type": "text", "text": "📋 要約\n・依頼候補（未確認）: 朝の薬の変更確認"})
     _dispatch(led, _intent(led))
     preview = json.loads(_latest_render(led)["spec_json"])["parts"]["preview_text"]
     assert "朝の薬の変更確認" in preview[:80]
@@ -98,8 +102,9 @@ def test_long_attachment_caption_keeps_five_fields_within_wire_limit(led, monkey
         led.db.execute("UPDATE patients SET patient_name=? WHERE project_id=1", ("患" * 30,))
         led.db.execute("UPDATE messages SET sender_name=?,organization=?,posted_at='2026-10-06T08:30:00+09:00' WHERE message_id=101", ("発" * 24, "所" * 24))
         led.db.execute("INSERT INTO attachments(message_id,name,state,local_path,sha256,bytes) VALUES(101,?,'downloaded','/synthetic/unused',?,1)", (filename, "ab" * 32))
-    monkeypatch.setattr(notify_render, "structured_block", lambda *_args, **_kw: {
-        "type": "text", "text": "📋 要約\n・依頼候補（未確認）: 主要確認事項" + "要" * 500})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *_args, **_kw: {
+            "type": "text", "text": "📋 要約\n・依頼候補（未確認）: 主要確認事項" + "要" * 500})
     _dispatch(led, _intent(led))
     spec = json.loads(_latest_render(led)["spec_json"])
     part = next(item for item in spec["parts"]["manifest"] if item["kind"] == "attachment_part")

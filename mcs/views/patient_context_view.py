@@ -119,7 +119,7 @@ def _mentions(db, project_id, senders):
 
 def _historical_karte_items(db, project_id, context):
     """Recheck retained originals for timeline-only history, without current-state promotion."""
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
 
     records, sources = [], {}
     for fact in (context or {}).get("historical_facts") or []:
@@ -480,7 +480,7 @@ def changes(db, ev, since_ts) -> dict:
 def replies(db, project_id) -> dict:
     """連絡・返答の確認: request candidates with the thread's later replies as recorded.
     A missing reply reads 返答が見つからない, never 未対応; a 完了-like reply is not a formal completion."""
-    from mcs_queries import item_unverified
+    from medication_queries import item_unverified
     from notify_views import REPLY_LABELS
     from rollup import build_rollup
     # The cached rollup can outlive an edited/deleted request, reply or plan post; rebuild

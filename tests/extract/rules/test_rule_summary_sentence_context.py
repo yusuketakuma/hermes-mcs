@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 
 import extract
+import rules_message
 import ledger
 import structured_view
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -19,19 +20,19 @@ def test_request_context_is_its_complete_sentence(separator):
     request = "設備が故障した場合は、保守担当へご連絡ください"
     body = separator.join(["発注資料の保管場所を整理しました", request,
                            "次の議題は倉庫の鍵の受け渡しです"])
-    result = extract.extract_message(body, POSTED)
+    result = rules_message.extract_message(body, POSTED)
     assert result["requests"] == [{"kind": "contact", "ctx": request}]
 
 
 def test_long_request_is_not_cut_mid_condition_or_instruction():
     request = "予備部品と点検記録を照合し、" + "各保管棚の在庫番号と作動状況を記録してから、" * 5 + "保守担当へご連絡ください"
     assert len(request) > 80
-    assert extract.extract_message(request + "。", POSTED)["requests"] == [
+    assert rules_message.extract_message(request + "。", POSTED)["requests"] == [
         {"kind": "contact", "ctx": request}]
 
 
 def test_one_sentence_matching_confirm_and_request_is_not_duplicated():
-    result = extract.extract_message("備品の数をご確認をお願いします。", POSTED)
+    result = rules_message.extract_message("備品の数をご確認をお願いします。", POSTED)
     assert result["requests"] == [{"kind": "confirm", "ctx": "備品の数をご確認をお願いします"}]
 
 
@@ -44,7 +45,7 @@ def test_one_sentence_matching_confirm_and_request_is_not_duplicated():
     "診療に関する説明資料を研修室へ配布します。",
 ])
 def test_administrative_encounter_words_do_not_become_exams(body):
-    assert "exam" not in extract.extract_message(body, POSTED).get("events", [])
+    assert "exam" not in rules_message.extract_message(body, POSTED).get("events", [])
     result = extract_validation.validate({"events": ["exam"]}, body)
     assert result is None or (result["events"] == []
                               and all(record["unverified"] for record in result["event_records"]))
@@ -59,7 +60,7 @@ def test_administrative_encounter_words_do_not_become_exams(body):
     ("往診医が来て診てくれました。", "current", False),
 ])
 def test_actual_and_planned_encounters_remain_mentions(body, status, confirmed):
-    for result in (extract.extract_message(body, POSTED),
+    for result in (rules_message.extract_message(body, POSTED),
                    extract_validation.validate({"events": ["exam"]}, body)):
         assert ("exam" in result.get("events", [])) is confirmed
         records = [record for record in result["event_records"] if record["kind"] == "exam"]
@@ -80,7 +81,7 @@ def test_actual_and_planned_encounters_remain_mentions(body, status, confirmed):
     ("本人は本日退院しました。", "discharge", "patient", "current", False, True),
 ])
 def test_rule_event_records_keep_person_period_and_polarity(body, kind, subject, status, negated, confirmed):
-    result = extract.extract_message(body, POSTED)
+    result = rules_message.extract_message(body, POSTED)
     record, = [record for record in result["event_records"] if record["kind"] == kind]
     assert (record["subject"], record["status"], record["negated"]) == (subject, status, negated)
     assert not record.get("unverified")
@@ -96,14 +97,14 @@ def test_rule_event_records_keep_person_period_and_polarity(body, kind, subject,
     "本人はACPについて相談しました。",
 ])
 def test_rule_keyword_does_not_invent_admission_or_eol(body):
-    result = extract.extract_message(body, POSTED)
+    result = rules_message.extract_message(body, POSTED)
     assert not {"admission", "eol"}.intersection(result.get("events", []))
     assert not any(record["kind"] in ("admission", "eol") for record in result.get("event_records", []))
 
 
 def test_rule_only_classification_tags_and_event_types_keep_their_contract():
     body = "本人は服薬しています。処方を確認しました。写真を添付します。本人は現在入院しました。"
-    result = extract.extract_message(body, POSTED)
+    result = rules_message.extract_message(body, POSTED)
     assert {"adherence", "medication", "media_ref", "admission"}.issubset(result["events"])
     assert all(isinstance(event, str) for event in result["events"])
     assert all(record["kind"] in ("admission",) for record in result["event_records"])

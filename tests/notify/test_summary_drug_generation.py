@@ -12,7 +12,7 @@ import extract_llm
 import inference_dependency_loss
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from extract_testkit import _hash, _message
-import notify_views
+import notify_patient_summary
 import rollup
 from medications_testkit import DOCUMENT, _dictionary, store as store
 
@@ -52,7 +52,7 @@ def _summary_cache(store, tmp_path, monkeypatch):
 def test_cached_summary_hides_candidate_before_budgeted_rebuild(store, tmp_path, monkeypatch, mode):
     _summary_cache(store, tmp_path, monkeypatch)
     before = store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()[0]
-    assert '架空成分甲' in notify_views.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
     if mode == 'switch':
         document = deepcopy(DOCUMENT)
         document['dict_id'] = 'fictional-replacement'
@@ -64,7 +64,7 @@ def test_cached_summary_hides_candidate_before_budgeted_rebuild(store, tmp_path,
         store.db.commit()
     monkeypatch.setattr(drug_map, 'load', lambda *a, **k: pytest.fail('dictionary file access'))
     store.db.execute('PRAGMA query_only=ON')
-    body = notify_views.patient_summary_text(store.db, 1, cfg={})[1]
+    body = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
     assert '架空成分甲' not in body and 'キラナ' in body
     assert '130/80' in body and '架空の次回予定' in body
     assert store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()[0] == before
@@ -76,15 +76,15 @@ def test_legacy_unstamped_cache_requires_current_source_only_with_marker(store, 
     store.db.execute("UPDATE artifacts SET meta='{}' WHERE kind=?", (rollup.KIND,))
     store.db.commit()
     historical = store.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()
-    assert '架空成分甲' in notify_views.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
     # An old cache cannot authorize a candidate after its raw source changes,
     # even when the dictionary-generation marker is later absent.
     store.db.execute("UPDATE messages SET content_hash=?", ('b' * 64,))
     store.db.commit()
-    assert '架空成分甲' not in notify_views.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' not in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
     store.db.execute("DELETE FROM artifacts WHERE kind=?", (drug_map.PROGRESS_KIND,))
     store.db.commit()
-    assert '架空成分甲' not in notify_views.patient_summary_text(store.db, 1, cfg={})[1]
+    assert '架空成分甲' not in notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
     assert tuple(store.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()) == tuple(historical)
 
 
@@ -95,5 +95,5 @@ def test_corrupt_cached_ref_cannot_hide_raw_medication(store, tmp_path, monkeypa
     data['medications'][0]['ref']['cands'][0]['display'] = '破損候補'
     store.db.execute("UPDATE artifacts SET content=? WHERE kind=?", (json.dumps(data), rollup.KIND))
     store.db.commit()
-    body = notify_views.patient_summary_text(store.db, 1, cfg={})[1]
+    body = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})[1]
     assert '破損候補' not in body and 'キラナ' in body and '130/80' in body

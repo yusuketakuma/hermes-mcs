@@ -6,6 +6,7 @@ import pytest
 
 import common_testkit
 import notify_flush
+import notify_system_text
 import notify_sender
 
 
@@ -49,7 +50,7 @@ _PREVIEW_PREFIX = (
 
 def _render(payload):
     before = deepcopy(payload)
-    text = notify_flush._system_event_text('update_notice', payload)
+    text = notify_system_text._system_event_text('update_notice', payload)
     assert payload == before
     assert text.startswith('[MCSLOG] ')
     assert sum(line.startswith('影響: ') for line in text.splitlines()) == 1

@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-import clinical_values
+import clinical_dates
+import clinical_labs
+import clinical_medication_text
 import extract_validation
 
 
@@ -58,7 +60,7 @@ def test_new_lab_name_with_its_unit_is_a_supported_lab(name, value, unit, body, 
     ("総ビリルビン", "0.9", "総ビリルビン 0.9"),
 ])
 def test_a_long_label_or_its_quoted_unit_needs_no_output_unit(name, value, body):
-    assert clinical_values.lab_candidate(name, value, None, body)["confirmation"] == "quote_supported"
+    assert clinical_labs.lab_candidate(name, value, None, body)["confirmation"] == "quote_supported"
 
 
 @pytest.mark.parametrize("name,value,unit,body", [
@@ -135,13 +137,13 @@ def test_abbreviation_collisions_do_not_become_supported_labs(name, value, unit,
     ("ジゴキシン", None), ("PT-INR", None), ("CA19-9", None), ("PTさん", None),
 ])
 def test_lab_analyte_names_the_new_items_only_by_their_spellings(spelling, analyte):
-    assert clinical_values.lab_analyte(spelling) == analyte
+    assert clinical_labs.lab_analyte(spelling) == analyte
 
 
 def test_every_named_item_has_its_units_and_every_unit_is_displayable():
-    assert set(clinical_values._LAB_ITEM_UNITS) == set(clinical_values._LAB_NAMES)
-    for units in clinical_values._LAB_ITEM_UNITS.values():
-        assert set(units) <= set(clinical_values._LAB_UNITS)
+    assert set(clinical_labs._LAB_ITEM_UNITS) == set(clinical_labs._LAB_NAMES)
+    for units in clinical_labs._LAB_ITEM_UNITS.values():
+        assert set(units) <= set(clinical_labs._LAB_UNITS)
 
 
 def test_an_unnamed_item_keeps_the_previous_generic_units():
@@ -149,8 +151,8 @@ def test_an_unnamed_item_keeps_the_previous_generic_units():
     for name, value, unit, body in (("フェリチン", "50", "ng/mL", "フェリチン 50ng/mL"),
                                     ("TUG", "12", "秒", "TUG 12秒"),
                                     ("TUG", "12", None, "TUG 12秒")):
-        assert clinical_values.lab_candidate(name, value, unit, body)["confirmation"] == "unverified"
-    assert clinical_values.lab_candidate("フェリチン", "50", "mg/dL", "フェリチン 50mg/dL")[
+        assert clinical_labs.lab_candidate(name, value, unit, body)["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate("フェリチン", "50", "mg/dL", "フェリチン 50mg/dL")[
         "confirmation"] == "quote_supported"
 
 
@@ -168,7 +170,7 @@ def test_an_unnamed_item_keeps_the_previous_generic_units():
     ("R8.11.17", None),
 ])
 def test_absolute_date_is_unchanged(text, expected):
-    assert clinical_values.absolute_date(text) == expected
+    assert clinical_dates.absolute_date(text) == expected
 
 
 # A salt is a stem written right before the item (塩化カリウム). A word that merely
@@ -480,7 +482,7 @@ def test_a_lab_unit_in_the_source_keeps_the_reading_next_to_dosing_words(name, v
     ("リチウム濃度", "0.8", "リチウム濃度 0.8。 朝夕内服中"),
 ])
 def test_a_unit_less_lab_in_a_lab_layout_keeps_the_reading(name, value, body):
-    assert clinical_values.lab_candidate(name, value, None, body)["confirmation"] == "quote_supported"
+    assert clinical_labs.lab_candidate(name, value, None, body)["confirmation"] == "quote_supported"
 
 
 # Drug amounts written without a unit: outside the analyte's plausible band they
@@ -532,7 +534,7 @@ def test_the_owner_examples_stay_confirmed(name, value, unit, body):
 ])
 def test_a_unit_less_electrolyte_is_confirmed_only_inside_its_band(name, inside, outside):
     for value in inside:
-        assert clinical_values.lab_candidate(name, value, None, f"{name} {value}")["confirmation"] \
+        assert clinical_labs.lab_candidate(name, value, None, f"{name} {value}")["confirmation"] \
             == "quote_supported", value
     for value in outside:
         lab = _validated(name, value, None, f"{name} {value}")
@@ -561,7 +563,7 @@ def test_the_bands_match_their_recorded_provenance():
     manifest = json.loads(_LAB_REFERENCE.read_text(encoding="utf-8"))
     recorded = manifest["unit_less_bands"]["items"]
     assert recorded == {item: band and {"low": band[0], "high": band[1], "unit": recorded[item]["unit"]}
-                        for item, band in clinical_values._UNIT_LESS_BANDS.items()}
+                        for item, band in clinical_labs._UNIT_LESS_BANDS.items()}
     sources = {source["id"]: source for source in manifest["sources"]}
     basis = sources[manifest["unit_less_bands"]["basis"]]
     assert basis["used_by_code"] is True
@@ -616,14 +618,14 @@ _ELECTROLYTES = (("ナトリウム", "128"), ("カリウム", "5.8"), ("カル�
 
 def test_the_lab_headers_are_the_lab_sections_of_medical_documents():
     import medical_document
-    assert set(clinical_values.LAB_SECTION_HEADINGS) == {
+    assert set(clinical_labs.LAB_SECTION_HEADINGS) == {
         *medical_document._HEADINGS["labs_vitals"], *medical_document._HEADINGS["course_and_labs"]}
 
 
 def test_the_lab_layout_is_written_in_the_folded_form_it_is_matched_on():
     # Hiragana or spaces in a pattern would never match the folded quote.
-    for pattern in (clinical_values._LAB_PREFIX, clinical_values._LAB_TAIL, clinical_values._LAB_TAIL_END):
-        assert clinical_values.fold_surface(pattern.pattern) == pattern.pattern
+    for pattern in (clinical_labs._LAB_PREFIX, clinical_labs._LAB_TAIL, clinical_labs._LAB_TAIL_END):
+        assert clinical_medication_text.fold_surface(pattern.pattern) == pattern.pattern
 
 
 # A unit-less reading is confirmed only in a lab layout on its own line: before the
@@ -922,7 +924,7 @@ def test_any_space_between_a_word_and_the_item_sets_them_apart(gap):
 def test_a_long_evidence_is_read_in_linear_time(body):
     import time
     began = time.perf_counter()
-    lab = clinical_values.lab_candidate("カリウム", "4.0", None, body)
+    lab = clinical_labs.lab_candidate("カリウム", "4.0", None, body)
     assert time.perf_counter() - began < 10
     assert lab["confirmation"] == "unverified"   # many readings, or a line too long for a layout
 
@@ -945,7 +947,7 @@ _LAYOUT_RUNS = ("cr1.0、", "cr1.0", "cr1", "カリウム4.0", "hba1c6.5%", "na1
 @pytest.mark.parametrize("run", _LAYOUT_RUNS)
 def test_a_layout_grammar_fails_a_long_run_in_bounded_time(grammar, count, run):
     import time
-    pattern = getattr(clinical_values, grammar)
+    pattern = getattr(clinical_labs, grammar)
     began = time.perf_counter()
     assert pattern.fullmatch(run * count + "※") is None
     assert time.perf_counter() - began < 1
@@ -957,7 +959,7 @@ def test_a_layout_grammar_fails_a_long_run_in_bounded_time(grammar, count, run):
 def test_a_long_panel_with_an_unmatched_word_is_read_in_bounded_time(count, body, run):
     import time
     began = time.perf_counter()
-    lab = clinical_values.lab_candidate("カリウム", "4.0", None, body.format(run=run * count))
+    lab = clinical_labs.lab_candidate("カリウム", "4.0", None, body.format(run=run * count))
     assert time.perf_counter() - began < 1
     assert lab["confirmation"] == "unverified" and lab["value"] == "4"
 
@@ -971,7 +973,7 @@ def test_a_long_panel_with_an_unmatched_word_is_read_in_bounded_time(count, body
                                        "cr0.9mg/dl", "前回4.2", "(h)", "正常範囲内")),
 ])
 def test_the_layout_grammars_still_accept_their_readings(grammar, text):
-    assert getattr(clinical_values, grammar).fullmatch(clinical_values.fold_surface(text))
+    assert getattr(clinical_labs, grammar).fullmatch(clinical_medication_text.fold_surface(text))
 
 
 # A specimen heading names every result of its section, across line breaks and sentence ends,
@@ -1081,7 +1083,7 @@ def test_a_unit_glued_to_another_word_keeps_the_reading_a_candidate(body):
 def test_specimen_sections_are_read_in_linear_time(body):
     import time
     began = time.perf_counter()
-    assert clinical_values.lab_candidate("WBC", "300", "/μL", body)["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate("WBC", "300", "/μL", body)["confirmation"] == "unverified"
     assert time.perf_counter() - began < 10
 
 
@@ -1198,7 +1200,7 @@ def test_a_prefixed_or_compound_specimen_heading_heads_its_section(body):
 def test_a_long_word_in_a_specimen_section_is_read_in_linear_time(body):
     import time
     began = time.perf_counter()
-    clinical_values.lab_candidate("WBC", "5200", "/μL", body)
+    clinical_labs.lab_candidate("WBC", "5200", "/μL", body)
     assert time.perf_counter() - began < 1
 
 
@@ -1206,7 +1208,7 @@ def test_a_long_word_in_a_specimen_section_is_read_in_linear_time(body):
 def test_many_readings_on_one_line_are_cut_in_linear_time(name, body):
     import time
     began = time.perf_counter()
-    clinical_values.lab_candidate(name, "4", None, body)
+    clinical_labs.lab_candidate(name, "4", None, body)
     assert time.perf_counter() - began < 1
 
 
@@ -1258,15 +1260,15 @@ def test_a_blood_result_after_a_specimen_section_stays_confirmable(body):
 def test_bracket_runs_before_a_heading_are_read_in_linear_time(body):
     import time
     began = time.perf_counter()
-    clinical_values.lab_candidate("WBC", "30", "/μL", body)
+    clinical_labs.lab_candidate("WBC", "30", "/μL", body)
     assert time.perf_counter() - began < 1
 
 
 def test_a_line_prefix_of_bracketed_tags_is_read_once():
     import time
     began = time.perf_counter()
-    assert clinical_values._BARE_HEADING_LINE.fullmatch("【1】" * 40 + "a") is None
-    assert clinical_values._LINE_LEAD.fullmatch("【1】" * 40 + "a") is None
+    assert clinical_labs._BARE_HEADING_LINE.fullmatch("【1】" * 40 + "a") is None
+    assert clinical_labs._LINE_LEAD.fullmatch("【1】" * 40 + "a") is None
     assert time.perf_counter() - began < 1
 
 

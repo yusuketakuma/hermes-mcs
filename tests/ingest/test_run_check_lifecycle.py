@@ -146,6 +146,7 @@ def test_tail_command_failure_marks_run_partial(tmp_path, monkeypatch, capsys):
     import local_backup
     import self_identity
     import notify_cards
+    import notify_card_maintenance
     import notify_spool
     import notify_cmds
 
@@ -190,7 +191,7 @@ def test_tail_command_failure_marks_run_partial(tmp_path, monkeypatch, capsys):
     for name in ("ensure_dirs", "recover", "publish_flags", "publish_restore_holds",
                  "gc", "clear_snapshot_dirty"):
         monkeypatch.setattr((notify_spool if name in {'recover', 'publish_flags', 'publish_restore_holds', 'ensure_dirs'} else notify_cards), name, lambda *a, **k: None)
-    monkeypatch.setattr(notify_cards, "sweep", lambda *a, **k: {})
+    monkeypatch.setattr(notify_card_maintenance, "sweep", lambda *a, **k: {})
     monkeypatch.setattr(self_identity, "record_self_profile", lambda *a: False)
     monkeypatch.setattr(local_backup, "daily_backup", lambda *a: None)
     monkeypatch.setattr(maintenance, "rotate_log", lambda *a: None)
@@ -693,6 +694,7 @@ def test_commands_snapshot_keeps_original_deadline_and_dirty_on_failure(
         tmp_path, monkeypatch, capsys, state, code, cleared):
     import maintenance
     import notify_cards
+    import notify_card_maintenance
     import notify_cmds
     import notify_spool
 
@@ -713,7 +715,7 @@ def test_commands_snapshot_keeps_original_deadline_and_dirty_on_failure(
         monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
     monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **kw: None)
-    monkeypatch.setattr(notify_cards, "gc", lambda *a, **kw: None)
+    monkeypatch.setattr(notify_card_maintenance, "gc", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda ledger: 42)
     clears, calls = [], []
     monkeypatch.setattr(notify_cards, "clear_snapshot_dirty", lambda *a: clears.append(a))
@@ -758,6 +760,7 @@ def test_commands_housekeeping_yields_run_lock_to_queued_tick(
     reacquired with a bounded wait; a busy lock defers only the
     idempotent housekeeping, keeping the applied commands' result."""
     import notify_cards
+    import notify_card_maintenance
     import notify_cmds
     import notify_spool
 
@@ -779,7 +782,7 @@ def test_commands_housekeeping_yields_run_lock_to_queued_tick(
         monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
     monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **kw: None)
-    monkeypatch.setattr(notify_cards, "gc",
+    monkeypatch.setattr(notify_card_maintenance, "gc",
                         lambda *a, **kw: pytest.fail("gc ran without the lock"))
     monkeypatch.setattr(notify_cards, "snapshot_dirty",
                         lambda ledger: pytest.fail("snapshot check ran without the lock"))

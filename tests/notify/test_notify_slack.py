@@ -1,5 +1,5 @@
 """Synthetic Slack runner contract and Discord isolation, without network I/O."""
-import notify_recovery
+import notify_card_resolve
 import json
 import uuid
 
@@ -9,6 +9,7 @@ import ledger
 import notify_flush
 import mcs_util
 import notify_cards as cards
+import notify_card_maintenance
 import notify_spool
 import notify_cmds as cmds
 import notify_transport as transport
@@ -262,9 +263,9 @@ def test_slack_flush_grant_receipt_action_and_recovery(led, tmp_path, monkeypatc
     assert _drain(led, receipt)["applied"]
     # pending durable parts keep the settled spec on disk for resume —
     # GC only reclaims it once every part reaches a terminal state
-    assert cards.gc(led, now=NOW)["spec_files"] == 0
+    assert notify_card_maintenance.gc(led, now=NOW)["spec_files"] == 0
     _settle_parts(led, render)
-    assert cards.gc(led, now=NOW)["spec_files"] == 1
+    assert notify_card_maintenance.gc(led, now=NOW)["spec_files"] == 1
     assert not path.exists()
     # the action's update is issued once the create's parts have landed
     ack = _token_for(spec, "ack")
@@ -319,7 +320,7 @@ def test_transport_switch_keeps_discord_bytes_grants_and_batches_isolated(led, t
     assert spec["schema"] == RENDER_SCHEMA
     assert "transport" not in spec["delivery"] and "team_id" not in spec["delivery"]
     assert _dispatch(led, ev, SLACK)["error"] == "transport_mismatch"
-    cards.sweep(led, SLACK, now=NOW)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW)
     assert _latest_render(led)["spec_json"] == raw
     assert not _begin(led, discord, cfg=SLACK)["granted"]
     assert not _drain(led, _command(discord))["granted"]
@@ -348,7 +349,7 @@ def test_slack_scope_switch_seals_new_cards_without_retargeting(led):
     other = {"notify": {**SLACK["notify"],
                        "slack": {**SLACK["notify"]["slack"], "team_id": "T_OTHER"}}}
     assert _dispatch(led, ev, other)["error"] == "scope_mismatch"
-    cards.sweep(led, other, now=NOW)
+    notify_card_maintenance.sweep(led, other, now=NOW)
     assert _latest_render(led)["spec_json"] == render["spec_json"]
     assert not transport.apply_transport_begin(led, _command(render), other)["granted"]
     ev2 = _intent(led, payload={"message_ids": [101]})
@@ -452,7 +453,7 @@ def test_slack_unknown_never_retries_and_operator_resolution_is_scoped(led):
     assert _drain(led, _command(render))["granted"]
     assert _drain(led, _command(render, "transport_receipt",
                                 result="unknown", message_id=None))["applied"]
-    cards.sweep(led, SLACK, now=NOW + 999999)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 999999)
     assert _latest_render(led)["delivery_id"] == render["delivery_id"]
     resolve = {"version": 2, "cmd": "ops.card_resolve",
                "command_id": str(uuid.uuid4()), "human_confirmed": True,
@@ -460,10 +461,10 @@ def test_slack_unknown_never_retries_and_operator_resolution_is_scoped(led):
                "delivery_id": render["delivery_id"], "attempt_id": "a" * 16,
                **SCOPE, "result": "mark_delivered", "message_id": "1790000000.000123",
                "evidence": {"method": "synthetic", "ref": "fake-journal"}}
-    assert notify_recovery.validate_card_resolve(resolve) is None
+    assert notify_card_resolve.validate_card_resolve(resolve) is None
     bad = {**resolve, "command_id": str(uuid.uuid4()), "team_id": "T_OTHER"}
-    assert notify_recovery.apply_card_resolve(led, bad, SLACK)["error"] == "scope_mismatch"
-    assert notify_recovery.apply_card_resolve(led, resolve, SLACK)["outcome"] == "applied"
+    assert notify_card_resolve.apply_card_resolve(led, bad, SLACK)["error"] == "scope_mismatch"
+    assert notify_card_resolve.apply_card_resolve(led, resolve, SLACK)["outcome"] == "applied"
     assert _card(led)["delivery_state"] == "delivered"
     thread = {"version": 2, "op": "thread_receipt", "command_id": str(uuid.uuid4()),
               "delivery_id": render["delivery_id"], **SCOPE,
@@ -537,7 +538,7 @@ def test_queued_slack_reply_to_legacy_undated_root_delivers_once(led, deny_first
     _dispatch(led, event, SLACK)
     world = _mkworld(led)
     asyncio.run(_granted_card(world.worker, led, world.root))
-    cards.sweep(led, SLACK, now=NOW + 10)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 10)
     _dispatch(led, event, SLACK)
     asyncio.run(_granted_card(world.worker, led, world.root))
     posts = [kwargs for kind, kwargs in world.client.calls if kind == "create"]
@@ -553,7 +554,7 @@ def test_legacy_thread_with_send_evidence_keeps_original_route(led, prior_result
     event, root = _legacy_mixed_thread(led, prior_result)
     for _ in range(2):
         _dispatch(led, event, SLACK)
-        cards.sweep(led, SLACK, now=NOW + 10)
+        notify_card_maintenance.sweep(led, SLACK, now=NOW + 10)
     assert _latest_render(led)["delivery_id"] == root["delivery_id"]
     assert _latest_render(led)["state"] == root["state"]
     assert led.db.execute("SELECT state FROM notification_delivery_attempts WHERE delivery_id=?",

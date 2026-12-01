@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-import notify_cards
+import notify_card_maintenance
 import notify_recovery
 from adapters.common import envelopes, journal
 from notify_testkit import NOW, _latest_render, _uuid
@@ -226,7 +226,7 @@ def test_normal_content_drift_waits_for_unknown_stages_but_not_proven_refusal(le
     with led.db:
         led.db.execute("UPDATE messages SET body_text='SYNTHETIC_CHANGED',content_hash=? WHERE message_id=100",
                        ("d" * 64,))
-    notify_cards.sweep(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 1)
     assert _latest_render(led)["delivery_id"] == render["delivery_id"]
     assert _part(led, render, stage["part_id"])["state"] == "unknown"
     _confirm_stage(led, render, stage)

@@ -5,10 +5,10 @@ import re
 import unicodedata
 
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
-from clinical_values import (
-    _VITAL_CLASS, _nearest_vital_label, _vital_numbers, _bp_number,
-    fold_surface, grounded_vitals, lab_analyte, lab_candidate, patient_item_scope, written_day,
-)
+from clinical_values import _VITAL_CLASS, _nearest_vital_label, _vital_numbers, _bp_number, grounded_vitals, patient_item_scope
+from clinical_medication_text import fold_surface
+from clinical_labs import lab_analyte, lab_candidate
+from clinical_dates import written_day
 from patient_context_projection import paired_date_conflict
 
 

@@ -9,6 +9,8 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
+import notify_card_notices
 import notify_digest
 from adapters.common import spec as spec_mod
 from adapters.common import summary
@@ -29,7 +31,7 @@ def _enqueue(led, cfg=DAILY, now=NOW):
 
 
 def _notices(led, ev):
-    return notify_cards._notice_renders(led.db, ev["event_id"])
+    return notify_card_notices._notice_renders(led.db, ev["event_id"])
 
 
 def _state(led, ev):
@@ -148,7 +150,7 @@ def test_gc_strips_an_undelivered_notice_spec(led):
     _begin(led, r, n=1)
     _receipt(led, r, f"{1:016x}", result="not_sent", message_id=None,
              error_code="http_500", n=2)
-    notify_cards.gc(led, DAILY, now=NOW)
+    notify_card_maintenance.gc(led, DAILY, now=NOW)
     assert _notices(led, ev)[0]["spec_json"] is None
 
 
@@ -158,7 +160,7 @@ def test_lineworks_notice_fits_or_seals_the_overflow():
              "footer": [{"type": "text", "text": "※ 注記"}]}
     scope = {"application_id": "a", "channel_id": "c", "team_id": "t",
              "transport": "lineworks"}
-    spec = notify_cards._notice_spec(7, parts, CFG, scope, 1, "lineworks")
+    spec = notify_card_notices._notice_spec(7, parts, CFG, scope, 1, "lineworks")
     names = [p.get("name") for p in spec["parts"]["manifest"]]
     assert names[:2] == [None, "v1|notice|7"] and "display#1" in names
     from adapters.lineworks import cards as lw
@@ -281,7 +283,7 @@ def test_notice_with_unrepresentable_blank_part_is_sealed_but_not_publishable(le
     ev = _enqueue(led)
     payload = json.loads(ev["payload"])
     scope = notify_cards.notify_scope.delivery_scope(DAILY)
-    spec = notify_cards._notice_spec(ev["event_id"], payload["parts"], DAILY, scope, 1, "discord")
+    spec = notify_card_notices._notice_spec(ev["event_id"], payload["parts"], DAILY, scope, 1, "discord")
     spec["parts"]["thread_body_parts"] = ["synthetic before", " " * 1900, "synthetic after"]
     spec["parts"]["manifest"] += [
         {"part_id": "thread", "kind": "thread", "index": 1, "name": "synthetic"},
@@ -291,7 +293,7 @@ def test_notice_with_unrepresentable_blank_part_is_sealed_but_not_publishable(le
           for i, chunk in enumerate(spec["parts"]["thread_body_parts"], 1)],
     ]
     with led.db:
-        assert notify_cards._persist_notice_render(led.db, spec, ev["event_id"], NOW) is False
+        assert notify_card_notices._persist_notice_render(led.db, spec, ev["event_id"], NOW) is False
     [render] = _notices(led, ev)
     assert render["state"] == render["parts_state"] == "held"
     assert json.loads(render["spec_json"])["parts"]["thread_body_parts"][1] == " " * 1900

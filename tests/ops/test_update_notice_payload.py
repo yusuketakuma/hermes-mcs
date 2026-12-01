@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import notify_flush
+import notify_system_text
 import update_lifecycle_context as context
 
 
@@ -50,7 +50,7 @@ def test_notice_payload_survives_live_ledger_boundary(monkeypatch, tmp_path, lau
     kind, patient, payload = calls[0]
     assert kind == 'update_notice' and patient is None
     assert payload == {'text': 'synthetic private detail', **options}
-    text = notify_flush._system_event_text(kind, payload)
+    text = notify_system_text._system_event_text(kind, payload)
     assert 'synthetic private detail' not in text
     assert text.endswith('MCS-UPD-' + (outcome or 'unknown').upper().replace('_', '-'))
 

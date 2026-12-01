@@ -5,6 +5,7 @@ import pytest
 
 import notify_actions
 import notify_views
+import notify_patient_summary
 import patient_context_status
 from notify_testkit import CFG, NOW, ORIGIN, _delivered_card, _token_for, led, pinned_clock
 from semantic_testkit import _message
@@ -323,7 +324,7 @@ def test_first_click_keeps_existing_summary_text(led):
     spec = _delivered_card(led)
     result = click(led, _token_for(spec, "summary"))
     pid = led.db.execute("SELECT project_id FROM notification_cards").fetchone()[0]
-    title, body = notify_views.patient_summary_text(led.db, pid, cfg=ENABLED)
+    title, body = notify_patient_summary.patient_summary_text(led.db, pid, cfg=ENABLED)
     assert (result["title"], result["body"]) == (title, body)
     assert [b["label"] for b in result["navigation"]] == [
         notify_views.CONTEXT_SECTIONS[k] for k in (

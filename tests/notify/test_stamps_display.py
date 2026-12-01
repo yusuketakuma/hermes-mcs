@@ -3,7 +3,7 @@ import self_identity
 import semantic_render
 import semantic_send_gate
 import notify_actions
-import notify_parts
+import notify_part_chunks
 import json
 import asyncio
 import sys
@@ -16,7 +16,8 @@ import ledger
 import mcs_view
 import notify_digest
 import notify_render
-import notify_views
+import notify_preview
+import notify_patient_summary
 import rollup
 from stamp_format import actor_line, thread_stamp_line
 from message_metadata import flag_lines, mentions_self
@@ -326,10 +327,10 @@ def test_patient_summary_request_reply_states(led):
     led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,"
                    "created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                    (json.dumps({"origin": {"revision": f"{101:064x}"}}), NOW))
-    _, text = notify_views.patient_summary_text(led.db, 1)
+    _, text = notify_patient_summary.patient_summary_text(led.db, 1)
     assert "集約の現行性を確認できません" in text
     assert "■ 依頼候補の返信状況" not in text
-    sec = "\n".join(notify_views._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
+    sec = "\n".join(notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
     assert "・09-30 残薬確認 — 返信: 完了と取消の記録あり" in sec
     assert "・09-29 処方変更 — 返信: 記録なし・未完了のやり取りの候補あり" in sec
     assert sec.count("\n・") == 5
@@ -347,7 +348,7 @@ def test_request_reply_conflict_never_invents_event_order(led, events):
     req = {"ctx": "合成依頼", "mid": 100, "at": "2026-09-30T09:00",
            "reply_state": "cancel", "reply_conflict": True,
            "reply_events": [{"reply_state": state, "posted_at_ts": at} for state, at in events]}
-    lines = notify_views._request_reply_lines(led.db, 1, {"recent_requests": [req]})
+    lines = notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": [req]})
     assert lines[1] == "・09-30 合成依頼 — 返信: 完了と取消の記録あり"
     assert "完了後" not in lines[1] and "取消後" not in lines[1]
 
@@ -382,8 +383,9 @@ def test_every_post_reads_summary_then_stamps_then_body(led, monkeypatch):
     _post(led, 100, OTHER, ts=NOW - 100)
     _post(led, 101, SELF, ts=NOW - 50, parent=100)
     _meta(led, 100, reactions=[_r("accepted", 2, True), _r("good", 1)])
-    monkeypatch.setattr(notify_render, "structured_block", lambda db, mid, **_kw: {
-        "type": "text", "text": f"📋 要約\n・要約{mid}"})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda db, mid, **_kw: {
+            "type": "text", "text": f"📋 要約\n・要約{mid}"})
     _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}))
     body = notify_render.card_body_text(
         led.db, _card(led), {"shown": "[100, 101]"}, max_chars=None)[1]
@@ -405,9 +407,9 @@ def test_long_post_keeps_summary_and_stamps_with_its_body():
     header / summary / stamp lines as a post of their own."""
     head = "10-03 08:00 職員\n📋 要約\n・要約\nスタンプ 👀9 🙏1 · 観測 10-03 08:05\n" + notify_render.SECTION_RULE + "\n📄 本文\n"
     for body in ("本" * 1852, "本" * 3000, ("行\n" * 1200)):
-        chunks = notify_parts.split_body_chunks(head + body)
+        chunks = notify_part_chunks.split_body_chunks(head + body)
         assert "".join(chunks) == head + body
-        assert all(len(c) <= notify_parts.THREAD_PART_LIMIT for c in chunks)
+        assert all(len(c) <= notify_part_chunks.THREAD_PART_LIMIT for c in chunks)
         assert chunks[0].startswith(head) and len(chunks[0]) > len(head)
 
 
@@ -780,6 +782,7 @@ def test_stamp_actor_refresh_keeps_human_confirmation_and_source_identity(led, m
 @pytest.mark.parametrize("ready", [True, False])
 def test_legacy_text_notice_has_summary_stamps_then_one_body_section(led, monkeypatch, platform, ready):
     import notify_flush
+    import notify_event_format
     _patient(led)
     _self_known(led)
     _post(led, 100, OTHER, ts=NOW - 100)
@@ -788,7 +791,7 @@ def test_legacy_text_notice_has_summary_stamps_then_one_body_section(led, monkey
         led.db.execute("UPDATE messages SET body_html='<p>完全合成の本文です。</p>' WHERE message_id=100")
     cfg = {**CFG, "notify_target": platform + ":synthetic"}
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
-    monkeypatch.setattr(notify_flush.structured_view, "structured_lines", lambda db, mid, **_kw: ["合成の要約"] if ready else [])
+    monkeypatch.setattr(notify_event_format.structured_view, "structured_lines", lambda db, mid, **_kw: ["合成の要約"] if ready else [])
     event = {"kind": "new_messages", "project_id": 1, "payload": '{"message_ids":[100]}'}
     text, files = notify_flush._format_event(led, event)
     assert text.count(notify_render.SECTION_RULE) == 1 and files == []
