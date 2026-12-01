@@ -10,7 +10,7 @@ import pytest
 
 from adapters.slack.actions import parse_action_origin
 from adapters.slack.cards import render
-from adapters.slack import cards, delivery
+from adapters.slack import cards, delivery, wire
 from slack_actions_testkit import TOKEN, ack, click, command, fixture
 from slack_card_testkit import _spec
 from slack_testkit import FakeClient
@@ -237,11 +237,11 @@ def _deliver_card(failures, *, op="create", thread=False, gate=None, spec=None):
             card["kind"] = "signal"
             card["parts"]["source_thread"] = True
             card["delivery"]["thread_id"] = "1790000000.000002"
-        token = delivery.RETRY_ALLOWED.set(gate)
+        token = wire.RETRY_ALLOWED.set(gate)
         try:
             outcome = await adapter.perform(card)
         finally:
-            delivery.RETRY_ALLOWED.reset(token)
+            wire.RETRY_ALLOWED.reset(token)
         return outcome, [(kind, kw) for kind, kw in client.calls if kind in {"create", "update"}]
     return asyncio.run(run())
 

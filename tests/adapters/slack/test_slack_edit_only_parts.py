@@ -178,8 +178,8 @@ def test_slack_edit_response_preserves_gone_rejection_and_unknown_outcomes(led, 
         return {"ok": True, "ts": "1790000000.000999" if reply == "echo" else target["ts"],
                 "channel": "C_FOREIGN" if reply == "channel" else spec["delivery"]["channel_id"]}
     w.client.chat_update = update
-    from adapters.slack import delivery
-    monkeypatch.setattr(delivery, "_rate_wait", lambda exc: None)
+    from adapters.slack import wire
+    monkeypatch.setattr(wire, "_rate_wait", lambda exc: None)
     posted = len(w.client.thread_posts)
     out = run(w, spec, part)
     assert out["result"] == ("delivered" if reply == "gone" and not scoped

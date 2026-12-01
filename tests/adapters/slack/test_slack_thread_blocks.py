@@ -10,7 +10,7 @@ from slack_testkit import isolated_slack_ledger as led, _rewrite_world, ROOT_TS
 from adapters.common import eventlog
 from adapters.slack.presentation import render_parts, thread_part_blocks
 from adapters.slack.cards import validate
-from adapters.slack import delivery
+from adapters.slack import delivery, wire
 
 __all__ = ["led"]
 pytestmark = pytest.mark.thread_bodies
@@ -481,11 +481,11 @@ def _run(w, spec, text, part):
 
 
 def _run_with_gate(w, spec, part, gate):
-    token = delivery.RETRY_ALLOWED.set(gate)
+    token = wire.RETRY_ALLOWED.set(gate)
     try:
         return _run(w, spec, BODY, part)
     finally:
-        delivery.RETRY_ALLOWED.reset(token)
+        wire.RETRY_ALLOWED.reset(token)
 
 
 class _MetricResponse(dict):
@@ -523,13 +523,13 @@ def test_length_rejection_metrics_are_shape_only_and_preserve_the_exception(vari
     async def allowed():
         return True
 
-    token = delivery.RETRY_ALLOWED.set(allowed)
+    token = wire.RETRY_ALLOWED.set(allowed)
     try:
         with pytest.raises(_MetricRejection) as caught:
             asyncio.run(worker._blocks_call(operation, None if variant == "plain" else blocks,
                                             _metric_method=method, **kwargs))
     finally:
-        delivery.RETRY_ALLOWED.reset(token)
+        wire.RETRY_ALLOWED.reset(token)
     assert caught.value is rejection
     events = [json.loads(line) for line in lines]
     (metric,) = [event for event in events if event["event"] == "slack_msg_too_long"]
@@ -649,11 +649,11 @@ def test_length_rejection_is_recorded_before_existing_429_retry(monkeypatch):
         return True
 
     monkeypatch.setattr(delivery.asyncio, "sleep", sleep)
-    token = delivery.RETRY_ALLOWED.set(allowed)
+    token = wire.RETRY_ALLOWED.set(allowed)
     try:
         result = asyncio.run(worker._blocks_call(operation, None, _metric_method="post", text="synthetic"))
     finally:
-        delivery.RETRY_ALLOWED.reset(token)
+        wire.RETRY_ALLOWED.reset(token)
     assert result is response and len(calls) == 2
     assert len(events) == 1 and events[0][0] == "slack_msg_too_long"
 
@@ -928,11 +928,11 @@ def test_confirmed_invalid_blocks_retries_once_with_same_method_and_scope(led, s
     kwargs = {"channel": "SYNTHETIC_CHANNEL", "text": "合成本文",
               "thread_ts" if method == "post" else "ts": ROOT_TS}
     gate = w.worker._retry_gate(spec)
-    token = delivery.RETRY_ALLOWED.set(gate)
+    token = wire.RETRY_ALLOWED.set(gate)
     try:
         result = asyncio.run(w.worker._blocks_call(operation, [{"type": "divider"}], **kwargs))
     finally:
-        delivery.RETRY_ALLOWED.reset(token)
+        wire.RETRY_ALLOWED.reset(token)
     assert result == {"ok": True} and checks == [True]
     assert len(calls) == 2 and calls[0][0] == calls[1][0] == method
     assert calls[0][1]["blocks"] == [{"type": "divider"}]
@@ -958,8 +958,7 @@ def test_other_rejections_are_not_retried_without_blocks(led, error, monkeypatch
         raise Rejected()
 
     w.client.chat_postMessage = post
-    from adapters.slack import delivery
-    monkeypatch.setattr(delivery, "_rate_wait", lambda exc: None)
+    monkeypatch.setattr(wire, "_rate_wait", lambda exc: None)
     out = _run(w, spec, BODY, {"part_id": "body:0002", "kind": "body_part", "name": "m:100#1"})
     assert out["result"] == "not_sent" and len(attempts) == 1
     assert json.dumps(attempts[0]["blocks"])  # the blocks were sent, once
