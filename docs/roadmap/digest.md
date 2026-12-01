@@ -82,7 +82,7 @@
 | 指定 | 意味 | 根拠データ |
 |---|---|---|
 | `all`（既定） | プロジェクト範囲の全患者（アーカイブ除く） | 現行と同じ |
-| `mine`（担当・記録上） | 押した本人の名前が担当者に一致する未完了タスクがある患者 | `requests.assignee`＋`notify_views.assignee_matches`（📋と同じ照合） |
+| `mine`（担当・記録上） | 押した本人の名前が担当者に一致する未完了タスクがある患者 | `requests.assignee`＋`notify_task_views.assignee_matches`（📋と同じ照合） |
 | `station:<名前>` | `patients.station_name`に部分一致。複数可（OR） | `patients.station_name` |
 | `project:<id,…>` | 指定プロジェクト | — |
 | `days:<1-7>` | 集計期間（既定1日） | — |

@@ -7,7 +7,7 @@ import time
 import writer_lock
 import inference_version as inference
 import bounded_http
-import cloud_policy
+import cloud_usage_record
 from clinical_chunking import PLAN_VERSION
 import local_llm
 import mcs_util
@@ -271,7 +271,7 @@ def _fail(ledger, r, attempts: int, *, lease=None):
         if fallback in {"cloud_validation_failed", "cloud_invalid_response",
                         "cloud_incomplete_response", "cloud_repair_invalid"}:
             for reservation in r.get("_cloud_failure_reservations") or []:
-                cloud_policy.record_validation_failure_tx(
+                cloud_usage_record.record_validation_failure_tx(
                     ledger, reservation,
                     failure_reason=observation.get("failure_reason") or fallback,
                     repair_issues=observation.get("repair_issues"))

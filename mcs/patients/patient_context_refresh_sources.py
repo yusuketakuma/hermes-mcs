@@ -506,7 +506,7 @@ def _source_chunk_rows(rows, source, route, scan):
 
 def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
     """Revalidate paid origins of the source chunks consumed by context processing."""
-    import cloud_policy
+    import cloud_request_guard
     origins = []
     scans = _current_scans(ledger.db, pid, sources, route, cfg=cfg, check_quality=False)
     for source in sources:
@@ -535,7 +535,7 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
             origins.append((*binding, origin))
         if not selected:
             raise ValueError('patient_context_cloud_source_unverified')
-    cloud_policy.guard_context_origins(ledger, pid, origins)
+    cloud_request_guard.guard_context_origins(ledger, pid, origins)
     if patient_context_refresh_state.time.monotonic() >= deadline:
         raise ValueError('patient_context_cloud_source_unverified')
 

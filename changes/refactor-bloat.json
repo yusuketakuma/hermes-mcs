@@ -18,7 +18,10 @@
     "アダプターの worker（journal 照合・依存 part の送信）、Slack の送信（wire・添付 part）、待ち時間の解釈、秘密ファイルの排他公開を分け、共通化しました。通知まわりのコードが変わるため、gateway と LINE WORKS アダプターの再起動が必要です。",
     "通知（notify_scope・views・actions・flush・render・cards・transport・parts・recovery）を役割ごとの小さなモジュールに分けました。分けた名前は1リリースの間、元のモジュールからも参照できます。",
     "抽出（run_pending・検証・品質確認）、臨床値・ケア詳細・rollup、解析の1ジョブ処理・回路遮断・監査規則、ledger_schema と mcs_queries を、役割ごとのモジュールへ分けました。動作は変わりませんが、候補の指紋と保留の判定に使うソースが変わるため、更新後に候補の再評価と保留中の抽出の一度きりの再処理が起きます。添付ページの抽出結果は再抽出されません。",
-    "設定読取り（provider_settings）の読取りと保存を、名前の付いた手順に分けました。ファイルの内容が変わるため、設定を分割保存している環境では、更新機能が v1.3.3 への巻き戻しを検証済みと認めなくなります（オーナーの了解済み）。"
+    "設定読取り（provider_settings）の読取りと保存を、名前の付いた手順に分けました。ファイルの内容が変わるため、設定を分割保存している環境では、更新機能が v1.3.3 への巻き戻しを検証済みと認めなくなります（オーナーの了解済み）。",
+    "患者コンテキストの更新処理（patient_context_refresh）を、患者の選択、処理単位、各工程、保存の4モジュールに分けました。",
+    "SQL の時間制限、JSON 状態ファイルの読取り、日本時間の定義を、それぞれ共通モジュール（sql_deadline・json_state・site_time）にまとめました。",
+    "クラウド推論の旧名を受け付けていた cloud_policy の互換層を外し、呼出元を移動先のモジュールへ直接向けました。"
   ],
   "refs": [
     "mcs/ops/mcs_local_chat.py",
@@ -60,6 +63,11 @@
     "mcs/patients/",
     "mcs/core/ledger_schema.py",
     "mcs/core/mcs_queries.py",
-    "mcs/core/provider_settings.py"
+    "mcs/core/provider_settings.py",
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/core/sql_deadline.py",
+    "mcs/core/json_state.py",
+    "mcs/core/site_time.py",
+    "mcs/llm/cloud_policy.py"
   ]
 }

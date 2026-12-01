@@ -10,7 +10,8 @@ import sys
 import time
 import inference_version as inference
 import cloud_client
-import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
 import cloud_inference
 import provider_registry
 import extract_validation
@@ -32,6 +33,7 @@ import extraction_context
 import semantic_qc
 from mcs_queries import (current_extract_pred, json_or_null)
 from mcs_util import HOME, load_config, load_config_checked, loads_dict
+from writer_lock import TX_HOLD_REPORT_S
 
 from extract_llm_context import (
     _chunk_context,
@@ -109,17 +111,12 @@ from extract_llm_selection import (
     _stale_gc_transaction,
 )
 
-# Write transactions holding the SQLite writer lock past this are reported as
-# *_tx_hold events — same stderr drain path as ledger.intake_tx_hold; behavior
-# is unchanged (instrumentation for the writer-lock contention survey).
-_TX_HOLD_REPORT_S = 5.0
-
 
 def _report_tx_hold(event: str, started, r, guard=None) -> None:
     if started is None:
         return
     held = time.monotonic() - started
-    if held >= _TX_HOLD_REPORT_S:
+    if held >= TX_HOLD_REPORT_S:
         payload = {"event": event, "pid": os.getpid(), "ts": time.time(),
                    "message_id": r.get("message_id") if isinstance(r, dict) else None,
                    "hold_s": round(held, 2)}
@@ -258,7 +255,7 @@ def _cloud_attempt_withdrawn(ledger, cfg, r) -> bool:
     """Whether the row's open QC second attempt has ended for good; it reads settings but never waits for them.
 
     It has when its records disagree, a readable configuration, review and
-    key file no longer offer its pinned contract (cloud_policy.resolve_contract
+    key file no longer offer its pinned contract (cloud_profile_contract.resolve_contract
     ``gone``), or a newer audit changed the notes it started under
     (``_qc_attempt_superseded``), or the post left the QC window, where
     selection no longer resumes it (so the open set stays within that window);
@@ -270,8 +267,8 @@ def _cloud_attempt_withdrawn(ledger, cfg, r) -> bool:
     return bool(started) and (any(contract != started[0] for contract in started)
                               or not in_window
                               or _qc_attempt_superseded(ledger, r)
-                              or cloud_policy.resolve_contract(cfg, started[0], route="reextract", purpose="backlog",
-                                                               root=HOME, wait=False).state == "gone")
+                              or cloud_profile_contract.resolve_contract(cfg, started[0], route="reextract", purpose="backlog",
+                                                                         root=HOME, wait=False).state == "gone")
 
 
 def _open_cloud_attempts(db, r=None) -> list:
@@ -639,12 +636,12 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
         if isinstance(r, dict) and r.get("_cloud_mode") == "dry_run":
             selection = r.get("_cloud_selection")
             if selection is None:
-                selection, errors = cloud_policy.resolve_profile(
+                selection, errors = cloud_profile_contract.resolve_profile(
                     r.get("_cloud_config") or load_config(), route="reextract",
                     purpose="backlog", root=HOME, ledger=ledger, ordered=True)
                 if selection is None:
                     raise cloud_inference.CloudFallback("cloud_profile_invalid")
-            cloud_policy.dryrun_tx(ledger, route="reextract", project_id=r["project_id"],
+            cloud_usage_record.dryrun_tx(ledger, route="reextract", project_id=r["project_id"],
                 unit_key=str(r["message_id"]), input_chars=len(r["body_text"] or ""),
                 max_tokens=selection["max_tokens"] or MAX_TOKENS, model=selection["model"])
         if isinstance(r, dict) and r.get("_cloud_mode") == "shadow":

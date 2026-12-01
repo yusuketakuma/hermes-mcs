@@ -22,6 +22,7 @@ from health_policy import CARD_STALL_S
 from mcs_util import strict_json
 import notify_scope
 import safe_io
+import sql_deadline
 
 OBSERVATION_S = 3.0
 _CLEANUP_S = 0.5
@@ -184,7 +185,7 @@ def _delivery(data, cfg, now, deadline):
     db = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=min(0.2, remaining))
     try:
         db.execute("PRAGMA query_only=ON")
-        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        sql_deadline.stop_at(db, deadline, steps=1000, clock=time.monotonic)
         db.execute("BEGIN")
         invalid = "typeof(r.created_at) NOT IN ('integer','real') OR r.created_at<0 OR r.created_at>?"
         row = db.execute(

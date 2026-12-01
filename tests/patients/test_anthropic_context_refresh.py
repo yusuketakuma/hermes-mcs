@@ -20,6 +20,7 @@ import os
 import time
 import pytest
 import extract_llm as worker
+import cloud_profile_contract
 import cloud_usage_record
 import cloud_inference
 import patient_context_refresh as context_refresh
@@ -50,7 +51,7 @@ def test_patient_request_precheck_uses_selected_repair_limit_and_never_sends_whe
     ledger, clock, _ = runtime
     cfg = {"cloud_llm": {"mode": "on", "provider": "openai", "provider_order": ["openai"],
                          "project_ids": [1]}}
-    selection, errors = worker.cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         cfg, route="patient_context", purpose="quality_repair", root="/synthetic")
     assert not errors
     seen = []
@@ -498,7 +499,7 @@ def test_dryrun_context_records_selected_provider_model_and_price(runtime, cloud
     assert step(runtime)["status"] == "progressed"
     estimates = led.artifacts("cloud_usage_dryrun")
     assert len(estimates) == 1
-    selection, selection_errors = worker.cloud_policy.profile_for_settings(
+    selection, selection_errors = cloud_profile_contract.profile_for_settings(
         {"cloud_llm": {"provider": provider, "model": model}}, settings,
         route="patient_context", purpose="patient_context")
     assert not selection_errors and selection is not None
@@ -579,7 +580,7 @@ def test_dryrun_estimate_is_atomic_with_context_and_progress(runtime, cloud, mon
              patient_context_refresh_state.CHUNK, "cloud_usage_dryrun")
     before = {kind: led.artifacts(kind) for kind in kinds}
     estimated = []
-    record = worker.cloud_policy.dryrun_tx
+    record = cloud_usage_record.dryrun_tx
     def estimate(*args, **kwargs):
         assert led.db.in_transaction
         record(*args, **kwargs)

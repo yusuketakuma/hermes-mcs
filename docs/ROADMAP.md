@@ -168,7 +168,7 @@ zaitaku-calender側の契約・ID・権限は今回の改訂で変更しない�
 | 項目 | 現在のローカル実装 | 未確認・別ゲート |
 |---|---|---|
 | 共通CLI | [mcs_cli](../mcs/ops/mcs_cli.py)のinstall/update/setup/doctor。既存入口も保持 | 選択runtime追随の統合、実機適用・公開 |
-| #3・修復診断 | [ledger](../mcs/core/ledger.py)の取得理由コード、[repair plan](../mcs/ops/mcs_repair.py)のsnapshot件数・阻害判定 | 旧行の不明理由は保持。実API分類・取得・修復の観測は未確認 |
+| #3・修復診断 | [ledger_jobs](../mcs/core/ledger/ledger_jobs.py)の取得理由コード、[repair plan](../mcs/ops/mcs_repair.py)のsnapshot件数・阻害判定 | 旧行の不明理由は保持。実API分類・取得・修復の観測は未確認 |
 | #7 | [read-only監査](../mcs/core/ledger_audit.py)と関係別guard。旧DBはshadow観測を保持 | ownerの観測証拠・有効化判断。shadow件数ゼロだけでは期間完了としない |
 | #8 | schema9の本文を持たないhash/revision履歴（M1） | 本文履歴の拡張判断、既存原文・編集の実観測 |
 | #9 | 選択runtimeと配備recoveryのPython/SQLite診断、SDK配布metadata表示 | canonical追随の統合、SDK実接続・常駐プロセス・配備受入 |

@@ -8,12 +8,15 @@ import pytest
 
 import anthropic_client
 import cloud_policy as policy
+import cloud_request_guard
+import cloud_usage_record
+import cloud_usage_tally
 from semantic_testkit import _ledger, _message, _patient
 
 CFG = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic"}}
 OWNER = {"workday_id": "synthetic", "source_sig": "synthetic"}
 BINDING = "b" * 64
-STALE = 2 + policy.RESULT_STALE_MARGIN_S   # _reserve's attempt timeout plus the margin
+STALE = 2 + cloud_request_guard.RESULT_STALE_MARGIN_S   # _reserve's attempt timeout plus the margin
 
 
 @pytest.fixture
@@ -36,7 +39,7 @@ def _reserve(ledger, prompt="synthetic prompt", *, unit="synthetic-unit", route=
 
 
 def _settle(ledger, reservation, status, error=None, usage=None, **extra):
-    policy.record_result(ledger, reservation, {
+    cloud_usage_record.record_result(ledger, reservation, {
         "model": reservation["model"], "request_fp": reservation["request_fp"], "usage": usage,
         "http_class": status, "request_id": None, "error_kind": error, **extra})
 
@@ -46,7 +49,7 @@ USAGE = {"input_tokens": 10, "output_tokens": 2}
 
 def _factory(prompt="synthetic prompt", *, unit="synthetic-unit", route="patient_context", binding=None):
     body = _body(prompt)
-    return lambda: (policy._request_identity(policy._cfg(CFG), body, route=route, project_id=1,
+    return lambda: (cloud_request_guard._request_identity(policy._cfg(CFG), body, route=route, project_id=1,
         unit_key=unit, message_id=1, owner=OWNER, selection=None, input_binding=binding), body)
 
 
@@ -55,7 +58,7 @@ def _supersede(ledger, *, now=None, **kwargs):
     unit = kwargs.pop("unit", "synthetic-unit")
     ledger.db.execute("BEGIN IMMEDIATE")
     try:
-        written = policy.supersede_local_tx(ledger, route=route, project_id=1, message_id=1,
+        written = cloud_request_guard.supersede_local_tx(ledger, route=route, project_id=1, message_id=1,
             unit_key=unit, request_factory=_factory(unit=unit, route=route, **kwargs), now=now)
     except BaseException:
         ledger.db.rollback()
@@ -66,7 +69,7 @@ def _supersede(ledger, *, now=None, **kwargs):
 
 def _guard(ledger, *, allow=False, **kwargs):
     unit = kwargs.pop("unit", "synthetic-unit")
-    return policy.guard_local_fallback(ledger, route="patient_context", project_id=1, message_id=1,
+    return cloud_request_guard.guard_local_fallback(ledger, route="patient_context", project_id=1, message_id=1,
         unit_key=unit, request_factory=_factory(unit=unit, **kwargs), allow_supersede=allow)
 
 
@@ -98,7 +101,7 @@ def test_supersede_requires_caller_transaction(ledger, history):
     if history:
         _settle(ledger, _reserve(ledger), "timeout", "timeout")
     with pytest.raises(RuntimeError, match="^cloud_disposition_transaction_required$"):
-        policy.supersede_local_tx(ledger, route="patient_context", project_id=1, message_id=1,
+        cloud_request_guard.supersede_local_tx(ledger, route="patient_context", project_id=1, message_id=1,
             unit_key="synthetic-unit", request_factory=_factory())
     assert _dispositions(ledger) == []
 
@@ -109,24 +112,24 @@ def test_supersede_rejects_other_routes(ledger, monkeypatch):
     with pytest.raises(ValueError, match="^cloud_supersede_route_invalid$"):
         _supersede(ledger, route="synthetic_route")
     with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
-        policy.guard_local_fallback(ledger, route="synthetic_route", project_id=1, message_id=1,
+        cloud_request_guard.guard_local_fallback(ledger, route="synthetic_route", project_id=1, message_id=1,
             unit_key="synthetic-unit", request_factory=_factory(route="reextract"), allow_supersede=True)
     # a reextract unit without a message (an attachment page) is refused before any history is read
     ledger.db.execute("BEGIN IMMEDIATE")
     with pytest.raises(ValueError, match="^cloud_supersede_route_invalid$"):
-        policy.supersede_local_tx(ledger, route="reextract", project_id=1, message_id=None,
+        cloud_request_guard.supersede_local_tx(ledger, route="reextract", project_id=1, message_id=None,
             unit_key="synthetic-unit", request_factory=_factory(route="reextract"))
     ledger.db.rollback()
     with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
-        policy.guard_local_fallback(ledger, route="reextract", project_id=1, message_id=None,
+        cloud_request_guard.guard_local_fallback(ledger, route="reextract", project_id=1, message_id=None,
             unit_key="synthetic-unit", request_factory=_factory(route="reextract"), allow_supersede=True)
     candidate, body = _factory()()
     for kwargs in ({"local_fallback": False, "supersede": []}, {"local_fallback": True, "supersede": ()}):
         with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
-            policy._guard_repeated_request(ledger, candidate, current_body=body, **kwargs)
+            cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=body, **kwargs)
     strict, body = _factory(route="reextract")()
     with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):   # no reason map
-        policy._guard_repeated_request(ledger, strict, current_body=body, local_fallback=True, supersede=[])
+        cloud_request_guard._guard_repeated_request(ledger, strict, current_body=body, local_fallback=True, supersede=[])
     assert _dispositions(ledger) == []
 
 
@@ -143,8 +146,8 @@ def test_supersede_appends_one_row_per_verified_same_request_and_changes_no_rece
     _settle(ledger, paid, status, error, usage)
     other = _reserve(ledger, unit="synthetic-other", prompt="synthetic other")
     _settle(ledger, other, "timeout", "timeout")
-    before, report = _financial(ledger), policy.usage_report(ledger)
-    total = policy._tally(ledger).total
+    before, report = _financial(ledger), cloud_usage_tally.usage_report(ledger)
+    total = cloud_usage_tally._tally(ledger).total
     if blocks_before:
         _refusal(lambda: _guard(ledger))
     else:
@@ -152,8 +155,8 @@ def test_supersede_appends_one_row_per_verified_same_request_and_changes_no_rece
     written = _supersede(ledger)
     assert len(written) == 1 and _dispositions(ledger) == [
         {**policy._receipt_binding(paid), "disposition": "superseded_local"}]
-    assert _financial(ledger) == before and policy.usage_report(ledger) == report
-    assert policy._tally(ledger).total == total
+    assert _financial(ledger) == before and cloud_usage_tally.usage_report(ledger) == report
+    assert cloud_usage_tally._tally(ledger).total == total
     _guard(ledger)                       # the strict local guard now passes
     _guard(ledger, allow=True)
     assert _supersede(ledger) == [] and len(_dispositions(ledger)) == 1   # first disposition wins
@@ -228,7 +231,7 @@ def test_stale_missing_result_is_superseded_only_past_the_threshold(ledger, time
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=? WHERE kind='cloud_usage_reserve'",
                               (json.dumps(reservation),))
-    wait = (timeout if stored is None else 600) + policy.RESULT_STALE_MARGIN_S
+    wait = (timeout if stored is None else 600) + cloud_request_guard.RESULT_STALE_MARGIN_S
     created = _created(ledger, reservation)
     refused = _refusal(lambda: _supersede(ledger, now=created + wait - 1))
     assert refused.history_refusal == "result_missing" and refused.history_stale is False
@@ -262,7 +265,7 @@ def test_late_result_after_supersede_settles_but_is_never_adopted(ledger):
     with pytest.raises(ValueError, match="^cloud_receipt_invalid$"):
         policy.reservation_evidence_batch(ledger.db, [aid])
     with pytest.raises(ValueError, match="^cloud_result_superseded$"):
-        policy.recover_response(ledger, route="patient_context", project_id=1, message_id=1,
+        cloud_usage_record.recover_response(ledger, route="patient_context", project_id=1, message_id=1,
             unit_key="synthetic-unit", input_binding=BINDING, request_fp=reservation["request_fp"])
     assert _refusal(lambda: _reserve(ledger, binding=BINDING)).history_refusal == "disposition"
     _guard(ledger, binding=BINDING)                  # local work stays allowed
@@ -272,7 +275,7 @@ def test_a_missing_superseded_result_recovers_as_superseded(ledger):
     reservation = _reserve(ledger, binding=BINDING)
     _supersede(ledger, binding=BINDING, now=_created(ledger, reservation) + STALE)
     with pytest.raises(ValueError, match="^cloud_result_superseded$"):
-        policy.recover_response(ledger, route="patient_context", project_id=1, message_id=1,
+        cloud_usage_record.recover_response(ledger, route="patient_context", project_id=1, message_id=1,
             unit_key="synthetic-unit", input_binding=BINDING, request_fp=reservation["request_fp"])
 
 
@@ -282,7 +285,7 @@ def test_discard_after_superseded_local_writes_nothing(ledger):
     [first] = _supersede(ledger)
     for reason in ("discarded_scope", "discarded_workday", "superseded_local"):
         ledger.db.execute("BEGIN IMMEDIATE")
-        assert policy.record_disposition_tx(ledger, reservation, reason) == first
+        assert cloud_usage_record.record_disposition_tx(ledger, reservation, reason) == first
         ledger.db.commit()
     assert [row["disposition"] for row in _dispositions(ledger)] == ["superseded_local"]
 
@@ -291,11 +294,11 @@ def test_a_discarded_row_is_never_replaced_by_superseded_local(ledger):
     reservation = _reserve(ledger)
     _settle(ledger, reservation, "timeout", "timeout")
     ledger.db.execute("BEGIN IMMEDIATE")
-    policy.record_disposition_tx(ledger, reservation, "discarded_scope")
+    cloud_usage_record.record_disposition_tx(ledger, reservation, "discarded_scope")
     ledger.db.commit()
     ledger.db.execute("BEGIN IMMEDIATE")
     with pytest.raises(anthropic_client.AnthropicError, match="^pricing_unverified$") as caught:
-        policy.record_disposition_tx(ledger, reservation, "superseded_local")
+        cloud_usage_record.record_disposition_tx(ledger, reservation, "superseded_local")
     ledger.db.rollback()
     assert caught.value.detail == "disposition_conflict"
     assert [row["disposition"] for row in _dispositions(ledger)] == ["discarded_scope"]
@@ -309,7 +312,7 @@ def test_allow_mode_passes_discarded_without_writing(ledger, inline):
     else:
         _settle(ledger, reservation, "http_200", usage=USAGE)
         ledger.db.execute("BEGIN IMMEDIATE")
-        policy.record_disposition_tx(ledger, reservation, "discarded_workday")
+        cloud_usage_record.record_disposition_tx(ledger, reservation, "discarded_workday")
         ledger.db.commit()
     before = [tuple(row) for row in ledger.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")]
     assert _refusal(lambda: _guard(ledger)).history_refusal == "disposition"      # strict: unchanged
@@ -395,7 +398,7 @@ def test_allow_guard_names_what_is_left_to_record_until_the_supersede_ran(ledger
 
 def test_unit_reserved_is_conservative_on_unreadable_meta(ledger):
     def reserved(unit="synthetic-unit", message_id=1, route="patient_context"):
-        return policy.unit_reserved(ledger, route=route, project_id=1, message_id=message_id, unit_key=unit)
+        return cloud_request_guard.unit_reserved(ledger, route=route, project_id=1, message_id=message_id, unit_key=unit)
     assert reserved() is False
     _reserve(ledger)
     assert reserved() is True
@@ -412,8 +415,8 @@ def test_unit_reserved_is_conservative_on_unreadable_meta(ledger):
 
 def test_unit_reserved_can_be_bound_to_the_input_the_reservation_was_made_for(ledger):
     def reserved(signature, message_id=1):
-        return policy.unit_reserved(ledger, route="patient_context", project_id=1, message_id=message_id,
-                                    unit_key="synthetic-unit", source_sig=signature)
+        return cloud_request_guard.unit_reserved(ledger, route="patient_context", project_id=1, message_id=message_id,
+                                                 unit_key="synthetic-unit", source_sig=signature)
     _reserve(ledger)
     # The unit key outlives its input: only the reservation's own input counts.
     assert reserved(OWNER["source_sig"]) is True and reserved("b" * 64) is False
@@ -428,13 +431,13 @@ def test_unit_reserved_can_be_bound_to_the_input_the_reservation_was_made_for(le
 
 
 def _sent(ledger, unit="synthetic-unit"):
-    return policy.unit_reserved(ledger, route="patient_context", project_id=1, message_id=1,
-                                unit_key=unit, source_sig=OWNER["source_sig"], sent_only=True)
+    return cloud_request_guard.unit_reserved(ledger, route="patient_context", project_id=1, message_id=1,
+                                             unit_key=unit, source_sig=OWNER["source_sig"], sent_only=True)
 
 
 def _any(ledger, unit="synthetic-unit"):
-    return policy.unit_reserved(ledger, route="patient_context", project_id=1, message_id=1,
-                                unit_key=unit, source_sig=OWNER["source_sig"])
+    return cloud_request_guard.unit_reserved(ledger, route="patient_context", project_id=1, message_id=1,
+                                             unit_key=unit, source_sig=OWNER["source_sig"])
 
 
 def test_request_proven_never_sent_is_left_out_only_when_asked(ledger):
@@ -470,7 +473,7 @@ def test_never_sent_request_counts_unless_its_rows_prove_it(ledger, fault):
     result = "kind='cloud_usage_result'"
     if fault == "disposition":
         ledger.db.execute("BEGIN IMMEDIATE")
-        policy.record_disposition_tx(ledger, reservation, "discarded_workday")
+        cloud_usage_record.record_disposition_tx(ledger, reservation, "discarded_workday")
         ledger.db.commit()
     elif fault == "second_result":
         with ledger.db:
@@ -533,7 +536,7 @@ def test_an_old_paid_request_is_replaced_like_a_recent_one(ledger, days):
     assert _supersede(ledger) == []
     for reason in ("discarded_scope", "discarded_workday", "superseded_local"):
         ledger.db.execute("BEGIN IMMEDIATE")
-        assert policy.record_disposition_tx(ledger, paid, reason) == first
+        assert cloud_usage_record.record_disposition_tx(ledger, paid, reason) == first
         ledger.db.commit()
     assert len(_dispositions(ledger)) == 1 and _financial(ledger) == before
     _guard(ledger)
@@ -546,7 +549,7 @@ def test_an_old_discard_still_needs_a_retained_reservation(ledger):
     _age(ledger, 63)
     ledger.db.execute("BEGIN IMMEDIATE")
     with pytest.raises(anthropic_client.AnthropicError, match="^pricing_unverified$") as caught:
-        policy.record_disposition_tx(ledger, paid, "discarded_scope")
+        cloud_usage_record.record_disposition_tx(ledger, paid, "discarded_scope")
     ledger.db.rollback()
     assert caught.value.detail == "reservation_missing" and _dispositions(ledger) == []
 
@@ -592,7 +595,7 @@ def test_an_invalid_tally_refuses_without_writing(ledger):
                               "http_class": "timeout", "error_kind": "timeout", "usage": None,
                               "cost_usd": paid["max_cost_usd"], "route": "patient_context",
                               "unit_key": "synthetic-elsewhere"})
-    assert policy._tally(ledger).invalid
+    assert cloud_usage_tally._tally(ledger).invalid
     for call in (lambda: _supersede(ledger), lambda: _guard(ledger, allow=True)):
         with pytest.raises(anthropic_client.AnthropicError) as caught:
             call()
@@ -625,7 +628,7 @@ def test_a_write_failure_after_an_earlier_target_leaves_no_row(ledger):
     before = [tuple(row) for row in ledger.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")]
     ledger.db.execute("BEGIN IMMEDIATE")
     with pytest.raises(anthropic_client.AnthropicError) as caught:
-        policy.supersede_local_tx(ledger, route="patient_context", project_id=1, message_id=1,
+        cloud_request_guard.supersede_local_tx(ledger, route="patient_context", project_id=1, message_id=1,
             unit_key="synthetic-unit", request_factory=_factory())
     assert caught.value.detail == "disposition_conflict"
     ledger.db.commit()          # even a caller that commits anyway keeps no partial replacement
@@ -673,7 +676,7 @@ def _reasons(ledger):
 
 def _guard_route(ledger, route, *, allow=False, **kwargs):
     unit = kwargs.pop("unit", "synthetic-unit")
-    return policy.guard_local_fallback(ledger, route=route, project_id=1, message_id=1,
+    return cloud_request_guard.guard_local_fallback(ledger, route=route, project_id=1, message_id=1,
         unit_key=unit, request_factory=_factory(unit=unit, route=route, **kwargs), allow_supersede=allow)
 
 
@@ -717,20 +720,20 @@ def test_strict_failure_the_send_path_never_resends_is_ended(ledger, strict, rou
 
 @pytest.mark.parametrize("route", STRICT_ROUTES)
 def test_strict_retryable_failures_end_only_at_the_retry_cap(ledger, strict, route):
-    for count in range(1, policy.FAILED_SEND_BILLED_LIMIT + 1):
+    for count in range(1, cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 1):
         _settle(ledger, _reserve(ledger, route=route), "http_200", "contract_error", USAGE)
-        if count < policy.FAILED_SEND_BILLED_LIMIT:
+        if count < cloud_request_guard.FAILED_SEND_BILLED_LIMIT:
             # the send path may still send it again: local work never replaces it yet
             assert _refusal(lambda: _supersede(ledger, route=route)).history_refusal == "repeat_failed"
             assert _refusal(lambda: _guard_route(ledger, route, allow=True)).history_refusal == "repeat_failed"
             assert _dispositions(ledger) == []
     refused = _send_refusal(ledger, route)
     assert refused.history_refusal == "repeat_failed" and refused.retry_cap_reached is True
-    assert len(_guard_route(ledger, route, allow=True)) == policy.FAILED_SEND_BILLED_LIMIT
-    assert len(_supersede(ledger, route=route)) == policy.FAILED_SEND_BILLED_LIMIT
+    assert len(_guard_route(ledger, route, allow=True)) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+    assert len(_supersede(ledger, route=route)) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
     assert set(_reasons(ledger)) == {("superseded_local", "retry_cap_reached")}
     assert _send_refusal(ledger, route).history_refusal == "disposition"
-    assert len(ledger.artifacts("cloud_usage_reserve")) == policy.FAILED_SEND_BILLED_LIMIT
+    assert len(ledger.artifacts("cloud_usage_reserve")) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
 
 
 @pytest.mark.parametrize("route", STRICT_ROUTES)
@@ -773,7 +776,7 @@ def _length_stop(ledger, route, max_tokens=100):
         unit_key="synthetic-unit", owner=OWNER)(body, 2)
     _settle(ledger, reservation, "http_200", None, USAGE)
     ledger.db.execute("BEGIN IMMEDIATE")
-    policy.record_validation_failure_tx(ledger, reservation, failure_reason="length_stop")
+    cloud_usage_record.record_validation_failure_tx(ledger, reservation, failure_reason="length_stop")
     ledger.db.commit()
     return reservation
 
@@ -797,7 +800,7 @@ def test_other_validation_failures_keep_the_bounded_resend(ledger, strict):
     reservation = _reserve(ledger, route="semantic_backlog")
     _settle(ledger, reservation, "http_200", None, USAGE)
     ledger.db.execute("BEGIN IMMEDIATE")
-    policy.record_validation_failure_tx(ledger, reservation, failure_reason="invalid_json")
+    cloud_usage_record.record_validation_failure_tx(ledger, reservation, failure_reason="invalid_json")
     ledger.db.commit()
     _reserve(ledger, route="semantic_backlog")
     assert len(ledger.artifacts("cloud_usage_reserve")) == 2
@@ -816,8 +819,8 @@ def _member_reserve(ledger, prompt, unit="synthetic-unit"):
 def _member_supersede(ledger, prompt, now, unit="synthetic-unit"):
     body = _body(prompt)
     ledger.db.execute("BEGIN IMMEDIATE")
-    written = policy.supersede_local_tx(ledger, route="semantic_backlog", project_id=1, message_id=1,
-        unit_key=unit, now=now, request_factory=lambda: (policy._request_identity(
+    written = cloud_request_guard.supersede_local_tx(ledger, route="semantic_backlog", project_id=1, message_id=1,
+        unit_key=unit, now=now, request_factory=lambda: (cloud_request_guard._request_identity(
             policy._cfg(CFG), body, route="semantic_backlog", project_id=1, unit_key=unit, message_id=1,
             owner=_member_owner(), selection=None, input_binding=None), body))
     ledger.db.commit()
@@ -828,18 +831,18 @@ def test_a_superseded_member_request_no_longer_owns_its_target(ledger, strict):
     identity = (1, "a" * 64, "facts")
 
     def owned():
-        return policy.owns_member_request(ledger.db, route="semantic_backlog", project_id=1,
-                                          target_id=1, identity=identity)
+        return cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog", project_id=1,
+                                                       target_id=1, identity=identity)
 
     def unbound():
-        return policy.unbound_member_history(ledger, route="semantic_backlog", project_id=1,
+        return cloud_request_guard.unbound_member_history(ledger, route="semantic_backlog", project_id=1,
             message_id=1, unit_key="synthetic-unit", target_id=1, identity=identity)
     first = _member_reserve(ledger, "synthetic facts")
     assert owned() is True and unbound() is False
     assert len(_member_supersede(ledger, "synthetic facts", _created(ledger, first) + STALE)) == 1
     assert owned() is False and unbound() is True
     # without a verified identity the broad hold is unchanged
-    assert policy.owns_member_request(ledger.db, route="semantic_backlog", project_id=1, target_id=1) is True
+    assert cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog", project_id=1, target_id=1) is True
     # a second, different live request of the same member still owns it
     _member_reserve(ledger, "synthetic repair")
     assert owned() is True and unbound() is False
@@ -851,8 +854,8 @@ def test_a_tampered_superseded_row_still_owns(ledger, strict):
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.disposition','discarded_scope') "
                           "WHERE kind='cloud_usage_disposition'")
-    assert policy.owns_member_request(ledger.db, route="semantic_backlog", project_id=1, target_id=1,
-                                      identity=(1, "a" * 64, "facts")) is True
+    assert cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog", project_id=1, target_id=1,
+                                                   identity=(1, "a" * 64, "facts")) is True
 
 
 def test_disposition_reason_is_a_note_not_identity(ledger, strict):
@@ -860,12 +863,12 @@ def test_disposition_reason_is_a_note_not_identity(ledger, strict):
     assert len(_supersede(ledger, route="reextract", now=_created(ledger, reservation) + STALE)) == 1
     ledger.db.execute("BEGIN IMMEDIATE")
     # first disposition wins; the reason never makes a conflict
-    assert policy.record_disposition_tx(ledger, reservation, "superseded_local") \
-        == policy.record_disposition_tx(ledger, reservation, "discarded_scope")
+    assert cloud_usage_record.record_disposition_tx(ledger, reservation, "superseded_local") \
+        == cloud_usage_record.record_disposition_tx(ledger, reservation, "discarded_scope")
     with pytest.raises(ValueError, match="^cloud_disposition_invalid$"):
-        policy.record_disposition_tx(ledger, reservation, "discarded_scope", reason="resend_refused")
+        cloud_usage_record.record_disposition_tx(ledger, reservation, "discarded_scope", reason="resend_refused")
     with pytest.raises(ValueError, match="^cloud_disposition_invalid$"):
-        policy.record_disposition_tx(ledger, reservation, "superseded_local", reason="synthetic")
+        cloud_usage_record.record_disposition_tx(ledger, reservation, "superseded_local", reason="synthetic")
     ledger.db.rollback()
     assert len(_dispositions(ledger)) == 1
 
@@ -874,7 +877,7 @@ def _supersede_ended(ledger, route, now=None):
     ended = []
     ledger.db.execute("BEGIN IMMEDIATE")
     try:
-        written = policy.supersede_local_tx(ledger, route=route, project_id=1, message_id=1,
+        written = cloud_request_guard.supersede_local_tx(ledger, route=route, project_id=1, message_id=1,
             unit_key="synthetic-unit", request_factory=_factory(route=route), now=now, ended=ended)
     except BaseException:
         ledger.db.rollback()

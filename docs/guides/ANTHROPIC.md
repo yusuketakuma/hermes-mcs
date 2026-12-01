@@ -199,7 +199,7 @@ AnthropicとOpenAIを合わせた費用上限の既定値は、1日80ドル・1�
 
 理由ごとの扱いの一覧は [患者コンテキストの仕様](../specs/patient-context.md)の「クラウドの停止理由と、待機・ローカルへの切替」にあります。
 
-意味解析（`semantic_backlog`）と再抽出（`reextract`）では、その単位自身の課金履歴が送信を止めた要求のうち、二度と送らないことが決まった要求だけを、ローカルで置き換えます（`cloud_policy._guard_repeated_request` の `supersede`、`CloudInferenceUnit.supersede_local`）。
+意味解析（`semantic_backlog`）と再抽出（`reextract`）では、その単位自身の課金履歴が送信を止めた要求のうち、二度と送らないことが決まった要求だけを、ローカルで置き換えます（`cloud_request_guard._guard_repeated_request` の `supersede`、`CloudInferenceUnit.supersede_local`）。
 
 | 同じ単位・同じ本文の要求の状態 | 扱い | 記録する理由（`supersede_reason`） |
 | --- | --- | --- |

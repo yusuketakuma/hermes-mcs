@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 
 from homecare_records import (InvalidFields, calendar_date, get, qualifications, require_actor, text_field,
                               unknown_fields)
+from site_time import JST
 from homecare_store import Conflict, audit, transaction
 
 FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note")
 STATUSES = ("planned", "done", "cancelled")
 # Visit dates and times are wall-clock times at the site, which is in Japan.
-SITE_TIME = timezone(timedelta(hours=9))
+SITE_TIME = JST
 _TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 # Soonest first within a day: timed visits in time order, then untimed ones.
 _IN_DAY = "v.start_time IS NULL, v.start_time, v.visit_id"

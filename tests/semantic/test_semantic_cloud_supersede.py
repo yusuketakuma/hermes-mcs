@@ -6,16 +6,18 @@ import pytest
 
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
 import semantic_transport as transport
 from semantic_cloud_testkit import cloud as cloud, direct as direct, rows as rows
 from test_cloud_response_recovery import legacy_cloud_routes
 from test_semantic_cloud import _member_targets, _profile_body
 
-STALE_AGE = 2 * cloud_policy.RESULT_STALE_MARGIN_S + 600
+STALE_AGE = 2 * cloud_request_guard.RESULT_STALE_MARGIN_S + 600
 
 
 def _member_reservation(led, cfg, job, prompt, *, age=0):
-    selection, errors = cloud_policy.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
     assert not errors
     reserver = cloud_policy.usage_reserver(
         led, {'cloud_llm': cloud_inference.resolve_cloud_settings(cfg)},

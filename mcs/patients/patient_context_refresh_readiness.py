@@ -793,11 +793,12 @@ def status(db, cfg, *, deadline=None):
 def _required_cloud_extraction_contract(cfg, pid):
     """Resolve the configured extraction requirement independently of key availability."""
     import cloud_policy
+    import cloud_profile_contract
     import extract_llm
     settings = cloud_inference.resolve_cloud_settings(cfg)
     if settings["mode"] != "on" or not cloud_policy.eligible(settings, "reextract", pid):
         return None
-    selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog", root=extract_llm.HOME)
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=extract_llm.HOME)
     if errors or selection is None:
         raise ValueError("patient_cloud_extraction_contract_unverified")
     return cloud_inference.cloud_provider_contract(selection=selection)

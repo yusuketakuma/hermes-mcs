@@ -16,12 +16,12 @@
 
 ## 実行コードの所有先
 
-`mcs/core/` は役割ごとのフォルダに分けます。`ledger/` は台帳の読み書きの補助（取込・意味解析の原典管理・投稿メタデータ・添付の後続通知・登録データ検証・snapshot参照）、`runtime/` は実行時の補助（worker回収・host時刻・healthの判定方針）、`records/` は監査・外部送信審査・backup名・保守エラーの記録です。次のファイルは `mcs/core/` 直下に残します。導入済みの更新処理・復旧スクリプトがパスや直接importで使うもの（`ledger.py`・`mcs_util.py`・`mcs_runtime.py`・`runtime_entry.py`・`writer_lock.py`・`quarantine_bootstrap.py` など）と、`semantic_candidate._MODULES` の候補指紋に含まれるもの（`mcs_queries`・`inference_version` など）です。候補指紋は関数のファイルパスを含むので、移すと承認済みの候補が一致しなくなります。import はflat（`_mcs_path`）なので、`mcs/` 内の移動でimport文は変わりません。
+`mcs/core/` は役割ごとのフォルダに分けます。`ledger/` は台帳の読み書きの補助（取込・意味解析の原典管理・投稿メタデータ・添付の後続通知・登録データ検証・snapshot参照）、`runtime/` は実行時の補助（worker回収・host時刻・healthの判定方針）、`records/` は監査・外部送信審査・backup名・保守エラーの記録です。次のファイルは `mcs/core/` 直下に残します。導入済みの更新処理・復旧スクリプトがパスや直接importで使うもの（`ledger.py`・`mcs_util.py`・`mcs_config.py`・`provider_settings.py`・`safe_io.py`・`mcs_runtime.py`・`runtime_entry.py`・`writer_lock.py`・`quarantine_bootstrap.py` など。復旧ツールは `ledger.py` の `SCHEMA_VERSION` 数値literalと上記の一部をパスで直接読む）と、`semantic_candidate._MODULES` の候補指紋に含まれるもの（`mcs_queries`・`inference_version` など）です。候補指紋は関数のファイルパスを含むので、移すと承認済みの候補が一致しなくなります。import はflat（`_mcs_path`）なので、`mcs/` 内の移動でimport文は変わりません。
 
 | 所有先 | 責務・主要入口 | 状態と副作用 |
 |---|---|---|
-| `mcs/core/` | `ledger`の台帳writerと`ledger_capture`・`ledger_semantic_sources`の2つのMixin、`ledger_schema`のschema/migration/構造検証、`mcs_contract`のMCS値/例外、`mcs_config`の設定検証、`scheduled_jobs`の定期ジョブ契約 | `Ledger`が接続とwriterのtransactionを所有。schema初期化は借用した接続上で行い、接続を開閉しない |
-| `mcs/core/mcs_queries.py`・`message_observations` | 原文・artifactの現行性、表示装飾前の患者文脈、`patient_context_sources`の原典集合、保存済み観測の共通読取 | 呼出元の同一connectionとtransactionを借用し、open/close/commitしない。表示用の架空Ledgerを作らない |
+| `mcs/core/` | `ledger`の台帳writerと`core/ledger/`の6つのMixin（`ledger_capture`・`ledger_semantic_sources`・`ledger_jobs`のfetch jobと理由コード・`ledger_outbox`の通知outbox・`ledger_karte_summary`の連携サマリー・`ledger_read_marks`の既読化記録）、`ledger_schema`のschema初期化、`ledger_migrations`の版ごとのmigration、`ledger_relation_guards`の親子関係ガード、`ledger_cloud_usage_guard`のクラウド利用記録の索引とガード、`ledger_static_contract`の静的な台帳の構造契約、`ledger_table_ddl`の依頼表・通知表のDDL、`sql_deadline`のSQLiteの時間制限、`mcs_contract`のMCS値/例外、`mcs_config`の設定検証、`scheduled_jobs`の定期ジョブ契約 | `Ledger`が接続とwriterのtransactionを所有。schema初期化は借用した接続上で行い、接続を開閉しない |
+| `mcs/core/mcs_queries.py`・`extraction_predicates`・`medication_queries`・`karte_summary_queries`・`message_observations` | 原文・artifactの現行性、表示装飾前の患者文脈、`patient_context_sources`の原典集合、保存済み観測の共通読取（現行の抽出・QC・投影・事実を選ぶ共有SQL述語は`extraction_predicates`、服薬の変化・期間の読取は`medication_queries`、連携サマリーの行・紐付け判定は`karte_summary_queries`） | 呼出元の同一connectionとtransactionを借用し、open/close/commitしない。表示用の架空Ledgerを作らない |
 | `mcs/core/patient_context_artifacts.py` | 患者文脈の原CHUNK・採用済み修復候補の選択、参照・範囲・part・元費用証拠の共通検証 | 表示と依存喪失の記録が同じ保存集合を読む。呼出元のconnectionとtransactionを借用し、Jev判定・認可・公開・通信を行わない |
 | `mcs/core/writer_lock.py`・`safe_io` | writerの取得・コード/更新世代の照合、安全なファイル公開とFD所有権移管 | 取得したFDは呼出元が保持・解放する。借用接続をclose/commitせず、ファイル公開は既存の同期・置換順序を守る |
 | `mcs/core/snapshots.py` | snapshotのコピー・候補検証・atomic publish | 一時接続・一時ファイル・検証用子プロセスを生成し、成功/失敗時の終了と破棄を所有 |
@@ -30,23 +30,23 @@
 | `mcs/core/notify_outbox_contract.py` | 永続化する通知intentの配送route分類 | kind集合だけを所有し、配送設定・scope判定・送信はnotify側に残す |
 | `mcs/core/ledger/snapshot_access.py` | 借用snapshotの世代・時刻とtable存在確認 | 呼出元の同一connectionを借用し、open/close/commitしない |
 | `mcs/core/runtime/worker_process.py` | 通信workerの終了後のpipe排出・FD閉鎖・wait | workerを生成・停止する呼出元から終了対象を受け取る。プロセスグループのTERM/KILL・停止判断は移さない |
-| `mcs/ingest/` | `mcs_adapter`の取得統括と`mcs_authentication`の認証Mixin、`mcs_worker`の子process統括、`mcs_cdp`のWebSocket、`mcs_download`の添付stream、`mcs_payload`の応答正規化 | session/retry/全体deadline/最終ファイル置換はadapter。wireとpartialは子process側。`collection_stages`が取得・再ログイン・walk cursorのstageを実行し、`run_check`が順序・全体締切・run lockを所有 |
+| `mcs/ingest/` | `mcs_adapter`の取得統括と`mcs_authentication`の認証Mixin、`mcs_worker`の子process統括、`mcs_cdp`のWebSocket、`mcs_download`の添付stream、`mcs_payload`の応答正規化、`mcs_read_api`の読取りAPI（GETのみ）の正規化と`mcs_reaction_actors`のスタンプ押下者の読切り | session/retry/全体deadline/最終ファイル置換はadapter。wireとpartialは子process側。`collection_stages`が取得・再ログイン・walk cursorのstageを実行し、`run_check`が順序・全体締切・run lockを所有 |
 | `mcs/ingest/health_report.py` | healthの観測・集計・coverage | 借用connectionと過去health記録を読み、書込み失敗のincidentは`run_check`が記録 |
-| `mcs/llm/` | `cloud_inference`の共通実行、`cloud_policy`のscope/予算、`cloud_usage_accounting`の費用計算、`cloud_history_scope`の承認済み原文範囲、`cloud_backlog`の背景worker | 通信状態の読書きは明示された保存先/借用接続上で行う。抽出結果・claim・carryのDB保存と解放は担当workerが所有 |
+| `mcs/llm/` | `cloud_inference`の共通実行、`cloud_policy`のscope/予算、`cloud_usage_accounting`の費用計算、`cloud_history_scope`の承認済み原文範囲、`cloud_backlog`の背景worker（`cloud_backlog_codes`・`cloud_backlog_locks`・`cloud_backlog_pool`が理由コード・ロック・子processを所有）、`cloud_profile_contract`の用途別profile、`cloud_request_guard`の要求の所有と再送判定、`cloud_usage_record`・`cloud_usage_tally`の結果記録と集計 | 通信状態の読書きは明示された保存先/借用接続上で行う。抽出結果・claim・carryのDB保存と解放は担当workerが所有 |
 | `mcs/llm/providers/` | `anthropic_client`・`openai_client`のprovider固有の通信 | provider別のendpoint・要求/応答・usage契約を維持し、設定やモデルを混ぜない |
 | `mcs/llm/transport/` | `cloud_client`の共通試行処理、`llm_retry`の再試行分類、`local_llm`のローカル通信・turn lock | 既存の期限と送信状態を扱い、呼出元の保存・公開条件を引き受けない |
 | `mcs/llm/admission/` | `llm_admission`の共有枠、`llm_availability`の接続・回路状態 | permit・接続状態の保存を所有し、未知の送信結果を成功や未送信に置き換えない |
 | `mcs/extract/rules/` | 投稿のルール抽出と実行統括 | 純粋な投稿判定と、run lockを伴う保存入口を区別 |
-| `mcs/extract/clinical/` | `clinical_scope`の本人/家族/時点、`clinical_values`の値・原文根拠・バイタル適格性、分割・薬局の共通判断 | scopeのbounded cacheは同moduleが所有。rule統括へ呼び戻さない |
+| `mcs/extract/clinical/` | `clinical_scope`の本人/家族/時点、`clinical_values`の値・原文根拠・バイタル適格性、`clinical_labs`の検査値候補・`clinical_dates`の測定日・`clinical_allergies`のアレルギー・`clinical_care_detail`のケア詳細・`clinical_medication_text`の薬剤名と属性・`clinical_events`の出来事の軸、分割・薬局の共通判断 | scopeのbounded cacheは同moduleが所有。rule統括へ呼び戻さない |
 | `mcs/extract/clinical/clinical_urgency.py` | 本人の根拠に基づく緊急度・QCの共通判断 | `mcs_queries`の現行原文/artifact読取を使い、通知・統計・rulesが表示moduleを経由せず利用。借用connectionを開閉・commitしない |
-| `mcs/extract/llm/` | `extract_schema`、`extract_validation`、`extract_quality`、`extract_llm`の互換入口と`extract_llm_resident`・`extract_llm_runner`などの推論/再抽出/保存統括と、`extraction_context`の抽出試行ごとの固定参照情報 | schemaと検証は推論I/Oから分離。薬剤tokenの文法は`extract_schema`に一元化し、rules/qualityが直接利用。claim/carry/checkpointと保存は統括側 |
-| `mcs/patients/` | `patient_context`の患者背景/薬局参照項目、`patient_context_projection`の原文に基づく時系列の投影、一患者一件の集約、`patient_context_plan`の資料scanの分割・原文fact構築と引用の厳格検証、`patient_context_selection`の要約に使う根拠の選択・要約入力・要約の検証、`patient_context_schedule`の一患者scanの予定組みとレーン巡回（いずれもI/Oなしの純粋処理） | `patient_context_refresh`が時刻・推論・再試行・保存と公開を所有。factの発見時刻は呼出元が明示する。読取は同じconnectionを借用し、公開前に原文/世代/scanを再照合 |
+| `mcs/extract/llm/` | `extract_schema`、`extract_validation`、`extract_quality`、`extract_llm`の互換入口と`extract_llm_resident`・`extract_llm_runner`・`extract_llm_engine`・`extract_llm_store`などの推論/再抽出/保存統括（`extract_llm_*`の各moduleがadmission・carry・prepare・selection・proofs・QCなど段ごとの責務を持つ）、`extract_field_validator`・`extract_evidence_checks`・`extract_validation_vocab`・`extract_med_grounding`・`extract_request_grounding`・`extract_request_cues`・`extract_rx_actions`の項目別の純粋な検証と、`extraction_context`の抽出試行ごとの固定参照情報 | schemaと検証は推論I/Oから分離。薬剤tokenの文法は`extract_schema`に一元化し、rules/qualityが直接利用。claim/carry/checkpointと保存は統括側 |
+| `mcs/patients/` | `patient_context`の患者背景/薬局参照項目、`patient_context_projection`の原文に基づく時系列の投影、一患者一件の集約（`rollup_builder`が組立て、`rollup_scan`・`rollup_coverage`・`rollup_source_pages`・`rollup_source_signature`・`rollup_vitals`・`rollup_request_replies`が走査・網羅確認・元データの頁読取・署名・バイタル・依頼の返信照合を持つ）、`patient_context_plan`の資料scanの分割・原文fact構築と引用の厳格検証、`patient_context_selection`の要約に使う根拠の選択・要約入力・要約の検証、`patient_context_schedule`の一患者scanの予定組みとレーン巡回（いずれもI/Oなしの純粋処理） | `patient_context_refresh`が時刻・推論・再試行・保存と公開を所有。factの発見時刻は呼出元が明示する。読取は同じconnectionを借用し、公開前に原文/世代/scanを再照合 |
 | `mcs/medications/` | 辞書照合・別名承認・薬剤履歴・登録情報との比較 | 公開master原本、私有辞書、患者の注記と人承認receiptを区別 |
-| `mcs/semantic/` | claim/QC/公開、`semantic_publication`の公開transaction処理、`semantic_store`の読取、`semantic_transport`の推論状態 | `semantic_drain`が実行順・予算・jobを所有。`semantic_runtime`が明示されたjob判定/送信hookを扱い、`semantic`のCLI facadeへ戻らない |
+| `mcs/semantic/` | claim/QC/公開、`semantic_publication`の公開transaction処理、`semantic_store`の読取、`semantic_transport`の推論状態 | `semantic_drain`が実行順・予算・jobを所有し、`semantic_job_processor`が1jobの処理を、`semantic_job_run`・`semantic_job_summary`・`semantic_job_assessment`・`semantic_job_audit`・`semantic_job_promotion`が入力と各段・確定を持つ。`semantic_runtime`が明示されたjob判定/送信hookを扱い、`semantic`のCLI facadeへ戻らない |
 | `mcs/semantic/semantic_conversion.py` | 変換manifest・予約・receipt・実行前の適格性 | runtimeと操作CLIが同じ実体を利用し、評価専用領域を経由しない。読取は借用接続、予約/receipt/job更新は呼出元writerの同一transaction |
 | `mcs/semantic/semantic_notice.py` | 通知適格性・起源照合・配送重複確認・公開計画 | 通常の結果/計画/intent/状態遷移は呼出元writerの同一transaction。既存degraded通知はintentごとのcommitを維持し、描画と送信直前gateは借用読取に限定 |
 | `mcs/semantic/semantic_assembly.py` | fact・根拠・依頼属性・進捗の組立て | 入力のコピーと返値を所有し、DB・推論・時刻・保存状態を持たない。`semantic_extraction`がlive/cache/repairの実行と借用connectionの読取を所有 |
-| `mcs/notify/` | 対象選定、spec/part計画、描画、送信許可、journal照合、receipt | `notify_parts`がpart計画、`notify_scope`がscope、`notify_spool`が保存先と公開、`notify_sender`がDBを持たないCLI送信を所有。`notify_actions`と`notify_transport`が同一transactionの適用/配送事実を確定し、公開はcommit後に行う |
+| `mcs/notify/` | 対象選定、spec/part計画、描画、送信許可、journal照合、receipt | `notify_parts`がpart計画（`notify_part_chunks`・`notify_part_order`・`notify_part_receipts`が分割・並び順・配送受領）、`notify_scope`がscope、`notify_spool`が保存先と公開、`notify_sender`がDBを持たないCLI送信を所有。`notify_actions`と`notify_transport`（試行結果の決着は`notify_transport_settle`）が同一transactionの適用/配送事実を確定し、公開はcommit後に行う |
 | `mcs/stamps/` | `stamp_contract`は種別・設定・集計検証、`stamp_read`は押下者の読取、`stamp_format`は表示、`stamp_write`は人承認操作 | 読取は同一connectionを借用する。承認と待ち行列はreceiptと同一TX、送信はcommit後のrun lock内。`MCSAdapter`が通信を所有し、DB復元で巻き戻さない試行記録で二重送信を防ぐ |
 | `mcs/homecare/` | MCS 訪問薬剤管理。現時点では利用を推奨していない。`core/` は職種に共通の機能（`homecare_store` の専用DB `homecare.db`・モジュール別の番号付き前進専用migration・監査・transaction、`homecare_modules` のモジュール宣言と登録、`homecare_records` の職員と資格・患者台帳、`homecare_team` のケアチーム、`homecare_links` のMCS患者との人が確定する1対1の対応付け、`homecare_api` のJSON経路）。`pharmacy/` などの職種別モジュールは資格・役割・表・画面を宣言し、`homecare_catalog` が出荷するモジュールの固定一覧を持つ | モジュールはコアだけをimportし、モジュール同士・コアからモジュールへのimportはしない（`homecare_catalog`だけが両者をつなぐ）。表と種類のコードはモジュール名で始める。ledgerと別のDBで、MCSの原本・スナップショットへ書き込まない。更新は版の一致が必要で、対応付けと監査は追記のみ。画面の配信・認証・振り分けは`mcs_local_chat`、在宅記録APIと職員セッションは`local_chat_homecare`、依頼操作は`local_chat_requests`、スタンプ操作は`local_chat_stamps`が所有 |
 | `mcs/views/` | snapshot読取・scope/projection・統計/詳細/CLI | `registered_data`は登録情報、`clinical_display`は臨床値、`stats_contract`は集計範囲/結果形式、`message_metadata`はメンション・固定表示。保存済み観測の検証は`core/ledger/message_observations`。呼出元のDBを再openしない |
@@ -66,7 +66,7 @@
 
 ## 運用コードと開発資産の配置
 
-`mcs/ops/`直下は公開CLI、旧版の更新ツールが起動する入口、固定パスや隣接ファイルの契約を持つものを保持します。内部ヘルパーは用途ごとに置き、従来のflat import名を維持します。
+`mcs/ops/`直下は公開CLI、旧版の更新ツールが起動する入口、固定パスや隣接ファイルの契約を持つものを保持します（`scripts/mcs_upgrade.py`は`mcs_cli.py`と`mcs_setup.py`をASTで読むため、この2つは直下に残します）。内部ヘルパーは用途ごとに置き、従来のflat import名を維持します。
 
 | 配置 | まとめる処理 |
 |---|---|
@@ -106,7 +106,7 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 - 集計と抽出監査は`stats_contract`の同じ期間/患者範囲/上限を使います。表示上限と全体件数を分け、監査の定義識別子は実際の計算契約に結び付けます。
 - 通知のspec計画、同一TXのjournal記録、commit後のatomic publishの順序を保ちます。parts/scopeを分けてもtransactionの所有を分散しません。
 - スタンプは読取り・表示・操作を`stamps/`へ集約します。一般のメタデータ検証は`core/ledger/message_observations`に置き、収集や送信が表示moduleを経由しない構成にします。操作の設定・本人照合・復元時の停止条件は[スタンプ管理契約](../specs/stamp-management.md)が正本です。
-- 人承認の復旧は`notify_recovery`から`notify_transport`の借用transaction上の確定処理を使います。復旧receiptと状態を同時にcommitし、spec公開はその後に行います。読取側は`notify_scope`へ直接依存します。
+- 人承認の復旧は`notify_recovery`から`notify_part_receipts`の借用transaction上の確定処理を使います。復旧receiptと状態を同時にcommitし、spec公開はその後に行います。読取側は`notify_scope`へ直接依存します。
 - 薬剤照合の進捗と現行参照の読取は`drug_map`の実体が正本です。統計/通知/薬剤履歴は同じsnapshotと一巡の進捗を共有し、テスト用の関数同一性で別経路へ分岐しません。
 - 共通hash・UUID・テキスト・正のrowidの検証とcanonical payload hashは`mcs_util`、版タグの文法は`update_policy`が正本です。操作契約や表示がqueue CLIを経由せず、queueの保存・ロック・順序は`mcs_requests`が所有します。hostの遅延bootstrap後に必要な処理を読む契約は維持します。
 - 独立Slack/Discordのネイティブcommandは`common.commands.run_native`が同期処理の実終了まで待ち、呼出元のlistenerを途中で解放しません。接続先が現在の設定・停止状態を検証し、`mcs_requests.enqueue`がqueue lock取得後と公開直前にその検証を実行します。公開後の保存結果不明とreceiptは既存queueが所有し、応答の取消を未送信扱いにはしません。
@@ -131,14 +131,14 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 | 接続先追加/host変更 | `adapters/common/access.py`, `dispatch.py`, `human_commands.py` | actor/origin/transport/患者scope/payload hash、例外秘匿、SDK遅延load |
 | 入力フォーム/カード操作/Slack本文 | `adapters/common/forms.py`, `card_controls.py`, `adapters/slack/presentation.py` | runner発行の選択肢とtoken、取消対象、表示順、患者scope、未知/未取得、各SDKの上限と再送条件 |
 | 定期ジョブ/設定検証 | `scheduled_jobs`, `mcs_config` | CLI互換、service生成、standalone catchup/停止、旧updaterのimport閉包 |
-| 抽出の検証/品質判断 | `extract_validation`, `extract_quality`, `clinical_scope` | evidence/context、否定/他者/時点、held_prior、candidate定義とsource digest |
+| 抽出の検証/品質判断 | `extract_validation`, `extract_field_validator`, `extract_quality`, `clinical_scope` | evidence/context、否定/他者/時点、held_prior、candidate定義とsource digest |
 | 推論通信 | `local_llm`, `semantic_transport` | wire slot/turn/deadline、送信不明、carryと保存、回路状態 |
 | fact・根拠・依頼属性の組立て | `semantic_assembly`, `semantic_facts` | 同一入力の順序と根拠、原文revision、未完了の保持、source digestとcandidate定義 |
 | 患者の読取表示 | `read_model`, `registered_data`, `clinical_display` | 同一snapshot、患者scope、未取得/0件、limitと全体coverage |
-| 通知のpart/再開 | `notify_parts`, `notify_journal`, `notify_transport` | 同一TX、receipt/冪等性、送信結果不明、commit後publish |
-| 通知操作・人承認復旧 | `notify_actions`, `notify_action_tokens`, `notify_action_context`, `notify_recovery` | token/source/scopeの再照合、保存と公開の順序、worker証跡、結果不明の保持 |
+| 通知のpart/再開 | `notify_parts`, `notify_part_receipts`, `notify_journal`, `notify_transport`, `notify_transport_settle` | 同一TX、receipt/冪等性、送信結果不明、commit後publish |
+| 通知操作・人承認復旧 | `notify_actions`, `notify_action_tokens`, `notify_action_context`, `notify_action_views`, `notify_recovery` | token/source/scopeの再照合、保存と公開の順序、worker証跡、結果不明の保持 |
 | MCSスタンプの追加・取消・表示 | `stamp_contract`, `stamp_read`, `stamp_format`, `stamp_write` | 確認済みの操作者とアカウント、投稿の版、receipt/TX、復元後の再送防止、未取得と0件の区別 |
-| schema・台帳構造 | `ledger_schema`, `ledger`, `mcs_queries` | 接続の所有、同一TX、旧updaterの数値literal読取、既存DBのmigration/backup/rollback |
+| schema・台帳構造 | `ledger_schema`, `ledger_migrations`, `ledger_table_ddl`, `ledger_static_contract`, `ledger`, `mcs_queries` | 接続の所有、同一TX、旧updaterの数値literal読取、既存DBのmigration/backup/rollback |
 | 更新/復旧 | `mcs_update`, `update_policy`, `update_journal`, `mcs_recover` | 旧版が新treeを読むこと、journal/lock/rollback、独立復旧入口 |
 
 ## 残す互換契約

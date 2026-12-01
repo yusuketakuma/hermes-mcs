@@ -9,6 +9,7 @@ import re
 import time
 import urllib.parse
 
+import json_state
 from mcs_contract import BASE, BootstrapError, MCSError
 from mcs_util import HOME, env_value, load_config
 from safe_io import atomic_write
@@ -325,12 +326,7 @@ class MCSAuthenticationMixin:
     def _read_login_state(self) -> dict:
         if not self._login_state:
             return {}
-        try:
-            with open(self._login_state, encoding="utf-8") as f:
-                state = json.load(f)
-        except (OSError, ValueError, RecursionError):
-            return {}
-        return state if isinstance(state, dict) else {}
+        return json_state.read_dict(self._login_state)
 
     def _write_login_state(self, state: dict | None) -> None:
         """Persist (or clear, with None) the login outcome; best effort."""

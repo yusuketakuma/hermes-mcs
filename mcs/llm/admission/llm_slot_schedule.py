@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import fcntl
 import json
 import os
@@ -10,6 +10,7 @@ from pathlib import Path
 import time
 
 import safe_io
+from site_time import JST
 
 SLOTS = (0, 1, 2)
 POLL_S = 0.05
@@ -19,7 +20,6 @@ POLL_S = 0.05
 # call that lands on it a full timeout and an attempt.
 STUCK_TRIP = 2
 COOL_S = 120.0
-JST = timezone(timedelta(hours=9))
 
 
 def night() -> bool:

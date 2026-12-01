@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -16,10 +16,10 @@ import _mcs_path  # noqa: E402, F401
 import access_log  # noqa: E402
 from cli_args import JapaneseArgumentParser  # noqa: E402
 import external_transfer  # noqa: E402
+from site_time import JST  # noqa: E402
 import mcs_util  # noqa: E402
 from mcs_util import safe_error_code  # noqa: E402
 
-JST = timezone(timedelta(hours=9))
 OFF_HOURS = (20, 7)  # JST 20:00-06:59 is reviewed as outside usual hours
 
 

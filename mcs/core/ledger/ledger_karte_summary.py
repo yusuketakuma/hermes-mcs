@@ -10,16 +10,13 @@ from contextlib import suppress
 from time import monotonic
 
 from mcs_queries import karte_summary_current, karte_summary_row
+from writer_lock import TX_HOLD_REPORT_S
 
 
 # a failed 連携サマリー GET keeps its project out of the due/fill
 # selection this long, so one broken karte cannot burn every tick's cap
 KARTE_SUMMARY_BACKOFF_S = 6 * 3600
 KARTE_SUMMARY_REFRESH_S = 24 * 3600  # deep runs refresh source summaries daily
-
-# Karte write transactions holding a write lock past this are reported as
-# karte_tx_hold events (same survey threshold as the ledger intake hold).
-_TX_HOLD_REPORT_S = 5.0
 
 
 class LedgerKarteSummaryMixin:
@@ -132,7 +129,7 @@ class LedgerKarteSummaryMixin:
         finally:
             if hold_started is not None:
                 held = monotonic() - hold_started
-                if held >= _TX_HOLD_REPORT_S:
+                if held >= TX_HOLD_REPORT_S:
                     # stderr: same drain path as intake_tx_hold (survey only).
                     print(json.dumps({"event": "karte_tx_hold", "pid": os.getpid(),
                                       "ts": time.time(), "project_id": project_id,

@@ -37,6 +37,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     import extract_llm
     import cloud_inference
     import cloud_policy
+    import cloud_profile_contract
     import cloud_client
 
     if ledger.db.in_transaction:
@@ -172,11 +173,11 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     # allowance. Spent attempts must still reach shared response recovery.
     request_texts = {"system": extract_llm.anthropic_client.SYSTEM,
                      "messages": [{"content": prompt}]}
-    selection, errors = cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         cfg, route="patient_context", purpose="quality_repair",
         root=extract_llm.HOME, ledger=ledger, ordered=True)
     if selection is None:
-        selection, errors = cloud_policy.resolve_profile(
+        selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route="patient_context", purpose="quality_repair",
             root=extract_llm.HOME)
         if errors or selection is None:
@@ -309,6 +310,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     import cloud_client
     import cloud_inference
     import cloud_policy
+    import cloud_profile_contract
     import semantic_audit
     identity, source = captured['identity'], captured['sources'][0]
     repair_key = identity['source_input_key']
@@ -316,11 +318,11 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         return 'deferred', None
     occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
     route = patient_context_refresh_state._route(cfg, pid)
-    selection, errors = cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         cfg, route='patient_context', purpose='quality_repair',
         root=extract_llm.HOME, ledger=ledger, ordered=True)
     if selection is None:
-        selection, errors = cloud_policy.resolve_profile(
+        selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route='patient_context', purpose='quality_repair',
             root=extract_llm.HOME)
         if errors or selection is None:
@@ -985,6 +987,7 @@ def _quality_scope(st):
     while Jev cannot be asked. Returns the step's result when the step cannot run now, else None."""
     import extract_llm
     import cloud_policy
+    import cloud_request_guard
     import cloud_client
     import semantic_jev
     import semantic_policy
@@ -1025,7 +1028,7 @@ def _quality_scope(st):
                     patient_context_refresh_sources.guard_cloud_sources(ledger, pid, [source],
                         route, cfg=cfg, deadline=deadline)
                 elif isinstance(base_meta, dict) and base_meta.get('provider'):
-                    cloud_policy.guard_context_origins(ledger, pid,
+                    cloud_request_guard.guard_context_origins(ledger, pid,
                         [(None, 'summary', base_meta['provider']['model'], base_meta)])
                 else:
                     _note("origin_unverified")

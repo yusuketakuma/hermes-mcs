@@ -15,6 +15,9 @@ import provider_registry
 import cloud_backlog
 import cloud_client
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
+import cloud_usage_record
 import cloud_send_admission
 from cloud_send_admission import CloudBusy, CloudFallback, CloudObservationIncomplete  # noqa: F401  (public names)
 import mcs_util
@@ -61,7 +64,7 @@ def _history_read_error(phase, error, *, observation=None):
             refusal = getattr(error, "history_refusal", None)
             if refusal is not None:
                 values["history_refusal"] = (refusal if type(refusal) is str
-                                             and refusal in cloud_policy.HISTORY_REFUSALS else "unknown")
+                                             and refusal in cloud_request_guard.HISTORY_REFUSALS else "unknown")
             compared = getattr(error, 'history_observation', None)
             if phase == 'request_send_block_reason' and type(compared) is dict:
                 for key, allowed in _HISTORY_OBSERVATIONS.items():
@@ -165,10 +168,10 @@ class CloudInferenceUnit:
         raw_cfg = copy.deepcopy(cfg)
 
         def pinned(live):
-            # A pinned unit (cloud_policy.route_contract) sends only under its own contract:
+            # A pinned unit (cloud_profile_contract.route_contract) sends only under its own contract:
             # the settings, key and selection come from resolve_contract alone, never from
             # whichever provider the configuration prefers now.
-            state = cloud_policy.resolve_contract(live, pin, route=route, purpose=purpose, root=HOME)
+            state = cloud_profile_contract.resolve_contract(live, pin, route=route, purpose=purpose, root=HOME)
             if state.state != "usable":
                 raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
             return state.settings, state.key, state.selection
@@ -188,7 +191,7 @@ class CloudInferenceUnit:
                 raise CloudObservationIncomplete("cloud_config_unverified") from None
         self._current_settings = current_settings
         if pin is not None:
-            state = cloud_policy.resolve_contract(cfg, pin, route=route, purpose=purpose, root=HOME)
+            state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose, root=HOME)
             # Not usable now: the guard refuses before any recovery or send.
             settings, key, resolved = state.settings, state.key, state.selection or selection
         else:
@@ -196,7 +199,7 @@ class CloudInferenceUnit:
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
             if resolved is None:
-                resolved, _ = cloud_policy.resolve_profile(
+                resolved, _ = cloud_profile_contract.resolve_profile(
                     cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True)
         if resolved is None or settings is None:
             raise CloudFallback("cloud_profile_invalid")
@@ -279,10 +282,10 @@ class CloudInferenceUnit:
                     now, live_key, chosen = pinned(live)
                 else:
                     now = resolve_cloud_settings(live)
-                    chosen, errors = cloud_policy.resolve_profile(
+                    chosen, errors = cloud_profile_contract.resolve_profile(
                         live, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True)
                     if chosen is None:
-                        chosen, errors = cloud_policy.resolve_profile(
+                        chosen, errors = cloud_profile_contract.resolve_profile(
                             live, route=route, purpose=purpose, root=HOME)
                         if errors or chosen is None:
                             raise CloudObservationIncomplete('cloud_profile_unverified')
@@ -398,7 +401,7 @@ class CloudInferenceUnit:
                 self.possibly_sent = True
                 # Named before the write: saving a 200 without usage raises.
                 refuse("after_send", _after_send_code(metadata))
-            unbilled = cloud_policy._confirmed_rejection(metadata, True, self.model)
+            unbilled = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
             def write():
                 try:
                     guard(inference=False)
@@ -416,7 +419,7 @@ class CloudInferenceUnit:
                         outcome = {**metadata, "disposition": self.final_disposition}
                 else:
                     outcome = dict(metadata)
-                value = _save_result(lambda: cloud_policy.record_result(ledger, reservation, outcome,
+                value = _save_result(lambda: cloud_usage_record.record_result(ledger, reservation, outcome,
                     **({"answer": answer} if answer is not None else {})))
                 if (isinstance(metadata.get('http_class'), str)
                         and re.fullmatch(r'http_[1-5][0-9]{2}', metadata['http_class'])
@@ -473,7 +476,7 @@ class CloudInferenceUnit:
                 self.ledger.db.execute("BEGIN IMMEDIATE")
                 reason = self.final_disposition or (self.discard_reason() if self.discard_reason else "discarded_scope")
                 for reservation in reservations:
-                    cloud_policy.record_disposition_tx(self.ledger, reservation, reason)
+                    cloud_usage_record.record_disposition_tx(self.ledger, reservation, reason)
             self.final_disposition = reason
             self.discarded = True
         return self.dispatch(write, result=True)
@@ -510,7 +513,7 @@ class CloudInferenceUnit:
         """Record the request this unit's last call was refused for as replaced by local work.
 
         For semantic and reextract units after a ``history`` refusal: the strict
-        :func:`cloud_policy.supersede_local_tx` guard judges the same wire body the refused
+        :func:`cloud_request_guard.supersede_local_tx` guard judges the same wire body the refused
         call built and writes a ``superseded_local`` row (with its reason) for each paid
         request of that prompt the send path will never send again, in its own transaction
         on the unit's owner. Returns the reservation ids of that request now ended by local
@@ -525,7 +528,7 @@ class CloudInferenceUnit:
         prompt, tokens, prefix = self._last_request
         def request():
             body = self.client.body(prompt, tokens, prefix)
-            candidate = cloud_policy._request_identity(
+            candidate = cloud_request_guard._request_identity(
                 cloud_policy._cfg({"cloud_llm": self._current_settings()}), body, route=self.route,
                 project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                 owner=self.owner, selection=self.selection, input_binding=self._input_binding())
@@ -536,7 +539,7 @@ class CloudInferenceUnit:
             ended = []
             with self.ledger.db:
                 self.ledger.db.execute("BEGIN IMMEDIATE")
-                cloud_policy.supersede_local_tx(self.ledger, route=self.route,
+                cloud_request_guard.supersede_local_tx(self.ledger, route=self.route,
                     project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                     request_factory=request, ended=ended)
             return ended
@@ -564,16 +567,16 @@ class CloudInferenceUnit:
             self._last_request = (prompt, tokens, prefix)
             def recover():
                 if self.input_binding is None:
-                    cloud_policy._observe_recovery(observation, 'skipped_binding')
+                    cloud_usage_record._observe_recovery(observation, 'skipped_binding')
                     return None
                 self.commit_guard()
                 def read_once(ledger_view):
                     body = self.client.body(prompt, tokens, prefix)
-                    return cloud_policy.recover_response(ledger_view, route=self.route,
+                    return cloud_usage_record.recover_response(ledger_view, route=self.route,
                         project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                         input_binding=self._input_binding(),
                         request_fp=mcs_util.payload_hash(body),
-                        logical_request_fp=cloud_policy._logical_request_fp(body),
+                        logical_request_fp=cloud_request_guard._logical_request_fp(body),
                         model=self.selection["model"], effort=self.selection.get("effort"),
                         owner=self.owner, scope=self.scope,
                         **({'observation': observation} if observation is not None else {}))
@@ -715,7 +718,7 @@ def _context_local_request(ledger, cfg, prompt, *, project_id, message_id, unit_
     def request():
         from types import SimpleNamespace
         settings = resolve_cloud_settings(cfg)
-        selection, errors = cloud_policy.resolve_profile(
+        selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route='patient_context', purpose='patient_context', root=HOME,
             ledger=ledger, ordered=True)
         if selection is None:
@@ -723,7 +726,7 @@ def _context_local_request(ledger, cfg, prompt, *, project_id, message_id, unit_
         tokens = cloud_policy.selection_max_tokens(selection)
         body = _client_class(selection).body(
             SimpleNamespace(model=selection['model'], effort=selection['effort']), prompt, tokens, None)
-        candidate = cloud_policy._request_identity(settings, body, route='patient_context',
+        candidate = cloud_request_guard._request_identity(settings, body, route='patient_context',
             project_id=project_id, message_id=message_id, unit_key=unit_key,
             owner=owner, selection=selection, input_binding=None)
         return candidate, body
@@ -736,7 +739,7 @@ def guard_context_local(ledger, cfg, prompt, *, project_id, message_id, unit_key
 
     ``allow_supersede`` also passes what :func:`supersede_context_local` would record as
     replaced, and returns those reservation ids; the check itself writes nothing."""
-    return cloud_policy.guard_local_fallback(ledger, route='patient_context', project_id=project_id,
+    return cloud_request_guard.guard_local_fallback(ledger, route='patient_context', project_id=project_id,
         message_id=message_id, unit_key=unit_key, allow_supersede=allow_supersede,
         request_factory=_context_local_request(ledger, cfg, prompt, project_id=project_id,
             message_id=message_id, unit_key=unit_key, owner=owner))
@@ -746,8 +749,8 @@ def supersede_context_local(ledger, cfg, prompt, *, project_id, message_id, unit
     """Record this unit's paid requests of the same prompt as replaced by local work.
 
     Runs inside the caller's transaction, beside the local result it commits with; returns
-    the newly written disposition rows (see :func:`cloud_policy.supersede_local_tx`)."""
-    return cloud_policy.supersede_local_tx(ledger, route='patient_context', project_id=project_id,
+    the newly written disposition rows (see :func:`cloud_request_guard.supersede_local_tx`)."""
+    return cloud_request_guard.supersede_local_tx(ledger, route='patient_context', project_id=project_id,
         message_id=message_id, unit_key=unit_key,
         request_factory=_context_local_request(ledger, cfg, prompt, project_id=project_id,
             message_id=message_id, unit_key=unit_key, owner=owner))
@@ -765,11 +768,11 @@ def guard_reextract_local(ledger, cfg, prompt, *, project_id, message_id, unit_k
     allow a confirmed rejection. Empty verified history never builds a
     candidate, matching guard_local_fallback."""
     def request():
-        rows = cloud_policy._verified_request_history(
+        rows = cloud_request_guard._verified_request_history(
             ledger, route='reextract', project_id=project_id,
             message_id=message_id, unit_key=unit_key)
         settings = resolve_cloud_settings(cfg)
-        selection, errors = cloud_policy.resolve_profile(
+        selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route='reextract', purpose='backlog', root=HOME, ledger=ledger, ordered=True)
         if selection is None:
             raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
@@ -777,7 +780,7 @@ def guard_reextract_local(ledger, cfg, prompt, *, project_id, message_id, unit_k
         from types import SimpleNamespace
         body = _client_class(selection).body(
             SimpleNamespace(model=selection['model'], effort=selection['effort']), prompt, tokens, None)
-        candidate = cloud_policy._request_identity(
+        candidate = cloud_request_guard._request_identity(
             settings, body, route='reextract', project_id=project_id,
             message_id=message_id, unit_key=unit_key, owner=owner,
             selection=selection, input_binding=input_binding)
@@ -789,7 +792,7 @@ def guard_reextract_local(ledger, cfg, prompt, *, project_id, message_id, unit_k
                     or fp == new_fp):
                 raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
         return candidate, body
-    cloud_policy.guard_local_fallback(ledger, route='reextract', project_id=project_id,
+    cloud_request_guard.guard_local_fallback(ledger, route='reextract', project_id=project_id,
         message_id=message_id, unit_key=unit_key, request_factory=request)
 
 
@@ -811,7 +814,7 @@ _CLOUD_CONTRACT = anthropic_client.provider_contract(*anthropic_client.ORIGINAL_
 def cloud_provider_contract(cfg=None, *, route="reextract", purpose="backlog", selection=None):
     if selection is None:
         cfg = load_config() if cfg is None else cfg
-        selection, errors = cloud_policy.resolve_profile(cfg, route=route, purpose=purpose, root=HOME)
+        selection, errors = cloud_profile_contract.resolve_profile(cfg, route=route, purpose=purpose, root=HOME)
         if errors or selection is None:
             raise CloudFallback("cloud_profile_invalid")
     module = provider_registry.provider_module(selection["provider"])
@@ -852,7 +855,7 @@ def verify_cloud_repair_evidence(db, *, reservation_artifact_id, reservation_id,
         selected = {"provider": contract["backend"], "model": reservation["model"],
                     "effort": reservation["effort"]}
         profile = reservation["profile"]
-        expected_request = cloud_policy._logical_request_fp({"instructions": cloud_client.SYSTEM, "input": prompt})
+        expected_request = cloud_request_guard._logical_request_fp({"instructions": cloud_client.SYSTEM, "input": prompt})
         if (reservation["reservation_id"] != reservation_id or reservation["route"] != route
                 or reservation["project_id"] != project_id or reservation["message_id"] != message_id
                 or reservation["unit_key"] != unit_key or reservation["owner"] != owner

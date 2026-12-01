@@ -59,7 +59,7 @@
 ## 4. 要求記録（kind `cloud_request_v1`）
 
 - project_id・message_id は予約行と同じ値にし、既存の索引 `idx_artifacts_lookup` で引く。新しい索引は作らない。
-- `CLOUD_USAGE_KINDS`（`ledger_schema.py:661`）には加えない。照合値・tally・log・outstanding の計算に入らない。
+- `CLOUD_USAGE_KINDS`（`ledger_cloud_usage_guard.py`）には加えない。照合値・tally・log・outstanding の計算に入らない。
 - meta（作成後は不変）：`route`・`purpose`・`unit_key`・`request_key`（回復用の厳密なキー）・`logical_key`（再送防止用）・`local_key`（要約のローカル代替用）・`request_fp`・`input_binding`・`selection`・`owner_fp`。
 - content（CAS で更新）：`state`（reserved / possibly_sent / settled / adopted / discarded）・`outcome`（answered / rejected / failed / unknown / not_sent）・`attempts`（予約行・結果行の対応。上限16件、超えたら保留）・`disposition`・`adopted_by`。
 
@@ -79,7 +79,7 @@
 - 記録に結び付かない patient_context の予約行があれば保留する。
 - ローカル代替は、記録がすべて rejected / not_sent か、usage なしの HTTP 4xx/5xx のときだけ許す。
   - 2026-11-16 追記（P0-6）：患者コンテキストでは、確定的な停止理由のとき、その単位自身の同じ入力の要求（結果のあるもの、結果が無いまま待ち時間＋905秒を過ぎたもの）を処分記録 `superseded_local` で置き換えてローカルで処理する。分類と保存の順序は `docs/specs/patient-context.md`「クラウドの停止理由と、待機・ローカルへの切替」。この記録方式（request record）へ移すときも同じ規則を保つ。
-- 保持期間の削除（`maintenance._prune_cloud_usage`）は、同じ tx の中で、参照する予約行がすべて消えた記録だけを消す。
+- 保持期間の削除（`history_retention._prune_cloud_usage`）は、同じ tx の中で、参照する予約行がすべて消えた記録だけを消す。
 
 ## 5. 移行手順（小さなコミット）
 

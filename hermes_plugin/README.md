@@ -365,7 +365,7 @@ SDK や設定がなくても `/mcs` 側は動く。
   表示名は Discord では `display_name`、Slack では `users.info` の表示名
   （無ければ氏名、取得できなければペイロードの `user.name`）で、
   担当者欄との照合は runner の
-  `notify_views.assignee_matches()`。
+  `notify_task_views.assignee_matches()`。
 
 ## インタラクティブカード（mcs_slack）
 
