@@ -583,14 +583,15 @@ def _deliver(ledger, args, cfg, result, deadline):
     except Exception as e:
         result["errors"].append(f"card_sweep: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
-    try:
-        # holds recorded evidence proves: settled once each, others stay human
-        auto = notify_auto_verify.run(ledger, cfg)
-        if any(auto.values()):
-            result["notify_auto_verify"] = auto
-    except Exception as e:
-        result["errors"].append(f"notify_auto_verify: {type(e).__name__}")
-    _require_closed_transaction(ledger, result)
+    if not args.no_notify:
+        try:
+            # holds recorded evidence proves: settled once each, others stay human
+            auto = notify_auto_verify.run(ledger, cfg)
+            if any(auto.values()):
+                result["notify_auto_verify"] = auto
+        except Exception as e:
+            result["errors"].append(f"notify_auto_verify: {type(e).__name__}")
+        _require_closed_transaction(ledger, result)
     try:
         # expired tokens + settled spec payloads — bounded per tick
         result["card_gc"] = notify_cards.gc(ledger, cfg)

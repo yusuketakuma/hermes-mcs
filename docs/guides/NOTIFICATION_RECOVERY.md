@@ -400,15 +400,15 @@ Slackの過去の未配送部品は、同じ配送先で後続のカードが配
 
 ## 記録とSlackの照合で保留を自動で解く
 
-通知の書込み処理は、10分ごとの定期処理で、次の2種類の保留を人の承認なしで解きます。照合は人の承認コマンドと同じ処理を通り、`auto_recovery.enabled` を `false` にすると止まります（既定は有効）。1回の処理で扱うのは種類ごとに最大5枚のカードです。復元保留中・journalを読めない・送信中の試行や部品がある場合は何もしません。
+通知の書込み処理は、10分ごとの定期処理（`--no-notify` では行いません）で、次の2種類の保留を人の承認なしで解きます。照合は人の承認コマンドと同じ処理を通り、`auto_recovery.enabled` を `false` にすると止まります（既定は有効。監視の自動復旧と同じ設定です）。1回の処理で扱うのは種類ごとに最大5枚のカードです。復元保留中・journalを読めない、または壊れた行がある・カードに送信中の試行や部品がある・カードが取消済みの場合は、記録を残さず次回に回します。
 
 | 保留 | 自動で解く条件 | 解いた後 |
 | --- | --- | --- |
 | Slackの添付説明の部品が`unknown`（`edit_target_unverified`・`edit_history_unverified`） | 「Slackの添付説明だけが更新できない場合」の`local_preflight_rejected`と同じ照合が通ること。journalに開始・送信前拒否・受領の3行がそろい、APIを呼んでおらず、編集先が受領記録から1つに決まる | `not_sent`に確定し、現在の内容から計画を作り直します（同じカードの関連部品もまとめます） |
-| Slackの更新が`attachment_upload_identity_unverified`で保留 | 保留中のすべての添付で、記録上の配送先（ファイルIDと配送時の名前）が1つに絞れること。`attachment_identity_plan`が作れる条件と同じ | その既存ファイルの再利用（`edit_only`）として計画を封緘し直して送ります。workerは書き込む前に、ファイルグループではfiles.infoでBot自身のファイルか・名前・容量・hashを、説明の編集ではスレッド内のBot自身の投稿を確かめます。一致すれば配送済みになり、以後の更新は保留されません。一致しなければ書き込まずに`unknown`で止まります |
+| Slackの更新が`attachment_upload_identity_unverified`で保留 | 保留中のすべての添付で、記録上の配送先（ファイルIDと配送時の名前）が1つに絞れること。`attachment_identity_plan`が作れる条件と同じ | その既存ファイルの再利用（`edit_only`）として計画を封緘し直して送ります。workerは書き込む前に、ファイルグループではfiles.infoでBot自身のファイルか・名前・容量を（Slackがhashを返す場合はhashも）、説明の編集ではスレッド内のBot自身の投稿を確かめます。一致すれば配送済みになり、以後の更新は保留されません。一致しなければ書き込まずに`unknown`で止まります |
 
-同じ対象への自動処理は1回だけです。送信前拒否は「カード・部品・編集先」、添付の同一性は「添付・hash・ファイルID」の組ごとに、作り直した配送でまた失敗しても2回目は行いません。照合が通らなかったものと2回目の失敗は、これまでどおり`card_part_resolve`・`attachment_identity_confirm`の人の承認で解きます。
+同じ対象への自動処理は1回だけです。送信前拒否は「部品・編集先」、添付の同一性は「添付・hash・ファイルID」の組ごとに、作り直した配送でまた失敗しても2回目は行いません。journalが部品の未送信を証明できなかったものなど、記録した照合不成立と2回目の失敗は、これまでどおり`card_part_resolve`・`attachment_identity_confirm`の人の承認で解きます。
 
-自動処理は`command_receipts`に記録を残します。送信前拒否は`kind=notify.auto_part_resolve`、添付の同一性は`kind=notify.attachment_identity_probe`で、`actor=system:auto-recovery`・`human_confirmed=false`により人の承認と区別できます。照合が通らなかった場合も`outcome=rejected`と理由を残します。自動の封緘は添付の同一性を証明する記録ではなく、workerがSlackの実物と照合して配送できた受領だけが、以後の再利用の根拠になります。
+自動処理は`command_receipts`に記録を残します。送信前拒否は`kind=notify.auto_part_resolve`、添付の同一性は`kind=notify.attachment_identity_probe`で、`actor=system:auto-recovery`・`human_confirmed=false`により人の承認と区別できます。照合が通らなかった場合も`outcome=rejected`と理由を残します。自動で未送信に確定した部品は、人の承認で確定した部品と同じく、後続カードの配送を確認できれば運用追跡の終了（`card_part_tracking_ack`）の対象になります。自動の封緘は添付の同一性を証明する記録ではなく、workerがSlackの実物と照合して配送できた受領だけが、以後の再利用の根拠になります。
 
 workerとspecの形式は変わらないため、Hermesのgateway再起動は不要です。Discord・LINE WORKSと、`worker_crash`・`part_owner_ambiguous`などの理由の部品は対象外です。

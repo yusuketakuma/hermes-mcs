@@ -97,3 +97,33 @@ def test_shared_auto_recovery_switch_disables_the_writer_pass(led, monkeypatch):
     off = {**SLACK, "auto_recovery": {"enabled": False}}
     assert not any(notify_auto_verify.run(led, off, NOW + 2).values())
     assert recovery_state(led) == before and not _auto_receipts(led)
+
+
+def test_auto_settled_part_is_a_valid_negative_resolution_for_tracking_ack(led, monkeypatch):
+    import notify_tracking_ack
+    from notify_scope import render_row
+    from slack_testkit import SLACK
+    req, *_ = preflight_recovery(led, monkeypatch)
+    assert notify_auto_verify.run(led, SLACK, NOW + 2)["part_resolved"] == 1
+    render = render_row(led.db, req["delivery_id"])
+    part = led.db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
+                          (req["delivery_id"], req["part_id"])).fetchone()
+    witness = notify_tracking_ack._negative_resolution(led.db, render, part, None)
+    assert witness is not None and witness[2]["kind"] == notify_auto_verify.PART_KIND
+    # a tampered stored receipt is never a witness
+    with led.db:
+        led.db.execute("UPDATE command_receipts SET receipt_json=replace(receipt_json,'not_sent','delivered') "
+                       "WHERE command_id=?", (witness[0],))
+    assert notify_tracking_ack._negative_resolution(led.db, render, part, None) is None
+
+
+def test_torn_journal_anywhere_spends_no_attempt(led, monkeypatch):
+    from slack_testkit import SLACK
+    _req, _original, _target, path, rows = preflight_recovery(led, monkeypatch)
+    torn = path.with_name("journal-torn.jsonl")
+    torn.write_text('{"v": 1, "truncat')
+    before = recovery_state(led)
+    assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
+    assert recovery_state(led) == before and not _auto_receipts(led)
+    torn.unlink()
+    assert notify_auto_verify.run(led, SLACK, NOW + 3)["part_resolved"] == 1

@@ -1752,16 +1752,19 @@ def validate_attachment_identity_confirm(req) -> str | None:
     return None
 
 
-def identity_confirm_unsafe(db, ledger, card, delivery_id, *, journal_evidence=None) -> str | None:
-    """Why a held identity update may not be re-sealed now, or None.
+def identity_confirm_blocked(db, card) -> bool:
+    """True while an attempt owns the card, a part is in flight or a restore hold is active."""
+    return bool(cards.unsettled_attempt(db, card["card_id"])
+                or _preflight_unsettled_parts(db, card["card_id"])
+                or cards._restore_hold_active(db, card_id=card["card_id"]))
 
-    Shared by the human attestation and the writer's automatic probe: any
-    attempt owning the card, part in flight, active restore hold, unreadable
-    journal or journal row for the held render blocks it."""
-    if (cards.unsettled_attempt(db, card["card_id"])
-            or _preflight_unsettled_parts(db, card["card_id"])
-            or cards._restore_hold_active(db, card_id=card["card_id"])):
-        return "confirm_unsafe"
+
+def identity_journal_error(ledger, delivery_id, *, journal_evidence=None) -> str | None:
+    """Why the journal forbids re-sealing a held identity update, or None.
+
+    Shared by the human attestation and the writer's automatic probe: an
+    unreadable or incomplete journal, or any journal row for the held render,
+    blocks it."""
     if journal_evidence is None:
         try:
             journal_evidence = notify_journal.scan_journals(
@@ -1893,9 +1896,12 @@ def apply_attachment_identity_confirm(ledger, req, cfg=None, now=None) -> dict:
                 # attempt owns the card, parts are in flight, a restore freezes
                 # writes, or the journal cannot be read.
                 import notify_render
-                error = identity_confirm_unsafe(db, ledger, card, req["delivery_id"])
-                if error is None and notify_render.source_fingerprint(db, card) != req["source_fp"]:
+                if identity_confirm_blocked(db, card):
+                    error = "confirm_unsafe"
+                elif notify_render.source_fingerprint(db, card) != req["source_fp"]:
                     error = "stale_source"
+                else:
+                    error = identity_journal_error(ledger, req["delivery_id"])
         if error is None:
             receipt.update(outcome="applied", scope=stored_scope(render),
                            projects=card_projects(db, render, card),
