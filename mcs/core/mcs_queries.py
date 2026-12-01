@@ -1473,6 +1473,10 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                     result["pending"] += 1
                 else:
                     result["ocr_complete"] += 1
+                    unrecovered = attachment_ocr.tables_unrecovered(document["pages"])
+                    if unrecovered:
+                        # Present only when counted, like original_pruned.
+                        result["tables_unrecovered"] = result.get("tables_unrecovered", 0) + unrecovered
                     ready = True
                     for page in document["pages"]:
                         key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"

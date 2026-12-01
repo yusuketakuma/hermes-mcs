@@ -31,7 +31,8 @@ def _read(db, pid, mids, cfg, cursor, limit):
     policy = attachment_ocr.rejection_policy(cfg)
     direction, boundary = _cursor(cursor, policy)
     result = {'sources': [], 'prev_cursor': None, 'next_cursor': None,
-              'scanned': 0, 'pending': 0, 'excluded': 0, 'original_pruned': 0, 'limited': False,
+              'scanned': 0, 'pending': 0, 'excluded': 0, 'original_pruned': 0, 'tables_unrecovered': 0,
+              'limited': False,
               'state': 'unknown', 'range_complete': False, 'excluded_documents': []}
     if policy:
         result.update(policy_binding=policy, policy_rejected=0, clinical_review='not_proven')
@@ -112,6 +113,7 @@ def _read(db, pid, mids, cfg, cursor, limit):
                 result['limited'] = more = True
                 break
             result['scanned'] += 1
+            result['tables_unrecovered'] += page.get('tables_unrecovered', 0)
             if page['text'].strip():
                 key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
                 source = attachment_extraction.source(db, pid, key, cfg=cfg)
