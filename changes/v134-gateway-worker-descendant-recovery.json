@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "Hermes gateway配送workerの自動復旧が親子プロセス差で止まる問題を修正",
+  "summary": "Hermes gatewayが配送workerをlaunchd直下ではなく子孫プロセスとして起動する環境で、サービス自動復旧がworkerを現在のgatewayと確認できず停止する問題を修正しました。監視はworkerがlaunchd管理下のgatewayプロセス木に属することを確認し、再起動要求と結果照合にはlaunchdサービス自体のPIDを使います。",
+  "upgrade": "追加操作は不要です。プロセス木を確認できない場合や、workerがgateway配下でない場合は、従来どおり自動再起動せず安全停止します。",
+  "details": [
+    "workerの起動証拠・プロセス開始時刻・状態ファイルの一致確認は変更しません。",
+    "launchdが報告するgateway wrapperと配送workerのPIDが異なる構成でも、親子関係をたどって同じサービス配下にある場合だけ正常なworkerとして扱います。",
+    "自動再起動の予約・要求・receipt照合は、実際に再起動対象となるlaunchdサービスPIDと開始時刻の世代で行います。"
+  ],
+  "refs": ["mcs/ingest/health_recovery.py", "mcs/ops/diagnostics/environment_diagnostics.py"]
+}

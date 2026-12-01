@@ -186,6 +186,26 @@ def _read_gateway_witness(path):
         raise ValueError("witness_missing") from None
 
 
+def _within_launchd_tree(pid: int, service_pid: int, deadline: float) -> bool:
+    import environment_diagnostics
+
+    current = pid
+    seen = set()
+    for _ in range(8):
+        if current == service_pid:
+            return True
+        if current in seen:
+            return False
+        seen.add(current)
+        parent = environment_diagnostics.process_parent_pid(current, deadline=deadline)
+        if time.monotonic() >= deadline:
+            raise ValueError("observation_timeout")
+        if type(parent) is not int or parent <= 0 or parent == current:
+            return False
+        current = parent
+    return False
+
+
 def _gateway_observation(home: str, cfg: dict, now: float, *, deadline: float | None = None) -> dict:
     import card_worker_status
     import environment_diagnostics
@@ -218,13 +238,22 @@ def _gateway_observation(home: str, cfg: dict, now: float, *, deadline: float | 
             for domain in ("gui", "user")]
     if time.monotonic() >= deadline:
         raise ValueError("observation_timeout")
+    service_pids = {pid for pid in pids if pid is not None}
     if (any(pid is not None and (type(pid) is not int or pid <= 0) for pid in pids)
-            or {pid for pid in pids if pid is not None} != {record["pid"]}):
+            or len(service_pids) != 1):
+        raise ValueError("launchd_pid_mismatch")
+    service_pid = next(iter(service_pids))
+    if not _within_launchd_tree(record["pid"], service_pid, deadline):
         raise ValueError("launchd_pid_mismatch")
     birth = environment_diagnostics.process_started_at(record["pid"], deadline=deadline)
     if time.monotonic() >= deadline:
         raise ValueError("observation_timeout")
     if type(birth) not in (int, float) or birth != record["started_at"]:
+        raise ValueError("birth_mismatch")
+    service_birth = environment_diagnostics.process_started_at(service_pid, deadline=deadline)
+    if time.monotonic() >= deadline:
+        raise ValueError("observation_timeout")
+    if type(service_birth) not in (int, float) or not 0 < service_birth <= now:
         raise ValueError("birth_mismatch")
     worker = card_worker_status.status(data, transport, profile, deadline=deadline)
     expected = "started" if record["reason"] == "worker_started" else "disabled"
@@ -232,7 +261,7 @@ def _gateway_observation(home: str, cfg: dict, now: float, *, deadline: float | 
         raise ValueError("observation_timeout")
     if _read_gateway_witness(path) != record or worker != {"state": expected, "reason": record["reason"]}:
         raise ValueError("witness_reason")
-    identity = {"pid": record["pid"], "started_at": birth}
+    identity = {"pid": service_pid, "started_at": service_birth}
     return {**identity, "generation": payload_hash(identity), "healthy": expected == "started",
             "reasons": [] if expected == "started" else ["worker_start_failed"]}
 
