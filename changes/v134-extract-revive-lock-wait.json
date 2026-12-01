@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "抽出失敗の定期復帰がlock競合で繰り返し止まる問題を修正",
+  "summary": "6時間ごとの抽出失敗復帰が、収集や常駐workerがrun lockを持っていると即時失敗を繰り返す問題を修正しました。復帰処理は bounded な待機時間内でlockの解放を確認してから実行されます。",
+  "upgrade": "追加操作は不要です。待機してもlockを取得できない場合は、従来どおり復帰せず安全に終了します。",
+  "details": [
+    "復帰対象の選別・再試行上限・cooldown・条件付き更新は変更しません。",
+    "lock待機は抽出失敗復帰コマンドに適用し、常駐workerのwrite待機時間は変更しません。"
+  ],
+  "refs": ["mcs/extract/llm/extract_llm_resident.py"]
+}

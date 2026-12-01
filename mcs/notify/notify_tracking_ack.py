@@ -44,10 +44,13 @@ def _negative_resolution(db, render, part, command_id):
         "SELECT command_id,payload_hash,receipt_json FROM command_receipts WHERE outcome='applied' "
         + ("AND command_id=? " if command_id is not None else "")
         + "AND CASE WHEN length(receipt_json)<=16384 AND json_valid(receipt_json) THEN "
-        "json_extract(receipt_json,'$.kind')='ops.card_part_resolve' AND "
-        "json_extract(receipt_json,'$.delivery_id')=? AND json_extract(receipt_json,'$.part_id')=? ELSE 0 END "
+        "json_extract(receipt_json,'$.kind') IN ('ops.card_part_resolve','notify.auto_part_resolve') AND "
+        "(json_extract(receipt_json,'$.delivery_id')=? AND json_extract(receipt_json,'$.part_id')=? "
+        "OR EXISTS(SELECT 1 FROM json_each(receipt_json,'$.plans') j WHERE "
+        "CASE WHEN j.type='object' THEN json_extract(j.value,'$.delivery_id')=? "
+        "AND json_extract(j.value,'$.part_id')=? ELSE 0 END)) ELSE 0 END "
         "LIMIT 33", ((command_id,) if command_id is not None else ())
-        + (render['delivery_id'], part['part_id'])).fetchall()
+        + (render['delivery_id'], part['part_id']) * 2).fetchall()
     if len(rows) > 32:
         return None
     bound = {**dict(render), 'part_id': part['part_id'], 'part_attempt': part['attempt_id'],
@@ -57,8 +60,13 @@ def _negative_resolution(db, render, part, command_id):
     for saved in rows:
         try:
             receipt = strict_json(saved['receipt_json'])
-            if (not valid_uuid(saved['command_id']) or not finite_number(receipt.get('processed_at'))
-                    or _part_resolution_request(saved, receipt, bound, part_state='not_sent') is None):
+            if not valid_uuid(saved['command_id']) or not finite_number(receipt.get('processed_at')):
+                continue
+            if receipt.get('kind') == 'notify.auto_part_resolve':
+                from notify_auto_verify import part_resolution_witness
+                if part_resolution_witness(saved, bound) is None:
+                    continue
+            elif _part_resolution_request(saved, receipt, bound, part_state='not_sent') is None:
                 continue
         except (ValueError, TypeError, AttributeError, RecursionError):
             continue

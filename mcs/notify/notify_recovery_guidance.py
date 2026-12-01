@@ -5,10 +5,10 @@ import notify_cards as cards
 from notify_scope import SUPPORTED_TRANSPORTS, RESTORE_BEYOND_JOURNAL_HORIZON as BEYOND_HORIZON, RESTORE_UNRESOLVABLE_PART_REASONS
 
 
-_PREFLIGHT_PROOF = "local_preflight_rejected"
+PREFLIGHT_PROOF = "local_preflight_rejected"
 
 
-_PREFLIGHT_ERRORS = ("edit_target_unverified", "edit_history_unverified")
+PREFLIGHT_ERRORS = ("edit_target_unverified", "edit_history_unverified")
 
 
 _DEPENDENCY_PROOF = "dependency_rejected"
@@ -25,7 +25,7 @@ UNKNOWN_ATTEMPT_BEYOND_HORIZON = "unknown_attempt:beyond_horizon"
 
 PART_HOLD_REASONS = ("part_budget_exceeded", "thread_cleanup_budget_exceeded",
                      "blank_part_unrepresentable", "attachment_upload_identity_unverified", "card_revoked",
-                     *_PREFLIGHT_ERRORS, _DEPENDENCY_ERROR,
+                     *PREFLIGHT_ERRORS, _DEPENDENCY_ERROR,
                      "timeouterror", "connectionerror", "worker_crash", "journal_incomplete",
                      "edit_reference_missing", "edit_file_size_mismatch", "edit_file_unverified",
                      "file_target_unverified", "part_owner_ambiguous", "msg_too_long",
@@ -55,7 +55,7 @@ def fixed_error_code(error_code) -> str:
 
 def preflight_proof_applies(transport, kind, error_code) -> bool:
     """True when a Slack attachment edit pre-check refusal may name local_preflight_rejected."""
-    return transport == "slack" and kind == "attachment_part" and error_code in _PREFLIGHT_ERRORS
+    return transport == "slack" and kind == "attachment_part" and error_code in PREFLIGHT_ERRORS
 
 
 def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
@@ -71,8 +71,8 @@ def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
     if transport == "lineworks":
         not_sent["remote_absent_requires_duplicate_risk_accepted"] = not card
         not_sent["remote_absence_is_not_delivery_proof"] = True
-    if not card and transport == "slack" and code in _PREFLIGHT_ERRORS:
-        not_sent["conditional_proof"] = _PREFLIGHT_PROOF
+    if not card and transport == "slack" and code in PREFLIGHT_ERRORS:
+        not_sent["conditional_proof"] = PREFLIGHT_PROOF
         not_sent["conditional_proof_requires_current_sealed_preflight"] = True
     if kind == "file_group" and transport == "slack" and code == _DEPENDENCY_ERROR:
         not_sent["proof_any_of"] = [_DEPENDENCY_PROOF]
@@ -124,8 +124,8 @@ def part_hold_report(ledger) -> dict:
         "SELECT COALESCE(SUM(spec_json IS NOT NULL),0), COALESCE(SUM(spec_published=1),0), "
         "COALESCE(SUM(EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id "
         "AND r.transport='slack' AND p.kind='attachment_part' AND p.state='unknown' "
-        f"AND p.error_code IN ({','.join('?' * len(_PREFLIGHT_ERRORS))}))),0) "
-        "FROM notification_renders r", _PREFLIGHT_ERRORS).fetchone()
+        f"AND p.error_code IN ({','.join('?' * len(PREFLIGHT_ERRORS))}))),0) "
+        "FROM notification_renders r", PREFLIGHT_ERRORS).fetchone()
     return {"parts": by_state, "resolvable": resolvable,
             "specs": {"stored_json": spec[0], "published_files": spec[1],
                       "kept_for_edit_check": spec[2]}}

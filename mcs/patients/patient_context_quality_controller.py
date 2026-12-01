@@ -309,6 +309,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     import cloud_client
     import cloud_inference
     import cloud_policy
+    import semantic_audit
     identity, source = captured['identity'], captured['sources'][0]
     repair_key = identity['source_input_key']
     if ledger.db.in_transaction or not current():
@@ -333,8 +334,25 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     def read_repair(reader):
         if other_spent(reader.db):
             return 'held', None
+        header = patient_context_refresh_sources._source_repair_header(reader.db, pid, repair_key)
+        saved_origin = header['meta'] if header is not None else {}
+        saved_format = saved_origin.get('source_question_format', 1)
+        saved_assessment = saved_origin.get('quality_assessment')
+        legacy = (semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT != 1
+                  and type(saved_format) is int and saved_format == 1
+                  and 'repair_provider' in saved_origin and isinstance(saved_assessment, dict)
+                  and saved_assessment.get('policy') == identity['assessment']['policy'])
+        repair_identity = identity
         try:
             protected, codes, receipt_sig = patient_context_refresh_sources._source_repair_inputs(reader.db, pid, captured, threshold)
+            if legacy:
+                # Keep the paid plan bound to its original answers and request fingerprint.
+                # These pages are reconstructed locally; only the current audit can send pages.
+                repair_identity, _ = semantic_audit.patient_source_quality_identity(
+                    source, captured['facts'], occurrence, context_artifacts.quality_binding(route),
+                    captured['chunks_sig'], saved_assessment, question_format=saved_format)
+                protected, codes, receipt_sig = patient_context_refresh_sources._source_repair_inputs(
+                    reader.db, pid, {**captured, 'identity':repair_identity}, threshold)
         except ValueError as exc:
             # Uncertain or incomplete audit evidence cannot prove a repair;
             # hold until the bound inputs change instead of deferring forever.
@@ -343,26 +361,25 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
                                 'nightly_source_repair_unresolved'):
                 raise
             return 'held', None
-        header = patient_context_refresh_sources._source_repair_header(reader.db, pid, repair_key)
         existing_units = patient_context_refresh_sources._source_repair_units(reader.db, pid, repair_key)
         reserved_units = [row for row in existing_units if row['phase'] == 'reserved']
         if len(reserved_units) > 1:
             return 'unknown', None
         if existing_units and not reserved_units:
             patient_context_refresh_sources._source_repair_parts(reader.db, pid, source, context_artifacts.quality_binding(route), repair_key, require_complete=False)
-        return None, (protected, codes, receipt_sig, header, existing_units, reserved_units)
+        return None, (protected, codes, receipt_sig, header, existing_units, reserved_units, repair_identity, legacy)
 
     (status, evidence), repair_fence = patient_context_quality_receipts._quality_read(ledger, deadline, read_repair)
     if status is not None:
         return status, None
     if not repair_fence():
         return 'deferred', None
-    protected, codes, receipt_sig, header, existing_units, reserved_units = evidence
+    protected, codes, receipt_sig, header, existing_units, reserved_units, repair_identity, legacy = evidence
     origin = {VERSION_KEY:patient_context_refresh_state.CURRENT_VERSION, 'repair_input_key':repair_key, 'source_key':context_plan.source_key(source),
         'source_sig':context_plan.source_signature(source),
         'original_source_sig':context_plan.original_source_signature(source), 'source_binding':occurrence['source_binding'],
         'source_occurrence_version':1, 'source_occurrence':occurrence, 'body_length':source['body_length'],
-        'contract':route['contract'], 'original_audit_key':identity['audit_key'], 'original_failure_key':identity['failure_key'],
+        'contract':route['contract'], 'original_audit_key':repair_identity['audit_key'], 'original_failure_key':repair_identity['failure_key'],
         'original_chunks_sig':captured['chunks_sig'], 'protected_sig':patient_context_refresh_state._facts_sig(sorted(protected, key=lambda f:f['id'])),
         'original_receipts_sig':receipt_sig, 'plan':PLAN_VERSION}
     if route['provider']:
@@ -371,8 +388,11 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     repair_provider = cloud_inference.cloud_provider_contract(selection=selection)
     needs_response_proof = selection['profile'] is not None or repair_provider != origin.get('provider')
     if needs_response_proof:
-        origin.update(repair_provider=repair_provider, quality_assessment=identity['assessment'],
-                      quality_threshold=threshold)
+        origin.update(repair_provider=repair_provider, quality_assessment=repair_identity['assessment'], quality_threshold=threshold)
+        if not legacy:
+            origin['source_question_format'] = semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
+        elif 'source_question_format' in header['meta']:
+            origin['source_question_format'] = header['meta']['source_question_format']
     if header is None and (patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key) or ledger.db.execute(
             "SELECT 1 FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=? AND "
             "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.owner.repair_input_key') END=? LIMIT 1",

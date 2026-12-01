@@ -57,7 +57,9 @@ def test_one_request_maps_selected_and_omitted_facts_to_the_full_source():
     state, questions, _ = client.calls[0]
     assert len(state['context']) == 1 and state['context'][0]['text'] == BODY
     assert state['context'][0]['posted_at'] == sources[0]['posted_at']
-    assert state['context'][0]['sender'] == sources[0]['sender_name']
+    # The poster's name and the post's identifiers are not sent.
+    assert set(state['context'][0]) == {'id', 'role', 'text', 'posted_at'}
+    assert sources[0]['sender_name'] not in str(state)
     assert [item['source_id'] for item in state['target']['facts']] == ['s0', 's0']
     assert list(questions) == ['q0', 'q1']
     assert all('only context source s0' in q['instructions'] for q in questions.values())

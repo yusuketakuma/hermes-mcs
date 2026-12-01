@@ -73,6 +73,10 @@ _SEMANTIC_WORK = ("done", "retry", "failed", "deferred_short", "error")
 # so a 60s window almost never sees a release; 150s matches the
 # run-check reacquire horizon while staying bounded by job budget.
 _SEMANTIC_LOCK_WAIT_S = 150.0
+# Six-hourly retry maintenance has no alternative work to do while the
+# writer is busy. Give it the same bounded release horizon as the idle
+# semantic slot instead of failing immediately at fixed cron boundaries.
+_REVIVE_LOCK_WAIT_S = 150.0
 # A Jev-only semantic/QC pass (no local-model stage) is its own bounded
 # drain: several jobs up to a time budget, ahead of the lane's local work.
 _JEV_DRAIN_MAX_JOBS = 8
@@ -464,7 +468,7 @@ def _main() -> int:
         return 0
     if args.revive_failed:
         # Keep the constructor and its bookkeeping in the same writer lifetime.
-        with writer_lock.capture_writer_refusal() as diagnostic, _write_lock(True, wait_s=0) as locked:
+        with writer_lock.capture_writer_refusal() as diagnostic, _write_lock(True, wait_s=_REVIVE_LOCK_WAIT_S) as locked:
             if not locked or not _writer_current_diagnostic(full=True):
                 print(json.dumps({"ok": False, "error": "writer_unavailable", **diagnostic}))
                 return 1

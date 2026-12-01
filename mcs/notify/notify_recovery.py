@@ -16,15 +16,16 @@ import notify_cards as cards
 import notify_spool
 import notify_journal
 from notify_card_state import _preflight_unsettled_parts, _unstarted_cancelled_renders, latest_render
+from notify_card_state import latest_render as latest_delivery_id  # noqa: F401 - the writer's auto verification reads it here
 import notify_part_receipts
 import notify_transport_settle
 from notify_scope import (card_projects, card_row, render_row, stored_scope,
                           scope_fields, scope_matches, retired_transports,
                           SUPPORTED_TRANSPORTS,
                           RESTORE_BEYOND_JOURNAL_HORIZON as BEYOND_HORIZON)
-from notify_recovery_guidance import PART_HOLD_REASONS as PART_HOLD_REASONS, RECOVERY_PART_KINDS as RECOVERY_PART_KINDS, UNKNOWN_ATTEMPT_BEYOND_HORIZON as UNKNOWN_ATTEMPT_BEYOND_HORIZON, _DEPENDENCY_ERROR, _DEPENDENCY_PROOF, _PREFLIGHT_ERRORS, _PREFLIGHT_PROOF, fixed_error_code as fixed_error_code, part_hold_report as part_hold_report, preflight_proof_applies as preflight_proof_applies, recovery_guidance as recovery_guidance
+from notify_recovery_guidance import PART_HOLD_REASONS as PART_HOLD_REASONS, RECOVERY_PART_KINDS as RECOVERY_PART_KINDS, UNKNOWN_ATTEMPT_BEYOND_HORIZON as UNKNOWN_ATTEMPT_BEYOND_HORIZON, _DEPENDENCY_ERROR, _DEPENDENCY_PROOF, PREFLIGHT_ERRORS, PREFLIGHT_PROOF, fixed_error_code as fixed_error_code, part_hold_report as part_hold_report, preflight_proof_applies as preflight_proof_applies, recovery_guidance as recovery_guidance
 from notify_card_resolve import _LINEWORKS_ABSENT_LIMIT, _RESOLVE_RESULTS, apply_card_resolve as apply_card_resolve, hold_events as hold_events, validate_card_resolve as validate_card_resolve
-from notify_attachment_confirm import _confirmed_history_digest as _confirmed_history_digest, _confirmed_history_rows as _confirmed_history_rows, apply_attachment_identity_confirm as apply_attachment_identity_confirm, attachment_identity_confirm_plan as attachment_identity_confirm_plan, validate_attachment_identity_confirm as validate_attachment_identity_confirm
+from notify_attachment_confirm import _confirmed_history_digest as _confirmed_history_digest, _confirmed_history_rows as _confirmed_history_rows, apply_attachment_identity_confirm as apply_attachment_identity_confirm, attachment_identity_confirm_plan as attachment_identity_confirm_plan, validate_attachment_identity_confirm as validate_attachment_identity_confirm, identity_confirm_blocked as identity_confirm_blocked, identity_journal_error as identity_journal_error, seal_identity_update as seal_identity_update
 
 
 def _sealed_prior_remote_id(render, part_id):
@@ -97,7 +98,7 @@ def card_part_resolve_plan(ledger, delivery_id, part_id, *, include_related=Fals
         related = []
         for row in _preflight_unsettled_parts(db, render["card_id"]):
             if (row["delivery_id"] != delivery_id or row["state"] != "unknown"
-                    or row["kind"] != "attachment_part" or row["error_code"] not in _PREFLIGHT_ERRORS):
+                    or row["kind"] != "attachment_part" or row["error_code"] not in PREFLIGHT_ERRORS):
                 return {"error": "related_parts_unresolvable"}
             other = card_part_resolve_plan(db, delivery_id, row["part_id"])
             if "error" in other:
@@ -252,7 +253,7 @@ def card_part_check(ledger, data_dir, delivery_id, part_id) -> dict:
     else:
         proofs = list(_CARD_PART_CHECK_PROOFS)
         if part is not None and preflight_proof_applies(plan["transport"], part["kind"], part["error_code"]):
-            proofs.append(_PREFLIGHT_PROOF)
+            proofs.append(PREFLIGHT_PROOF)
     try:
         attempts, incomplete = notify_journal.scan_journals(
             notify_spool.notify_dirs(data_dir),
@@ -379,7 +380,7 @@ def validate_card_part_resolve(req) -> str | None:
         return None
     if "related_plans" in req:
         if (transport != "slack" or req["result"] != "mark_not_sent"
-                or evidence.get("proof") != _PREFLIGHT_PROOF):
+                or evidence.get("proof") != PREFLIGHT_PROOF):
             return "bad_related_resolution"
         from mcs_requests import MAX_COMMAND_BYTES
         from notify_parts import MAX_PARTS
@@ -404,7 +405,7 @@ def validate_card_part_resolve(req) -> str | None:
             if plan["part_id"] in seen:
                 return "duplicate_related_part"
             seen.add(plan["part_id"])
-    if evidence.get("proof") == _PREFLIGHT_PROOF:
+    if evidence.get("proof") == PREFLIGHT_PROOF:
         if transport != "slack" or req["result"] != "mark_not_sent" or "remote_id" in req:
             return "bad_preflight_resolution"
         return None
@@ -541,13 +542,13 @@ def _part_resolution_journal_error(ledger, req, *, journal_evidence=None):
         error = _preflight_journal_error(attempts, incomplete, req, render, part,
                                         result="not_sent", kind="file_group")
         return "dependency_rejection_unproven" if error else None
-    if req["evidence"].get("proof") == _PREFLIGHT_PROOF:
+    if req["evidence"].get("proof") == PREFLIGHT_PROOF:
         db = cards.connection(ledger)
         render = render_row(db, req["delivery_id"])
         part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
                           (req["delivery_id"], req["part_id"])).fetchone()
         if (render["transport"] != "slack" or render["op"] != "update"
-                or part["kind"] != "attachment_part" or part["error_code"] not in _PREFLIGHT_ERRORS):
+                or part["kind"] != "attachment_part" or part["error_code"] not in PREFLIGHT_ERRORS):
             return "local_preflight_unproven"
         error = _preflight_journal_error(attempts, incomplete, req, render, part)
         if error:
@@ -940,126 +941,148 @@ def apply_card_part_resolve(ledger, req, cfg=None, now=None) -> dict:
     if cfg is None:
         import mcs_util
         cfg = mcs_util.load_config(mcs_util.CONF_PATH)
-    digest, specs = payload_hash(req), []
+    digest = payload_hash(req)
     with db:
         db.execute("BEGIN IMMEDIATE")
         found, old = replay_receipt(db, req.get("command_id"), digest)
         if found:
             return old
-        error = validate_card_part_resolve(req)
         receipt = {"kind": "ops.card_part_resolve", "command_id": req.get("command_id"),
                    "actor": req.get("actor"), "reason": req.get("reason"),
                    "delivery_id": req.get("delivery_id"), "part_id": req.get("part_id"),
                    "processed_at": now}
+        error = validate_card_part_resolve(req)
+        specs, replan = [], None
         if error is None:
-            plan = card_part_resolve_plan(db, req["delivery_id"], req["part_id"])
-            error = plan.get("error")
-            if not error and any(req.get(key) != value for key, value in plan.items()):
-                error = "stale_part_plan"
-            plans = [plan]
-            if not error:
-                for related in req.get("related_plans", ()):
-                    saved = card_part_resolve_plan(db, related["delivery_id"], related["part_id"])
-                    if saved != related:
-                        error = "stale_part_plan"
-                        break
-                    plans.append(saved)
+            error, applied, specs, replan = resolve_parts(ledger, req, cfg, now)
         if error is None:
-            journal_evidence = None
-            if len(plans) > 1:
-                try:
-                    journal_evidence = notify_journal.scan_journals(notify_spool.notify_dirs(notify_spool.data_root(ledger)))
-                except OSError:
-                    error = "journal_unverifiable"
-            if error is None:
-                for plan in plans:
-                    error = _part_resolution_journal_error(ledger, {**req, **plan}, journal_evidence=journal_evidence)
-                    if error:
-                        break
-        if error is None:
-            render = render_row(db, req["delivery_id"])
-            card = card_row(db, render["card_id"])
-            preflight = req["evidence"].get("proof") == _PREFLIGHT_PROOF
-            part = db.execute(
-                "SELECT kind,error_code FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                (req["delivery_id"], req["part_id"])).fetchone()
-            restored_group = req["expected_state"] == "pending" and part["error_code"] == BEYOND_HORIZON
-            group_retry = (req["result"] == "mark_not_sent" and req["transport"] == "slack"
-                           and part["kind"] == "file_group" and not restored_group)
-            if req["expected_state"] == "pending" and not restored_group \
-                    and req["evidence"].get("proof") != "no_journal_started":
-                error = "bad_pending_resolution"
-            for plan in plans:
-                if error:
-                    break
-                error = _file_group_resolution_error(db, render, card, plan, req)
-            targets = _preflight_recovery_targets(db, render, card, plans) if preflight else None
-            if not error and preflight and targets is None:
-                error = "preflight_target_unverified"
-        if error is None:
-            db.execute("SAVEPOINT part_resolution")
-            settlements = []
-            for plan in plans:
-                fact = {**stored_scope(render),
-                        **{key: render[key] for key in ("delivery_id", "render_rev", "payload_hash", "route_epoch", "correlation")},
-                        "part_id": plan["part_id"], "attempt_id": plan["attempt_id"],
-                        "result": "delivered" if req["result"] == "mark_delivered" else "not_sent",
-                        "remote_id": req.get("remote_id"), "error_code": "operator_part_resolve"}
-                if "files" in req["evidence"]:
-                    fact["files"] = req["evidence"]["files"]
-                settled = notify_part_receipts.settle_part_receipt(db, fact, now)
-                if not settled["applied"]:
-                    error = "part_settle_rejected"
-                    break
-                settlements.append(settled)
-            candidates = []
-            if error is None and preflight:
-                if (notify_spool.restore_pending(notify_spool.data_root(ledger)) is not None
-                        or cards.resend_exhausted(db, card["card_id"])):
-                    error = "preflight_replan_blocked"
-                else:
-                    replacement = cards.issue_render(db, card["card_id"], cfg, now, candidates, force=True,
-                                                     _preflight_candidate=True)
-                    error = _seal_preflight_update(db, candidates, replacement, render, card, targets)
-            elif (error is None and group_retry and card["delivery_state"] != "update_failed"
-                  and notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
-                  and not cards.resend_exhausted(db, card["card_id"])):
-                cards.issue_render(db, card["card_id"], cfg, now, candidates, force=True)
-                error = _file_group_retry_error(db, render, card, candidates)
-            if error is not None:
-                db.execute("ROLLBACK TO part_resolution")
-            db.execute("RELEASE part_resolution")
-            if error is None:
-                receipt.update(outcome="applied", scope=stored_scope(render),
-                               projects=card_projects(db, render, card), part_state=settlements[0]["part_state"],
-                               manifest_sha256=req["manifest_sha256"], payload_sha256=req["payload_sha256"],
-                               attempt_id=req["attempt_id"], evidence=req["evidence"])
-                if preflight:
-                    receipt.update(replacement_delivery_id=replacement,
-                                   replacement_manifest_sha256=payload_hash(candidates[0]),
-                                   content_basis="current_content")
-                    specs.extend(candidates)
-                    if len(plans) > 1:
-                        receipt["resolved_parts"] = [
-                            {**plan, "part_state": item["part_state"],
-                             "prior_remote_id": targets[plan["part_id"]]["prior_remote_id"]}
-                            for plan, item in zip(plans, settlements)]
-                if group_retry:
-                    specs.extend(candidates)
-                if req["transport"] == "lineworks" and req["evidence"].get("proof") == "remote_absent":
-                    receipt["evidence_limit"] = _LINEWORKS_ABSENT_LIMIT
-        if error is not None:
+            receipt.update(applied)
+        else:
             receipt.update(outcome="rejected", error=error)
         db.execute("INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
                    (req["command_id"], digest, None, None, receipt["outcome"], canonical(receipt).decode(), now))
-        if (error is None and not preflight and not group_retry and not restored_group
-                and card is not None and card["delivery_state"] != "update_failed"
-                and notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
-                and not cards.resend_exhausted(db, card["card_id"])):
-            cards.issue_render(db, card["card_id"], cfg, now, specs, force=req["result"] == "mark_not_sent")
+        if replan is not None:
+            cards.issue_render(db, replan[0], cfg, now, specs, force=replan[1])
         cards.mark_snapshot_dirty(db)
     if specs:
         notify_spool.publish_specs(db, notify_spool.notify_dirs(notify_spool.data_root(ledger)), specs, now)
     return receipt
+
+
+def resolve_parts(ledger, req, cfg, now, *, journal_evidence=None):
+    """Verify, settle and replan one sealed part resolution inside the caller's transaction.
+
+    Shared by the human command and the writer's automatic preflight settlement:
+    ``req`` carries the plan, result and evidence (the caller owns authority and
+    receipts). Returns ``(error, receipt fields, specs to publish, replan)``; on
+    error no row is changed. ``replan`` is ``(card_id, force)`` for the caller to
+    issue after writing its receipt."""
+    db = cards.connection(ledger)
+    specs = []
+    plan = card_part_resolve_plan(db, req["delivery_id"], req["part_id"])
+    error = plan.get("error")
+    if not error and any(req.get(key) != value for key, value in plan.items()):
+        error = "stale_part_plan"
+    plans = [plan]
+    if not error:
+        for related in req.get("related_plans", ()):
+            saved = card_part_resolve_plan(db, related["delivery_id"], related["part_id"])
+            if saved != related:
+                error = "stale_part_plan"
+                break
+            plans.append(saved)
+    if error is None and journal_evidence is None and len(plans) > 1:
+        try:
+            journal_evidence = notify_journal.scan_journals(notify_spool.notify_dirs(notify_spool.data_root(ledger)))
+        except OSError:
+            error = "journal_unverifiable"
+    if error is None:
+        for plan in plans:
+            error = _part_resolution_journal_error(ledger, {**req, **plan}, journal_evidence=journal_evidence)
+            if error:
+                break
+    if error is not None:
+        return error, None, specs, None
+    render = render_row(db, req["delivery_id"])
+    card = card_row(db, render["card_id"])
+    preflight = req["evidence"].get("proof") == PREFLIGHT_PROOF
+    part = db.execute(
+        "SELECT kind,error_code FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
+        (req["delivery_id"], req["part_id"])).fetchone()
+    restored_group = req["expected_state"] == "pending" and part["error_code"] == BEYOND_HORIZON
+    group_retry = (req["result"] == "mark_not_sent" and req["transport"] == "slack"
+                   and part["kind"] == "file_group" and not restored_group)
+    if req["expected_state"] == "pending" and not restored_group \
+            and req["evidence"].get("proof") != "no_journal_started":
+        error = "bad_pending_resolution"
+    for plan in plans:
+        if error:
+            break
+        error = _file_group_resolution_error(db, render, card, plan, req)
+    targets = _preflight_recovery_targets(db, render, card, plans) if preflight else None
+    if not error and preflight and targets is None:
+        error = "preflight_target_unverified"
+    if error is not None:
+        return error, None, specs, None
+    db.execute("SAVEPOINT part_resolution")
+    settlements = []
+    for plan in plans:
+        fact = {**stored_scope(render),
+                **{key: render[key] for key in ("delivery_id", "render_rev", "payload_hash", "route_epoch", "correlation")},
+                "part_id": plan["part_id"], "attempt_id": plan["attempt_id"],
+                "result": "delivered" if req["result"] == "mark_delivered" else "not_sent",
+                "remote_id": req.get("remote_id"), "error_code": "operator_part_resolve"}
+        if "files" in req["evidence"]:
+            fact["files"] = req["evidence"]["files"]
+        settled = notify_part_receipts.settle_part_receipt(db, fact, now)
+        if not settled["applied"]:
+            error = "part_settle_rejected"
+            break
+        settlements.append(settled)
+    candidates = []
+    if error is None and preflight:
+        if (notify_spool.restore_pending(notify_spool.data_root(ledger)) is not None
+                or cards.resend_exhausted(db, card["card_id"])):
+            error = "preflight_replan_blocked"
+        else:
+            replacement = cards.issue_render(db, card["card_id"], cfg, now, candidates, force=True,
+                                             _preflight_candidate=True)
+            error = _seal_preflight_update(db, candidates, replacement, render, card, targets)
+    elif (error is None and group_retry and card["delivery_state"] != "update_failed"
+          and notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
+          and not cards.resend_exhausted(db, card["card_id"])):
+        cards.issue_render(db, card["card_id"], cfg, now, candidates, force=True)
+        error = _file_group_retry_error(db, render, card, candidates)
+    if error is not None:
+        db.execute("ROLLBACK TO part_resolution")
+    db.execute("RELEASE part_resolution")
+    if error is not None:
+        return error, None, specs, None
+    applied = {"outcome": "applied", "scope": stored_scope(render),
+               "projects": card_projects(db, render, card), "part_state": settlements[0]["part_state"],
+               "manifest_sha256": req["manifest_sha256"], "payload_sha256": req["payload_sha256"],
+               "attempt_id": req["attempt_id"], "evidence": req["evidence"]}
+    if preflight:
+        applied.update(replacement_delivery_id=replacement,
+                       replacement_manifest_sha256=payload_hash(candidates[0]),
+                       content_basis="current_content")
+        specs.extend(candidates)
+        if len(plans) > 1:
+            applied["resolved_parts"] = [
+                {**plan, "part_state": item["part_state"],
+                 "prior_remote_id": targets[plan["part_id"]]["prior_remote_id"]}
+                for plan, item in zip(plans, settlements)]
+    if group_retry:
+        specs.extend(candidates)
+    if req["transport"] == "lineworks" and req["evidence"].get("proof") == "remote_absent":
+        applied["evidence_limit"] = _LINEWORKS_ABSENT_LIMIT
+    replan = None
+    if (not preflight and not group_retry and not restored_group
+            and card is not None and card["delivery_state"] != "update_failed"
+            and notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
+            and not cards.resend_exhausted(db, card["card_id"])):
+        # issued by the caller after its receipt: a manual edit proof reads that receipt
+        replan = (card["card_id"], req["result"] == "mark_not_sent")
+    return None, applied, specs, replan
 
 

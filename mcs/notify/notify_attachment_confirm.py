@@ -155,15 +155,44 @@ def validate_attachment_identity_confirm(req) -> str | None:
     return None
 
 
-def _seal_confirmed_update(db, delivery_id, card) -> dict | None:
+def identity_confirm_blocked(db, card) -> bool:
+    """True while an attempt owns the card, a part is in flight or a restore hold is active."""
+    return bool(cards.unsettled_attempt(db, card["card_id"])
+                or _preflight_unsettled_parts(db, card["card_id"])
+                or cards._restore_hold_active(db, card_id=card["card_id"]))
+
+
+def identity_journal_error(ledger, delivery_id, *, journal_evidence=None) -> str | None:
+    """Why the journal forbids re-sealing a held identity update, or None.
+
+    Shared by the human attestation and the writer's automatic probe: an
+    unreadable or incomplete journal, or any journal row for the held render,
+    blocks it."""
+    if journal_evidence is None:
+        try:
+            journal_evidence = notify_journal.scan_journals(
+                notify_spool.notify_dirs(notify_spool.data_root(ledger)))
+        except OSError:
+            return "journal_unverifiable"
+    attempts, incomplete = journal_evidence
+    if incomplete or any(row.get("delivery_id") == delivery_id
+                         and (record["tainted"] or row.get("result") in ("delivered", "unknown"))
+                         for record in attempts.values() for row in record["rows"]):
+        return "journal_contradicts_proof"
+    return None
+
+
+def seal_identity_update(db, delivery_id, card, confirmed=None) -> dict | None:
     """Re-seal one unpublished held update whose held attachment parts are all
     attested by applied ops.attachment_identity_confirm receipts.
 
     The held spec never reached the wire, so its manifest may be restricted to
     edit_only reuse of the attested remote identities — never a fresh upload of
     files an approval already bound. Any unattested held part keeps the render
-    held; stored rows and attempts are otherwise untouched."""
-    import notify_attachment_identity
+    held; stored rows and attempts are otherwise untouched. ``confirmed`` maps
+    (attachment_id, sha256, bytes) to (remote_id, name); by default it is read
+    from the applied attestation receipts."""
+    import notify_parts
     from mcs_util import loads_dict
     current = render_row(db, delivery_id)
     if (current is None or current["state"] != "held" or current["parts_state"] != "held"
@@ -194,9 +223,10 @@ def _seal_confirmed_update(db, delivery_id, card) -> dict | None:
         from adapters.common.spec import file_group_sha256, file_group_sha256_matches
         if not file_group_sha256_matches(spec, groups[0].get("sha256")):
             return None
-    confirmed = {(att_id, sha, size): (remote, name)
-                 for _did, _pid, _rev, att_id, sha, size, name, remote in
-                 notify_attachment_identity._confirmed_upload_identities(db, card)}
+    if confirmed is None:
+        confirmed = {(att_id, sha, size): (remote, name)
+                     for _did, _pid, _rev, att_id, sha, size, name, remote in
+                     notify_parts._confirmed_upload_identities(db, card)}
     used, renamed = set(), []
     for part in manifest:
         row = saved.get(part.get("part_id"))
@@ -269,26 +299,12 @@ def apply_attachment_identity_confirm(ledger, req, cfg=None, now=None) -> dict:
                 # attempt owns the card, parts are in flight, a restore freezes
                 # writes, or the journal cannot be read.
                 import notify_render
-                if (cards.unsettled_attempt(db, card["card_id"])
-                        or _preflight_unsettled_parts(db, card["card_id"])
-                        or cards._restore_hold_active(db, card_id=card["card_id"])):
+                if identity_confirm_blocked(db, card):
                     error = "confirm_unsafe"
                 elif notify_render.source_fingerprint(db, card) != req["source_fp"]:
                     error = "stale_source"
                 else:
-                    try:
-                        attempts, incomplete = notify_journal.scan_journals(
-                            notify_spool.notify_dirs(notify_spool.data_root(ledger)))
-                    except OSError:
-                        error = "journal_unverifiable"
-                    else:
-                        if (incomplete or any(
-                                row.get("delivery_id") == req["delivery_id"]
-                                and (record["tainted"]
-                                     or row.get("result") in ("delivered", "unknown"))
-                                for record in attempts.values()
-                                for row in record["rows"])):
-                            error = "journal_contradicts_proof"
+                    error = identity_journal_error(ledger, req["delivery_id"])
         if error is None:
             receipt.update(outcome="applied", scope=stored_scope(render),
                            projects=card_projects(db, render, card),
@@ -308,7 +324,7 @@ def apply_attachment_identity_confirm(ledger, req, cfg=None, now=None) -> dict:
                    (req["command_id"], digest, None, None,
                     receipt["outcome"], canonical(receipt).decode(), now))
         if error is None:
-            sealed = _seal_confirmed_update(db, req["delivery_id"], card)
+            sealed = seal_identity_update(db, req["delivery_id"], card)
             if sealed is not None:
                 specs.append(sealed)
                 db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
