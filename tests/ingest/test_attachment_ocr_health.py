@@ -6,6 +6,7 @@ import pytest
 
 import health_report
 import health_watch
+import health_alert_text
 from ledger import Ledger
 
 
@@ -135,7 +136,7 @@ def test_live_watcher_detects_missing_then_failure_then_recovery_with_dedup(tmp_
     _status(tmp_path / "data", failed=1)
     failed = health_watch.evaluate(str(tmp_path), 1002, cfg=CFG)
     assert failed["alert"] and "attachment_ocr_processing_failed" in failed["state_reasons"]
-    assert "添付の文字起こし" in "\n".join(health_watch._reason_rows(failed, failed["state_reasons"]))
+    assert "添付の文字起こし" in "\n".join(health_alert_text._reason_rows(failed, failed["state_reasons"]))
     _status(tmp_path / "data", at=1003)
     recovered = health_watch.evaluate(str(tmp_path), 1003, cfg=CFG)
     assert recovered["status"] == "ok" and not recovered["alert"]
@@ -276,7 +277,7 @@ def test_local_inference_counts_are_valid_and_not_ocr_failure(tmp_path, local_do
     assert report["local_done"] == local_done and report["local_deferred"] == local_deferred
     if local_deferred:
         assert report["reason"] == "attachment_ocr_local_inference_deferred"
-        text = "\n".join(health_watch._reason_rows(report, [report["reason"]]))
+        text = "\n".join(health_alert_text._reason_rows(report, [report["reason"]]))
         assert "ローカル解析" in text
 
 
@@ -285,7 +286,7 @@ def test_cloud_accounting_hold_is_visible_while_local_progresses(tmp_path):
     report = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert report['state'] == 'deferred' and report['local_done'] == 2
     assert report['reason'] == 'attachment_ocr_accounting_deferred'
-    text = '\n'.join(health_watch._reason_rows(report, [report['reason']]))
+    text = '\n'.join(health_alert_text._reason_rows(report, [report['reason']]))
     assert '会計' in text and 'ローカル解析は継続' in text and '再送しません' in text
 
 
@@ -453,7 +454,7 @@ def test_validated_partial_failure_snapshot_reaches_cause_specific_alert(tmp_pat
             failure_reason_counts={'output_schema_table_overlap': 1}, exhausted_failed=1)
     ocr = health_report.attachment_ocr_health(str(tmp_path), CFG, 1000)
     assert ocr['state'] == 'failed' and ocr['pending_failed'] == 2
-    lines = health_watch._reason_rows({'attachment_ocr': ocr}, ['attachment_ocr_processing_failed'])
+    lines = health_alert_text._reason_rows({'attachment_ocr': ocr}, ['attachment_ocr_processing_failed'])
     text = '\n'.join(lines)
     assert '表の行列対応を確定できず未採用' in text
     assert '観測範囲' in text and '1件' in text and '自動再試行が上限' not in text
@@ -506,7 +507,7 @@ def test_status_without_breakdown_says_the_cause_is_unidentified(tmp_path):
     report = _local_deferred(tmp_path)
     assert report["state"] == "deferred" and report["reason"] == "attachment_ocr_local_inference_deferred"
     assert "local_deferred_reasons" not in report and "local_deferred_primary" not in report
-    assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+    assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 def test_valid_breakdown_is_exposed_with_its_primary_reason(tmp_path):
@@ -529,21 +530,21 @@ def test_invalid_breakdown_is_ignored_without_marking_the_status_corrupt(tmp_pat
     assert report["state"] == ("deferred" if total else "ok")
     assert "local_deferred_reasons" not in report and "local_deferred_primary" not in report
     if total:
-        assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+        assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 def test_every_known_reason_has_matching_guidance():
     import attachment_inference_deferral as deferral
-    assert set(health_watch._OCR_LOCAL_DEFER_JA) == set(deferral.LOCAL_DEFER_REASONS)
-    assert deferral.UNCLASSIFIED not in health_watch._OCR_LOCAL_DEFER_JA
-    assert set(health_watch._OCR_LLM_DEFER_JA) == set(deferral._LLM_STATUS_CODES)
+    assert set(health_alert_text._OCR_LOCAL_DEFER_JA) == set(deferral.LOCAL_DEFER_REASONS)
+    assert deferral.UNCLASSIFIED not in health_alert_text._OCR_LOCAL_DEFER_JA
+    assert set(health_alert_text._OCR_LLM_DEFER_JA) == set(deferral._LLM_STATUS_CODES)
 
 
-@pytest.mark.parametrize("code", sorted(health_watch._OCR_LOCAL_DEFER_JA))
+@pytest.mark.parametrize("code", sorted(health_alert_text._OCR_LOCAL_DEFER_JA))
 def test_primary_reason_selects_its_guidance(tmp_path, code):
     report = _local_deferred(tmp_path, local_deferred_reasons={code: 1})
-    observed, todo = health_watch._OCR_LOCAL_DEFER_JA[code]
-    rows = health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]])
+    observed, todo = health_alert_text._OCR_LOCAL_DEFER_JA[code]
+    rows = health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]])
     assert rows == [f"・添付の文字起こし後のローカル解析が保留されています（直近の実行の再確認: {observed}）",
                     f"　→ {todo}。文字起こしの失敗を示すものではありません"]
     assert "AI判定" not in "\n".join(rows)
@@ -553,7 +554,7 @@ def test_primary_reason_selects_its_guidance(tmp_path, code):
 def test_unconfirmed_reason_reports_an_unidentified_cause(tmp_path, reasons):
     report = _local_deferred(tmp_path, local_deferred=sum(reasons.values()), local_deferred_reasons=reasons)
     assert report["local_deferred_primary"] == "unclassified"
-    assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+    assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 def test_observed_call_reasons_are_shown_as_unconfirmed_observations(tmp_path):
@@ -561,7 +562,7 @@ def test_observed_call_reasons_are_shown_as_unconfirmed_observations(tmp_path):
                              local_deferred_reasons={"unclassified": 2},
                              local_llm_defer_reasons={"llm_deadline": 1, "llm_busy": 1})
     assert report["local_llm_defer_reasons"] == {"llm_deadline": 1, "llm_busy": 1}
-    rows = health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]])
+    rows = health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]])
     assert rows == ["・添付の文字起こし後のローカル解析が保留されています"
                     "（保留の原因は未特定。処理中の観測: 処理枠の競合1件・処理期限の超過1件）",
                     _GENERIC_LOCAL_DEFER[1]]
@@ -581,14 +582,14 @@ def test_unusable_observations_fall_back_to_the_unidentified_cause(tmp_path, obs
                              local_deferred_reasons={"unclassified": 1},
                              local_llm_defer_reasons=observed)
     assert "local_llm_defer_reasons" not in report
-    assert health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
+    assert health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]) == _UNCLASSIFIED_LOCAL_DEFER
 
 
 @pytest.mark.parametrize("mode", [{"runtime_mode": "standalone"}, {"notify_transport": "lineworks"}])
 def test_reason_guidance_survives_runtime_specific_action_overrides(tmp_path, mode):
     report = _local_deferred(tmp_path, local_deferred_reasons={"memory_low": 1})
-    rows = health_watch._reason_rows({**report, "attachment_ocr": report, **mode}, [report["reason"]])
-    assert rows[1] == "　→ " + health_watch._OCR_LOCAL_DEFER_JA["memory_low"][1] + "。文字起こしの失敗を示すものではありません"
+    rows = health_alert_text._reason_rows({**report, "attachment_ocr": report, **mode}, [report["reason"]])
+    assert rows[1] == "　→ " + health_alert_text._OCR_LOCAL_DEFER_JA["memory_low"][1] + "。文字起こしの失敗を示すものではありません"
 
 
 def test_policy_with_superseded_but_missing_ack_counts_is_corrupt_not_keyerror(tmp_path):

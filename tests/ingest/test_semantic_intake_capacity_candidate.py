@@ -10,6 +10,7 @@ import pytest
 import collection_stages
 import health_report
 import health_watch
+import health_alert_text
 import job_ops
 import ledger
 import mcs_contract
@@ -499,7 +500,7 @@ def test_health_watch_does_not_promise_refetch_for_unstored_or_unknown(tmp_path,
     report = health_watch.classify_health(str(path), now=1000, deadline_s=900)
     assert report['status'] == ('failed' if overall == 'failed' else 'degraded')
     assert 'collection_incomplete' in report['state_reasons']
-    rows = ' '.join(health_watch._reason_rows(report, report['state_reasons']))
+    rows = ' '.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert '再取得できない場合があります' in rows
     assert '次回以降に再取得されます' not in rows
 
@@ -510,7 +511,7 @@ def test_health_watch_keeps_normal_incomplete_guidance(tmp_path):
                                 'state_reasons': ['collection_incomplete'],
                                 'semantic_intake_unstored': 'none_observed'}))
     report = health_watch.classify_health(str(path), now=1000, deadline_s=900)
-    rows = ' '.join(health_watch._reason_rows(report, report['state_reasons']))
+    rows = ' '.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert '次回以降に再取得されます' in rows
     assert '再取得できない場合があります' not in rows
 

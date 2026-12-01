@@ -10,7 +10,7 @@ import pytest
 
 import attachment_ocr
 import health_report
-import health_watch
+import health_alert_text
 import maintenance
 import notify_flush
 from ingest_testkit import _ledger, _message
@@ -192,7 +192,7 @@ def test_original_kept_for_ocr_past_warning_age_is_reported_by_count_only(tmp_pa
         assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_original_retained")
         assert report["retained_originals"] == {"count": 1, "lower_bound": False,
                                                 "oldest_days": 31, "warn_days": 30}
-        text = "\n".join(health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+        text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
         assert "30日を超えて残っている原本が1件あります（最も古いものは取得から31日）" in text
         assert "自動では削除しません" in text
         assert "file.pdf" not in text + json.dumps(report) and "attachment_id" not in json.dumps(report)
@@ -253,7 +253,7 @@ def test_retained_count_rides_along_when_another_ocr_reason_wins(tmp_path, monke
     failed = _ocr_health(tmp_path)
     assert failed["reason"] == "attachment_ocr_processing_failed" and failed["retained_originals"]["count"] == 1
     for report in (missing, failed, {**failed, "state": "failed", "reason": "attachment_ocr_acknowledged_gap"}):
-        text = "\n".join(health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+        text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
         assert "残っている原本が1件あります" in text
     db.close()
 
@@ -275,7 +275,7 @@ def test_full_observation_window_is_rendered_as_a_lower_bound(tmp_path, monkeypa
     report = _ocr_health(tmp_path)
     assert report["retained_originals"] == {"count": 256, "lower_bound": True,
                                             "oldest_days": 50, "warn_days": 30}
-    text = "\n".join(health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+    text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
     assert "256件以上あります" in text
     db.close()
 
@@ -305,7 +305,7 @@ def test_retained_count_stops_at_its_deadline_and_reports_it_as_unconfirmed(tmp_
     # A walk the deadline stopped is neither a count nor healthy: it is reported as unconfirmed.
     assert (report["state"], report["reason"]) == ("unknown", "attachment_ocr_original_retained_unverified")
     assert report["retained_originals"] == {"unverified": True}
-    text = "\n".join(health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+    text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
     assert "確認できませんでした" in text and "件あります" not in text
     db.close()
 
@@ -329,7 +329,7 @@ def test_unconfirmed_walk_rides_along_when_another_ocr_reason_wins(tmp_path, mon
     report = _ocr_health(tmp_path)
     assert report["reason"] == "attachment_ocr_processing_failed"
     assert report["retained_originals"] == {"unverified": True}
-    text = "\n".join(health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+    text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
     assert "件数は、確認できませんでした" in text
     db.close()
 
@@ -385,7 +385,7 @@ def test_failed_read_of_an_opened_ledger_is_unconfirmed_not_healthy(tmp_path, sc
     # Without the fix the read error returned "not observed" and the result stayed 'ok'.
     assert (report["state"], report["reason"]) == ("unknown", "attachment_ocr_original_retained_unverified")
     assert report["retained_originals"] == {"unverified": True}
-    text = "\n".join(health_watch._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+    text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
     assert "確認できませんでした" in text and "時間内" not in text and "件あります" not in text
 
 

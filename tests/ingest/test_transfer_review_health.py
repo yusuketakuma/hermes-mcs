@@ -6,7 +6,7 @@ import pytest
 import cloud_policy
 import external_transfer
 import health_report
-import health_watch
+import health_alert_text
 import mcs_util
 from common_testkit import ledger_fixture
 
@@ -35,7 +35,7 @@ def _reasons(db, cfg):
 
 
 def _text(reason):
-    return health_watch._CLOUD_REASON_JA.get(reason) or health_watch._REASON_JA[reason]
+    return health_alert_text._CLOUD_REASON_JA.get(reason) or health_alert_text._REASON_JA[reason]
 
 
 @pytest.mark.parametrize(("cfg", "openai_only"), [
@@ -135,7 +135,7 @@ def test_the_alert_names_each_reason_in_plain_words(home):
     report = {"status": "degraded", "run_status": "ok", "observations_recorded": False}
     reasons = ["cloud_llm_provider_not_approved", "semantic_jev_provider_not_approved",
                "external_transfer_unreadable"]
-    rows = health_watch._reason_rows(report, reasons)
+    rows = health_alert_text._reason_rows(report, reasons)
     assert not any("原因未分類" in row for row in rows)
-    assert "外部AI処理" in health_watch._impact(report, ["external_transfer_unreadable"])
-    assert "MCS-HLT-UNKNOWN" not in health_watch._query_codes(reasons)
+    assert "外部AI処理" in health_alert_text._impact(report, ["external_transfer_unreadable"])
+    assert "MCS-HLT-UNKNOWN" not in health_alert_text._query_codes(reasons)

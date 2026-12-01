@@ -128,6 +128,7 @@ def test_stall_check_failure_stays_a_plain_reason_code(db, monkeypatch):
     """health_watch validates every reason as snake_case: a code carrying
     the exception type would void the whole list (and the flap guard)."""
     import health_watch
+    import health_alert_text
 
     def boom(*_args, **_kw):
         raise RuntimeError("synthetic")
@@ -146,7 +147,7 @@ def test_stall_check_failure_stays_a_plain_reason_code(db, monkeypatch):
     assert check["reason"] == "observation_unavailable"
     assert check["observation"]["stop"] == "read_unavailable"
     assert "sqlite_code" not in check
-    assert "stall_check_failed" in health_watch._REASON_JA
+    assert "stall_check_failed" in health_alert_text._REASON_JA
 
 
 def _sql_error(message, code):

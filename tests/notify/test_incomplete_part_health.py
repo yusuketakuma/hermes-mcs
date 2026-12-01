@@ -7,6 +7,7 @@ import pytest
 
 import health_report
 import health_watch
+import health_alert_text
 import notify_scope
 from ingest_testkit import _ledger
 from notify_testkit import led as led
@@ -77,7 +78,7 @@ def test_accepted_outbox_does_not_hide_incomplete_delivered_card(stored, tmp_pat
     path.write_text(json.dumps(report))
     watched = health_watch.classify_health(str(path), NOW + 1, 1800)
     assert watched['status'] == 'degraded' and watched['notify_incomplete_parts'] == 1
-    text = '\n'.join(health_watch._alert_lines({**watched, 'alert': True, 'disk_alert': False}))
+    text = '\n'.join(health_alert_text._alert_lines({**watched, 'alert': True, 'disk_alert': False}))
     assert '本文・添付などの送信完了を確認できません 1件' in text
     assert '自動で再送しません' in text and 'SYNTHETIC_PRIVATE_ATTACHMENT' not in text
     assert 'notification_parts_incomplete' in health_watch.TRANSIENT_REASONS

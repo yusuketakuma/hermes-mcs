@@ -57,6 +57,7 @@ def test_classify_health_surfaces_starvation_evidence(tmp_path):
     """A wedged flock holder must be named in the health report — the
     2026-11-25 incident showed only stale-with-unknown-cause for 40+ min."""
     import health_watch
+    import health_alert_text
     now = time.time()
     data = tmp_path / "data"
     data.mkdir()
@@ -70,7 +71,7 @@ def test_classify_health_surfaces_starvation_evidence(tmp_path):
     assert report["status"] == "stale"
     assert "run_lock_starved" in report["state_reasons"]
     assert "run_lock_starved" not in report["recorded_state_reasons"]
-    assert "20分間に3回" in "\n".join(health_watch._alert_lines(report))
+    assert "20分間に3回" in "\n".join(health_alert_text._alert_lines(report))
 
 
 def test_classify_health_names_reason_when_not_stale(tmp_path):

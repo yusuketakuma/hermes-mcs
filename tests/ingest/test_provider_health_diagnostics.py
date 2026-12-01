@@ -4,6 +4,7 @@ import json
 import pytest
 
 import health_watch
+import health_alert_text
 
 
 def _config(provider="auto"):
@@ -33,7 +34,7 @@ def test_health_reports_current_provider_and_key_presence_without_secret(tmp_pat
     _health(tmp_path, "cloud_llm_no_api_key")
     report = health_watch.evaluate(home=str(tmp_path), now=1000, cfg=_config(provider))
     assert report["cloud_selection"] == {"provider": expected, "key_present": found}
-    lines = "\n".join(health_watch._reason_rows(report, report["state_reasons"]))
+    lines = "\n".join(health_alert_text._reason_rows(report, report["state_reasons"]))
     assert ("OpenAI" if expected == "openai" else "Anthropic") in lines
     assert ("登録あり" if found else "未登録") in lines
     assert "記録時点" in lines and "現在の利用先" in lines
@@ -45,12 +46,12 @@ def test_health_reports_current_provider_and_key_presence_without_secret(tmp_pat
                                     "cloud_llm_circuit_open", "cloud_llm_restore_paused"])
 def test_cloud_reason_without_trusted_selection_never_invents_provider(reason):
     report = {"cloud_selection": {"provider": "synthetic-secret-canary", "key_present": True}}
-    text = "\n".join(health_watch._reason_rows(report, [reason]))
+    text = "\n".join(health_alert_text._reason_rows(report, [reason]))
     assert "Anthropic" not in text and "OpenAI" not in text and "synthetic-secret-canary" not in text
 
 
 def test_jev_budget_action_names_real_semantic_setting():
-    text = "\n".join(health_watch._reason_rows({}, ["semantic_jev_budget_exceeded"]))
+    text = "\n".join(health_alert_text._reason_rows({}, ["semantic_jev_budget_exceeded"]))
     assert "semantic.daily_request_budget" in text
 
 
@@ -60,13 +61,13 @@ def test_provider_context_follows_transport_specific_action(monkeypatch, mode):
     report = {"cloud_selection": {"provider": "openai", "key_present": False}}
     if mode == "standalone":
         report["runtime_mode"] = "standalone"
-        monkeypatch.setitem(health_watch._STANDALONE_ACTION, reason, "独立実行の合成対処")
+        monkeypatch.setitem(health_alert_text._STANDALONE_ACTION, reason, "独立実行の合成対処")
         expected = "独立実行の合成対処"
     else:
         report["notify_transport"] = "lineworks"
-        monkeypatch.setattr(health_watch, "_lineworks_actions",
+        monkeypatch.setattr(health_alert_text, "_lineworks_actions",
                             lambda: {reason: "LINE WORKSの合成対処"})
         expected = "LINE WORKSの合成対処"
-    text = "\n".join(health_watch._reason_rows(report, [reason]))
+    text = "\n".join(health_alert_text._reason_rows(report, [reason]))
     assert expected in text
     assert "現在の利用先: OpenAI" in text and "APIキー: 未登録" in text
