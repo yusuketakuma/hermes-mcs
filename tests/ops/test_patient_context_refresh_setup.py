@@ -157,11 +157,11 @@ def test_doctor_respects_explicit_data_probe_and_invalid_config(tmp_path, monkey
         'python': '3.14.8', 'sqlite': '3.51.3', 'packages': {}})
     monkeypatch.setattr(setup_doctor.sqlite3, 'sqlite_version_info', (3, 51, 3))
     calls = []
-    def diagnose(cfg, *, probe):
+    def diagnose(cfg, *, probe, home):
         calls.append(probe)
         return {'status': 'not_checked', 'enabled': False, 'publication': False, 'counts': None,
                 'partial': None, 'lanes': None, 'states': None}
-    monkeypatch.setattr(mcs_setup, '_doctor_context_refresh', diagnose)
+    monkeypatch.setattr(setup_doctor, '_doctor_context_refresh', diagnose)
     import card_worker_status
     monkeypatch.setattr(card_worker_status, 'diagnose', lambda *a, **k: {
         'state': 'not_applicable', 'reason': 'worker_not_hermes_owned',
