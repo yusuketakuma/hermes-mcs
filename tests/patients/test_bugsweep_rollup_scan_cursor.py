@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-import rollup
+import rollup_scan
 import rollup_builder
 from common_testkit import ledger_fixture
 
@@ -25,13 +25,13 @@ def scan_clock(monkeypatch):
         clock.done.add(project_id)
         return False
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", dirty)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
     return clock
 
 
 def _tick(ledger, clock):
     clock.mono = 0.0
-    return rollup.scan_fair_dirty_projects(ledger, deadline=0.12, commit_deadline=10.0)
+    return rollup_scan.scan_fair_dirty_projects(ledger, deadline=0.12, commit_deadline=10.0)
 
 
 def _stored(ledger):

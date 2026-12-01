@@ -53,7 +53,7 @@ _GUARD_TRIGGERS = frozenset(
     + [f"relation_audit_messages_{suffix}" for suffix in ("del", "upd", "replace")])
 
 
-# rollup._dirty_project_snapshot names this index with INDEXED BY.
+# rollup_scan._dirty_project_snapshot names this index with INDEXED BY.
 # Keep the line break: sqlite_master stores this text and schema shapes compare it.
 ARTIFACTS_LOOKUP_INDEX_SQL = ("CREATE INDEX IF NOT EXISTS idx_artifacts_lookup\n"
                               "            ON artifacts(kind, project_id, message_id);")

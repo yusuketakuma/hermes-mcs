@@ -20,6 +20,9 @@ import inference_dependency_loss as dependency_loss
 import mcs_queries
 from ledger import Ledger
 import rollup
+import rollup_coverage
+import rollup_scan
+import rollup_source_signature
 from extract_testkit import _message
 
 
@@ -99,17 +102,17 @@ def test_extraction_signature_streams_exact_legacy_bytes_on_borrowed_transaction
                 return Blob(db.blobopen(*args, **kwargs))
 
         before = db.total_changes
-        assert rollup._extraction_source_signature(Reader(), 1) == expected
+        assert rollup_source_signature._extraction_source_signature(Reader(), 1) == expected
         assert db.in_transaction and db.total_changes == before
         assert len(reads) > 2 and max(reads) <= 32768 and closed
         db.execute("UPDATE artifacts SET content='別患者の訂正' WHERE project_id=2")
-        assert rollup._extraction_source_signature(db, 1) == expected
+        assert rollup_source_signature._extraction_source_signature(db, 1) == expected
         db.execute("UPDATE artifacts SET artifact_id=99 WHERE artifact_id=1")
-        reordered = rollup._extraction_source_signature(db, 1)
+        reordered = rollup_source_signature._extraction_source_signature(db, 1)
         assert reordered != expected and reordered == _legacy_extraction_signature(db, 1)
         db.execute("INSERT INTO artifacts(message_id,project_id,kind,content,created_at) "
                    "VALUES(1,1,'extract_v1','合成追加',1)")
-        added = rollup._extraction_source_signature(db, 1)
+        added = rollup_source_signature._extraction_source_signature(db, 1)
         assert added != reordered and added == _legacy_extraction_signature(db, 1)
         db.rollback()
 
@@ -120,7 +123,7 @@ def test_extraction_signature_invalid_utf8_or_interruption_never_certifies_sourc
         db.execute("INSERT INTO artifacts(message_id,project_id,kind,content,created_at) "
                    "VALUES(1,1,'extract_llm',CAST(x'80' AS TEXT),1)")
         with pytest.raises(rollup.RollupSourceUnverified, match='rollup_artifact_encoding_unverified'):
-            rollup._extraction_source_signature(db, 1)
+            rollup_source_signature._extraction_source_signature(db, 1)
         assert db.in_transaction
         db.execute("UPDATE artifacts SET content='合成' WHERE message_id=1")
         closed = []
@@ -145,7 +148,7 @@ def test_extraction_signature_invalid_utf8_or_interruption_never_certifies_sourc
                 return BrokenBlob()
 
         with pytest.raises(sqlite3.OperationalError, match='synthetic interruption'):
-            rollup._extraction_source_signature(Reader(), 1)
+            rollup_source_signature._extraction_source_signature(Reader(), 1)
         assert closed == [True] and db.in_transaction
         db.rollback()
 
@@ -162,7 +165,7 @@ def test_extraction_signature_without_blob_api_fails_closed(tmp_path):
                 return ledger.db.execute(*args)
 
         with pytest.raises(rollup.RollupSourceUnverified, match='rollup_artifact_blob_unavailable'):
-            rollup._extraction_source_signature(LegacyReader(), 1)
+            rollup_source_signature._extraction_source_signature(LegacyReader(), 1)
         assert ledger.db.in_transaction
         ledger.db.rollback()
 
@@ -177,7 +180,7 @@ def test_extraction_signature_rejects_non_utf8_database_on_borrowed_transaction(
         db.execute("INSERT INTO messages VALUES(1,1)")
         db.execute("INSERT INTO artifacts VALUES(1,1,1,'extract_llm','合成',NULL,NULL)")
         with pytest.raises(rollup.RollupSourceUnverified, match='rollup_encoding_unverified'):
-            rollup._extraction_source_signature(db, 1)
+            rollup_source_signature._extraction_source_signature(db, 1)
         assert db.in_transaction
         db.rollback()
 
@@ -190,7 +193,7 @@ def test_extraction_signature_preserves_integer_and_real_sqlite_values():
         db.execute('BEGIN')
         db.execute('INSERT INTO messages VALUES(1,1)')
         db.execute("INSERT INTO artifacts VALUES(1,1,1,'extract_llm',42,1.25,NULL)")
-        assert rollup._extraction_source_signature(db, 1) == _legacy_extraction_signature(db, 1)
+        assert rollup_source_signature._extraction_source_signature(db, 1) == _legacy_extraction_signature(db, 1)
         assert db.in_transaction
         db.rollback()
 
@@ -202,7 +205,7 @@ def test_extraction_signature_rejects_ambiguous_artifact_rowid_schema():
                          "project_id INTEGER,kind TEXT,content,model,meta,PRIMARY KEY(artifact_id,extra));")
         db.execute('BEGIN')
         with pytest.raises(rollup.RollupSourceUnverified, match='rollup_artifact_schema_unverified'):
-            rollup._extraction_source_signature(db, 1)
+            rollup_source_signature._extraction_source_signature(db, 1)
         assert db.in_transaction
         db.rollback()
 
@@ -405,7 +408,7 @@ def test_rebuild_preserves_prior_generation_and_noops_only_on_the_current_one(tm
     with closing(_seed(tmp_path)) as ledger:
         old=ledger.artifact_add(rollup.KIND,json.dumps({'project_id':1}),project_id=1,
             meta={inference.VERSION_KEY:inference.LEGACY_VERSION})
-        assert rollup.dirty_projects(ledger)==[1]
+        assert rollup_scan.dirty_projects(ledger)==[1]
         new=rollup.rebuild(ledger,1)
         assert new!=old
         rows=ledger.artifacts(rollup.KIND)
@@ -413,24 +416,24 @@ def test_rebuild_preserves_prior_generation_and_noops_only_on_the_current_one(tm
         current=next(row for row in rows if row['artifact_id']==new)
         assert inference.is_current(json.loads(current['meta']))
         assert json.loads(current['content'])[inference.VERSION_KEY]==inference.CURRENT_VERSION
-        assert rollup.dirty_projects(ledger)==[]
+        assert rollup_scan.dirty_projects(ledger)==[]
         assert rollup.rebuild(ledger,1)==new
         assert len(ledger.artifacts(rollup.KIND))==2
 
 
 def test_rollup_completion_requires_the_current_source_on_the_borrowed_connection(tmp_path):
     with closing(_seed(tmp_path)) as ledger:
-        assert rollup.inference_coverage(ledger.db, 1)['status'] == 'missing'
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['status'] == 'missing'
         rollup.rebuild(ledger, 1)
-        assert rollup.inference_coverage(ledger.db, 1)['current'] is True
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current'] is True
         with ledger.db:
             ledger.db.execute("UPDATE messages SET body_text='完全合成の訂正',content_hash='changed' WHERE message_id=1")
-        assert rollup.inference_coverage(ledger.db, 1)['current'] is False
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current'] is False
         rollup.rebuild(ledger, 1)
         before = ledger.db.total_changes
         ledger.db.set_authorizer(lambda op, *args: sqlite3.SQLITE_DENY if op in (
             sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE) else sqlite3.SQLITE_OK)
-        proof = rollup.inference_coverage(ledger.db, 1)
+        proof = rollup_coverage.inference_coverage(ledger.db, 1)
         assert proof['current'] is True and proof['status'] == 'current'
         assert isinstance(proof['source_sig'], str) and len(proof['source_sig']) == 64
         assert ledger.db.total_changes == before
@@ -445,7 +448,7 @@ def test_rollup_current_proof_rejects_changed_source_binding_with_same_hash(tmp_
                               "VALUES(1,1,'synthetic','full',1)")
         old_binding = dependency_loss.source_binding(ledger.db, 1, 1)
         rollup.rebuild(ledger, 1)
-        assert rollup.inference_coverage(ledger.db, 1)['current'] is True
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current'] is True
         with ledger.db:
             if field == 'revision':
                 # In-place metadata damage must not make a different occurrence current.
@@ -455,7 +458,7 @@ def test_rollup_current_proof_rejects_changed_source_binding_with_same_hash(tmp_
                                   ('完全合成の別の値',))
         assert ledger.db.execute('SELECT content_hash FROM messages WHERE message_id=1').fetchone()[0] == 'synthetic'
         assert dependency_loss.source_binding(ledger.db, 1, 1) != old_binding
-        assert rollup.inference_coverage(ledger.db, 1)['current'] is False
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current'] is False
 
 
 def test_real_edit_then_restore_same_body_is_not_the_original_occurrence(tmp_path):
@@ -469,7 +472,7 @@ def test_real_edit_then_restore_same_body_is_not_the_original_occurrence(tmp_pat
         ledger.save_messages([original], project_id=1)
         assert ledger.db.execute('SELECT content_hash FROM messages WHERE message_id=1').fetchone()[0] == old_hash
         assert dependency_loss.source_binding(ledger.db, 1, 1) != old_binding
-        assert rollup.inference_coverage(ledger.db, 1)['current'] is False
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current'] is False
 
 
 def test_large_body_digest_reads_bounded_chunks_and_closes_the_borrowed_blob(tmp_path):
@@ -501,7 +504,7 @@ def test_large_body_digest_reads_bounded_chunks_and_closes_the_borrowed_blob(tmp
 
         ledger.db.execute('BEGIN')
         try:
-            actual = rollup._body_source_fingerprint(Reader(), 1, 'text')
+            actual = rollup_source_signature._body_source_fingerprint(Reader(), 1, 'text')
             assert actual == hashlib.sha256(b's' + body.encode()).hexdigest()
             assert len(sizes) > 2 and max(sizes) == 32768 and closed == [True]
             assert ledger.db.in_transaction
@@ -516,16 +519,16 @@ def test_invalid_utf8_body_cannot_certify_current_or_close_borrowed_transaction(
         try:
             assert ledger.db.in_transaction
             with pytest.raises(rollup.RollupSourceUnverified, match='rollup_body_encoding_unverified'):
-                rollup.inference_coverage(ledger.db, 1)
+                rollup_coverage.inference_coverage(ledger.db, 1)
             assert ledger.db.in_transaction
         finally:
             ledger.db.rollback()
-        assert rollup.inference_coverage(ledger.db, 1)['current'] is True
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current'] is True
 
 
 def test_missing_bounded_blob_reader_never_substitutes_an_unverified_body_hash():
     with pytest.raises(ValueError, match='rollup_blob_read_unavailable'):
-        rollup._body_source_fingerprint(object(), 1, 'text')
+        rollup_source_signature._body_source_fingerprint(object(), 1, 'text')
 
 
 def test_body_read_failure_closes_blob_and_preserves_caller_transaction(tmp_path):
@@ -549,7 +552,7 @@ def test_body_read_failure_closes_blob_and_preserves_caller_transaction(tmp_path
         ledger.db.execute('BEGIN')
         try:
             with pytest.raises(sqlite3.OperationalError, match='synthetic interruption'):
-                rollup._body_source_fingerprint(Reader(), 1, 'text')
+                rollup_source_signature._body_source_fingerprint(Reader(), 1, 'text')
             assert closed == [True] and ledger.db.in_transaction
         finally:
             ledger.db.rollback()
@@ -566,11 +569,11 @@ def test_bad_body_is_unknown_and_scan_continues_to_another_patient(tmp_path):
         with ledger.db:
             ledger.db.execute("UPDATE messages SET body_text=CAST(x'80' AS TEXT) WHERE message_id=1")
             ledger.db.execute("UPDATE messages SET body_text='別の合成記録' WHERE message_id=2")
-        scan = rollup.scan_dirty_projects(ledger)
+        scan = rollup_scan.scan_dirty_projects(ledger)
         assert scan.incomplete and scan.unknown == (1,) and scan.dirty == (2,)
         assert not ledger.db.in_transaction
         with pytest.raises(sqlite3.OperationalError, match='rollup_scan_unknown'):
-            rollup.dirty_projects(ledger)
+            rollup_scan.dirty_projects(ledger)
 
 
 def test_invalid_new_patient_is_deferred_and_other_patient_rebuilds(tmp_path):
@@ -584,7 +587,7 @@ def test_invalid_new_patient_is_deferred_and_other_patient_rebuilds(tmp_path):
         assert rollup.rebuild_many(ledger, [1, 2], source_unknown=unknown) == 1
         assert unknown == [1]
         assert not ledger.db.in_transaction
-        assert rollup.inference_coverage(ledger.db, 2)['current']
+        assert rollup_coverage.inference_coverage(ledger.db, 2)['current']
         with pytest.raises(rollup.RollupSourceUnverified):
             rollup.rebuild_many(ledger, [1, 2])
 
@@ -599,9 +602,9 @@ def test_scan_propagates_interrupt_instead_of_treating_it_as_a_patient_gap(tmp_p
             error.sqlite_errorcode = sqlite3.SQLITE_INTERRUPT
             raise error
 
-        monkeypatch.setattr(rollup, '_dirty_project_snapshot', interrupted)
+        monkeypatch.setattr(rollup_scan, '_dirty_project_snapshot', interrupted)
         with pytest.raises(sqlite3.OperationalError, match='synthetic interrupt'):
-            rollup.scan_dirty_projects(ledger)
+            rollup_scan.scan_dirty_projects(ledger)
         assert calls == [1] and not ledger.db.in_transaction
 
 
@@ -621,7 +624,7 @@ def test_invalid_sqlite_text_holds_only_its_patient(tmp_path, field):
             else:
                 ledger.db.execute('UPDATE messages SET ' + field + "=CAST(x'80' AS TEXT) WHERE message_id=1")
             ledger.db.execute("UPDATE messages SET body_text='別の合成記録' WHERE message_id=2")
-        scan = rollup.scan_dirty_projects(ledger)
+        scan = rollup_scan.scan_dirty_projects(ledger)
         assert scan.incomplete and scan.unknown == (1,) and scan.dirty == (2,)
         assert not ledger.db.in_transaction
 
@@ -639,7 +642,7 @@ def test_classified_invalid_text_traceback_does_not_expose_source(tmp_path, fiel
                 ledger.db.execute('UPDATE messages SET ' + field + '=CAST(? AS TEXT) WHERE message_id=1',
                                   (sqlite3.Binary(canary),))
         with pytest.raises(rollup.RollupSourceUnverified) as caught:
-            rollup._message_source_signature(ledger.db, 1, 1)
+            rollup_source_signature._message_source_signature(ledger.db, 1, 1)
         rendered = ''.join(traceback.format_exception(caught.value))
         assert 'rollup_' in rendered and 'SYNTHETIC_PRIVATE_CANARY' not in rendered
         assert caught.value.__suppress_context__ is True
@@ -709,9 +712,9 @@ def test_scan_does_not_reclassify_unknown_or_fatal_errors(tmp_path, monkeypatch,
         def failed(*_args):
             raise error
 
-        monkeypatch.setattr(rollup, '_dirty_project_snapshot', failed)
+        monkeypatch.setattr(rollup_scan, '_dirty_project_snapshot', failed)
         with pytest.raises(type(error)) as caught:
-            rollup.scan_dirty_projects(ledger)
+            rollup_scan.scan_dirty_projects(ledger)
         assert caught.value is error and not ledger.db.in_transaction
 
 
@@ -727,7 +730,7 @@ def test_rollup_completion_rejects_stale_or_malformed_proof(tmp_path, field, val
         meta[field] = value
         with ledger.db:
             ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), aid))
-        proof = rollup.inference_coverage(ledger.db, 1)
+        proof = rollup_coverage.inference_coverage(ledger.db, 1)
         assert proof['current'] is False and proof['status'] == 'stale'
 
 
@@ -739,7 +742,7 @@ def test_rollup_content_cannot_borrow_a_different_inference_generation_stamp(tmp
                'medications': [{'name': '旧版だけの架空薬'}]}
         with ledger.db:
             ledger.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(old), aid))
-        assert rollup.inference_coverage(ledger.db, 1)['current'] is False
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current'] is False
         current = rollup.current_cached_refs(ledger.db, 1, old, row[0])
         assert current[inference.VERSION_KEY] == inference.CURRENT_VERSION
         assert '旧版だけの架空薬' not in json.dumps(current, ensure_ascii=False)
@@ -790,8 +793,8 @@ def test_rebuild_many_defers_a_racing_patient_and_continues_with_the_next(tmp_pa
         assert rollup.rebuild_many(ledger, [1, 2], source_changed=deferred) == 1
         assert deferred == [1]
         assert not ledger.db.in_transaction
-        assert not rollup.inference_coverage(ledger.db, 1)['current']
-        assert rollup.inference_coverage(ledger.db, 2)['current']
+        assert not rollup_coverage.inference_coverage(ledger.db, 1)['current']
+        assert rollup_coverage.inference_coverage(ledger.db, 2)['current']
 
 
 def test_rebuild_many_keeps_default_failure_and_does_not_hide_other_db_errors(tmp_path, monkeypatch):
@@ -831,4 +834,4 @@ def test_only_a_new_rollup_or_changed_completion_proof_advances_the_analysis_epo
             ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), aid))
         assert rollup.rebuild(ledger, 1) == aid and epoch() == 2
         assert ledger.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (aid,)).fetchone()
-        assert rollup.inference_coverage(ledger.db, 1)['current']
+        assert rollup_coverage.inference_coverage(ledger.db, 1)['current']

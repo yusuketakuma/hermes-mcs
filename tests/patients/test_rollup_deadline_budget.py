@@ -7,6 +7,8 @@ import sqlite3
 import pytest
 
 import rollup
+import rollup_scan
+import rollup_source_signature
 from test_inference_v1_rollup import _seed
 
 
@@ -19,8 +21,8 @@ def test_expired_scan_keeps_every_unvisited_patient_unknown(tmp_path, monkeypatc
     with closing(_seed(tmp_path)) as ledger:
         ledger.ensure_patient(2)
         monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: 10)
-        monkeypatch.setattr(rollup, "_dirty_project_snapshot", lambda *a, **k: pytest.fail("expired scan"))
-        scan = rollup.scan_dirty_projects(ledger, deadline=10)
+        monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", lambda *a, **k: pytest.fail("expired scan"))
+        scan = rollup_scan.scan_dirty_projects(ledger, deadline=10)
         assert scan.dirty == () and scan.unknown == (1, 2) and scan.incomplete
         assert dict(scan.unknown_reasons) == {"deadline": 2}
         assert not ledger.db.in_transaction
@@ -34,8 +36,8 @@ def test_scan_that_crosses_deadline_does_not_mark_partial_check_clean(tmp_path, 
         def slow(*args, **kwargs):
             clock[0] = 10
             return False
-        monkeypatch.setattr(rollup, "_dirty_project_snapshot", slow)
-        scan = rollup.scan_dirty_projects(ledger, deadline=5)
+        monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", slow)
+        scan = rollup_scan.scan_dirty_projects(ledger, deadline=5)
         assert scan.unknown == (1, 2) and scan.incomplete and scan.dirty == ()
         assert dict(scan.unknown_reasons) == {"deadline": 2}
 
@@ -55,8 +57,8 @@ def test_recheck_deadline_keeps_unconfirmed_clean_patients_unknown(tmp_path, mon
             if len(calls) == 3:
                 clock[0] = 10
             return False
-        monkeypatch.setattr(rollup, "_dirty_project_snapshot", probe)
-        scan = rollup.scan_dirty_projects(ledger, deadline=5)
+        monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", probe)
+        scan = rollup_scan.scan_dirty_projects(ledger, deadline=5)
         assert scan.unknown == (1, 2) and scan.incomplete and scan.rechecked == 1
         assert dict(scan.unknown_reasons) == {"deadline": 2}
         assert not ledger.db.in_transaction
@@ -175,9 +177,9 @@ def test_streamed_source_signature_checks_deadline(tmp_path, monkeypatch, kind):
         monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: 10)
         with pytest.raises(rollup.RollupDeadlineExceeded):
             if kind == "body":
-                rollup._body_source_fingerprint(ledger.db, 1, "text", deadline=5)
+                rollup_source_signature._body_source_fingerprint(ledger.db, 1, "text", deadline=5)
             else:
-                rollup._extraction_source_signature(ledger.db, 1, deadline=5)
+                rollup_source_signature._extraction_source_signature(ledger.db, 1, deadline=5)
         assert not ledger.db.in_transaction
 
 

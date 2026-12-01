@@ -19,7 +19,9 @@ from ledger_schema import ARTIFACTS_LOOKUP_INDEX_SQL, REQUEST_SCHEMA as SCHEMA
 from rollup import PERIOD_CHECK_VERSION
 from test_ledger_audit import _database
 import drug_map
-import rollup
+import rollup_coverage
+import rollup_scan
+import rollup_source_signature
 import mcs_repair
 import upgrade_scope
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -72,10 +74,10 @@ def world(tmp_path):
                    "VALUES('patient_rollup',1,?,100)",
                    (json.dumps({VERSION_KEY: CURRENT_VERSION, "generated_at": 100,
                                 "period_check_version": PERIOD_CHECK_VERSION,
-                                "valid_until": rollup._completion_valid_until(db, 1, 100, {}),
+                                "valid_until": rollup_coverage._completion_valid_until(db, 1, 100, {}),
                                 "med_ref_sig": "0:",
                                 "med_ref_generation": drug_map.generation_signature(db),
-                                "message_sig": rollup._message_source_signature(db, 1, 100)}),))
+                                "message_sig": rollup_source_signature._message_source_signature(db, 1, 100)}),))
         db.commit()
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
@@ -180,8 +182,8 @@ def test_rollup_count_is_unknown_when_snapshot_lacks_lookup_index(world):
 
 
 def test_rollup_count_is_unknown_when_scan_cannot_establish_all_candidates(world, monkeypatch):
-    monkeypatch.setattr(rollup, "scan_dirty_projects",
-                        lambda *args, **kwargs: rollup.RollupScan((1,), (), True))
+    monkeypatch.setattr(rollup_scan, "scan_dirty_projects",
+                        lambda *args, **kwargs: rollup_scan.RollupScan((1,), (), True))
     assert repair.plan(world['snapshot'], nonce=NONCE)['counts']['dirty_rollups'] is None
 
 

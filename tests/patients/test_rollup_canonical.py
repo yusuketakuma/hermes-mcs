@@ -21,6 +21,7 @@ import mcs_queries
 from extract_testkit import _message, _hash
 from common_testkit import ledger_fixture
 import rollup
+import rollup_scan
 from semantic_projection import PROJECTION_VERSION
 
 
@@ -266,7 +267,7 @@ def test_invalid_rollup_schedule_is_rebuilt(db, field, value):
     meta[field] = value
     db.db.execute("UPDATE artifacts SET meta=? WHERE kind=?",
                   (json.dumps(meta), rollup.KIND))
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
 
 @pytest.mark.parametrize("flag", [True, "false", 0, None, "yes"])
@@ -342,7 +343,7 @@ def test_rollup_carries_request_kind_condition_due_text(db):
         == ("request", "血圧が160を超えるようなら", "明日まで")
     assert set(plain) == {"kind", "ctx", "at", "mid", "unverified"}
     rollup.rebuild(db, 1)
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
 
 
 def _thread(db, rows, *, bodies=None):
@@ -594,13 +595,13 @@ def test_rollup_old_name_based_reply_is_rebuilt(db):
     db.db.execute("UPDATE messages SET sender_id=1 WHERE message_id=2")
     db.db.execute("UPDATE artifacts SET meta=json_set(meta,"
                   " '$.period_check_version',2) WHERE kind=?", (rollup.KIND,))
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     db.db.commit()
     rollup.rebuild(db, 1)
     content = db.db.execute("SELECT content FROM artifacts WHERE kind=?",
                             (rollup.KIND,)).fetchone()[0]
     assert "reply_state" not in json.loads(content)["recent_requests"][0]
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
 
 
 def test_pre_flag_rollup_is_rebuilt_with_unverified_flag(db):
@@ -621,7 +622,7 @@ def test_pre_flag_rollup_is_rebuilt_with_unverified_flag(db):
     meta["period_check_version"] = 1
     db.db.execute("UPDATE artifacts SET content=?, meta=? WHERE kind=?",
                   (json.dumps(content), json.dumps(meta), rollup.KIND))
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
     db.db.commit()
     for _ in range(2):  # an interrupted tick retrying stays idempotent
@@ -631,7 +632,7 @@ def test_pre_flag_rollup_is_rebuilt_with_unverified_flag(db):
         assert len(rows) == 1
         assert [r["unverified"] for r in
                 json.loads(rows[0][0])["recent_requests"]] == [True]
-        assert rollup.dirty_projects(db) == []
+        assert rollup_scan.dirty_projects(db) == []
 
 
 @pytest.mark.parametrize("shadow, decodes", [(False, 2), (True, 4)])
@@ -922,8 +923,8 @@ def test_new_karte_summary_dirties_rollup(db):
     db.save_messages([_message(mid=1, body="合成本文",
                                posted_at="2026-09-01T09:00:00+09:00")])
     rollup.rebuild(db, 1)
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
     db.karte_summary_store(1, 10, _summary())
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     rollup.rebuild(db, 1)
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []

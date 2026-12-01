@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 import rollup
+import rollup_coverage
+import rollup_scan
 from common_testkit import ledger_fixture
 
 
@@ -25,7 +27,7 @@ def scan_clock(monkeypatch):
         clock.mono += 2.0 if clock.slow and project_id == 1 else 0.1
         return True
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", dirty)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
     return clock
 
 
@@ -39,7 +41,7 @@ def _cursor(ledger):
 
 def test_scan_rotation_wraps_and_full_pass_advances_the_next_start(ledger, scan_clock):
     scan_clock.slow = False
-    scan = rollup.scan_dirty_projects(ledger, start_id=3)
+    scan = rollup_scan.scan_dirty_projects(ledger, start_id=3)
     assert scan_clock.calls == [3, 4, 1, 2]
     assert set(scan.dirty) == {1, 2, 3, 4}
     assert not scan.incomplete and scan.unknown == ()
@@ -49,7 +51,7 @@ def test_scan_rotation_wraps_and_full_pass_advances_the_next_start(ledger, scan_
 
 
 def test_timeout_holds_attempted_patient_and_continues_after_it(ledger, scan_clock):
-    scan = rollup.scan_dirty_projects(ledger, start_id=1, deadline=1.0)
+    scan = rollup_scan.scan_dirty_projects(ledger, start_id=1, deadline=1.0)
     assert scan_clock.calls == [1]
     assert scan.incomplete
     assert set(scan.unknown) == {1, 2, 3, 4}
@@ -60,7 +62,7 @@ def test_timeout_holds_attempted_patient_and_continues_after_it(ledger, scan_clo
 
 
 def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledger, scan_clock):
-    first = rollup.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
+    first = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
     assert scan_clock.calls == [1]
     assert first.incomplete and 1 in first.unknown
     assert first.dirty == () and first.next_project_id == 2
@@ -71,7 +73,7 @@ def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledg
     # revisited only after the affordable siblings have each been checked.
     scan_clock.mono = 0.0
     scan_clock.calls.clear()
-    second = rollup.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
+    second = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
     assert scan_clock.calls == [2, 3, 4, 1]
     assert set(second.dirty) == {2, 3, 4}
     assert second.incomplete and second.unknown == (1,)
@@ -82,7 +84,7 @@ def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledg
     scan_clock.slow = False
     scan_clock.mono = 0.0
     scan_clock.calls.clear()
-    third = rollup.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
+    third = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
     assert scan_clock.calls == [2, 3, 4, 1]
     assert set(third.dirty) == {1, 2, 3, 4}
     assert not third.incomplete and third.unknown == ()
@@ -90,7 +92,7 @@ def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledg
 
     scan_clock.mono = 0.0
     scan_clock.calls.clear()
-    fourth = rollup.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
+    fourth = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
     assert scan_clock.calls == [3, 4, 1, 2]
     assert set(fourth.dirty) == {1, 2, 3, 4}
     assert not fourth.incomplete and fourth.next_project_id == 4
@@ -102,7 +104,7 @@ def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledg
 def test_cursor_commit_deadline_retains_scan_without_persisting(ledger, scan_clock):
     scan_clock.slow = False
     # The scan finishes while the cursor write's independent budget expires.
-    scan = rollup.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.3)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.3)
     assert scan_clock.calls == [1, 2, 3, 4]
     assert set(scan.dirty) == {1, 2, 3, 4}
     assert not scan.incomplete and scan.unknown == ()
@@ -122,7 +124,7 @@ def test_cursor_writer_contention_retains_scan_and_restores_timeout(ledger, scan
     writer = sqlite3.connect(path)
     try:
         writer.execute("BEGIN IMMEDIATE")
-        scan = rollup.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.41)
+        scan = rollup_scan.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.41)
         assert set(scan.dirty) == {1, 2, 3, 4}
         assert not scan.incomplete and scan.unknown == ()
         assert _cursor(ledger) == before
@@ -156,11 +158,11 @@ def test_cursor_only_tolerates_classified_contention(ledger, scan_clock, monkeyp
 
     monkeypatch.setattr(ledger, "artifact_add_tx", failed_write)
     if retryable:
-        scan = rollup.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.41)
+        scan = rollup_scan.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.41)
         assert set(scan.dirty) == {1, 2, 3, 4}
     else:
         with pytest.raises(sqlite3.OperationalError) as caught:
-            rollup.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.41)
+            rollup_scan.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=0.41)
         assert caught.value is error
     assert _cursor(ledger) == []
     assert not ledger.db.in_transaction
@@ -182,7 +184,7 @@ def test_cursor_insert_is_rolled_back_if_deadline_expires_after_write(ledger, sc
         return artifact_id
 
     monkeypatch.setattr(ledger, "artifact_add_tx", add_then_expire)
-    scan = rollup.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=10.0)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, deadline=5.0, commit_deadline=10.0)
     assert inserted
     assert set(scan.dirty) == {1, 2, 3, 4}
     assert not scan.incomplete and scan.next_project_id == 2
@@ -196,7 +198,7 @@ def test_cursor_refuses_caller_owned_transaction_without_touching_it(ledger, sca
     ledger.db.execute("UPDATE patients SET patient_name='synthetic-pending' WHERE project_id=1")
     try:
         with pytest.raises(RuntimeError, match="rollup_cursor_requires_closed_transaction"):
-            rollup.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
+            rollup_scan.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
         assert ledger.db.in_transaction
         assert ledger.db.execute("SELECT patient_name FROM patients WHERE project_id=1").fetchone()[0] == "synthetic-pending"
         assert _cursor(ledger) == []
@@ -209,7 +211,7 @@ def test_cursor_refuses_caller_owned_transaction_without_touching_it(ledger, sca
 def test_corrupt_cursor_is_only_an_ordering_hint(ledger, scan_clock):
     ledger.artifact_add("patient_walk_cursor_v1", "{", meta={"stage": "rollup"})
     scan_clock.slow = False
-    scan = rollup.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
     assert scan_clock.calls == [1, 2, 3, 4]
     assert set(scan.dirty) == {1, 2, 3, 4}
     assert not scan.incomplete and scan.unknown == ()
@@ -218,14 +220,14 @@ def test_corrupt_cursor_is_only_an_ordering_hint(ledger, scan_clock):
 
 def test_deleted_cursor_target_and_new_patient_are_included_on_next_pass(ledger, scan_clock):
     scan_clock.slow = False
-    first = rollup.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
+    first = rollup_scan.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
     assert first.next_project_id == 2 and _cursor(ledger) == [2]
     with ledger.db:
         ledger.db.execute("DELETE FROM patients WHERE project_id=2")
     ledger.ensure_patient(5)
     scan_clock.mono = 0.0
     scan_clock.calls.clear()
-    second = rollup.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
+    second = rollup_scan.scan_fair_dirty_projects(ledger, deadline=10.0, commit_deadline=10.0)
     assert scan_clock.calls == [3, 4, 5, 1]
     assert set(second.dirty) == {1, 3, 4, 5}
     assert not second.incomplete and second.unknown == ()
@@ -243,15 +245,15 @@ def test_cursor_does_not_reuse_clean_status_or_modify_rollup(ledger, monkeypatch
         calls.append(pid)
         return pid in changed
 
-    monkeypatch.setattr(rollup, "_dirty_project_snapshot", dirty)
-    first = rollup.scan_fair_dirty_projects(ledger)
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
+    first = rollup_scan.scan_fair_dirty_projects(ledger)
     assert first.dirty == () and not first.incomplete
     assert first.next_project_id == 2
     # A newer synthetic source generation changes the next scan's result,
     # even though this patient was clean in the preceding pass.
     changed.add(1)
     calls.clear()
-    second = rollup.scan_fair_dirty_projects(ledger)
+    second = rollup_scan.scan_fair_dirty_projects(ledger)
     assert calls == [2, 3, 4, 1]
     assert second.dirty == (1,) and not second.incomplete
     after = dict(ledger.artifacts(rollup.KIND, message_id=None)[-1])
@@ -271,21 +273,21 @@ def test_real_cursor_write_does_not_change_rollup_generation_or_coverage(tmp_pat
         rollup.rebuild(store, 1)
         before = [dict(row) for row in store.artifacts(rollup.KIND, project_id=1)]
         assert len(before) == 1
-        coverage = rollup.inference_coverage(store.db, 1)
+        coverage = rollup_coverage.inference_coverage(store.db, 1)
         assert coverage["current"]
-        assert rollup.scan_dirty_projects(store).dirty == ()
+        assert rollup_scan.scan_dirty_projects(store).dirty == ()
         generation = rollup.generation_signature(store.db)
         epoch = store.db.execute("SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' "
                                  "AND project_id=0 AND message_id=0").fetchone()[0]
 
-        fair = rollup.scan_fair_dirty_projects(store)
+        fair = rollup_scan.scan_fair_dirty_projects(store)
         assert fair.dirty == () and not fair.incomplete
         assert fair.next_project_id == 1 and _cursor(store) == [1]
         assert rollup.generation_signature(store.db) == generation
         assert store.db.execute("SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' "
                                 "AND project_id=0 AND message_id=0").fetchone()[0] == epoch
         assert [dict(row) for row in store.artifacts(rollup.KIND, project_id=1)] == before
-        assert rollup.inference_coverage(store.db, 1) == coverage
-        after = rollup.scan_dirty_projects(store)
+        assert rollup_coverage.inference_coverage(store.db, 1) == coverage
+        after = rollup_scan.scan_dirty_projects(store)
         assert after.dirty == () and not after.incomplete
         assert not store.db.in_transaction

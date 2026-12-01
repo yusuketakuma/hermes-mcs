@@ -21,6 +21,7 @@ import inference_dependency_loss
 from extract_testkit import _message
 from common_testkit import make_ledger
 import rollup
+import rollup_scan
 
 
 @pytest.fixture
@@ -272,7 +273,7 @@ def test_current_cache_with_mixed_scope_source_is_revalidated_on_read(store, mon
                            "AND project_id=1").fetchone()
     cached, meta = json.loads(row["content"]), row["meta"]
     assert json.loads(meta)["period_check_version"] == rollup.PERIOD_CHECK_VERSION
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     assert cached["latest_vitals"]["bt"] == 36.5
     original, calls = rollup.build_rollup, []
 

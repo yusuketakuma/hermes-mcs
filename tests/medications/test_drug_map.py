@@ -12,6 +12,7 @@ import pytest
 
 import drug_map
 import rollup
+import rollup_scan
 from semantic_projection import PROJECTION_VERSION
 from extract_testkit import _hash, _message
 from medications_testkit import (DOCUMENT, FictionalEntry, _dictionary, _fail_dictionary_io,
@@ -477,17 +478,17 @@ def test_ref_replace_or_delete_marks_rollup_dirty_without_derive_pids(store, tmp
     dictionary = _dictionary(tmp_path)
     drug_map.derive(store, dictionary)
     rollup.rebuild(store, 1)
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     document = deepcopy(DOCUMENT)
     document["dict_id"] = "fictional-v2"
     assert drug_map.derive(store, _dictionary(tmp_path, document))["pids"] == [1]
-    assert rollup.dirty_projects(store) == [1]
+    assert rollup_scan.dirty_projects(store) == [1]
     rollup.rebuild(store, 1)
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     assert drug_map.derive(store, None)["pids"] == [1]
-    assert rollup.dirty_projects(store) == [1]
+    assert rollup_scan.dirty_projects(store) == [1]
     rollup.rebuild(store, 1)
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
 
 
 def test_dictionary_replace_without_visible_refs_settles_after_one_rebuild(
@@ -497,13 +498,13 @@ def test_dictionary_replace_without_visible_refs_settles_after_one_rebuild(
     _seed(store, names=())
     drug_map.derive(store, _dictionary(tmp_path))
     rollup.rebuild(store, 1)
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
     document = deepcopy(DOCUMENT)
     document["dict_id"] = "fictional-v2"
     drug_map.derive(store, _dictionary(tmp_path, document))
-    assert rollup.dirty_projects(store) == [1]
+    assert rollup_scan.dirty_projects(store) == [1]
     rollup.rebuild(store, 1)
-    assert rollup.dirty_projects(store) == []
+    assert rollup_scan.dirty_projects(store) == []
 
 
 def test_deadline_cut_without_dictionary_stays_unavailable(store, monkeypatch):

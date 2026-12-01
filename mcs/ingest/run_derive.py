@@ -150,6 +150,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
     rollup_timing = {}
     try:
         import rollup
+        import rollup_scan
         touched = set(result.get("extracted_pids", []))
         touched |= set(result.get("extract_llm", {}).get("pids", []))
         touched |= set(result.get("drug_map", {}).get("pids", []))
@@ -160,7 +161,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
         rollup_deadline = scan_start + max(0, work_deadline - scan_start) * 2 / 3
         scan_deadline = scan_start + max(0, rollup_deadline - scan_start) / 2
         try:
-            scan = rollup.scan_fair_dirty_projects(ledger, cfg=cfg, deadline=scan_deadline,
+            scan = rollup_scan.scan_fair_dirty_projects(ledger, cfg=cfg, deadline=scan_deadline,
                                                    commit_deadline=rollup_deadline)
         finally:
             try:
