@@ -17,7 +17,7 @@ from notify_render import (
 import notify_parts
 import notify_action_context as action_context
 import notify_action_tokens as action_tokens
-from notify_views import drug_search_available
+from notify_drug_views import drug_search_available
 from notify_card_state import (
     LIVE_RENDER, _cancel_open_renders, latest_render, _cancel_render, _card_parts_in_flight, _parts_in_flight, _restore_hold_active, resend_exhausted, unsettled_attempt
 )

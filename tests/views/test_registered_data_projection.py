@@ -198,7 +198,7 @@ def test_nonnull_definition_item_cannot_advance_current_generation(context_db, m
 
 
 def test_item_without_a_values_attempt_is_listed_as_not_fetched(context_db, monkeypatch):
-    import notify_views
+    import notify_patient_summary
     store = context_db
     _clinical(store, monkeypatch)
     fetched = {"lab_test_item": {**DEFINITION["lab_test_item"], "id": 55}}
@@ -218,7 +218,7 @@ def test_item_without_a_values_attempt_is_listed_as_not_fetched(context_db, monk
     # the stored targets alone (what the rollup signature and read_model read) leave the item out
     stored = registered_data(store.db, "detail", 1, None)
     assert [r["item_id"] for r in stored["records"] if r["dataset"] == "observation_values"] == [55]
-    lines = "\n".join(notify_views._registered_clinical_lines(store.db, 1))
+    lines = "\n".join(notify_patient_summary._registered_clinical_lines(store.db, 1))
     assert "・観測値: " in lines and "未取得・未確認 1項目" in lines
 
 
@@ -230,8 +230,8 @@ EMPTY_ROW = {"observation_issued_at": "2026-10-01T09:00:00+09:00"}     # every m
 
 
 def _summary(store):
-    import notify_views
-    return notify_views._registered_clinical_lines(store.db, 1)
+    import notify_patient_summary
+    return notify_patient_summary._registered_clinical_lines(store.db, 1)
 
 
 def test_first_valued_row_reads_every_row():

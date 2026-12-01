@@ -3,7 +3,8 @@ Synthetic temp ledger only."""
 from __future__ import annotations
 
 import notify_digest
-import notify_views
+import notify_drug_views
+import notify_task_views
 import notify_render
 from notify_testkit import (CFG, NOW, _add_request, _at, _delivered_card,
                             _msg, _patient, led, pinned_clock)
@@ -82,7 +83,7 @@ def test_addressed_window_sits_in_its_own_heading(led):
 
 def test_unacked_head_says_unfetched_instead_of_zero(led):
     _delivered_card(led)
-    view = notify_views.unacked_view(led.db, "discord", now=NOW)
+    view = notify_task_views.unacked_view(led.db, "discord", now=NOW)
     assert not any("本人反応あり 0件" in h for h in view["head"])
     assert "MCSで本人反応: 未取得あり" in view["head"]
 
@@ -95,9 +96,9 @@ def test_meds_without_dictionary_explains_once_with_the_real_reason(led):
     orig = structured_view.medication_entries
     structured_view.medication_entries = lambda db, mid, **kwargs: entries
     try:
-        view = notify_views.meds_view(led.db, 1, 100, cfg=CFG)
+        view = notify_drug_views.meds_view(led.db, 1, 100, cfg=CFG)
     finally:
         structured_view.medication_entries = orig
-    assert notify_views._DICTIONARY_STATE["unconfigured"] in view["head"]
+    assert notify_drug_views._DICTIONARY_STATE["unconfigured"] in view["head"]
     assert view["items"] == [{"project_id": 1, "text": "・キラナ 5mg"}]
     assert view["head"][0].startswith("09-24 08:40 ")

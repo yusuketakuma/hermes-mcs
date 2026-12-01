@@ -4,7 +4,7 @@ import json
 import pytest
 
 import attachment_ocr
-import notify_views
+import notify_task_views
 import patient_search
 from notify_testkit import _click, _delivered_card, _extract, _msg, _patient, led as led  # noqa: F401
 from test_ocr_original_sources import seeded
@@ -43,11 +43,11 @@ def test_empty_bounded_range_is_resumable_not_a_zero_match_claim(led, monkeypatc
     for mid in range(101, 105):
         _msg(led, mid, body='different')
     monkeypatch.setattr(patient_search, 'SCAN_LIMIT', 2)
-    got = notify_views.patient_search_view(led.db, 1, 'target')
+    got = notify_task_views.patient_search_view(led.db, 1, 'target')
     assert got['items'] == [] and got['next_cursor'] and not got['range_complete']
     assert 'この範囲' in got['empty'] and any('まだ調べていない' in n for n in got['notes'])
     while got['next_cursor']:
-        got = notify_views.patient_search_view(led.db, 1, 'target', cursor=got['next_cursor'])
+        got = notify_task_views.patient_search_view(led.db, 1, 'target', cursor=got['next_cursor'])
     assert len(got['items']) == 1
 
 
@@ -105,7 +105,7 @@ def test_ocr_search_does_not_require_local_inference_but_rejects_replaced_docume
         assert '本人' in patient_search.read_source(ledger.db, 1, ref, cfg=cfg)['body_text']
         assert patient_search.search(ledger.db, 1, '中止', cfg={})['items'] == []
         ledger.db.execute("UPDATE attachments SET state='pruned' WHERE attachment_id=1")
-        view = notify_views.patient_search_view(ledger.db, 1, '中止 資料:添付', cfg=cfg)
+        view = notify_task_views.patient_search_view(ledger.db, 1, '中止 資料:添付', cfg=cfg)
         assert '原本ファイルはローカル未保存' in view['items'][0]['text']
         assert '添付元' in view['items'][0]['text']
         ledger.db.execute("UPDATE attachments SET sha256=? WHERE attachment_id=1", ('b' * 64,))
@@ -239,7 +239,7 @@ def test_unfetched_original_is_explicitly_excluded_from_zero_match_claim(led):
     _patient(led)
     _msg(led, 101, body='取得待ちの合成本文')
     led.db.execute("UPDATE messages SET body_state='partial' WHERE message_id=101")
-    got = notify_views.patient_search_view(led.db, 1, '合成')
+    got = notify_task_views.patient_search_view(led.db, 1, '合成')
     assert not got['items']
     assert any('本文未取得・確認不能の原資料が1件' in note for note in got['notes'])
 

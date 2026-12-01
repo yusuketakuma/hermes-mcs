@@ -9,6 +9,7 @@ import pytest
 
 import mcs_view
 import notify_views
+import notify_task_views
 import patient_context_view as pcv
 from patient_context import extract_context
 from semantic_testkit import _message
@@ -555,7 +556,7 @@ def test_cli_view_dispatch(ctx):
     lambda db, query: mcs_view.View._patient_context(
         SimpleNamespace(db=db), 1, "search", None, query, None),
     lambda db, query: pcv.search(db, 1, query),
-    lambda db, query: notify_views.patient_search_view(db, 1, query),
+    lambda db, query: notify_task_views.patient_search_view(db, 1, query),
 ], ids=["cli", "context", "shared"])
 @pytest.mark.parametrize("query", [None, "", " \t\u3000", "語" * 501, 42, [], {}])
 def test_search_rejects_invalid_input_before_reading_posts(search, query):

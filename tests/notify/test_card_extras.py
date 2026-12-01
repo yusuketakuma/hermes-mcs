@@ -10,7 +10,7 @@ import pytest
 import notify_cards
 import notify_cmds
 import notify_render
-import notify_views
+import notify_task_views
 from notify_testkit import (
     CFG, NOW, ORIGIN, _add_request, _click, _deliver, _delivered_card, _delivered_digest, _msg,
     _spec, led, pinned_clock)
@@ -155,7 +155,7 @@ def test_unacked_lists_until_acknowledged(led):
 def test_unacked_leaves_out_old_cards(led):
     _delivered_card(led)
     spec = _delivered_digest(led)
-    old = NOW - notify_views.UNACKED_WINDOW_S - 1
+    old = NOW - notify_task_views.UNACKED_WINDOW_S - 1
     led.db.execute("UPDATE notification_cards SET created_at=?,updated_at=?", (old, old))
     led.db.execute("UPDATE notification_view_manifests SET created_at=?", (old,))
     led.db.commit()
@@ -191,13 +191,13 @@ def test_unacked_observes_new_content_before_a_card_refresh(led, transport):
         _deliver(led)
         led.db.execute("UPDATE notification_cards SET transport=?", (transport,))
         led.db.commit()
-    assert notify_views.unacked_view(led.db, transport, NOW, [1])["items"] == []
+    assert notify_task_views.unacked_view(led.db, transport, NOW, [1])["items"] == []
     _msg(led, 102, parent=100, body="合成の未確認返信")
     # No sweep or click on this card has persisted a new source generation.
-    view = notify_views.unacked_view(led.db, transport, NOW, [1])
+    view = notify_task_views.unacked_view(led.db, transport, NOW, [1])
     assert view["head"][0] == "未確認 1件（うち担当者あり 0件）"
     assert [item["project_id"] for item in view["items"]] == [1]
-    assert notify_views.unacked_view(led.db, transport, NOW, [2])["items"] == []
+    assert notify_task_views.unacked_view(led.db, transport, NOW, [2])["items"] == []
 
 
 @pytest.mark.parametrize("case", ["missing", "pending", "same-scope", "team", "channel", "route", "render-team", "deleted", "project"])
@@ -229,11 +229,11 @@ def test_unacked_pending_reply_keeps_scope_and_parent_ack(led, case):
                 sent["team_id"] = "T_OTHER"
             led.db.execute("INSERT INTO notification_renders (" + ",".join(sent) + ") VALUES ("
                            + ",".join("?" for _ in sent) + ")", tuple(sent.values()))
-    view = notify_views.unacked_view(led.db, "slack", NOW, [1])
+    view = notify_task_views.unacked_view(led.db, "slack", NOW, [1])
     waiting = [item for item in view["items"] if "返信（カード準備中）" in item["text"]]
     assert bool(waiting) is (case not in ("same-scope", "deleted", "project"))
     assert [tuple(row) for row in led.db.execute("SELECT * FROM notification_acknowledgements")] == before
-    assert notify_views.unacked_view(led.db, "slack", NOW, [2])["items"] == []
+    assert notify_task_views.unacked_view(led.db, "slack", NOW, [2])["items"] == []
 
 
 def test_search_opens_modal_then_answers_hits(led):
@@ -259,7 +259,7 @@ def test_search_opens_modal_then_answers_hits(led):
 
 def test_search_caps_hits_and_offers_bounded_continuation(led):
     spec = _delivered_card(led)
-    for mid in range(110, 110 + notify_views.SEARCH_HITS + 3):
+    for mid in range(110, 110 + notify_task_views.SEARCH_HITS + 3):
         _msg(led, mid, parent=100, body="定期訪問")
     view = _click(led, spec, "search", {"query": "訪問"})["list"]
     assert len(view["items"]) == 5

@@ -11,7 +11,7 @@ import ledger
 import mcs_view
 import notify_digest
 import notify_render
-import notify_views
+import notify_task_views
 from message_observations import get_message_metadata, get_metadata_shadow_status
 from stamp_format import thread_stamp_line
 from notify_testkit import (
@@ -257,7 +257,7 @@ def test_unacked_remains_unacked_and_partitions_within_patient(led, pinned_clock
     _dispatch(led, _intent(led, payload={"message_ids": [200]}))
     led.db.execute("UPDATE notification_cards SET message_id='delivered-2'")
     _metadata(led, 100, [_react("accepted")])
-    view = notify_views.unacked_view(led.db, "discord", now=NOW)
+    view = notify_task_views.unacked_view(led.db, "discord", now=NOW)
     assert view["head"] == ["未確認 2件（うち担当者あり 0件）",
                             "MCSで本人反応あり 1件"]
     assert view["notes"] == ["※ 本人反応があるカードは同患者内の末尾に表示します。"]
@@ -290,7 +290,7 @@ def test_shadow_watch_uses_current_ack_generation(led, pinned_clock):
             (manifest["render_rev"] + 1, manifest["source_generation"] + 1,
              manifest["presentation_generation"], manifest["shown"], NOW),
         ).lastrowid
-    assert len(notify_views.unacked_view(led.db, "discord", now=NOW)["items"]) == 1
+    assert len(notify_task_views.unacked_view(led.db, "discord", now=NOW)["items"]) == 1
     assert [row["message_id"] for row in message_observations.metadata_watch_targets(led.db, now=NOW)] == [100, 101]
     with led.db:
         led.db.execute(

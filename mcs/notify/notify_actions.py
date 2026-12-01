@@ -21,9 +21,10 @@ from mcs_util import loads_dict, safe_error_code
 from notify_render import (anchor_keys, card_body_text, card_content, own_post,
                            parts_text, source_fingerprint)
 from notify_scope import card_row, latest_signals, scope_matches
-from notify_views import (CONTEXT_SECTIONS, SEARCH_SCOPE_UNAVAILABLE, SOURCE_SCOPE_UNAVAILABLE,
-                          drug_search_available, drug_search_view, meds_view, my_tasks_view,
-                          patient_search_view, patient_summary_text, unacked_view)
+from notify_views import CONTEXT_SECTIONS
+from notify_drug_views import drug_search_available, drug_search_view, meds_view
+from notify_task_views import SEARCH_SCOPE_UNAVAILABLE, SOURCE_SCOPE_UNAVAILABLE, my_tasks_view, patient_search_view, unacked_view
+from notify_patient_summary import patient_summary_text
 
 # Live source text/prefill/navigation is never copied into durable receipts.
 LIVE_RESULT_KEYS = frozenset({"body", "form", "list", "parts", "text",
@@ -775,7 +776,7 @@ def _act_body(db, base, card, tok, *, cfg=None, params=None, now=None) -> dict:
     if params.get('section') == 'ocr':
         if not can_report:
             return {**base, 'outcome': 'rejected', 'error': 'action_not_applicable'}
-        from notify_views import attachment_report_view
+        from notify_drug_views import attachment_report_view
         refs = []
         try:
             view = attachment_report_view(db, card['project_id'], mids, cfg=cfg,

@@ -11,7 +11,7 @@ import attachment_report_reader
 from adapters.common import envelopes
 import notify_cards
 import notify_transport
-import notify_views
+import notify_drug_views
 import original_source_keys
 from notify_testkit import CFG, NOW, _click, _delivered_card, _spec, led, pinned_clock
 
@@ -176,13 +176,13 @@ def test_page_view_only_reads_its_manifest_posts(led, monkeypatch):
     with led.db:
         led.db.execute('UPDATE notification_cards SET layout=4 WHERE card_id=1')
     calls = []
-    real = notify_views.attachment_report_view
+    real = notify_drug_views.attachment_report_view
 
     def view(db, pid, mids, **kwargs):
         calls.append((pid, mids))
         return real(db, pid, mids, **kwargs)
 
-    monkeypatch.setattr(notify_views, 'attachment_report_view', view)
+    monkeypatch.setattr(notify_drug_views, 'attachment_report_view', view)
     _open_pages(led, spec)
     assert calls == [(1, [100])]
     # The parent card's frozen manifest does not grant its reply or another patient's post.

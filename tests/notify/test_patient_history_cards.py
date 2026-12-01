@@ -182,7 +182,7 @@ def test_existing_urgency_contract_rejects_duplicates_stale_family_and_rule_over
 @pytest.mark.parametrize("cfg", [CFG, SLACK, LINEWORKS])
 def test_live_reply_to_history_root_only_publishes_the_live_reply(led, cfg):
     from notify_testkit import _attach, _msg
-    from notify_views import patient_search_view
+    from notify_task_views import patient_search_view
 
     seed(led, 1)
     _msg(led, 2, parent=1, ts=int(NOW) - 1, body="合成の過去返信")

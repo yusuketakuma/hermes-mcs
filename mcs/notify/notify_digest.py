@@ -34,7 +34,7 @@ from stamp_format import others_reaction_count  # noqa: E402
 from stamp_contract import reaction_label, STAMP_EMOJI  # noqa: E402
 from notify_render import (SIGNAL_TYPE_LABEL, project_display_name, fit_parts, parts_text,  # noqa: E402
                            plain_notice)
-from notify_views import assignee_matches  # noqa: E402
+from notify_task_views import assignee_matches  # noqa: E402
 import clinical_urgency
 
 KIND = "daily_digest"
@@ -357,7 +357,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     project ids; ``allowed`` is the caller's project scope; ``shown``
     collects the projects whose source rows survive into the final model, for
     the access record (rows cut by the list or size limits are not shown)."""
-    import notify_views
+    import notify_task_views
+    import notify_patient_summary
     flt = flt or parse_scope("")
     keep = scope_projects(db, flt, name, allowed)
     live = {r[0] for r in db.execute(
@@ -375,7 +376,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
         # staff read names; the internal id only identifies a room when
         # names are off or missing
         label = (name_ or f"project {pid}") \
-            + (notify_views.ARCHIVED_MARK if pid in archived else "")
+            + (notify_task_views.ARCHIVED_MARK if pid in archived else "")
         return label
 
     start = datetime.fromtimestamp(since, JST)
@@ -436,7 +437,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
 
     def by_class(counts) -> list:
         """[(suffix, {type: n})] — active first, then archived, non-empty."""
-        return [(notify_views.ARCHIVED_MARK if is_archived else "", counts[is_archived])
+        return [(notify_task_views.ARCHIVED_MARK if is_archived else "", counts[is_archived])
                 for is_archived in (False, True) if counts[is_archived]]
 
     patients = len(live if keep is None else live & keep)
@@ -545,7 +546,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     incomplete = [r for r in gaps["incomplete_rooms"] if ok(r[0])]
     if incomplete:
         cov.append((f"・取得未完了のルーム {len(incomplete)}件: " + _ids(
-            incomplete, lambda r: f"{room(r[0])}（{notify_views.fetch_reason_ja(r[1])}）"),
+            incomplete, lambda r: f"{room(r[0])}（{notify_patient_summary.fetch_reason_ja(r[1])}）"),
             {r[0] for r in incomplete[:MAX_LIST]}))
     else:
         cov.append("・未完了として記録されたルーム: なし")

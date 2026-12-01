@@ -16,7 +16,7 @@ import ledger
 import mcs_view
 import notify_digest
 import notify_render
-import notify_views
+import notify_patient_summary
 import rollup
 from stamp_format import actor_line, thread_stamp_line
 from message_metadata import flag_lines, mentions_self
@@ -326,10 +326,10 @@ def test_patient_summary_request_reply_states(led):
     led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,"
                    "created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                    (json.dumps({"origin": {"revision": f"{101:064x}"}}), NOW))
-    _, text = notify_views.patient_summary_text(led.db, 1)
+    _, text = notify_patient_summary.patient_summary_text(led.db, 1)
     assert "集約の現行性を確認できません" in text
     assert "■ 依頼候補の返信状況" not in text
-    sec = "\n".join(notify_views._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
+    sec = "\n".join(notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
     assert "・09-30 残薬確認 — 返信: 完了と取消の記録あり" in sec
     assert "・09-29 処方変更 — 返信: 記録なし・未完了のやり取りの候補あり" in sec
     assert sec.count("\n・") == 5
@@ -347,7 +347,7 @@ def test_request_reply_conflict_never_invents_event_order(led, events):
     req = {"ctx": "合成依頼", "mid": 100, "at": "2026-09-30T09:00",
            "reply_state": "cancel", "reply_conflict": True,
            "reply_events": [{"reply_state": state, "posted_at_ts": at} for state, at in events]}
-    lines = notify_views._request_reply_lines(led.db, 1, {"recent_requests": [req]})
+    lines = notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": [req]})
     assert lines[1] == "・09-30 合成依頼 — 返信: 完了と取消の記録あり"
     assert "完了後" not in lines[1] and "取消後" not in lines[1]
 

@@ -2,7 +2,7 @@
 import pytest
 
 import notify_cards
-import notify_views
+import notify_task_views
 import present_slack
 from notify_testkit import NOW, _delivered_card, _patient, led, pinned_clock  # noqa: F401
 
@@ -24,7 +24,7 @@ def test_slack_unacked_owner_shows_the_id_without_mention_syntax(led):
                    "(card_id,owner,state,last_actor,updated_at) VALUES"
                    "(1,'slack:T0SYN:U0ABC','assigned','a',?)", (NOW,))
     led.db.commit()
-    text = notify_views.unacked_view(
+    text = notify_task_views.unacked_view(
         led.db, "slack", NOW, [1],
         member_names={"someone@example.com": "合成 太郎"})["items"][0]["text"]
     assert "（担当中: U0ABC）" in text and "<@" not in text
