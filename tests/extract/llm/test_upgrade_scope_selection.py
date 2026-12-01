@@ -16,7 +16,7 @@ import mcs_util
 from anthropic_runtime_testkit import old, routed
 from extract_testkit import _hash, _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import EXTRACT_FEEDBACK_KIND
+from extraction_predicates import EXTRACT_FEEDBACK_KIND
 from test_cloud_response_recovery import legacy_cloud_routes
 
 __all__ = ["routed"]

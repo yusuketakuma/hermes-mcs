@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: F401
 
-import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_cmds
 from notify_testkit import (
@@ -44,7 +44,7 @@ def _drain(led, tmp_path, monkeypatch, reqs):
     for i, req in enumerate(reqs):
         (root / "cmd_int" / f"{i}.json").write_text(json.dumps(req))
     calls = []
-    monkeypatch.setattr(notify_cards, "sweep",
+    monkeypatch.setattr(notify_card_maintenance, "sweep",
                         lambda *a, **k: calls.append(1))
     n = notify_cmds.drain_int_commands(led, {"errors": []}, CFG, str(root))
     assert n == len(reqs)

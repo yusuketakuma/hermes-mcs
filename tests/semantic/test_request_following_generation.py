@@ -13,6 +13,7 @@ import semantic_publication as v4
 import inference_dependency_loss
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
 from semantic_testkit import _ledger, _message, _patient
+import semantic_request_following
 
 TEXT = "架空担当Aから薬剤師へ、必要な場合に架空資料Xを明日までに確認してください。"
 DETAILS = {"request_to": "薬剤師", "request_from": "架空担当A",
@@ -171,7 +172,7 @@ def test_candidate_repair_uses_selected_machine_route_and_keeps_generation(sourc
     repaired = extraction.repair_facts_v2(
         callback, source[2], doc, {target["fact_id"]: "synthetic rejection"},
         request_following=True)
-    candidate = v4.stage_request_following(source[0], source[1], repaired["doc"], policy="fixture")
+    candidate = semantic_request_following.stage_request_following(source[0], source[1], repaired["doc"], policy="fixture")
     old = extraction.repair_facts_v2(
         callback, source[2], doc, {target["fact_id"]: "synthetic rejection"})
     # Then
@@ -209,9 +210,9 @@ def test_actual_candidate_wrapper_cache_and_pending_staging_have_no_public_side_
     before = {table: [tuple(r) for r in db.db.execute(f'SELECT * FROM "{table}"')] for table in tables}
     calls = []
     # When
-    first = v4.extract_request_following(
+    first = semantic_request_following.extract_request_following(
         lambda _: calls.append(1) or reply(details=DETAILS), db, bundle, 1, policy="fixture")
-    again = v4.extract_request_following(
+    again = semantic_request_following.extract_request_following(
         lambda _: pytest.fail("candidate replay dispatched"), db, bundle, 1, policy="fixture")
     # Then
     assert calls == [1] and again["extraction"]["reused_chunks"] == [0]
@@ -231,10 +232,10 @@ def test_actual_candidate_wrapper_cache_and_pending_staging_have_no_public_side_
 def test_wrapper_failed_extraction_is_pending_without_candidate_then_resumes(source):
     # Given
     db, bundle, _ = source
-    incomplete = v4.extract_request_following(
+    incomplete = semantic_request_following.extract_request_following(
         lambda _: "not-json", db, bundle, 1, policy="fixture")
     # When
-    completed = v4.extract_request_following(
+    completed = semantic_request_following.extract_request_following(
         lambda _: reply(details=DETAILS), db, bundle, 1, policy="fixture")
     # Then
     assert incomplete["candidate"] is None and not incomplete["extraction"]["extraction_complete"]
@@ -255,7 +256,7 @@ def test_wrapper_invalid_source_or_policy_never_dispatches(source, invalid):
         db.save_messages([_message(1, body=TEXT + "架空追記。")], project_id=1)
     # When / Then
     with pytest.raises(facts.ContractError):
-        v4.extract_request_following(
+        semantic_request_following.extract_request_following(
             lambda _: pytest.fail("invalid source dispatched"), db, bundle,
             99 if invalid == "message" else 1, policy="" if invalid == "policy" else "fixture")
     assert not db.artifacts(v4.KIND_V4_STAGE)
@@ -269,7 +270,7 @@ def test_source_changed_by_callback_cannot_stage_stale_candidate(source):
         return reply(details=DETAILS)
     # When / Then
     with pytest.raises(facts.ContractError):
-        v4.extract_request_following(changed, db, bundle, 1, policy="fixture")
+        semantic_request_following.extract_request_following(changed, db, bundle, 1, policy="fixture")
     assert not db.artifacts(v4.KIND_V4_STAGE)
 
 
@@ -296,7 +297,7 @@ def test_shadow_compare_reads_staged_candidates_without_writes(tmp_path, source,
     db.save_messages([_message(i, parent=1, body=TEXT) for i in range(2, 8)], project_id=1)
     bundle = semantic_store.thread_bundle(db.db, 1, 1)
     for mid in range(1, 8):
-        v4.extract_request_following(lambda _: reply(details=DETAILS), db, bundle, mid,
+        semantic_request_following.extract_request_following(lambda _: reply(details=DETAILS), db, bundle, mid,
                                      policy="fixture")
 
     def legacy(mid, doc, *, version=CURRENT_VERSION):

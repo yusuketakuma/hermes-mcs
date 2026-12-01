@@ -12,7 +12,8 @@ import unicodedata
 
 import extract_quality
 import inference_version as inference
-from mcs_queries import ELIGIBLE_MESSAGE, FACT_KINDS_SQL, JST, current_fact_pred
+from mcs_queries import JST
+from extraction_predicates import ELIGIBLE_MESSAGE, FACT_KINDS_SQL, current_fact_pred
 from mcs_util import loads_dict, strict_json, valid_hash
 from pharmacy_cues import CUE_CLASSES
 from semantic_facts import KIND_CATEGORY
@@ -52,10 +53,11 @@ def _audit_mode(inference_target, hold_mode):
 def definition_fingerprint(*, target_version=None, inference_target=inference.CURRENT_VERSION,
                            hold_mode='current') -> str:
     """Pin the cue, audit, scope and reader contracts used on both sides of a cohort."""
+    import extraction_predicates
     import mcs_queries
     import pharmacy_cues
     from semantic_projection import PROJECTION_VERSION
-    files = [Path(__file__), Path(mcs_queries.__file__),
+    files = [Path(__file__), Path(mcs_queries.__file__), Path(extraction_predicates.__file__),
              Path(pharmacy_cues.__file__)]
     contracts = [
         (file.name, hashlib.sha256(file.read_bytes()).hexdigest()) for file in files

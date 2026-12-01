@@ -6,9 +6,10 @@ ledger only.
 """
 from __future__ import annotations
 
-import notify_recovery
+import notify_card_resolve
 
 import notify_parts
+import notify_part_chunks
 import notify_scope
 import json
 import time
@@ -18,6 +19,8 @@ import pytest
 
 import mcs_util
 import notify_cards
+import notify_card_maintenance
+import notify_card_notices
 import notify_card_renders
 import notify_digest
 from adapters.lineworks import cards as lwcards
@@ -55,7 +58,7 @@ def _revoke_thread_card(led):
     _dispatch(led, _intent(led))
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     led.db.commit()
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     assert _card(led)["delivery_state"] == "revoked"
     _msg(led, 102, 1, parent=100)
 
@@ -132,15 +135,15 @@ def test_lineworks_failed_thread_keeps_display_overflow(led, monkeypatch):
     "　" * 2500 + "本文",
 ])
 def test_body_chunks_preserve_blank_runs(text):
-    chunks = notify_parts.split_body_chunks(text)
-    assert all(len(c) <= notify_parts.THREAD_PART_LIMIT for c in chunks)
+    chunks = notify_part_chunks.split_body_chunks(text)
+    assert all(len(c) <= notify_part_chunks.THREAD_PART_LIMIT for c in chunks)
     assert "".join(chunks) == text
 
 
 def test_body_chunks_mid_blank_run_stays_lossless():
     for text in ("a\n" + (" " * 1000 + "\n") * 3 + "b",
                  "x" * 1000 + "\n" + "\n" * 3000 + "b"):
-        chunks = notify_parts.split_body_chunks(text)
+        chunks = notify_part_chunks.split_body_chunks(text)
         assert "".join(chunks) == text
         assert all(chunk.strip() for chunk in chunks)
 
@@ -178,7 +181,7 @@ def test_profile_change_reissues_queued_slack_notice(led):
     moved = {**cfg, "notify": {**cfg["notify"], "slack": {
         **cfg["notify"]["slack"], "profile": "other"}}}
     notify_cards.dispatch_intent(led, dict(ev), moved, now=NOW)
-    first, second = notify_cards._notice_renders(led.db, ev["event_id"])
+    first, second = notify_card_notices._notice_renders(led.db, ev["event_id"])
     assert (first["state"], second["state"]) == ("cancelled", "queued")
     assert second["profile"] == "other"
 
@@ -197,7 +200,7 @@ def test_deferred_footer_uses_jst_on_utc_host(led, monkeypatch):
             "state,revision,last_actor,updated_at) "
             "VALUES(1,NULL,?,'deferred',1,'discord:1',?)", (until, NOW))
         led.db.commit()
-        notify_cards.sweep(led, CFG, now=NOW + 1)
+        notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
         text = json.dumps(_latest_render(led)["spec_json"], ensure_ascii=False)
     finally:
         monkeypatch.undo()
@@ -235,9 +238,9 @@ def test_card_resolve_default_cfg_uses_conf_path(tmp_path, monkeypatch):
     def stop(_req):
         raise _Stop
 
-    monkeypatch.setattr(notify_recovery, "payload_hash", stop)
+    monkeypatch.setattr(notify_card_resolve, "payload_hash", stop)
     with pytest.raises(_Stop):
-        notify_recovery.apply_card_resolve(object(), {"command_id": "c"})
+        notify_card_resolve.apply_card_resolve(object(), {"command_id": "c"})
     assert seen == [conf]
 
 
@@ -257,7 +260,7 @@ def test_long_single_line_keeps_boundaries_without_repeated_suffix_copies():
             return result
 
     text = "head\n" + "x" * 100_007 + "\nend"
-    chunks = notify_parts.split_body_chunks(Segment(text))
+    chunks = notify_part_chunks.split_body_chunks(Segment(text))
     assert chunks == [text[i:i + 1900] for i in range(0, len(text), 1900)]
     assert sum(copied) <= 2 * len(text), "repeated suffix copies exceed linear budget"
 
@@ -272,4 +275,4 @@ def test_long_single_line_keeps_boundaries_without_repeated_suffix_copies():
     (" " * 8, 4, [" " * 4, " " * 4]),
 ])
 def test_body_chunks_preserve_exact_text_and_boundaries(text, limit, expected):
-    assert notify_parts.split_body_chunks(text, limit) == expected
+    assert notify_part_chunks.split_body_chunks(text, limit) == expected

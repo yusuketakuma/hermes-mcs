@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 import extract
+import rules_message
 import inference_dependency_loss as dependency_loss
 from extract_testkit import _ledger, _message
 
@@ -214,7 +215,7 @@ def test_short_deadline_gives_new_rules_priority_over_background_reconciliation(
     ledger.save_messages([_message(mid=2, body='本人は発熱なし。')])
     clock = {'value': 0.0}
     monkeypatch.setattr(extract.time, 'monotonic', lambda: clock['value'])
-    original = extract.extract_message
+    original = rules_message.extract_message
     def consume_budget(*args):
         result = original(*args)
         clock['value'] = 2.0

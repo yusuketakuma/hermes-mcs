@@ -3,6 +3,7 @@
 import pytest
 
 import clinical_events
+import clinical_care_detail
 import extract_validation
 from semantic_projection import project_v2_doc_legacy
 from semantic_testkit import v2_doc, v2_fact
@@ -165,24 +166,24 @@ def test_verify_care_detail_binds_fields_to_source():
     body = "本人は訪問看護Aの訪問看護を11月9日に再開しました。"
     detail = {"event_type": "intervention_resume", "workflow_status": "performed",
               "date_text": "11月9日", "service_actor": "訪問看護A"}
-    out = clinical_events.verify_care_detail(detail, body)
+    out = clinical_care_detail.verify_care_detail(detail, body)
     assert out == {"event_type": "intervention_resume", "workflow_status": "performed",
                    "date_text": "11月9日", "service_actor": "訪問看護A"}
     for bad in ({"event_type": "not_a_type"}, {"event_type": "intervention_resume",
                 "date_text": "12月1日"}, {"event_type": "intervention_resume",
                 "service_actor": "存在しない事業所"}, "not_a_dict", None):
-        assert clinical_events.verify_care_detail(bad, body) is None
+        assert clinical_care_detail.verify_care_detail(bad, body) is None
     # The event_type's own cue must appear: a resume sentence cannot carry
     # a monitoring claim, and an unsupported type is rejected outright.
-    assert clinical_events.verify_care_detail({"event_type": "monitoring"}, body) is None
+    assert clinical_care_detail.verify_care_detail({"event_type": "monitoring"}, body) is None
     monitored = "本人は月1回モニタリングを実施しています。"
-    sparse = clinical_events.verify_care_detail({"event_type": "monitoring"}, monitored)
+    sparse = clinical_care_detail.verify_care_detail({"event_type": "monitoring"}, monitored)
     assert sparse == {"event_type": "monitoring", "workflow_status": "unknown",
                       "date_text": "unknown", "service_actor": "unknown"}
     # Attributes from a different sentence are not adopted.
     split = "9月1日に退院しました。訪問看護を再開しました。"
     off = {"event_type": "intervention_resume", "date_text": "9月1日"}
-    assert clinical_events.verify_care_detail(off, split) is None
+    assert clinical_care_detail.verify_care_detail(off, split) is None
 
 
 def test_verified_record_keeps_source_bound_care_detail():
@@ -337,10 +338,10 @@ def test_canonical_record_rejects_unfounded_care_detail():
 
 def test_normalized_care_detail_is_idempotent_under_revalidation():
     body = "本人は本日訪問し、サービスを開始しました。"
-    once = clinical_events.verify_care_detail(
+    once = clinical_care_detail.verify_care_detail(
         {"event_type": "intervention_start", "workflow_status": "performed"}, body)
     assert once["date_text"] == "unknown" and once["service_actor"] == "unknown"
-    twice = clinical_events.verify_care_detail(once, body)
+    twice = clinical_care_detail.verify_care_detail(once, body)
     assert twice == once
 
 
@@ -403,12 +404,12 @@ def test_detail_date_in_another_act_is_not_adopted():
               "date_text": "2026年9月1日"}
     # The date modifies 記録 — the start's own act carries no date.
     recorded = "本人は訪問看護を開始し、2026年9月1日に記録しました。"
-    assert clinical_events.verify_care_detail(detail, recorded) is None
+    assert clinical_care_detail.verify_care_detail(detail, recorded) is None
     # The same date inside the event's own act binds, whether it precedes
     # or follows the service cue.
     for body in ("本人は訪問看護を2026年9月1日に開始しました。",
                  "本人は2026年9月1日に訪問看護を開始しました。"):
-        assert clinical_events.verify_care_detail(detail, body) is not None
+        assert clinical_care_detail.verify_care_detail(detail, body) is not None
 
 
 def test_event_date_inside_the_noun_cue_spine_binds():
@@ -416,7 +417,7 @@ def test_event_date_inside_the_noun_cue_spine_binds():
               "date_text": "2026年9月1日"}
     for body in ("本人はサービス担当者会議を2026年9月1日に開催しました。",
                  "本人は2026年9月1日にサービス担当者会議を開催しました。"):
-        assert clinical_events.verify_care_detail(detail, body) is not None
+        assert clinical_care_detail.verify_care_detail(detail, body) is not None
 
 
 def test_independent_acp_mentions_stay_two_instances():
@@ -425,15 +426,15 @@ def test_independent_acp_mentions_stay_two_instances():
     # other's date, but the date inside the compound's own act binds to
     # that instance.
     body = "本人はACPを実施し、終末期の話し合いを11月に行いました。"
-    assert len(clinical_events._detail_event_instances(
+    assert len(clinical_care_detail._detail_event_instances(
         body, 'acp_discussion', 0, len(body))) == 2
     detail = {"event_type": "acp_discussion", "date_text": "11月"}
-    out = clinical_events.verify_care_detail(detail, body)
+    out = clinical_care_detail.verify_care_detail(detail, body)
     assert out is not None and out["date_text"] == "11月"
     # A bare cue that genuinely explains one mention still merges: the
     # compound sits inside the bare instance's predicate span.
     merged = "本人はACPの意向を11月に確認しました。"
-    out = clinical_events.verify_care_detail(detail, merged)
+    out = clinical_care_detail.verify_care_detail(detail, merged)
     assert out is not None and out["date_text"] == "11月"
 
 
@@ -488,7 +489,7 @@ def test_independent_acp_mentions_stay_two_instances():
      "本人の要介護認定の案内が届きました。", False),
 ])
 def test_care_detail_cue_semantics_reject_lookalikes(event_type, body, kept):
-    out = clinical_events.verify_care_detail(
+    out = clinical_care_detail.verify_care_detail(
         {"event_type": event_type, "workflow_status": "performed"}, body)
     assert (out is not None) is kept
 
@@ -514,14 +515,14 @@ def test_care_detail_cue_semantics_reject_lookalikes(event_type, body, kept):
     ("care_policy_change", "本人の看取り方針を変更しました。"),
 ])
 def test_every_care_detail_type_has_a_verified_positive(event_type, body):
-    assert set(clinical_events.CARE_DETAIL_TYPES) == {
+    assert set(clinical_care_detail.CARE_DETAIL_TYPES) == {
         "intervention_start", "intervention_pause", "intervention_resume",
         "intervention_end", "service_contract_start",
         "pre_discharge_conference", "discharge_joint_guidance",
         "care_team_conference", "care_plan_change", "monitoring",
         "care_need_certification_change", "respite", "facility_entry",
         "facility_exit", "death", "acp_discussion", "care_policy_change"}
-    out = clinical_events.verify_care_detail(
+    out = clinical_care_detail.verify_care_detail(
         {"event_type": event_type, "workflow_status": "performed"}, body)
     assert out is not None and out["event_type"] == event_type
 
@@ -531,17 +532,17 @@ def test_care_detail_attributes_bind_to_the_nearest_predicate():
     # adopted by this event type.
     mixed = "本人は11月にモニタリングを実施し、訪問看護を再開しました。"
     off = {"event_type": "intervention_resume", "date_text": "11月"}
-    assert clinical_events.verify_care_detail(off, mixed) is None
+    assert clinical_care_detail.verify_care_detail(off, mixed) is None
     on = {"event_type": "intervention_resume", "date_text": "11月"}
-    assert clinical_events.verify_care_detail(
+    assert clinical_care_detail.verify_care_detail(
         on, "本人は訪問看護を11月に再開しました。") is not None
     # An organization named only as a transfer/referral source (から/より)
     # is not the service actor.
     sourced = "本人はA病院からの紹介で訪問看護Bを再開しました。"
     actor = {"event_type": "intervention_resume", "service_actor": "A病院"}
-    assert clinical_events.verify_care_detail(actor, sourced) is None
+    assert clinical_care_detail.verify_care_detail(actor, sourced) is None
     provider = {"event_type": "intervention_resume", "service_actor": "訪問看護B"}
-    assert clinical_events.verify_care_detail(provider, sourced) is not None
+    assert clinical_care_detail.verify_care_detail(provider, sourced) is not None
 
 
 def test_care_detail_attributes_reject_ambiguous_same_type_instances():
@@ -549,26 +550,26 @@ def test_care_detail_attributes_reject_ambiguous_same_type_instances():
     # attribute's instance unprovable — it is not adopted.
     pair = "訪問看護Aを11月に開始するとともに訪問看護Bを12月に開始しました。"
     dated = {"event_type": "intervention_start", "date_text": "11月"}
-    assert clinical_events.verify_care_detail(dated, pair) is None
+    assert clinical_care_detail.verify_care_detail(dated, pair) is None
     acted = {"event_type": "intervention_start", "service_actor": "訪問看護A"}
-    assert clinical_events.verify_care_detail(acted, pair) is None
+    assert clinical_care_detail.verify_care_detail(acted, pair) is None
     # The same attributes inside one instance's own act still bind — a
     # same-type instance in a different act does not make them ambiguous.
     split = ("訪問看護Aを11月に開始し、介護保険の更新手続きを行った上で、"
              "訪問看護Bを12月に開始しました。")
-    out = clinical_events.verify_care_detail(dated, split)
+    out = clinical_care_detail.verify_care_detail(dated, split)
     assert out is not None and out["date_text"] == "11月"
-    out = clinical_events.verify_care_detail(acted, split)
+    out = clinical_care_detail.verify_care_detail(acted, split)
     assert out is not None and out["service_actor"] == "訪問看護A"
     # A single instance still binds, and instances in different sentences
     # stay independent.
     single = "訪問看護Aを11月に開始しました。訪問看護Bを12月に開始しました。"
-    assert clinical_events.verify_care_detail(dated, single) is not None
+    assert clinical_care_detail.verify_care_detail(dated, single) is not None
     # acp compound cues describing one mention do not count as a second
     # instance.
     acp = "本人はACPの意向を11月に確認しました。"
     acp_dated = {"event_type": "acp_discussion", "date_text": "11月"}
-    assert clinical_events.verify_care_detail(acp_dated, acp) is not None
+    assert clinical_care_detail.verify_care_detail(acp_dated, acp) is not None
 
 
 def test_care_detail_rejects_material_work_as_the_event():
@@ -576,22 +577,22 @@ def test_care_detail_rejects_material_work_as_the_event():
     # or starting the service itself.
     conference = {"event_type": "care_team_conference",
                   "workflow_status": "performed"}
-    assert clinical_events.verify_care_detail(
+    assert clinical_care_detail.verify_care_detail(
         conference,
         "本人はサービス担当者会議について資料作成を実施しました。") is None
-    assert clinical_events.verify_care_detail(
+    assert clinical_care_detail.verify_care_detail(
         conference,
         "本人はサービス担当者会議の資料を作成しました。") is None
-    assert clinical_events.verify_care_detail(
+    assert clinical_care_detail.verify_care_detail(
         conference,
         "本人はサービス担当者会議を開催しました。") is not None
     start = {"event_type": "intervention_start",
              "workflow_status": "performed"}
-    assert clinical_events.verify_care_detail(
+    assert clinical_care_detail.verify_care_detail(
         start, "本人は訪問看護サービスの資料作成を開始しました。") is None
-    assert clinical_events.verify_care_detail(
+    assert clinical_care_detail.verify_care_detail(
         start, "本人は訪問看護について資料作成を開始しました。") is None
-    assert clinical_events.verify_care_detail(
+    assert clinical_care_detail.verify_care_detail(
         start, "本人は訪問看護サービスを開始しました。") is not None
 
 

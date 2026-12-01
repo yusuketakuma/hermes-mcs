@@ -1,6 +1,7 @@
 """Synthetic full-detail and bounded dense-output extraction checks."""
 import extract_llm_context
 import extract_llm_engine
+import extract_llm_pass_guards
 import extract_llm_prepare
 import extract_llm_proofs
 import extract_llm_provider
@@ -937,11 +938,11 @@ def test_resume_promotion_refusal_is_shared_with_runner():
     leaf = {"_resume_promote_conflict": "protected_basis_conflict"}
     r = {"body_text": body, "_chunk_size": 100000, "_splits": {},
          "posted_at": None}
-    assert extract_llm_runner._resume_admission_refused(r, {0: leaf}, None)
+    assert extract_llm_pass_guards._resume_admission_refused(r, {0: leaf}, None)
     assert r["_resume_refused"] is True
     r2 = {"body_text": body, "_chunk_size": 100000, "_splits": {},
           "posted_at": None}
-    assert not extract_llm_runner._resume_admission_refused(
+    assert not extract_llm_pass_guards._resume_admission_refused(
         r2, {0: {"summary": "咳があります"}}, None)
 
 
@@ -951,7 +952,7 @@ def test_checkpoint_conflict_alone_refuses_runner_admission():
     provider construction."""
     r = {"_checkpoint_conflict": True, "body_text": "合成",
          "_chunk_size": 100000, "_splits": {}, "posted_at": None}
-    assert extract_llm_runner._resume_admission_refused(r, {}, None)
+    assert extract_llm_pass_guards._resume_admission_refused(r, {}, None)
 
 
 @pytest.mark.parametrize("fault", ["repair", "size"])

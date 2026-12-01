@@ -1,5 +1,6 @@
 """Synthetic extract llm quality feedback contracts with isolated shared fixtures."""
 import extract_llm_engine
+import extract_llm_pass_guards
 import extract_llm_runner
 import json
 import pytest
@@ -207,5 +208,5 @@ def test_reaudited_local_fix_is_the_cloud_lanes_second_attempt_not_local_work(tm
     ({}, None),
 ])
 def test_only_the_adopted_cloud_second_attempt_records_attempt_two(row, attempt):
-    marker = extract_llm_runner._qc_fix(row, {"qc": 9})
+    marker = extract_llm_pass_guards._qc_fix(row, {"qc": 9})
     assert marker == {"qc": 9, "applied": True, **({"attempt": attempt} if attempt else {})}

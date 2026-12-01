@@ -283,6 +283,7 @@ def test_signal_deadline_deferral_reaches_health_before_run_deadline(db, monkeyp
     import drug_map
     import extract
     import rollup
+    import rollup_scan
     import snapshots
 
     clock = [20]
@@ -291,8 +292,8 @@ def test_signal_deadline_deferral_reaches_health_before_run_deadline(db, monkeyp
     monkeypatch.setattr(extract, "run_pending", lambda *a, **k: {"done": 0, "pids": []})
     monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
     monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
-    monkeypatch.setattr(rollup, "scan_fair_dirty_projects", lambda *a, **k:
-                        rollup.RollupScan((), (), False, ()))
+    monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", lambda *a, **k:
+                        rollup_scan.RollupScan((), (), False, ()))
     monkeypatch.setattr(rollup, "rebuild_many", lambda *a, **k: 0)
 
     def finished(*args):

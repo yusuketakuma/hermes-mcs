@@ -5,6 +5,7 @@ from itertools import chain, repeat
 import pytest
 
 import extract
+import rules_message
 import inference_dependency_loss
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from extract_testkit import _hash, _ledger, _message
@@ -38,7 +39,7 @@ def test_invalid_rule_metadata_cannot_block_repair_or_retain_unavailable_body(tm
             assert result == {"done": 1, "pids": [1]}
             current = [row for row in rows if row["artifact_id"] != old]
             assert len(current) == 1
-            assert json.loads(current[0]["content"]) == extract.extract_message(
+            assert json.loads(current[0]["content"]) == rules_message.extract_message(
                 source["body_text"], source["posted_at"])
             assert json.loads(current[0]["meta"]) == {
                 VERSION_KEY: CURRENT_VERSION, "hash": _hash(db),
@@ -86,22 +87,22 @@ def test_rule_metadata_repair_keeps_old_artifact_when_deadline_cuts_before_repla
 @pytest.mark.parametrize("stamp", ["2026-01-02T00:30:00", "2026-01-02T00:30:00.123",
                                    "2026-01-02 00:30:00"])
 def test_utc_suffix_preserves_the_same_rule_dates_as_explicit_utc_offset(stamp):
-    expected = extract.extract_message(_BODY, stamp + "+00:00")
+    expected = rules_message.extract_message(_BODY, stamp + "+00:00")
     assert expected["visit_date"] == "2025-12-31"
     assert expected["next_planned"] == "2026-01-05"
     assert expected["med_periods"][0]["start"] == "2025-12-31"
     assert expected["med_periods"][0]["end"] == "2026-01-14"
-    assert extract.extract_message(_BODY, stamp + "Z") == expected
+    assert rules_message.extract_message(_BODY, stamp + "Z") == expected
 
 
 def test_date_only_utc_suffix_stays_an_invalid_posting_anchor():
     # "Z" names an instant only with a time; a bare date must not gain one
-    assert extract.extract_message(_BODY, "2026-01-02Z") == extract.extract_message(_BODY, "not-a-date")
+    assert rules_message.extract_message(_BODY, "2026-01-02Z") == rules_message.extract_message(_BODY, "not-a-date")
 
 
 @pytest.mark.parametrize("stamp", ["2026-01-02", "2026-01-02T00:30:00"])
 def test_date_and_naive_posting_anchors_keep_existing_rule_dates(stamp):
-    result = extract.extract_message(_BODY, stamp)
+    result = rules_message.extract_message(_BODY, stamp)
     assert result["visit_date"] == "2025-12-31"
     assert result["next_planned"] == "2026-01-05"
     assert result["med_periods"][0]["start"] == "2025-12-31"
@@ -110,7 +111,7 @@ def test_date_and_naive_posting_anchors_keep_existing_rule_dates(stamp):
 @pytest.mark.parametrize("stamp", [None, "", "synthetic-invalid", "2026-01-02Z",
                                    "2026-01-02TZ", "2026-01-02T00:30:00+09:00Z"])
 def test_invalid_posting_anchors_do_not_invent_years_or_medication_dates(stamp):
-    result = extract.extract_message(_BODY, stamp)
+    result = rules_message.extract_message(_BODY, stamp)
     assert "visit_date" not in result and "next_planned" not in result
     assert result["med_periods"] == [{"raw": "12/31-1/14"}]
 

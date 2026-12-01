@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 import notify_flush
+import notify_event_format
 import notify_sender
 import semantic_render
 import semantic_send_gate
@@ -100,9 +101,9 @@ def test_message_notice_keeps_per_parent_config_failure_isolated(monkeypatch):
     trace = []
     rows = [{"message_id": 1, "parent_id": None},
             {"message_id": 2, "parent_id": 1, "posted_at": "synthetic"}]
-    monkeypatch.setattr(notify_flush, "_msg_rows", lambda *a: rows)
-    monkeypatch.setattr(notify_flush, "_attachments_map", lambda *a: {})
-    monkeypatch.setattr(notify_flush, "_collect_files", lambda *a: [])
+    monkeypatch.setattr(notify_event_format, "_msg_rows", lambda *a: rows)
+    monkeypatch.setattr(notify_event_format, "_attachments_map", lambda *a: {})
+    monkeypatch.setattr(notify_event_format, "_collect_files", lambda *a: [])
     monkeypatch.setattr(notify_sender, "target", lambda *a: "discord:synthetic")
 
     def config():
@@ -117,9 +118,10 @@ def test_message_notice_keeps_per_parent_config_failure_isolated(monkeypatch):
         return str(args[3]["message_id"])
 
     monkeypatch.setattr(notify_flush, "_config", config)
-    monkeypatch.setattr(notify_flush, "_fmt_row", row)
+    monkeypatch.setattr(notify_event_format, "_fmt_row", row)
     monkeypatch.setattr(semantic_render, "semantic_summary_block",
                         lambda *a: pytest.fail("failed config reached summary"))
-    text, files = notify_flush._message_notice(None, {"project_id": 1, "kind": "new_messages"}, {})
+    text, files = notify_event_format._message_notice(None, {"project_id": 1, "kind": "new_messages"}, {},
+                                                       notify_flush._config)
     assert trace == ["config", "config", "row1", "row2"]
     assert text == "[MCS unread] 新着 2 件\n\n1\n\n2" and files == []

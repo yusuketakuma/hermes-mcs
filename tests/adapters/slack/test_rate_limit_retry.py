@@ -3,7 +3,7 @@ rejection proves nothing was written, so it never duplicates a post."""
 import asyncio
 from types import SimpleNamespace
 
-from adapters.slack import delivery
+from adapters.slack import delivery, wire
 from slack_card_testkit import _spec
 from slack_testkit import FakeClient
 
@@ -22,7 +22,7 @@ def _run(fails, monkeypatch, retry_after="2"):
     async def sleep(seconds):
         waits.append(seconds)
 
-    monkeypatch.setattr(delivery.asyncio, "sleep", sleep)
+    monkeypatch.setattr(wire.asyncio, "sleep", sleep)
     client = FakeClient()
     left = [fails]
     post = client.chat_postMessage
@@ -57,4 +57,4 @@ def test_single_429_is_waited_out_and_delivered(monkeypatch):
 def test_repeated_429_stays_not_sent_after_one_retry(monkeypatch):
     out, creates, waits = _run(2, monkeypatch, retry_after="9999")
     assert out == {"result": "not_sent", "error_code": "ratelimited"}
-    assert len(creates) == 2 and waits == [delivery.RATE_WAIT_MAX_S]
+    assert len(creates) == 2 and waits == [wire.RATE_WAIT_MAX_S]

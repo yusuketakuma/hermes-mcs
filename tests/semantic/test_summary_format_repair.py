@@ -10,6 +10,7 @@ import pytest
 import semantic_drain
 import semantic_runtime as runtime
 from semantic_testkit import _FakeJev, _cfg, _ledger, _llm, _message, _patient
+import semantic_audit_rules
 
 
 def _db(tmp_path):
@@ -217,7 +218,7 @@ def test_length_stop_becomes_terminal_output_overlong(tmp_path):
         audit = json.loads(audits[-1]['content'])
         assert audit['status'] == 'NEEDS_REVIEW'
         assert any(item['code'] == 'output_overlong' for item in audit['findings'])
-        assert semantic_audit.audit_status_for(
+        assert semantic_audit_rules.audit_status_for(
             [{'code': 'output_overlong'}], [], True, False) == 'NEEDS_REVIEW'
         assert not db.artifacts('semantic_summary_format_repair', message_id=1)
     finally:

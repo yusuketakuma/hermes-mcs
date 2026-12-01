@@ -18,7 +18,9 @@ import time
 from datetime import datetime
 import pytest
 from anthropic_client import AnthropicClient as AnthropicClient
+import cloud_backlog_pool
 import cloud_policy
+import cloud_usage_record
 from cloud_policy import record_result as real_record_result  # noqa: F401 - public synthetic accounting helper
 from cloud_policy import usage_reserver as real_usage_reserver  # noqa: F401 - public synthetic accounting helper
 import extract_llm as worker
@@ -416,11 +418,11 @@ def test_first_scope_rejection_after_http_audits_once_and_keeps_local_fallback(r
     led, cfg, calls, reserved, results = routed
     old(led)
     local, outcomes = [], []
-    record = cloud_policy.record_result
+    record = cloud_usage_record.record_result
     def recorded(ledger, reservation, metadata, **answer):
         outcomes.append(dict(metadata))
         return record(ledger, reservation, metadata, **answer)
-    monkeypatch.setattr(cloud_policy, "record_result", recorded)
+    monkeypatch.setattr(cloud_usage_record, "record_result", recorded)
     original_complete = worker.anthropic_client.AnthropicClient.complete
     def complete(self, *args, **kwargs):
         value = original_complete(self, *args, **kwargs)
@@ -549,7 +551,7 @@ def test_resident_checks_source_before_config_and_stop(tmp_path, monkeypatch, mo
     monkeypatch.setattr(worker, "Ledger", lambda *args: ledger)
     monkeypatch.setattr(extract_llm_resident, 'Ledger', worker.Ledger)
     monkeypatch.setattr(ledger, "close", lambda: events.append("ledger_closed"))
-    monkeypatch.setattr(worker.cloud_backlog, "CloudBacklogPool", Pool)
+    monkeypatch.setattr(cloud_backlog_pool, "CloudBacklogPool", Pool)
     monkeypatch.setattr(worker, "load_config", load)
     monkeypatch.setattr(extract_llm_context, 'load_config', worker.load_config)
     monkeypatch.setattr(extract_llm_prepare, 'load_config', worker.load_config)

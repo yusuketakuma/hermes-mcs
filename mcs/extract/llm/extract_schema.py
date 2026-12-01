@@ -3,7 +3,7 @@ from copy import deepcopy
 import re
 
 import clinical_allergies
-from clinical_events import CARE_DETAIL_TYPES
+from clinical_care_detail import CARE_DETAIL_TYPES
 import patient_context
 from patient_context import CATEGORIES, DETAIL_KEYS
 

@@ -14,6 +14,8 @@ import time
 import pytest
 from anthropic_client import AnthropicClient
 import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
 from cloud_policy import record_result as real_record_result
 from cloud_policy import usage_reserver as real_usage_reserver
 import extract_llm as worker
@@ -31,7 +33,7 @@ def test_repair_answer_evidence_requires_exact_settled_request(tmp_path, monkeyp
     try:
         ledger.save_messages([_message(1, "完全合成の記録です。", project_id=1)])
         cfg = {"cloud_llm": {"mode": "on", "provider": "openai", "project_ids": [1]}}
-        selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="quality_repair")
+        selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="quality_repair")
         assert not errors
         monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, *, model=None: True)
         client = worker.openai_client.OpenAIClient("synthetic", model=selection["model"], effort=selection["effort"])
@@ -103,7 +105,7 @@ def test_pending_repair_origin_rebuilds_prompt_from_current_source(tmp_path, mon
         ledger.save_messages([_message(1, "完全合成の経過です。", project_id=1)])
         row = _bound_source(ledger)
         cfg = {"cloud_llm": {"mode": "on", "provider": "openai", "project_ids": [1]}}
-        selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog")
+        selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
         assert not errors
         monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, *, model=None: True)
         contract = cloud_inference.cloud_provider_contract(selection=selection)
@@ -150,7 +152,7 @@ def test_different_quality_profile_is_not_sent_without_final_replay(monkeypatch)
     monkeypatch.setattr(worker.extract_quality, "completeness_issues", lambda *_args: ["synthetic-missing"])
     monkeypatch.setattr(worker.extract_quality, "is_thin", lambda *_args: False)
     child = SimpleNamespace(selection={"model": "synthetic-quality"})
-    monkeypatch.setattr(cloud_policy, "resolve_profile", lambda *_args, **_kwargs: (child.selection, []))
+    monkeypatch.setattr(cloud_profile_contract, "resolve_profile", lambda *_args, **_kwargs: (child.selection, []))
     class Provider:
         selection = {"model": "synthetic-normal"}
         _profile_cfg = {}
@@ -193,7 +195,7 @@ def test_paid_cloud_split_resumes_completed_children_without_resending(routed, m
     led, cfg, _, reservations, results = routed
     body = "".join(f"完全合成の居住記録{i:02d}です。" for i in range(12))
     prompts, pieces, metadata = [], [], []
-    record = cloud_policy.record_result
+    record = cloud_usage_record.record_result
 
     def recorded(ledger, reservation, outcome, **answer):
         metadata.append(dict(outcome))
@@ -224,7 +226,7 @@ def test_paid_cloud_split_resumes_completed_children_without_resending(routed, m
 
     monkeypatch.setattr(worker.anthropic_client, "AnthropicClient", AnthropicClient)
     monkeypatch.setattr(AnthropicClient, "request", wire)
-    monkeypatch.setattr(cloud_policy, "record_result", recorded)
+    monkeypatch.setattr(cloud_usage_record, "record_result", recorded)
     deadline = time.monotonic() + 600
     provider = PausedProvider(led, cfg, route="reextract", project_id=1, unit_key="synthetic-split",
         deadline=deadline, current=lambda: True, dispatch=lambda fn, **kw: fn())
@@ -265,7 +267,7 @@ def test_unrecoverable_cloud_length_is_bounded_and_never_an_empty_success(text):
 def test_malformed_thinking_never_creates_cloud_splits_or_extra_http(routed, monkeypatch, block):
     led, cfg, _, reservations, results = routed
     calls, metadata, splits, completed = [], [], [], {}
-    record = cloud_policy.record_result
+    record = cloud_usage_record.record_result
 
     def recorded(ledger, reservation, outcome, **answer):
         metadata.append(dict(outcome))
@@ -279,7 +281,7 @@ def test_malformed_thinking_never_creates_cloud_splits_or_extra_http(routed, mon
 
     monkeypatch.setattr(worker.anthropic_client, "AnthropicClient", AnthropicClient)
     monkeypatch.setattr(AnthropicClient, "request", wire)
-    monkeypatch.setattr(cloud_policy, "record_result", recorded)
+    monkeypatch.setattr(cloud_usage_record, "record_result", recorded)
     deadline = time.monotonic() + 180
     provider = cloud_inference.CloudInferenceUnit(led, cfg, route="reextract", project_id=1, unit_key="synthetic-invalid",
         deadline=deadline, current=lambda: True, dispatch=lambda fn, **kw: fn())

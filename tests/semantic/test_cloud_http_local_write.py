@@ -6,7 +6,7 @@ import sys
 import time
 
 import anthropic_client
-import cloud_policy
+import cloud_usage_tally
 import semantic_candidate
 import semantic_drain
 import semantic_store
@@ -102,7 +102,7 @@ def test_semantic_http_wait_allows_local_db_commit_and_retakes_run_lock(cloud, t
         assert all(json.loads(row["meta"])["http_class"] == "http_200"
                    for row in rows(led, "cloud_usage_result"))
         assert not rows(led, "cloud_usage_disposition")
-        assert not cloud_policy.usage_report(led)["pricing_unverified"]
+        assert not cloud_usage_tally.usage_report(led)["pricing_unverified"]
         fingerprint = semantic_store.thread_bundle(led.db, 1, 1)["source_fingerprint"]
         assert semantic_store.current_artifact(led.db, "semantic_summary", 1, fingerprint) is not None
         assert not led.db.in_transaction

@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 import re
 
-from clinical_values import written_day
+from clinical_dates import written_day
 from mcs_util import html_to_text, locate_quote_span, valid_hash
 
 _JST = timezone(timedelta(hours=9))

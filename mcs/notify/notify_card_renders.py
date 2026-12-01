@@ -10,16 +10,17 @@ import uuid
 from mcs_contract import project_url
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict
-from notify_render import (
-    ACTION_FIRST_LAYOUT,
-    anchor_keys, card_content, content_fingerprint, masked_name, preview_privacy,
-    UNKNOWN_DATE, thread_notification_rows, mmdd, project_display_name, own_post, presenter, quiet_thread_card, reply_source)
+from notify_render import card_content, content_fingerprint, thread_notification_rows, presenter, quiet_thread_card
+from notify_preview import masked_name, preview_privacy
+from notify_card_identity import ACTION_FIRST_LAYOUT, anchor_keys, UNKNOWN_DATE, mmdd, project_display_name, own_post, reply_source
 import notify_parts
+import notify_part_order
+import notify_attachment_identity
 import notify_action_context as action_context
 import notify_action_tokens as action_tokens
-from notify_views import drug_search_available
+from notify_drug_views import drug_search_available
 from notify_card_state import (
-    LIVE_RENDER, _cancel_open_renders, _cancel_render, _card_parts_in_flight, _parts_in_flight, _restore_hold_active, resend_exhausted, unsettled_attempt
+    LIVE_RENDER, _cancel_open_renders, latest_render, _cancel_render, _card_parts_in_flight, _parts_in_flight, _restore_hold_active, resend_exhausted, unsettled_attempt
 )
 from notify_card_threads import (
     _bind_reply_thread, _bind_signal_thread, _clear_thread_hold, reply_thread_matches, signal_thread_target
@@ -236,8 +237,7 @@ def _prior_parts_admit(db, card) -> bool:
     of the card; a create or revoke never waits here."""
     if _render_op(card) != "update":
         return True
-    latest = db.execute("SELECT * FROM notification_renders WHERE card_id=? "
-                        "ORDER BY render_rev DESC LIMIT 1", (card["card_id"],)).fetchone()
+    latest = latest_render(db, card["card_id"])
     if _identity_replan(db, card, latest):
         return not _replan_blocked(db, card, latest["delivery_id"])
     # A later render, settled or not, proves nothing about the delivered ones before it.
@@ -571,7 +571,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
             and card["layout"] >= 3 and (getattr(present, "BODY_ON_FACE", False)
                                          or getattr(present, "FACE_STAMPS", False)
                                          or chat_v1)):
-        face_posts, face_mids = notify_parts.face_posts(
+        face_posts, face_mids = notify_part_order.face_posts(
             db, card, spec["parts"], content, present,
             post_action_slots=len(post_mids))
     spec["parts"], budget_hold = notify_parts.build_manifest(
@@ -765,7 +765,7 @@ def _manual_attachment_hold_ready(db, card, latest, content, gens, cfg, now, wai
     sources = [c for c in (history_card, card if inherited else None) if c is not None]
     if not any(proof is not None and proof[0] in held_attachments and proof[5] in _REPLAN_PROOFS
                for source in sources
-               for proofs in notify_parts._same_thread_delivered_parts(db, source)[2].values()
+               for proofs in notify_attachment_identity._same_thread_delivered_parts(db, source)[2].values()
                for proof in proofs):
         return False
     db.execute("SAVEPOINT manual_attachment_replan")
@@ -838,9 +838,7 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     op = _render_op(card)
     if op is None:
         return None      # revoked & never delivered: nothing to render
-    latest = db.execute(
-        "SELECT * FROM notification_renders WHERE card_id=? "
-        "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
+    latest = latest_render(db, card_id)
     if op == "revoke" and latest is not None and latest["op"] == "revoke" \
             and latest["state"] == "delivered":
         return None      # delete already landed — _render_needed would
@@ -853,7 +851,8 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     content = card_content(db, card, cfg=cfg, **content_options)
     if (card["transport"] == "lineworks" and card["kind"] == "thread"
             and not content.get("urgent")):
-        from notify_render import structured_block, extraction_failed, progress_state
+        from notify_render import progress_state
+        from notify_preview import structured_block, extraction_failed
         pending = db.execute("SELECT message_id,first_seen,posted_at_ts,notify_age_excluded FROM messages WHERE project_id=? "
                              "AND (message_id=? OR parent_id=?)",
                              (card["project_id"], card["root_message_id"], card["root_message_id"])).fetchall()

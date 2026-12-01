@@ -9,8 +9,10 @@ from types import SimpleNamespace
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 import extract_llm as worker
 import extract_llm_engine
+import extract_field_validator
 import extract_llm_progress
 import extract_llm_qc
 import mcs_util
@@ -27,7 +29,7 @@ def test_retained_paid_origin_with_legacy_default_false_remains_exact(tmp_path, 
         ledger.save_messages([_message(body=body)])
         row = _bound_source(ledger)
         cfg = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1]}}
-        selection, errors = cloud_policy.resolve_profile(cfg, route='reextract', purpose='backlog')
+        selection, errors = cloud_profile_contract.resolve_profile(cfg, route='reextract', purpose='backlog')
         assert not errors
         monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
         contract = cloud_inference.cloud_provider_contract(selection=selection)
@@ -383,7 +385,7 @@ def test_guarded_checkpoint_divergence_refuses_paid_dispatch(routed, monkeypatch
     # The prior still resolves: refusal below comes from the dispatch fence alone.
     assert extract_llm_qc._protected_prior_current(led.db, row)
 
-    selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog")
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
     assert not errors and selection is not None
     # Neutralize unrelated admission gates so the dispatch fence is the only
     # thing that can refuse; owner_alive/deadline/tightened stay real.
@@ -408,7 +410,7 @@ def test_guarded_checkpoint_divergence_refuses_paid_dispatch(routed, monkeypatch
 
 
 def test_retained_repaired_leaf_replays_legacy_default_false_without_rebilling(routed, monkeypatch, tmp_path):
-    symptoms = worker.extract_validation.Validator.symptoms
+    symptoms = extract_field_validator.Validator.symptoms
     def legacy_symptoms(self, document, out):
         old = copy.deepcopy(document)
         for item in old.get('symptoms', []):
@@ -416,7 +418,7 @@ def test_retained_repaired_leaf_replays_legacy_default_false_without_rebilling(r
                 item.update(negated=False, unverified=True)
         return symptoms(self, old, out)
     with monkeypatch.context() as legacy:
-        legacy.setattr(worker.extract_validation.Validator, 'symptoms', legacy_symptoms)
+        legacy.setattr(extract_field_validator.Validator, 'symptoms', legacy_symptoms)
         ledger, row, context, result, meta, qc_id, prior, chunks, sends = _repair_run(
             routed, monkeypatch, tmp_path, {'sbp': 120})
     assert len(sends) == 2
@@ -468,7 +470,7 @@ def _resume_under_new_prior(routed, monkeypatch, led, body, source_id, prior_a_r
         assert row["_protected_prior_ref"] != prior_a_ref
     else:
         assert row["_protected_prior_ref"] == prior_a_ref
-    selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog")
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
     assert not errors and selection is not None
     row["_provider_contract"] = cloud_inference.cloud_provider_contract(selection=selection)
     row["_target"] = ("", selection["model"])

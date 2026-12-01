@@ -8,7 +8,7 @@ from contextlib import closing
 
 import pytest
 
-import notify_views
+import notify_patient_summary
 from notify_testkit import _patient, led as led
 
 __all__ = ["led"]
@@ -37,7 +37,7 @@ def test_an_undecodable_newest_summary_reads_as_unconfirmed(led, bad, monkeypatc
 
         monkeypatch.setattr(json, "loads", decode)
     led.artifact_add("karte_summary", content, project_id=1)
-    body = notify_views.patient_summary_text(led.db, 1)[1]
+    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
     if bad == "deep":
         assert failures
     assert "連携サマリー（MCS）: 未確認" in body and "連携サマリー（MCS）: 未取得" not in body

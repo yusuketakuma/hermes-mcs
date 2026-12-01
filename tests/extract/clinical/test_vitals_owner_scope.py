@@ -66,6 +66,7 @@ def test_a_family_value_saved_before_the_fix_leaves_existing_rollups(tmp_path, m
     import extract_llm
     import inference_dependency_loss
     import rollup
+    import rollup_scan
     from extract_testkit import _hash, _ledger, _message
 
     monkeypatch.setattr(extract_llm.writer_lock, "updater_state", lambda: (False, 1))
@@ -99,7 +100,7 @@ def test_a_family_value_saved_before_the_fix_leaves_existing_rollups(tmp_path, m
         assert "hr" not in (current.get("latest_vitals") or {})
         assert not current.get("latest_vitals")  # old extraction cannot prove the current generation
         # The stale cache is queued; rebuilding alone must not promote the old output.
-        assert 1 in rollup.dirty_projects(store)
+        assert 1 in rollup_scan.dirty_projects(store)
         rollup.rebuild(store, 1, cfg={})
         pending = json.loads(store.db.execute(
             "SELECT content FROM artifacts WHERE kind='patient_rollup' AND project_id=1 "

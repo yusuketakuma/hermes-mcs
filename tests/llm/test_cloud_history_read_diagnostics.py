@@ -9,7 +9,7 @@ import pytest
 
 import cloud_client
 import cloud_inference
-import cloud_policy
+import cloud_usage_record
 from ledger import Ledger
 from test_cloud_response_recovery import legacy_cloud_routes, paid as paid
 
@@ -298,7 +298,7 @@ def test_paid_answer_proof_failure_remains_recoverable_without_resend(
         def failed_proof(*args, **kwargs):
             raise error_class(_SECRET)
         with monkeypatch.context() as patch:
-            patch.setattr(cloud_policy, "_saved_answer", failed_proof)
+            patch.setattr(cloud_usage_record, "_saved_answer", failed_proof)
             _assert_refusal(unit(ledger), "recover_response", "synthetic prompt")
         assert _history(ledger) == before and len(calls) == sent and len(locks) == slots
         recovered = _ask(unit(ledger))

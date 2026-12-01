@@ -16,6 +16,7 @@ import pytest
 
 import health_report
 import notify_scope
+import notify_delivery_health
 import notify_tracking_ack
 from ingest_testkit import _ledger
 from mcs_util import canonical, payload_hash
@@ -239,7 +240,7 @@ def _observe(db, monkeypatch, *, seconds=health_report.NOTIFICATION_OBSERVATION_
         scoped.setattr(notify_tracking_ack, "receipt_targets",
                        profiler.wrap(notify_tracking_ack, "receipt_targets",
                                      "receipt_targets"))
-        scoped.setattr(notify_scope, "_incomplete_part_rows",
+        scoped.setattr(notify_delivery_health, "_incomplete_part_rows",
                        profiler.wrap(notify_scope, "_incomplete_part_rows",
                                      "part_rows", materialize=True))
         scoped.setattr(notify_tracking_ack, "acknowledged",
@@ -250,7 +251,7 @@ def _observe(db, monkeypatch, *, seconds=health_report.NOTIFICATION_OBSERVATION_
         started = time.perf_counter()
         try:
             report = health_report.bounded_health_read(
-                db, lambda _check: notify_scope.incomplete_parts_health(db, NOW, SLACK),
+                db, lambda _check: notify_delivery_health.incomplete_parts_health(db, NOW, SLACK),
                 seconds=seconds, observation=observation)
             outcome = "complete"
         except Exception as exc:
@@ -529,7 +530,7 @@ def test_report_observation_marks_a_depleted_entry_budget(db, monkeypatch):
         calls.append(1)
         return {}
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", read)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", read)
     report = health_report.incomplete_parts_health(db, NOW, SLACK, seconds=0.0)
     assert report["status"] == "unknown" and report["reason"] == "observation_limit"
     assert report["total"] is None and report["cards"] is None

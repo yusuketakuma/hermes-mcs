@@ -8,7 +8,7 @@ import json
 import time
 
 import extract_llm
-import notify_views
+import notify_patient_summary
 import rollup
 import semantic_runtime as runtime
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
@@ -107,7 +107,7 @@ def test_summary_button_reads_newest_summary_over_rollup(tmp_path):
         db.karte_summary_store(1, 1, {"comment": "SYNTH-OLD", "updated_at": "2026-09-29T00:00:00+09:00"})
         rollup.rebuild(db, 1)
         db.karte_summary_store(1, 1, {"comment": "SYNTH-NEW", "updated_at": "2026-09-30T00:00:00+09:00"})
-        text = notify_views.patient_summary_text(db.db, 1)[1]
+        text = notify_patient_summary.patient_summary_text(db.db, 1)[1]
         assert "SYNTH-NEW" in text and "SYNTH-OLD" not in text
     finally:
         db.close()

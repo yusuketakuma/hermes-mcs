@@ -6,6 +6,7 @@ import pytest
 import ledger
 import mcs_view
 import notify_views
+import notify_drug_views
 import patient_context_refresh
 import patient_context_view
 from test_care_event_sources import _event, _save
@@ -140,8 +141,8 @@ def test_forbidden_and_other_patient_scope_do_not_expose_source(store):
 def test_existing_medication_view_still_handles_present_and_missing_post(store):
     body = "本人は2026年9月1日に退院しました。"
     _save(store, 1, body, records=[_event(body)])
-    present = notify_views.meds_view(store.db, 1, 1, cfg={})
-    missing = notify_views.meds_view(store.db, 1, 999, cfg={})
+    present = notify_drug_views.meds_view(store.db, 1, 1, cfg={})
+    missing = notify_drug_views.meds_view(store.db, 1, 999, cfg={})
     assert "選択した投稿の薬剤" in present["title"]
     assert "この投稿の薬剤情報を確認できません" in missing["empty"]
 

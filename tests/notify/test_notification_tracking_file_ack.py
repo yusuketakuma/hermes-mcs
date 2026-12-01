@@ -8,10 +8,14 @@ from types import SimpleNamespace
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_recovery
+import notify_attachment_confirm
 import notify_scope
+import notify_delivery_health
 import notify_tracking_ack as tracking
 import notify_transport
+import notify_part_receipts
 import present_slack
 from adapters.common import envelopes
 from notify_testkit import NOW, _latest_render, _uuid, led as led
@@ -65,14 +69,14 @@ def history(led, monkeypatch, request, tmp_path):
                 "AND kind='attachment_part' AND state='held' AND attempt_id IS NULL "
                 "AND error_code='attachment_upload_identity_unverified' ORDER BY idx",
                 (held['delivery_id'],))):
-            plan = notify_recovery.attachment_identity_confirm_plan(
+            plan = notify_attachment_confirm.attachment_identity_confirm_plan(
                 led.db, held['delivery_id'], row['part_id'])
             assert 'error' not in plan, plan
             confirm = {**plan, 'command_id': _uuid(950 + n), 'actor': 'synthetic-operator',
                        'human_confirmed': True, 'reason': '合成の添付同一性確認',
                        'evidence': {'method': 'synthetic_remote_check', 'ref': 'synthetic',
                                     'worker_stopped': True}}
-            receipt = notify_recovery.apply_attachment_identity_confirm(led, confirm)
+            receipt = notify_attachment_confirm.apply_attachment_identity_confirm(led, confirm)
             assert receipt['outcome'] == 'applied', receipt.get('error')
     with led.db:
         queued = _latest_render(led)
@@ -97,7 +101,7 @@ def history(led, monkeypatch, request, tmp_path):
             ROOT_TS if part['kind'] in ('thread', 'file_group') else
             'F_SYNTHETIC_' + str(part['attachment_id']) if part['kind'] == 'attachment_part' else
             f"1790000001.{part['index']:06d}")
-        assert notify_transport.apply_part_receipt(
+        assert notify_part_receipts.apply_part_receipt(
             led, envelopes.part_receipt(claim, part, 'delivered', remote_id=remote), SLACK, now=NOW + 3)['applied']
     plan = tracking.build_plan(led.db, old['delivery_id'], 'file_group', cfg=SLACK)
     assert 'error' not in plan, plan
@@ -112,21 +116,22 @@ def test_exact_original_negative_approval_allows_only_receipt_closure(history, m
     item = history.ack['targets'][0]
     assert item['resolution_command_id'] == history.resolution['command_id']
     before = originals(history.db)
-    raw = notify_scope.incomplete_parts_health(history.db, NOW + 4, SLACK)
+    raw = notify_delivery_health.incomplete_parts_health(history.db, NOW + 4, SLACK)
     assert raw['active_total'] >= 1
-    monkeypatch.setattr(notify_cards, 'issue_render', lambda *args, **kwargs: pytest.fail('tracking attempted resend'))
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, 'issue_render', lambda *args, **kwargs: pytest.fail('tracking attempted resend'))
     receipt = tracking.apply(history.ledger, history.ack, SLACK, NOW + 4)
     assert receipt['outcome'] == 'applied'
     assert receipt['delivery_outcome'] == 'not_sent' and receipt['residual'] == 'unrecovered'
     assert originals(history.db) == before
-    after = notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)
+    after = notify_delivery_health.incomplete_parts_health(history.db, NOW + 5, SLACK)
     assert after['total'] == raw['total']
     assert after['active_total'] == raw['active_total'] - 1
     assert after['acknowledged_unresolved_total'] == 1
     assert tracking.apply(history.ledger, history.ack, SLACK, NOW + 6) == receipt
     with history.db:
         history.db.execute('UPDATE notification_renders SET spec_json=NULL')
-    assert notify_scope.incomplete_parts_health(history.db, NOW + 7, SLACK)['acknowledged_unresolved_total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(history.db, NOW + 7, SLACK)['acknowledged_unresolved_total'] == 1
 
 
 def test_auto_ack_closes_only_file_history_with_original_negative_approval(history):
@@ -138,7 +143,7 @@ def test_auto_ack_closes_only_file_history_with_original_negative_approval(histo
     assert receipt['outcome'] == 'applied' and receipt['kind'] == tracking.AUTO_COMMAND
     assert receipt['actor'] == tracking.AUTO_ACTOR and receipt['human_confirmed'] is False
     assert originals(history.db) == before
-    health = notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(history.db, NOW + 5, SLACK)
     assert health['acknowledged_unresolved_total'] == 1
 
 
@@ -149,7 +154,7 @@ def test_auto_repair_pass_closes_file_history_once_without_operator_input(histor
     result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
     assert result['enabled'] is True and result['last_result']['applied'] == 1
     assert result['last_result']['errors'] == {}
-    assert notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)['acknowledged_unresolved_total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(history.db, NOW + 5, SLACK)['acknowledged_unresolved_total'] == 1
     second = notify_auto_repair.run(home, SLACK, NOW + 5, min_interval_s=0)
     assert second['last_result']['applied'] == 0
     assert history.db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "
@@ -281,7 +286,7 @@ def test_polluted_scope_cannot_replay_delivered_digest_as_not_sent():
     mark_delivered result/remote_id must not reconstruct the stored digest.
     The pre-fix ordering let scope override `result`, so the same fields hash
     to the original approval — pin that the new guard rejects up front."""
-    from notify_parts import _part_resolution_request
+    from notify_attachment_identity import _part_resolution_request
     from mcs_util import payload_hash
     command_id, delivery_id = _uuid(970), _uuid(971)
     scope = {'transport': 'slack', 'profile': 'P', 'application_id': 'A',

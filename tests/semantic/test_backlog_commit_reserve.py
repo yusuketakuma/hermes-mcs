@@ -3,7 +3,8 @@ result can wait out a tick's hold on the run lock and still be written.
 
 A long-output call must leave enough time to reacquire the run lock
 and preserve its completed work before the job deadline."""
-import semantic_job_processor
+import semantic_job_assessment
+import semantic_job_promotion
 import semantic_summary_stages
 import writer_lock
 import semantic_audit
@@ -320,7 +321,8 @@ def test_a_jev_cutoff_in_the_relation_pass_commits_results_and_resumes(
         return real_update(ledger, pid, bundle, facts, jev_client, *a, **k)
 
     monkeypatch.setattr(semantic_drain, "update_loops", update_loops)
-    monkeypatch.setattr(semantic_job_processor, 'update_loops', semantic_drain.update_loops)
+    for _module in (semantic_job_assessment, semantic_job_promotion):
+        monkeypatch.setattr(_module, 'update_loops', semantic_drain.update_loops)
     db = _seeded_two(tmp_path)
     try:
         out = _rerun(db, _cfg("shadow"), lane="backlog", max_jobs=1)

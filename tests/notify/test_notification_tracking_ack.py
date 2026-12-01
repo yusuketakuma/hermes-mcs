@@ -16,7 +16,8 @@ import mcs_requests
 import mcs_util
 import mcs_view
 import notify_cards
-import notify_scope
+import notify_card_maintenance
+import notify_delivery_health
 import notify_tracking_ack as tracking
 import present_slack
 from notify_testkit import NOW, _latest_render, _uuid
@@ -49,7 +50,7 @@ def past(led, monkeypatch):
     with led.db:
         led.db.execute('UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100',
                        (body, hashlib.sha256(body.encode()).hexdigest()))
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     asyncio.run(_granted_card(world.worker, led, world.root))
     successor = _latest_render(led)
     assert successor['render_rev'] > failed['render_rev'] and successor['state'] == 'delivered'
@@ -70,13 +71,14 @@ def test_ack_is_receipt_only_and_keeps_undelivered_totals_and_unknown_facts(past
     wire_calls = len(past.world.client.calls)
     def forbidden(*args, **kwargs):
         pytest.fail('tracking acknowledgement attempted to create a send plan')
-    monkeypatch.setattr(notify_cards, 'issue_render', forbidden)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, 'issue_render', forbidden)
     assert mcs_requests.validate(past.req) is None
     receipt = tracking.apply(past.ledger, past.req, SLACK, NOW + 3)
     assert receipt['outcome'] == 'applied' and receipt['delivery_outcome'] == 'not_sent'
     assert receipt['residual'] == 'unrecovered' and receipt['followup'] == 'none'
     assert originals(past.db) == before and len(past.world.client.calls) == wire_calls
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 4, SLACK)
     assert health['total'] == health['by_state']['not_sent'] == 1
     assert health['active_total'] == 0 and health['acknowledged_unresolved_total'] == 1
     assert health['unknown_parts_total'] == 0
@@ -93,7 +95,7 @@ def test_duplicate_approvals_count_targets_once_and_survive_sweep_time_and_spec_
         past.db.execute('UPDATE notification_renders SET spec_json=NULL')
     second = {**past.req, 'command_id': _uuid(921)}
     assert tracking.apply(past.ledger, second, SLACK, NOW + 4)['outcome'] == 'applied'
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 5, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 5, SLACK)
     assert health['total'] == health['acknowledged_unresolved_total'] == 1
     assert health['active_total'] == 0
 
@@ -104,7 +106,7 @@ def test_applied_ack_survives_later_schema_columns(past):
     with past.db:
         past.db.execute('ALTER TABLE notification_render_parts ADD COLUMN synthetic_extra TEXT')
         past.db.execute('ALTER TABLE notification_delivery_attempts ADD COLUMN synthetic_extra TEXT')
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 4, SLACK)
     assert health['active_total'] == 0 and health['acknowledged_unresolved_total'] == 1
     replan = tracking.build_plan(past.db, past.failed['delivery_id'], past.part['part_id'], cfg=SLACK)
     assert replan['targets'] == past.req['targets']
@@ -143,12 +145,12 @@ def test_unsettled_parts_cannot_be_closed_and_unknown_count_survives_card_revoca
                         (state, past.part['delivery_id'], past.part['part_id']))
     assert 'error' in tracking.build_plan(past.db, past.part['delivery_id'], past.part['part_id'], cfg=SLACK)
     assert tracking.apply(past.ledger, past.req, SLACK, NOW + 3)['outcome'] == 'rejected'
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 4, SLACK)
     assert health['active_total'] == health['total'] == 1
     if state == 'unknown':
         with past.db:
             past.db.execute('UPDATE notification_cards SET revoked_at=?,delivery_state=?', (NOW, 'revoked'))
-        health = notify_scope.incomplete_parts_health(past.db, NOW + 5, SLACK)
+        health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 5, SLACK)
         assert health['total'] == 0 and health['unknown_parts_total'] == 1
 
 
@@ -164,7 +166,7 @@ def test_scope_change_invalidates_old_applied_ack_even_when_replay_returns_old_r
         past.db.execute('UPDATE notification_renders SET channel_id=? WHERE delivery_id=?',
                         ('C_OTHER_SYNTHETIC', past.successor['delivery_id']))
     assert tracking.apply(past.ledger, past.req, SLACK, NOW + 4) == receipt
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 5, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 5, SLACK)
     assert health['active_total'] == health['total'] == 1
     assert health['acknowledged_unresolved_total'] == 0
 
@@ -176,7 +178,7 @@ def test_forged_receipt_cannot_quiet_the_failure(past):
         past.db.execute('UPDATE command_receipts SET receipt_json=? WHERE command_id=?',
                         (json.dumps(receipt), past.req['command_id']))
     with pytest.raises(ValueError, match='tracking_ack_receipt_unverified'):
-        notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
+        notify_delivery_health.incomplete_parts_health(past.db, NOW + 4, SLACK)
 
 
 def test_new_failures_are_active_after_historical_ack(past, monkeypatch):
@@ -195,7 +197,7 @@ def test_new_failures_are_active_after_historical_ack(past, monkeypatch):
             notify_cards.issue_render(past.db, past.failed['card_id'], SLACK, NOW + 4, specs := [])
         notify_spool.publish_specs(past.db, notify_spool.notify_dirs(str(past.world.root)), specs, NOW + 4)
         asyncio.run(_granted_card(past.world.worker, past.ledger, past.world.root))
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 5, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 5, SLACK)
     assert health['acknowledged_unresolved_total'] == 1 and health['active_total'] >= 1
     assert health['total'] == health['active_total'] + 1
 
@@ -226,7 +228,7 @@ def test_cli_plan_enqueue_and_existing_command_drain_are_one_receipted_path(past
 
 
 def test_observer_never_accepts_arbitrary_active_count_reductions(past):
-    raw = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
+    raw = notify_delivery_health.incomplete_parts_health(past.db, NOW + 4, SLACK)
     assert health_watch._tracking_parts(raw)['total'] == 1
     bad = copy.deepcopy(raw)
     bad.update(active_total=0, acknowledged_unresolved_total=1)
@@ -278,7 +280,7 @@ def test_auto_ack_is_not_an_operator_command_and_never_closes_body_parts(past):
     assert receipt['outcome'] == 'rejected' and receipt['error'] == 'tracking_ack_part_ineligible'
     assert receipt['human_confirmed'] is False and receipt['actor'] == tracking.AUTO_ACTOR
     assert originals(past.db) == before and len(past.world.client.calls) == wire_calls
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 4, SLACK)
     assert health['active_total'] == 1 and health['acknowledged_unresolved_total'] == 0
 
 
@@ -293,7 +295,7 @@ def test_auto_repair_pass_never_closes_body_parts_without_operator_input(past):
                                "AND json_extract(receipt_json,'$.kind')=?",
                                (tracking.AUTO_COMMAND,)).fetchone()[0]
     assert receipts == 0
-    health = notify_scope.incomplete_parts_health(past.db, NOW + 4, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(past.db, NOW + 4, SLACK)
     assert health['active_total'] == 1 and health['acknowledged_unresolved_total'] == 0
     second = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
     assert second['last_result']['applied'] == 0

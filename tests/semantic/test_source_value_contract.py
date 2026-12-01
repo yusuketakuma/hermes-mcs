@@ -1,7 +1,7 @@
 """Absolute written dates and entity tokens preserve the original source contract."""
 import pytest
 
-import clinical_values
+import clinical_dates
 import semantic_facts
 import semantic_projection
 
@@ -14,7 +14,7 @@ import semantic_projection
     ("予定 2026-10-01", None), (None, None), (True, None),
 ])
 def test_original_absolute_date_contract_is_conservative(text, expected):
-    assert clinical_values.absolute_date(text) == expected
+    assert clinical_dates.absolute_date(text) == expected
 
 
 @pytest.mark.parametrize("statement,expected", [

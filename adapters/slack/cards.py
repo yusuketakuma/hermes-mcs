@@ -1,12 +1,10 @@
 """Validate Slack cards and compose their content with native interactive controls."""
 from __future__ import annotations
 
-from html import escape
-
 from adapters.common.card_controls import MENU_LABEL, STAMP_PICKER_LABEL, plan_controls
 from adapters.common.spec import validate as validate_v1
 from adapters.common.text import notification_preview
-from .presentation import BLOCK_MAX, CONTEXT_MAX, render_parts, safe_url
+from .presentation import BLOCK_MAX, CONTEXT_MAX, escape_mrkdwn, render_parts, safe_url
 
 SCHEMA = "mcs-card-render/v2"
 LINK_ACTION = "mcs:link"
@@ -89,12 +87,12 @@ def render(spec, names=None):
         url = button["url"]
         if not safe_url(url):
             raise ValueError("slack_link_url")
-        label = escape(button["label"].replace("|", "｜"), quote=False)
-        link = f"<{escape(url, quote=False)}|{label}>"
+        label = escape_mrkdwn(button["label"].replace("|", "｜"))
+        link = f"<{escape_mrkdwn(url)}|{label}>"
         if len(link) > CONTEXT_MAX:
             raise ValueError("slack_link_budget")
         blocks.append({"type": "context", "elements": [
             {"type": "mrkdwn", "text": link}]})
     if len(blocks) > BLOCK_MAX:
         raise ValueError("slack_block_budget")
-    return escape(notification_preview(spec["parts"]), quote=False), blocks
+    return escape_mrkdwn(notification_preview(spec["parts"])), blocks

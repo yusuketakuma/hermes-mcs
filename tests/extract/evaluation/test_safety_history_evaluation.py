@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import extract
+import rules_message
 import extract_bench
 import extract_bench_assertions as assertions
 import extract_llm
@@ -295,7 +296,7 @@ def test_baseline_fixture_is_the_rule_extractors_patient_context_for_this_corpus
         "the rule or patient-context generation changed: add a new baseline fixture "
         "for the new generation and keep this one for generation 11")
     assert baseline["outputs"] == {
-        case["id"]: {"patient_context": extract.extract_message(
+        case["id"]: {"patient_context": rules_message.extract_message(
             case["body"], case["posted_at"]).get("patient_context", [])} for case in CASES}
 
 

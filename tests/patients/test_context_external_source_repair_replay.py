@@ -7,6 +7,7 @@ import anthropic_client
 import attachment_extraction
 import mcs_queries
 import cloud_policy
+import cloud_profile_contract
 import openai_client
 import original_source_keys
 import patient_context_artifacts as artifacts
@@ -64,7 +65,7 @@ def paid_external(runtime, source_repair, request, monkeypatch):
     cfg['cloud_llm'].clear()
     cfg['cloud_llm'].update(settings)
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
-    assert cloud_policy.resolve_profile(cfg, route='patient_context', purpose='quality_repair')[0]['provider'] == 'openai'
+    assert cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='quality_repair')[0]['provider'] == 'openai'
     ledger, _, _ = runtime
     body = _REPAIR_HOME + _REPAIR_BED
     seed(ledger, body=body)

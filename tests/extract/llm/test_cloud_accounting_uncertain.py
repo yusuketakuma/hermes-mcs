@@ -7,6 +7,8 @@ import time
 import pytest
 
 import cloud_policy
+import cloud_usage_record
+import cloud_usage_tally
 import extract_llm as worker
 import cloud_inference
 from anthropic_client import AnthropicClient
@@ -15,8 +17,8 @@ from test_anthropic_runtime import routed as routed
 from test_cloud_response_recovery import legacy_cloud_routes
 
 _REAL_RESERVE = cloud_policy.usage_reserver
-_REAL_RESULT = cloud_policy.record_result
-_REAL_DISPOSITION = cloud_policy.record_disposition_tx
+_REAL_RESULT = cloud_usage_record.record_result
+_REAL_DISPOSITION = cloud_usage_record.record_disposition_tx
 
 
 def test_result_does_not_finish_a_borrowed_transaction(routed):
@@ -53,7 +55,7 @@ def test_transport_retry_is_bounded_by_the_cap_without_releasing_unknown_cost(
     led, cfg, *_ = routed
     sent = []
     monkeypatch.setattr(cloud_policy, 'usage_reserver', _REAL_RESERVE)
-    monkeypatch.setattr(cloud_policy, 'record_result', _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', _REAL_RESULT)
     monkeypatch.setattr(worker.anthropic_client.time, 'sleep', lambda _: None)
 
     def post(body, timeout):
@@ -67,7 +69,7 @@ def test_transport_retry_is_bounded_by_the_cap_without_releasing_unknown_cost(
         current=lambda: True, dispatch=lambda fn, **kwargs: fn(), max_attempts=max_attempts)
     with pytest.raises(cloud_inference.CloudFallback, match='cloud_unit_failed'):
         provider('synthetic prompt', deadline=time.monotonic() + 180, max_tokens=100)
-    report = cloud_policy.usage_report(led)
+    report = cloud_usage_tally.usage_report(led)
     assert len(sent) == expected
     assert report['daily_requests'] == report['unresolved_requests'] == expected
     assert provider.possibly_sent
@@ -78,7 +80,7 @@ def test_first_attempt_reserve_refusal_is_the_only_typed_not_sent(routed, monkey
     no POST leaves, no attempt is charged, nothing becomes a local unit."""
     led, cfg, *_ = routed
     sent = []
-    monkeypatch.setattr(cloud_policy, 'record_result', _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', _REAL_RESULT)
 
     def refuse(*args, **kwargs):
         def reservation(body, timeout):
@@ -98,7 +100,7 @@ def test_first_attempt_reserve_refusal_is_the_only_typed_not_sent(routed, monkey
         provider('synthetic prompt', deadline=time.monotonic() + 180, max_tokens=100)
     assert not sent and not provider.completed_reservations
     assert not provider.possibly_sent
-    assert cloud_policy.usage_report(led)['daily_requests'] == 0
+    assert cloud_usage_tally.usage_report(led)['daily_requests'] == 0
 
 
 def test_sent_attempt_failure_survives_a_later_reserve_refusal(routed, monkeypatch):
@@ -106,7 +108,7 @@ def test_sent_attempt_failure_survives_a_later_reserve_refusal(routed, monkeypat
     the whole call into a free defer — the sent failure carries the outcome."""
     led, cfg, *_ = routed
     sent, reserves = [], []
-    monkeypatch.setattr(cloud_policy, 'record_result', _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', _REAL_RESULT)
 
     def reserve_factory(*args, **kwargs):
         reserve = _REAL_RESERVE(*args, **kwargs)
@@ -133,15 +135,15 @@ def test_sent_attempt_failure_survives_a_later_reserve_refusal(routed, monkeypat
     assert sent == [True] and len(reserves) == 1
     # the sent attempt keeps its settled reservation; the refusal created none
     assert len(provider.completed_reservations) == 1 and provider.possibly_sent
-    assert cloud_policy.usage_report(led)['daily_requests'] == 1
+    assert cloud_usage_tally.usage_report(led)['daily_requests'] == 1
 
 
 def test_reserve_refusal_defers_without_send_or_local_fallback(routed, monkeypatch):
     led, cfg, *_ = routed
     old(led)
     sent = []
-    monkeypatch.setattr(cloud_policy, 'record_result', _REAL_RESULT)
-    monkeypatch.setattr(cloud_policy, 'record_disposition_tx', _REAL_DISPOSITION)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, 'record_disposition_tx', _REAL_DISPOSITION)
 
     def refuse(*args, **kwargs):
         def reservation(body, timeout):
@@ -169,7 +171,7 @@ def test_reserve_refusal_defers_without_send_or_local_fallback(routed, monkeypat
     assert report['deferred'] == 1 and not sent
     assert not [row for row in led.artifacts('cloud_usage_reserve')]
     assert not [row for row in led.artifacts(worker.KIND) if json.loads(row['meta']).get('error')]
-    assert cloud_policy.usage_report(led)['unresolved_requests'] == 0
+    assert cloud_usage_tally.usage_report(led)['unresolved_requests'] == 0
     with legacy_cloud_routes():
         worker.run_pending(led, budget_s=180)
     assert not sent
@@ -187,8 +189,8 @@ def test_post_reservation_guard_refusal_never_sends_or_burns_retry(routed, monke
             return reservation
         return reserve_then_tighten
     monkeypatch.setattr(cloud_policy, 'usage_reserver', reserve_factory)
-    monkeypatch.setattr(cloud_policy, 'record_result', _REAL_RESULT)
-    monkeypatch.setattr(cloud_policy, 'record_disposition_tx', _REAL_DISPOSITION)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, 'record_disposition_tx', _REAL_DISPOSITION)
     def post(body, timeout):
         sent.append(True)
         pytest.fail('guard refused before HTTP')
@@ -209,7 +211,7 @@ def test_post_reservation_guard_refusal_never_sends_or_burns_retry(routed, monke
     results = [json.loads(row['meta']) for row in led.artifacts('cloud_usage_result')]
     assert len(results) == 1 and results[0]['http_class'] == 'not_sent'
     assert not [row for row in led.artifacts(worker.KIND) if json.loads(row['meta']).get('error')]
-    assert cloud_policy.usage_report(led)['unresolved_requests'] == 0
+    assert cloud_usage_tally.usage_report(led)['unresolved_requests'] == 0
 
 
 def test_post_result_failure_records_backoff_if_owner_is_available(routed, monkeypatch):
@@ -217,7 +219,7 @@ def test_post_result_failure_records_backoff_if_owner_is_available(routed, monke
     old(led)
     sent = []
     monkeypatch.setattr(cloud_policy, 'usage_reserver', _REAL_RESERVE)
-    monkeypatch.setattr(cloud_policy, 'record_result',
+    monkeypatch.setattr(cloud_usage_record, 'record_result',
                         lambda *args: (_ for _ in ()).throw(RuntimeError('synthetic failure')))
     def post(body, timeout):
         sent.append(True)
@@ -240,7 +242,7 @@ def test_post_result_failure_records_backoff_if_owner_is_available(routed, monke
     errors = [json.loads(row['meta']) for row in led.artifacts(worker.KIND)
               if json.loads(row['meta']).get('error')]
     assert len(errors) == 1 and errors[0]['attempts'] == 1 and errors[0]['next_try'] > time.time()
-    accounting = cloud_policy.usage_report(led)
+    accounting = cloud_usage_tally.usage_report(led)
     assert accounting['unresolved_requests'] == 1 and accounting['daily_requests'] == 1
     with legacy_cloud_routes():
         worker.run_pending(led, budget_s=180)
@@ -264,8 +266,8 @@ def test_scope_denial_after_response_is_sticky_even_if_scope_restores(routed, mo
         if accounting_fails:
             raise RuntimeError('synthetic accounting failure')
         return _REAL_RESULT(ledger, reservation, metadata, **kwargs)
-    monkeypatch.setattr(cloud_policy, 'record_result', finish)
-    monkeypatch.setattr(cloud_policy, 'record_disposition_tx', _REAL_DISPOSITION)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', finish)
+    monkeypatch.setattr(cloud_usage_record, 'record_disposition_tx', _REAL_DISPOSITION)
     monkeypatch.setattr(worker.anthropic_client, 'AnthropicClient',
                         lambda key, **kw: AnthropicClient(key, post_fn=post, max_attempts=1, **kw))
     monkeypatch.setattr(worker, 'circuit_open_s', lambda db: 60 if accounting_fails else 0)
@@ -285,7 +287,7 @@ def test_scope_denial_after_response_is_sticky_even_if_scope_restores(routed, mo
     assert sent == [True] and not returned_cloud
     errors = [json.loads(row['meta']) for row in led.artifacts(worker.KIND)
               if json.loads(row['meta']).get('error')]
-    accounting = cloud_policy.usage_report(led)
+    accounting = cloud_usage_tally.usage_report(led)
     if accounting_fails:
         assert not local and report['deferred'] == 1
         assert len(errors) == 1 and errors[0]['attempts'] == 1 and errors[0]['next_try'] > time.time()
@@ -314,8 +316,8 @@ def test_unknown_attempt_then_retry_scope_denial_still_records_backoff(routed, m
     def discard(ledger, reservation, reason):
         cfg['cloud_llm'].pop('exclude_project_ids')
         return _REAL_DISPOSITION(ledger, reservation, reason)
-    monkeypatch.setattr(cloud_policy, 'record_result', finish)
-    monkeypatch.setattr(cloud_policy, 'record_disposition_tx', discard)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', finish)
+    monkeypatch.setattr(cloud_usage_record, 'record_disposition_tx', discard)
     monkeypatch.setattr(worker.anthropic_client, 'AnthropicClient',
                         lambda key, **kw: AnthropicClient(key, post_fn=post, max_attempts=2, **kw))
     monkeypatch.setattr(worker.anthropic_client.time, 'sleep', lambda _: None)
@@ -334,7 +336,7 @@ def test_unknown_attempt_then_retry_scope_denial_still_records_backoff(routed, m
     errors = [json.loads(row['meta']) for row in led.artifacts(worker.KIND)
               if json.loads(row['meta']).get('error')]
     assert len(errors) == 1 and errors[0]['attempts'] == 1 and errors[0]['next_try'] > time.time()
-    accounting = cloud_policy.usage_report(led)
+    accounting = cloud_usage_tally.usage_report(led)
     assert accounting['daily_requests'] == 1 and accounting['unresolved_requests'] == 1
     with legacy_cloud_routes():
         worker.run_pending(led, budget_s=180)
@@ -353,8 +355,8 @@ def test_changed_source_never_receives_a_previous_attempt_failure(routed, monkey
         _REAL_RESULT(ledger, reservation, metadata)
         ledger.db.execute("UPDATE messages SET content_hash='synthetic-new-hash' WHERE message_id=1")
         ledger.db.commit()
-    monkeypatch.setattr(cloud_policy, 'record_result', finish)
-    monkeypatch.setattr(cloud_policy, 'record_disposition_tx', _REAL_DISPOSITION)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', finish)
+    monkeypatch.setattr(cloud_usage_record, 'record_disposition_tx', _REAL_DISPOSITION)
     monkeypatch.setattr(worker.anthropic_client, 'AnthropicClient',
                         lambda key, **kw: AnthropicClient(key, post_fn=post, max_attempts=2, **kw))
     monkeypatch.setattr(worker.anthropic_client.time, 'sleep', lambda _: None)
@@ -372,13 +374,13 @@ def test_changed_source_never_receives_a_previous_attempt_failure(routed, monkey
     assert report['deferred'] == 1
     assert sent == [True]
     assert not [row for row in led.artifacts(worker.KIND) if json.loads(row['meta']).get('error')]
-    assert cloud_policy.usage_report(led)['unresolved_requests'] == 1
+    assert cloud_usage_tally.usage_report(led)['unresolved_requests'] == 1
 
 
 def test_provider_reservation_dispatch_releases_owner_lock_before_http(routed, monkeypatch):
     led, cfg, *_ = routed
     monkeypatch.setattr(cloud_policy, 'usage_reserver', _REAL_RESERVE)
-    monkeypatch.setattr(cloud_policy, 'record_result', _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', _REAL_RESULT)
     led.db.execute('CREATE TABLE synthetic_slot(reservation_id TEXT)')
     led.db.commit()
     lock = {'held': False}
@@ -415,7 +417,7 @@ def test_provider_reservation_dispatch_releases_owner_lock_before_http(routed, m
     assert provider('synthetic', deadline=time.monotonic() + 180, max_tokens=100)['status'] == 200
     assert len(calls) == 1 and deltas == [2]
     assert led.db.execute('SELECT count(*) FROM synthetic_slot').fetchone()[0] == 1
-    assert cloud_policy.usage_report(led)['daily_requests'] == 1
+    assert cloud_usage_tally.usage_report(led)['daily_requests'] == 1
 
 
 @pytest.mark.parametrize("detail,expected", [

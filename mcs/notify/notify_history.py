@@ -9,7 +9,7 @@ import initial_import_state
 from mcs_contract import project_url
 from mcs_util import payload_hash
 from mcs_util import loads_dict
-from notify_render import project_identity
+from notify_card_identity import project_identity
 
 UPDATE_SECONDS = 300
 
@@ -207,7 +207,7 @@ def content(db, card, cfg=None):
 
 def _preview(patient, title, text, cfg):
     """The push line under notify.preview_privacy; the card keeps the full title."""
-    from notify_render import masked_name, preview_privacy
+    from notify_preview import masked_name, preview_privacy
     privacy = preview_privacy(cfg)
     if privacy == "minimal":
         return "MCS: 初回履歴"

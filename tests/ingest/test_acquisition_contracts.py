@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 import mcs_adapter
+import mcs_reaction_actors
 import mcs_util
 import mcs_worker
 
@@ -361,7 +362,7 @@ def test_actor_raw_routes_keep_snapshot_and_partial_failure(replay, kind, failur
         (path, queries[0], replies[0]),
         (path, queries[1], 404 if failure else replies[1])])
     result = (adapter.fetch_reaction_actors(PID, MID, per_page=1) if kind is None
-              else mcs_adapter.walk_reaction_actors(
+              else mcs_reaction_actors.walk_reaction_actors(
                   adapter._get, PID, MID, reaction_type=kind, per_page=1))
     assert result["complete"] is (not failure)
     assert len(result["actors"]) == (1 if failure else 2)

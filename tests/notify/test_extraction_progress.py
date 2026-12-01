@@ -4,7 +4,7 @@ import pytest
 
 import extraction_progress
 import extract_llm
-import notify_views
+import notify_patient_summary
 import semantic_extraction
 from inference_dependency_loss import source_binding
 from notify_testkit import led, _msg, _patient
@@ -30,7 +30,7 @@ def test_private_summary_uses_only_validated_counts_and_no_checkpoint_text(led, 
     progress = extraction_progress.patient_progress(led.db, 1, cfg={})
     assert progress == {"processing": 1, "complete": 1, "attention": 1, "unknown": 0,
                         "completed": 4, "total": 7, "posts": 3, "limited": False}
-    text = notify_views.patient_summary_text(led.db, 1, cfg={})[1]
+    text = notify_patient_summary.patient_summary_text(led.db, 1, cfg={})[1]
     assert "未完了1・完了1・要確認1（7区間中4区間完了）" in text
     assert "完了は抽出処理のみ" not in text
     assert "CANARY" not in text and "CANARY" not in str(progress)
@@ -159,7 +159,7 @@ def test_real_legacy_checkpoint_reaches_private_summary_read_only(led, change):
     assert progress["complete"] == 0 and progress["processing"] == 1
     assert progress["total"] > 1
     assert progress["completed"] == (1 if change == "none" else 0)
-    text = notify_views.patient_summary_text(led.db, 1, cfg=cfg)[1]
+    text = notify_patient_summary.patient_summary_text(led.db, 1, cfg=cfg)[1]
     assert f"{progress['total']}区間中{progress['completed']}区間完了" in text
     assert "SOURCE_CANARY" not in text and "完了は抽出処理のみ" not in text
 
@@ -215,6 +215,7 @@ def test_generation_upgrade_and_retry_status_reaches_summary_and_shared_render(l
 def test_signal_and_digest_body_preserve_legacy_progress(led, monkeypatch, kind, layout, state, label):
     import json
     import notify_render
+    import notify_preview
     from notify_testkit import _signal_row
 
     _patient(led)
@@ -222,8 +223,9 @@ def test_signal_and_digest_body_preserve_legacy_progress(led, monkeypatch, kind,
     _signal_row(led, "synthetic-signal", mids=[1])
     monkeypatch.setattr(notify_render, "progress_state", lambda *_args: {
         "state": state, "completed": 1, "total": 3})
-    monkeypatch.setattr(notify_render, "structured_block", lambda *_args, **_kwargs: {
-        "type": "text", "text": "📋 要約\n合成症状"})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *_args, **_kwargs: {
+            "type": "text", "text": "📋 要約\n合成症状"})
     card = {"kind": kind, "project_id": 1, "layout": layout}
     body = notify_render.card_body_text(
         led.db, card, {"shown": json.dumps(["synthetic-signal"])}, stamps=False, cfg={})[1]

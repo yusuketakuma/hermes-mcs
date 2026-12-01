@@ -151,7 +151,7 @@ def discrepancies(ev, posters=None) -> dict:
         if len({r["value"] for r in rows}) < 2:
             continue
         # compare the written dates as calendar days; the original wording stays on each record
-        from clinical_values import written_day
+        from clinical_dates import written_day
         dates = [written_day(r["event_date_text"]) for r in rows]
         same_day = {}
         for day, r in zip(dates, rows):

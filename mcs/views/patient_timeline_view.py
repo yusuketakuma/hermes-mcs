@@ -79,7 +79,7 @@ def care_events(db, project_id, *, cfg=None) -> dict:
     """Read source-bound care-event references and quotes on one borrowed snapshot."""
     from care_event_sources import collect
     from project_metadata_view import care_team_speaker
-    from clinical_events import care_detail_service
+    from clinical_care_detail import care_detail_service
     from care_event_timeline import intervention_states
 
     db.execute("SAVEPOINT care_event_view")

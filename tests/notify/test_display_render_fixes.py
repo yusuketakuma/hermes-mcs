@@ -6,6 +6,8 @@ import json
 
 import alert_view
 import notify_render
+import notify_preview
+import notify_signal_text
 from adapters.slack import presentation as slack_presentation
 from notify_testkit import (_dispatch, _extract, _msg, _patient, _seed_thread,
                             _signal_row, _spec, _intent, led)
@@ -18,7 +20,7 @@ def _sig(led, key):
 
 
 def _preview(led, keys, kind="signal"):
-    return notify_render.notification_preview(
+    return notify_preview.notification_preview(
         led.db, {"kind": kind, "project_id": 1}, {"shown": keys})
 
 
@@ -27,7 +29,7 @@ def test_open_signal_never_reads_unconfirmed_and_state_is_separated(led):
     _msg(led, 100)
     _signal_row(led, "s1", mids=[100])
     _signal_row(led, "s2", stype="request_overdue", state="resolved", mids=[100])
-    face = "\n".join(c["text"] for c in notify_render._signal_compact(
+    face = "\n".join(c["text"] for c in notify_signal_text._signal_compact(
         led.db, 1, [_sig(led, "s1"), _sig(led, "s2")], plain=True))
     body = notify_render._signal_body(led.db, _sig(led, "s1"))
     preview = _preview(led, ["s2"])

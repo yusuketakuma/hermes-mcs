@@ -1,7 +1,7 @@
 """v1.0.26 sweep: care-worker visit reports keep the patient's vitals; 不安定 is not the symptom 不安 (fully synthetic)."""
 import pytest
 
-import extract
+import rules_message
 
 POSTED = "2026-10-18T09:00:00+09:00"
 
@@ -16,7 +16,7 @@ POSTED = "2026-10-18T09:00:00+09:00"
     ("ヘルパーが体温を測った。体温36.8℃", {"bt": 36.8}),
 ])
 def test_care_worker_visit_report_keeps_patient_vitals(body, vitals):
-    doc = extract.extract_message(body, POSTED)
+    doc = rules_message.extract_message(body, POSTED)
     assert doc.get("vitals") == vitals
     assert "vital_mentions" not in doc
 
@@ -34,13 +34,13 @@ def test_care_worker_visit_report_keeps_patient_vitals(body, vitals):
     "ヘルパーが体温測定、自身の体温38.5℃。",
 ])
 def test_care_worker_owned_value_stays_other(body):
-    doc = extract.extract_message(body, POSTED)
+    doc = rules_message.extract_message(body, POSTED)
     assert "vitals" not in doc
     assert {m["scope"] for m in doc["vital_mentions"]} == {"other"}
 
 
 def test_care_worker_reflexive_keeps_unknown_scope_without_patient_values():
-    doc = extract.extract_message("介護士が自分の血圧を測定。血圧150/90。", POSTED)
+    doc = rules_message.extract_message("介護士が自分の血圧を測定。血圧150/90。", POSTED)
     assert "vitals" not in doc
     assert {m["scope"] for m in doc["vital_mentions"]} == {"unknown"}
 
@@ -51,4 +51,4 @@ def test_care_worker_reflexive_keeps_unknown_scope_without_patient_values():
     ("夜間不安の訴えあり。", ["不安"]),
 ])
 def test_unstable_is_not_the_symptom_anxiety(body, expected):
-    assert extract.extract_message(body, POSTED).get("symptoms") == expected
+    assert rules_message.extract_message(body, POSTED).get("symptoms") == expected

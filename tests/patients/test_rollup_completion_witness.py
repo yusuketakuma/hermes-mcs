@@ -16,6 +16,9 @@ from extract_testkit import _ledger, _message
 import inference_dependency_loss
 import inference_version
 import rollup
+import rollup_coverage
+import rollup_scan
+import rollup_source_signature
 
 
 @pytest.fixture
@@ -44,7 +47,7 @@ def saved(tmp_path, monkeypatch):
                 ledger, row, '{"vitals":{"bt":36.4},"urgency":"routine"}',
                 integrity=quality) == "written"
         aid = rollup.rebuild(ledger, 1, cfg=cfg)
-        assert rollup.inference_coverage(ledger.db, 1)["current"]
+        assert rollup_coverage.inference_coverage(ledger.db, 1)["current"]
         stored = json.loads(ledger.db.execute(
             "SELECT content FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()[0])
         assert stored["measurement_coverage"]["complete"]
@@ -71,7 +74,7 @@ def test_matched_saved_rollup_is_current_without_any_write(saved):
     db.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action in (
         sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE) else sqlite3.SQLITE_OK)
     try:
-        proof = rollup.completion_coverage(db, 1, cfg)
+        proof = rollup_coverage.completion_coverage(db, 1, cfg)
         assert proof["current"] is True and proof["status"] == "current"
         assert proof[inference_version.VERSION_KEY] == inference_version.CURRENT_VERSION
         assert isinstance(proof["source_sig"], str) and len(proof["source_sig"]) == 64
@@ -87,15 +90,15 @@ def test_matched_saved_rollup_is_current_without_any_write(saved):
 def test_missing_configuration_cannot_certify_a_current_stamp(saved, cfg):
     ledger, _, _, _ = saved
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
 def test_changed_model_cannot_reuse_an_identical_source_marker(saved):
     ledger, _, _, _ = saved
-    assert rollup.inference_coverage(ledger.db, 1)["current"]
+    assert rollup_coverage.inference_coverage(ledger.db, 1)["current"]
     before = _rows(ledger.db)
-    _reject(rollup.completion_coverage(ledger.db, 1, {"local_llm": {"model": "other-synthetic-model"}}))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, {"local_llm": {"model": "other-synthetic-model"}}))
     assert _rows(ledger.db) == before
 
 
@@ -105,9 +108,9 @@ def test_content_tampering_cannot_borrow_valid_metadata(saved):
     content["latest_vitals"] = {"bt": 99.0}
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(content), aid))
-    assert rollup.inference_coverage(ledger.db, 1)["current"]
+    assert rollup_coverage.inference_coverage(ledger.db, 1)["current"]
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -116,7 +119,7 @@ def test_changed_source_keeps_the_existing_rollup_unverified(saved):
     with ledger.db:
         ledger.db.execute("UPDATE messages SET profession='合成の別職種' WHERE message_id=1")
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -126,7 +129,7 @@ def test_malformed_saved_evidence_is_not_repaired_by_a_read(saved, column, value
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET " + column + "=? WHERE artifact_id=?", (value, aid))
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -137,7 +140,7 @@ def test_duplicate_current_rollups_are_not_chosen_arbitrarily(saved):
                           "SELECT kind,project_id,message_id,content,model,meta,created_at FROM artifacts "
                           "WHERE artifact_id=?", (aid,))
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert len(_rows(ledger.db)) == 2 and _rows(ledger.db) == before
     assert ledger.db.total_changes == changes
 
@@ -147,7 +150,7 @@ def test_missing_rollup_is_not_created_by_a_completion_check(saved):
     with ledger.db:
         ledger.db.execute("DELETE FROM artifacts WHERE kind=?", (rollup.KIND,))
     changes = ledger.db.total_changes
-    proof = rollup.completion_coverage(ledger.db, 1, cfg)
+    proof = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
     _reject(proof)
     assert proof["status"] == "missing"
     assert _rows(ledger.db) == [] and ledger.db.total_changes == changes
@@ -157,7 +160,7 @@ def test_only_generated_at_is_ignored_when_time_moves(saved):
     ledger, cfg, now, _ = saved
     before = _rows(ledger.db)
     now[0] += 30
-    assert rollup.completion_coverage(ledger.db, 1, cfg)["current"]
+    assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)["current"]
     assert _rows(ledger.db) == before
 
 
@@ -173,10 +176,10 @@ def test_medication_period_boundary_is_not_hidden_by_timestamp_normalization(sav
         project_id=1, message_id=2,
         meta={"hash": chash, inference_version.VERSION_KEY: inference_version.CURRENT_VERSION})
     rollup.rebuild(ledger, 1, cfg=cfg)
-    assert rollup.completion_coverage(ledger.db, 1, cfg)["current"]
+    assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)["current"]
     before = _rows(ledger.db)
     now[0] = datetime.combine(tomorrow, datetime.min.time(), rollup.JST).timestamp()
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before
 
 
@@ -195,27 +198,27 @@ def test_rebuild_comparison_borrows_the_same_snapshot_as_the_marker(saved, tmp_p
         assert observed[-1] == original
         return real_build(connection, pid, **kwargs)
 
-    monkeypatch.setattr(rollup, "build_rollup", changed_elsewhere)
+    monkeypatch.setattr(rollup_coverage, "build_rollup", changed_elsewhere)
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    proof = rollup.completion_coverage(ledger.db, 1, cfg)
+    proof = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
     assert observed and proof["current"] is False
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
     assert ledger.db.execute("SELECT profession FROM messages WHERE message_id=1").fetchone()[0] == "合成の並行訂正"
-    assert rollup.inference_coverage(ledger.db, 1)["current"] is False
+    assert rollup_coverage.inference_coverage(ledger.db, 1)["current"] is False
 
 
 def test_normal_dirty_scan_rebuilds_after_only_the_model_changes(saved):
     ledger, cfg, _, _ = saved
-    first = rollup.scan_dirty_projects(ledger, cfg=cfg)
+    first = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
     assert first.dirty == () and not first.incomplete
     changed = {"local_llm": {"model": "new-synthetic-model"}}
-    scan = rollup.scan_dirty_projects(ledger, cfg=changed)
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=changed)
     assert scan.dirty == (1,) and not scan.incomplete
-    _reject(rollup.completion_coverage(ledger.db, 1, changed))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, changed))
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=changed) == 1
-    after = rollup.scan_dirty_projects(ledger, cfg=changed)
+    after = rollup_scan.scan_dirty_projects(ledger, cfg=changed)
     assert after.dirty == () and not after.incomplete
-    assert rollup.completion_coverage(ledger.db, 1, changed)["current"]
+    assert rollup_coverage.completion_coverage(ledger.db, 1, changed)["current"]
 
 
 def test_spending_window_changes_preserve_clean_rollup_and_retry_state(saved):
@@ -235,10 +238,10 @@ def test_spending_window_changes_preserve_clean_rollup_and_retry_state(saved):
                              "window_start": "2026-10-29T00:00:00+09:00",
                              "window_budget_usd": 3.0, "daily_cost_limit_usd": 5.0,
                              "monthly_cost_limit_usd": 20.0}}
-    scan = rollup.scan_dirty_projects(ledger, cfg=changed)
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=changed)
     assert scan.dirty == () and not scan.incomplete
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=changed) == 0
-    assert rollup.completion_coverage(ledger.db, 1, changed)["current"]
+    assert rollup_coverage.completion_coverage(ledger.db, 1, changed)["current"]
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
     assert [tuple(row) for row in ledger.db.execute("SELECT * FROM fetch_jobs ORDER BY job_id")] == jobs
 
@@ -246,12 +249,12 @@ def test_spending_window_changes_preserve_clean_rollup_and_retry_state(saved):
 def test_cache_built_without_configuration_is_dirty_for_an_explicit_configuration(saved):
     ledger, cfg, _, _ = saved
     rollup.rebuild(ledger, 1, cfg=None)
-    assert rollup.scan_dirty_projects(ledger).dirty == ()
-    scan = rollup.scan_dirty_projects(ledger, cfg=cfg)
+    assert rollup_scan.scan_dirty_projects(ledger).dirty == ()
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
     assert scan.dirty == (1,) and not scan.incomplete
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=cfg) == 1
-    assert rollup.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
-    assert rollup.completion_coverage(ledger.db, 1, cfg)["current"]
+    assert rollup_scan.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
+    assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)["current"]
 
 
 def test_changed_model_settles_even_without_a_current_extraction_to_change_the_content(saved):
@@ -262,17 +265,17 @@ def test_changed_model_settles_even_without_a_current_extraction_to_change_the_c
     before = json.loads(_rows(ledger.db)[0][1])
     before.pop("generated_at")
     assert before["measurement_coverage"]["complete"] is False
-    assert rollup.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
+    assert rollup_scan.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
     changed = {"local_llm": {"model": "another-synthetic-model"}}
-    scan = rollup.scan_dirty_projects(ledger, cfg=changed)
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=changed)
     assert scan.dirty == (1,) and not scan.incomplete
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=changed) == 1
     after = json.loads(_rows(ledger.db)[0][1])
     after.pop("generated_at")
     assert after == before
-    clean = rollup.scan_dirty_projects(ledger, cfg=changed)
+    clean = rollup_scan.scan_dirty_projects(ledger, cfg=changed)
     assert clean.dirty == () and not clean.incomplete
-    assert rollup.completion_coverage(ledger.db, 1, changed)["current"]
+    assert rollup_coverage.completion_coverage(ledger.db, 1, changed)["current"]
 
 
 @pytest.mark.parametrize("column", ["content", "meta"])
@@ -283,9 +286,9 @@ def test_duplicate_json_keys_cannot_borrow_otherwise_identical_evidence(saved, c
                  + json.dumps(inference_version.CURRENT_VERSION) + ',' + raw[1:])
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET " + column + "=? WHERE artifact_id=?", (duplicate, aid))
-    assert rollup.inference_coverage(ledger.db, 1)["current"]
+    assert rollup_coverage.inference_coverage(ledger.db, 1)["current"]
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -297,7 +300,7 @@ def test_nonfinite_json_numbers_are_not_accepted_as_saved_evidence(saved, value)
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(content), aid))
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -309,9 +312,9 @@ def test_saved_json_number_types_must_match_the_recomputed_result(saved, value):
     content["msg_count"] = value
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(content), aid))
-    assert rollup.inference_coverage(ledger.db, 1)["current"]
+    assert rollup_coverage.inference_coverage(ledger.db, 1)["current"]
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -354,13 +357,13 @@ def test_normal_dirty_route_repairs_invalid_saved_evidence(saved, corruption):
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET content=?,meta=? WHERE artifact_id=?", (raw_content, raw_meta, aid))
 
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
-    scan = rollup.scan_dirty_projects(ledger, cfg=cfg)
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
     assert scan.dirty == (1,) and not scan.incomplete
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=cfg) == 1
-    clean = rollup.scan_dirty_projects(ledger, cfg=cfg)
+    clean = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
     assert clean.dirty == () and not clean.incomplete
-    proof = rollup.completion_coverage(ledger.db, 1, cfg)
+    proof = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
     assert proof["current"] is True and proof["status"] == "current"
     repaired = json.loads(_rows(ledger.db)[0][1])
     assert type(repaired["msg_count"]) is int and repaired["msg_count"] == 1
@@ -382,13 +385,13 @@ def test_normal_dirty_route_reaches_patients_without_messages(tmp_path, monkeypa
         elif scope == "karte_only":
             ledger.karte_summary_store(1, 10, {"comment": "生活環境：完全合成の記録。"})
         assert ledger.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
-        _reject(rollup.completion_coverage(ledger.db, 1, cfg))
-        scan = rollup.scan_dirty_projects(ledger, cfg=cfg)
+        _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
+        scan = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
         assert scan.dirty == (1,) and not scan.incomplete
         assert rollup.rebuild_many(ledger, scan.dirty, cfg=cfg) == 1
-        clean = rollup.scan_dirty_projects(ledger, cfg=cfg)
+        clean = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
         assert clean.dirty == () and not clean.incomplete
-        assert rollup.completion_coverage(ledger.db, 1, cfg)["current"] is True
+        assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)["current"] is True
         content = json.loads(_rows(ledger.db)[0][1])
         assert content["msg_count"] == 0
         assert content["measurement_coverage"]["complete"] is False
@@ -410,7 +413,7 @@ def test_completion_deadline_stops_at_a_future_reply_before_midnight(saved):
     future = _future_reply_source(saved)
     ledger, cfg, _, _ = saved
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    proof = rollup.completion_coverage(ledger.db, 1, cfg)
+    proof = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
     assert proof["current"] is True
     assert proof["valid_until"] == future
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
@@ -432,8 +435,8 @@ def test_crossing_a_future_reply_while_building_refuses_unchanged_content(saved,
         now[0] = future + 1
         return result
 
-    monkeypatch.setattr(rollup, "build_rollup", crosses_boundary)
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    monkeypatch.setattr(rollup_coverage, "build_rollup", crosses_boundary)
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -450,10 +453,10 @@ def test_missing_newest_observation_caps_deadline_at_an_older_observations_stale
                           (crossing - rollup.STALE_DAYS * 86400,))
     rollup.rebuild(ledger, 1, cfg=cfg)
     before, changes = _rows(ledger.db), ledger.db.total_changes
-    proof = rollup.completion_coverage(ledger.db, 1, cfg)
+    proof = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
     assert proof["current"] is True and proof["valid_until"] == crossing
     now[0] = crossing + 1
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before and ledger.db.total_changes == changes
 
 
@@ -462,18 +465,18 @@ def test_noop_rebuild_repairs_meta_older_than_content(saved):
     row = _rows(ledger.db)[0]
     content, meta = json.loads(row[1]), json.loads(row[2])
     meta['generated_at'] = content['generated_at'] - 1
-    assert rollup._newest_source_ts(ledger.db, 1) <= meta['generated_at']
+    assert rollup_source_signature._newest_source_ts(ledger.db, 1) <= meta['generated_at']
     with ledger.db:
         ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), aid))
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
-    scan = rollup.scan_dirty_projects(ledger, cfg=cfg)
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
     assert scan.dirty == (1,) and not scan.incomplete
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=cfg) == 1
     repaired = _rows(ledger.db)[0]
     assert repaired[0] == aid and repaired[1] == row[1]
     assert json.loads(repaired[2])['generated_at'] == now[0]
-    assert rollup.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
-    assert rollup.completion_coverage(ledger.db, 1, cfg)['current']
+    assert rollup_scan.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
+    assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)['current']
 
 
 def test_future_reply_expiry_updates_marker_on_noop_rebuild(saved):
@@ -482,14 +485,14 @@ def test_future_reply_expiry_updates_marker_on_noop_rebuild(saved):
     before = _rows(ledger.db)[0]
     assert json.loads(before[2])['valid_until'] == future
     now[0] = future + 1
-    scan = rollup.scan_dirty_projects(ledger, cfg=cfg)
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
     assert scan.dirty == (1,) and not scan.incomplete
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=cfg) == 1
     after = _rows(ledger.db)[0]
     assert after[0] == before[0] and after[1] == before[1]
     assert json.loads(after[2])['valid_until'] > now[0]
-    assert rollup.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
-    assert rollup.completion_coverage(ledger.db, 1, cfg)['current']
+    assert rollup_scan.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
+    assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)['current']
 
 
 def test_future_reply_rejects_old_proof_then_normal_scan_repairs_it(saved):
@@ -508,13 +511,13 @@ def test_future_reply_rejects_old_proof_then_normal_scan_repairs_it(saved):
     rollup.rebuild(ledger, 1, cfg=cfg)
     before = json.loads(_rows(ledger.db)[0][1])
     assert before['recent_requests'][0].get('reply_state') is None
-    assert rollup.completion_coverage(ledger.db, 1, cfg)['current']
+    assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)['current']
     now[0] = future + 1
-    _reject(rollup.completion_coverage(ledger.db, 1, cfg))
-    scan = rollup.scan_dirty_projects(ledger, cfg=cfg)
+    _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
+    scan = rollup_scan.scan_dirty_projects(ledger, cfg=cfg)
     assert scan.dirty == (1,) and not scan.incomplete
     assert rollup.rebuild_many(ledger, scan.dirty, cfg=cfg) == 1
     after = json.loads(_rows(ledger.db)[0][1])
     assert after['recent_requests'][0]['reply_state'] == 'done'
-    assert rollup.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
-    assert rollup.completion_coverage(ledger.db, 1, cfg)['current']
+    assert rollup_scan.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
+    assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)['current']

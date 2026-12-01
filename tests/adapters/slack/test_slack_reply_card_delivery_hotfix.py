@@ -6,7 +6,7 @@ import json
 import pytest
 
 from adapters.common.spec import token_map
-import notify_parts
+import notify_part_chunks
 import notify_spool
 import present_slack
 from notify_testkit import NOW, _dispatch, _intent, _latest_render, _llm_extract, _msg, _seed_thread
@@ -44,7 +44,7 @@ def world(led):
 @pytest.mark.parametrize("marker", ["post_source_id", "reply_key"])
 def test_identical_reply_chunks_are_distinct_and_update_only_their_prior(world, marker):
     text = "合成長文 " + "あ" * 1800 + "\n合成後半 " + "い" * 1800
-    chunks = notify_parts.split_body_chunks(
+    chunks = notify_part_chunks.split_body_chunks(
         text, wire_limit=present_slack.THREAD_PART_WIRE_LIMIT,
         wire_size=present_slack.thread_part_wire_size)
     assert len(chunks) > 1 and "".join(chunks) == text

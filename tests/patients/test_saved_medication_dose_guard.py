@@ -4,7 +4,7 @@ import copy
 import pytest
 
 import clinical_scope
-import clinical_values
+import clinical_medication_text
 from patient_context_projection import clinical_state_fact
 import structured_view
 
@@ -83,5 +83,5 @@ def test_invalid_drug_anchor_cannot_bind_an_unrelated_source(anchor):
 
 
 def test_source_span_must_match_the_supplied_literal_evidence():
-    assert not clinical_values.medication_source_dose_unrecorded(
+    assert not clinical_medication_text.medication_source_dose_unrecorded(
         "架空薬Aの用量は不明です。", "架空薬A", evidence="別の引用", evidence_span=[0, 4])

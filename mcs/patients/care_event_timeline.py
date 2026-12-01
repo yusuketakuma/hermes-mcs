@@ -3,7 +3,8 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import clinical_events
-from clinical_values import written_day
+import clinical_care_detail
+from clinical_dates import written_day
 from mcs_util import valid_hash
 from patient_context_projection import paired_date_conflict
 from stats_math import finite_number
@@ -85,7 +86,7 @@ def _event_day(record, quote):
     # A bound care-detail date applies to every kind — intervention_start
     # also rides on legacy visit/care records — but a detail day that
     # contradicts the legacy dated-event day is ambiguity, not a fallback.
-    detail_day = (clinical_events.care_detail_event_day(detail, quote)
+    detail_day = (clinical_care_detail.care_detail_event_day(detail, quote)
                   if isinstance(detail, dict) else None)
     # The legacy day comes from the dated-event mention of this record's
     # own kind, never from the quote's whole date list: unrelated dates

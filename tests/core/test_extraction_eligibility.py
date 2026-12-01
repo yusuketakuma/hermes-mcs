@@ -14,7 +14,7 @@ import read_model
 from common_testkit import make_ledger
 from ledger import LedgerReader
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import ELIGIBLE_MESSAGE
+from extraction_predicates import ELIGIBLE_MESSAGE
 
 
 # body, body_state, sender_type, project_id, expected eligibility.

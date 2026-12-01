@@ -3,14 +3,19 @@ from contextlib import nullcontext
 import hashlib
 import inspect
 import json
+import mcs_util
 
 import pytest
 
 import anthropic_client
 import cloud_backlog
+import cloud_backlog_codes
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
+import cloud_usage_record
 import extract_llm
 import extract_llm_provider
 import local_llm
@@ -701,7 +706,7 @@ def test_young_missing_result_defers_and_stale_goes_local_without_adopting_a_lat
         assert (outcome['status'], outcome['reason']) == (
             'deferred', 'patient_context_cloud_deferred:result_pending'), outcome
         assert outcome['cloud_refusal'] == 'result_missing'
-    stale = row['created_at'] + reservation['timeout_seconds'] + cloud_policy.RESULT_STALE_MARGIN_S
+    stale = row['created_at'] + reservation['timeout_seconds'] + cloud_request_guard.RESULT_STALE_MARGIN_S
     clock.wall = stale - 1
     assert step(runtime, cfg=cfg)['reason'] == 'patient_context_cloud_deferred:result_pending'
     assert not local_calls and len(sent) == 1 and not _dispositions(ledger) and not _scan_rows(ledger)
@@ -712,7 +717,7 @@ def test_young_missing_result_defers_and_stale_goes_local_without_adopting_a_lat
     # The answer arrives after all: it settles the reservation and is never taken up.
     status, _, raw = _answer(sent[0], reservation['model'])
     text = json.loads(raw)['content'][0]['text']
-    cloud_policy.record_result(ledger, reservation, {
+    cloud_usage_record.record_result(ledger, reservation, {
         'model': reservation['model'], 'request_fp': reservation['request_fp'],
         'usage': {'input_tokens': 10, 'output_tokens': 2}, 'http_class': 'http_200', 'request_id': None,
         'error_kind': None, 'answer_text_sha256_v1': __import__('hashlib').sha256(text.encode()).hexdigest(),
@@ -737,7 +742,7 @@ def test_takeover_keeps_waiting_for_a_missing_result_even_once_stale(runtime, re
         step(runtime, cfg=cfg)   # the child stops after its reservation and send
     row, = ledger.artifacts('cloud_usage_reserve')
     reservation = json.loads(row['meta'])
-    stale = row['created_at'] + reservation['timeout_seconds'] + cloud_policy.RESULT_STALE_MARGIN_S
+    stale = row['created_at'] + reservation['timeout_seconds'] + cloud_request_guard.RESULT_STALE_MARGIN_S
     for wall in (clock.wall, stale + 1, stale + 86400):
         clock.wall = wall
         clock.mono += refresh.CHILD_WAIT_S   # past the takeover's wait for this patient
@@ -898,7 +903,7 @@ def test_discarded_unit_finishes_locally_without_new_rows(runtime, real_cloud, m
                 if json.loads(row['meta'])['reservation_id'] == discarded]
         with ledger.db:
             ledger.db.execute('BEGIN IMMEDIATE')
-            cloud_policy.record_disposition_tx(ledger, cloud_policy._accounting_meta(row['meta']), 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, cloud_policy._accounting_meta(row['meta']), 'discarded_scope')
     else:
         # The overview reads every source and the patient's progress: its answer is stale.
         assert outcome['status'] == 'source_changed'
@@ -1139,14 +1144,14 @@ def test_failed_send_of_a_unit_with_cloud_work_goes_local_at_once(runtime, real_
 
 def _rejected_request(ledger, cfg, unit, mid, owner, prompt='another synthetic prompt'):
     """One settled paid-history row of a unit key: a request the provider rejected."""
-    selection, errors = cloud_policy.resolve_profile(cfg, route='patient_context', purpose='patient_context',
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context',
                                                     root=extract_llm.HOME)
     assert not errors
     client = anthropic_client.AnthropicClient('synthetic-key', model=selection['model'], effort=selection['effort'])
     row = cloud_policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, message_id=mid,
         unit_key=unit, owner=owner, selection=selection)(
             client.body(prompt, selection['max_tokens'] or 100, None), 30)
-    cloud_policy.record_result(ledger, row, {'model': row['model'], 'request_fp': row['request_fp'], 'usage': None,
+    cloud_usage_record.record_result(ledger, row, {'model': row['model'], 'request_fp': row['request_fp'], 'usage': None,
         'http_class': 'http_404', 'request_id': None, 'error_kind': 'contract_error'})
     return row
 
@@ -1341,7 +1346,7 @@ def test_overview_request_for_the_same_sources_is_not_cloud_work_of_a_later_over
     # sources stay the same: an earlier overview was asked under these very sources.
     signature = refresh._snapshot(ledger.db, 1, cfg, hydrate=False, source_keys=(1,))['source_sig']
     _rejected_request(ledger, cfg, 'summary', None, {'workday_id': 'synthetic', 'source_sig': signature})
-    assert cloud_policy.unit_reserved(ledger, route='patient_context', project_id=1, message_id=None,
+    assert cloud_request_guard.unit_reserved(ledger, route='patient_context', project_id=1, message_id=None,
                                       unit_key='summary', source_sig=signature)
     asked, paid = len(posts), _usage(ledger)
     monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: 'auth_error')
@@ -1571,7 +1576,7 @@ def test_request_without_a_result_under_an_earlier_binding_waits_then_is_replace
     reservation = json.loads(row['meta'])
     assert not ledger.artifacts('cloud_usage_result')
     assert reservation['owner']['source_sig'] == 'e' * 64   # the earlier, patient-wide binding
-    stale = row['created_at'] + reservation['timeout_seconds'] + cloud_policy.RESULT_STALE_MARGIN_S
+    stale = row['created_at'] + reservation['timeout_seconds'] + cloud_request_guard.RESULT_STALE_MARGIN_S
     for wall in (clock.wall, stale - 1):
         clock.wall = wall
         outcome = step(runtime, cfg=cfg)
@@ -1592,7 +1597,7 @@ def test_request_without_a_result_under_an_earlier_binding_waits_then_is_replace
     # The answer arrives after all: it settles the reservation and is never taken up.
     _, _, raw = _answer(sent[0], reservation['model'])
     text = json.loads(raw)['content'][0]['text']
-    cloud_policy.record_result(ledger, reservation, {
+    cloud_usage_record.record_result(ledger, reservation, {
         'model': reservation['model'], 'request_fp': reservation['request_fp'],
         'usage': {'input_tokens': 10, 'output_tokens': 2}, 'http_class': 'http_200', 'request_id': None,
         'error_kind': None, 'answer_text_sha256_v1': hashlib.sha256(text.encode()).hexdigest(),
@@ -1656,7 +1661,7 @@ def test_scan_input_changes_with_each_part_of_the_source_input():
     bindings = {state._cloud_scan_binding(*base)}
     for index, value in enumerate(changed):
         bindings.add(state._cloud_scan_binding(*base[:index], value, *base[index + 1:]))
-    assert len(bindings) == 5 and all(cloud_policy.valid_hash(binding) for binding in bindings)
+    assert len(bindings) == 5 and all(mcs_util.valid_hash(binding) for binding in bindings)
 
 
 def _reserved_never_sent(runtime, cfg, monkeypatch, *, latch=None, script=None):
@@ -1751,7 +1756,7 @@ def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runt
     # has while the cloud is off for this configuration.
     unrouted = state._cloud_scan_binding(meta['source_sig'], meta['contract'], None, meta['source_occurrence'])
     assert compared['owner']['source_sig'] == unrouted
-    assert cloud_policy.unit_reserved(ledger, route='patient_context', project_id=1, message_id=1,
+    assert cloud_request_guard.unit_reserved(ledger, route='patient_context', project_id=1, message_id=1,
                                       unit_key='scan:1', source_sig=unrouted, sent_only=True)
     # Synthetic loss of the stored local scan: the source is read again under the same input,
     # while the key file cannot be read for a moment.
@@ -1785,12 +1790,12 @@ def test_a_paid_history_refusal_reports_the_stop_before_it_and_how_the_request_c
     # request compared with the paid one it matched.
     assert outcome['history_stop'] == 'env_file_unreadable', outcome
     assert outcome['history_guard_match'] == 'logical_equal' and outcome['history_unit_key_cmp'] == 'same'
-    record = cloud_backlog._context_pass_observation(outcome)
+    record = cloud_backlog_codes._context_pass_observation(outcome)
     assert record['history_stop'] == 'env_file_unreadable'
     assert {key: record[key] for key in record if key.startswith('history_')} == {
         key: outcome[key] for key in outcome if key.startswith('history_')}
     assert not local_calls
-    forged = cloud_backlog._context_pass_observation({**outcome, 'history_stop': 'synthetic/raw',
+    forged = cloud_backlog_codes._context_pass_observation({**outcome, 'history_stop': 'synthetic/raw',
                                                       'history_primary_reason': 'synthetic raw'})
     assert forged['history_stop'] == 'unclassified' and forged['history_primary_reason'] == 'unknown'
 

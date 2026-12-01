@@ -1,5 +1,6 @@
 """Synthetic extract llm contracts with isolated shared fixtures."""
 import extract_llm_engine
+import extract_med_grounding
 import extract_llm_errors
 import extract_llm_provider
 import extract_llm_runner
@@ -76,7 +77,7 @@ def test_validate_rejects_blank_clinical_identifiers(section, field, value):
     ("合成薬A5mg開始しました。", "合成薬A", "start", "current"),
 ])
 def test_direct_medication_action_is_a_name_boundary(body, name, action, status):
-    assert extract_validation._med_name_spans(body, name) == [(0, len(name))]
+    assert extract_med_grounding._med_name_spans(body, name) == [(0, len(name))]
     med, = extract_validation.validate({"meds": [{"name": name, "action": action,
         "subject": "patient", "status": status, "negated": False, "evidence": body}]}, body)["meds"]
     assert med["name"] == name and med["evidence"] == body
@@ -90,7 +91,7 @@ def test_direct_medication_action_is_a_name_boundary(body, name, action, status)
     ("合成薬A中止しません。", "合成薬A"),
 ])
 def test_medication_boundary_does_not_accept_product_suffix_or_denied_action(body, name):
-    assert extract_validation._med_name_spans(body, name) == []
+    assert extract_med_grounding._med_name_spans(body, name) == []
     med, = extract_validation.validate({"meds": [{"name": name, "action": "stop", "status": "past",
         "subject": "patient", "negated": False, "evidence": body}]}, body)["meds"]
     assert med.get("unverified") is True and med["evidence"] == body
@@ -538,8 +539,8 @@ def test_rule_hints_ride_the_prompt_as_candidates(monkeypatch):
 def test_v1_vitals_ha_connector_and_pulse():
     """'脈は48' — the topic marker は sits between the label and the
     value; the pulse reading must land on hr (and never bs)."""
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "Spo2の低下はなく98％キープ。脈は48回／分です。",
         "2026-02-28T16:08:39+09:00")
     assert d["vitals"]["hr"] == 48
@@ -549,8 +550,8 @@ def test_v1_vitals_ha_connector_and_pulse():
 def test_v1_vitals_no_vein_false_positive():
     """静脈/動脈 are vessels, not pulse labels — '静脈は20G確保' must
     not surface as a heart rate."""
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "静脈は20Gで確保しました", "2026-02-28T16:08:39+09:00")
     assert (d.get("vitals") or {}).get("hr") is None
 

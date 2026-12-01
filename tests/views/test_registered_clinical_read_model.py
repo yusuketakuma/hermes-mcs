@@ -41,13 +41,13 @@ def test_equal_definition_refresh_preserves_values_but_real_change_invalidates(c
 
 
 def test_private_summary_shows_observation_provenance_without_promoting_chat_values(context_db, monkeypatch):
-    import notify_views
+    import notify_patient_summary
     db = context_db
     _clinical(db, monkeypatch)
     _metadata(db, "medication_periods", [MED])
     _metadata(db, "observation_items", [DEFINITION])
     _metadata(db, "observation_values", [VALUE], item_id=55, definition=DEFINITION)
-    text = "\n".join(notify_views._registered_clinical_lines(db.db, 1))
+    text = "\n".join(notify_patient_summary._registered_clinical_lines(db.db, 1))
     assert "チャットとは別の記録" in text and "架空観測項目: 23" in text
     assert "架空単位" in text and VALUE["observation_issued_at"] in text
     assert "1処方期間" in text and "断定しません" not in text and "※" not in text

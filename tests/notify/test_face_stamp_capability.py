@@ -3,6 +3,8 @@ capability (STAMP_DETAILS), not by transport name (synthetic fixtures only)."""
 import pytest
 
 import notify_render
+import notify_card_footer
+import notify_card_identity
 import present_discord
 import present_lineworks
 import present_slack
@@ -27,7 +29,7 @@ def test_presenter_capabilities():
 
 @pytest.mark.parametrize("cfg, kept", [(SLACK, False), (CFG, False), (LINEWORKS, True)])
 def test_thread_card_footer_drops_the_aggregate_only_with_the_capability(led, monkeypatch, cfg, kept):
-    monkeypatch.setattr(notify_render, "card_reaction_lines", lambda _r: [AGGREGATE])
+    monkeypatch.setattr(notify_card_footer, "card_reaction_lines", lambda _r: [AGGREGATE])
     _seed_thread(led, mids=(100,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), cfg)
     card = _card(led)
@@ -48,11 +50,11 @@ def test_thread_card_footer_drops_the_aggregate_only_with_the_capability(led, mo
 
 
 def test_layout7_lineworks_footer_has_no_stamp_aggregate(led, monkeypatch):
-    monkeypatch.setattr(notify_render, "card_reaction_lines", lambda _r: [AGGREGATE])
+    monkeypatch.setattr(notify_card_footer, "card_reaction_lines", lambda _r: [AGGREGATE])
     _seed_thread(led, mids=(100,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), LINEWORKS)
     card = _card(led)
-    assert card["layout"] == notify_render.QUIET_STAMP_LAYOUT
+    assert card["layout"] == notify_card_identity.QUIET_STAMP_LAYOUT
     for on in (True, False):
         cfg = {**LINEWORKS, "notify": {**LINEWORKS["notify"], "card_thread": on}}
         footer = notify_render.card_content(led.db, card, cfg=cfg)["footer"]

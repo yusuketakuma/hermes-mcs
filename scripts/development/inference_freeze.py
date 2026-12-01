@@ -84,6 +84,7 @@ def snapshot():
     b.update({f'version:{key}': _text(value) for key, value in versions.items()})
     b['hold_epoch'] = _text(m['extract_llm_source_contract'].HOLD_EPOCH)
     c = {'scan_code': state._SCAN_CODE, 'mcs_queries': loaded['mcs_queries'],
+         'extraction_predicates': loaded['extraction_predicates'],
          'contract': _text(json.dumps(state._contract(), sort_keys=True)),
          'chunk_plan_version': _text(m['clinical_chunking'].PLAN_VERSION)}
     d = {'summary_code': state._SUMMARY_CODE,

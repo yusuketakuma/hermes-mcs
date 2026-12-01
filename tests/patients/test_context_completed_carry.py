@@ -27,6 +27,8 @@ import anthropic_client
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_usage_tally
+import cloud_request_guard
 import extract_llm as worker
 import ledger as ledger_module
 import notify_spool
@@ -81,7 +83,7 @@ def _completed(runtime, cloud, monkeypatch, lane):
 
     fake_time = SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono,
                                perf_counter=lambda: clock.mono, sleep=sleep)
-    for module in (worker, cloud_inference, cloud_client, cloud_policy,
+    for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard, cloud_usage_tally,
                    anthropic_client, ledger_module, semantic_runtime, patient_context_refresh_state):
         monkeypatch.setattr(module, "time", fake_time)
     posts, answers = [], []

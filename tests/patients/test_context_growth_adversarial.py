@@ -19,6 +19,7 @@ import extract_llm
 import extract_llm_runner
 import inference_dependency_loss as dependency_loss
 import mcs_queries
+import extraction_predicates
 import mcs_requests
 import patient_context_refresh as context_refresh
 import patient_context_refresh_readiness
@@ -168,7 +169,7 @@ def test_pending_ocr_on_another_source_cannot_block_or_leak(runtime):
     assert _keys(pending_attachment) == [2]  # OCR未完の添付は source として現れない
     assert _scoped_ready(led, 1, [2], clock, cfg=cfg)
     selected = led.db.execute(
-        f"SELECT {mcs_queries.qc_source_id('m', version=extract_llm.EXTRACT_VERSION)} AS artifact_id "
+        f"SELECT {extraction_predicates.qc_source_id('m', version=extract_llm.EXTRACT_VERSION)} AS artifact_id "
         "FROM messages m WHERE m.message_id=2").fetchone()
     assert selected['artifact_id'] is not None
     assert mcs_queries.selected_artifact_proof_valid(led.db, selected['artifact_id'], material=True)

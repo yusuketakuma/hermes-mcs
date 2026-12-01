@@ -324,6 +324,7 @@ def test_old_unbound_reason_does_not_hide_unsettled_cloud_send(data):
     ledger, job, payload, cfg = data
     from datetime import datetime
     import cloud_policy
+    import cloud_usage_record
     from unittest.mock import patch
     from test_cloud_response_recovery import legacy_cloud_routes
     now = datetime(2026, 10, 29, 12, tzinfo=cloud_policy.JST).timestamp()
@@ -334,7 +335,7 @@ def test_old_unbound_reason_does_not_hide_unsettled_cloud_send(data):
                 {"model": cloud_policy.MODEL, "max_tokens": 100}, 2)
     assert not cloud_policy.eligible(cloud_cfg, "semantic_backlog", 1)
     assert "send_unverified" in _read(ledger, job, cfg)["blockers"]
-    cloud_policy.record_result(ledger, reserve, {"model": cloud_policy.MODEL,
+    cloud_usage_record.record_result(ledger, reserve, {"model": cloud_policy.MODEL,
         "request_fp": reserve["request_fp"], "usage": None, "http_class": "not_sent", "error_kind": "budget_exceeded"})
     result = _read(ledger, job, cfg)
     assert result["reason_code"] == "unknown"

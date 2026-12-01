@@ -11,6 +11,8 @@ import attachment_ocr
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_tally
 import extract_llm as worker
 import ledger as ledger_module
 import mcs_queries
@@ -25,6 +27,13 @@ from anthropic_context_testkit import CFG, cloud, price_window, runtime, _REAL_S
 import patient_context_refresh_sources as context_sources
 from test_context_summary_sources import _ocr_local
 from test_patient_context_refresh import _raw_proof, _semantic_proof, document, seed, stamp, step
+import ledger_cloud_usage_guard
+import ledger_jobs
+import ledger_outbox
+import semantic_circuit
+import semantic_jev_window
+import semantic_job_assessment
+import semantic_job_summary
 
 # These tests follow one source through scan, audit and overview in that order.
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
@@ -66,8 +75,11 @@ def real_cloud(runtime, cloud, monkeypatch):
     fake_time = SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono,
                                perf_counter=lambda: clock.mono,
                                sleep=lambda seconds: setattr(clock, 'mono', clock.mono + seconds))
-    for module in (worker, cloud_inference, cloud_client, cloud_policy, anthropic_client,
-                   ledger_module, semantic_jev, semantic_runtime, semantic_store, state):
+    for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard,
+                   cloud_usage_tally, anthropic_client,
+                   ledger_module, ledger_cloud_usage_guard, ledger_jobs, ledger_outbox,
+                   semantic_circuit, semantic_jev_window, semantic_job_assessment, semantic_job_summary,
+                   semantic_jev, semantic_runtime, semantic_store, state):
         monkeypatch.setattr(module, 'time', fake_time)
     posts = []
     # Every send must be preceded by exactly one fresh reserve. Bounded retries
@@ -227,13 +239,13 @@ def test_install_without_jev_publishes_a_cloud_context_only_on_its_receipts(runt
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_args: None)
     monkeypatch.setattr(semantic_jev, 'JevClient',
                         lambda **_kwargs: pytest.fail('an install without Jev must not construct a client'))
-    guard = cloud_policy.guard_context_origins
+    guard = cloud_request_guard.guard_context_origins
     if receipt == 'missing':
         def guard_without_receipt(ledger_, pid, origins):
             return guard(ledger_, pid, [(*binding, {**meta, 'cloud_receipts': [
                 {'artifact_id': 10 ** 9, 'witness': ref['witness']} for ref in meta['cloud_receipts']]})
                 for *binding, meta in origins])
-        monkeypatch.setattr(cloud_policy, 'guard_context_origins', guard_without_receipt)
+        monkeypatch.setattr(cloud_request_guard, 'guard_context_origins', guard_without_receipt)
     outcomes = [step(runtime, cfg=cfg, local_admit=lambda: False) for _ in range(30)]
     skipped = ledger.artifacts(state.QUALITY_SKIP)
     assert posts and not ledger.synthetic_jev_requests
@@ -281,7 +293,7 @@ def _write_past_jev_deadline(monkeypatch, tmp_path):
     conf.write_text(json.dumps({'semantic': {'until': '2000-01-01T00:00:00+09:00'}}))
     monkeypatch.setattr(mcs_util, 'CONF_PATH', str(conf))
     with pytest.raises(semantic_jev.JevError, match='budget_exceeded') as raised:
-        semantic_runtime._jev_window_check()
+        semantic_jev_window._jev_window_check()
     assert raised.value.detail == 'semantic_until_expired'
 
 

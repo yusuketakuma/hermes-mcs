@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 
 import upgrade_scope
-from ledger import JOB_REASON_CODES, LedgerReader
+from ledger import LedgerReader
+from ledger_jobs import JOB_REASON_CODES
 from ledger_audit import AuditReport, audit_db
 from mcs_queries import REPLY_GAP
 from mcs_util import (canonical, payload_hash as canonical_digest, reject_constant,
@@ -239,7 +240,7 @@ def plan(snapshot: str | Path, *, nonce: str | None = None,
                 "messages": "project_id message_id posted_at posted_at_ts content_hash "
                             "body_text sender_id sender_name sender_type parent_id body_state updated_seen",
                 "artifacts": "artifact_id content kind project_id meta created_at"}):
-            from rollup import scan_dirty_projects
+            from rollup_scan import scan_dirty_projects
             try:
                 scan = scan_dirty_projects(reader, now=binding["generated_at"])
                 if not scan.incomplete:

@@ -106,19 +106,19 @@ def test_visit_and_contact_basics_reuse_existing_categories():
 
 def test_care_staff_measuring_the_patient_keeps_the_patients_vitals():
     # review F1: ヘルパー/介護士 joined the other-person words; as the measurer they are not the subject
-    import extract
+    import rules_message
     for body, expected in (("本人に対しヘルパーが血圧120/80を測定しました。", {"sbp": 120, "dbp": 80}),
                            ("本人に対し介護士が体温36.8℃を測定しました。", {"bt": 36.8})):
-        doc = extract.extract_message(body, "2026-10-06T10:00:00+09:00")
+        doc = rules_message.extract_message(body, "2026-10-06T10:00:00+09:00")
         assert doc.get("vitals") == expected, body
 
 
 def test_cannot_rule_out_is_not_a_negation():
     # review F2: 「否定できない」 keeps the symptom; a plain 「否定」 still negates it
-    import extract
+    import rules_message
     for body, kept in (("誤嚥は否定できない。", True), ("転倒は否定できません。", True),
                        ("誤嚥は否定しきれない。", True), ("誤嚥は否定。", False)):
-        symptoms = extract.extract_message(body, "2026-10-06T10:00:00+09:00").get("symptoms")
+        symptoms = rules_message.extract_message(body, "2026-10-06T10:00:00+09:00").get("symptoms")
         assert (bool(symptoms)) is kept, (body, symptoms)
 
 
@@ -130,8 +130,8 @@ def test_cannot_rule_out_is_not_a_negation():
     ("失禁あり。", True), ("失禁なくはない。", True)])
 def test_written_negations_of_care_symptoms(body, kept):
     # review EV2: 「なく」「認められない」 negate; 「否定しない」 and a negated negation keep the symptom
-    import extract
-    assert bool(extract.extract_message(body, "2026-10-06T10:00:00+09:00").get("symptoms")) is kept, body
+    import rules_message
+    assert bool(rules_message.extract_message(body, "2026-10-06T10:00:00+09:00").get("symptoms")) is kept, body
 
 
 @pytest.mark.parametrize("body, current", [
@@ -142,5 +142,5 @@ def test_written_negations_of_care_symptoms(body, kept):
     ("昨日、体温38.5℃。本日体温36.5℃。", {"bt": 36.5})])
 def test_each_reading_takes_its_own_time_word_within_one_clause(body, current):
     # review EV5: a past and a current reading in one clause are not mixed up
-    import extract
-    assert extract.extract_message(body, "2026-10-06T10:00:00+09:00").get("vitals") == current
+    import rules_message
+    assert rules_message.extract_message(body, "2026-10-06T10:00:00+09:00").get("vitals") == current

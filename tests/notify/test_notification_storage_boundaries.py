@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 import attachment_followups
-import notify_scope
+import notify_delivery_health
 from notify_testkit import CFG, NOW, _patient, led as led
 
 
@@ -12,8 +12,8 @@ def test_notification_health_reads_preserve_borrowed_transaction_and_inputs(led)
     led.db.execute("BEGIN IMMEDIATE")
     try:
         led.db.execute("SAVEPOINT notification_read_owner")
-        health = notify_scope.health_cards(led.db, cfg)
-        pending = notify_scope.pending_breakdown(led.db, NOW)
+        health = notify_delivery_health.health_cards(led.db, cfg)
+        pending = notify_delivery_health.pending_breakdown(led.db, NOW)
         assert health["attempts_unsettled"] == 0
         assert health["layout_inventory"] == []
         assert pending == {"total": 0, "oldest_age_s": None,

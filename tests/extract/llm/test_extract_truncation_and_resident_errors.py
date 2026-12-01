@@ -264,7 +264,7 @@ def test_lane1_daytime_carry_settle_lock_keeps_the_resident(monkeypatch, capsys)
 
 
 def test_cloud_pool_sync_failure_still_runs_the_lane_once_logged(monkeypatch, capsys):
-    import cloud_backlog
+    import cloud_backlog_pool
     import run_log_install
     now = _stub_resident_loop(monkeypatch, ["--stop-after", "100"])
     syncs, passes = [], []
@@ -285,7 +285,7 @@ def test_cloud_pool_sync_failure_still_runs_the_lane_once_logged(monkeypatch, ca
 
         def close(self):
             pass
-    monkeypatch.setattr(cloud_backlog, "CloudBacklogPool", Pool)
+    monkeypatch.setattr(cloud_backlog_pool, "CloudBacklogPool", Pool)
 
     def run_pending(*args, **kwargs):
         passes.append(1)
@@ -307,7 +307,7 @@ def test_cloud_pool_sync_failure_relogs_only_after_a_full_completion(monkeypatch
     """A throttled sync that decided nothing does not clear the recorded
     failure — the streak ends, and the log may repeat, only when a sync
     completes its judgment."""
-    import cloud_backlog
+    import cloud_backlog_pool
     import run_log_install
     now = _stub_resident_loop(monkeypatch, ["--stop-after", "400"])
     pools = []
@@ -330,7 +330,7 @@ def test_cloud_pool_sync_failure_relogs_only_after_a_full_completion(monkeypatch
 
         def close(self):
             pass
-    monkeypatch.setattr(cloud_backlog, "CloudBacklogPool", Pool)
+    monkeypatch.setattr(cloud_backlog_pool, "CloudBacklogPool", Pool)
 
     def run_pending(*args, **kwargs):
         now[0] += 4

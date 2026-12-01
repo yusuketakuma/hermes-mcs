@@ -138,7 +138,7 @@ def v4_projection_version():
 
 
 def _current_ids(db):
-    from mcs_queries import current_projection_id, current_v4_id
+    from extraction_predicates import current_projection_id, current_v4_id
     return tuple(db.db.execute(
         f"SELECT {current_projection_id('m')},{current_v4_id('m')} "
         "FROM messages m WHERE message_id=1").fetchone())

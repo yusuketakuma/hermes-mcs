@@ -11,10 +11,11 @@ import ledger
 import mcs_requests
 import mcs_view
 import notify_cards
+import notify_card_maintenance
 import notify_journal
 import notify_recovery
 import notify_spool
-import notify_transport
+import notify_part_receipts
 from adapters.common.envelopes import part_attempt_id
 from notify_testkit import NOW, _latest_render, _uuid, led as led
 from slack_testkit import SLACK
@@ -61,7 +62,8 @@ def test_batch_proves_once_settles_all_and_publishes_one_exact_edit_plan(led, mo
         return issue(db, *args, **kwargs)
 
     monkeypatch.setattr(notify_journal, "scan_journals", scan_once)
-    monkeypatch.setattr(notify_cards, "issue_render", after_all_settled)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", after_all_settled)
     receipt = notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)
     assert receipt["outcome"] == "applied"
     assert scans == issues == [True]
@@ -161,7 +163,7 @@ def test_related_plans_cannot_expand_the_approval_contract(led, monkeypatch, cha
 def test_second_settlement_failure_rolls_back_the_whole_batch(led, monkeypatch, failure):
     req, *_ = batch(led, monkeypatch)
     before = recovery_state(led)
-    settle = notify_transport.settle_part_receipt
+    settle = notify_part_receipts.settle_part_receipt
     calls = []
 
     def fail_second(*args):
@@ -173,7 +175,7 @@ def test_second_settlement_failure_rolls_back_the_whole_batch(led, monkeypatch, 
             return {"applied": False}
         return result
 
-    monkeypatch.setattr(notify_transport, "settle_part_receipt", fail_second)
+    monkeypatch.setattr(notify_part_receipts, "settle_part_receipt", fail_second)
     if failure == "rejection":
         reject_preflight(led, req, monkeypatch, "part_settle_rejected")
     else:
@@ -198,7 +200,8 @@ def test_replan_missing_one_approved_attachment_rolls_back_all(led, monkeypatch)
                    (mcs_requests.canonical(spec).decode(), mcs_requests.payload_hash(spec), delivery))
         return delivery
 
-    monkeypatch.setattr(notify_cards, "issue_render", omit_target)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", omit_target)
     reject_preflight(led, req, monkeypatch, "preflight_replan_unsafe")
 
 

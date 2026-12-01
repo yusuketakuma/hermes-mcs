@@ -5,9 +5,11 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_scope
 import notify_spool
 import notify_transport
+import notify_part_receipts
 from adapters.common.spec import validate
 from adapters.slack.cards import validate as validate_slack
 from notify_testkit import CFG, NOW, _card, _dispatch, _intent, _latest_render, _seed_thread, _signal_row, _uuid, delivered_source, led
@@ -36,7 +38,7 @@ def _begin(store, render, cfg, now=LATE):
 
 
 def _part(store, render, cfg, part, remote, now=LATE):
-    result = notify_transport.apply_part_receipt(store, {
+    result = notify_part_receipts.apply_part_receipt(store, {
         **_identity(render, cfg), "op": "part_receipt", "command_id": _uuid(next(SERIAL)),
         "attempt_id": "p:" + render["delivery_id"].replace("-", "") + ":" + part,
         "part_id": part, "result": "delivered", "remote_id": remote}, cfg, now=now)
@@ -75,7 +77,7 @@ def _fallback(store, cfg):
 
 def _signal_updates(store, cfg, now):
     before = _latest_render(store)["delivery_id"]
-    notify_cards.sweep(store, cfg, now=now)
+    notify_card_maintenance.sweep(store, cfg, now=now)
     return int(_latest_render(store)["delivery_id"] != before)
 
 
@@ -86,7 +88,7 @@ def test_delivered_fallback_is_stable_and_updates_its_own_thread(led, cfg, gc):
     mid, thread = _land(led, created, cfg)
     expires = list(led.db.execute("SELECT token,expires_at FROM notification_action_tokens ORDER BY token"))
     if gc:
-        notify_cards.gc(led, cfg, now=LATE + 1)
+        notify_card_maintenance.gc(led, cfg, now=LATE + 1)
         witness = json.loads(_latest_render(led)["spec_json"])
         assert witness == {"signal_thread_route": "card", "thread_id": None}
         assert "synthetic-transition" not in json.dumps(witness)
@@ -129,7 +131,7 @@ def test_fallback_never_moves_while_attempt_or_parts_are_unsettled(led, cfg, sta
 def test_available_source_moves_fallback_once_and_lost_source_falls_back_once(led, cfg):
     created = _fallback(led, cfg)
     _land(led, created, cfg)
-    notify_cards.gc(led, cfg, now=LATE + 1)
+    notify_card_maintenance.gc(led, cfg, now=LATE + 1)
     delivered_source(led, card_id=2, cfg=cfg)
     source = _card(led, 2)
     assert _signal_updates(led, cfg, LATE + 60) == 1
@@ -138,11 +140,11 @@ def test_available_source_moves_fallback_once_and_lost_source_falls_back_once(le
     assert spec["op"] == "create" and spec["parts"]["source_thread"] is True
     assert spec["delivery"]["thread_id"] == source["thread_id"]
     _land(led, moved, cfg, now=LATE + 60)
-    notify_cards.gc(led, cfg, now=LATE + 61)
+    notify_card_maintenance.gc(led, cfg, now=LATE + 61)
     assert _signal_updates(led, cfg, LATE + 62) == 0
     with led.db:
         led.db.execute("UPDATE notification_cards SET thread_state='deleted' WHERE card_id=2")
-    notify_cards.sweep(led, cfg, now=LATE + 120)
+    notify_card_maintenance.sweep(led, cfg, now=LATE + 120)
     prior_revision = moved["render_rev"]
     moved = _latest_render(led)
     assert moved["render_rev"] == prior_revision + 1
@@ -216,16 +218,16 @@ def test_failed_source_update_still_requires_current_owned_delivery_proof(led, f
 def test_gc_route_witness_contains_no_content_and_is_not_replayed(led):
     created = _fallback(led, CFG)
     _land(led, created, CFG)
-    notify_cards.gc(led, CFG, now=LATE + 1)
+    notify_card_maintenance.gc(led, CFG, now=LATE + 1)
     witness = json.loads(_latest_render(led)["spec_json"])
     with pytest.raises(ValueError, match="bad_schema"):
         validate(witness)
     assert notify_spool.recover(led, CFG, {"errors": []})["republished"] == 0
-    assert notify_cards.gc(led, CFG, now=LATE + 2)["spec_json_cleared"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=LATE + 2)["spec_json_cleared"] == 0
     with led.db:
         led.db.execute("UPDATE notification_renders SET spec_json=? WHERE card_id=1",
                        (json.dumps({**witness, "text": "SYNTHETIC-CONTENT-CANARY"}),))
-    notify_cards.gc(led, CFG, now=LATE + 3)
+    notify_card_maintenance.gc(led, CFG, now=LATE + 3)
     assert "SYNTHETIC-CONTENT-CANARY" not in (_latest_render(led)["spec_json"] or "")
 
 

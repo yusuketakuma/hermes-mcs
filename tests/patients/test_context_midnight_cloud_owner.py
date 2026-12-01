@@ -17,6 +17,8 @@ import pytest
 
 import anthropic_client
 import cloud_policy
+import cloud_usage_tally
+import cloud_request_guard
 import cloud_client
 import extract_llm as worker
 import cloud_inference
@@ -88,7 +90,7 @@ def test_real_owner_reservation_and_response_across_midnight(runtime, cloud, mon
     fake_time = SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono,
                                 perf_counter=lambda: clock.mono,
                                 sleep=lambda seconds: setattr(clock, 'mono', clock.mono + seconds))
-    for module in (worker, cloud_policy, cloud_client, anthropic_client, ledger_module, semantic_runtime):
+    for module in (worker, cloud_policy, cloud_request_guard, cloud_usage_tally, cloud_client, anthropic_client, ledger_module, semantic_runtime):
         monkeypatch.setattr(module, 'time', fake_time)
         monkeypatch.setattr(cloud_inference, 'time', module.time)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
@@ -132,7 +134,7 @@ def test_real_owner_reservation_and_response_across_midnight(runtime, cloud, mon
         assert saved['usage'] is None and saved['error_kind'] == 'pricing_unverified'
         assert saved['cost_usd'] == json.loads(reserves[0]['meta'])['max_cost_usd']
         assert cloud_policy.global_block_reason(led) == 'pricing_unverified'
-        accounting = cloud_policy.usage_report(led, now=stamp(start))
+        accounting = cloud_usage_tally.usage_report(led, now=stamp(start))
         assert accounting['unresolved_requests'] == 1
         assert accounting['max_reserved_cost_usd'] == saved['cost_usd']
         # Even after the persisted retry delay, the terminal pricing guard
@@ -147,4 +149,4 @@ def test_real_owner_reservation_and_response_across_midnight(runtime, cloud, mon
     else:
         assert result['status'] == 'progressed' and document(led)
         assert saved['usage']['input_tokens'] == 10 and saved['usage']['output_tokens'] == 2
-        assert cloud_policy.usage_report(led)['daily_requests'] == 0
+        assert cloud_usage_tally.usage_report(led)['daily_requests'] == 0

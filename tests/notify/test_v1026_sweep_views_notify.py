@@ -3,7 +3,8 @@ import re
 from datetime import datetime
 
 import notify_digest
-import notify_views
+import notify_drug_views
+import notify_task_views
 import patient_context_view as pcv
 from mcs_contract import project_url
 from notify_testkit import NOW as CARD_NOW, _delivered_card, led, pinned_clock  # noqa: F401
@@ -26,7 +27,7 @@ def test_unacked_head_ignores_archived_rooms_whose_stamps_are_never_fetched(led)
     _delivered_card(led)
     led.db.execute("UPDATE patients SET is_archived=1")
     led.db.commit()
-    view = notify_views.unacked_view(led.db, "discord", now=CARD_NOW)
+    view = notify_task_views.unacked_view(led.db, "discord", now=CARD_NOW)
     assert view["items"] and "MCSで本人反応: 未取得あり" not in view["head"]
 
 
@@ -37,9 +38,9 @@ def test_meds_head_does_not_say_unavailable_while_items_show_candidates(led, mon
                    "body_state) VALUES(100,1,'2026-10-01T09:00:00+09:00','薬剤師','本文','h','full')")
     ref = {"status": "ambiguous", "cands": [{}, {}], "dict_id": "fictional", "dict_sha256": "0" * 64}
     monkeypatch.setattr(structured_view, "medication_entries", lambda db, mid, **kwargs: ([("合成薬", ref)], []))
-    view = notify_views.meds_view(led.db, 1, 100)
+    view = notify_drug_views.meds_view(led.db, 1, 100)
     assert "辞書の候補はすべて未確認です" in view["head"]
-    assert not set(notify_views._DICTIONARY_STATE.values()) & set(view["head"])
+    assert not set(notify_drug_views._DICTIONARY_STATE.values()) & set(view["head"])
 
 
 def test_context_title_names_the_project_when_the_patient_has_no_name(ctx):

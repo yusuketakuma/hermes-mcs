@@ -1,7 +1,7 @@
 """Synthetic role boundaries stay distinguishable through extraction and private views."""
 import pytest
 
-import extract
+import rules_message
 import notify_views
 import patient_context_view as views
 from extract_testkit import _message
@@ -20,7 +20,7 @@ def _store(db, bodies, profession):
         posted = f"2026-10-{mid:02d}T09:00:00+09:00"
         db.save_messages([_message(mid, body, posted_at=posted, profession=profession)])
         saved = db.db.execute("SELECT body_text FROM messages WHERE message_id=?", (mid,)).fetchone()[0]
-        _artifact(db, "extract_v1", mid, extract.extract_message(saved, posted), {"hash": _hash_of(db, mid)})
+        _artifact(db, "extract_v1", mid, rules_message.extract_message(saved, posted), {"hash": _hash_of(db, mid)})
     return views.evidence(db.db, 1, cfg={})
 
 

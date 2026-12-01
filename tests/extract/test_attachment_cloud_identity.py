@@ -11,6 +11,8 @@ import attachment_extraction
 import attachment_inference as worker
 import attachment_ocr
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_record
 import local_llm
 from anthropic_client import AnthropicClient
 from mcs_util import payload_hash
@@ -77,7 +79,7 @@ def test_legacy_success_cannot_be_recovered_without_current_scope_and_original_p
         reserve = ledger.artifacts('cloud_usage_reserve')[0]
         with ledger.db:
             ledger.db.execute('BEGIN IMMEDIATE')
-            cloud_policy.record_disposition_tx(ledger, json.loads(reserve['meta']), 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, json.loads(reserve['meta']), 'discarded_scope')
     generation[0] = 'b' * 64
     assert run(ledger, cfg, 'local')['done'] == 1
     report = run(ledger, cfg, 'cloud')
@@ -112,7 +114,7 @@ def test_same_source_unknown_cannot_be_resent_after_generation_change(page_store
     previous = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
     candidate = {**previous, 'model': 'gpt-6.1-sol'}
     with pytest.raises(cloud_policy.AnthropicError) as error:
-        cloud_policy._guard_repeated_request(ledger, candidate, current_body=sends[0])
+        cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=sends[0])
     assert error.value.detail == 'cloud_unit_unresolved'
 
 
@@ -172,7 +174,7 @@ def test_a_different_source_key_without_its_local_proof_cannot_bypass_send_guard
     candidate = {**previous, 'unit_key': f'attachment_ocr:{artifact_id}:2:cloud',
                  'owner': {**previous['owner'], 'source_key': f'attachment_ocr:{artifact_id}:2'}}
     with pytest.raises(cloud_policy.AnthropicError) as error:
-        cloud_policy._guard_repeated_request(ledger, candidate, current_body=cloud_calls[0])
+        cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=cloud_calls[0])
     assert error.value.detail == 'cloud_unit_unresolved'
 
 

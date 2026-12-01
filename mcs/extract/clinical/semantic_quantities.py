@@ -129,14 +129,14 @@ def extract_quantities(text: object) -> list[dict]:
     if not isinstance(text, str) or not text:
         return []
     # clinical_values imports the number normalizer from this module.
-    import clinical_values
+    import clinical_dates
 
     # NFKC makes full-width digits and multiplication signs comparable while
     # leaving the original evidence quote untouched in the caller's record.
     value = unicodedata.normalize("NFKC", text)
     found: list[tuple[int, int, dict]] = []
-    calendar_spans = [match.span() for match in clinical_values._DATE.finditer(value)
-                      if clinical_values.written_day(match[0]) is not None
+    calendar_spans = [match.span() for match in clinical_dates._DATE.finditer(value)
+                      if clinical_dates.written_day(match[0]) is not None
                       and (match[0].endswith("日") or not re.match(r"[A-Za-zμµ%回]", value[match.end():]))]
 
     # Separators prevent whitespace matchers from joining tokens across a date.

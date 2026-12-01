@@ -9,7 +9,7 @@ import time
 import pytest
 
 import ledger
-import ledger_schema
+import ledger_cloud_usage_guard
 import semantic
 import semantic_drain as drain
 import semantic_intake_hold as hold
@@ -306,12 +306,11 @@ def test_live_and_quiet_holds_preserve_per_target_rights(store, live_first):
 
 
 def test_installed_accounting_guard_triggers_do_not_block_release(store):
-    import ledger_schema
-    triggers = {name for name, ddl in ledger_schema._CLOUD_USAGE_DDL.items() if ddl.startswith('CREATE TRIGGER ')}
+    triggers = {name for name, ddl in ledger_cloud_usage_guard._CLOUD_USAGE_DDL.items() if ddl.startswith('CREATE TRIGGER ')}
     installed = {row[0] for row in store.db.execute("SELECT name FROM main.sqlite_schema WHERE type='trigger' "
                                                      "AND tbl_name='artifacts'")}
     assert triggers and triggers <= installed
-    assert ledger_schema.cloud_usage_guard_state(store.db) is not None
+    assert ledger_cloud_usage_guard.cloud_usage_guard_state(store.db) is not None
     hold._release_schema(store.db)
 
 
@@ -412,15 +411,15 @@ def test_release_with_negative_accounting_id_keeps_cloud_guard_isolated(store):
     with store.db:
         store.db.executemany("INSERT INTO artifacts(artifact_id,kind,meta) VALUES(?,?,?)",
                              [(-index, kind, json.dumps({'reservation_id': 'synthetic'}))
-                              for index, kind in enumerate(ledger_schema.CLOUD_USAGE_KINDS, 1)])
+                              for index, kind in enumerate(ledger_cloud_usage_guard.CLOUD_USAGE_KINDS, 1)])
 
     def accounting_rows():
         return [tuple(row) for row in store.db.execute(
             'SELECT * FROM artifacts WHERE kind IN (?,?,?) ORDER BY artifact_id',
-            ledger_schema.CLOUD_USAGE_KINDS)]
+            ledger_cloud_usage_guard.CLOUD_USAGE_KINDS)]
 
     rows = accounting_rows()
-    assert len(rows) == len(ledger_schema.CLOUD_USAGE_KINDS) == 3
+    assert len(rows) == len(ledger_cloud_usage_guard.CLOUD_USAGE_KINDS) == 3
     before_prepare = _state(store)
     before = tuple(store.db.execute('SELECT * FROM main.cloud_usage_guard').fetchone())
     plan = hold.prepare_release(store, 1, 1)

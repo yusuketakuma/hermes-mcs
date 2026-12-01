@@ -422,11 +422,11 @@ def validate_care_detail_fact(detail):
     """Structure-check the optional ``care_detail`` carried by a fact.
 
     Quote binding and axis normalization stay with
-    ``clinical_events.verify_care_detail`` at projection time; this only
+    ``clinical_care_detail.verify_care_detail`` at projection time; this only
     enforces the stored contract so a malformed detail cannot ride the
     canonical chain.
     """
-    from clinical_events import CARE_DETAIL_TYPES
+    from clinical_care_detail import CARE_DETAIL_TYPES
     if not isinstance(detail, dict) \
             or set(detail) - {"event_type", "workflow_status",
                               "date_text", "service_actor"}:

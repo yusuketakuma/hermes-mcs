@@ -15,6 +15,7 @@ import pytest
 
 import anthropic_client
 import cloud_policy
+import cloud_usage_record
 import cloud_inference
 import cloud_client
 import inference_dependency_loss as loss
@@ -353,7 +354,7 @@ def test_two_losses_in_same_thread_are_captured_before_projection_dedup(store):
     ('2026-09-20T09:00:00', False), ('not-a-time', False),
 ])
 def test_karte_time_anchor_requires_original_aware_timestamp(store, updated, known):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     with store.db:
         store.db.execute('UPDATE patients SET karte_id=17 WHERE project_id=1')
     store.karte_summary_store(1, 17, {'comment': '完全合成の原記録です。', 'updated_at': updated})
@@ -365,7 +366,7 @@ def test_karte_time_anchor_requires_original_aware_timestamp(store, updated, kno
 
 
 def test_karte_current_stop_to_empty_has_own_durable_source_identity(store):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     save(store, 1, '本人は本日、合成薬Aを服用しています。')
     _, original = publish(store, 1)
     with store.db:
@@ -435,7 +436,7 @@ def test_same_html_changed_parser_text_is_a_real_bound_source_change(store, monk
 
 
 def test_retained_karte_unanalysed_gap_can_be_resolved_only_by_exact_audited_source(store):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     with store.db:
         store.db.execute('UPDATE patients SET karte_id=17 WHERE project_id=1')
     store.karte_summary_store(1, 17, {'comment': '完全合成の原記録です。', 'updated_at': '2026-09-20T09:00:00+09:00'})
@@ -524,7 +525,7 @@ def test_binding_accepts_full_positive_sqlite_karte_id_range_and_rejects_overflo
 
 
 def test_worker_rule_hint_carries_prepared_binding_across_revisions_without_false_gap(store, monkeypatch):
-    import extract
+    import rules_message
     import extract_llm as llm
     monkeypatch.setattr(llm, '_writer_current', lambda **kw: True)
     monkeypatch.setattr(extract_llm_carry, '_writer_current', llm._writer_current)
@@ -543,7 +544,7 @@ def test_worker_rule_hint_carries_prepared_binding_across_revisions_without_fals
     assert llm._claim(store, prepared) is not None
     prepared['_input_context'] = llm._thread_context(store.db, prepared)
     prepared['_input_context_budget'] = llm._CTX_TOTAL_MAX
-    llm._ensure_v1(store, prepared, extract.extract_message(prepared['body_text'], prepared['posted_at']))
+    llm._ensure_v1(store, prepared, rules_message.extract_message(prepared['body_text'], prepared['posted_at']))
     metadata = json.loads(store.db.execute("SELECT meta FROM artifacts WHERE kind='extract_v1' "
         'AND message_id=1 ORDER BY artifact_id DESC LIMIT 1').fetchone()[0])
     assert metadata['source_binding'] == prepared['_source_binding']
@@ -663,7 +664,7 @@ def _context_receipt(store, source, repair_input_key, unit_key):
             {'model': cloud_policy.MODEL, 'max_tokens': 100,
              'system': cloud_client.SYSTEM,
              'messages': [{'role': 'user', 'content': 'synthetic unit ' + unit_key}]}, 2)
-    cloud_policy.record_result(store, reservation, {'model': cloud_policy.MODEL, 'request_fp': reservation['request_fp'],
+    cloud_usage_record.record_result(store, reservation, {'model': cloud_policy.MODEL, 'request_fp': reservation['request_fp'],
         'usage': {'input_tokens': 10, 'output_tokens': 2}, 'http_class': 'http_200',
         'request_id': 'synthetic_receipt', 'error_kind': None})
     artifact_id = store.db.execute("SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
@@ -789,7 +790,7 @@ def test_adopted_context_needs_its_original_receipt_for_capture_and_correction(s
             store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.request_fp',?) WHERE artifact_id=?",
                              ('0' * 64, result_id))
         elif damage == 'disposition':
-            cloud_policy.record_disposition_tx(store, fixture['receipt'], 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(store, fixture['receipt'], 'discarded_scope')
         else:
             store.db.execute("INSERT OR IGNORE INTO patients(project_id,patient_name) VALUES(2,'synthetic-2')")
             store.db.execute('UPDATE artifacts SET project_id=2,message_id=NULL WHERE artifact_id=?', (result_id,))
@@ -1040,7 +1041,7 @@ def test_new_original_rows_rejects_duplicate_metadata_without_legacy_fallback(st
 @pytest.mark.parametrize('kind', ['chat_revision2', 'chat_aba', 'karte'])
 def test_current_raw_binding_supports_adopted_context_but_stale_binding_is_a_gap(store, kind):
     if kind == 'karte':
-        from mcs_queries import karte_source_record
+        from karte_summary_queries import karte_source_record
         with store.db:
             store.db.execute('UPDATE patients SET karte_id=17 WHERE project_id=1')
         store.karte_summary_store(1, 17, {'comment': '本人は本日、合成薬Aを中止しました。',
@@ -1295,7 +1296,7 @@ def test_cloud_candidate_capture_requires_genuine_source_qa_evidence(store, kind
 
 
 def test_unverified_karte_snapshot_cannot_clear_retained_audit_gap(store):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     store.karte_summary_store(1, 17, {'comment':'完全合成の住環境記録です。',
                                      'updated_at':'2026-09-20T09:00:00+09:00'})
     raw = store.db.execute("SELECT * FROM artifacts WHERE kind='karte_summary' ORDER BY artifact_id DESC LIMIT 1").fetchone()

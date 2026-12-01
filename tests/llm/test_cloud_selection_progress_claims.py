@@ -21,6 +21,9 @@ import time
 from types import SimpleNamespace
 import pytest
 import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
+import cloud_usage_tally
 import extract_llm
 import cloud_inference
 import mcs_util
@@ -397,7 +400,7 @@ def test_claim_refill_preserves_live_send_and_unresolved_charge_guards(cloud_can
     led, cfg, *_ = cloud_candidates
     prior = [dict(row) for row in led.artifacts(extract_llm.KIND)]
     monkeypatch.setattr(cloud_policy, "block_reason", _REAL_BLOCK)
-    monkeypatch.setattr(cloud_policy, "record_result", _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, "record_result", _REAL_RESULT)
     monkeypatch.setattr(extract_llm.anthropic_client, "AnthropicClient", AnthropicClient)
     sent, unresolved, changed = [], [], []
     probe_failures, cas_releases, claim_rows = [], [], {}
@@ -514,7 +517,7 @@ def test_claim_refill_preserves_live_send_and_unresolved_charge_guards(cloud_can
             assert json.loads(current["meta"]) == {**json.loads(row["meta"]), "invalidated": True}
         prior = [row for row in prior if row["message_id"] != changed[0]]
     _assert_legacy_retained(led, prior)
-    usage = cloud_policy.usage_report(led)
+    usage = cloud_usage_tally.usage_report(led)
     assert not usage["pricing_unverified"]
     assert usage["unresolved_requests"] == len(unresolved) == int(change == "unknown_paid")
     if unresolved:
@@ -614,13 +617,13 @@ def test_prepare_refusal_reports_fixed_reason_without_private_error(cloud_candid
         monkeypatch.setattr(extract_llm, "_cloud_mode", lambda *a: "off")
         monkeypatch.setattr(extract_llm_prepare, '_cloud_mode', extract_llm._cloud_mode)
     elif cause == "profile":
-        original_profile = cloud_policy.resolve_profile
+        original_profile = cloud_profile_contract.resolve_profile
         calls = []
         def changed_profile(*a, **kw):
             calls.append(True)
             # Admit first, then fail while freezing the prepared job's profile.
             return original_profile(*a, **kw) if len(calls) == 1 else (None, ["private-detail"])
-        monkeypatch.setattr(cloud_policy, "resolve_profile", changed_profile)
+        monkeypatch.setattr(cloud_profile_contract, "resolve_profile", changed_profile)
     elif cause == "medication":
         monkeypatch.setattr(extract_llm, "_medication_reference_current", lambda *a, **kw: False)
         monkeypatch.setattr(extract_llm_context, '_medication_reference_current', extract_llm._medication_reference_current)

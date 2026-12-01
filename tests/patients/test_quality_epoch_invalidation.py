@@ -3,6 +3,8 @@ import semantic_drain_accounting
 import semantic_due_selection
 import semantic_fact_stages
 import semantic_job_processor
+import semantic_job_assessment
+import semantic_job_summary
 import semantic_reprocess
 import semantic_scheduler_state
 
@@ -39,7 +41,8 @@ def test_negative_quality_reopens_completed_bookmark(runtime, cloud, monkeypatch
     monkeypatch.setattr(semantic_drain_accounting, 'time', drain.time)
     monkeypatch.setattr(semantic_due_selection, 'time', drain.time)
     monkeypatch.setattr(semantic_fact_stages, 'time', drain.time)
-    monkeypatch.setattr(semantic_job_processor, 'time', drain.time)
+    for _module in (semantic_job_processor, semantic_job_assessment, semantic_job_summary):
+        monkeypatch.setattr(_module, 'time', drain.time)
     monkeypatch.setattr(semantic_reprocess, 'time', drain.time)
     monkeypatch.setattr(semantic_scheduler_state, 'time', drain.time)
     monkeypatch.setattr(rollup_builder, "time", patient_context_refresh_state.time)

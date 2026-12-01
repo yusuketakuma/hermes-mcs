@@ -7,6 +7,7 @@ import errno
 
 import ledger
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_cmds
 import pytest
@@ -50,11 +51,11 @@ def test_revoke_after_thread_part_stops_same_pass_bodies(tmp_path, monkeypatch, 
                             raise OSError(errno.ENOSPC, "synthetic disk full")
                         monkeypatch.setattr(notify_spool, "publish_specs", full)
                         with pytest.raises(OSError):
-                            notify_cards.sweep(led, CONFIG, now=NOW + 1)
+                            notify_card_maintenance.sweep(led, CONFIG, now=NOW + 1)
                         monkeypatch.undo()
                         monkeypatch.setattr(notify_cards.time, "time", lambda: NOW)
                     else:
-                        notify_cards.sweep(led, CONFIG, now=NOW + 1)
+                        notify_card_maintenance.sweep(led, CONFIG, now=NOW + 1)
                 at_cancel.append(len(w.client.calls))
             return result
 
