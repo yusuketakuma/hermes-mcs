@@ -2,7 +2,7 @@
   "category": "changed",
   "title": "肥大化したモジュールを責務ごとに整理",
   "summary": "利用者から見える動作は変わりません。v1.2.0 以降に継ぎ足しで大きくなったモジュールを、役割ごとの小さなモジュールへ分けました。ローカルチャットのエラー応答は、JSON の書式（空白の有無）だけが揃います。",
-  "upgrade": "常駐のローカルチャット（ai.mcs.local-chat）を使っていて、更新後も更新前のプロセスが動いている場合は、導入したユーザーで `launchctl kickstart -k gui/$(id -u)/ai.mcs.local-chat` を実行してください。それ以外は追加操作不要です。",
+  "upgrade": "常駐のローカルチャット（ai.mcs.local-chat）を使っている場合は、更新後に導入したユーザーで `launchctl kickstart -k gui/$(id -u)/ai.mcs.local-chat` を実行し、ブラウザの画面を再読み込みしてください。自動更新はこのサービスを再起動しないため、実行しないと画面が患者一覧を読み込めません。`semantic.fact_source=canonical` を承認済みの環境では、更新前の評価証拠と承認が新しい候補に一致しなくなります。更新後の候補で再評価し、`mcs setup fact-source` で人の承認を取り直してください。上記に該当しない場合は追加操作不要です。",
   "details": [
     "ローカルチャットの HTTP 処理を、通信・認証・振り分け（mcs_local_chat）と、在宅記録 API・依頼操作・スタンプ操作の各モジュールに分けました。",
     "状態監視（CSDC）の操作CLI・診断・在庫・テレメトリ・初期設定の取り込みを mcs/ops/sdc/ へ移しました。launchd などがパスで起動するファイルは元の場所のままです。使われていなかった診断スクリプト scripts/diagnostics/notify_remote_verify.py を削除しました。",

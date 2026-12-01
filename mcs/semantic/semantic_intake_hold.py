@@ -17,6 +17,8 @@ from semantic_intake_unstored import (
 # import these names from here on first use.
 from semantic_intake_unstored import (  # noqa: E402,F401
     UNSTORED_EPOCH_KIND, UNSTORED_ROOT_KIND, has_unstored, record_unstored, report_write_failure)
+_unstored_unique_index = unstored_unique_index
+_rowid_primary_key = rowid_primary_key
 
 HOLD_KIND = 'semantic_intake_hold_v1'
 RELEASED_KIND = 'semantic_intake_released_v1'
