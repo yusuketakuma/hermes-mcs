@@ -5,7 +5,8 @@
   "upgrade": "追加操作は不要です。Hermes モードは gateway の再起動後に反映されます。semantic.daily_request_budget の値と意味は変わりません。",
   "details": [
     "上限の判定は semantic_policy.patient_context_jev_cap に1つにまとめ、送る前の判定、Jev の予約、見送った確認の再確認、確認を見送った概況・資料の再確認の要否で同じ値を使う。",
-    "概況の品質確認が上限で見送られた場合の理由は daily_budget になる（資料の品質確認は従来どおり backlog_reserved）。"
+    "概況の品質確認が上限で見送られた場合の理由は daily_budget になる（資料の品質確認は従来どおり backlog_reserved）。",
+    "確認を見送った概況と資料の再確認は、それぞれ自分の分で判定する。概況の分だけが残っている間は、資料の再確認を選び直さない。"
   ],
   "refs": [
     "mcs/semantic/semantic_policy.py",

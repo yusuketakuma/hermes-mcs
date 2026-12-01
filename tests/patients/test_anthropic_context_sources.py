@@ -759,6 +759,31 @@ def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, 
     assert len(sent) == asked + 1 and scan()['_quality_held']
 
 
+def test_skipped_checks_are_retried_each_within_its_own_share_of_the_day(runtime, cloud, monkeypatch):
+    import semantic_policy
+    import semantic_store
+    led, clock, _ = runtime
+    budget = semantic_policy.runtime_config(CFG)[0]['daily_request_budget']
+    source_cap = semantic_policy.patient_context_jev_cap(budget, 'source')
+    used = [budget]
+    monkeypatch.setattr(semantic_store, 'jev_usage_today', lambda ledger: used[0])
+    seed(led, body='見出しのない完全合成の居住記録。')
+    drain(runtime)
+    snapshot, _, _ = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    scans = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+    assert scans and all(scan.get('_audit_skipped') for scan in scans.values())
+    _, meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
+    assert meta.get('quality_audit_status') == 'SKIPPED'
+    clock.wall += 120
+    # Only the overview's share is left: its check is due again, the sources' checks are not.
+    used[0] = source_cap
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG, now=clock.wall)
+    assert pending['A'] and not pending['C']
+    used[0] = 0
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG, now=clock.wall)
+    assert pending['C']
+
+
 def test_source_question_reuses_original_receipts_when_an_unrelated_fact_is_added(runtime, cloud):
     import semantic_policy
     led, clock, _ = runtime
