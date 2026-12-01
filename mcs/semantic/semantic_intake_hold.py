@@ -13,6 +13,10 @@ from inference_version import CURRENT_VERSION, LEGACY_VERSION, read_version
 from mcs_util import canonical, strict_json, valid_hash
 from semantic_intake_unstored import (
     UNSTORED_KIND, has_unstored_root, rowid_primary_key, unstored_epoch, unstored_project_epoch, unstored_unique_index)
+# Compatibility for one release: a process started before the update may
+# import these names from here on first use.
+from semantic_intake_unstored import (  # noqa: E402,F401
+    UNSTORED_EPOCH_KIND, UNSTORED_ROOT_KIND, has_unstored, record_unstored, report_write_failure)
 
 HOLD_KIND = 'semantic_intake_hold_v1'
 RELEASED_KIND = 'semantic_intake_released_v1'
