@@ -1191,6 +1191,7 @@ def _process_job_inner(ledger, scfg, job, jev_client, llm_fn, deadline,
             # member-bound hold in the reserved repair path: this target
             # waits without consuming audit state — later targets still run
             _why(diagnostics, held_error.stage)
+            held_member_targets[mid] = held_error.stage
             incomplete = resource_wait = True
             continue
         if empty_repair and status == "PENDING":
