@@ -13,6 +13,7 @@ import pytest
 import local_backup
 import maintenance
 import run_check
+from run_check_stage_testkit import _patch_run_check
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ingest_testkit import _ledger, _message
 
@@ -258,7 +259,7 @@ def test_snapshot_failure_leaves_health_time_and_preserves_prior_publication(
         health_path.write_text(json.dumps({"at": 100, "unread_at": 100,
                                           "semantic_jobs": {"pending": 999}}))
         monkeypatch.setattr(health_report, "HEALTH_FILE", str(health_path))
-        monkeypatch.setattr(run_check, "DB", source)
+        _patch_run_check(monkeypatch, "DB", source)
         monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", 540.0)
         monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
         monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)

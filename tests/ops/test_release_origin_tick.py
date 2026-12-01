@@ -1,6 +1,6 @@
 """Released DDL/runtime classes reach the real tick and snapshot view offline."""
 import extract_llm_runner
-import collection_stages
+import command_drain
 from contextlib import closing
 import json
 import sys
@@ -8,7 +8,6 @@ import sys
 import pytest
 
 import extract_llm
-import job_ops
 import ledger
 import local_backup
 import maintenance
@@ -16,6 +15,7 @@ import mcs_adapter
 import mcs_view
 import notify_flush
 import run_check
+from run_check_stage_testkit import _patch_run_check
 import run_log
 import health_report
 from test_supported_schema_upgrade import (
@@ -96,9 +96,7 @@ def test_origin_migration_tick_extract_snapshot_view(tmp_path, monkeypatch, caps
         "LOCKFILE": data / "run.lock", "CONF_PATH": config,
         "CACHE": root / "absent-token.json",
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(health_report, "HEALTH_FILE", str(root / health_report.HEALTH_REL))
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(data / "backups"))
     monkeypatch.setattr(local_backup, "HOME", str(root))
@@ -108,8 +106,8 @@ def test_origin_migration_tick_extract_snapshot_view(tmp_path, monkeypatch, caps
         "LOGFILE": data / "run.log",
     }.items():
         monkeypatch.setattr(maintenance, name, str(value))
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, "drain_commands", lambda db, result:
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, "drain_commands", lambda db, result:
                         drain(db, result, str(data / "cmd")))
     monkeypatch.setattr(run_check, "MCSAdapter", Adapter)
     monkeypatch.setattr(extract_llm, "llm_extract", lambda body, **_: None)

@@ -4,10 +4,16 @@
 Responsibility split:
 - this file      : args, flock, deadline, stage ORDER, run status,
                    outermost exception boundary
-- collection_stages.py : bounded collection, cursor/ack state, session replay
+- collection_stages.py : bounded collection, cursor/ack state
+- session_recovery.py  : in-run relogin + stage replay, run alerts, outage
+- run_stage_budget.py  : stage timing/deferral and open-transaction checks
+- run_derive.py        : derived-data stage inside the work deadline
+- run_snapshot_gate.py : run-lock release/reacquire around snapshot checks
+- run_command_modes.py : consent-only and commands-only entry modes
+- command_drain.py     : data/cmd request ingest
 - mcs_adapter.py : API/CDP/auth/download (the only network surface)
 - ledger.py      : schema, migrations, writes, outbox, jobs table
-- job_ops.py     : cmd ingest, fetch_jobs drains, discovery, trickle
+- job_ops.py     : fetch_jobs drains, discovery, trickle
                    deep-import seeding, thread merge
 - local_backup.py: daily verified backups of the ledger and home-care records
 - maintenance.py : log rotation, pruning, snapshot publish, DB upkeep
@@ -38,12 +44,10 @@ import json
 import math
 import os
 import sqlite3
-from pathlib import Path
-from types import SimpleNamespace
 import sys
 import time
 from datetime import datetime, timezone
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 
 # flat-import bootstrap: put mcs/ root on sys.path, then _mcs_path
 # registers every subdir holding .py files, at any depth, as an import root
@@ -59,7 +63,6 @@ try:
     _CODE_STAMP = writer_lock.code_stamp_checked()
 except OSError:
     _CODE_STAMP = None
-import extract_validation
 import semantic_drain
 import semantic_policy
 from mcs_adapter import MCSAdapter
@@ -75,14 +78,19 @@ import local_backup
 import maintenance
 import notify_flush
 import run_interrupt
+import command_drain
+import run_command_modes
+import run_derive
+import run_snapshot_gate
+import session_recovery
+from run_stage_budget import (
+    RUN_DEADLINE_S, TickTransactionOpen, _require_closed_transaction, _run_stage)
 
 # canonical run-lock path lives in writer_lock; the local alias keeps the
 # module attribute names (monkeypatch surface for tests) unchanged
 LOCKFILE = RUN_LOCK
-RUN_DEADLINE_S = 480          # whole-run cap; per-request timeouts are not enough
 RUN_BUSY_TIMEOUT_MS = 120_000  # heartbeat writes wait out the worker lock lottery
 ARRIVAL_NOTIFY_BUDGET_S = 60  # leave time for collection even when a text sender is slow
-REALTIME_CARRY_S = 86400      # notified arrivals stay on the realtime slot this long
 # the armed watchdog's exit time (monotonic); backup and DB upkeep start
 # only when they fit before it, less this margin for the tail stages
 _WATCHDOG_EXIT_AT: float | None = None
@@ -119,14 +127,14 @@ def _write_health(ledger, result: dict, status: str,
             # the watcher is the alert path for everything else, so only the
             # producer's own outbox can say that it stopped
             with suppress(Exception):
-                collection_stages.queue_run_alert(
+                session_recovery.queue_run_alert(
                     ledger, "health_watch_stalled", run_id, health["health_watch"]["state"])
     except Exception as e:
         result["errors"].append(
             f"health_write_failed: {type(e).__name__}")
         if not ledger.db.in_transaction:
             with suppress(Exception):
-                collection_stages.queue_run_alert(
+                session_recovery.queue_run_alert(
                     ledger, "health_write_failed", run_id, type(e).__name__)
 LOCK_WAIT_S = 150
 
@@ -148,17 +156,6 @@ def _entry_update_pending() -> bool:
     return True
 
 
-def _crash_site(e: BaseException) -> str:
-    """Type and file:line of the innermost frame — never the message,
-    which can embed paths or user data; basename only (no home dir)."""
-    tb = e.__traceback__
-    while tb is not None and tb.tb_next is not None:
-        tb = tb.tb_next
-    where = (f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
-             if tb is not None else "unknown")
-    return f"{type(e).__name__}@{where}"
-
-
 def _code_changed(result: dict) -> bool:
     """True once the mcs/ tree changed under this tick; records 'code_changed' once.
 
@@ -170,8 +167,6 @@ def _code_changed(result: dict) -> bool:
         return False
     result["errors"].append("code_changed")
     return True
-
-
 
 
 # ---------- metadata orchestration ----------
@@ -189,16 +184,6 @@ def _run_metadata_shadow(adapter, ledger, result, deadline, cfg, *, manual=False
     collection_stages.stage_metadata_shadow(adapter, ledger, result, deadline,
                           publish=cfg.get("metadata_refresh_publish") is True,
                           actors=cfg.get("metadata_actors") is True, cfg=cfg)
-
-class TickTransactionOpen(RuntimeError):
-    """A tick stage left a transaction open that later stages must not commit."""
-
-
-def _require_closed_transaction(ledger, result):
-    if ledger.db.in_transaction:
-        if "tick: transaction_open" not in result["errors"]:
-            result["errors"].append("tick: transaction_open")
-        raise TickTransactionOpen("tick_transaction_open")
 
 
 def _report_open_transaction(ledger, result):
@@ -221,448 +206,7 @@ def _report_open_transaction(ledger, result):
     return True
 
 
-def _snapshot_work_deadline(ledger, deadline: float) -> float:
-    """Latest monotonic time optional work may run until: the run deadline
-    minus the source-size snapshot verification budget and the fixed tail."""
-    import snapshots
-    source_db = ledger.db.execute("PRAGMA database_list").fetchone()[2]
-    return snapshots.snapshot_work_deadline(deadline, source_db)
-
-
-def _optional_work_deadline(ledger, result, deadline: float) -> float:
-    """Work deadline for derive and realtime semantic. Once per run, when
-    the finish publish will be held by SNAPSHOT_MIN_INTERVAL_S anyway, the
-    verify reserve goes to this work and the finish keeps no publish
-    (``snapshot_reserve`` = 'released'); otherwise it stays 'kept'."""
-    import snapshots
-    work_deadline = _snapshot_work_deadline(ledger, deadline)
-    if "snapshot_reserve" not in result:
-        # the finish publish runs about when this run's deadline falls
-        finish_at = time.time() + max(0.0, deadline - time.monotonic())
-        source_db = ledger.db.execute("PRAGMA database_list").fetchone()[2]
-        released = maintenance.snapshot_publish_deferrable(
-            source_db, now=finish_at, deadline=min(work_deadline, time.monotonic() + 10))
-        result["snapshot_reserve"] = "released" if released else "kept"
-    if result["snapshot_reserve"] == "released":
-        return deadline - snapshots.SNAPSHOT_WORK_TAIL_S
-    return work_deadline
-
-
-def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd):
-    """Give this tick's realtime arrivals the bounded local LLM slice."""
-    try:
-        import extract_llm
-        remain = work_deadline - time.monotonic()
-        budget = min(llm_budget_cap, max(0, remain) / 2)
-        if budget < extract_llm._MIN_CALL_S:
-            # Keep a complete call viable while reserving clinical follow-up time.
-            budget = min(llm_budget_cap, extract_llm._MIN_CALL_S, max(0, remain) * 0.9)
-        idle = {"done": 0, "failed": 0, "left": -1, "pids": []}
-        # This tick's arrivals plus earlier notified arrivals a busy or
-        # one-call tick left behind — the realtime slot reaches them
-        # without waiting for a background lane to free up.
-        realtime = set(result.get("realtime_ids", [])) | {
-            r[0] for r in ledger.db.execute(
-                "SELECT message_id FROM messages WHERE notified_at >= ?",
-                (time.time() - REALTIME_CARRY_S,))}
-        with extract_llm.local_llm.scheduling_scope(os.path.join(HOME, "data"), realtime=True):
-            if budget < extract_llm._MIN_CALL_S or not realtime:
-                result["extract_llm"] = idle
-            elif extract_llm.pinned_slot_busy(time.monotonic() + budget):
-                result["extract_llm"] = {**idle, "skipped_busy": True}
-            else:
-                # T18: under the v4 engine (fact_source=canonical) the legacy
-                # v3 extractor admits NOTHING new; one helper with the drainer,
-                # fail-closed on an errored semantic config. No cfg (direct
-                # callers) keeps the per-key defaults, as before.
-                admitted = extract_llm.legacy_admissions(ledger, cfg or {})
-                # A fragmented batch can contain one row and retry it as a single.
-                per_row_budget = (extract_llm._batch_need_s(1) + extract_llm._MIN_CALL_S
-                                 if extract_llm._BATCH_K >= 2 else extract_llm._MIN_CALL_S)
-                result["extract_llm"] = extract_llm.run_pending(
-                    ledger, limit=max(1, int(budget // per_row_budget)),
-                    budget_s=budget, admitted_ids=(
-                        realtime if admitted is None else realtime & admitted),
-                    # Only realtime arrivals use this slot, newest first.
-                    # Existing claim leases exclude in-flight work.
-                    oldest_first=False, batch_k=extract_llm._BATCH_K, allow_cloud=False,
-                    vital_policy=extract_validation.vital_threshold_policy(cfg), run_lock_fd=run_lock_fd)
-                if result["extract_llm"].get("gc_error") == "extract_stale_gc_failed":
-                    result["errors"].append("extract_llm: extract_stale_gc_failed")
-    except Exception as e:
-        result["errors"].append(f"extract_llm: {type(e).__name__}")
-
-
-def stage_derive(ledger, result, deadline, cfg=None,
-                 llm_budget_cap: float = 90, run_lock_fd=None):
-    """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
-
-    The rule pass supplies pattern-based hints before LLM extraction.
-    Each phase leaves time for downstream clinical work. Medication
-    mapping uses this tick's latest extraction before rollups and signals.
-    The LLM pass also mints extract_v1 when the rule pass has not."""
-    def transaction_pending():
-        _require_closed_transaction(ledger, result)
-
-    transaction_pending()
-    # Keep the existing run cap and verification policy. Derived work yields
-    # early enough for size-based snapshot validation (unless this run's
-    # publish is held by the interval) and the existing tail.
-    work_deadline = _optional_work_deadline(ledger, result, deadline)
-    try:
-        import extract
-        import upgrade_scope
-        # Leave a fair share for medication mapping, rollups and signals.
-        rule_deadline = time.monotonic() + max(0, work_deadline - time.monotonic()) / 2
-        # The host extract.upgrade_scope, read as the LLM selection reads it,
-        # keeps a closed scope's earlier rule versions; open passes "" (query unchanged).
-        rule_scope = upgrade_scope.selection_sql(upgrade_scope.live(), "rule")
-        ex = _run_stage(result, "derive_rules", work_deadline,
-                        lambda: extract.run_pending(ledger, deadline=rule_deadline, scope_sql=rule_scope),
-                        required=True)
-        result["extracted"] = ex["done"]
-        result["extracted_pids"] = ex["pids"]
-        if ex.get("reconcile_error") is not None:
-            result["errors"].append("intervention_reconcile_failed")
-    except Exception as e:
-        result["errors"].append(f"extract: {type(e).__name__}")
-
-    transaction_pending()
-    with _stage_timer(result, "derive_llm", work_deadline):
-        _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd)
-
-    transaction_pending()
-    try:
-        import drug_map
-        dictionary, error = drug_map.configured(cfg)
-        invalid = error is not None
-        if invalid:
-            result["errors"].append(f"drug_map: {error}")
-        map_start = time.monotonic()
-        map_budget = max(0, work_deadline - map_start) / 3
-        result["drug_map"] = _run_stage(
-            result, "derive_medications", work_deadline,
-            lambda: drug_map.derive(ledger, dictionary, deadline=map_start + map_budget), required=True)
-        if invalid:
-            result["drug_map"]["status"] = "invalid"
-        elif result["drug_map"]["status"] == "partial":
-            # A cursor stall requires time allocated to this scan.
-            if map_budget == 0 or result["drug_map"].get("progressed"):
-                _defer_stage(result, "derive_medications")
-            else:
-                result["errors"].append("drug_map: no_progress")
-    except Exception as e:
-        result["errors"].append(f"drug_map: {type(e).__name__}")
-
-    transaction_pending()
-    # rebuild rollups for patients whose underlying data changed —
-    # union of touched-this-run + dirty detection (Oracle B23)
-    rollup_timing = {}
-    try:
-        import rollup
-        touched = set(result.get("extracted_pids", []))
-        touched |= set(result.get("extract_llm", {}).get("pids", []))
-        touched |= set(result.get("drug_map", {}).get("pids", []))
-        for k in ("cmd_imports", "trickle_imports"):
-            touched |= {c["pid"] for c in result.get(k, [])}
-        scan_start = time.monotonic()
-        # Rollups yield before the remaining signal evaluation slice.
-        rollup_deadline = scan_start + max(0, work_deadline - scan_start) * 2 / 3
-        scan_deadline = scan_start + max(0, rollup_deadline - scan_start) / 2
-        try:
-            scan = rollup.scan_fair_dirty_projects(ledger, cfg=cfg, deadline=scan_deadline,
-                                                   commit_deadline=rollup_deadline)
-        finally:
-            try:
-                elapsed = time.monotonic() - scan_start
-                if math.isfinite(elapsed):
-                    rollup_timing["scan_s"] = round(max(0, elapsed), 3)
-            except Exception:
-                pass  # Observation must not replace a scan failure.
-        touched.difference_update(scan.unknown)
-        rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched)]))
-        result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
-                                 "unknown_observed": len(scan.unknown),
-                                 "unknown_reasons": dict(scan.unknown_reasons),
-                                 "rechecked": scan.rechecked}
-        if scan.incomplete:
-            if scan.unknown and dict(scan.unknown_reasons) == {"deadline": len(scan.unknown)}:
-                _defer_stage(result, "rollup_scan")
-            else:
-                result["errors"].append("rollup: scan_unknown")
-        source_changed = []
-        source_unknown = []
-        source_unknown_reasons = {}
-        rebuild_start = None
-        try:
-            rebuild_start = time.monotonic()
-            budget = rollup_deadline - rebuild_start
-            if math.isfinite(budget):
-                rollup_timing["rebuild_budget_s"] = round(max(0, budget), 3)
-        except Exception:
-            pass
-        try:
-            result["rollups"] = rollup.rebuild_many(
-                ledger, rebuild_ids, deadline=rollup_deadline, source_changed=source_changed,
-                source_unknown=source_unknown, source_unknown_reasons=source_unknown_reasons,
-                cfg=cfg, timings=rollup_timing)
-        finally:
-            try:
-                elapsed = time.monotonic() - rebuild_start
-                if math.isfinite(elapsed):
-                    rollup_timing["rebuild_s"] = round(max(0, elapsed), 3)
-            except Exception:
-                pass  # Keep the partial counts and the original rebuild outcome.
-        if source_changed:
-            result["rollup_source_changed"] = len(source_changed)
-            result["errors"].append("rollup_source_changed")
-        if source_unknown:
-            result["rollup_source_unknown"] = len(source_unknown)
-            if (not set(source_unknown_reasons) <= {"deadline", "source_unverified"}
-                    or any(type(count) is not int or count <= 0
-                           for count in source_unknown_reasons.values())
-                    or sum(source_unknown_reasons.values()) != len(source_unknown)):
-                source_unknown_reasons = {"source_unverified": len(source_unknown)}
-            result["rollup_source_unknown_reasons"] = source_unknown_reasons
-            if source_unknown_reasons == {"deadline": len(source_unknown)}:
-                _defer_stage(result, "rollup_rebuild")
-            else:
-                result["errors"].append("rollup: source_unknown")
-    except Exception as e:
-        result["errors"].append(f"rollup: {type(e).__name__}")
-    finally:
-        if rollup_timing:
-            result["rollup_timing"] = rollup_timing
-
-    transaction_pending()
-    # prospective review candidates — lifecycle-persisted signal_v1
-    # artifacts; notify intents only when config signals.notify is set
-    try:
-        import mcs_signals
-        with _stage_timer(result, "derive_signals", work_deadline):
-            result["signals"] = mcs_signals.evaluate(
-                ledger, cfg or _config(), deadline=work_deadline)
-        result["errors"].extend(
-            f"signals: {e}" for e in result["signals"].get("errors") or [])
-        if result["signals"].get("detectors_deferred"):
-            _defer_stage(result, "signals")
-    except Exception as e:
-        result["errors"].append(f"signals: {type(e).__name__}")
-    transaction_pending()
-
-
 # ---------- main ----------
-
-def _consent_store():
-    """The handle the consent drain writes its receipt through. A held
-    rollback runs the OLD tree against the NEWER-schema DB, which Ledger
-    refuses (preflight) and which must not be migrated while the loss
-    report stands — so an existing DB is opened bare: the receipt only
-    needs command_receipts (apply_command checks its schema floor)."""
-    try:
-        con = sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=rw",
-                              uri=True, timeout=30)
-    except sqlite3.OperationalError:
-        if os.path.lexists(DB):
-            raise
-        return Ledger(DB)   # no DB yet: nothing to protect from migration
-    try:
-        con.row_factory = sqlite3.Row
-        for pragma in ("foreign_keys=ON", "busy_timeout=30000", "fullfsync=ON"):
-            con.execute("PRAGMA " + pragma)
-    except BaseException:
-        con.close()
-        raise
-    # shortcut: assumes command_receipts keeps its 7 columns in newer schemas;
-    # if that table ever changes, bind consent to a DB-external receipt.
-    return SimpleNamespace(db=con, close=con.close)
-
-
-def _consent_only(lock_fd, commands_only=False) -> int:
-    """Tick while a schema-bump DB replace awaits human consent: drain
-    ONLY the ops.restore_approve channel (drain_commands defers every
-    other file while the marker stands). No adapter, no ingest, no
-    reconcile — nothing may write a table the loss report counts."""
-    try:
-        ledger = _consent_store()
-    except Exception:
-        os.close(lock_fd)
-        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
-        return 1
-    result = {"ok": True, "restore_consent_hold": True,
-              "commands": 0, "errors": []}
-    try:
-        job_ops.drain_commands(ledger, result, consent_only=True)
-        result["commands"] = result.get("command_commands", 0)
-        # The receipt may predate this tick (an earlier spawn lost the
-        # run.lock race). Re-check the bound consent directly — when a
-        # matching receipt exists, relaunch the updater so the held
-        # restore converges without waiting for the periodic check.
-        import notify_spool
-        marker = notify_spool.restore_awaiting_consent(
-            os.path.join(HOME, "data"))
-        if marker and marker.get("backup_path") and (result["commands"] or not commands_only):
-            try:
-                import restore_evidence
-                report = restore_evidence.create_loss_report(
-                    live_path=DB, backup_path=marker["backup_path"],
-                    report_path=os.path.join(HOME, "data", "restore_report.json"))
-                if restore_evidence.find_restore_consent(report, live_path=DB) is not None:
-                    import update_launch
-                    update_launch.spawn_detached(
-                        root=HOME, data_dir=os.path.join(HOME, "data"),
-                        hermes_wrapper=update_launch.HERMES_WRAPPER,
-                        environment=os.environ)
-            except Exception:
-                result["errors"].append("consent_respawn_failed")
-    except Exception as e:
-        result["ok"] = False
-        result["errors"].append(f"cmd:{type(e).__name__}")
-    print(json.dumps(result, ensure_ascii=False))
-    try:
-        ledger.close()
-    finally:
-        os.close(lock_fd)
-    return 0 if result["ok"] else 1
-
-
-def _commands_only(lock_fd, deadline) -> int:
-    """Interactive-notification command worker: drains data/cmd (shared
-    queue — operator card_resolve lives there) and data/cmd_int, repairs
-    published state, and refreshes the snapshot when notification
-    receipts/renders dirtied it. Deliberately no adapter, no auth, no
-    ingest, no derive, no notify_flush run, no health write — it exists so
-    a card interaction never waits a whole tick (RC05/RC20)."""
-    import notify_cards
-    import notify_spool
-    import notify_cmds
-    try:
-        ledger = Ledger(DB)
-    except Exception:
-        os.close(lock_fd)
-        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
-        return 1
-    result = {"ok": True, "commands": 0, "errors": []}
-    cfg = _config()
-    root = os.path.join(HOME, "data")
-    try:
-        db_baseline = _db_identity(ledger)
-        notify_spool.ensure_dirs(root)
-        if notify_spool.restore_awaiting_consent(root) is not None:
-            # schema-bump DB replace held for human consent — freeze
-            # every writer except the consent drain so the approved
-            # loss report cannot drift (drain_commands itself is
-            # consent-only even if the marker changes during the drain)
-            job_ops.drain_commands(ledger, result, consent_only=True)
-            result["restore_consent_hold"] = True
-            print(json.dumps(result, ensure_ascii=False))
-            return 0 if result["ok"] else 1
-        # startup/periodic recovery: missing spec files, flags,
-        # stale-claim visibility — before any command is applied
-        _run_stage(result, "cmd_recover", deadline, notify_spool.recover, ledger, cfg, result, required=True)
-        # a DB restore holds all send grants until the journal-vs-DB
-        # reconcile finishes — run it before draining new commands
-        if notify_spool.restore_pending(root) is not None:
-            try:
-                import notify_reconcile
-                rep = notify_reconcile.reconcile_after_restore(
-                    ledger, cfg)
-                result["restore_reconcile"] = rep["counts"]
-            except Exception as e:
-                result["errors"].append(
-                    f"restore_reconcile:{type(e).__name__}")
-        # dependency order: existing data/cmd traffic first (a resolve
-        # may settle an attempt a receipt then reports), then cmd_int
-        cmds_before = result.get("command_commands", 0)
-        _run_stage(result, "cmd_drain", deadline, job_ops.drain_commands, ledger, result, required=True)
-        if result.get("command_commands", 0) > cmds_before:
-            # drain_int sweeps after its own applies; data/cmd applies
-            # (card_resolve, request.create) drift cards the same way —
-            # re-render here or the change waits for the next tick
-            try:
-                notify_cards.sweep(ledger, cfg)
-            except Exception as e:
-                result["errors"].append(f"cmd_sweep:{type(e).__name__}")
-        _run_stage(result, "cmd_int_drain", deadline, lambda: notify_cmds.drain_int_commands(
-            ledger, result, cfg, root,
-            deadline=min(deadline, time.monotonic() + min(120, max(
-                5, deadline - time.monotonic() - 10)))), required=True)
-        # a second drain: commands queued by the first pass's receipts
-        _run_stage(result, "cmd_int_drain_again", deadline, lambda: notify_cmds.drain_int_commands(
-            ledger, result, cfg, root, deadline=min(deadline, time.monotonic() + 30)), required=True)
-        # Command priority ends here: the rest is housekeeping (flag
-        # republish, GC, snapshot) that a queued tick may safely precede.
-        # Yield the run lock once so such a tick is not starved by the
-        # frequent commands passes; the reacquire wait is bounded and a
-        # busy lock only defers idempotent cleanup to the next pass.
-        yield_budget = deadline - time.monotonic()
-        if yield_budget > 0:
-            os.close(lock_fd)
-            lock_fd = None
-            with writer_lock.capture_writer_refusal() as yield_diag:
-                lock_fd = writer_lock.wait_run_lock(
-                    LOCKFILE,
-                    wait_s=min(30.0, yield_budget),
-                    expected_code_stamp=_CODE_STAMP,
-                    marker_path=os.path.join(HOME, "data", UPDATE_MARKER_NAME))
-            if lock_fd is None:
-                result["housekeeping_deferred"] = yield_diag.get("writer_reason", "run_lock_busy")
-                print(json.dumps(result, ensure_ascii=False))
-                return 0 if result["ok"] else 1
-            if _db_identity(ledger) != db_baseline or notify_spool.restore_writer_hold(root) is not None:
-                result["housekeeping_deferred"] = "writer_state_changed"
-                print(json.dumps(result, ensure_ascii=False))
-                return 0 if result["ok"] else 1
-        notify_spool.publish_flags(cfg, root)
-        notify_spool.publish_restore_holds(ledger, root)
-        _run_stage(result, "cmd_card_gc", deadline, notify_cards.gc, ledger, cfg, required=True)
-        dirty = notify_cards.snapshot_dirty(ledger)
-        if dirty:
-            # same interval/urgent-key decision as the tick: a background
-            # mark waits out SNAPSHOT_MIN_INTERVAL_S ('deferred' keeps it)
-            gate_state = {"allowed": False, "attempted": False}
-            state = _run_stage(result, "cmd_snapshot", deadline, lambda: maintenance.refresh_snapshot(
-                DB, dirty=True, deadline=deadline, commands_retry=True,
-                verification_context=_verification_context_factory(
-                    ledger, lock_fd, gate_state, db_baseline)), required=True)
-            result["snapshot"] = state is not None and state != "retry_deferred"
-            result["snapshot_state"] = state
-            if state == "retry_deferred":
-                # No copy started: the same change failed recently. Not a new failure,
-                # the dirty mark stays and the receipts already applied keep their result.
-                import snapshots
-                timing = snapshots.last_timing()
-                result["snapshot_retry_reason"] = timing.get("retry_reason")
-                result["snapshot_retry_after_s"] = timing.get("retry_after_s")
-            elif state == "published":
-                notify_cards.clear_snapshot_dirty(ledger, dirty)
-            elif state is None:
-                import snapshots
-                result["snapshot_failure"] = snapshots.last_failure()
-                result["ok"] = False
-                result["errors"].append("snapshot_publish_failed")
-        print(json.dumps(result, ensure_ascii=False))
-        return 0 if result["ok"] else 1
-    except _SnapshotGateUnverified:
-        _record_gate_failure(result, gate_state)
-        result["ok"] = False
-        result["errors"].append("snapshot_gate_unverified")
-        print(json.dumps(result, ensure_ascii=False))
-        return 1
-    except Exception as e:
-        # exception text can embed paths/user data — type name only,
-        # matching the tick's outermost boundary
-        print(json.dumps({"ok": False,
-                          "error": f"crash:{type(e).__name__}",
-                          "crash_site": _crash_site(e)}))
-        return 1
-    finally:
-        try:
-            ledger.close()
-        finally:
-            if lock_fd is not None:
-                os.close(lock_fd)
-
 
 def _semantic_enabled(ledger, cfg, result) -> bool:
     """Resolve the semantic layer's mode and refresh stale projections.
@@ -726,10 +270,10 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     if notify:
         # A previous unread walk may have exhausted its deadline after committing arrivals.
         checked_event = _deliver_arrivals(ledger, cfg, result, deadline)
-    outage_since = collection_stages.outage_since()
+    outage_since = session_recovery.outage_since()
     if outage_since is not None:
         result["outage_since"] = outage_since
-    collection_stages.with_relogin(adapter, ledger, result, "unread",
+    session_recovery.with_relogin(adapter, ledger, result, "unread",
                   collection_stages.stage_unread, adapter, ledger, result, deadline,
                   run_id, mark_read=args.mark_read, semantic=seed_on,
                   notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
@@ -743,7 +287,7 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     # and the probe would then see the latest id as already stored
     window = None
     if self_posts:
-        window = collection_stages.with_relogin(adapter, ledger, result, "self_probe",
+        window = session_recovery.with_relogin(adapter, ledger, result, "self_probe",
                       collection_stages.stage_self_probe, adapter, ledger, result,
                       deadline, run_id, semantic=seed_on,
                       notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
@@ -756,7 +300,7 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
         result["errors"].extend(f"probe {pid}: history_incomplete"
                                 for pid in probe_after or {})
     else:
-        collection_stages.with_relogin(adapter, ledger, result, "backfill",
+        session_recovery.with_relogin(adapter, ledger, result, "backfill",
                       collection_stages.stage_backfill, adapter, ledger, result, deadline,
                       run_id, semantic=seed_on,
                       notify_max_age_s=notify_max_age_s,
@@ -787,7 +331,7 @@ def _drain_tick_commands(ledger, cfg, result, deadline):
     except Exception as e:
         result["errors"].append(f"restore_reconcile:{type(e).__name__}")
     _require_closed_transaction(ledger, result)
-    job_ops.drain_commands(ledger, result)
+    command_drain.drain_commands(ledger, result)
     _require_closed_transaction(ledger, result)
     try:
         # interactive-notification command channel: plugin receipts
@@ -825,29 +369,29 @@ def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
     if type(discover_archived) is not bool:
         result["errors"].append("config: discover_archived_invalid")
         discover_archived = False
-    collection_stages.with_relogin(adapter, ledger, result, "discovery",
+    session_recovery.with_relogin(adapter, ledger, result, "discovery",
                   job_ops.run_discovery, adapter, ledger, result,
                   deadline, include_archived=discover_archived)
     _require_closed_transaction(ledger, result)
-    collection_stages.with_relogin(adapter, ledger, result, "reply_jobs",
+    session_recovery.with_relogin(adapter, ledger, result, "reply_jobs",
                   job_ops.run_reply_jobs, adapter, ledger, result,
                   deadline, semantic=seed_on,
                   notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
     _require_closed_transaction(ledger, result)
-    collection_stages.with_relogin(adapter, ledger, result, "history_jobs",
+    session_recovery.with_relogin(adapter, ledger, result, "history_jobs",
                   job_ops.run_history_jobs, adapter, ledger, result,
                   deadline, trickle=False, semantic=seed_on,
                   notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
     _require_closed_transaction(ledger, result)
     if getattr(args, "mark_read", False):
         # after every import path of this tick has stored its replies
-        collection_stages.with_relogin(adapter, ledger, result, "thread_read",
+        session_recovery.with_relogin(adapter, ledger, result, "thread_read",
                       collection_stages.stage_thread_read, adapter, ledger, result, deadline,
                       exclude_projects=ack_exclusions)
         _require_closed_transaction(ledger, result)
 
     if args.download_files:
-        collection_stages.with_relogin(adapter, ledger, result, "attachments",
+        session_recovery.with_relogin(adapter, ledger, result, "attachments",
                       collection_stages.stage_attachments, adapter, ledger, result, deadline,
                       semantic=seed_on)
         _require_closed_transaction(ledger, result)
@@ -872,7 +416,7 @@ def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
             result["trickle_seeded"] = seeded
     # --jobs-only runs exist FOR this work: bigger slice of the
     # window, smaller safety margin than the priority tick
-    collection_stages.with_relogin(adapter, ledger, result, "trickle_jobs",
+    session_recovery.with_relogin(adapter, ledger, result, "trickle_jobs",
                   job_ops.run_history_jobs,
                   adapter, ledger, result, deadline, trickle=True,
                   trickle_pages=trickle_pages,
@@ -883,7 +427,7 @@ def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
     _require_closed_transaction(ledger, result)
 
     # -- post-import reconcile: edits/deletions below the cutoff ---
-    collection_stages.with_relogin(adapter, ledger, result, "reconcile",
+    session_recovery.with_relogin(adapter, ledger, result, "reconcile",
                   job_ops.run_reconcile_jobs, adapter, ledger, result,
                   deadline, semantic=seed_on, ack_exclusions=ack_exclusions,
                   notify_max_age_s=notify_max_age_s)
@@ -1068,7 +612,7 @@ def _run_semantic(ledger, args, cfg, result, deadline, sem_on,
         result["semantic"] = _semantic_skipped(cfg, "background_worker")
         return
     try:
-        work_deadline = _optional_work_deadline(ledger, result, deadline)
+        work_deadline = run_derive._optional_work_deadline(ledger, result, deadline)
     except Exception as e:
         result["errors"].append(f"semantic: {type(e).__name__}")
         result["semantic"] = _semantic_skipped(cfg, "work_deadline_unavailable")
@@ -1178,182 +722,6 @@ def _overdue_housekeeping(result) -> None:
         result["errors"].append(f"housekeeping: {type(e).__name__}")
 
 
-class _SnapshotGateUnverified(Exception):
-    """A post-unlock reacquire or identity check failed. Terminal run
-    writes (health, outbox, run-record corrections) are forbidden —
-    the run ends with a fixed reason and a nonzero exit."""
-
-
-def _lock_identity(lock_fd):
-    try:
-        info = os.fstat(lock_fd)
-        path = os.stat(LOCKFILE, follow_symlinks=False)
-        return (info.st_dev, info.st_ino) == (path.st_dev, path.st_ino) \
-            and (info.st_dev, info.st_ino)
-    except OSError:
-        return False
-
-
-def _db_identity(ledger):
-    """(path, dev, ino) of the ledger's main file, read through the
-    connection's own recorded path. This observes the PATH binding —
-    not the connection's open fd — so it is only meaningful against a
-    baseline captured while the writer provably owned the run lock at
-    Ledger-open time; it detects the source path being swapped for a
-    different file, not fd-level rebinds."""
-    main = ledger.db.execute("PRAGMA database_list").fetchone()[2]
-    info = os.stat(main, follow_symlinks=False)
-    return main, info.st_dev, info.st_ino
-
-
-class _VerificationGate:
-    """Context manager that releases the run lock only while a fenced
-    child validates the snapshot's private copy, then reacquires and
-    re-verifies writer identity. ``state["allowed"]`` stays False until
-    a finite deadline, the reacquire, and every identity check pass."""
-
-    def __init__(self, ledger, lock_fd, state, deadline, db_baseline):
-        self._ledger, self._lock_fd = ledger, lock_fd
-        self._state, self._deadline = state, deadline
-        self._db_baseline = db_baseline
-        self.engaged = deadline is not None
-        self._transport = None
-        self._released = None
-
-    def _unverified(self, reason):
-        """Record the fixed failure reason the run result carries, then
-        build the no-write error."""
-        self._state["reason"] = reason
-        return _SnapshotGateUnverified("snapshot_gate_unverified")
-
-    def _record_since(self, key, start):
-        """Best-effort window seconds: a failing clock drops the value and
-        never skips the reacquire or masks the gate's own failure."""
-        try:
-            if start is not None:
-                self._state[key] = round(time.monotonic() - start, 3)
-        except Exception:
-            pass
-
-    @staticmethod
-    def _now():
-        try:
-            return time.monotonic()
-        except Exception:
-            return None
-
-    def _identity_intact(self):
-        try:
-            return _db_identity(self._ledger) == self._db_baseline \
-                and bool(_lock_identity(self._lock_fd))
-        except (OSError, sqlite3.Error):
-            return False
-
-    def precheck(self):
-        """Identity check for the window BEFORE the private copy is
-        made: pure comparison while the lock is still held — nothing is
-        released, ``attempted`` stays False (a later copy failure keeps
-        the ordinary failure path)."""
-        try:
-            intact = _db_identity(self._ledger) == self._db_baseline \
-                and bool(_lock_identity(self._lock_fd))
-        except (OSError, sqlite3.Error) as error:
-            raise self._unverified("precheck_identity_mismatch") from error
-        if not intact:
-            raise self._unverified("precheck_identity_mismatch") from None
-
-    def __enter__(self):
-        self._state["attempted"] = True
-        if not self.engaged:
-            self._state["allowed"] = True
-            return self
-        # A non-finite bound cannot fence the unlock window.
-        if not math.isfinite(self._deadline):
-            raise self._unverified("deadline_unbounded") from None
-        # Pre-unlock check against the Ledger-open baseline.
-        self.precheck()
-        try:
-            self._transport = writer_lock.unlocked_transport(
-                self._ledger.db, self._lock_fd, deadline=self._deadline)
-            self._transport.__enter__()
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as error:
-            raise self._unverified("unlock_failed") from error
-        self._released = self._now()
-        return self
-
-    @staticmethod
-    def _control_exc(exc):
-        return isinstance(exc, (KeyboardInterrupt, SystemExit))
-
-    def __exit__(self, exc_type, exc, tb):
-        if not self.engaged:
-            return False
-        validated = self._now()
-        self._record_since("verify_window_s", self._released)
-        try:
-            self._transport.__exit__(exc_type, exc, tb)
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as secondary:
-            self._record_since("reacquire_s", validated)
-            # RunLockLost carries its fixed code (run_lock_timeout,
-            # run_lock_timeout_updated, run_lock_held) as its only arg.
-            self._state["reason"] = (secondary.args[0] if isinstance(
-                secondary, writer_lock.RunLockLost) else "reacquire_error")
-            if self._control_exc(exc):
-                # A validator control exception keeps propagating as the
-                # same object; the reacquire failure rides as its cause
-                # (secondary's own context already points back at exc —
-                # cleared to keep the chain acyclic) and writes stay
-                # forbidden.
-                secondary.__context__ = None
-                exc.__cause__ = secondary
-                return False
-            # A failed reacquire (updater win, bounded timeout or lock
-            # failure) keeps the in-flight exception as cause/context
-            # and leaves writes forbidden.
-            raise _SnapshotGateUnverified("snapshot_gate_unverified") from (
-                exc if exc is not None else secondary)
-        self._record_since("reacquire_s", validated)
-        if not self._identity_intact():
-            if self._control_exc(exc):
-                exc.__cause__ = self._unverified("identity_mismatch")
-                return False
-            raise self._unverified("identity_mismatch") from exc
-        self._state["allowed"] = True
-        return False
-
-    def confirm_fence(self, fd, dest_dir):
-        """Post-window publication-fence recheck. A broken fence flips
-        the shared flag back to False and fails the gate."""
-        import snapshots as _snapshots
-        ok = _snapshots._verified_publication_lock(dest_dir, fd)
-        if self.engaged and not ok:
-            self._state["allowed"] = False
-            raise self._unverified("fence_unverified")
-        return ok
-
-
-def _verification_context_factory(ledger, lock_fd, state, db_baseline):
-    """The optional ``verification_context(*, deadline)`` factory passed
-    through maintenance to the snapshot publisher."""
-    def verification_context(*, deadline):
-        return _VerificationGate(ledger, lock_fd, state, deadline, db_baseline)
-    return verification_context
-
-
-def _record_gate_failure(result, gate_state):
-    """Carry the gate's fixed reason and window seconds in the printed run
-    result — the only output a no-write gate failure is allowed."""
-    if gate_state is not None:
-        result["snapshot_gate"] = {
-            "reason": gate_state.get("reason", "unclassified"),
-            **{key: gate_state[key] for key in ("verify_window_s", "reacquire_s")
-               if key in gate_state}}
-
-
 def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
                 db_baseline=None) -> str:
     """Tail drain, run record and snapshot publish — returns the final
@@ -1412,7 +780,7 @@ def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
                                DB, dirty=bool(dirty), deadline=snapshot_deadline,
                                publish=result.get("snapshot_reserve") != "released",
                                verification_context=(
-                                   _verification_context_factory(
+                                   run_snapshot_gate._verification_context_factory(
                                        ledger, run_lock_fd, gate_state, db_baseline)
                                    if gate_state is not None else None)), required=True)
         result["snapshot"] = state is not None
@@ -1422,19 +790,19 @@ def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
             result["snapshot_failure"] = snapshots.last_failure()
             raise RuntimeError("snapshot_verify_failed")
         if gate_forbade_writes():
-            _record_gate_failure(result, gate_state)
-            raise _SnapshotGateUnverified("snapshot_gate_unverified")
+            run_snapshot_gate._record_gate_failure(result, gate_state)
+            raise run_snapshot_gate._SnapshotGateUnverified("snapshot_gate_unverified")
         if state == "published":
             import snapshots
             result["snapshot_timing"] = snapshots.last_timing()
             notify_cards.clear_snapshot_dirty(ledger, dirty)
-    except _SnapshotGateUnverified:
-        _record_gate_failure(result, gate_state)
+    except run_snapshot_gate._SnapshotGateUnverified:
+        run_snapshot_gate._record_gate_failure(result, gate_state)
         raise
     except Exception as e:
         if gate_forbade_writes():
-            _record_gate_failure(result, gate_state)
-            raise _SnapshotGateUnverified("snapshot_gate_unverified") from e
+            run_snapshot_gate._record_gate_failure(result, gate_state)
+            raise run_snapshot_gate._SnapshotGateUnverified("snapshot_gate_unverified") from e
         result["errors"].append(f"snapshot: {type(e).__name__}")
         ledger.finish_run(run_id, "partial",
                           "; ".join(result["errors"][:8]))
@@ -1460,10 +828,10 @@ def _fail_run(ledger, args, result, run_id, status, error, detail,
         return
     try:  # operational alert — silent death is worse than noise
         if alert == "session":
-            collection_stages.queue_session_expired(ledger, run_id, detail, stop=result["stop"])
+            session_recovery.queue_session_expired(ledger, run_id, detail, stop=result["stop"])
         elif alert:
             # an unthrottled run_failed could alert every 10-minute tick
-            collection_stages.queue_run_alert(ledger, "run_failed", run_id, detail,
+            session_recovery.queue_run_alert(ledger, "run_failed", run_id, detail,
                                               stop=result["stop"])
         if ledger.db.in_transaction:
             return
@@ -1519,52 +887,6 @@ def _disarm_watchdog() -> None:
     _WATCHDOG_EXIT_AT = None
 
 
-def _defer_stage(result, name):
-    deferred = result.setdefault("deferred_stages", [])
-    deferred.append(name)
-    # skipped work is not success: the run record must be partial.
-    # One compact entry so later errors survive the runs.error [:8] cut.
-    errors = result.setdefault("errors", [])
-    prev = "deadline_deferred:" + ",".join(deferred[:-1])
-    entry = "deadline_deferred:" + ",".join(deferred)
-    if prev in errors:
-        errors[errors.index(prev)] = entry
-    else:
-        errors.append(entry)
-
-
-@contextmanager
-def _stage_timer(result, name, deadline, started=None):
-    """Record one stage's elapsed seconds and the run summary on exit."""
-    if started is None:
-        started = time.monotonic()
-    try:
-        yield
-    finally:
-        finished = time.monotonic()
-        durations = result.setdefault("stage_elapsed_s", {})
-        durations[name] = round(max(0, finished - started), 3)
-        result["run"] = {
-            "elapsed_s": round(max(0, finished - (deadline - RUN_DEADLINE_S)), 3),
-            "overshoot_s": round(max(0, finished - deadline), 3),
-            "slowest_stage": max(durations, key=durations.get),
-        }
-
-
-def _run_stage(result, name, deadline, function, *args, required=False, **kwargs):
-    """Measure a stage and defer optional work once the run budget is spent."""
-    started = time.monotonic()
-    if started >= deadline and not required:
-        _defer_stage(result, name)
-        return None
-    with _stage_timer(result, name, deadline, started):
-        try:
-            return function(*args, **kwargs)
-        except BaseException as e:
-            collection_diagnostics.mark_stage(e, name)
-            raise
-
-
 def _not_started(args, lock_started):
     """Observation of a run that started but never took the run lock: no DB is
     opened, so this printed line is its only record (the run log keeps stdout)."""
@@ -1580,7 +902,7 @@ def main() -> int:
         return _main()
 
 
-def _main() -> int:
+def _parse_args():
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--mark-read", action="store_true",
@@ -1602,19 +924,12 @@ def _main() -> int:
     args = ap.parse_args()
     if args.watchdog_grace is not None and not 1 <= args.watchdog_grace <= 3600:
         ap.error("--watchdog-grace must be 1..3600")
+    return args
 
-    os.makedirs(os.path.join(HOME, "data"), exist_ok=True)
 
-    deadline = time.monotonic() + RUN_DEADLINE_S if args.commands_only else None
-    # Command receipts also wait for short writer windows. The existing
-    # generation/update fence applies. Only commands count waiting against
-    # their run budget; scheduled collection retains its full work budget.
-    if not args.commands_only and writer_lock.gateway_restart_pause(os.path.join(HOME, "data")):
-        # Free the single cron slot before any lock wait or fetch so the
-        # pending gateway restart can pass; fetch and mark-read stay coupled.
-        print(json.dumps({"ok": False, "error": "gateway_restart_pending"}))
-        return 3
-    collecting = not args.commands_only and not args.jobs_only
+def _acquire_or_refuse(args, deadline, collecting):
+    """Take the run lock, waiting a bounded time; on refusal print the
+    not-started observation and return None."""
     lock_started = time.monotonic()
     lock_fd = acquire_run_lock(LOCKFILE)
     if lock_fd is None:
@@ -1632,10 +947,18 @@ def _main() -> int:
             if collecting and diagnostic["writer_reason"] == "run_lock_not_acquired":
                 writer_lock.record_run_lock_refusal(os.path.join(HOME, "data"))
             print(json.dumps(refusal))
-            return 3
+            return None
 
     if collecting:
         writer_lock.clear_run_lock_refusals(os.path.join(HOME, "data"))
+    return lock_fd
+
+
+def _entry_gate(lock_fd):
+    """(code_current, consent_only) under the held run lock: the loaded
+    source must still be current and no update pending, except that a
+    restore awaiting consent admits the consent drain alone. Closes the
+    lock before any exception escapes."""
     try:
         code_current = _entry_code_current()
         consent_only = False
@@ -1662,8 +985,153 @@ def _main() -> int:
     except BaseException:
         os.close(lock_fd)
         raise
+    return code_current, consent_only
+
+
+def _open_run(args, deadline, lock_fd):
+    """Adapter, interruption evidence, optional watchdog and the writer
+    Ledger with its snapshot-gate baseline; None (lock released, refusal
+    printed) when the Ledger cannot be opened."""
+    adapter = MCSAdapter(token_cache=CACHE)
+    adapter.set_deadline(deadline)
+    # this process's own interruption evidence; None never blocks the run
+    evidence = run_interrupt.open_evidence(os.path.join(HOME, "data"))
+    watchdog_armed = args.watchdog_grace is not None
+    if args.watchdog_grace is not None:
+        _arm_watchdog(deadline, args.watchdog_grace, evidence)
+    try:
+        ledger = Ledger(
+            DB, notify_all_replies=(not args.jobs_only
+                                    and _config().get("notify_all_replies") is True),
+            busy_timeout_ms=RUN_BUSY_TIMEOUT_MS)
+        # Writer-owned baseline for the snapshot gate: taken while the
+        # run lock is held and the connection just opened this path.
+        db_baseline = run_snapshot_gate._db_identity(ledger)
+    except Exception:
+        if watchdog_armed:
+            _disarm_watchdog()
+        if evidence is not None:
+            evidence.close()
+        os.close(lock_fd)
+        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
+        return None
+    return adapter, evidence, watchdog_armed, ledger, db_baseline
+
+
+def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
+                     lock_fd, db_baseline):
+    """Stage ORDER of one tick after its run row exists: collection,
+    jobs, derive, delivery, summaries, semantic, metadata, housekeeping,
+    finish and the health write."""
+    sem_on = _semantic_enabled(ledger, cfg, result)
+    seed_on = sem_on and _semantic_seeding(cfg)
+    notify_max_age_s = _notify_max_age_s(cfg, result)
+    ack_exclusions = set()
+    if _collection_account_ok(adapter, cfg, result):
+        _run_stage(result, "fetch", deadline, _stage_fetch,
+                   adapter, ledger, args, cfg, result, deadline,
+                   run_id, seed_on, notify_max_age_s, ack_exclusions)
+        _require_closed_transaction(ledger, result)
+        _run_stage(result, "jobs", deadline, _run_jobs,
+                   adapter, ledger, args, cfg, result, deadline, seed_on,
+                   notify_max_age_s, ack_exclusions)
+        _require_closed_transaction(ledger, result)
+    else:
+        result["collection_skipped"] = "account_mismatch"
+        # Command drain still runs: queued stamp operations must reach
+        # their own pre-send proof and be rejected with a receipt —
+        # never stranded as accepted-but-silent.
+        _drain_tick_commands(ledger, cfg, result, deadline)
+        _require_closed_transaction(ledger, result)
+
+    # -- derived data ----------------------------------------------
+    # jobs-only runs give the realtime LLM slice no budget: the
+    # resident backlog workers own background extraction.
+    if not _code_changed(result):
+        _run_stage(result, "derive", deadline, run_derive.stage_derive,
+                   ledger, result, deadline, cfg,
+                   llm_budget_cap=0 if args.jobs_only else 90, run_lock_fd=lock_fd)
+    _require_closed_transaction(ledger, result)
+
+    _run_stage(result, "deliver", deadline, _deliver,
+               ledger, args, cfg, result, deadline)
+    _require_closed_transaction(ledger, result)
+    # 連携サマリー GETs sit behind unread collection and notify (spec:
+    # 取得段は unread 収集・通知の後) so a late tick spends its tail
+    # on sends, not on summaries
+    if not result.get("account_mismatch"):
+        _run_stage(result, "karte_summary", deadline, session_recovery.with_relogin,
+                   adapter, ledger, result, "karte_summary",
+                   collection_stages.stage_karte_summary, adapter, ledger, result,
+                   deadline, jobs_only=args.jobs_only)
+        _require_closed_transaction(ledger, result)
+    if not _code_changed(result):
+        _run_stage(result, "semantic", deadline, _run_semantic,
+                   ledger, args, cfg, result, deadline, sem_on,
+                   run_lock_fd=lock_fd)
+    _require_closed_transaction(ledger, result)
+    if not result.get("account_mismatch"):
+        _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
+                   adapter, ledger, result, deadline, cfg,
+                   manual=args.metadata_shadow)
+        _require_closed_transaction(ledger, result)
+    if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
+            and not result.get("account_mismatch"):
+        import project_metadata
+        result["clinical_metadata"] = project_metadata.sync_clinical_metadata(
+            ledger, adapter, enabled=True, deadline=deadline)
+    _require_closed_transaction(ledger, result)
+    # optional, but a slow MCS can spend every tick's budget on unread
+    # — once the daily backup is overdue it runs past the deadline
+    _rotate_logs(result)
+    _run_stage(result, "housekeeping", deadline, _housekeeping, result,
+               required=local_backup.backup_overdue())
+    status = _run_stage(result, "finish", deadline, _finish_run,
+                        ledger, cfg, result, run_id, deadline,
+                        run_lock_fd=lock_fd, db_baseline=db_baseline,
+                        required=True)
+    assert isinstance(status, str)
+    _require_closed_transaction(ledger, result)
+    _write_health(ledger, result, status, run_id=run_id, cfg=cfg)
+    _require_closed_transaction(ledger, result)
+
+
+def _record_failure(ledger, result, status, run_id, cfg, code, *, crash=None):
+    """Shared tail of a failed run after _fail_run: overdue backup, health
+    and the printed result; 1 whenever a transaction stays open."""
+    if _report_open_transaction(ledger, result):
+        return 1
+    if crash is not None:
+        result["errors"].append(f"crash_site: {collection_diagnostics.crash_site(crash)}")
+    _overdue_housekeeping(result)
+    _write_health(ledger, result, status, run_id=run_id, cfg=cfg)
+    if _report_open_transaction(ledger, result):
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return code
+
+
+def _main() -> int:
+    args = _parse_args()
+
+    os.makedirs(os.path.join(HOME, "data"), exist_ok=True)
+
+    deadline = time.monotonic() + RUN_DEADLINE_S if args.commands_only else None
+    # Command receipts also wait for short writer windows. The existing
+    # generation/update fence applies. Only commands count waiting against
+    # their run budget; scheduled collection retains its full work budget.
+    if not args.commands_only and writer_lock.gateway_restart_pause(os.path.join(HOME, "data")):
+        # Free the single cron slot before any lock wait or fetch so the
+        # pending gateway restart can pass; fetch and mark-read stay coupled.
+        print(json.dumps({"ok": False, "error": "gateway_restart_pending"}))
+        return 3
+    collecting = not args.commands_only and not args.jobs_only
+    lock_fd = _acquire_or_refuse(args, deadline, collecting)
+    if lock_fd is None:
+        return 3
+    code_current, consent_only = _entry_gate(lock_fd)
     if consent_only:
-        return _consent_only(lock_fd, args.commands_only)
+        return run_command_modes._consent_only(lock_fd, args.commands_only)
     if not code_current:
         os.close(lock_fd)
         print(json.dumps({"ok": False, "error": "code_changed_or_update_pending"}))
@@ -1681,32 +1149,13 @@ def _main() -> int:
         # schema-bump DB replace held for human consent — ingest,
         # derive, reconcile and sends all stay frozen so the approved
         # loss report cannot drift; only the consent command drains
-        return _consent_only(lock_fd, args.commands_only)
+        return run_command_modes._consent_only(lock_fd, args.commands_only)
     if args.commands_only:
-        return _commands_only(lock_fd, deadline)
-    adapter = MCSAdapter(token_cache=CACHE)
-    adapter.set_deadline(deadline)
-    # this process's own interruption evidence; None never blocks the run
-    evidence = run_interrupt.open_evidence(os.path.join(HOME, "data"))
-    watchdog_armed = args.watchdog_grace is not None
-    if args.watchdog_grace is not None:
-        _arm_watchdog(deadline, args.watchdog_grace, evidence)
-    try:
-        ledger = Ledger(
-            DB, notify_all_replies=(not args.jobs_only
-                                    and _config().get("notify_all_replies") is True),
-            busy_timeout_ms=RUN_BUSY_TIMEOUT_MS)
-        # Writer-owned baseline for the snapshot gate: taken while the
-        # run lock is held and the connection just opened this path.
-        db_baseline = _db_identity(ledger)
-    except Exception:
-        if watchdog_armed:
-            _disarm_watchdog()
-        if evidence is not None:
-            evidence.close()
-        os.close(lock_fd)
-        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
+        return run_command_modes._commands_only(lock_fd, deadline, _CODE_STAMP)
+    opened = _open_run(args, deadline, lock_fd)
+    if opened is None:
         return 1
+    adapter, evidence, watchdog_armed, ledger, db_baseline = opened
     started = time.time()
     run_id = None
     result = {"run_id": run_id, "ok": False, "projects": 0, "messages": 0,
@@ -1723,77 +1172,8 @@ def _main() -> int:
         result["run_id"] = run_id
         _bind_evidence(ledger, evidence, run_id, interrupt)
         cfg = _config()
-        sem_on = _semantic_enabled(ledger, cfg, result)
-        seed_on = sem_on and _semantic_seeding(cfg)
-        notify_max_age_s = _notify_max_age_s(cfg, result)
-        ack_exclusions = set()
-        if _collection_account_ok(adapter, cfg, result):
-            _run_stage(result, "fetch", deadline, _stage_fetch,
-                       adapter, ledger, args, cfg, result, deadline,
-                       run_id, seed_on, notify_max_age_s, ack_exclusions)
-            _require_closed_transaction(ledger, result)
-            _run_stage(result, "jobs", deadline, _run_jobs,
-                       adapter, ledger, args, cfg, result, deadline, seed_on,
-                       notify_max_age_s, ack_exclusions)
-            _require_closed_transaction(ledger, result)
-        else:
-            result["collection_skipped"] = "account_mismatch"
-            # Command drain still runs: queued stamp operations must reach
-            # their own pre-send proof and be rejected with a receipt —
-            # never stranded as accepted-but-silent.
-            _drain_tick_commands(ledger, cfg, result, deadline)
-            _require_closed_transaction(ledger, result)
-
-        # -- derived data ----------------------------------------------
-        # jobs-only runs give the realtime LLM slice no budget: the
-        # resident backlog workers own background extraction.
-        if not _code_changed(result):
-            _run_stage(result, "derive", deadline, stage_derive,
-                       ledger, result, deadline, cfg,
-                       llm_budget_cap=0 if args.jobs_only else 90, run_lock_fd=lock_fd)
-        _require_closed_transaction(ledger, result)
-
-        _run_stage(result, "deliver", deadline, _deliver,
-                   ledger, args, cfg, result, deadline)
-        _require_closed_transaction(ledger, result)
-        # 連携サマリー GETs sit behind unread collection and notify (spec:
-        # 取得段は unread 収集・通知の後) so a late tick spends its tail
-        # on sends, not on summaries
-        if not result.get("account_mismatch"):
-            _run_stage(result, "karte_summary", deadline, collection_stages.with_relogin,
-                       adapter, ledger, result, "karte_summary",
-                       collection_stages.stage_karte_summary, adapter, ledger, result,
-                       deadline, jobs_only=args.jobs_only)
-            _require_closed_transaction(ledger, result)
-        if not _code_changed(result):
-            _run_stage(result, "semantic", deadline, _run_semantic,
-                       ledger, args, cfg, result, deadline, sem_on,
-                       run_lock_fd=lock_fd)
-        _require_closed_transaction(ledger, result)
-        if not result.get("account_mismatch"):
-            _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
-                       adapter, ledger, result, deadline, cfg,
-                       manual=args.metadata_shadow)
-            _require_closed_transaction(ledger, result)
-        if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
-                and not result.get("account_mismatch"):
-            import project_metadata
-            result["clinical_metadata"] = project_metadata.sync_clinical_metadata(
-                ledger, adapter, enabled=True, deadline=deadline)
-        _require_closed_transaction(ledger, result)
-        # optional, but a slow MCS can spend every tick's budget on unread
-        # — once the daily backup is overdue it runs past the deadline
-        _rotate_logs(result)
-        _run_stage(result, "housekeeping", deadline, _housekeeping, result,
-                   required=local_backup.backup_overdue())
-        status = _run_stage(result, "finish", deadline, _finish_run,
-                            ledger, cfg, result, run_id, deadline,
-                            run_lock_fd=lock_fd, db_baseline=db_baseline,
-                            required=True)
-        assert isinstance(status, str)
-        _require_closed_transaction(ledger, result)
-        _write_health(ledger, result, status, run_id=run_id, cfg=cfg)
-        _require_closed_transaction(ledger, result)
+        _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
+                         lock_fd, db_baseline)
     except RunLockLost as e:
         if not e.held and e.updated and evidence is not None:
             # only this process's private evidence file, never the DB
@@ -1821,7 +1201,7 @@ def _main() -> int:
                 return 1
         print(json.dumps(result, ensure_ascii=False))
         return 1
-    except _SnapshotGateUnverified:
+    except run_snapshot_gate._SnapshotGateUnverified:
         # The snapshot gate could not prove writer identity after the
         # unlock window — health/outbox/run-record corrections are all
         # forbidden. The run record was already written before publish.
@@ -1847,35 +1227,21 @@ def _main() -> int:
             # recovery attempt before a manual-login alert goes out;
             # the wrapped stages already tried (their detail carries
             # 'auto_login=<state>'), so don't double-attempt them.
-            # collection_stages.attempt_relogin enforces the run budget, so a capped run
+            # session_recovery.attempt_relogin enforces the run budget, so a capped run
             # gets 'auto_login=budget_exhausted' with no adapter call.
-            state = collection_stages.attempt_relogin(adapter, ledger, result, "run", e)
+            state = session_recovery.attempt_relogin(adapter, ledger, result, "run", e)
             detail = f"{detail} auto_login={state}"
             recovered = state == "ok"
         _fail_run(ledger, args, result, run_id, "session_expired",
                   e, detail, deadline,
                   alert=None if recovered else "session")
-        if _report_open_transaction(ledger, result):
-            return 1
-        _overdue_housekeeping(result)
-        _write_health(ledger, result, "session_expired", run_id=run_id, cfg=cfg)
-        if _report_open_transaction(ledger, result):
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 2
+        return _record_failure(ledger, result, "session_expired", run_id, cfg, 2)
     except MCSError as e:
         if _report_open_transaction(ledger, result):
             return 1
         _fail_run(ledger, args, result, run_id, "failed", e, describe_error(e),
                   deadline, alert="run_failed")
-        if _report_open_transaction(ledger, result):
-            return 1
-        _overdue_housekeeping(result)
-        _write_health(ledger, result, "failed", run_id=run_id, cfg=cfg)
-        if _report_open_transaction(ledger, result):
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 1
+        return _record_failure(ledger, result, "failed", run_id, cfg, 1)
     except Exception as e:
         if _report_open_transaction(ledger, result):
             return 1
@@ -1890,15 +1256,7 @@ def _main() -> int:
             _fail_run(ledger, args, result, run_id, "failed",
                       e, f"crash: {type(e).__name__}", deadline,
                       alert="run_failed")
-        if _report_open_transaction(ledger, result):
-            return 1
-        result["errors"].append(f"crash_site: {_crash_site(e)}")
-        _overdue_housekeeping(result)
-        _write_health(ledger, result, "failed", run_id=run_id, cfg=cfg)
-        if _report_open_transaction(ledger, result):
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 1
+        return _record_failure(ledger, result, "failed", run_id, cfg, 1, crash=e)
     finally:
         if watchdog_armed:
             _disarm_watchdog()

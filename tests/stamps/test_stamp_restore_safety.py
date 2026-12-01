@@ -248,19 +248,22 @@ def test_expired_unstarted_intent_is_rejected_even_when_scope_capacity_is_full(s
 def test_stamp_failure_does_not_skip_remaining_collection_jobs(scene, monkeypatch, phase, error_type):
     import builtins
     from types import SimpleNamespace
-    import collection_stages
+    import command_drain
+    import session_recovery
+    from run_check_stage_testkit import _patch_run_check
     import job_ops
     import notify_cmds
     import run_check
     import self_identity
     stages = []
-    for name in ("drain_commands", "seed_discovery", "seed_trickle"):
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **k: None)
+    for name in ("seed_discovery", "seed_trickle"):
         monkeypatch.setattr(job_ops, name, lambda *a, **k: None)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
-    monkeypatch.setattr(collection_stages, "with_relogin",
+    monkeypatch.setattr(session_recovery, "with_relogin",
                         lambda adapter, ledger, result, name, *a, **k: stages.append(name))
     monkeypatch.setattr(self_identity, "latest_self_profile", lambda db: {"sender_id": 77})
-    monkeypatch.setattr(run_check, "HOME", str(scene[2].parent))
+    _patch_run_check(monkeypatch, "HOME", str(scene[2].parent))
 
     def failed(*a, **k):
         raise error_type("synthetic-private-stamp-detail")

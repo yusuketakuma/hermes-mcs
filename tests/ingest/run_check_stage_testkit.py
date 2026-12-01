@@ -10,6 +10,10 @@ import pytest
 import extract_llm
 import mcs_adapter
 import run_check
+import run_command_modes
+import run_derive
+import run_snapshot_gate
+import session_recovery
 from ingest_testkit import _ledger, _message, _unread_patient, _att
 
 
@@ -52,15 +56,31 @@ def _always_expired(*a, **k):
     raise mcs_contract.SessionExpired(status=403)
 
 
+# run_check names whose code moved: every module reading the name is patched
+# so the whole tick (entry modes, snapshot gate, derive) sees the same value.
+_RUN_CHECK_OWNERS = {
+    "ATTACH_DIR": (collection_stages,), "HEALTH_FILE": (health_report,),
+    "with_relogin": (session_recovery,), "stage_derive": (run_derive,),
+    "HOME": (run_check, run_command_modes, run_derive),
+    "DB": (run_check, run_command_modes),
+    "LOCKFILE": (run_check, run_command_modes, run_snapshot_gate),
+    "CONF_PATH": (run_check, run_command_modes, run_derive),
+}
+
+
+def _patch_run_check(monkeypatch, name, value):
+    """Patch a run_check-era name in each module that now reads it."""
+    for module in _RUN_CHECK_OWNERS.get(name, (run_check,)):
+        monkeypatch.setattr(module, name, value)
+
+
 def _point_run_check_at(tmp_path, monkeypatch):
     data = tmp_path / "data"
     for name, value in {"HOME": tmp_path, "DB": data / "ledger.db",
                         "ATTACH_DIR": data / "attachments",
                         "LOCKFILE": data / "run.lock",
                         "HEALTH_FILE": data / "health.json"}.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     data.mkdir(exist_ok=True)
     return data
 

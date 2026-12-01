@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 import health_watch
+import command_drain
 import health_alert_text
-import job_ops
 import mcs_requests
 import mcs_util
 import mcs_view
@@ -217,7 +217,7 @@ def test_cli_plan_enqueue_and_existing_command_drain_are_one_receipted_path(past
     assert json.loads(capsys.readouterr().out)['outcome'] == 'queued'
     assert originals(past.db) == before
     result = {'errors': []}
-    job_ops.drain_commands(past.ledger, result, str(inbox))
+    command_drain.drain_commands(past.ledger, result, str(inbox))
     assert not result['errors']
     receipt = json.loads(past.db.execute('SELECT receipt_json FROM command_receipts WHERE command_id=?',
                                        (past.req['command_id'],)).fetchone()[0])

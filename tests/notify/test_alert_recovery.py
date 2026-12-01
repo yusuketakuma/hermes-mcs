@@ -6,7 +6,7 @@ import time
 import pytest
 
 import alert_recovery
-import collection_stages
+import session_recovery
 from ledger import Ledger
 
 
@@ -103,28 +103,28 @@ def test_run_failed_without_later_success_still_alerts(led):
 
 
 def test_queue_run_alert_delays_only_recoverable(led):
-    assert collection_stages.queue_run_alert(led, "run_failed", 1, "x")
+    assert session_recovery.queue_run_alert(led, "run_failed", 1, "x")
     row = led.db.execute(
         "SELECT next_try,created_at FROM notify_outbox WHERE kind='run_failed'").fetchone()
     assert row["next_try"] - row["created_at"] == pytest.approx(alert_recovery.VERIFY_S)
 
-    assert collection_stages.queue_run_alert(led, "session_expired", 2, "x")
+    assert session_recovery.queue_run_alert(led, "session_expired", 2, "x")
     row = led.db.execute(
         "SELECT next_try,created_at FROM notify_outbox WHERE kind='session_expired'").fetchone()
     assert row["next_try"] - row["created_at"] < 5
 
 
 def test_suppressed_incident_does_not_hold_throttle(led):
-    assert collection_stages.queue_run_alert(led, "run_failed", 1, "x")
+    assert session_recovery.queue_run_alert(led, "run_failed", 1, "x")
     rid = led.db.execute(
         "SELECT event_id FROM notify_outbox WHERE kind='run_failed'").fetchone()["event_id"]
     led.outbox_suppress(rid)
-    assert collection_stages.queue_run_alert(led, "run_failed", 2, "x")
+    assert session_recovery.queue_run_alert(led, "run_failed", 2, "x")
 
 
 def test_pending_incident_still_holds_throttle(led):
-    assert collection_stages.queue_run_alert(led, "run_failed", 1, "x")
-    assert not collection_stages.queue_run_alert(led, "run_failed", 2, "x")
+    assert session_recovery.queue_run_alert(led, "run_failed", 1, "x")
+    assert not session_recovery.queue_run_alert(led, "run_failed", 2, "x")
 
 
 @pytest.mark.parametrize("watched_ago,expected", [(10.0, "recovered_before_send"), (120.0, None)])

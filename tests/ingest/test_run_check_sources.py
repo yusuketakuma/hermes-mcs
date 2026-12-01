@@ -1,16 +1,18 @@
 """Latest-post probes, self identity and station roster refresh contracts."""
 import collection_stages
+import session_recovery
 import self_identity
 import mcs_contract
 import json
 import time
 from types import SimpleNamespace
 import pytest
+import command_drain
 import job_ops
 import mcs_adapter
 import run_check
 from ingest_testkit import _ledger, _unread_patient, _msg_at, _iso
-from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
+from run_check_stage_testkit import _no_disk_guard as _no_disk_guard, _patch_run_check
 
 
 # ---------- self-post / latest probe ----------
@@ -127,7 +129,7 @@ def test_self_post_burst_past_probe_pages_notifies_every_new_post(
                                  start + params["per_page"] < len(items)}}
 
     monkeypatch.setattr(collection_stages, 'stage_unread', lambda *a, **k: None)
-    monkeypatch.setattr(collection_stages, 'outage_since', lambda: None)
+    monkeypatch.setattr(session_recovery, 'outage_since', lambda: None)
     args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=False)
     adapter = Adapter()
     for run_id in (1, 2):
@@ -363,8 +365,9 @@ def test_self_profile_fetch_gate(tmp_path, monkeypatch, jobs_only,
         def station_staffs(self, stations):
             return []
 
-    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
-    for name in ("drain_commands", "seed_discovery", "run_discovery",
+    _patch_run_check(monkeypatch, "HOME", str(tmp_path))
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **k: None)
+    for name in ("seed_discovery", "run_discovery",
                  "run_reply_jobs", "run_history_jobs", "run_reconcile_jobs",
                  "seed_trickle"):
         monkeypatch.setattr(job_ops, name, lambda *a, **k: None)
@@ -408,8 +411,9 @@ def test_station_roster_follows_profile_cadence(tmp_path, monkeypatch):
                 raise RuntimeError("synthetic")
             return roster
 
-    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
-    for name in ("drain_commands", "seed_discovery", "run_discovery",
+    _patch_run_check(monkeypatch, "HOME", str(tmp_path))
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **k: None)
+    for name in ("seed_discovery", "run_discovery",
                  "run_reply_jobs", "run_history_jobs", "run_reconcile_jobs",
                  "seed_trickle"):
         monkeypatch.setattr(job_ops, name, lambda *a, **k: None)

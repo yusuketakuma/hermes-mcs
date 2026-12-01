@@ -1,5 +1,6 @@
 """Synthetic regressions: a recovered stage replay records each walk entry once."""
 import collection_stages
+import session_recovery
 import health_report
 import mcs_contract
 import time
@@ -38,7 +39,7 @@ def test_failed_replay_retains_first_attempt_observations(tmp_path, where, failu
 
     try:
         with pytest.raises(failure) as error:
-            collection_stages.with_relogin(adapter, db, result, where, stage)
+            session_recovery.with_relogin(adapter, db, result, where, stage)
         assert len(calls) == 2
         assert result["errors"] == ["prior stage error", "project 2: replay_failed",
                                     "mark 1: network_error"]
@@ -83,7 +84,7 @@ def test_backfill_replay_records_each_coverage_gap_once(tmp_path):
 
     adapter = Adapter()
     result = {"errors": [], "backfilled": 0, "incomplete": [], "run_id": 1}
-    collection_stages.with_relogin(adapter, db, result, "backfill",
+    session_recovery.with_relogin(adapter, db, result, "backfill",
                             collection_stages.stage_backfill, adapter, db, result,
                             time.monotonic() + 300, 1)
     assert expired == [1]
@@ -115,7 +116,7 @@ def test_self_probe_replay_lists_each_fetched_patient_once(tmp_path):
 
     adapter = Adapter()
     result = {"errors": [], "new_messages": 0, "run_id": 1}
-    collection_stages.with_relogin(adapter, db, result, "self_probe",
+    session_recovery.with_relogin(adapter, db, result, "self_probe",
                             collection_stages.stage_self_probe, adapter, db, result,
                             time.monotonic() + 300, 1)
     assert expired == [1]
@@ -164,7 +165,7 @@ def test_unread_replay_keeps_records_of_patients_acked_before_expiry(tmp_path):
         mark_patient_read=lambda pid, *a, **k: marked.add(pid))
     result = {"errors": [], "incomplete": [], "messages": 0,
               "new_messages": 0, "marked_read": [], "run_id": 7}
-    collection_stages.with_relogin(
+    session_recovery.with_relogin(
         adapter, db, result, "unread", collection_stages.stage_unread, adapter, db,
         result, time.monotonic() + 30,
         db.begin_run(None), mark_read=True)
@@ -205,7 +206,7 @@ def test_unread_replay_keeps_a_mark_failure_of_a_patient_no_longer_unread(tmp_pa
         fetch_latest=lambda pid: {"message_id": pid, "is_self_only": False})
     result = {"errors": [], "incomplete": [], "messages": 0,
               "new_messages": 0, "marked_read": [], "run_id": 7}
-    collection_stages.with_relogin(
+    session_recovery.with_relogin(
         adapter, db, result, "unread", collection_stages.stage_unread, adapter, db,
         result, time.monotonic() + 30,
         db.begin_run(None), mark_read=True)
@@ -241,7 +242,7 @@ def test_backfill_replay_keeps_a_stalled_head_walk(tmp_path):
 
     adapter = Adapter()
     result = {"errors": [], "backfilled": 0, "incomplete": [], "run_id": 1}
-    collection_stages.with_relogin(adapter, db, result, "backfill",
+    session_recovery.with_relogin(adapter, db, result, "backfill",
                             collection_stages.stage_backfill, adapter, db, result,
                             time.monotonic() + 300, 1)
     assert expired == [1]
@@ -303,7 +304,7 @@ def test_nested_unread_recovery_shares_budget_and_keeps_committed_work(tmp_path)
     result = {"errors": [], "incomplete": [], "messages": 0,
               "new_messages": 0, "marked_read": [], "run_id": run_id}
     try:
-        collection_stages.with_relogin(
+        session_recovery.with_relogin(
             adapter, db, result, "unread", collection_stages.stage_unread,
             adapter, db, result, time.monotonic() + 30, run_id, mark_read=True)
         assert calls == {"lists": 3, "reply_expired": True}
@@ -321,7 +322,7 @@ def test_nested_unread_recovery_shares_budget_and_keeps_committed_work(tmp_path)
 def test_collect_seconds_total_each_stage_once_across_replay(tmp_path, monkeypatch):
     """A replayed stage records one total; a nested same-stage call is not added twice."""
     now = [100.0]
-    monkeypatch.setattr(collection_stages, "time",
+    monkeypatch.setattr(session_recovery, "time",
                         SimpleNamespace(monotonic=lambda: now[0], time=time.time))
     db = _ledger(tmp_path)
     adapter = SimpleNamespace(auto_login=lambda **kwargs: "ok")
@@ -333,7 +334,7 @@ def test_collect_seconds_total_each_stage_once_across_replay(tmp_path, monkeypat
 
     def stage():
         calls.append(1)
-        collection_stages.with_relogin(adapter, db, result, "unread", listing)
+        session_recovery.with_relogin(adapter, db, result, "unread", listing)
         now[0] += 2
         if len(calls) == 1:
             raise mcs_contract.SessionExpired()
@@ -343,8 +344,8 @@ def test_collect_seconds_total_each_stage_once_across_replay(tmp_path, monkeypat
         now[0] += 4
 
     try:
-        assert collection_stages.with_relogin(adapter, db, result, "unread", stage) == "done"
-        collection_stages.with_relogin(adapter, db, result, "backfill", backfill)
+        assert session_recovery.with_relogin(adapter, db, result, "unread", stage) == "done"
+        session_recovery.with_relogin(adapter, db, result, "backfill", backfill)
         assert len(calls) == 2
         assert result["collect_s"] == {"unread": 6.0, "backfill": 4.0}
     finally:

@@ -8,9 +8,13 @@ from types import SimpleNamespace
 import uuid
 
 import collection_stages
+import session_recovery
+import run_command_modes
+import command_drain
 import notify_spool
 import pytest
 import run_check
+from run_check_stage_testkit import _patch_run_check
 import writer_lock
 from semantic_testkit import _ledger, _message, _patient
 
@@ -31,7 +35,7 @@ def test_tick_with_changed_code_stamp_does_not_run_fetch(tmp_path, monkeypatch):
 
     for name, value in {'HOME': tmp_path, 'DB': data / 'ledger.db',
                         'LOCKFILE': data / 'run.lock'}.items():
-        monkeypatch.setattr(run_check, name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(data / 'attachments'))
     monkeypatch.setattr(sys, 'argv', ['run_check', '--no-notify'])
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
@@ -49,7 +53,7 @@ def test_tick_with_changed_code_stamp_does_not_run_fetch(tmp_path, monkeypatch):
     monkeypatch.setattr(run_check, '_stage_fetch', fetch)
     for name in ('_run_jobs', '_deliver', '_housekeeping', '_write_health'):
         monkeypatch.setattr(run_check, name, lambda *a, **kw: None)
-    monkeypatch.setattr(collection_stages, 'with_relogin', lambda *a, **kw: None)
+    monkeypatch.setattr(session_recovery, 'with_relogin', lambda *a, **kw: None)
     monkeypatch.setattr(run_check, '_finish_run', lambda *a: 'ok')
     assert run_check._main() == 3
     with sqlite3.connect(data / 'ledger.db') as db:
@@ -63,9 +67,9 @@ def test_tick_with_changed_code_stamp_does_not_run_fetch(tmp_path, monkeypatch):
 def test_entry_refuses_before_db_or_commands_and_releases_lock(tmp_path, monkeypatch, mode, cause):
     data = tmp_path / 'data'
     data.mkdir()
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, 'DB', str(data / 'ledger.db'))
-    monkeypatch.setattr(run_check, 'LOCKFILE', str(data / 'run.lock'))
+    _patch_run_check(monkeypatch, 'HOME', str(tmp_path))
+    _patch_run_check(monkeypatch, 'DB', str(data / 'ledger.db'))
+    _patch_run_check(monkeypatch, 'LOCKFILE', str(data / 'run.lock'))
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(data / 'attachments'))
     monkeypatch.setattr(sys, 'argv', ['run_check'] + (['--commands-only'] if mode == 'commands' else []))
     monkeypatch.setattr(run_check, '_CODE_STAMP', None if cause == 'initial_unknown' else 1)
@@ -85,7 +89,7 @@ def test_entry_refuses_before_db_or_commands_and_releases_lock(tmp_path, monkeyp
     monkeypatch.setattr(writer_lock, 'code_stamp_checked', stamp)
     monkeypatch.setattr(run_check, 'Ledger', lambda *a, **k: pytest.fail('opened DB'))
     monkeypatch.setattr(run_check, 'MCSAdapter', lambda *a, **k: pytest.fail('opened adapter'))
-    monkeypatch.setattr(run_check, '_commands_only', lambda *a: pytest.fail('ran commands'))
+    monkeypatch.setattr(run_command_modes, '_commands_only', lambda *a: pytest.fail('ran commands'))
     assert run_check._main() == 3
     assert not (data / 'ledger.db').exists()
     assert not (data / 'attachments').exists()
@@ -97,8 +101,8 @@ def test_entry_refuses_before_db_or_commands_and_releases_lock(tmp_path, monkeyp
 def test_waited_lock_is_rechecked(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     data.mkdir()
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, 'LOCKFILE', str(data / 'run.lock'))
+    _patch_run_check(monkeypatch, 'HOME', str(tmp_path))
+    _patch_run_check(monkeypatch, 'LOCKFILE', str(data / 'run.lock'))
     monkeypatch.setattr(sys, 'argv', ['run_check'])
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
     monkeypatch.setattr(writer_lock, 'code_stamp_checked', lambda: 2)
@@ -114,8 +118,8 @@ def test_waited_lock_is_rechecked(tmp_path, monkeypatch):
 def test_entry_exception_releases_lock(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     data.mkdir()
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, 'LOCKFILE', str(data / 'run.lock'))
+    _patch_run_check(monkeypatch, 'HOME', str(tmp_path))
+    _patch_run_check(monkeypatch, 'LOCKFILE', str(data / 'run.lock'))
     monkeypatch.setattr(sys, 'argv', ['run_check'])
     def error():
         raise RuntimeError('synthetic')
@@ -130,8 +134,8 @@ def test_entry_exception_releases_lock(tmp_path, monkeypatch):
 def test_attachment_setup_exception_releases_lock(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     data.mkdir()
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, 'LOCKFILE', str(data / 'run.lock'))
+    _patch_run_check(monkeypatch, 'HOME', str(tmp_path))
+    _patch_run_check(monkeypatch, 'LOCKFILE', str(data / 'run.lock'))
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(data / 'attachments'))
     monkeypatch.setattr(sys, 'argv', ['run_check'])
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
@@ -149,18 +153,18 @@ def test_attachment_setup_exception_releases_lock(tmp_path, monkeypatch):
 def test_unchanged_commands_entry_is_allowed(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     data.mkdir()
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, 'LOCKFILE', str(data / 'run.lock'))
+    _patch_run_check(monkeypatch, 'HOME', str(tmp_path))
+    _patch_run_check(monkeypatch, 'LOCKFILE', str(data / 'run.lock'))
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(data / 'attachments'))
     monkeypatch.setattr(sys, 'argv', ['run_check', '--commands-only'])
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
     monkeypatch.setattr(writer_lock, 'code_stamp_checked', lambda: 1)
     seen = []
-    def commands(fd, deadline):
+    def commands(fd, deadline, code_stamp):
         seen.append(True)
         os.close(fd)
         return 0
-    monkeypatch.setattr(run_check, '_commands_only', commands)
+    monkeypatch.setattr(run_command_modes, '_commands_only', commands)
     assert run_check._main() == 0
     assert seen == [True]
 
@@ -192,7 +196,6 @@ def test_checked_stamp_fails_when_source_tree_missing(tmp_path, monkeypatch):
 @pytest.mark.parametrize('stale', [False, True])
 @pytest.mark.parametrize('hold_changes', [False, True])
 def test_update_hold_processes_only_approval_with_current_code(tmp_path, monkeypatch, capsys, commands_only, stale, hold_changes):
-    import job_ops
     import mcs_requests
     import restore_evidence
     import update_launch
@@ -202,13 +205,13 @@ def test_update_hold_processes_only_approval_with_current_code(tmp_path, monkeyp
     cmd = data / 'cmd'
     cmd.mkdir()
     for name, value in {'HOME': tmp_path, 'DB': data / 'ledger.db', 'LOCKFILE': data / 'run.lock'}.items():
-        monkeypatch.setattr(run_check, name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(data / 'attachments'))
     monkeypatch.setattr(sys, 'argv', ['run_check'] + (['--commands-only'] if commands_only else []))
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
     monkeypatch.setattr(writer_lock, 'code_stamp_checked', lambda: 2 if stale else 1)
     monkeypatch.setattr(run_check, 'MCSAdapter', lambda *a, **k: pytest.fail('adapter during hold'))
-    monkeypatch.setattr(run_check, '_commands_only', lambda *a: pytest.fail('ordinary command processing during hold'))
+    monkeypatch.setattr(run_command_modes, '_commands_only', lambda *a: pytest.fail('ordinary command processing during hold'))
     (data / 'update_in_progress.marker').write_text('synthetic')
     notify_spool.mark_restored(str(data), backup_path=str(data / 'b.db'), phase='awaiting_consent')
     if hold_changes:
@@ -226,8 +229,8 @@ def test_update_hold_processes_only_approval_with_current_code(tmp_path, monkeyp
     ):
         req.update(version=1, command_id=str(uuid.uuid4()), actor='synthetic', human_confirmed=True)
         mcs_requests.enqueue(req, str(cmd))
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, 'drain_commands', lambda db, result, **kw: drain(db, result, str(cmd), **kw))
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, 'drain_commands', lambda db, result, **kw: drain(db, result, str(cmd), **kw))
     spawned = []
     monkeypatch.setattr(update_launch, 'spawn_detached', lambda **kwargs: spawned.append(True))
     monkeypatch.setattr(restore_evidence, 'create_loss_report', lambda **kwargs: {
@@ -255,13 +258,13 @@ def test_update_hold_processes_only_approval_with_current_code(tmp_path, monkeyp
 def test_update_marker_without_confirmed_consent_hold_runs_no_commands(tmp_path, monkeypatch, phase):
     data = tmp_path / 'data'
     data.mkdir()
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, 'LOCKFILE', str(data / 'run.lock'))
+    _patch_run_check(monkeypatch, 'HOME', str(tmp_path))
+    _patch_run_check(monkeypatch, 'LOCKFILE', str(data / 'run.lock'))
     monkeypatch.setattr(sys, 'argv', ['run_check', '--commands-only'])
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
     monkeypatch.setattr(writer_lock, 'code_stamp_checked', lambda: 1)
-    monkeypatch.setattr(run_check, '_commands_only', lambda *a: pytest.fail('commands while update is pending'))
-    monkeypatch.setattr(run_check, '_consent_only', lambda *a: pytest.fail('restore already applied'))
+    monkeypatch.setattr(run_command_modes, '_commands_only', lambda *a: pytest.fail('commands while update is pending'))
+    monkeypatch.setattr(run_command_modes, '_consent_only', lambda *a: pytest.fail('restore already applied'))
     (data / 'update_in_progress.marker').write_text('synthetic')
     if phase == 'restored':
         notify_spool.mark_restored(str(data), phase='restored')
@@ -278,7 +281,7 @@ def test_source_stamp_is_taken_before_the_tick_loads_other_modules():
     source = Path(run_check.__file__).read_text()
     stamp = source.index("_CODE_STAMP = writer_lock.code_stamp_checked()")
     first_project_import = min(source.index(line) for line in (
-        "\nimport extract_validation", "\nimport semantic_drain", "\nfrom mcs_adapter import",
+        "\nimport run_derive", "\nimport semantic_drain", "\nfrom mcs_adapter import",
         "\nfrom ledger import", "\nimport job_ops", "\nimport collection_stages"))
     assert stamp < first_project_import
 
@@ -288,7 +291,6 @@ def test_source_stamp_is_taken_before_the_tick_loads_other_modules():
 def test_consent_hold_records_approval_on_newer_schema_db(tmp_path, monkeypatch, capsys, commands_only, update_marker):
     """A held rollback runs the old tree against the newer-schema DB: the
     approval must still land, without Ledger and without a migration."""
-    import job_ops
     import ledger as ledger_module
     import mcs_requests
     import restore_evidence
@@ -303,13 +305,13 @@ def test_consent_hold_records_approval_on_newer_schema_db(tmp_path, monkeypatch,
     store.db.commit()
     store.close()
     for name, value in {'HOME': tmp_path, 'DB': data / 'ledger.db', 'LOCKFILE': data / 'run.lock'}.items():
-        monkeypatch.setattr(run_check, name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(data / 'attachments'))
     monkeypatch.setattr(sys, 'argv', ['run_check'] + (['--commands-only'] if commands_only else []))
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
     monkeypatch.setattr(writer_lock, 'code_stamp_checked', lambda: 1)
     monkeypatch.setattr(run_check, 'MCSAdapter', lambda *a, **k: pytest.fail('adapter during hold'))
-    monkeypatch.setattr(run_check, '_commands_only', lambda *a: pytest.fail('ordinary command processing during hold'))
+    monkeypatch.setattr(run_command_modes, '_commands_only', lambda *a: pytest.fail('ordinary command processing during hold'))
     if update_marker:
         (data / 'update_in_progress.marker').write_text('synthetic')
     notify_spool.mark_restored(str(data), backup_path=str(data / 'b.db'), phase='awaiting_consent')
@@ -321,8 +323,8 @@ def test_consent_hold_records_approval_on_newer_schema_db(tmp_path, monkeypatch,
     ):
         req.update(version=1, command_id=str(uuid.uuid4()), actor='synthetic', human_confirmed=True)
         mcs_requests.enqueue(req, str(cmd))
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, 'drain_commands', lambda db, result, **kw: drain(db, result, str(cmd), **kw))
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, 'drain_commands', lambda db, result, **kw: drain(db, result, str(cmd), **kw))
     spawned = []
     monkeypatch.setattr(update_launch, 'spawn_detached', lambda **kwargs: spawned.append(True))
     monkeypatch.setattr(restore_evidence, 'create_loss_report', lambda **kwargs: {
@@ -347,7 +349,6 @@ def test_idle_commands_only_consent_tick_skips_loss_report(tmp_path, monkeypatch
     """The --commands-only worker ticks every few seconds through a hold
     that can last hours: with nothing drained it must not rehash the DB
     and backup or respawn the updater. The scheduled tick still does."""
-    import job_ops
     import restore_evidence
     import update_launch
 
@@ -355,18 +356,18 @@ def test_idle_commands_only_consent_tick_skips_loss_report(tmp_path, monkeypatch
     (data / 'cmd').mkdir(parents=True)
     _ledger(data).close()
     for name, value in {'HOME': tmp_path, 'DB': data / 'ledger.db', 'LOCKFILE': data / 'run.lock'}.items():
-        monkeypatch.setattr(run_check, name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(data / 'attachments'))
     monkeypatch.setattr(sys, 'argv', ['run_check'] + (['--commands-only'] if commands_only else []))
     monkeypatch.setattr(run_check, '_CODE_STAMP', 1)
     monkeypatch.setattr(writer_lock, 'code_stamp_checked', lambda: 1)
     monkeypatch.setattr(run_check, 'MCSAdapter', lambda *a, **k: pytest.fail('adapter during hold'))
-    monkeypatch.setattr(run_check, '_commands_only', lambda *a: pytest.fail('ordinary command processing during hold'))
+    monkeypatch.setattr(run_command_modes, '_commands_only', lambda *a: pytest.fail('ordinary command processing during hold'))
     if update_marker:
         (data / 'update_in_progress.marker').write_text('synthetic')
     notify_spool.mark_restored(str(data), backup_path=str(data / 'b.db'), phase='awaiting_consent')
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, 'drain_commands', lambda db, result, **kw: drain(db, result, str(data / 'cmd'), **kw))
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, 'drain_commands', lambda db, result, **kw: drain(db, result, str(data / 'cmd'), **kw))
     reports, spawned = [], []
     monkeypatch.setattr(restore_evidence, 'create_loss_report', lambda **kwargs: reports.append(kwargs) or {
         'report_id': 'e' * 64, 'backup_sha256': 'f' * 64, 'backup_schema': 7})

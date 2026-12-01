@@ -14,7 +14,12 @@ from unittest.mock import Mock
 
 import pytest
 
-import collection_stages
+import command_drain
+import session_recovery
+import run_stage_budget
+import run_snapshot_gate
+import run_derive
+import run_command_modes
 import local_backup
 import maintenance
 import notify_cards
@@ -24,7 +29,7 @@ import run_check
 import snapshots
 import writer_lock
 from extract_testkit import _ledger, _message
-from run_check_stage_testkit import _point_run_check_at
+from run_check_stage_testkit import _patch_run_check, _point_run_check_at
 
 
 def _env(tmp_path, monkeypatch):
@@ -34,11 +39,11 @@ def _env(tmp_path, monkeypatch):
     updater = {"state": (False, 7)}
     monkeypatch.setattr(writer_lock, "updater_state", lambda: updater["state"])
     lock_path = str(tmp_path / "run.lock")
-    monkeypatch.setattr(run_check, "LOCKFILE", lock_path)
+    _patch_run_check(monkeypatch, "LOCKFILE", lock_path)
     lock_fd = run_check.acquire_run_lock(lock_path)
     assert lock_fd is not None
     # Same point _main captures it: right after Ledger-open, run lock held.
-    return db, updater, lock_fd, run_check._db_identity(db)
+    return db, updater, lock_fd, run_snapshot_gate._db_identity(db)
 
 
 def _publish(db, tmp_path, lock_fd, state, baseline=None, context="default", deadline=None):
@@ -49,9 +54,9 @@ def _publish(db, tmp_path, lock_fd, state, baseline=None, context="default", dea
             str(tmp_path / "ledger.db"), maintenance.SNAPSHOT_DIR, fence,
             deadline=deadline,
             verification_context=(
-                run_check._verification_context_factory(
+                run_snapshot_gate._verification_context_factory(
                     db, lock_fd, state, baseline if baseline is not None
-                    else run_check._db_identity(db))
+                    else run_snapshot_gate._db_identity(db))
                 if context == "default" else context))
 
 
@@ -118,7 +123,7 @@ def test_gate_updater_during_window_is_a_gate_failure(tmp_path, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    with pytest.raises(run_check._SnapshotGateUnverified) as caught:
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified) as caught:
         _publish(db, tmp_path, lock_fd, state, baseline)
     # snapshot-origin reacquire loss is funnelled to the no-write gate;
     # the RunLockLost cause (held: an updater won) is preserved.
@@ -143,7 +148,7 @@ def test_gate_reacquire_timeout_is_a_gate_failure(tmp_path, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    with pytest.raises(run_check._SnapshotGateUnverified) as caught:
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified) as caught:
         _publish(db, tmp_path, lock_fd, state, baseline)
     lost = caught.value.__cause__ or caught.value.__context__
     assert isinstance(lost, writer_lock.RunLockLost) and lost.held is False
@@ -172,7 +177,7 @@ def test_gate_reacquire_timeout_with_an_update_reports_updated(tmp_path, monkeyp
         return original(*args, **kwargs)
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         _publish(db, tmp_path, lock_fd, state, baseline)
     assert state["allowed"] is False and state["reason"] == "run_lock_timeout_updated"
     assert not os.path.exists(_dest())
@@ -200,8 +205,8 @@ def test_gate_failing_clock_still_reacquires_and_keeps_the_failure(tmp_path, mon
         raise OSError("synthetic clock failure")
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    monkeypatch.setattr(run_check, "time", SimpleNamespace(monotonic=broken_clock))
-    with pytest.raises(run_check._SnapshotGateUnverified) as caught:
+    monkeypatch.setattr(run_snapshot_gate, "time", SimpleNamespace(monotonic=broken_clock))
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified) as caught:
         _publish(db, tmp_path, lock_fd, state, baseline)
     lost = caught.value.__cause__ or caught.value.__context__
     assert isinstance(lost, writer_lock.RunLockLost) and lost.held is False
@@ -225,7 +230,7 @@ def test_gate_db_swap_during_window_fails_no_write(tmp_path, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         _publish(db, tmp_path, lock_fd, state, baseline)
     assert state["allowed"] is False and state["reason"] == "identity_mismatch"
     assert not os.path.exists(_dest())
@@ -242,7 +247,7 @@ def test_gate_db_swapped_before_entry_fails_while_lock_held(tmp_path, monkeypatc
     os.replace(db_path, db_path + ".stale")              # old connection stays open
     open(db_path, "wb").close()                          # new file at the source path
     probe = _probe(tmp_path)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         _publish(db, tmp_path, lock_fd, state, baseline)
     # the raised gate error forbids writes by itself; 'attempted' only
     # marks a window where the lock was actually released.
@@ -267,7 +272,7 @@ def test_gate_run_lock_path_swap_during_window_fails(tmp_path, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         _publish(db, tmp_path, lock_fd, state, baseline)
     assert state["allowed"] is False and state["reason"] == "identity_mismatch"
     assert not os.path.exists(_dest())
@@ -303,7 +308,7 @@ def test_gate_validator_error_with_failed_reacquire_chains_both(tmp_path, monkey
         raise ValueError("synthetic validator crash")
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    with pytest.raises(run_check._SnapshotGateUnverified) as caught:
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified) as caught:
         _publish(db, tmp_path, lock_fd, state, baseline)
     error = caught.value
     assert isinstance(error.__cause__, ValueError)       # in-flight exception kept
@@ -384,7 +389,7 @@ def test_gate_control_exception_survives_identity_mismatch(
     with pytest.raises(control) as caught:
         _publish(db, tmp_path, lock_fd, state, baseline)
     assert caught.value is sentinel
-    assert isinstance(caught.value.__cause__, run_check._SnapshotGateUnverified)
+    assert isinstance(caught.value.__cause__, run_snapshot_gate._SnapshotGateUnverified)
     assert state["allowed"] is False
     assert not os.path.exists(_dest())
     os.close(lock_fd)
@@ -394,10 +399,10 @@ def test_gate_control_exception_survives_identity_mismatch(
 def test_gate_non_finite_deadline_is_rejected_without_unlock(tmp_path, monkeypatch):
     db, updater, lock_fd, baseline = _env(tmp_path, monkeypatch)
     state = {"allowed": False, "attempted": False}
-    gate = run_check._verification_context_factory(
+    gate = run_snapshot_gate._verification_context_factory(
         db, lock_fd, state, baseline)(deadline=float("inf"))
     probe = _probe(tmp_path)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         with gate:
             pass
     assert state == {"allowed": False, "attempted": True, "reason": "deadline_unbounded"}
@@ -419,7 +424,7 @@ def test_gate_broken_publication_fence_fails_no_write(tmp_path, monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         _publish(db, tmp_path, lock_fd, state, baseline)
     assert state["allowed"] is False and state["reason"] == "fence_unverified"
     assert not os.path.exists(_dest())
@@ -452,7 +457,7 @@ def test_gate_verify_in_budget_but_publish_after_deadline_stays_unpublished(
     outer_deadline = clock[0] + 240       # leaves the verify window its budget
 
     def context_factory(*, deadline):
-        gate = run_check._verification_context_factory(
+        gate = run_snapshot_gate._verification_context_factory(
             db, lock_fd, state, baseline)(deadline=deadline)
         confirm = gate.confirm_fence
 
@@ -480,7 +485,7 @@ def test_gate_verify_in_budget_but_publish_after_deadline_stays_unpublished(
 def test_gate_without_deadline_keeps_the_lock_held(tmp_path, monkeypatch):
     db, updater, lock_fd, baseline = _env(tmp_path, monkeypatch)
     state = {"allowed": False, "attempted": False}
-    gate = run_check._verification_context_factory(
+    gate = run_snapshot_gate._verification_context_factory(
         db, lock_fd, state, baseline)(deadline=None)
     probe = _probe(tmp_path)
     with gate:
@@ -531,7 +536,7 @@ def test_verify_window_reserves_the_reacquire_tail(tmp_path, monkeypatch):
 
     def context_factory(*, deadline):
         seen["gate_deadline"] = deadline
-        return run_check._verification_context_factory(
+        return run_snapshot_gate._verification_context_factory(
             db, lock_fd, {"allowed": False, "attempted": False},
             baseline)(deadline=deadline)
 
@@ -560,7 +565,7 @@ def test_verify_window_reserves_the_reacquire_tail(tmp_path, monkeypatch):
 
 def _finish_env(tmp_path, monkeypatch):
     db, updater, lock_fd, baseline = _env(tmp_path, monkeypatch)
-    monkeypatch.setattr(run_check, "DB", str(tmp_path / "ledger.db"))
+    _patch_run_check(monkeypatch, "DB", str(tmp_path / "ledger.db"))
     # The gate path refuses the copy when less than SNAPSHOT_MIN_WINDOW_GATE_S
     # (currently 450s) remains before the watchdog exit — keep a margin above it.
     monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT",
@@ -596,7 +601,7 @@ def test_finish_run_gate_failure_forbids_the_partial_correction(
     monkeypatch.setattr(writer_lock, "unlocked_transport", lambda *a, **kw: BrokenTransport())
     result = {"notify": {}, "errors": [], "incomplete": []}
     run_id = db.begin_run(None)
-    with pytest.raises(run_check._SnapshotGateUnverified) as caught:
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified) as caught:
         run_check._finish_run(db, {}, result, run_id, deadline=time.monotonic() + 60,
                               run_lock_fd=lock_fd, db_baseline=baseline)
     assert isinstance(caught.value.__cause__, OSError)
@@ -625,7 +630,7 @@ def test_finish_run_gate_failure_keeps_the_dirty_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
     result = {"notify": {}, "errors": [], "incomplete": []}
     run_id = db.begin_run(None)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         run_check._finish_run(db, {}, result, run_id, deadline=time.monotonic() + 60,
                               run_lock_fd=lock_fd, db_baseline=baseline)
     assert cleared == []
@@ -696,7 +701,7 @@ def test_finish_run_raises_gate_error_when_writes_left_forbidden(tmp_path, monke
     monkeypatch.setattr(maintenance, "refresh_snapshot", stalled)
     result = {"notify": {}, "errors": [], "incomplete": []}
     run_id = db.begin_run(None)
-    with pytest.raises(run_check._SnapshotGateUnverified):
+    with pytest.raises(run_snapshot_gate._SnapshotGateUnverified):
         run_check._finish_run(db, {}, result, run_id, deadline=time.monotonic() + 60,
                               run_lock_fd=lock_fd, db_baseline=baseline)
     opened[0]._transport.__exit__(None, None, None)      # reacquire for cleanup
@@ -744,7 +749,7 @@ def test_released_reserve_holds_a_mid_run_urgent_publish_for_the_next_tick(
     # still reaches the publish stub instead of deferring at the window gate
     deadline = time.monotonic() + 600
     result = {"notify": {}, "errors": [], "incomplete": []}
-    assert run_check._optional_work_deadline(db, result, deadline) == pytest.approx(
+    assert run_derive._optional_work_deadline(db, result, deadline) == pytest.approx(
         deadline - snapshots.SNAPSHOT_WORK_TAIL_S)
     assert result["snapshot_reserve"] == "released"
     with db.db:                                    # a human operation lands mid-run
@@ -761,8 +766,8 @@ def test_released_reserve_holds_a_mid_run_urgent_publish_for_the_next_tick(
     assert result["snapshot_state"] == "deferred" and not result["errors"]
     assert cleared == [] and open(maintenance._snapshot_sig_path()).read() == marker
     following = {"errors": []}
-    assert run_check._optional_work_deadline(db, following, deadline) == pytest.approx(
-        run_check._snapshot_work_deadline(db, deadline))
+    assert run_derive._optional_work_deadline(db, following, deadline) == pytest.approx(
+        run_derive._snapshot_work_deadline(db, deadline))
     assert following["snapshot_reserve"] == "kept"
     os.close(lock_fd)
     db.close()
@@ -781,8 +786,8 @@ def test_main_gate_failure_writes_nothing_terminal(tmp_path, monkeypatch, capsys
     later = Mock()
     for name in ("_run_jobs", "stage_derive", "_deliver", "_run_semantic",
                  "_run_metadata_shadow", "_housekeeping"):
-        monkeypatch.setattr(run_check, name, later)
-    monkeypatch.setattr(collection_stages, "with_relogin", later)
+        _patch_run_check(monkeypatch, name, later)
+    monkeypatch.setattr(session_recovery, "with_relogin", later)
     monkeypatch.setattr(run_check, "_stage_fetch", lambda *a: None)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
     monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
@@ -839,9 +844,9 @@ def test_main_gate_failure_writes_nothing_terminal(tmp_path, monkeypatch, capsys
 @pytest.mark.parametrize('update_during_copy', [False, True])
 def test_commands_copy_allows_writer_and_rechecks_before_publication(tmp_path, monkeypatch, update_during_copy):
     db, updater, fd, _ = _finish_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(run_check, 'HOME', str(tmp_path))
-    monkeypatch.setattr(run_check, '_config', lambda: {})
-    monkeypatch.setattr(run_check.job_ops, 'drain_commands', lambda *a, **kw: None)
+    monkeypatch.setattr(run_command_modes, 'HOME', str(tmp_path))
+    monkeypatch.setattr(run_command_modes, 'load_config', lambda *a: {})
+    monkeypatch.setattr(command_drain, 'drain_commands', lambda *a, **kw: None)
     monkeypatch.setattr(notify_spool, 'recover', lambda *a, **kw: None)
     monkeypatch.setattr(notify_cards, 'gc', lambda *a, **kw: None)
     monkeypatch.setattr(writer_lock, 'wait_run_lock', lambda path, **kw: writer_lock.acquire_run_lock(path))
@@ -849,15 +854,15 @@ def test_commands_copy_allows_writer_and_rechecks_before_publication(tmp_path, m
     with db.db:
         notify_cards.mark_snapshot_dirty(db.db)
     # A minute of the commands worker's fixed budget was spent waiting for run.lock.
-    deadline = time.monotonic() + run_check.RUN_DEADLINE_S - 60
-    assert run_check._commands_only(fd, deadline) == 0
+    deadline = time.monotonic() + run_stage_budget.RUN_DEADLINE_S - 60
+    assert run_command_modes._commands_only(fd, deadline, run_check._CODE_STAMP) == 0
     assert notify_cards.snapshot_dirty(db) == 1  # background dirtiness survived the interval
     with db.db:
         db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
                       (time.time(),))
     fd = run_check.acquire_run_lock(run_check.LOCKFILE)
     assert fd is not None
-    assert run_check._commands_only(fd, time.monotonic() + snapshots.SNAPSHOT_MIN_WINDOW_S - 1) == 0
+    assert run_command_modes._commands_only(fd, time.monotonic() + snapshots.SNAPSHOT_MIN_WINDOW_S - 1, run_check._CODE_STAMP) == 0
     assert notify_cards.snapshot_dirty(db) == 1
     fd = run_check.acquire_run_lock(run_check.LOCKFILE)
     assert fd is not None
@@ -880,7 +885,7 @@ def test_commands_copy_allows_writer_and_rechecks_before_publication(tmp_path, m
 
     monkeypatch.setattr(snapshots, '_prepare_in_child', interleaved)
     try:
-        code = run_check._commands_only(fd, deadline)
+        code = run_command_modes._commands_only(fd, deadline, run_check._CODE_STAMP)
         assert copied == [True]
         assert code == int(update_during_copy)
         with closing(sqlite3.connect(_dest())) as published:

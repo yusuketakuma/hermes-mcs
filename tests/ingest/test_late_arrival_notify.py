@@ -7,10 +7,12 @@ import pytest
 
 from types import SimpleNamespace
 
+import command_drain
 import job_ops
 import ledger
 import mcs_contract
 import run_check
+from run_check_stage_testkit import _patch_run_check
 from ingest_testkit import _ledger, _message
 
 JST = timezone(timedelta(hours=9))
@@ -116,13 +118,14 @@ def test_every_quiet_history_drain_gets_the_notify_age_bound(tmp_path, monkeypat
     import notify_spool
     db = _ledger(tmp_path)
     seen = []
-    for name in ("drain_commands", "seed_discovery", "run_discovery",
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **k: None)
+    for name in ("seed_discovery", "run_discovery",
                  "run_reply_jobs", "seed_trickle"):
         monkeypatch.setattr(job_ops, name, lambda *a, **k: None)
     for name in ("run_history_jobs", "run_reconcile_jobs"):
         monkeypatch.setattr(job_ops, name, lambda *a, _n=name, **k: seen.append(
             (_n, k.get("trickle", False), k.get("notify_max_age_s"))))
-    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
+    _patch_run_check(monkeypatch, "HOME", str(tmp_path))
     monkeypatch.setattr(notify_spool, "ensure_dirs", lambda *a: None)
     monkeypatch.setattr(notify_spool, "restore_pending", lambda *a: None)
     monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)

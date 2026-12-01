@@ -1,6 +1,7 @@
 """Summarize bounded collection failures, where a run stopped and incomplete bodies without identifying data."""
 from __future__ import annotations
 
+import os
 import re
 from stats_math import finite_number
 
@@ -176,6 +177,17 @@ def stop_point(error: BaseException, detail) -> dict:
     """Fixed stage and category codes for the failure that ended a run; never its text."""
     stage = getattr(error, "_mcs_stage", None)
     return {"stage": stage if stage in STAGES else "unknown", "category": classify(detail)}
+
+
+def crash_site(e: BaseException) -> str:
+    """Type and file:line of the innermost frame — never the message,
+    which can embed paths or user data; basename only (no home dir)."""
+    tb = e.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    where = (f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
+             if tb is not None else "unknown")
+    return f"{type(e).__name__}@{where}"
 
 
 def valid_stop(value) -> dict | None:

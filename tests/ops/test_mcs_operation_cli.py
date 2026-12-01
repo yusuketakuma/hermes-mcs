@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-import job_ops
+import command_drain
 import ledger
 import mcs_requests
 import mcs_view
@@ -36,7 +36,7 @@ def test_operations_view_and_human_confirmed_cli_use_existing_inbox(tmp_path, mo
         monkeypatch.setattr(mcs_view.sys, 'stdin', io.TextIOWrapper(io.BytesIO(json.dumps(command).encode())))
         assert mcs_view.main(args + ['control', 'pause', '--project', '1', '--confirm-human']) == 0
         assert json.loads(capsys.readouterr().out)['outcome'] == 'queued'
-        job_ops.drain_commands(db, {'errors': []}, str(inbox))
+        command_drain.drain_commands(db, {'errors': []}, str(inbox))
         ledger.publish_snapshot(str(tmp_path / 'source.db'), str(tmp_path / 'snapshots'))
         assert mcs_view.main(args + ['operations', '--project', '1']) == 0
         assert json.loads(capsys.readouterr().out)['semantic_paused']

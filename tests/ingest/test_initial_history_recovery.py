@@ -8,6 +8,7 @@ import pytest
 
 import initial_import_state as initial
 import job_ops
+import command_drain
 import mcs_requests
 import notify_spool
 from ingest_testkit import _ledger, _message, _unread_patient
@@ -32,7 +33,7 @@ def _restart(store, tmp_path, monkeypatch, route):
     path = commands / "retry.json"
     path.write_text(json.dumps({"cmd": "import", "project_id": 1, "days": 14, "pages": 4}))
     result = {"errors": []}
-    job_ops.drain_commands(store, result, str(commands))
+    command_drain.drain_commands(store, result, str(commands))
     return {"outcome": "rejected" if result["errors"] else "applied", "errors": result["errors"], "consumed": not path.exists()}
 
 

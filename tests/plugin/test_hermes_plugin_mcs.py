@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import hermes_plugin
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from adapters.common import projects
-import job_ops
+import command_drain
 import ledger
 import mcs_requests
 from ops_testkit import _source
@@ -245,7 +245,7 @@ def test_snapshot_read_preview_confirm_and_receipt_pipeline(tmp_path):
         assert json.loads(command_file.read_text()) == preview["payload"]
 
         drain_result = {"errors": []}
-        job_ops.drain_commands(db, drain_result, str(inbox))
+        command_drain.drain_commands(db, drain_result, str(inbox))
         assert drain_result["errors"] == []
         request = db.db.execute("SELECT * FROM requests WHERE project_id=1").fetchone()
         assert request["revision"] == 1
@@ -276,7 +276,7 @@ def test_snapshot_read_preview_confirm_and_receipt_pipeline(tmp_path):
             "origin": update_preview["origin"],
         }, context)
         assert update_confirm["ok"] is True
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         updated = db.db.execute(
             "SELECT revision,status FROM requests WHERE request_id=?",
             (request["request_id"],)).fetchone()
@@ -425,7 +425,7 @@ def test_request_loop_ref_binds_candidate_and_rejects_stale_preview(tmp_path):
         accepted = confirm(loop_preview)
         assert accepted["ok"] is True
         assert accepted["receipt"]["outcome"] == "queued"
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         receipt = db.db.execute(
             "SELECT receipt_json FROM command_receipts WHERE command_id=?",
             (loop_preview["payload"]["command_id"],)).fetchone()
@@ -451,7 +451,7 @@ def test_request_loop_ref_binds_candidate_and_rejects_stale_preview(tmp_path):
         assert update["payload"]["loop_ref"] == loop_ref
         assert update["loop_candidate"] == candidate
         assert confirm(update)["ok"] is True
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         assert db.db.execute(
             "SELECT status FROM requests WHERE request_id=?",
             (request["request_id"],)).fetchone()["status"] == "done"
@@ -566,7 +566,7 @@ def test_summary_comparison_adoption_preview_confirm_and_stale_guard(tmp_path):
         accepted = confirm(fresh)
         assert accepted["ok"] is True
         assert accepted["receipt"]["outcome"] == "queued"
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         adoption = db.db.execute(
             "SELECT message_id,content FROM artifacts "
             "WHERE kind='semantic_adoption'"
@@ -630,7 +630,7 @@ def test_control_preview_confirm_and_operations_read(tmp_path):
         assert scan["payload"]["days"] == 7
         assert scan["payload"]["pages"] == 2
         assert confirm(scan)["receipt"]["outcome"] == "queued"
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         history = db.db.execute(
             "SELECT state FROM fetch_jobs WHERE kind='history' "
             "AND project_id=1").fetchone()
@@ -660,7 +660,7 @@ def test_control_preview_confirm_and_operations_read(tmp_path):
         assert ledger.publish_snapshot(
             str(tmp_path / "source.db"), str(tmp_path / "snapshots"))
         assert confirm(retry)["receipt"]["outcome"] == "queued"
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         semantic = db.db.execute(
             "SELECT state,attempts,next_try FROM fetch_jobs WHERE job_id=?",
             (job_id,)).fetchone()
@@ -679,7 +679,7 @@ def test_control_preview_confirm_and_operations_read(tmp_path):
         assert extension["retry_budget"] == {"attempts": 6, "old_limit": 6, "new_limit": 8}
         for _ in range(2):
             assert confirm(extension)["ok"]
-            job_ops.drain_commands(db, {"errors": []}, str(inbox))
+            command_drain.drain_commands(db, {"errors": []}, str(inbox))
         retried = db.db.execute("SELECT attempts,payload FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
         assert retried["attempts"] == 6
         assert json.loads(retried["payload"])["manual_attempt_limit"] == 8
@@ -690,7 +690,7 @@ def test_control_preview_confirm_and_operations_read(tmp_path):
         }, context)
         assert pause["ok"] is True
         assert confirm(pause)["receipt"]["outcome"] == "queued"
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         assert db.db.execute(
             "SELECT content FROM artifacts WHERE kind='semantic_control' "
             "ORDER BY artifact_id DESC LIMIT 1").fetchone()[0] == "paused"
@@ -701,7 +701,7 @@ def test_control_preview_confirm_and_operations_read(tmp_path):
         }, context)
         assert resume["ok"] is True
         assert confirm(resume)["receipt"]["outcome"] == "queued"
-        job_ops.drain_commands(db, {"errors": []}, str(inbox))
+        command_drain.drain_commands(db, {"errors": []}, str(inbox))
         assert db.db.execute(
             "SELECT content FROM artifacts WHERE kind='semantic_control' "
             "ORDER BY artifact_id DESC LIMIT 1").fetchone()[0] == "running"

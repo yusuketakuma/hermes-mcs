@@ -2,6 +2,8 @@
 cut by the deadline records the patients it never fetched. Synthetic
 ledger and adapter stubs only; no MCS request, Keychain or send."""
 import collection_stages
+import session_recovery
+import command_drain
 import health_report
 import mcs_contract
 import os
@@ -12,13 +14,13 @@ from datetime import datetime
 
 import pytest
 
-import job_ops
 import ledger
 import local_backup
 import maintenance
 import mcs_adapter
 import notify_flush
 import run_check
+from run_check_stage_testkit import _patch_run_check
 from ingest_testkit import _message, _unread_patient, _ledger, _att, _msg_at
 
 
@@ -44,9 +46,7 @@ def _tick_world(tmp_path, monkeypatch, failure, *, overdue):
         "CONF_PATH": config, "CACHE": tmp_path / "absent-token.json",
         "HEALTH_FILE": data / "health.json",
     }.items():
-        monkeypatch.setattr(
-            collection_stages if name in {"ATTACH_DIR", "with_relogin"} else (health_report if name == "HEALTH_FILE" else run_check),
-            name, str(value))
+        _patch_run_check(monkeypatch, name, str(value))
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(data / "backups"))
     for name, value in {
         "SNAPSHOT_DIR": data / "snapshots", "LOGFILE": data / "run.log",
@@ -60,11 +60,11 @@ def _tick_world(tmp_path, monkeypatch, failure, *, overdue):
     backups = []
     monkeypatch.setattr(local_backup, "daily_backup",
                         lambda db: backups.append(db) or "ok")
-    drain = job_ops.drain_commands
-    monkeypatch.setattr(job_ops, "drain_commands", lambda db, result:
+    drain = command_drain.drain_commands
+    monkeypatch.setattr(command_drain, "drain_commands", lambda db, result:
                         drain(db, result, str(data / "cmd")))
     monkeypatch.setattr(run_check, "MCSAdapter", Adapter)
-    monkeypatch.setattr(collection_stages, 'attempt_relogin',
+    monkeypatch.setattr(session_recovery, 'attempt_relogin',
                         lambda *a, **k: "keychain_locked")
     monkeypatch.setattr(notify_flush, "flush", lambda *a, **k:
                         pytest.fail("notification forbidden"))

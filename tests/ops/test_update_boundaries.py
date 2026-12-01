@@ -120,7 +120,7 @@ def test_drain_launches_after_committed_receipt_and_passes_no_command(tmp_path, 
     import sqlite3
     import uuid
 
-    import job_ops
+    import command_drain
     from ledger import Ledger
     import mcs_requests
 
@@ -156,7 +156,7 @@ def test_drain_launches_after_committed_receipt_and_passes_no_command(tmp_path, 
     monkeypatch.setattr(update_launch, "spawn_detached", spawn)
     try:
         result = {"errors": []}
-        job_ops.drain_commands(db, result, str(cmd))
+        command_drain.drain_commands(db, result, str(cmd))
         assert result["errors"] == [] and seen == [True]
     finally:
         db.close()
