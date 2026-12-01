@@ -370,3 +370,29 @@ def test_actual_request_question_binding_rejects_malformed_or_foreign_material(c
         assessment['daily_request_budget'] = 3000
     with pytest.raises(ValueError, match='patient_source_question_invalid'):
         audit.patient_source_question_keys(body, source_input_key=SOURCE_INPUT_KEY, assessment=assessment)
+
+
+def test_format_one_pages_are_planned_exactly_as_they_were_sent():
+    # A source repair accepted under format 1 is proven against its original judgement's
+    # identity, so format 1 must still plan the same pages and keys. The digest was taken
+    # from the format-1 code before identifiers left the request.
+    _, facts, sources = sample()
+    source = dict(sources[0], sender_id=7, parent_id=3, posted_at_ts=1.0)
+    for fact in facts:
+        fact.update(found_at=1.0, discovery='new_report')
+    pages = list(audit.patient_source_quality_pages(source, facts, source_input_key='d' * 64,
+                                                    assessment={'code': 'e' * 64, 'policy': 'f' * 64},
+                                                    question_format=1))
+    assert payload_hash([[page['fact_ids'], page['state'], page['questions'], page['passing_choices'],
+                          page['question_keys']] for page in pages]) == (
+        '3a8376258583f86e5213f6af44b2bf59a7da1e9e39a2a7aff67dcb1a95937720')
+    assert pages[0]['state']['context'][0]['sender_name'] == 'synthetic sender'
+
+
+@pytest.mark.parametrize('question_format', [0, 3, '2', True])
+def test_an_unknown_question_format_is_refused(question_format):
+    _, facts, sources = sample()
+    with pytest.raises(ValueError, match='patient_source_page_invalid'):
+        list(audit.patient_source_quality_pages(sources[0], facts, source_input_key='d' * 64,
+                                                assessment={'code': 'e' * 64, 'policy': 'f' * 64},
+                                                question_format=question_format))

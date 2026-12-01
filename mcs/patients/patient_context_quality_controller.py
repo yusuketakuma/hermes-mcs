@@ -309,6 +309,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     import cloud_client
     import cloud_inference
     import cloud_policy
+    import semantic_audit
     identity, source = captured['identity'], captured['sources'][0]
     repair_key = identity['source_input_key']
     if ledger.db.in_transaction or not current():
@@ -372,7 +373,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     needs_response_proof = selection['profile'] is not None or repair_provider != origin.get('provider')
     if needs_response_proof:
         origin.update(repair_provider=repair_provider, quality_assessment=identity['assessment'],
-                      quality_threshold=threshold)
+                      quality_threshold=threshold, source_question_format=semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT)
     if header is None and (patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key) or ledger.db.execute(
             "SELECT 1 FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=? AND "
             "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.owner.repair_input_key') END=? LIMIT 1",

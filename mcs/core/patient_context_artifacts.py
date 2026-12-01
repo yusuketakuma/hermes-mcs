@@ -683,7 +683,10 @@ def verify_source_repair_rows(db, pid, source_key, origin, rows):
     import semantic_audit
     import mcs_queries as context_queries
     assessment, threshold = origin.get('quality_assessment'), origin.get('quality_threshold')
-    if (not isinstance(assessment, dict) or set(assessment) != {'code', 'policy'}
+    # A repair accepted before the format was recorded was judged with format-1 questions.
+    question_format = origin.get('source_question_format', 1)
+    if (type(question_format) is not int or question_format not in (1, semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT)
+            or not isinstance(assessment, dict) or set(assessment) != {'code', 'policy'}
             or any(not valid_hash(value) for value in assessment.values())
             or not valid_hash(origin.get('source_sig'))
             or type(threshold) not in (int, float) or not math.isfinite(threshold) or not 0 <= threshold <= 1
@@ -736,7 +739,7 @@ def verify_source_repair_rows(db, pid, source_key, origin, rows):
                     raise ValueError('patient_context_source_repair_invalid')
                 facts[fact['id']] = fact
         identity, _ = semantic_audit.patient_source_quality_identity(source, list(facts.values()), occurrence,
-            quality_binding(origin), origin['original_chunks_sig'], assessment)
+            quality_binding(origin), origin['original_chunks_sig'], assessment, question_format=question_format)
         if (identity['source_input_key'] != origin['repair_input_key']
                 or identity['audit_key'] != origin['original_audit_key']
                 or identity['failure_key'] != origin['original_failure_key']):

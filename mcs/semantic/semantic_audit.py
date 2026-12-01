@@ -733,6 +733,13 @@ _PATIENT_SOURCE_CONTEXT_FIELDS = ("source", "body_state", "posted_at")
 # Fact fields never sent: identifiers of the patient, post and poster, and discovery bookkeeping.
 _PATIENT_FACT_LOCAL_FIELDS = ("project_id", "message_id", "content_hash", "source_key", "posted_at",
     "posted_at_ts", "sender", "found_at", "found_night_id", "found_workday_id", "discovery")
+# Format 1 sent these identifiers too. A source repair accepted then is proven against the
+# identity of its original judgement, so format 1 is still planned locally to replay that
+# proof; it is never sent again.
+PATIENT_SOURCE_QUESTION_FORMAT = 2
+_PATIENT_SOURCE_CONTEXT_FIELDS_V1 = ("project_id", "message_id", "source", "content_hash",
+    "body_state", "posted_at", "posted_at_ts", "sender_id", "sender_name", "parent_id")
+_PATIENT_FACT_DISCOVERY_FIELDS = ("found_at", "found_night_id", "found_workday_id", "discovery")
 
 
 def _patient_quality_sources(sources):
@@ -894,21 +901,47 @@ def patient_source_question_keys(body, *, source_input_key, assessment):
         raise ValueError("patient_source_question_invalid") from None
 
 
-def patient_source_quality_pages(source, facts, *, source_input_key, assessment):
+def _patient_source_question_keys_v1(page, *, source_input_key, assessment):
+    """Key a locally planned format-1 page the way format 1 keyed it when it was sent."""
+    from mcs_util import payload_hash
+
+    target, [source_context] = page["state"]["target"], page["state"]["context"]
+    kind, passing = target["id"], "complete" if target["id"] == "source_coverage" else "supports"
+    return {entry["fact"]["id"]: payload_hash(["patient-source-question/v1", source_input_key, source_context, kind,
+                sorted(target["candidate_facts"] if kind == "source_coverage" else [entry["fact"]],
+                       key=lambda item: item["id"]),
+                page["questions"][entry["id"]], passing, assessment, jev.JEV_MODEL])
+            for entry in target["facts"]}
+
+
+def patient_source_quality_pages(source, facts, *, source_input_key, assessment,
+                                 question_format=PATIENT_SOURCE_QUESTION_FORMAT):
     """Plan all context-fact support pages and one whole-source coverage question."""
     from mcs_util import canonical, payload_hash
     from patient_context import CATEGORIES
 
-    if not isinstance(facts, list):
+    if not isinstance(facts, list) or type(question_format) is not int or question_format not in (1, 2):
         raise ValueError("patient_source_page_invalid")
     indexed = _patient_quality_sources([source])
     checked = _patient_quality_facts(facts, indexed)
     # Discovery bookkeeping is not interpretation: reordering or rescanning the same
     # assertions must not give a normal negative answer a new logical ID. Identifiers
     # stay local; each fact's ID and source_input_key bind them.
-    candidates = sorted((_patient_wire_fact(fact) for fact, _ in checked), key=lambda fact: fact["id"])
-    source_ref = {k: source.get(k) for k in _PATIENT_SOURCE_CONTEXT_FIELDS}
+    if question_format == 1:
+        candidates = sorted((deepcopy({k: v for k, v in fact.items() if k not in _PATIENT_FACT_DISCOVERY_FIELDS})
+                             for fact, _ in checked), key=lambda fact: fact["id"])
+        source_ref = {k: source.get(k) for k in _PATIENT_SOURCE_CONTEXT_FIELDS_V1}
+        source_ref["source_key"] = source.get("source_key", source["message_id"])
+    else:
+        candidates = sorted((_patient_wire_fact(fact) for fact, _ in checked), key=lambda fact: fact["id"])
+        source_ref = {k: source.get(k) for k in _PATIENT_SOURCE_CONTEXT_FIELDS}
     source_ref["body_hash"] = payload_hash(source["body_text"])
+
+    def question_keys(page):
+        if question_format == 1:
+            return _patient_source_question_keys_v1(page, source_input_key=source_input_key, assessment=assessment)
+        return patient_source_question_keys({"model": jev.JEV_MODEL, "state": page["state"], "questions": page["questions"]},
+                                            source_input_key=source_input_key, assessment=assessment)
     context = [{"id": "s0", "role": "original_source", "text": source["body_text"], **source_ref}]
     canonical({"context": context, "facts": candidates})
     for start in range(0, len(candidates), _PATIENT_SUMMARY_CHUNK_LIMIT):
@@ -927,11 +960,10 @@ def patient_source_quality_pages(source, facts, *, source_input_key, assessment)
         page = {"purpose": "source", "state": {"target": {"id": "source_facts", "facts": targets},
                 "context": context}, "questions": questions, "fact_ids": ids,
                 "passing_choices": dict.fromkeys(ids, "supports")}
-        page["question_keys"] = patient_source_question_keys(
-            {"model": jev.JEV_MODEL, "state": page["state"], "questions": questions},
-            source_input_key=source_input_key, assessment=assessment)
+        page["question_keys"] = question_keys(page)
         yield page
-    coverage_id = payload_hash(["patient_source_coverage", source_input_key, source_ref, candidates])
+    coverage_id = payload_hash(["patient_source_coverage", *([source_input_key] if question_format == 2 else []),
+                                source_ref, candidates])
     question = jev.choice_question(
         "Do all candidate context facts in state.target.candidate_facts cover every important patient-context "
         "assertion in the entire original source at context s0, across these context categories: "
@@ -943,9 +975,7 @@ def patient_source_quality_pages(source, facts, *, source_input_key, assessment)
             "facts": [{"id": "q0", "fact": {"id": coverage_id, "kind": "source_coverage"}}],
             "candidate_facts": candidates}, "context": context}, "questions": {"q0": question},
             "fact_ids": [coverage_id], "passing_choices": {coverage_id: "complete"}}
-    page["question_keys"] = patient_source_question_keys(
-        {"model": jev.JEV_MODEL, "state": page["state"], "questions": page["questions"]},
-        source_input_key=source_input_key, assessment=assessment)
+    page["question_keys"] = question_keys(page)
     yield page
 
 
@@ -1138,7 +1168,8 @@ def audit_patient_summary_chunk(jev_client, summary, candidates, sources, deadli
         on_valid_answers=on_valid_answers, on_attempt_result=on_attempt_result)
 
 
-def patient_source_quality_identity(source, facts, occurrence, contract, chunks_sig, assessment):
+def patient_source_quality_identity(source, facts, occurrence, contract, chunks_sig, assessment, *,
+                                    question_format=PATIENT_SOURCE_QUESTION_FORMAT):
     """Build source QA identity from source and the selected, strictly validated facts."""
     import hashlib
     from mcs_util import html_to_text, payload_hash, valid_hash
@@ -1164,7 +1195,8 @@ def patient_source_quality_identity(source, facts, occurrence, contract, chunks_
     source_input_key = payload_hash(['patient-source-input/1', source['project_id'], occurrence['scope'],
         source_key, occurrence['source_binding'], occurrence['first_seen'], source.get('content_hash'),
         hashlib.sha256(body.encode('utf-8')).hexdigest(), contract])
-    pages = list(patient_source_quality_pages(source, facts, source_input_key=source_input_key, assessment=assessment))
+    pages = list(patient_source_quality_pages(source, facts, source_input_key=source_input_key, assessment=assessment,
+                                              question_format=question_format))
     ids = [fid for page in pages for fid in page['fact_ids']]
     passing = {fid: choice for page in pages for fid, choice in page['passing_choices'].items()}
     question_keys = {fid: key for page in pages for fid, key in page['question_keys'].items()}

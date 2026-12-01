@@ -2,15 +2,18 @@
   "category": "security",
   "title": "患者コンテキストの品質確認で、判定に使わない識別子と投稿者の氏名を Jev へ送らない",
   "summary": "患者コンテキストの品質確認で Jev へ送る内容から、判定に使わない患者・投稿・投稿者の識別子（project_id、sender_id、parent_id など）と投稿者の氏名を除きます。送るのは資料の本文と種類・本文の状態・投稿日時、確認する事実だけです。判定の方法と合格の条件は変えません。",
-  "upgrade": "追加操作は不要です。Hermes モードは gateway の再起動後に反映されます。送る内容が変わるため、配備後に全資料の品質確認が1回やり直しになり、Jev の要求がその分増えます。概況は品質確認が通るまで「再確認待ち」として表示を止めます。再確認は Jev の1日の上限の範囲で順に進むので、患者が多い環境では表示が戻るまで時間がかかります。",
+  "upgrade": "追加操作は不要です。Hermes モードは gateway の再起動後に反映されます。送る内容が変わるため、配備後に Jev の対象患者（semantic.project_ids）の全資料の品質確認が1回やり直しになり、Jev の要求がその分増えます。概況は品質確認が通るまで「再確認待ち」として表示を止めます。再確認は Jev の1日の上限の範囲で順に進むので、患者が多い環境では表示が戻るまで時間がかかります。",
   "details": [
     "資料の品質確認のページは、資料に source・body_state・posted_at と本文の hash だけを添え、事実からは project_id・message_id・content_hash・source_key・posted_at・posted_at_ts・sender と発見時の記録を除く。",
     "概況の品質確認のページは、資料ごとに本文と投稿日時だけを送る。これまでは投稿者の氏名・message_id・source_key も送っていた。",
-    "送らない識別子は、質問キーが資料の入力キーと事実の ID で結び付ける。質問キーの版は patient-source-question/v2 になり、以前の答えの記録は新しい質問に使わない。"
+    "送らない識別子は、質問キーが資料の入力キーと事実の ID で結び付ける。質問キーの版は patient-source-question/v2 になり、以前の答えの記録は新しい質問に使わない。",
+    "以前の版で採用した資料のクラウド修復（応答証明つき）は、採用時の質問の形で元の判定を作り直して検証するので、更新後もそのまま使える。以前の形の質問を Jev へ送ることはない。"
   ],
   "refs": [
-    "mcs/semantic/semantic_audit.py",
+    "docs/specs/patient-context.md",
+    "mcs/core/patient_context_artifacts.py",
+    "mcs/patients/patient_context_quality_controller.py",
     "mcs/patients/patient_context_quality_identity.py",
-    "docs/specs/patient-context.md"
+    "mcs/semantic/semantic_audit.py"
   ]
 }
