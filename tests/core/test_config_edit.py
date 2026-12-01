@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import cloud_cli
+import cloud_budget_cli
 import cloud_policy
 import config_edit
 import extract_llm
@@ -269,12 +269,12 @@ def test_concurrent_settings_and_budget_conflict_then_retry_preserves_both(conf,
     worker.start()
     try:
         assert read_started.wait(3)
-        assert cloud_cli.budget_command(SimpleNamespace(daily_usd="1", monthly_usd=None)) == 1
+        assert cloud_budget_cli.budget_command(SimpleNamespace(daily_usd="1", monthly_usd=None)) == 1
     finally:
         release.set()
         worker.join(4)
     assert not worker.is_alive() and not errors and result == [0]
-    assert cloud_cli.budget_command(SimpleNamespace(daily_usd="1", monthly_usd=None)) == 0
+    assert cloud_budget_cli.budget_command(SimpleNamespace(daily_usd="1", monthly_usd=None)) == 0
     cfg = json.loads(conf.read_text())
     assert cfg["extract"]["prefilter"] is False
     assert cfg["cloud_llm"]["daily_cost_limit_usd"] == 1
@@ -305,7 +305,7 @@ def test_unreadable_config_is_not_reported_as_missing(conf, capsys, command, raw
     def run():
         if command == "settings":
             return config_edit.settings_command(SimpleNamespace(prefilter="off", admission=None, disk_guard_mb=None))
-        return cloud_cli.budget_command(SimpleNamespace(daily_usd="1", monthly_usd=None))
+        return cloud_budget_cli.budget_command(SimpleNamespace(daily_usd="1", monthly_usd=None))
     conf.write_text(raw)
     before = conf.read_bytes()
     assert run() == 1
@@ -333,7 +333,7 @@ def test_budget_snapshot_refuses_config_path_change(conf, monkeypatch):
 
     monkeypatch.setattr(config_edit, "_snapshot", switch_after_first_read)
     with pytest.raises(config_edit.ConfigConflict, match="config_changed"):
-        cloud_cli._settings_for_edit()
+        cloud_budget_cli._settings_for_edit()
     assert len(calls) == 1
     assert (conf.read_bytes(), alternate.read_bytes()) == before
 
