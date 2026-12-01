@@ -6,6 +6,8 @@ import json
 import pytest
 
 import notify_transport
+import notify_part_receipts
+import notify_transport_settle
 import notify_cmds
 from adapters.common import envelopes
 from adapters.common.spec import discord_file_name
@@ -70,7 +72,7 @@ def _settle_surfaces(led, render, spec, claim, files_for):
         files = files_for.get(p["part_id"])
         req = envelopes.part_receipt(claim, p, result, remote_id=remote,
                                      files=files)
-        assert notify_transport.apply_part_receipt(led, req, CFG, now=NOW)["applied"], p["part_id"]
+        assert notify_part_receipts.apply_part_receipt(led, req, CFG, now=NOW)["applied"], p["part_id"]
     return remote
 
 
@@ -179,7 +181,7 @@ def test_group_anchor_operator_resolution_fans_out_members(led):
         files = files_for.get(p["part_id"]) if p["part_id"] != "body:0016" else None
         req = envelopes.part_receipt(claim, p, "delivered",
                                      remote_id=f"remote-{p['part_id']}", files=files)
-        assert notify_transport.apply_part_receipt(led, req, CFG, now=NOW)["applied"]
+        assert notify_part_receipts.apply_part_receipt(led, req, CFG, now=NOW)["applied"]
     rows = _member_rows(led, render["delivery_id"])
     assert rows["file_group:body:0016"]["state"] == "unknown"
     surface_remote = rows["body:0016"]["remote_id"]
@@ -229,7 +231,7 @@ def test_failed_body_surface_propagates_state_to_group(led, result):
         else:
             req = envelopes.part_receipt(claim, p, "delivered",
                                          remote_id=f"remote-{p['part_id']}")
-        assert notify_transport.apply_part_receipt(led, req, CFG, now=NOW)["applied"], p["part_id"]
+        assert notify_part_receipts.apply_part_receipt(led, req, CFG, now=NOW)["applied"], p["part_id"]
     rows = _member_rows(led, render["delivery_id"])
     for pid in ("attach:0002", "attach:0003", "file_group:body:0016"):
         assert rows[pid]["state"] == result, (pid, rows[pid]["state"])
@@ -261,9 +263,9 @@ def test_surface_file_echo_passes_command_boundary(led, surface):
 def test_file_echo_is_discord_surface_only():
     files = [_echo("attach:0001", "a.pdf", 11, "F-1")]
     for transport in ("slack", "lineworks"):
-        assert notify_transport.files_echo_error(
+        assert notify_transport_settle.files_echo_error(
             {"transport": transport, "files": files}) == "bad_files_echo"
-    assert notify_transport.files_echo_error(
+    assert notify_transport_settle.files_echo_error(
         {"op": "part_receipt", "kind": "attachment_part", "files": files}) == "bad_files_echo"
 
 
@@ -276,8 +278,8 @@ def test_late_same_surface_echo_recovers_unknown_members_without_new_attempt(led
              _echo("attach:0003", "body-two.pdf", 33, "F-3")]
     req = envelopes.part_receipt(claim, part, "delivered", remote_id="remote-body:0016", files=files)
     foreign = {**req, "attempt_id": "p:" + "d" * 32 + ":body:0016"}
-    assert notify_transport.apply_part_receipt(led, foreign, CFG, NOW + 1)["error"] == "attempt_mismatch"
-    assert notify_transport.apply_part_receipt(led, req, CFG, NOW + 2)["applied"]
+    assert notify_part_receipts.apply_part_receipt(led, foreign, CFG, NOW + 1)["error"] == "attempt_mismatch"
+    assert notify_part_receipts.apply_part_receipt(led, req, CFG, NOW + 2)["applied"]
     rows = _member_rows(led, render["delivery_id"])
     for pid, fid in [("attach:0002", "F-2"), ("attach:0003", "F-3")]:
         assert rows[pid]["state"] == "delivered"
@@ -298,7 +300,7 @@ def test_same_attempt_surface_not_sent_settles_only_unresolved_dependents(led):
         CFG, NOW)["applied"]
     part = next(p for p in spec["parts"]["manifest"] if p["part_id"] == "body:0016")
     unknown = envelopes.part_receipt(claim, part, "unknown", error_code="synthetic_unknown")
-    assert notify_transport.apply_part_receipt(led, unknown, CFG, NOW + 1)["applied"]
+    assert notify_part_receipts.apply_part_receipt(led, unknown, CFG, NOW + 1)["applied"]
     # A resolved sibling and another attempt remain immutable.
     led.db.execute("UPDATE notification_render_parts SET state='delivered',remote_id='old-proof',remote_file_id='old-fid' "
                    "WHERE delivery_id=? AND part_id='attach:0002'", (render["delivery_id"],))
@@ -306,7 +308,7 @@ def test_same_attempt_surface_not_sent_settles_only_unresolved_dependents(led):
                    "WHERE delivery_id=? AND part_id='attach:0003'", (render["delivery_id"],))
     led.db.commit()
     not_sent = envelopes.part_receipt(claim, part, "not_sent", error_code="operator_part_resolve")
-    assert notify_transport.apply_part_receipt(led, not_sent, CFG, NOW + 2)["applied"]
+    assert notify_part_receipts.apply_part_receipt(led, not_sent, CFG, NOW + 2)["applied"]
     rows = _member_rows(led, render["delivery_id"])
     assert rows["file_group:body:0016"]["state"] == "not_sent"
     assert rows["attach:0002"]["state"] == "delivered"

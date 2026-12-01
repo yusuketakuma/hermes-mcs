@@ -3,6 +3,7 @@ on retrying intents keep their delivery truth (synthetic ledger)."""
 import json
 
 import notify_cards as cards
+import notify_card_notices
 import notify_flush
 import notify_reconcile
 import notify_scope
@@ -86,7 +87,7 @@ def test_single_dispatch_failure_before_commit_still_counts(world, monkeypatch):
 def test_archived_urgent_notice_with_sending_render_is_held_not_suppressed(world):
     store, cfg, event, _ = _alert(world)
     assert cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    render = cards._notice_renders(store.db, event["event_id"])[0]
+    render = notify_card_notices._notice_renders(store.db, event["event_id"])[0]
     assert _begin(store, render, n=1200, cfg=cfg)["granted"]
     with store.db:
         store.db.execute("UPDATE notify_outbox SET next_try=0 WHERE event_id=?", (event["event_id"],))

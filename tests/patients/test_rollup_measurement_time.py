@@ -12,7 +12,7 @@ import extract_llm
 import inference_dependency_loss
 import inference_version as inference
 import history_walk
-import notify_views
+import notify_patient_summary
 import mcs_queries
 import rollup
 import rollup_builder
@@ -859,7 +859,7 @@ def test_cache_revalidation_other_operational_failure_propagates_without_changin
 def test_patient_summary_shows_selected_source_posting_time(store):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
-    _, text = notify_views.patient_summary_text(store.db, 1, cfg={})
+    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})
     line = next(line for line in text.splitlines() if "36.4" in line)
     assert "2026-10-03T09:00:00+09:00" in line
     assert "2026-10-05T09:00:00+09:00" not in line and "37.2" not in line
@@ -878,7 +878,7 @@ def test_any_same_patient_attachment_holds_measurement_completeness(store, state
     assert not out.get("latest_vitals")
     store.db.commit()
     rollup.rebuild(store, 1, cfg={})
-    _, text = notify_views.patient_summary_text(store.db, 1, cfg={})
+    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})
     assert "■ バイタル: 未確認" in text
 
 
@@ -941,7 +941,7 @@ def test_null_body_is_incomplete_but_empty_body_is_not_missing(store):
     assert not out.get("latest_vitals")
     store.db.commit()
     rollup.rebuild(store, 1, cfg={})
-    _, text = notify_views.patient_summary_text(store.db, 1, cfg={})
+    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg={})
     assert "■ バイタル: 未確認" in text
 
 
@@ -1060,7 +1060,7 @@ def test_patient_summary_model_provenance_boundary(store, cfg):
     _seed_out_of_order(store)
     rollup.rebuild(store, 1, cfg={})
     before = store.db.execute('SELECT body_text FROM messages WHERE message_id=1').fetchone()[0]
-    _, text = notify_views.patient_summary_text(store.db, 1, cfg=cfg)
+    _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg=cfg)
     if cfg is None:
         assert '■ 薬・バイタル・予定: 集約の現行性を確認できません' in text
         assert '36.4' not in text and '37.2' not in text
@@ -1081,7 +1081,7 @@ def test_patient_summary_with_inconsistent_model_provenance_hides_latest(store):
     with store.db:
         store.db.execute("UPDATE artifacts SET model='tampered-model' "
                          "WHERE kind='extract_llm'")
-    _, text = notify_views.patient_summary_text(
+    _, text = notify_patient_summary.patient_summary_text(
         store.db, 1, cfg={'local_llm': {'model': 'synthetic-other-model'}})
     assert '■ バイタル: 未確認' in text
     assert '36.4' not in text and '37.2' not in text

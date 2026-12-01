@@ -60,6 +60,7 @@ def test_shared_file_recovery_preserves_public_identity_classes_and_exact_bytes(
 def group_unknown(led):
     import json
     import notify_transport
+    import notify_part_receipts
     from adapters.common import envelopes
     from notify_testkit import NOW, _attach, _dispatch, _intent, _latest_render, _seed_thread, _uuid
     from slack_testkit import SLACK, ROOT_TS
@@ -83,7 +84,7 @@ def group_unknown(led):
         remote = (ROOT_TS if part["kind"] == "thread" else
                   "F_SYNTHETIC_" + str(part["attachment_id"]) if part["kind"] == "attachment_part" else
                   f"1790000001.{part['index']:06d}")
-        assert notify_transport.apply_part_receipt(led, envelopes.part_receipt(
+        assert notify_part_receipts.apply_part_receipt(led, envelopes.part_receipt(
             claim, part, "unknown" if group else "delivered", remote_id=None if group else remote,
             error_code="timeouterror" if group else None), SLACK, now=NOW)["applied"]
     plan = notify_recovery.card_part_resolve_plan(led, render["delivery_id"], "file_group")
@@ -95,13 +96,14 @@ def group_unknown(led):
 
 def test_group_unknown_is_human_resolvable_and_receipt_replay_has_no_new_publication(led, monkeypatch):
     import notify_recovery
+    import notify_recovery_guidance
     import notify_spool
     from notify_testkit import NOW
     from slack_testkit import SLACK
 
     req, render, _ = group_unknown(led)
     assert notify_recovery.validate_card_part_resolve(req) is None
-    guidance = notify_recovery.recovery_guidance("file_group", "slack", "timeouterror", req["attempt_id"])
+    guidance = notify_recovery_guidance.recovery_guidance("file_group", "slack", "timeouterror", req["attempt_id"])
     assert guidance["available"] and guidance["automatic_resend"] is False
     assert guidance["requirements"]["mark_delivered"]["remote_identity"] == "card_message_id_and_exact_file_set"
     published = []
@@ -119,7 +121,7 @@ def test_group_unknown_is_human_resolvable_and_receipt_replay_has_no_new_publica
 @pytest.mark.parametrize("result", ["mark_delivered", "mark_not_sent"])
 def test_gc_keeps_unknown_group_spec_for_human_resolution(led, monkeypatch, result):
     from pathlib import Path
-    import notify_cards
+    import notify_card_maintenance
     import notify_recovery
     import notify_spool
     from notify_testkit import NOW
@@ -128,7 +130,7 @@ def test_gc_keeps_unknown_group_spec_for_human_resolution(led, monkeypatch, resu
     req, render, _ = group_unknown(led)
     path = Path(notify_spool.notify_dirs(notify_spool.data_root(led))["slack_render"]) / (req["delivery_id"] + ".json")
     original = path.read_bytes()
-    notify_cards.gc(led, now=NOW + 1)
+    notify_card_maintenance.gc(led, now=NOW + 1)
     saved = led.db.execute("SELECT spec_json,spec_published FROM notification_renders WHERE delivery_id=?",
                            (req["delivery_id"],)).fetchone()
     assert saved["spec_json"] == render["spec_json"] and saved["spec_published"] == 1
@@ -146,7 +148,7 @@ def test_gc_keeps_unknown_group_spec_for_human_resolution(led, monkeypatch, resu
 
 @pytest.mark.parametrize("state", ["pending", "unknown"])
 def test_group_only_wait_is_classified_in_pending_diagnostics(led, state):
-    import notify_scope
+    import notify_delivery_health
     from notify_testkit import NOW, _intent
 
     req, render, _ = group_unknown(led)
@@ -156,7 +158,7 @@ def test_group_only_wait_is_classified_in_pending_diagnostics(led, state):
                        (state, req["delivery_id"]))
         led.db.execute("INSERT INTO notification_intent_cards(event_id,card_id,coverage,state) VALUES (?,?,'[]','pending')",
                        (event["event_id"], render["card_id"]))
-    observed = notify_scope.pending_breakdown(led.db, NOW + 1)
+    observed = notify_delivery_health.pending_breakdown(led.db, NOW + 1)
     assert {key: row["count"] for key, row in observed["by_reason"].items()} == {"card_parts_" + state: 1}
     assert observed["attention"] == int(state == "unknown")
 

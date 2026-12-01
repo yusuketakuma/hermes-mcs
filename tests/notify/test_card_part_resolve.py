@@ -1,5 +1,6 @@
 """Human-bound recovery of unknown parts, with synthetic ledger and journals."""
 import notify_recovery
+import notify_card_resolve
 import json
 from pathlib import Path
 
@@ -8,7 +9,9 @@ import pytest
 import mcs_requests
 import notify_spool
 import notify_transport as transport
+import notify_part_receipts
 import notify_cards
+import notify_card_maintenance
 from notify_testkit import (CFG, NOW, _begin, _dispatch, _intent, _latest_render,
 
                             _part_receipt, _receipt, _seed_thread, _uuid, led as led)
@@ -146,7 +149,7 @@ def test_unknown_card_remote_absent_can_be_human_resolved(led):
          'delivery_id':render['delivery_id'],'attempt_id':f'{1:016x}',
          'result':'mark_not_sent',**SCOPE,
          'evidence':{'method':'synthetic_lookup','ref':'synthetic-only','worker_stopped':True,'proof':'remote_absent'}}
-    result=notify_recovery.apply_card_resolve(led,req,CFG,NOW+1)
+    result=notify_card_resolve.apply_card_resolve(led,req,CFG,NOW+1)
     assert result['outcome']=='applied', result
 
 
@@ -197,7 +200,7 @@ def test_settlement_rejection_rolls_back_partial_changes_and_consumes_command(le
         db.execute("UPDATE notification_render_parts SET state='delivered'")
         return {"applied": False, "error": "part_conflict"}
 
-    monkeypatch.setattr(transport, "settle_part_receipt", reject)
+    monkeypatch.setattr(notify_part_receipts, "settle_part_receipt", reject)
     monkeypatch.setattr(mcs_util, "load_config", lambda *a, **kw: CFG)
     command_dir = Path(notify_spool.data_root(led)) / "cmd"
     command_dir.mkdir()
@@ -223,7 +226,7 @@ def test_settlement_storage_failure_still_propagates_and_rolls_back(led, monkeyp
         db.execute("UPDATE notification_render_parts SET state='delivered'")
         raise sqlite3.OperationalError("synthetic storage failure")
 
-    monkeypatch.setattr(transport, "settle_part_receipt", fail)
+    monkeypatch.setattr(notify_part_receipts, "settle_part_receipt", fail)
     with pytest.raises(sqlite3.OperationalError, match="synthetic storage failure"):
         notify_recovery.apply_card_part_resolve(led, req, CFG, NOW + 1)
     assert [tuple(row) for row in led.db.execute("SELECT * FROM notification_render_parts")] == before
@@ -235,6 +238,7 @@ def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", miss
     from adapters.common import envelopes
     import notify_cards
     import notify_parts
+    import notify_attachment_identity
     import present_slack
     from notify_testkit import _attach
     from slack_testkit import SLACK
@@ -279,7 +283,7 @@ def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", miss
             remote = ("1790000000.000001" if part["kind"] in ("thread", "file_group") else
                       "F_SYNTHETIC_" + str(part["attachment_id"]) if part["kind"] == "attachment_part" else
                       f"1790000001.{part['index']:06d}")
-            assert transport.apply_part_receipt(
+            assert notify_part_receipts.apply_part_receipt(
                 led, envelopes.part_receipt(claim, part, "unknown" if unknown else "delivered",
                                             remote_id=None if unknown else remote,
                                             error_code=rejection if unknown else None), SLACK, now=NOW)["applied"]
@@ -324,7 +328,7 @@ def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", miss
         with led.db:
             # GC removes full specs while retaining the existing hash-bound identity witnesses.
             for saved in led.db.execute("SELECT delivery_id FROM notification_renders").fetchall():
-                witness = notify_parts.attachment_identity_witness(led.db, saved["delivery_id"])
+                witness = notify_attachment_identity.attachment_identity_witness(led.db, saved["delivery_id"])
                 raw = json.dumps({"attachment_identity": witness}) if witness is not None else None
                 led.db.execute("UPDATE notification_renders SET spec_json=?,spec_published=0 WHERE delivery_id=?",
                                (raw, saved["delivery_id"]))
@@ -350,8 +354,8 @@ def test_manually_confirmed_caption_edit_keeps_sealed_upload_for_next_render(led
     req["evidence"].pop("proof")
     with led.db:
         if original_collected:
-            import notify_parts
-            witness = notify_parts.attachment_identity_witness(led.db, original["delivery_id"])
+            import notify_attachment_identity
+            witness = notify_attachment_identity.attachment_identity_witness(led.db, original["delivery_id"])
             assert witness is not None
             led.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?",
                            (json.dumps({"attachment_identity": witness}), original["delivery_id"]))
@@ -459,7 +463,7 @@ def test_legacy_collected_update_upload_with_later_native_edit_remains_usable(le
                                       "part_attempt", "part_remote"])
 def test_held_manual_caption_replans_only_after_proof_is_valid(led, monkeypatch, obstacle):
     import notify_cards
-    import notify_parts
+    import notify_attachment_identity
     from slack_testkit import SLACK
 
     req, _, target, _, _ = preflight_recovery(led, monkeypatch, missing_spec=False)
@@ -469,7 +473,7 @@ def test_held_manual_caption_replans_only_after_proof_is_valid(led, monkeypatch,
         led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
                        ("synthetic changed body", "d" * 64))
     with monkeypatch.context() as patch:
-        patch.setattr(notify_parts, "_manual_edit_receipts", lambda db, rows: {})
+        patch.setattr(notify_attachment_identity, "_manual_edit_receipts", lambda db, rows: {})
         assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
     held = _latest_render(led)
     assert held["state"] == "held"
@@ -509,8 +513,8 @@ def test_manual_caption_witness_survives_gc_without_text(led, monkeypatch, corru
     req.update(result="mark_delivered", remote_id=target["prior_remote_id"])
     req["evidence"].pop("proof")
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
-    import notify_parts
-    identity = notify_parts._sealed_attachment_identity
+    import notify_attachment_identity
+    identity = notify_attachment_identity._sealed_attachment_identity
     def old_identity(*args, **kwargs):
         proof = identity(*args, **kwargs)
         if proof is not None and proof[5] == "private_operator_edit":
@@ -518,8 +522,8 @@ def test_manual_caption_witness_survives_gc_without_text(led, monkeypatch, corru
         return proof
     with monkeypatch.context() as patch:
         if legacy_private_witness:
-            patch.setattr(notify_parts, "_sealed_attachment_identity", old_identity)
-        notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+            patch.setattr(notify_attachment_identity, "_sealed_attachment_identity", old_identity)
+        notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     raw = led.db.execute("SELECT spec_json FROM notification_renders WHERE delivery_id=?",
                          (req["delivery_id"],)).fetchone()[0]
     witness = json.loads(raw)
@@ -553,7 +557,7 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
     req.update(result="mark_delivered", remote_id=target["prior_remote_id"])
     req["evidence"].pop("proof")
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
-    notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     with led.db:
         specs = []
         notify_cards.issue_render(led.db, 1, SLACK, NOW + 4, specs, force=True)
@@ -566,9 +570,9 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
     for part in spec["parts"]["manifest"][1:]:
         remote = ("1790000000.000001" if part["kind"] in ("thread", "file_group") else
                   target["prior_remote_id"] if part["kind"] == "attachment_part" else f"synthetic-{part['index']}")
-        assert transport.apply_part_receipt(led, envelopes.part_receipt(
+        assert notify_part_receipts.apply_part_receipt(led, envelopes.part_receipt(
             claim, part, "delivered", remote_id=remote), SLACK, now=NOW + 4)["applied"]
-    notify_cards.gc(led, SLACK, now=NOW + 5, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 5, limit=100)
     with led.db:
         later = []
         notify_cards.issue_render(led.db, 1, SLACK, NOW + 6, later, force=True)
@@ -580,15 +584,14 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
 @pytest.mark.parametrize("invalid", [None, "body", "attachment", "duplicate_body", "escaped_duplicate_body",
                                      "duplicate_attachment"])
 def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypatch, invalid):
-    import notify_cards
-    import notify_scope
+    import notify_body_coverage
     from slack_testkit import SLACK
 
     req, _, target, _, _ = preflight_recovery(led, monkeypatch, missing_spec=False)
     req.update(result="mark_delivered", remote_id=target["prior_remote_id"])
     req["evidence"].pop("proof")
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
-    notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     row = led.db.execute("SELECT * FROM notification_renders WHERE delivery_id=?", (req["delivery_id"],)).fetchone()
     witness = json.loads(row["spec_json"])
     witness["body_delivery_coverage"] = {"version": 1, "payload_hash": row["payload_hash"],
@@ -607,10 +610,10 @@ def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypat
     with led.db:
         led.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?", (raw, req["delivery_id"]))
     row = led.db.execute("SELECT * FROM notification_renders WHERE delivery_id=?", (req["delivery_id"],)).fetchone()
-    body = notify_scope._body_witness_proofs(raw, row)
-    attachment = notify_scope._attachment_identity_witness_proofs(raw, row)
-    sql = led.db.execute(f"SELECT {notify_scope.BODY_COVERAGE_WITNESS_SQL}, "
-                         f"{notify_scope.ATTACHMENT_IDENTITY_WITNESS_SQL} "
+    body = notify_body_coverage._body_witness_proofs(raw, row)
+    attachment = notify_body_coverage._attachment_identity_witness_proofs(raw, row)
+    sql = led.db.execute(f"SELECT {notify_body_coverage.BODY_COVERAGE_WITNESS_SQL}, "
+                         f"{notify_body_coverage.ATTACHMENT_IDENTITY_WITNESS_SQL} "
                          "FROM notification_renders r WHERE delivery_id=?", (req["delivery_id"],)).fetchone()
     assert (body is not None) == (invalid is None)
     assert (attachment is not None) == (invalid is None)
@@ -619,8 +622,7 @@ def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypat
 
 @pytest.mark.parametrize("field", ["op", "route_epoch", "correlation", "card_kind"])
 def test_collected_attachment_witness_rejects_changed_sealed_binding(led, monkeypatch, field):
-    import notify_cards
-    import notify_parts
+    import notify_attachment_identity
     import notify_scope
     from slack_testkit import SLACK
 
@@ -628,7 +630,7 @@ def test_collected_attachment_witness_rejects_changed_sealed_binding(led, monkey
     req.update(result="mark_delivered", remote_id=target["prior_remote_id"])
     req["evidence"].pop("proof")
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
-    notify_cards.gc(led, SLACK, now=NOW + 3, limit=100)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=100)
     with led.db:
         if field == "card_kind":
             led.db.execute("UPDATE notification_cards SET kind='signal' WHERE card_id=1")
@@ -637,7 +639,7 @@ def test_collected_attachment_witness_rejects_changed_sealed_binding(led, monkey
             led.db.execute("UPDATE notification_renders SET " + field + "=? WHERE delivery_id=?",
                            (value, original["delivery_id"]))
         card = notify_scope.card_row(led.db, 1)
-        _, _, identities = notify_parts._same_thread_delivered_parts(led.db, card)
+        _, _, identities = notify_attachment_identity._same_thread_delivered_parts(led.db, card)
     assert any(proof is None for proofs in identities.values() for proof in proofs)
 
 
@@ -694,7 +696,7 @@ def test_local_preflight_recovery_uses_current_caption_and_only_exact_edits(led,
     assert old["payload_hash"] == req["manifest_sha256"]
     assert old["spec_json"] == old_spec_bytes
     if missing_spec:
-        from notify_scope import _attachment_identity_witness_proofs
+        from notify_body_coverage import _attachment_identity_witness_proofs
         assert "parts" not in json.loads(old["spec_json"])
         assert _attachment_identity_witness_proofs(old["spec_json"], old) is not None
 
@@ -860,7 +862,8 @@ def test_unsafe_candidate_rolls_back_settlement_plan_and_publication(led, monkey
                    (mcs_requests.canonical(spec).decode(), mcs_requests.payload_hash(spec), delivery_id))
         return delivery_id
 
-    monkeypatch.setattr(notify_cards, "issue_render", tamper)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", tamper)
     reject_preflight(led, req, monkeypatch, "preflight_replan_blocked" if change == "blocked" else "preflight_replan_unsafe")
 
 

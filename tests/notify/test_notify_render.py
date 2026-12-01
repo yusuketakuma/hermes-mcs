@@ -5,11 +5,14 @@ import json
 
 import pytest
 
-import notify_cards
+import notify_card_maintenance
 import notify_action_context
 import notify_actions
-import notify_flush
+import notify_event_format
 import notify_render
+import notify_card_footer
+import notify_signal_text
+import notify_card_identity
 from notify_testkit import (
     CFG, NOW, ORIGIN, _begin, _card, _dispatch, _extract, _intent,
     _latest_render, _msg, _notif, _patient, _receipt, _seed_thread,
@@ -75,9 +78,9 @@ def test_signal_evidence_cannot_read_another_patient(led):
     _msg(led, 200, pid=2, body="SYNTHETIC-OTHER-PATIENT")
     sig = {"project_id": 1, "type": "med_followup", "note": "合成候補",
            "evidence": {"message_ids": [200]}}
-    face = notify_render._signal_compact(led.db, 1, [sig])
+    face = notify_signal_text._signal_compact(led.db, 1, [sig])
     body = notify_render._signal_body(led.db, sig)
-    text = notify_flush._signal_text(
+    text = notify_event_format._signal_text(
         led, {"text": "候補\n場所", "project_id": 1}, sig)
     assert "SYNTHETIC-OTHER-PATIENT" not in json.dumps(face) + body + text
 
@@ -147,7 +150,7 @@ def test_long_thread_title_keeps_spec_deliverable(led):
 @pytest.mark.parametrize("raw", ["[]", '"string"', "1", "[" * 1200],
                          ids=["array", "string", "number", "recursive"])
 def test_invalid_card_state_falls_back_safely(raw):
-    assert notify_render.anchor_keys({"kind": "signal", "anchor_key": raw}) == []
+    assert notify_card_identity.anchor_keys({"kind": "signal", "anchor_key": raw}) == []
     assert notify_render._page(raw, 3, default=2) == 2
 
 
@@ -195,7 +198,7 @@ def test_signal_face_compact_body_selects_evidence(
         "message_ids": message_ids, "discharge_message_id": 102,
         "message_id": 100}}
 
-    face = notify_render._signal_compact(led.db, 1, [sig])
+    face = notify_signal_text._signal_compact(led.db, 1, [sig])
     body = notify_render._signal_body(led.db, sig)
 
     assert expected in body
@@ -215,7 +218,7 @@ def test_deleted_signal_evidence_differs_between_card_and_body(led):
     sig = {"project_id": 1, "type": "med_followup", "note": "合成候補",
            "evidence": {"message_id": 100}}
 
-    face = notify_render._signal_compact(led.db, 1, [sig])
+    face = notify_signal_text._signal_compact(led.db, 1, [sig])
     body = notify_render._signal_body(led.db, sig)
 
     assert "消された本文" not in json.dumps(face, ensure_ascii=False)
@@ -231,7 +234,7 @@ def test_signal_evidence_change_invalidates_old_action(led, change):
         "signal_keys": ["synthetic-signal"], "project_id": 1,
         "type": "med_followup"}))
     delivered_source(led, card_id=2, mids=(100,))
-    notify_cards.sweep(led, CFG, now=NOW)
+    notify_card_maintenance.sweep(led, CFG, now=NOW)
     render = _latest_render(led)
     spec = json.loads(render["spec_json"])
     attempt = _begin(led, render)
@@ -275,7 +278,7 @@ def test_card_reactions_keeps_posts_with_null_body_state(led):
     db.execute("INSERT INTO messages(message_id,project_id,parent_id,posted_at_ts,body_state) "
                "VALUES(3,'P',1,3,'deleted')")
     card = {"kind": "thread", "project_id": "P", "root_message_id": 1}
-    assert [m for m, _ in notify_render.card_reactions(db, card)] == [1, 2]
+    assert [m for m, _ in notify_card_footer.card_reactions(db, card)] == [1, 2]
 
 
 # A reply with NULL posted_at_ts must not displace the thread root.

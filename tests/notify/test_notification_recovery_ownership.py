@@ -5,9 +5,9 @@ import json
 import pytest
 
 import notify_spool
-import notify_recovery
+import notify_card_resolve
 import notify_scope
-import notify_transport
+import notify_transport_settle
 from notify_testkit import (CFG, NOW, SCOPE, _begin, _dispatch, _intent,
                             _latest_render, _receipt, _seed_thread, _uuid,
                             led as led)
@@ -35,7 +35,7 @@ def test_attempt_settlement_borrows_transaction_and_preserves_inputs(led, result
     led.db.execute("BEGIN IMMEDIATE")
     try:
         led.db.execute("SAVEPOINT borrowed_attempt")
-        assert notify_transport.settle_attempt_tx(
+        assert notify_transport_settle.settle_attempt_tx(
             led.db, attempt, render, result, NOW + 1,
             message_id="synthetic-post" if result == "delivered" else None,
             error_code=None if result == "delivered" else "synthetic-result",
@@ -81,7 +81,7 @@ def test_operator_recovery_publishes_only_after_its_receipt_commit(led, monkeypa
         return publish(db, dirs, specs, now)
 
     monkeypatch.setattr(notify_spool, "publish_specs", after_commit)
-    receipt = notify_recovery.apply_card_resolve(led, req, CFG, NOW + 1)
+    receipt = notify_card_resolve.apply_card_resolve(led, req, CFG, NOW + 1)
     assert observed == [receipt]
-    assert notify_recovery.apply_card_resolve(led, req, CFG, NOW + 2) == receipt
+    assert notify_card_resolve.apply_card_resolve(led, req, CFG, NOW + 2) == receipt
     assert observed == [receipt]

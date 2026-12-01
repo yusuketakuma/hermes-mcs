@@ -6,6 +6,7 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_parts
 import notify_spool
 from notify_testkit import NOW, _dispatch, _intent, _msg, _seed_thread
@@ -212,7 +213,7 @@ def test_a_held_reply_update_replans_once_the_parents_thread_receipt_lands(led, 
     assert notify_card_renders._replan_blocked(led.db, notify_scope.card_row(led.db, reply["card_id"]), hold[0])
     clock[0] = NOW + 11 + notify_cards.RESEAT_S
     for _ in range(2):           # the parent's thread is still pending: nothing is replanned
-        notify_cards.sweep(led, SLACK)
+        notify_card_maintenance.sweep(led, SLACK)
         assert [tuple(row) for row in held()] == [tuple(hold)]
         assert [tuple(row) for row in led.db.execute(
             "SELECT event_id,delivery_id FROM notification_intent_cards WHERE card_id=? ORDER BY event_id",
@@ -220,7 +221,7 @@ def test_a_held_reply_update_replans_once_the_parents_thread_receipt_lands(led, 
     with led.db:
         led.db.execute("UPDATE notification_render_parts SET state='delivered' WHERE delivery_id=? AND kind='thread'",
                        (old,))
-    notify_cards.sweep(led, SLACK)
+    notify_card_maintenance.sweep(led, SLACK)
     assert not held()
     latest = led.db.execute("SELECT delivery_id,state,spec_json FROM notification_renders WHERE card_id=? "
                             "ORDER BY render_rev DESC LIMIT 1", (reply["card_id"],)).fetchone()

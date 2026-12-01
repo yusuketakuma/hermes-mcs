@@ -7,8 +7,10 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_parts
 import notify_render
+import notify_card_identity
 import present_slack
 from adapters.common import spec as spec_module
 from adapters.lineworks.cards import validate as validate_lineworks
@@ -108,7 +110,7 @@ def test_old_slack_scope_is_only_used_for_legacy_fingerprint(led):
     current = notify_render.card_content(led.db, row, cfg=SLACK)
     assert old["shown"] == [100, 101] and current["shown"] == [100]
     assert old["source_fp"] != current["source_fp"]
-    assert notify_render.own_post(row) == 100
+    assert notify_card_identity.own_post(row) == 100
 
 
 def test_old_slack_policy_cannot_suppress_new_generation_by_legacy_fingerprint(led):
@@ -129,7 +131,7 @@ def test_old_slack_policy_cannot_suppress_new_generation_by_legacy_fingerprint(l
                        (old["source_fp"], old_fp))
         led.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?",
                        (json.dumps(old_spec), render["delivery_id"]))
-    assert notify_cards.sweep(led, SLACK, now=NOW + 1)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, SLACK, now=NOW + 1)["updated"] == 1
     new = json.loads(_latest_render(led)["spec_json"])
     assert new["parts"]["slack_thread_policy"] == 1
     assert new["parts"]["post_source_id"] == 100

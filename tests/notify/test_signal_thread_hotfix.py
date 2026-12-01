@@ -4,6 +4,7 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_transport
 from adapters.common.spec import validate
 from notify_testkit import (CFG, NOW, _begin, _dispatch, _intent,
@@ -145,7 +146,7 @@ def test_delivered_signal_revoke_uses_sealed_remote_binding_after_source_changes
             led.db.execute("UPDATE notification_cards SET thread_id='changed-thread' WHERE kind='thread'")
         elif fault == "evidence_unknown":
             led.db.execute("UPDATE artifacts SET content='{}' WHERE kind='signal_v1'")
-        notify_cards.revoke_card(led.db, card["card_id"], NOW + 1)
+        notify_card_maintenance.revoke_card(led.db, card["card_id"], NOW + 1)
         notify_cards.issue_render(led.db, card["card_id"], CFG, NOW + 1, specs, force=True)
     assert specs[0]["op"] == "revoke"
     assert specs[0]["delivery"]["message_id"] == "signal-reply"
@@ -169,7 +170,7 @@ def test_signal_revoke_keeps_sealed_identity_and_scope_gates(led, fault, error):
     _settle_bodies(led, created)
     specs = []
     with led.db:
-        notify_cards.revoke_card(led.db, card["card_id"], NOW + 1)
+        notify_card_maintenance.revoke_card(led.db, card["card_id"], NOW + 1)
         notify_cards.issue_render(led.db, card["card_id"], CFG, NOW + 1, specs, force=True)
     render = _latest_render(led, card["card_id"])
     request = {"version": 1, "op": "transport_begin", "command_id": _uuid(9400),

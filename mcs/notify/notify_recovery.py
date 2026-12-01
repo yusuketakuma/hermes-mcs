@@ -11,407 +11,20 @@ import math
 import time
 
 from mcs_requests import replay_receipt
-from mcs_util import canonical, payload_hash, positive, valid_uuid
+from mcs_util import canonical, payload_hash, valid_uuid
 import notify_cards as cards
 import notify_spool
 import notify_journal
-import notify_transport
+from notify_card_state import _preflight_unsettled_parts, _unstarted_cancelled_renders, latest_render
+import notify_part_receipts
+import notify_transport_settle
 from notify_scope import (card_projects, card_row, render_row, stored_scope,
                           scope_fields, scope_matches, retired_transports,
-                          TRANSPORT_VERSIONS, SUPPORTED_TRANSPORTS,
-                          RESTORE_BEYOND_JOURNAL_HORIZON as BEYOND_HORIZON,
-                          RESTORE_UNRESOLVABLE_PART_REASONS)
-
-_RESOLVE_RESULTS = ("mark_not_sent", "mark_delivered")
-_PREFLIGHT_PROOF = "local_preflight_rejected"
-_PREFLIGHT_ERRORS = ("edit_target_unverified", "edit_history_unverified")
-_DEPENDENCY_PROOF = "dependency_rejected"
-_DEPENDENCY_ERROR = "stage_receipt_missing"
-
-
-# receipt note for an operator-declared LINE WORKS remote absence
-_LINEWORKS_ABSENT_LIMIT = "操作者の申告。未送信の確定ではなく、重複送信のリスクが残ります。"
-
-
-def _latest_delivery_id(db, card_id):
-    """Row of the card's newest render (``delivery_id``), or None."""
-    return db.execute("SELECT delivery_id FROM notification_renders WHERE card_id=? "
-                      "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
-
-
-def validate_card_resolve(req) -> str | None:
-    """Dedicated validator — deliberately NOT routed through
-    mcs_requests.validate (its positive project_id rule does not apply:
-    the project set is derived from the stored render/coverage)."""
-    if not isinstance(req, dict):
-        return "bad_command"
-    allowed = {"version", "cmd", "command_id", "actor", "human_confirmed",
-               "reason", "delivery_id", "attempt_id", "result",
-               "profile", "application_id", "guild_id", "channel_id",
-               "message_id", "evidence"}
-    tenant = req.get("version") in (2, 3)
-    if tenant:
-        allowed = (allowed - {"guild_id"}) | {"transport", "team_id"}
-    if req.keys() - allowed:
-        return "unknown_field"
-    if req.get("cmd") != "ops.card_resolve":
-        return "unknown_cmd"
-    if type(req.get("version")) is not int or req["version"] not in (1, 2, 3):
-        return "bad_version"
-    if tenant and req.get("transport") != {2: "slack", 3: "lineworks"}[req["version"]]:
-        return "bad_transport"
-    if not valid_uuid(req.get("command_id")):
-        return "bad_command_id"
-    if req.get("human_confirmed") is not True:
-        return "human_confirmation_required"
-    from mcs_util import valid_text
-    if not valid_text(req.get("actor"), 120):
-        return "bad_actor"
-    if not valid_text(req.get("reason"), 2000):
-        return "bad_reason"
-    if not valid_uuid(req.get("delivery_id")):
-        return "bad_delivery_id"
-    if not valid_text(req.get("attempt_id"), 120):
-        return "bad_attempt_id"
-    if req.get("result") not in _RESOLVE_RESULTS:
-        return "bad_result"
-    for k in scope_fields(req["transport"] if tenant else "discord"):
-        if not valid_text(req.get(k), 200):
-            return f"bad_{k}"
-    if req["result"] == "mark_delivered" \
-            and not valid_text(req.get("message_id"), 64):
-        return "bad_message_id"
-    ev = req.get("evidence")
-    if not isinstance(ev, dict) or not ev:
-        return "bad_evidence"
-    if not valid_text(ev.get("method"), 200):
-        return "bad_evidence_method"
-    if not valid_text(ev.get("ref"), 500):
-        return "bad_evidence_ref"
-    if req["result"] == "mark_not_sent":
-        if ev.get("worker_stopped") is not True:
-            return "worker_not_proven_stopped"
-        # remote_absent: after a restore the journal alone cannot prove
-        # non-delivery — the operator may instead attest the remote
-        # channel lacks the message (checked against the remote itself)
-        if ev.get("proof") not in ("no_journal_started", "api_rejected",
-                                   "remote_absent"):
-            return "bad_proof"
-    return None
-
-
-def apply_card_resolve(ledger, req, cfg=None, now=None) -> dict:
-    """Operator-only recovery for an unsettled attempt. Verifies the
-    stored grant/render/card scope and evidence, then runs the SAME
-    shared settlement as a normal receipt — resolve never sends."""
-    db = cards.connection(ledger)
-    now = time.time() if now is None else now
-    if cfg is None:
-        try:
-            import mcs_util
-            cfg = mcs_util.load_config(mcs_util.CONF_PATH)
-        except Exception:
-            cfg = {}
-    digest = payload_hash(req)
-    specs = []
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        found, old = replay_receipt(db, req["command_id"], digest)
-        if found:
-            return old
-        error = validate_card_resolve(req)
-        receipt = {"kind": "ops.card_resolve", "command_id": req["command_id"],
-                   "actor": req.get("actor"), "reason": req.get("reason"),
-                   "delivery_id": req.get("delivery_id"),
-                   "attempt_id": req.get("attempt_id"),
-                   "processed_at": now}
-        attempt = render = None
-        hold = None
-        if error is None:
-            attempt = db.execute(
-                "SELECT * FROM notification_delivery_attempts "
-                "WHERE attempt_id=?", (req["attempt_id"],)).fetchone()
-            render = render_row(db, req["delivery_id"]) \
-                if attempt else None
-            card = (card_row(db, render["card_id"])
-                    if render is not None
-                    and render["card_id"] is not None else None)
-            error = _resolve_check(attempt, render, card, req)
-            if error is None and attempt["state"] not in (
-                    "delivered", "not_sent"):
-                # the operator's proof never outranks the worker's own
-                # witness — settling not_sent over a journaled send
-                # would reissue it (double post)
-                error = (_journal_contradiction(ledger, req)
-                         or _horizon_hold_cannot_vouch(db, req))
-            if error == "unknown_attempt":
-                # the restore may have erased the attempt row — a
-                # recorded restore hold is the operator's handle for
-                # rebind/resume, verified against the scope reconcile
-                # captured at hold time
-                hold = db.execute(
-                    "SELECT * FROM notification_restore_holds "
-                    "WHERE delivery_id=? AND released_at IS NULL "
-                    "ORDER BY hold_id DESC LIMIT 1",
-                    (req["delivery_id"],)).fetchone()
-                if hold is not None:
-                    card = card_row(db, hold["card_id"]) \
-                        if hold["card_id"] is not None else None
-                    error = _rebind_check(hold, card, req)
-                    if error is None:
-                        error = _journal_contradiction(ledger, req)
-        if error is None and hold is not None:
-            survived = render_row(db, req["delivery_id"]) is not None
-            _rebind_apply(db, req, hold, card, now)
-            cards.release_holds(db, delivery_id=req["delivery_id"],
-                                card_id=hold["card_id"],
-                                command_id=req["command_id"], now=now)
-            if survived and card is not None:
-                # the same follow-up as an attempt-row resolve: the settled
-                # render's card issues its next render once unfrozen
-                cards.issue_render(db, card["card_id"], cfg, now, specs)
-            receipt["scope"] = json.loads(hold["scope_json"] or "{}")
-            receipt["projects"] = (
-                [card["project_id"]]
-                if card is not None and positive(card["project_id"])
-                else [])
-            receipt["outcome"] = "applied"
-            receipt["attempt_state"] = (
-                "delivered" if req["result"] == "mark_delivered"
-                else "not_sent")
-            receipt["rebound"] = True
-        elif error is None:
-            receipt["scope"] = stored_scope(render)
-            receipt["projects"] = card_projects(db, render, card)
-            if attempt["state"] in ("delivered", "not_sent"):
-                same = (attempt["state"]
-                        == ("delivered" if req["result"] == "mark_delivered"
-                            else "not_sent")
-                        and (req["result"] != "mark_delivered"
-                             or str(attempt["message_id"]) == str(req["message_id"])))
-                receipt["outcome"] = "applied" if same else "rejected"
-                if not same:
-                    receipt["error"] = "attempt_conflict"
-                receipt["attempt_state"] = attempt["state"]
-            else:
-                result = ("delivered" if req["result"] == "mark_delivered"
-                          else "not_sent")
-                notify_transport.settle_attempt_tx(db, attempt, render, result, now,
-                                message_id=req.get("message_id"),
-                                error_code=f"resolve:{req['result']}")
-                receipt["outcome"] = "applied"
-                receipt["attempt_state"] = result
-                if card is not None:
-                    cards.issue_render(db, card["card_id"], cfg, now, specs)
-        else:
-            receipt["outcome"] = "rejected"
-            receipt["error"] = error
-        if req.get("transport") == "lineworks" and req.get("evidence", {}).get("proof") == "remote_absent":
-            receipt["evidence_limit"] = _LINEWORKS_ABSENT_LIMIT
-        db.execute(
-            "INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
-            (req["command_id"], digest, None, None,
-             receipt["outcome"], canonical(receipt).decode(), now))
-        cards.mark_snapshot_dirty(db)
-    notify_spool.publish_committed(ledger, db, specs, now)
-    return receipt
-
-
-def hold_events(hold) -> list[int] | None:
-    """The outbox event ids a restore hold quarantined, or None when the
-    stored list is not exactly a JSON list of positive event ids. The one
-    reading shared by authorization and the rebind writes: a malformed
-    entry is never skipped, coerced or partly honoured."""
-    try:
-        events = json.loads(hold["events_json"] or "[]")
-    except (ValueError, TypeError, RecursionError):
-        return None
-    if not isinstance(events, list) or not all(positive(e) for e in events):
-        return None
-    return events
-
-
-def _rebind_check(hold, card, req) -> str | None:
-    """Verify an attempt-lost resolve against the scope reconcile
-    captured when it held the scope — the render row is gone, so the
-    hold record is the identity witness. A hold with no attempt (a
-    render that never began, held because the journal cannot vouch
-    for its backup) is named by its delivery_id instead, and needs proof
-    independent of the journal — the rows that could witness its send
-    may be the ones compacted away."""
-    if (hold["attempt_id"] if hold["attempt_id"] is not None
-            else hold["delivery_id"]) != req["attempt_id"]:
-        return "attempt_mismatch"
-    if hold["attempt_id"] is None and req["result"] == "mark_not_sent" \
-            and req["evidence"].get("proof") == "no_journal_started":
-        return "journal_cannot_vouch"
-    if hold_events(hold) is None:
-        return "hold_events_corrupt"
-    try:
-        scope = json.loads(hold["scope_json"] or "{}")
-    except (ValueError, TypeError, RecursionError):
-        return "hold_scope_corrupt"
-    if not isinstance(scope, dict):
-        return "hold_scope_corrupt"
-    transport = scope.get("transport", "discord")
-    if not isinstance(transport, str):
-        return "hold_scope_corrupt"
-    if TRANSPORT_VERSIONS.get(transport) != req.get("version") \
-            or transport != req.get("transport", "discord"):
-        return "scope_mismatch"
-    for k in scope_fields(transport):
-        if scope.get(k) != req.get(k):
-            return "scope_mismatch"
-    if req["result"] == "mark_delivered" and card is not None \
-            and card["message_id"] is not None \
-            and str(card["message_id"]) != str(req["message_id"]):
-        return "message_id_conflict"
-    return None
-
-
-def _rebind_apply(db, req, hold, card, now) -> None:
-    """Operator-verified settlement for a scope whose attempt row the
-    restore erased. mark_delivered rebinds the card to the proven
-    remote message (never resends); mark_not_sent proves the remote is
-    absent and returns the card/events to the sendable queue."""
-    delivered = req["result"] == "mark_delivered"
-    render = render_row(db, req["delivery_id"])
-    if render is not None:
-        # A surviving render still owns the part plan and fan-out coverage.
-        # The operator proves this card's result, never its sibling cards.
-        notify_transport.settle_attempt_tx(db, {"attempt_id": req["attempt_id"]}, render,
-                        "delivered" if delivered else "not_sent", now,
-                        message_id=req.get("message_id") if delivered else None,
-                        error_code=f"resolve:{req['result']}")
-        return
-    if card is not None and card["delivery_state"] == "revoked":
-        # a revocation is permanent (the shared settle contract): a proven
-        # delivery only binds the remote message the revoke must delete
-        if delivered and card["message_id"] is None:
-            db.execute(
-                "UPDATE notification_cards SET message_id=?,updated_at=? "
-                "WHERE card_id=?", (str(req["message_id"]), now, card["card_id"]))
-    elif card is not None:
-        if delivered:
-            db.execute(
-                "UPDATE notification_cards SET message_id=?,"
-                "delivery_state='delivered',applied_render_rev="
-                "MAX(applied_render_rev,desired_render_rev),"
-                "last_delivery_error=NULL,updated_at=? WHERE card_id=?",
-                (str(req["message_id"]), now, card["card_id"]))
-        else:
-            db.execute(
-                "UPDATE notification_cards SET delivery_state='pending',"
-                "last_delivery_error=?,updated_at=? WHERE card_id=?",
-                (f"resolve:{req['result']}", now, card["card_id"]))
-    db.execute(
-        "UPDATE notification_renders SET state=?,updated_at=? "
-        "WHERE delivery_id=? AND state='held'",
-        ("delivered" if delivered else "not_sent",
-         now, req["delivery_id"]))
-    # _rebind_check refused a hold whose list is not positive ids
-    for eid in hold_events(hold) or []:
-        if delivered:
-            # the remote card exists — the intent's work is done
-            db.execute(
-                "UPDATE notify_outbox SET state='accepted',"
-                "next_try=NULL,updated_at=? WHERE event_id=? "
-                "AND state='failed'", (now, eid))
-        else:
-            db.execute(
-                "UPDATE notify_outbox SET state='pending',next_try=?,"
-                "updated_at=? WHERE event_id=? AND state='failed' "
-                "AND next_try IS NULL", (now, now, eid))
-
-
-def _resolve_check(attempt, render, card, req) -> str | None:
-    if attempt is None:
-        return "unknown_attempt"
-    if render is None or attempt["delivery_id"] != req["delivery_id"]:
-        return "delivery_mismatch"
-    if render["transport"] != req.get("transport", "discord"):
-        return "scope_mismatch"
-    for k in scope_fields(render["transport"]):
-        if render[k] != req.get(k):
-            return "scope_mismatch"
-    # create binds a discovered message once; update/revoke must
-    # match the message the card already knows
-    if req["result"] == "mark_delivered" and card is not None \
-            and render["op"] != "create" \
-            and card.get("message_id") is not None \
-            and str(req["message_id"]) != card["message_id"]:
-        return "message_id_mismatch"
-    return None
-
-
-def _horizon_hold_cannot_vouch(db, req) -> str | None:
-    """An attempt row held after a restore past the journal horizon needs
-    proof independent of the journal, like an attempt-less hold
-    (_rebind_check): the rows that could witness its send may be compacted."""
-    if req["result"] == "mark_not_sent" \
-            and req["evidence"].get("proof") == "no_journal_started" \
-            and db.execute(
-                "SELECT 1 FROM notification_restore_holds WHERE attempt_id=? "
-                "AND delivery_id=? AND reason=? AND released_at IS NULL",
-                (req["attempt_id"], req["delivery_id"],
-                 UNKNOWN_ATTEMPT_BEYOND_HORIZON)).fetchone():
-        return "journal_cannot_vouch"
-    return None
-
-
-def _journal_contradiction(ledger, req) -> str | None:
-    """Check an attempt-row resolve against the delivery journal (the
-    same scan post-restore reconcile trusts). A delivered ``result``
-    refutes any mark_not_sent and pins mark_delivered's message id; a
-    ``started`` row or a tainted journal (a corrupt line could hide
-    one) refutes the ``no_journal_started`` proof. An unreadable
-    journal proves nothing — fail closed."""
-    if (req["result"] == "mark_not_sent"
-            and req["evidence"].get("proof") == "no_journal_started"
-            and cards.connection(ledger).execute(
-                "SELECT 1 FROM notification_restore_holds WHERE "
-                "released_at IS NULL AND reason=? "
-                "AND (attempt_id IS ? OR delivery_id IS ?) LIMIT 1",
-                ("unknown_attempt:beyond_horizon",
-                 req["attempt_id"], req["delivery_id"])).fetchone()):
-        # the recorded hold marks a scope the journal's capped horizon may
-        # already have compacted away — its absence of a started row
-        # vouches for nothing; an external proof is required
-        return "journal_cannot_vouch"
-    root = notify_spool.data_root(ledger)
-    try:
-        notify_spool.ensure_dirs(root)
-        attempts, incomplete = notify_journal.scan_journals(
-            notify_spool.notify_dirs(root))
-    except OSError:
-        return "journal_unverifiable"
-    rec = attempts.get(req["attempt_id"]) or {"rows": [], "tainted": False}
-    rows = list(rec["rows"])
-    for aid, record in attempts.items():
-        if aid != req["attempt_id"]:
-            rows.extend(row for row in record["rows"]
-                        if row.get("delivery_id") == req["delivery_id"] and row.get("part_id"))
-    delivered = [r for r in rows if r.get("phase") == "result"
-                 and r.get("result") == "delivered"]
-    if req["result"] == "mark_delivered":
-        # a delivered row that recorded no message id witnesses the send
-        # but cannot contradict the operator's id
-        ids = {str(r["message_id"]) for r in delivered
-               if not r.get("part_id") and r.get("message_id") not in (None, "")}
-        return "message_id_mismatch" \
-            if ids - {str(req["message_id"])} else None
-    if (delivered or any(r.get("part_id") not in (None, "", "card")
-                         and r.get("phase") == "started" for r in rows)
-            or cards.connection(ledger).execute(
-                "SELECT 1 FROM notification_render_parts WHERE delivery_id=? "
-                "AND (state='delivered' OR (kind!='card' AND state='unknown')) LIMIT 1",
-                (req["delivery_id"],)).fetchone()):
-        return "journal_contradicts_proof"
-    if req["evidence"].get("proof") == "no_journal_started" and (
-            any(r.get("phase") == "started" for r in rows)
-            or rec["tainted"] or incomplete):
-        return "journal_contradicts_proof"
-    return None
+                          SUPPORTED_TRANSPORTS,
+                          RESTORE_BEYOND_JOURNAL_HORIZON as BEYOND_HORIZON)
+from notify_recovery_guidance import PART_HOLD_REASONS as PART_HOLD_REASONS, RECOVERY_PART_KINDS as RECOVERY_PART_KINDS, UNKNOWN_ATTEMPT_BEYOND_HORIZON as UNKNOWN_ATTEMPT_BEYOND_HORIZON, _DEPENDENCY_ERROR, _DEPENDENCY_PROOF, _PREFLIGHT_ERRORS, _PREFLIGHT_PROOF, fixed_error_code as fixed_error_code, part_hold_report as part_hold_report, preflight_proof_applies as preflight_proof_applies, recovery_guidance as recovery_guidance
+from notify_card_resolve import _LINEWORKS_ABSENT_LIMIT, _RESOLVE_RESULTS, apply_card_resolve as apply_card_resolve, hold_events as hold_events, validate_card_resolve as validate_card_resolve
+from notify_attachment_confirm import _confirmed_history_digest as _confirmed_history_digest, _confirmed_history_rows as _confirmed_history_rows, apply_attachment_identity_confirm as apply_attachment_identity_confirm, attachment_identity_confirm_plan as attachment_identity_confirm_plan, validate_attachment_identity_confirm as validate_attachment_identity_confirm
 
 
 def _sealed_prior_remote_id(render, part_id):
@@ -478,7 +91,7 @@ def card_part_resolve_plan(ledger, delivery_id, part_id, *, include_related=Fals
     if include_related:
         if render["transport"] != "slack" or render["op"] != "update" or render["card_id"] is None:
             return {"error": "related_parts_unresolvable"}
-        latest = _latest_delivery_id(db, render["card_id"])
+        latest = latest_render(db, render["card_id"])
         if latest["delivery_id"] != delivery_id:
             return {"error": "related_parts_unresolvable"}
         related = []
@@ -494,118 +107,6 @@ def card_part_resolve_plan(ledger, delivery_id, part_id, *, include_related=Fals
         if related:
             plan["related_plans"] = related
     return plan
-
-
-# every fixed reason a producer stores on a held or unknown part; others count as 'unknown'
-# the hold reconcile gives a granted/unknown attempt row the journal never saw
-# in a restore past the journal horizon: its journal rows may be compacted away
-UNKNOWN_ATTEMPT_BEYOND_HORIZON = "unknown_attempt:beyond_horizon"
-PART_HOLD_REASONS = ("part_budget_exceeded", "thread_cleanup_budget_exceeded",
-                     "blank_part_unrepresentable", "attachment_upload_identity_unverified", "card_revoked",
-                     *_PREFLIGHT_ERRORS, _DEPENDENCY_ERROR,
-                     "timeouterror", "connectionerror", "worker_crash", "journal_incomplete",
-                     "edit_reference_missing", "edit_file_size_mismatch", "edit_file_unverified",
-                     "file_target_unverified", "part_owner_ambiguous", "msg_too_long",
-                     "body_part_wire_too_long", "attachment_unavailable", "attachment_mismatch",
-                     "file_group_unverified", "file_group_missing", "file_group_duplicate",
-                     "message_mismatch", "missing_remote_id",
-                     "edit_response_unverified", "edit_result_unknown", "edit_thread_unverified",
-                     "card_target_missing", "body_part_missing",
-                     "thread_root_missing", "thread_scope_mismatch", "thread_capability_blocked",
-                     "workspace_unverified", "sdk_capability_missing", "retry_policy_unknown",
-                     "prefetch_failed", "unsupported_part", "slack_attachment_incomplete",
-                     "scope_mismatch", "no_target", "bad_render", "bad_slack_response",
-                     "operator_part_resolve", BEYOND_HORIZON,
-                     *RESTORE_UNRESOLVABLE_PART_REASONS)
-
-
-# non-card part kinds an operator recovery command can name
-RECOVERY_PART_KINDS = ("thread", "body_part", "attachment_part", "file_group")
-
-
-def fixed_error_code(error_code) -> str:
-    """Map a stored part error code onto the fixed reporting vocabulary."""
-    if error_code is None:
-        return "not_recorded"
-    return error_code if error_code in PART_HOLD_REASONS else "unknown"
-
-
-def preflight_proof_applies(transport, kind, error_code) -> bool:
-    """True when a Slack attachment edit pre-check refusal may name local_preflight_rejected."""
-    return transport == "slack" and kind == "attachment_part" and error_code in _PREFLIGHT_ERRORS
-
-
-def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
-    """Describe existing recovery requirements without creating an approval payload."""
-    code = fixed_error_code(error_code)
-    card = kind == "card"
-    available = (transport in SUPPORTED_TRANSPORTS and kind in ("card", *RECOVERY_PART_KINDS)
-                 and (kind != "file_group" or transport in ("slack", "discord"))
-                 and isinstance(attempt_id, str) and bool(attempt_id.strip()))
-    not_sent = {"worker_stopped": True,
-                "proof_any_of": ["no_journal_started", "api_rejected", "remote_absent"],
-                "journal_must_not_contradict": True}
-    if transport == "lineworks":
-        not_sent["remote_absent_requires_duplicate_risk_accepted"] = not card
-        not_sent["remote_absence_is_not_delivery_proof"] = True
-    if not card and transport == "slack" and code in _PREFLIGHT_ERRORS:
-        not_sent["conditional_proof"] = _PREFLIGHT_PROOF
-        not_sent["conditional_proof_requires_current_sealed_preflight"] = True
-    if kind == "file_group" and transport == "slack" and code == _DEPENDENCY_ERROR:
-        not_sent["proof_any_of"] = [_DEPENDENCY_PROOF]
-    if not card and code == BEYOND_HORIZON:
-        not_sent["proof_any_of"] = ["api_rejected", "remote_absent"]
-    return {"error_code": code, "available": available,
-            "reason": None if available else "attempt_or_transport_unverified",
-            "command": "ops.card_resolve" if card else "ops.card_part_resolve",
-            "preview": None if card else "card_part_plan",
-            "next_action": "inspect_remote_and_journal" if available else "inspect_worker_journal",
-            "requirements": {"human_confirmation": True, "actor": True, "reason": True,
-                             "evidence_fields": ["method", "ref"],
-                             "worker_stopped_for_all_results": not card,
-                             "mark_delivered": {"remote_identity": "message_id" if card else
-                                                "card_message_id_and_exact_file_set" if kind == "file_group" else "remote_id"},
-                             "mark_not_sent": not_sent},
-            "final_scope_and_journal_validation_required": True,
-            "automatic_resend": False}
-
-
-def part_hold_report(ledger) -> dict:
-    """Dry-run counts of held/unknown parts by fixed reason and of specs GC keeps; reads only.
-
-    Every fixed reason is present (0 is observed, not missing); a NULL code
-    is 'not_recorded' and any other code 'unknown'. ``resolvable`` counts
-    unknown parts carrying an attempt id — a planning hint, not a
-    guarantee: card_part_resolve_plan stays authoritative (it can still
-    reject, e.g. an unverified Discord group identity), and the
-    dependency-rejected ``not_sent`` file_groups it also plans are not
-    counted here. The caller bounds time."""
-    db = cards.connection(ledger)
-    marks = ",".join("?" * len(PART_HOLD_REASONS))
-    by_state = {state: dict.fromkeys((*PART_HOLD_REASONS, "not_recorded", "unknown"), 0)
-                for state in ("held", "unknown", "pending")}
-    resolvable = 0
-    for row in db.execute(
-            f"SELECT state, CASE WHEN error_code IN ({marks}) THEN error_code "
-            "WHEN error_code IS NULL THEN 'not_recorded' ELSE 'unknown' END, COUNT(*), "
-            "SUM(state='unknown' AND attempt_id IS NOT NULL AND attempt_id!='') "
-            "FROM notification_render_parts WHERE kind!='card' AND state IN ('held','unknown') "
-            "GROUP BY 1,2", PART_HOLD_REASONS):
-        by_state[row[0]][row[1]] += row[2]
-        resolvable += row[3]
-    # a pending Slack file_group a restore beyond the journal horizon flagged
-    by_state["pending"][BEYOND_HORIZON] = db.execute(
-        "SELECT COUNT(*) FROM notification_render_parts WHERE kind='file_group' "
-        "AND state='pending' AND attempt_id IS NULL AND error_code=?", (BEYOND_HORIZON,)).fetchone()[0]
-    spec = db.execute(
-        "SELECT COALESCE(SUM(spec_json IS NOT NULL),0), COALESCE(SUM(spec_published=1),0), "
-        "COALESCE(SUM(EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id "
-        "AND r.transport='slack' AND p.kind='attachment_part' AND p.state='unknown' "
-        f"AND p.error_code IN ({','.join('?' * len(_PREFLIGHT_ERRORS))}))),0) "
-        "FROM notification_renders r", _PREFLIGHT_ERRORS).fetchone()
-    return {"parts": by_state, "resolvable": resolvable,
-            "specs": {"stored_json": spec[0], "published_files": spec[1],
-                      "kept_for_edit_check": spec[2]}}
 
 
 def _worklist_where(cfg):
@@ -857,7 +358,7 @@ def validate_card_part_resolve(req) -> str | None:
     if evidence.get("worker_stopped") is not True:
         return "worker_not_proven_stopped"
     if "files" in evidence and (transport != "discord" or req.get("result") != "mark_delivered"
-            or notify_transport.files_echo_error({"transport": transport, "files": evidence["files"]})):
+            or notify_transport_settle.files_echo_error({"transport": transport, "files": evidence["files"]})):
         return "bad_evidence"
 
     if req["expected_state"] == "not_sent":
@@ -1145,21 +646,6 @@ def _withdrawn_before_grant(db, record, cancelled):
             and attempt["begin_command_id"] == first_begin["command_id"])
 
 
-def _unstarted_cancelled_renders(db, card_id):
-    # Cancellation permanently denies a fresh begin; a claim alone grants
-    # nothing. Keep any send/part evidence blocking, including an old grant
-    # that an idempotent begin replay could still return to its worker.
-    return {row["delivery_id"] for row in db.execute("""
-        SELECT r.delivery_id FROM notification_renders r
-        WHERE r.card_id=? AND r.state='cancelled'
-          AND EXISTS(SELECT 1 FROM notification_render_parts p
-                     WHERE p.delivery_id=r.delivery_id AND p.state='pending')
-          AND NOT EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id
-                         AND (p.state!='pending' OR p.attempt_id IS NOT NULL OR p.remote_id IS NOT NULL))
-          AND NOT EXISTS(SELECT 1 FROM notification_delivery_attempts a
-                         WHERE a.delivery_id=r.delivery_id AND a.state!='not_sent')""", (card_id,))}
-
-
 def _delivered_edit_target(db, card, part, through_rev):
     """Return one remote identity proven by same-scope, same-thread receipts."""
     rows = db.execute("""SELECT p.*,r.transport,r.profile,r.application_id,r.guild_id,r.team_id,r.channel_id
@@ -1183,21 +669,12 @@ def _delivered_edit_target(db, card, part, through_rev):
     return next(iter(remotes)) if len(remotes) == 1 else None
 
 
-def _preflight_unsettled_parts(db, card_id):
-    rows = db.execute("SELECT p.delivery_id,p.part_id,p.state,p.kind,p.error_code FROM notification_render_parts p "
-                      "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
-                      "WHERE r.card_id=? AND p.state IN ('pending','unknown') ORDER BY p.delivery_id,p.part_id",
-                      (card_id,)).fetchall()
-    cancelled = _unstarted_cancelled_renders(db, card_id)
-    return [row for row in rows if row["state"] == "unknown" or row["delivery_id"] not in cancelled]
-
-
 def _preflight_recovery_targets(db, render, card, plans):
     if (card is None or render["state"] != "delivered" or card["delivery_state"] != "delivered"
             or not scope_matches(render, stored_scope(card)) or not card["message_id"]
             or card["thread_state"] != "created" or not card["thread_id"]):
         return None
-    latest = _latest_delivery_id(db, card["card_id"])
+    latest = latest_render(db, card["card_id"])
     unsettled = _preflight_unsettled_parts(db, card["card_id"])
     expected = {(plan["delivery_id"], plan["part_id"]) for plan in plans}
     if (latest["delivery_id"] != render["delivery_id"] or len(expected) != len(plans)
@@ -1218,7 +695,7 @@ def _preflight_recovery_targets(db, render, card, plans):
         remote = _delivered_edit_target(db, card, part, render["render_rev"])
         if not remote or remote in used_remotes:
             return None
-        from notify_scope import _attachment_identity_witness_proofs
+        from notify_body_coverage import _attachment_identity_witness_proofs
         if (render["spec_json"] is not None
                 and _attachment_identity_witness_proofs(render["spec_json"], render) is None):
             try:
@@ -1238,13 +715,13 @@ def _preflight_recovery_targets(db, render, card, plans):
 
 def _human_delivered_part(db, delivery_id, part_id):
     # Reuse the common digest-checked human receipt verifier, including duplicate rejection.
-    import notify_parts
+    import notify_attachment_identity
     rows = db.execute("SELECT r.*,p.part_id,p.payload_sha256,p.attempt_id AS part_attempt,"
                       "p.error_code AS part_error,p.remote_id FROM notification_render_parts p "
                       "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
                       "WHERE p.delivery_id=? AND p.part_id=? AND p.state='delivered'",
                       (delivery_id, part_id)).fetchall()
-    return bool(notify_parts._manual_edit_receipts(db, rows).get((delivery_id, part_id)))
+    return bool(notify_attachment_identity._manual_edit_receipts(db, rows).get((delivery_id, part_id)))
 
 
 def _preflight_shared_file(db, card, part, remote, identities):
@@ -1311,8 +788,8 @@ def _seal_preflight_update(db, candidates, delivery_id, render, card, targets):
         from adapters.common.spec import file_group_sha256_matches
         if not file_group_sha256_matches(spec, groups[0].get("sha256")):
             return "preflight_replan_unsafe"
-    import notify_parts
-    identities = notify_parts._same_thread_delivered_parts(db, card)[2] if grouped else {}
+    import notify_attachment_identity
+    identities = notify_attachment_identity._same_thread_delivered_parts(db, card)[2] if grouped else {}
     found_targets = set()
     used_remotes = set()
     held = current["state"] == "held"
@@ -1365,7 +842,7 @@ def _discord_file_group_resolution_error(db, render, card, group_row, req):
         discord_bound_spec(db, render, card)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return "file_group_identity_unverified"
-    return notify_transport._discord_group_part_error(db, render, group_row, req)
+    return notify_part_receipts._discord_group_part_error(db, render, group_row, req)
 
 
 def _file_group_resolution_error(db, render, card, plan, req):
@@ -1530,7 +1007,7 @@ def apply_card_part_resolve(ledger, req, cfg=None, now=None) -> dict:
                         "remote_id": req.get("remote_id"), "error_code": "operator_part_resolve"}
                 if "files" in req["evidence"]:
                     fact["files"] = req["evidence"]["files"]
-                settled = notify_transport.settle_part_receipt(db, fact, now)
+                settled = notify_part_receipts.settle_part_receipt(db, fact, now)
                 if not settled["applied"]:
                     error = "part_settle_rejected"
                     break
@@ -1586,310 +1063,3 @@ def apply_card_part_resolve(ledger, req, cfg=None, now=None) -> dict:
     return receipt
 
 
-def _confirmed_history_rows(db, card, part_id, attachment_id, sha256, size,
-                            through_rev=None):
-    """Delivered rows that prove one attachment identity inside this card's thread."""
-    return db.execute(
-        """SELECT p.delivery_id,p.part_id,p.attachment_id,p.payload_sha256,p.bytes,p.name,
-                  p.remote_id,r.render_rev FROM notification_render_parts p
-           JOIN notification_renders r ON r.delivery_id=p.delivery_id
-           WHERE r.card_id=? AND p.part_id=? AND p.kind='attachment_part'
-             AND p.state='delivered' AND p.remote_id IS NOT NULL
-             AND p.attachment_id=? AND p.payload_sha256=? AND p.bytes=?
-             AND EXISTS(SELECT 1 FROM notification_render_parts t
-                        WHERE t.delivery_id=r.delivery_id AND t.kind='thread'
-                          AND t.state='delivered' AND t.remote_id=?)
-             AND (? IS NULL OR r.render_rev<=?)
-           ORDER BY p.delivery_id""",
-        (card["card_id"], part_id, attachment_id, sha256, size, card["thread_id"],
-         through_rev, through_rev)).fetchall()
-
-
-def _confirmed_history_digest(rows):
-    return payload_hash([tuple(row) for row in rows])
-
-
-def attachment_identity_confirm_plan(ledger, delivery_id, part_id) -> dict:
-    """Read the exact collected identity a held attachment part would be approved for.
-
-    Plans one held attachment_part whose collected remote identity an operator may
-    attest; never approves, settles or renders. Missing or ineligible targets return
-    an error; the caller owns the transaction."""
-    from mcs_util import valid_hash
-    db = cards.connection(ledger)
-    render = render_row(db, delivery_id)
-    part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
-                      (delivery_id, part_id)).fetchone()
-    if (render is None or part is None or render["op"] != "update"
-                or render["transport"] != "slack" or render["state"] != "held"
-                or render["parts_state"] != "held" or render["card_id"] is None
-                or part["kind"] != "attachment_part" or part["state"] != "held"
-                or part["error_code"] != "attachment_upload_identity_unverified"
-                or part["attempt_id"] is not None):
-        return {"error": "part_not_confirmable"}
-    card = card_row(db, render["card_id"])
-    if card is None or card["transport"] != "slack" or not card["thread_id"] \
-            or not scope_matches(render, stored_scope(card)):
-        return {"error": "scope_unverified"}
-    if (type(part["attachment_id"]) is not int or part["attachment_id"] <= 0
-                or not valid_hash(part["payload_sha256"])
-                or type(part["bytes"]) is not int or part["bytes"] < 0
-                or not isinstance(part["name"], str) or not 0 < len(part["name"]) <= 200):
-        return {"error": "attachment_identity_unverified"}
-    current = db.execute(
-        "SELECT attachment_id,sha256,bytes,name FROM attachments WHERE attachment_id=?",
-        (part["attachment_id"],)).fetchone()
-    if (current is None or current["sha256"] != part["payload_sha256"]
-                or current["bytes"] != part["bytes"] or current["name"] != part["name"]):
-        return {"error": "attachment_source_changed"}
-    # The attested identity is the file: same attachment bytes delivered to this
-    # thread under a single remote id and a single recorded name. A rename in the
-    # new render is exactly the edit_only reuse this approval must unlock, so the
-    # delivered name is bound, not the pending one. The whole delivered history is
-    # digest-bound so a later row can never widen or quietly change the attestation.
-    rows = _confirmed_history_rows(db, card, part_id, part["attachment_id"],
-                                   part["payload_sha256"], part["bytes"])
-    delivered = {(row["remote_id"], row["name"]) for row in rows}
-    if not rows or len(delivered) != 1:
-        return {"error": "remote_identity_unverified"}
-    remote_id, delivered_name = delivered.pop()
-    import notify_render
-    return {"version": 1, "cmd": "ops.attachment_identity_confirm",
-            **stored_scope(render), "transport": "slack",
-            "card_id": card["card_id"], "card_key": card["card_key"],
-            "thread_id": card["thread_id"], "message_id": card["message_id"],
-            "root_message_id": card["root_message_id"],
-            "source_fp": notify_render.source_fingerprint(db, card),
-            "route_epoch": render["route_epoch"], "correlation": render["correlation"],
-            "history_sha256": _confirmed_history_digest(rows),
-            "through_rev": max(row["render_rev"] for row in rows),
-            "delivery_id": delivery_id, "part_id": part_id,
-            "attachment_id": part["attachment_id"], "sha256": part["payload_sha256"],
-            "bytes": part["bytes"], "name": delivered_name, "remote_id": remote_id,
-            "manifest_sha256": render["payload_hash"],
-            "payload_sha256": part["payload_sha256"], "expected_state": "held"}
-
-
-def validate_attachment_identity_confirm(req) -> str | None:
-    """Validate human attestation of one collected attachment upload identity."""
-    from mcs_util import valid_text, valid_hash
-    if not isinstance(req, dict):
-        return "bad_command"
-    allowed = {"version", "cmd", "command_id", "actor", "human_confirmed", "reason",
-               "transport", "card_id", "card_key", "thread_id", "message_id",
-               "root_message_id", "source_fp", "route_epoch", "correlation",
-               "history_sha256", "through_rev", "delivery_id", "part_id", "attachment_id",
-               "sha256", "bytes", "name", "remote_id", "manifest_sha256",
-               "payload_sha256", "expected_state", "evidence"} | set(scope_fields("slack"))
-    if req.keys() - allowed:
-        return "unknown_field"
-    if type(req.get("version")) is not int or req["version"] != 1 \
-            or req.get("cmd") != "ops.attachment_identity_confirm":
-        return "bad_version"
-    if req.get("transport") != "slack":
-        return "bad_transport"
-    if not valid_uuid(req.get("command_id")) or not valid_uuid(req.get("delivery_id")):
-        return "bad_command_identity"
-    if req.get("human_confirmed") is not True:
-        return "human_confirmation_required"
-    for key, limit in (("actor", 120), ("reason", 2000), ("part_id", 64),
-                       ("name", 200), ("remote_id", 64)):
-        if not valid_text(req.get(key), limit):
-            return "bad_" + key
-    if type(req.get("card_id")) is not int or req["card_id"] <= 0:
-        return "bad_card_id"
-    if type(req.get("root_message_id")) is not int or req["root_message_id"] <= 0:
-        return "bad_root_message_id"
-    if type(req.get("route_epoch")) is not int or req["route_epoch"] < 1:
-        return "bad_route_epoch"
-    if type(req.get("through_rev")) is not int or req["through_rev"] < 1:
-        return "bad_through_rev"
-    for key in ("card_key", "thread_id", "message_id", "correlation"):
-        if not valid_text(req.get(key), 128):
-            return "bad_" + key
-    if type(req.get("attachment_id")) is not int or req["attachment_id"] <= 0:
-        return "bad_attachment_id"
-    if type(req.get("bytes")) is not int or req["bytes"] < 0:
-        return "bad_bytes"
-    for key in scope_fields("slack"):
-        if not valid_text(req.get(key), 200):
-            return "bad_" + key
-    if any(not valid_hash(req.get(key)) for key in ("sha256", "manifest_sha256", "payload_sha256",
-                                                    "history_sha256", "source_fp")):
-        return "bad_hash"
-    if req.get("expected_state") != "held":
-        return "bad_expected_state"
-    evidence = req.get("evidence")
-    if not isinstance(evidence, dict) or evidence.keys() - {"method", "ref", "worker_stopped"}:
-        return "bad_evidence"
-    if not valid_text(evidence.get("method"), 200) or not valid_text(evidence.get("ref"), 500):
-        return "bad_evidence"
-    if evidence.get("worker_stopped") is not True:
-        return "worker_not_proven_stopped"
-
-    return None
-
-
-def _seal_confirmed_update(db, delivery_id, card) -> dict | None:
-    """Re-seal one unpublished held update whose held attachment parts are all
-    attested by applied ops.attachment_identity_confirm receipts.
-
-    The held spec never reached the wire, so its manifest may be restricted to
-    edit_only reuse of the attested remote identities — never a fresh upload of
-    files an approval already bound. Any unattested held part keeps the render
-    held; stored rows and attempts are otherwise untouched."""
-    import notify_parts
-    from mcs_util import loads_dict
-    current = render_row(db, delivery_id)
-    if (current is None or current["state"] != "held" or current["parts_state"] != "held"
-            or current["spec_published"] != 0 or current["first_published_at"] is not None
-            or current["op"] != "update" or current["card_id"] != card["card_id"]
-            or not scope_matches(current, stored_scope(card))
-            or db.execute("SELECT 1 FROM notification_delivery_attempts WHERE delivery_id=?",
-                          (delivery_id,)).fetchone()):
-        return None
-    saved = {row["part_id"]: row for row in db.execute(
-        "SELECT * FROM notification_render_parts WHERE delivery_id=?", (delivery_id,))}
-    if any(row["state"] != "held" or row["attempt_id"] is not None
-           or (row["kind"] not in ("card", "thread")
-               and row["error_code"] != "attachment_upload_identity_unverified")
-           for row in saved.values()):
-        return None
-    spec = loads_dict(current["spec_json"])
-    manifest = spec.get("parts", {}).get("manifest") if isinstance(spec, dict) else None
-    if (spec is None or payload_hash(spec) != current["payload_hash"] or not isinstance(manifest, list)
-            or len(manifest) != len(saved) or {p.get("part_id") for p in manifest} != set(saved)
-            or spec.get("delivery_id") != delivery_id or spec.get("render_rev") != current["render_rev"]):
-        return None
-    groups = [part for part in manifest if part.get("kind") == "file_group"]
-    grouped = (spec.get("parts", {}).get("slack") or {}).get("file_group") is True
-    if bool(groups) != grouped or len(groups) > 1:
-        return None
-    if grouped:
-        from adapters.common.spec import file_group_sha256, file_group_sha256_matches
-        if not file_group_sha256_matches(spec, groups[0].get("sha256")):
-            return None
-    confirmed = {(att_id, sha, size): (remote, name)
-                 for _did, _pid, _rev, att_id, sha, size, name, remote in
-                 notify_parts._confirmed_upload_identities(db, card)}
-    used, renamed = set(), []
-    for part in manifest:
-        row = saved.get(part.get("part_id"))
-        if (row is None or any(row[key] != part.get(field) for key, field in (
-                ("kind", "kind"), ("idx", "index"), ("payload_sha256", "sha256"),
-                ("bytes", "bytes"), ("attachment_id", "attachment_id")))):
-            return None
-        if part.get("kind") != "attachment_part":
-            continue
-        attested = confirmed.get((part.get("attachment_id"), part.get("sha256"), part.get("bytes")))
-        remote, name = attested if attested is not None else (None, None)
-        if (remote is None or remote in used or part.get("unavailable") is True
-                or part.get("broadcast") is True):
-            return None
-        part["prior_remote_id"], part["edit_only"], part["name"] = remote, True, name
-        used.add(remote)
-        renamed.append((name, row["part_id"]))
-    if grouped:
-        from adapters.slack.cards import validate
-        groups[0]["sha256"] = file_group_sha256(spec)
-        try:
-            validate(spec)
-        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            return None
-    for name, part_id in renamed:
-        db.execute("UPDATE notification_render_parts SET name=? WHERE delivery_id=? AND part_id=?",
-                   (name, delivery_id, part_id))
-    if grouped:
-        db.execute("UPDATE notification_render_parts SET payload_sha256=? WHERE delivery_id=? AND part_id=?",
-                   (groups[0]["sha256"], delivery_id, groups[0]["part_id"]))
-    db.execute("UPDATE notification_renders SET spec_json=?,payload_hash=? WHERE delivery_id=?",
-               (canonical(spec).decode(), payload_hash(spec), delivery_id))
-    db.execute("UPDATE notification_renders SET state='queued',parts_state='pending' WHERE delivery_id=?",
-               (delivery_id,))
-    db.execute("UPDATE notification_render_parts SET state='pending',error_code=NULL WHERE delivery_id=?",
-               (delivery_id,))
-    db.execute("UPDATE notification_cards SET delivery_state='delivered' WHERE card_id=?",
-               (card["card_id"],))
-    return spec
-
-
-def apply_attachment_identity_confirm(ledger, req, cfg=None, now=None) -> dict:
-    """Record an attested collected upload identity; never settles or sends."""
-    db = cards.connection(ledger)
-    now = time.time() if now is None else now
-    if cfg is None:
-        import mcs_util
-        cfg = mcs_util.load_config(mcs_util.CONF_PATH)
-    digest, specs = payload_hash(req), []
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        found, old = replay_receipt(db, req.get("command_id"), digest)
-        if found:
-            return old
-        error = validate_attachment_identity_confirm(req)
-        receipt = {"kind": "ops.attachment_identity_confirm", "command_id": req.get("command_id"),
-                   "actor": req.get("actor"), "reason": req.get("reason"),
-                   "delivery_id": req.get("delivery_id"), "part_id": req.get("part_id"),
-                   "processed_at": now}
-        render = card = None
-        if error is None:
-            plan = attachment_identity_confirm_plan(db, req["delivery_id"], req["part_id"])
-            error = plan.get("error")
-            if not error and any(req.get(key) != value for key, value in plan.items()):
-                error = "stale_part_plan"
-            if not error:
-                render = render_row(db, req["delivery_id"])
-                card = card_row(db, render["card_id"])
-                # An approval is rejected — never silently queued — while an
-                # attempt owns the card, parts are in flight, a restore freezes
-                # writes, or the journal cannot be read.
-                import notify_render
-                if (cards.unsettled_attempt(db, card["card_id"])
-                        or _preflight_unsettled_parts(db, card["card_id"])
-                        or cards._restore_hold_active(db, card_id=card["card_id"])):
-                    error = "confirm_unsafe"
-                elif notify_render.source_fingerprint(db, card) != req["source_fp"]:
-                    error = "stale_source"
-                else:
-                    try:
-                        attempts, incomplete = notify_journal.scan_journals(
-                            notify_spool.notify_dirs(notify_spool.data_root(ledger)))
-                    except OSError:
-                        error = "journal_unverifiable"
-                    else:
-                        if (incomplete or any(
-                                row.get("delivery_id") == req["delivery_id"]
-                                and (record["tainted"]
-                                     or row.get("result") in ("delivered", "unknown"))
-                                for record in attempts.values()
-                                for row in record["rows"])):
-                            error = "journal_contradicts_proof"
-        if error is None:
-            receipt.update(outcome="applied", scope=stored_scope(render),
-                           projects=card_projects(db, render, card),
-                           card_id=req["card_id"], card_key=req["card_key"],
-                           thread_id=req["thread_id"], message_id=req["message_id"],
-                           root_message_id=req["root_message_id"], source_fp=req["source_fp"],
-                           route_epoch=req["route_epoch"], correlation=req["correlation"],
-                           history_sha256=req["history_sha256"], through_rev=req["through_rev"],
-                           attachment_id=req["attachment_id"],
-                           sha256=req["sha256"], bytes=req["bytes"], name=req["name"],
-                           remote_id=req["remote_id"], manifest_sha256=req["manifest_sha256"],
-                           payload_sha256=req["payload_sha256"], evidence=req["evidence"],
-                           replan="withheld")
-        else:
-            receipt.update(outcome="rejected", error=error)
-        db.execute("INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
-                   (req["command_id"], digest, None, None,
-                    receipt["outcome"], canonical(receipt).decode(), now))
-        if error is None:
-            sealed = _seal_confirmed_update(db, req["delivery_id"], card)
-            if sealed is not None:
-                specs.append(sealed)
-                db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
-                           (canonical({**receipt, "replan": "sealed"}).decode(), req["command_id"]))
-                receipt["replan"] = "sealed"
-        cards.mark_snapshot_dirty(db)
-    if specs:
-        notify_spool.publish_specs(db, notify_spool.notify_dirs(notify_spool.data_root(ledger)), specs, now)
-    return receipt

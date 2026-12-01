@@ -6,7 +6,7 @@ in test_cloud_after_local. This is not a combined local-to-cloud end-to-end run.
 """
 import json
 
-import notify_cards
+import notify_card_maintenance
 import patient_context_progress
 from adapters.slack.cards import validate
 from adapters.slack.presentation import render_parts
@@ -52,7 +52,7 @@ def test_real_context_adoption_drives_new_slack_card_progress(runtime, real_clou
               for element in block.get('elements', []) if element.get('type') == 'image']
     assert 'Anthropic' not in images and 'OpenAI' not in images
     count = ledger.db.execute('SELECT COUNT(*) FROM notification_renders').fetchone()[0]
-    notify_cards.sweep(ledger, notify_cfg, now=clock.wall + 1)
+    notify_card_maintenance.sweep(ledger, notify_cfg, now=clock.wall + 1)
     assert ledger.db.execute('SELECT COUNT(*) FROM notification_renders').fetchone()[0] == count
     assert _latest_render(ledger)['delivery_id'] == render['delivery_id']
     assert len(posts) == post_count

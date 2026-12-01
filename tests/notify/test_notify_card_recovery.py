@@ -1,12 +1,13 @@
 """Synthetic notification card grant, receipt and operator recovery contracts."""
 from __future__ import annotations
 
-import notify_recovery
+import notify_card_resolve
 import json
 import sqlite3
 import pytest
-import notify_cards
+import notify_card_maintenance
 import notify_scope
+import notify_delivery_health
 import notify_spool
 import notify_actions
 import notify_transport
@@ -171,7 +172,7 @@ def test_unknown_blocks_resend_until_resolved(led, tmp_path):
     assert _latest_render(led)["render_rev"] == 1
     # and a fresh begin on a re-issued render cannot happen: the
     # unsettled attempt still owns the card
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     assert _latest_render(led)["render_rev"] == 1
 
 
@@ -238,11 +239,11 @@ def test_card_resolve_requires_evidence_and_scope(led, tmp_path):
            "evidence": {"method": "channel_lookup",
                         "worker_stopped": True, "proof": "n/a",
                         "ref": "msg m-found visible"}}
-    r = notify_recovery.apply_card_resolve(led, req, CFG, now=NOW)
+    r = notify_card_resolve.apply_card_resolve(led, req, CFG, now=NOW)
     assert r["outcome"] == "applied" and r["attempt_state"] == "delivered"
     assert _card(led)["message_id"] == "m-found"
     # replay is idempotent
-    r2 = notify_recovery.apply_card_resolve(led, req, CFG, now=NOW)
+    r2 = notify_card_resolve.apply_card_resolve(led, req, CFG, now=NOW)
     assert r2["outcome"] == "applied"
 
 
@@ -279,7 +280,7 @@ def test_card_resolve_human_gate_and_validation(led):
            "result": "mark_not_sent", **SCOPE,
            "evidence": {"method": "m", "worker_stopped": True,
                         "proof": "no_journal_started", "ref": "r"}}
-    r = notify_recovery.apply_card_resolve(led, dict(bad, reason="ok"), CFG,
+    r = notify_card_resolve.apply_card_resolve(led, dict(bad, reason="ok"), CFG,
                                         now=NOW)
     assert r["outcome"] == "rejected" \
         and r["error"] == "human_confirmation_required"
@@ -586,12 +587,12 @@ def test_card_resolve_reapply_is_idempotent(led):
            "delivery_id": r0["delivery_id"], "attempt_id": f"{1:016x}",
            "result": "mark_delivered", "message_id": "m-9", **SCOPE,
            "evidence": {"method": "journal_review", "ref": "w1.jsonl"}}
-    first = notify_recovery.apply_card_resolve(led, req, CFG, now=NOW)
+    first = notify_card_resolve.apply_card_resolve(led, req, CFG, now=NOW)
     assert first["outcome"] == "applied"
-    again = notify_recovery.apply_card_resolve(led, dict(req), CFG,
+    again = notify_card_resolve.apply_card_resolve(led, dict(req), CFG,
                                             now=NOW + 1)
     assert again == first                     # stored receipt replay
-    conflict = notify_recovery.apply_card_resolve(
+    conflict = notify_card_resolve.apply_card_resolve(
         led, {**req, "result": "mark_not_sent",
               "evidence": {"method": "journal_review", "ref": "w1.jsonl",
                            "worker_stopped": True,
@@ -625,7 +626,7 @@ def test_resolve_delivered_conflict_rejects_another_message(led, tmp_path):
            'delivery_id': render['delivery_id'], 'attempt_id': f'{1:016x}',
            'result': 'mark_delivered', **SCOPE, 'message_id': 'another-message',
            'evidence': {'method': 'channel_lookup', 'ref': 'synthetic-proof'}}
-    result = notify_recovery.apply_card_resolve(led, req, CFG, now=NOW)
+    result = notify_card_resolve.apply_card_resolve(led, req, CFG, now=NOW)
     assert result['outcome'] == 'rejected'
     assert result['error'] == 'attempt_conflict'
     assert _card(led)['message_id'] == 'original-message'
@@ -683,9 +684,9 @@ def test_card_resolve_delivered_must_match_journal_message(led, tmp_path):
            "delivery_id": render["delivery_id"], "attempt_id": aid,
            "result": "mark_delivered", **SCOPE, "message_id": "m-other",
            "evidence": {"method": "channel_lookup", "ref": "synthetic"}}
-    r = notify_recovery.apply_card_resolve(led, req, CFG, now=NOW)
+    r = notify_card_resolve.apply_card_resolve(led, req, CFG, now=NOW)
     _rejected_no_reissue(led, r, "message_id_mismatch")
-    r = notify_recovery.apply_card_resolve(
+    r = notify_card_resolve.apply_card_resolve(
         led, dict(req, command_id=_uuid(61), message_id="m-7"), CFG,
         now=NOW)
     assert r["outcome"] == "applied"
@@ -713,7 +714,7 @@ def test_card_resolve_delivered_accepts_idless_journal_result(led, tmp_path):
            "delivery_id": render["delivery_id"], "attempt_id": aid,
            "result": "mark_delivered", **SCOPE, "message_id": "m-7",
            "evidence": {"method": "channel_lookup", "ref": "synthetic"}}
-    r = notify_recovery.apply_card_resolve(led, req, CFG, now=NOW)
+    r = notify_card_resolve.apply_card_resolve(led, req, CFG, now=NOW)
     assert r["outcome"] == "applied"
     assert _card(led)["message_id"] == "m-7"
 
@@ -756,7 +757,7 @@ def test_body_replay_uses_live_source_and_revocation(led, tmp_path):
     second = notify_actions.apply_notification(led, req, CFG, now=NOW + 1)
     assert '（削除された投稿）' in second['body']
     assert ': 本文' not in second['body']
-    notify_cards.revoke_card(led.db, card['card_id'], NOW + 2)
+    notify_card_maintenance.revoke_card(led.db, card['card_id'], NOW + 2)
     led.db.commit()
     third = notify_actions.apply_notification(led, req, CFG, now=NOW + 3)
     assert third['outcome'] == 'rejected'
@@ -789,7 +790,7 @@ def test_body_text_not_retained_in_receipts_or_snapshot(led, tmp_path):
                    "WHERE message_id=100")
     led.db.commit()
     # the settled delivered render's frozen copy goes with the next gc
-    assert notify_cards.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 1
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 1)["spec_json_cleared"] == 1
     assert _spec_json(led, did) is None
     snap_dir = tmp_path / "snap"
     snap_dir.mkdir()
@@ -840,7 +841,7 @@ def test_health_cards_lists_unsettled_attempts_for_resolve(led, tmp_path):
     _dispatch(led, _intent(led))
     r = _latest_render(led)
     _begin(led, r, n=1)
-    health = notify_scope.health_cards(led.db)
+    health = notify_delivery_health.health_cards(led.db)
     assert health["attempts_unsettled"] == 1
     assert health["oldest_unsettled_age_s"] == 0.0   # pinned NOW clock
     w = health["unsettled"][0]

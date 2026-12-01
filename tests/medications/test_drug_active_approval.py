@@ -6,7 +6,7 @@ import pytest
 import drug_map
 import drug_reconciliation
 import drug_timeline
-import notify_views
+import notify_drug_views
 from medications_testkit import DOCUMENT, _dictionary
 from test_drug_timeline import corpus, current, view_of
 
@@ -32,7 +32,7 @@ def test_matching_progress_cannot_activate_unapproved_dictionary(corpus, tmp_pat
     selected, state = drug_map.active_dictionary(corpus.db, cfg)
     assert state == ("active" if approved else "inactive")
     assert (selected is not None) is approved
-    view = notify_views.drug_search_view(corpus.db, cfg, 1, "キラナ")
+    view = notify_drug_views.drug_search_view(corpus.db, cfg, 1, "キラナ")
     assert bool(view["items"]) is approved
     if not approved:
         assert "有効化されていない" in view["empty"]

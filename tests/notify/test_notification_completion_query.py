@@ -4,7 +4,7 @@ from itertools import count
 import pytest
 
 import health_report
-import notify_scope
+import notify_delivery_health
 from test_incomplete_part_health import NOW, SLACK, _render, stored as stored
 from test_notification_health_indexes import _seed
 
@@ -70,8 +70,8 @@ def test_completion_keeps_original_counts_and_latest_revision_boundaries(stored,
         _history(stored)
     before = stored.total_changes
     observation = {}
-    actual = notify_scope._delivery_completion(stored, cfg, NOW, observation)
-    assert actual == notify_scope._delivery_completion(OriginalQuery(stored), cfg, NOW)
+    actual = notify_delivery_health._delivery_completion(stored, cfg, NOW, observation)
+    assert actual == notify_delivery_health._delivery_completion(OriginalQuery(stored), cfg, NOW)
     expected = {
         'total': 6 if retired else 7,
         'primary_delivered': 4 if retired else 5,
@@ -115,7 +115,7 @@ def test_completion_history_fits_existing_bounded_reader(stored, monkeypatch, ol
     monkeypatch.setattr(health_report.time, 'monotonic', lambda: next(ticks) * 0.005)
     observation = {}
     report = health_report.bounded_health_read(
-        stored, lambda _check: notify_scope._delivery_completion(stored, None, NOW, observation),
+        stored, lambda _check: notify_delivery_health._delivery_completion(stored, None, NOW, observation),
         seconds=health_report.NOTIFICATION_OBSERVATION_S, observation=observation)
     assert report['total'] == report['primary_delivered'] == 160
     assert report['all_parts_delivered'] == 0
@@ -146,14 +146,14 @@ def test_completion_old_renders_keep_latest_set_and_fit_bounded_reader(stored, m
     assert stored.execute('SELECT COUNT(*) FROM notification_renders').fetchone()[0] == 1280 + 160 * old_renders
     assert [tuple(row) for row in stored.execute(latest_sql)] == latest and len(latest) == 160
     assert stored.execute('SELECT COUNT(*) FROM notification_render_parts').fetchone()[0] == part_count == 12800
-    expected = notify_scope._delivery_completion(OriginalQuery(stored), None, NOW)
+    expected = notify_delivery_health._delivery_completion(OriginalQuery(stored), None, NOW)
     before = stored.total_changes
     original_wait = stored.execute('PRAGMA busy_timeout').fetchone()[0]
     ticks = count()
     monkeypatch.setattr(health_report.time, 'monotonic', lambda: next(ticks) * 0.002)
     observation = {}
     actual = health_report.bounded_health_read(
-        stored, lambda _check: notify_scope._delivery_completion(stored, None, NOW, observation),
+        stored, lambda _check: notify_delivery_health._delivery_completion(stored, None, NOW, observation),
         seconds=health_report.NOTIFICATION_OBSERVATION_S, observation=observation)
     assert actual == expected
     assert actual['total'] == actual['primary_delivered'] == 160

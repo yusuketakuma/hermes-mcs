@@ -6,6 +6,7 @@ import json
 import health_report
 import ledger
 import notify_recovery
+import notify_recovery_guidance
 
 
 def _render(con, did, state, *, transport="discord", spec=None, published=0):
@@ -41,10 +42,10 @@ def _seeded(tmp_path):
 def test_report_counts_every_fixed_reason_and_reads_only(tmp_path):
     db = _seeded(tmp_path)
     before = db.db.total_changes
-    out = notify_recovery.part_hold_report(db)
+    out = notify_recovery_guidance.part_hold_report(db)
     assert db.db.total_changes == before and not db.db.in_transaction
     held, unknown = out["parts"]["held"], out["parts"]["unknown"]
-    assert set(held) == set(notify_recovery.PART_HOLD_REASONS) | {"not_recorded", "unknown"}
+    assert set(held) == set(notify_recovery_guidance.PART_HOLD_REASONS) | {"not_recorded", "unknown"}
     assert held["part_budget_exceeded"] == 1 and held["not_recorded"] == 1 and held["unknown"] == 1
     assert held["card_revoked"] == 0                                 # observed zero, present
     assert unknown["edit_target_unverified"] == 1 and unknown["not_recorded"] == 1
@@ -62,7 +63,7 @@ def test_health_shows_the_report_and_an_over_budget_read_is_unknown(tmp_path, mo
     out = health_report.part_holds_health(db.db, 5.0)
     assert out["status"] == "recorded" and out["observed_at"] == 5.0
     assert out["parts"]["held"]["part_budget_exceeded"] == 1
-    monkeypatch.setattr(notify_recovery, "part_hold_report",
+    monkeypatch.setattr(notify_recovery_guidance, "part_hold_report",
                         lambda _db: (_ for _ in ()).throw(RuntimeError("observation_limit")))
     assert health_report.part_holds_health(db.db, 6.0) == {
         "status": "unknown", "observed_at": 6.0, "reason": "observation_limit"}

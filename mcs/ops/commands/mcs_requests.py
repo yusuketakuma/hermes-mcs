@@ -138,14 +138,14 @@ def validate(req):
         from notify_recovery import validate_card_part_resolve
         return validate_card_part_resolve(req)
     if req.get("cmd") == "ops.attachment_identity_confirm":
-        from notify_recovery import validate_attachment_identity_confirm
+        from notify_attachment_confirm import validate_attachment_identity_confirm
         return validate_attachment_identity_confirm(req)
     if req.get("cmd") == "ops.card_resolve":
         # Scope is derived from the stored render/coverage, not the
         # envelope — the positive project_id rule does not apply and a
         # supplied one is rejected as an unknown field by the dedicated
         # validator.
-        from notify_recovery import validate_card_resolve
+        from notify_card_resolve import validate_card_resolve
         return validate_card_resolve(req)
     common = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}
     if type(req.get("version")) is not int or req["version"] != 1:

@@ -5,7 +5,7 @@ import json
 
 import pytest
 import notify_cards
-import notify_parts
+import notify_attachment_identity
 from adapters.common import journal, worker
 from adapters.common import spec as spec_module
 from adapters.slack import cards as slack_cards
@@ -41,7 +41,7 @@ def test_private_files_share_once_as_complete_group(led, tmp_path, monkeypatch):
     assert len(world.client.upload_calls) == 2
     assert len([1 for kind, kw in world.client.calls if kind == "update" and "file_ids" in kw]) == 1
     card = led.db.execute("SELECT * FROM notification_cards").fetchone()
-    identities = notify_parts._same_thread_delivered_parts(led.db, card)[2]
+    identities = notify_attachment_identity._same_thread_delivered_parts(led.db, card)[2]
     assert {p[5] for proofs in identities.values() for p in proofs} == {"private_stage"}
 
 
@@ -242,12 +242,12 @@ def test_normal_update_reuses_private_stages_and_gc_preserves_kind(led, tmp_path
     world = _world(led, tmp_path, monkeypatch)
     asyncio.run(_granted_card(world.worker, led, world.root))
     first = _latest_render(led)
-    witness = notify_parts.attachment_identity_witness(led.db, first["delivery_id"])
+    witness = notify_attachment_identity.attachment_identity_witness(led.db, first["delivery_id"])
     assert witness and len(witness["proofs"]) == 2
     led.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?",
                    (json.dumps({"attachment_identity": witness}), first["delivery_id"]))
     card = led.db.execute("SELECT * FROM notification_cards").fetchone()
-    proofs = notify_parts._same_thread_delivered_parts(led.db, card)[2]
+    proofs = notify_attachment_identity._same_thread_delivered_parts(led.db, card)[2]
     assert {p[5] for rows in proofs.values() for p in rows} == {"private_stage"}
     specs = []
     with led.db:

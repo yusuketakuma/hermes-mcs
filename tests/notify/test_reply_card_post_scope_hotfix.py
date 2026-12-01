@@ -6,7 +6,10 @@ import pytest
 import notify_action_tokens
 import notify_actions
 import notify_cards
+import notify_card_maintenance
 import notify_render
+import notify_card_footer
+import notify_card_identity
 from mcs_operations import _apply_extract_feedback_tx
 from notify_testkit import (
     CFG, NOW, ORIGIN, _add_request, _dispatch, _intent, _llm_extract,
@@ -21,7 +24,7 @@ REPLY = {**CFG, "notify": {**CFG["notify"], "reply_cards": True}}
 def _post_cards(led):
     _seed_thread(led, mids=(100, 101, 102))
     _dispatch(led, _intent(led, payload={"message_ids": [100, 101, 102]}), REPLY)
-    return {notify_render.own_post(row): dict(row) for row in led.db.execute(
+    return {notify_card_identity.own_post(row): dict(row) for row in led.db.execute(
         "SELECT * FROM notification_cards ORDER BY card_id")}
 
 
@@ -106,7 +109,7 @@ def test_task_list_and_footer_have_the_same_post_owner(led):
             led.db, card, _task_token(led, card), NOW)
         assert {item["request_id"] for item in items} == (
             {ids[mid], done} if mid == 101 else {ids[mid]})
-        assert [row["request_id"] for row in notify_render.open_tasks(led.db, card)] == [ids[mid]]
+        assert [row["request_id"] for row in notify_card_footer.open_tasks(led.db, card)] == [ids[mid]]
         assert all(ctx["card_key"] == card["card_key"] for ctx in contexts.values())
 
 
@@ -146,7 +149,8 @@ def test_task_transition_refreshes_only_cards_displaying_its_source(led, monkeyp
         refreshed.append(card_id)
         return f"synthetic-render-{card_id}"
 
-    monkeypatch.setattr(notify_cards, "issue_render", issue)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", issue)
     result = _apply(led, token)
     assert result["outcome"] == "applied" and result["status"] == "done"
     assert result["delivery_id"] == f"synthetic-render-{cards[101]['card_id']}"
@@ -169,13 +173,13 @@ def test_report_badge_stays_on_its_post_and_clears_on_reextraction(led):
     }, NOW)
     assert error is None
     for mid, card in cards.items():
-        assert notify_render.feedback_pending(led.db, card) is (mid == 101)
+        assert notify_card_footer.feedback_pending(led.db, card) is (mid == 101)
         footer = json.dumps(notify_render.card_content(led.db, card, cfg=REPLY)["footer"],
                             ensure_ascii=False)
         assert ("誤り報告あり" in footer) is (mid == 101)
     for layout in (1, 2, 3):
-        assert notify_render.feedback_pending(led.db, {**cards[100], "layout": layout})
+        assert notify_card_footer.feedback_pending(led.db, {**cards[100], "layout": layout})
     # Match the extractor's replacement of the old message artifact.
     led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (artifact,))
     _llm_extract(led, 101, {"summary": "合成の再要約", "requests": []})
-    assert not any(notify_render.feedback_pending(led.db, card) for card in cards.values())
+    assert not any(notify_card_footer.feedback_pending(led.db, card) for card in cards.values())

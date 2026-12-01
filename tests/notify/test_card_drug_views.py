@@ -339,7 +339,7 @@ def test_identical_search_input_from_another_member_is_not_a_replay(led, tmp_pat
 
 
 def test_reference_suggestions_only_search_visible_page_and_never_write(led, tmp_path, monkeypatch):
-    import notify_views
+    import notify_drug_views
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [{**MED, "name": name} for name in
                                    ("キラ", "ｷﾗ", "キラナタ", "共通架空", "存在しない架空", "キラーナ未一致")]})
@@ -351,21 +351,21 @@ def test_reference_suggestions_only_search_visible_page_and_never_write(led, tmp
         return original(self, query, limit=limit)
     monkeypatch.setattr(drug_map.DrugMap, "search", search)
     before = led.db.total_changes
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg, page=0)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg, page=0)
     assert view["pages"] == 2 and len(view["items"]) == 5
     assert len(calls) == 4 and all(limit == 3 for _, limit in calls)
     text = "\n".join(i["text"] for i in view["items"])
     assert "参考候補・未確認・部分一致: 2件" in text
     assert "参考候補・未確認・部分一致: 0件" in text
     calls.clear()
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg, page=99)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg, page=99)
     assert view["page"] == 1 and len(view["items"]) == 1 and len(calls) == 1
     assert led.db.total_changes == before
 
 
 def test_llm_extraction_to_source_bound_reference_view(led, tmp_path, monkeypatch):
     import extract_llm
-    import notify_views
+    import notify_drug_views
 
     body = "本人はキラを1日2回服用しています。"
     _seed_thread(led)
@@ -388,7 +388,7 @@ def test_llm_extraction_to_source_bound_reference_view(led, tmp_path, monkeypatc
     _llm_extract(led, 101, extracted)
     cfg = _dictionary(tmp_path, led)
     before = led.db.total_changes
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     assert len(view["items"]) == 1
     text = view["items"][0]["text"]
     assert "キラ" in text and "1日2回" in text
@@ -399,7 +399,7 @@ def test_llm_extraction_to_source_bound_reference_view(led, tmp_path, monkeypatc
 
 @pytest.mark.parametrize("fault", ["no_cfg", "unapproved", "generation", "invalid_name", "stale_ref"])
 def test_reference_suggestions_require_current_approved_dictionary(led, tmp_path, monkeypatch, fault):
-    import notify_views
+    import notify_drug_views
     from dataclasses import replace
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [{**MED, "name": "キラ"}]})
@@ -414,19 +414,19 @@ def test_reference_suggestions_require_current_approved_dictionary(led, tmp_path
         dictionary = replace(dictionary, source=replace(dictionary.source, approved_by=""))
         monkeypatch.setattr(drug_map, "active_dictionary", lambda *a: (dictionary, state))
     else:
-        real = notify_views.structured_view.medication_entries
+        real = notify_drug_views.structured_view.medication_entries
         def entries(*a, **kwargs):
             groups = real(*a, **kwargs)
             return tuple([(text, {**ref, "name": ""} if fault == "invalid_name" else
                                   {**ref, "dict_sha256": "0" * 64}) for text, ref in group] for group in groups)
-        monkeypatch.setattr(notify_views.structured_view, "medication_entries", entries)
+        monkeypatch.setattr(notify_drug_views.structured_view, "medication_entries", entries)
     monkeypatch.setattr(drug_map.DrugMap, "search", lambda *a, **kw: pytest.fail("unexpected reference search"))
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     assert not any("参考候補" in item["text"] for item in view["items"])
 
 
 def test_reference_many_candidates_are_bounded_without_strength_inference(led, tmp_path):
-    import notify_views
+    import notify_drug_views
     from copy import deepcopy
     document = deepcopy(DOCUMENT)
     document["entries"] = [{"id": f"fiction-{i}", "kind": "ingredient",
@@ -435,7 +435,7 @@ def test_reference_many_candidates_are_bounded_without_strength_inference(led, t
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [{**MED, "name": "架空候補"}, {**MED, "name": "架空候補9液50mg"}]})
     cfg = _dictionary(tmp_path, led, document=document)
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = view["items"][0]["text"]
     assert "参考候補・未確認・部分一致: 8件" in text and "他5件は省略" in text
     assert text.count("\n　・") == 3 and "候補: " not in text
@@ -444,7 +444,7 @@ def test_reference_many_candidates_are_bounded_without_strength_inference(led, t
 
 
 def test_exact_official_candidate_keeps_product_name_strength_and_unit(led, tmp_path):
-    import notify_views
+    import notify_drug_views
     from medications_testkit import _source_document
     document = _source_document()
     entry = document["entries"][0]
@@ -453,21 +453,21 @@ def test_exact_official_candidate_keeps_product_name_strength_and_unit(led, tmp_
     _llm_extract(led, 101, {"meds": [{**MED, "name": "架空製品"}]})
     cfg = _dictionary(tmp_path, led, document=document)
     before = led.db.total_changes
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     assert "辞書の製品情報（未確認）:" in view["items"][0]["text"]
     assert "架空製品錠5mg（単位: 錠）" in view["items"][0]["text"]
     assert led.db.total_changes == before
 
 
 def test_reference_long_names_keep_tail_and_mark_omission(led, tmp_path, monkeypatch):
-    import notify_views
+    import notify_drug_views
     from copy import deepcopy
     document = deepcopy(DOCUMENT)
     document["entries"][0]["display"] = "架空" + "長い製品名" * 30 + "徐放錠10mg"
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [{**MED, "name": "ｷﾗ"}]})
     cfg = _dictionary(tmp_path, led, document=document)
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = view["items"][0]["text"]
     assert "参考候補・未確認・部分一致" in text
     assert "徐放錠10mg（名称省略）" in text
@@ -475,7 +475,7 @@ def test_reference_long_names_keep_tail_and_mark_omission(led, tmp_path, monkeyp
     assert all(len(line) <= 80 for line in text.splitlines() if line.startswith("　・"))
     before = led.db.total_changes
     monkeypatch.setattr(drug_map.DrugMap, "search", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("synthetic")))
-    failed = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    failed = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     assert "ｷﾗ" in failed["items"][0]["text"] and "参考候補" not in failed["items"][0]["text"]
     assert led.db.total_changes == before
 
@@ -493,12 +493,12 @@ def test_slack_thread_option_off_keeps_drug_search_available(led, tmp_path):
 
 @pytest.mark.parametrize("fault", ["unset", "bad_pin", "changed_config", "ref_id", "ref_sha", "ref_generation"])
 def test_meds_view_never_displays_old_reference_after_config_change(led, tmp_path, monkeypatch, fault):
-    import notify_views
+    import notify_drug_views
     from copy import deepcopy
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [MED]})
     cfg = _dictionary(tmp_path, led)
-    original = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    original = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     assert "架空成分甲" in original["items"][0]["text"]
     if fault == "unset":
         cfg = CFG
@@ -509,14 +509,14 @@ def test_meds_view_never_displays_old_reference_after_config_change(led, tmp_pat
         document["dict_id"] = "fictional-v2"
         cfg = _dictionary(tmp_path, led, activate=False, document=document)
     else:
-        real = notify_views.structured_view.medication_entries
+        real = notify_drug_views.structured_view.medication_entries
         key, value = {"ref_id": ("dict_id", "wrong-id"), "ref_sha": ("dict_sha256", "0" * 64),
                       "ref_generation": ("resolver_version", "old-resolver")}[fault]
         def entries(*args, **kwargs):
             return tuple([(text, {**ref, key: value}) for text, ref in group] for group in real(*args, **kwargs))
-        monkeypatch.setattr(notify_views.structured_view, "medication_entries", entries)
+        monkeypatch.setattr(notify_drug_views.structured_view, "medication_entries", entries)
     before = led.db.total_changes
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = json.dumps(view, ensure_ascii=False)
     assert "キラナ 5mg[開始]" in text
     assert "架空成分甲" not in text and "fictional-v1@" not in text
@@ -529,18 +529,18 @@ def test_meds_view_never_displays_old_reference_after_config_change(led, tmp_pat
 
 
 def test_no_config_compatibility_uses_source_bound_refs_without_reference_search(led, tmp_path, monkeypatch):
-    import notify_views
+    import notify_drug_views
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [MED]})
     _dictionary(tmp_path, led)
     monkeypatch.setattr(drug_map.DrugMap, "search", lambda *a, **kw: pytest.fail("no live pin"))
-    view = notify_views.meds_view(led.db, 1, 101)
+    view = notify_drug_views.meds_view(led.db, 1, 101)
     assert "候補: 架空成分甲" in view["items"][0]["text"]
     assert "参考候補" not in view["items"][0]["text"]
 
 
 def test_ambiguous_exact_candidates_precede_misleading_partial_names(led, tmp_path, monkeypatch):
-    import notify_views
+    import notify_drug_views
     from copy import deepcopy
     from medications_testkit import _source_document
     document = _source_document()
@@ -560,7 +560,7 @@ def test_ambiguous_exact_candidates_precede_misleading_partial_names(led, tmp_pa
     cfg = _dictionary(tmp_path, led, document=document)
     monkeypatch.setattr(drug_map.DrugMap, "search", lambda *a, **kw: pytest.fail("exact ambiguity must not substring-search"))
     before = led.db.total_changes
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = view["items"][0]["text"]
     assert "辞書の一致候補・未確認: 2件" in text
     assert all(name in text for name in exact_names)
@@ -570,7 +570,7 @@ def test_ambiguous_exact_candidates_precede_misleading_partial_names(led, tmp_pa
 
 
 def test_ambiguous_exact_candidates_have_three_item_limit(led, tmp_path):
-    import notify_views
+    import notify_drug_views
     from copy import deepcopy
     document = deepcopy(DOCUMENT)
     document["entries"] = [{"id": f"fiction-{i}", "kind": "ingredient", "display": f"架空成分{i}",
@@ -578,14 +578,14 @@ def test_ambiguous_exact_candidates_have_three_item_limit(led, tmp_path):
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [{**MED, "name": "共通架空名"}]})
     cfg = _dictionary(tmp_path, led, document=document)
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = view["items"][0]["text"]
     assert "辞書の一致候補・未確認: 5件" in text and "他2件は省略" in text
     assert text.count("\n　・") == 3 and "部分一致" not in text
 
 
 def test_ambiguous_stem_candidates_are_labeled_by_match_method(led, tmp_path):
-    import notify_views
+    import notify_drug_views
     from copy import deepcopy
     document = deepcopy(DOCUMENT)
     document["entries"] = [{"id": f"fiction-{i}", "kind": "ingredient", "display": f"架空成分{i}",
@@ -593,7 +593,7 @@ def test_ambiguous_stem_candidates_are_labeled_by_match_method(led, tmp_path):
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [{**MED, "name": "共通架空名錠5mg"}]})
     cfg = _dictionary(tmp_path, led, document=document)
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = view["items"][0]["text"]
     assert "辞書の基底名による候補・未確認: 2件" in text
     assert "辞書の一致候補・未確認" not in text
@@ -604,19 +604,19 @@ def test_ambiguous_stem_candidates_are_labeled_by_match_method(led, tmp_path):
     ref.update(dict_id=dictionary.dict_id, dict_sha256=dictionary.sha256,
                resolver_version=drug_map.RESOLVER_VERSION)
     ref["cands"][0]["method"] = "alias"
-    mixed = notify_views._medication_reference_lines(ref, dictionary)
+    mixed = notify_drug_views._medication_reference_lines(ref, dictionary)
     assert "辞書の候補（照合方法混在）・未確認: 2件" in mixed
     assert "辞書の一致候補・未確認" not in mixed
 
 
 @pytest.mark.parametrize("fault", ["display", "code", "kind", "method", "order", "shape", "resolve_error"])
 def test_live_meds_revalidates_annotation_against_exact_dictionary(led, tmp_path, monkeypatch, fault):
-    import notify_views
+    import notify_drug_views
     from copy import deepcopy
     _seed_thread(led)
     _llm_extract(led, 101, {"meds": [{**MED, "name": "共通架空"}]})
     cfg = _dictionary(tmp_path, led)
-    real = notify_views.structured_view.medication_entries
+    real = notify_drug_views.structured_view.medication_entries
     def entries(*args, **kwargs):
         groups = deepcopy(real(*args, **kwargs))
         for group in groups:
@@ -628,11 +628,11 @@ def test_live_meds_revalidates_annotation_against_exact_dictionary(led, tmp_path
                 elif fault == "shape":
                     ref["cands"] = {"invalid": True}
         return groups
-    monkeypatch.setattr(notify_views.structured_view, "medication_entries", entries)
+    monkeypatch.setattr(notify_drug_views.structured_view, "medication_entries", entries)
     if fault == "resolve_error":
         monkeypatch.setattr(drug_map.DrugMap, "resolve", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("synthetic")))
     before = led.db.total_changes
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = json.dumps(view, ensure_ascii=False)
     assert "共通架空" in text and "辞書照合はまだありません" in text
     assert "架空成分" not in text and "改変した架空値" not in text and "fictional-v1@" not in text

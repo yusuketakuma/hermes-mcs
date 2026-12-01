@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import notify_flush
+import notify_event_format
 import notify_sender
 import mcs_util
 from ingest_testkit import _ledger, _message, _unread_patient
@@ -26,7 +27,7 @@ flush_ledger = ledger_fixture(name="flush_ledger")
 
 def test_attachment_collection_has_cumulative_real_size_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(notify_sender, 'MAX_FILE_BYTES', 10)
-    monkeypatch.setattr(notify_flush, "_MAX_FILES_BYTES", 10)
+    monkeypatch.setattr(notify_event_format, "_MAX_FILES_BYTES", 10)
     paths = []
     for i in range(2):
         path = tmp_path / str(i)
@@ -40,7 +41,7 @@ def test_attachment_collection_has_cumulative_real_size_limit(tmp_path, monkeypa
          "bytes": 1, "name": "b", "file_id": "2",
          "sha256": hashlib.sha256(b"123456").hexdigest()},
     ]}
-    assert len(notify_flush._collect_files(att_map, [1])) == 1
+    assert len(notify_event_format._collect_files(att_map, [1])) == 1
 
 
 def test_notifier_ignores_artifact_for_old_body(tmp_path):
@@ -173,7 +174,7 @@ def test_upload_alias_uses_verified_payload_after_replacement(tmp_path, monkeypa
         def no_hardlinks(*args):
             raise OSError("synthetic unsupported hardlinks")
         monkeypatch.setattr(notify_flush.os, "link", no_hardlinks)
-    files = notify_flush._collect_files({1: [{
+    files = notify_event_format._collect_files({1: [{
         "state": "downloaded", "local_path": str(source), "name": "a.pdf",
         "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
     }]}, [1])
@@ -420,7 +421,7 @@ def test_unsent_attachments_are_marked_in_text(tmp_path, monkeypatch):
     five files show a remainder count."""
     monkeypatch.setattr(notify_flush, "_config", lambda: {})
     monkeypatch.setattr(notify_sender, 'MAX_FILE_BYTES', 10)
-    monkeypatch.setattr(notify_flush, "_MAX_FILES_BYTES", 12)
+    monkeypatch.setattr(notify_event_format, "_MAX_FILES_BYTES", 12)
     db = _synthetic_msg_ledger(tmp_path, [(1, "2026-09-24T08:00", None)])
     try:
         specs = [(b"12345678", True), (b"abcdefgh", True), (b"zzzz", False)]
@@ -645,9 +646,9 @@ def test_signal_text_patient_lookup_keeps_its_sqlite_id_boundary(tmp_path, pid, 
         payload = {"text": "合成シグナル\n所在行", "project_id": pid}
         if outcome is OverflowError:
             with pytest.raises(OverflowError):
-                notify_flush._signal_text(db, payload, {})
+                notify_event_format._signal_text(db, payload, {})
             return
-        lines = notify_flush._signal_text(db, payload, {}).split("\n")
+        lines = notify_event_format._signal_text(db, payload, {}).split("\n")
         assert lines[1] == ("合成患者（所在行）" if outcome == "named" else "所在行")
     finally:
         db.close()

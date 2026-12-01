@@ -4,7 +4,7 @@ import json
 import pytest
 
 import inference_version as inference
-import notify_views
+import notify_patient_summary
 import rollup
 from extract_testkit import _hash
 from test_rollup_canonical import _thread, db  # noqa: F401 - shared synthetic fixture
@@ -27,5 +27,5 @@ def test_saved_rollup_checks_replies_to_rule_requests(db, replied, evaluation, s
     roll = rollup.build_rollup(db.db, 1)          # the default, capped saved rollup
     [row] = roll["recent_requests"]
     assert row["ctx"] == "合成ルール" and row.get("reply_evaluation") == evaluation
-    lines = notify_views._request_reply_lines(db.db, 1, roll)
+    lines = notify_patient_summary._request_reply_lines(db.db, 1, roll)
     assert lines[1].endswith(shown)
