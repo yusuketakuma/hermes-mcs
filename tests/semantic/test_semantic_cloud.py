@@ -23,6 +23,9 @@ import pytest
 import anthropic_client
 import cloud_history_scope
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
+import cloud_usage_tally
 import extract_llm
 import cloud_inference
 import inference_dependency_loss
@@ -32,6 +35,7 @@ import writer_lock
 from semantic_testkit import _message, _patient
 from semantic_cloud_testkit import cloud as cloud, direct as direct, rows as rows, snapshot as snapshot
 from test_cloud_response_recovery import legacy_cloud_routes
+import semantic_circuit
 
 
 def test_qc_purpose_uses_separate_fixed_provider_and_restores_context(cloud, monkeypatch):
@@ -90,7 +94,7 @@ def test_history_without_false_eligible_uses_cloud_and_settles(cloud):
     assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
     reserve = json.loads(rows(led, "cloud_usage_reserve")[0]["meta"])
     assert reserve["route"] == "semantic_backlog"
-    assert not cloud_policy.usage_report(led)["pricing_unverified"]
+    assert not cloud_usage_tally.usage_report(led)["pricing_unverified"]
 
 
 def test_recovered_earlier_answer_exposes_its_own_receipt(cloud):
@@ -274,7 +278,6 @@ def test_completed_cloud_summary_is_reused_from_receipt_without_new_send(cloud, 
 
 @pytest.mark.parametrize("kind", ["thinking", "redacted_thinking"])
 def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud, monkeypatch, kind):
-    import semantic_runtime
     import semantic_store
     led, cfg, job, calls = cloud
 
@@ -318,7 +321,7 @@ def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud,
         result = json.loads(row["meta"])
         assert result["error_kind"] is None and result["usage"]["output_tokens"] == 10
         assert float(result["cost_usd"]) > 0 and "synthetic-hidden" not in json.dumps(result)
-    assert semantic_runtime._circuit_state(led, kind="cloud_circuit")["consecutive_failures"] == 0
+    assert semantic_circuit._circuit_state(led, kind="cloud_circuit")["consecutive_failures"] == 0
 
 
 def test_invalid_json_paid_answer_is_annotated_and_retried(cloud, monkeypatch):
@@ -1247,7 +1250,7 @@ def test_owned_member_unknown_unit_holds_without_local_restart(cloud):
     led, cfg, job, calls = cloud
     _member_targets(led, job)
     # A reservation already paid for member 2 whose outcome never arrived.
-    selection, errors = cloud_policy.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
     assert not errors
     reserver = cloud_policy.usage_reserver(
         led, {'cloud_llm': cloud_inference.resolve_cloud_settings(cfg)},
@@ -1276,7 +1279,7 @@ def test_unowned_job_stays_local_under_closed_route(cloud):
     _member_targets(led, job)
     # A reservation bound outside this job's payload targets holds nothing here.
     led.save_messages([_message(3, body='synthetic unrelated thread')])
-    selection, errors = cloud_policy.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
     assert not errors
     reserver = cloud_policy.usage_reserver(
         led, {'cloud_llm': cloud_inference.resolve_cloud_settings(cfg)},
@@ -1334,7 +1337,7 @@ def _mixed_targets(led, job, order, bodies=None):
 
 def _member_reservation(led, cfg, job, mid):
     """A durable reservation for member `mid` whose outcome never arrived."""
-    selection, errors = cloud_policy.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
     assert not errors
     reserver = cloud_policy.usage_reserver(
         led, {'cloud_llm': cloud_inference.resolve_cloud_settings(cfg)},
@@ -1795,13 +1798,13 @@ def test_owns_member_request_malformed_identity_owns_on_empty_history(cloud):
     """With no reservation history at all a malformed current identity still
     owns the member — an unproven request never releases the local path."""
     led, cfg, job, calls = cloud
-    assert cloud_policy.owns_member_request(
+    assert cloud_request_guard.owns_member_request(
         led.db, route='semantic_backlog', project_id=1, target_id=3,
         identity='not-a-tuple') is True
-    assert cloud_policy.owns_member_request(
+    assert cloud_request_guard.owns_member_request(
         led.db, route='semantic_backlog', project_id=1, target_id=3,
         identity=(3, 'b' * 64, 'facts')) is False
-    assert cloud_policy.owns_member_request(
+    assert cloud_request_guard.owns_member_request(
         led.db, route='semantic_backlog', project_id=1, target_id=3) is False
 
 
@@ -1907,6 +1910,6 @@ def test_owns_member_request_identity_verdicts(cloud, identity, owned):
     _mixed_targets(led, job, [3, 2])
     _member_reservation(led, cfg, job, 2)
     _member_unit_reservation(led, cfg, job, 3, 'a' * 64)
-    assert cloud_policy.owns_member_request(
+    assert cloud_request_guard.owns_member_request(
         led.db, route='semantic_backlog', project_id=1, target_id=3,
         identity=identity) is owned

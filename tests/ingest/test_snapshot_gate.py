@@ -23,6 +23,7 @@ import run_command_modes
 import local_backup
 import maintenance
 import notify_cards
+import notify_card_maintenance
 import notify_cmds
 import notify_spool
 import run_check
@@ -848,7 +849,7 @@ def test_commands_copy_allows_writer_and_rechecks_before_publication(tmp_path, m
     monkeypatch.setattr(run_command_modes, 'load_config', lambda *a: {})
     monkeypatch.setattr(command_drain, 'drain_commands', lambda *a, **kw: None)
     monkeypatch.setattr(notify_spool, 'recover', lambda *a, **kw: None)
-    monkeypatch.setattr(notify_cards, 'gc', lambda *a, **kw: None)
+    monkeypatch.setattr(notify_card_maintenance, 'gc', lambda *a, **kw: None)
     monkeypatch.setattr(writer_lock, 'wait_run_lock', lambda path, **kw: writer_lock.acquire_run_lock(path))
     assert maintenance.refresh_snapshot(run_check.DB) == 'published'
     with db.db:

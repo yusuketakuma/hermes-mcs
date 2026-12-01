@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-import extract
+import rules_message
 import structured_view
 from test_read_model import _artifact, _db, _hash_of
 import clinical_urgency
@@ -49,7 +49,7 @@ def test_known_patient_name_resolves_named_compound_but_unknown_name_does_not():
 
 def test_rule_vitals_do_not_promote_family_values_and_keep_original_mentions():
     body = "母の血圧180/100、本人の血圧120/80。家族のSpO2 80、本人のSpO2 97。"
-    document = extract.extract_message(body, "2026-10-07")
+    document = rules_message.extract_message(body, "2026-10-07")
     assert document["vitals"] == {"sbp": 120, "dbp": 80, "spo2": 97}
     assert any(mention["scope"] == "family" and mention["values"].get("sbp") == 180
                for mention in document["vital_mentions"])
@@ -58,12 +58,12 @@ def test_rule_vitals_do_not_promote_family_values_and_keep_original_mentions():
 
 
 def test_family_events_remain_mentions_without_becoming_patient_events():
-    document = extract.extract_message("母が退院。母の処方を変更。本人は診察しました。", "2026-10-07")
+    document = rules_message.extract_message("母が退院。母の処方を変更。本人は診察しました。", "2026-10-07")
     assert document["events"] == ["exam"]
     assert {item["event"] for item in document["event_mentions"]} == {"discharge", "medication"}
     discharge, = [record for record in document["event_records"] if record["kind"] == "discharge"]
     assert discharge["subject"] == "family" and discharge["evidence"] == "母が退院。"
-    past = extract.extract_message("本人の過去の入院を確認。", "2026-10-07")
+    past = rules_message.extract_message("本人の過去の入院を確認。", "2026-10-07")
     assert "admission" not in past.get("events", [])
     admission, = past["event_records"]
     assert admission["subject"] == "patient" and admission["status"] == "past"
@@ -134,7 +134,7 @@ def test_clinical_emergency_is_distinct_from_request_or_denied_sign(tmp_path, bo
     ("本人の状態が悪化した場合は救急搬送。", False),
 ])
 def test_rule_alerts_use_the_same_scoped_predicate(body, high):
-    assert (extract.extract_message(body, "2026-10-07").get("urgency") == "high") is high
+    assert (rules_message.extract_message(body, "2026-10-07").get("urgency") == "high") is high
 
 
 @pytest.mark.parametrize("body", [

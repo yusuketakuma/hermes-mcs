@@ -9,11 +9,13 @@ import pytest
 
 import cloud_inference
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_tally
 import cloud_send_admission as admission
 import mcs_util
-import semantic_runtime
 from ledger import Ledger
 from test_cloud_response_recovery import legacy_cloud_routes, paid as paid  # noqa: F401
+import semantic_circuit
 
 SETTINGS = {"daily_request_budget": 10, "daily_cost_limit_usd": 5.0, "monthly_cost_limit_usd": 50.0,
             "window_budget_usd": None, "window_start": None, "provider": "anthropic",
@@ -71,7 +73,7 @@ def _block_codes():
                      cloud_policy.setting_block_reason, cloud_policy.budget_block_reason):
         codes |= _string_returns(function)
     # every failure class a cloud circuit may hold (global_block_reason returns it), or circuit_open
-    codes |= set(semantic_runtime._CIRCUIT_FAILURE_CLASSES) | set(semantic_runtime._CLOUD_CIRCUIT_CLASSES)
+    codes |= set(semantic_circuit._CIRCUIT_FAILURE_CLASSES) | set(semantic_circuit._CLOUD_CIRCUIT_CLASSES)
     return codes
 
 
@@ -97,7 +99,7 @@ def test_classifier_covers_every_code_the_block_functions_return():
                  "owner_transaction_active", "checkpoint_unverified", "profile_invalid",
                  "cloud_worker_unavailable", "local_pinned", "transfer_review_unreadable"):
         assert code in admission.PRE_SEND_VERDICTS and code in admission.REFUSAL_CODES, code
-    history = set(cloud_policy.HISTORY_REFUSALS) | set(cloud_inference._HISTORY_ERROR_REASONS)
+    history = set(cloud_request_guard.HISTORY_REFUSALS) | set(cloud_inference._HISTORY_ERROR_REASONS)
     assert "cloud_result_superseded" in history
     for code in history:
         assert code in admission.HISTORY_CODES and code in admission.REFUSAL_CODES, code
@@ -205,5 +207,5 @@ def test_a_cap_lowered_after_reservation_settles_the_unsent_attempt_at_zero(paid
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
         result = ledger.artifacts('cloud_usage_result')[0]
         assert json.loads(result['meta'])['http_class'] == 'not_sent'
-        report = cloud_policy.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert float(report['settled_cost_usd']) == 0 and report['unresolved_requests'] == 0

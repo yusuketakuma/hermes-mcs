@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import llm_availability
 from health_policy import CARD_STALL_S
-from mcs_queries import ELIGIBLE_MESSAGE
+from extraction_predicates import ELIGIBLE_MESSAGE
 from stats_math import finite_number
 
 
@@ -138,7 +138,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
     import notify_scope
     import notify_spool
     import semantic_policy
-    from mcs_queries import current_v4_id
+    from extraction_predicates import current_v4_id
 
     def _phase(name):
         # Phase transitions double as observation checkpoints: non-SQL work

@@ -6,7 +6,7 @@ import pytest
 import read_model
 import structured_view
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import current_projection_id
+from extraction_predicates import current_projection_id
 from semantic_projection import PROJECTION_VERSION
 from notify_lineworks_testkit import LINEWORKS
 from notify_testkit import CFG, NOW, _dispatch, _intent, _latest_render, _msg, _patient, led as led

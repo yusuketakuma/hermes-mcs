@@ -7,6 +7,7 @@ import pytest
 
 import cloud_inference
 import cloud_policy as policy
+import cloud_usage_record
 import mcs_util
 import semantic_extraction as extraction
 import semantic_facts as facts
@@ -15,6 +16,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_testkit import _message, _seeded
 from test_cloud_policy import _body, _cfg, _result, now
 from test_cloud_response_recovery import legacy_cloud_routes
+import semantic_chunk_cache
 
 __all__ = ["now"]
 
@@ -49,7 +51,7 @@ def dataset(tmp_path, now):
                     reservation = policy.usage_reserver(
                         ledger, _cfg(daily_request_budget=1000), route="semantic_backlog",
                         project_id=pid, message_id=mid, unit_key=unit)(_body(unit), 2)
-                policy.record_result(ledger, reservation, _result(reservation))
+                cloud_usage_record.record_result(ledger, reservation, _result(reservation))
                 rid = reservation["reservation_id"]
                 reserves.append(dict(ledger.db.execute(
                     "SELECT * FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
@@ -72,7 +74,7 @@ def dataset(tmp_path, now):
             if provider != "local" and not legacy:
                 meta["actual_contract"] = contract
             digest = mcs_util.payload_hash(content)
-            binding = extraction._chunk_provider_binding(meta, pid, mid, model, provider, digest, rid)
+            binding = semantic_chunk_cache._chunk_provider_binding(meta, pid, mid, model, provider, digest, rid)
             meta["provider_provenance"] = {
                 "version": 1, "stage": "chunk", "provider": provider, "result_hash": digest,
                 "reservation_id": rid, "binding_hash": mcs_util.payload_hash(binding)}
@@ -97,9 +99,9 @@ def _read(data, **changes):
 
 
 def _singles(data, monkeypatch, **changes):
-    single = extraction._cached_provider
+    single = semantic_chunk_cache._cached_provider
     with monkeypatch.context() as old_path:
-        old_path.setattr(extraction, "_cached_providers", lambda db, rows: [
+        old_path.setattr(semantic_chunk_cache, "_cached_providers", lambda db, rows: [
             single(db, row) for row in rows])
         return _read(data, **changes)
 
@@ -117,7 +119,7 @@ def test_valid_chunks_share_one_financial_batch_and_match_individual_oracle(data
         return batch(db, ids)
 
     monkeypatch.setattr(policy, "reservation_evidence_batch", counted)
-    monkeypatch.setattr(extraction, "_cached_provider", lambda *_: pytest.fail("successful batch must not replay singles"))
+    monkeypatch.setattr(semantic_chunk_cache, "_cached_provider", lambda *_: pytest.fail("successful batch must not replay singles"))
     changes = data.ledger.db.total_changes
     assert _read(data) == expected
     assert calls == [[row["artifact_id"] for row in data.reserves]]
@@ -134,7 +136,7 @@ def test_large_valid_history_uses_bounded_pages(dataset, monkeypatch):
         return batch(db, ids)
 
     monkeypatch.setattr(policy, "reservation_evidence_batch", counted)
-    monkeypatch.setattr(extraction, "_cached_provider", lambda *_: pytest.fail("valid pages must not replay singles"))
+    monkeypatch.setattr(semantic_chunk_cache, "_cached_provider", lambda *_: pytest.fail("valid pages must not replay singles"))
     assert set(_read(data)) == set(range(67))
     assert calls == [64, 3]
 
@@ -142,8 +144,8 @@ def test_large_valid_history_uses_bounded_pages(dataset, monkeypatch):
 def test_page_byte_bound_preserves_every_complete_chunk(dataset, monkeypatch):
     data = dataset()
     expected = _singles(data, monkeypatch)
-    monkeypatch.setattr(extraction, "PROVIDER_RECEIPT_PAGE_BYTES", 1)
-    monkeypatch.setattr(extraction, "_cached_provider", lambda *_: pytest.fail("valid pages must not replay singles"))
+    monkeypatch.setattr(semantic_chunk_cache, "PROVIDER_RECEIPT_PAGE_BYTES", 1)
+    monkeypatch.setattr(semantic_chunk_cache, "_cached_provider", lambda *_: pytest.fail("valid pages must not replay singles"))
     assert _read(data) == expected
 
 
@@ -173,14 +175,14 @@ def test_mixed_bad_receipts_preserve_the_single_candidate_decisions(dataset, mon
         expected_keys = {0, 2}
     expected = _singles(data, monkeypatch)
     assert set(expected) == expected_keys
-    single = extraction._cached_provider
+    single = semantic_chunk_cache._cached_provider
     replayed = []
 
     def replay(db, row):
         replayed.append(row["artifact_id"])
         return single(db, row)
 
-    monkeypatch.setattr(extraction, "_cached_provider", replay)
+    monkeypatch.setattr(semantic_chunk_cache, "_cached_provider", replay)
     assert _read(data) == expected
     assert len(replayed) == (0 if damage == "duplicate_reserve" else 3)
 
@@ -201,7 +203,7 @@ def test_batch_does_not_relax_chunk_source_provider_or_contract_checks(dataset, 
     proof = meta["provider_provenance"]
     digest = mcs_util.payload_hash(content)
     proof["result_hash"] = digest
-    proof["binding_hash"] = mcs_util.payload_hash(extraction._chunk_provider_binding(
+    proof["binding_hash"] = mcs_util.payload_hash(semantic_chunk_cache._chunk_provider_binding(
         meta, data.pid, data.mid, data.model, "anthropic", digest, proof["reservation_id"]))
     if damage == "binding":
         proof["binding_hash"] = "bad"
@@ -218,7 +220,7 @@ def test_local_and_historical_reads_do_not_request_financial_batches(dataset, mo
     monkeypatch.setattr(policy, "reservation_evidence_batch", lambda *_: pytest.fail("local data needs no cloud receipts"))
     local = _read(data, expected_provider="local", expected_contract=None)
     assert set(local) == {0, 1, 2} and all(row["provider"] == "local" for row in local.values())
-    monkeypatch.setattr(extraction, "_cached_providers", lambda *_: pytest.fail("historical read must not select a provider"))
+    monkeypatch.setattr(semantic_chunk_cache, "_cached_providers", lambda *_: pytest.fail("historical read must not select a provider"))
     historical = _read(data, expected_model=None, expected_provider=None, expected_contract=None)
     assert set(historical) == {0, 1, 2} and all("provider" not in row for row in historical.values())
 
@@ -278,7 +280,7 @@ def test_batch_storage_failures_propagate_without_single_fallback(dataset, monke
         raise error
 
     monkeypatch.setattr(policy, "reservation_evidence_batch", failed)
-    monkeypatch.setattr(extraction, "_cached_provider", lambda *_: pytest.fail("storage failure is not a receipt miss"))
+    monkeypatch.setattr(semantic_chunk_cache, "_cached_provider", lambda *_: pytest.fail("storage failure is not a receipt miss"))
     with pytest.raises(type(error)) as caught:
         _read(data)
     assert caught.value is error and not data.ledger.db.in_transaction
@@ -297,7 +299,7 @@ def test_persistent_cancel_keeps_handler_and_borrowed_transaction(dataset, monke
         return connection.execute("SELECT value FROM synthetic_marker").fetchall()
 
     monkeypatch.setattr(policy, "reservation_evidence_batch", interrupted)
-    monkeypatch.setattr(extraction, "_cached_provider", lambda *_: pytest.fail("cancellation must not replay singles"))
+    monkeypatch.setattr(semantic_chunk_cache, "_cached_provider", lambda *_: pytest.fail("cancellation must not replay singles"))
     try:
         with pytest.raises(sqlite3.OperationalError) as caught:
             _read(data)
@@ -323,7 +325,7 @@ def test_single_provider_oracle_also_propagates_resource_failures(dataset, monke
 
     monkeypatch.setattr(policy, "reservation_evidence", failed)
     with pytest.raises(type(error)) as caught:
-        extraction._cached_provider(data.ledger.db, data.chunks[0])
+        semantic_chunk_cache._cached_provider(data.ledger.db, data.chunks[0])
     assert caught.value is error
 
 
@@ -334,4 +336,4 @@ def test_single_provider_keeps_its_classified_legacy_sql_error_miss(dataset, mon
         raise _failure("generic")
 
     monkeypatch.setattr(policy, "reservation_evidence", failed)
-    assert extraction._cached_provider(data.ledger.db, data.chunks[0]) is None
+    assert semantic_chunk_cache._cached_provider(data.ledger.db, data.chunks[0]) is None

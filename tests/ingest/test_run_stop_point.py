@@ -13,7 +13,7 @@ import health_watch
 import health_alert_text
 import mcs_setup
 import setup_doctor
-import notify_flush
+import notify_system_text
 import run_check
 from ingest_testkit import _ledger
 
@@ -121,17 +121,17 @@ def test_stop_from_a_successful_record_is_ignored(tmp_path):
 
 def test_immediate_notice_shows_stage_cause_and_step_without_raw_detail():
     stop = {"stage": "attachments", "category": "storage"}
-    text = notify_flush._system_event_text("run_failed", {"run_id": 3, "detail": PRIVATE, "stop": stop})
+    text = notify_system_text._system_event_text("run_failed", {"run_id": 3, "detail": PRIVATE, "stop": stop})
     assert text.splitlines()[:4] == [
         "[MCSLOG] 🔴 収集処理の失敗", "影響: 新しい患者情報の更新が遅れる可能性があります。",
         "止まった処理: 添付の取得", "原因: 取得した内容をこのMacに保存できませんでした"]
     assert "次の操作: ディスクの空き容量と data フォルダの書込み権限を確認" in text
     assert PRIVATE not in text
-    session = notify_flush._system_event_text(
+    session = notify_system_text._system_event_text(
         "session_expired", {"stop": {"stage": "unread", "category": "login"}})
     assert "止まった処理: 未読投稿の取得" in session
-    assert "次の操作: " + notify_flush._SYSTEM_TEXT["session_expired"][2] in session
-    legacy = notify_flush._system_event_text("run_failed", {"stop": {"stage": PRIVATE}})
+    assert "次の操作: " + notify_system_text._SYSTEM_TEXT["session_expired"][2] in session
+    legacy = notify_system_text._system_event_text("run_failed", {"stop": {"stage": PRIVATE}})
     assert "止まった処理" not in legacy and "mcs_setup.py check" in legacy
 
 

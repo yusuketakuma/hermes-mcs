@@ -15,7 +15,7 @@ import time
 from types import MappingProxyType
 from typing import Literal, NotRequired, TypedDict
 
-from clinical_values import MedicationSurface, fold_surface, medication_surface
+from clinical_medication_text import MedicationSurface, fold_surface, medication_surface
 from mcs_queries import current_extract_pred, current_fact_pred
 from mcs_requests import parse_command
 

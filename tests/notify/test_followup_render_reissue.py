@@ -6,6 +6,7 @@ import time
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 from test_cloud_after_local import local_then_cloud, routed, _local_pass, _cloud_pass, _current
 from notify_testkit import CFG, NOW, _begin, _card, _dispatch, _intent, _latest_render, _receipt, _settle_bodies
 
@@ -77,11 +78,12 @@ def test_local_source_edit_reissues_delivered_card_with_cloud_lane_closed(local_
         result = real_issue(*args, **kwargs)
         reached.append(result)
         return result
-    monkeypatch.setattr(notify_cards, 'issue_render', tracked)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, 'issue_render', tracked)
     _closed_cloud_is_silent(ledger)
     assert not calls
     body = _adopt_local_edit(local_then_cloud)
-    notify_cards.sweep(ledger, cfg, now=time.time())
+    notify_card_maintenance.sweep(ledger, cfg, now=time.time())
     after = _latest_render(ledger)
     assert reached, 'normal extraction refresh or sweep must issue the changed presentation'
     assert after['render_rev'] > before['render_rev'] and after['delivery_id'] != before['delivery_id']
@@ -96,7 +98,7 @@ def test_local_source_edit_reissues_delivered_card_with_cloud_lane_closed(local_
     assert (card['source_generation'], card['presentation_generation']) != (
         prior_card['source_generation'], prior_card['presentation_generation'])
     count = ledger.db.execute('SELECT COUNT(*) FROM notification_renders').fetchone()[0]
-    notify_cards.sweep(ledger, cfg, now=time.time() + 1)
+    notify_card_maintenance.sweep(ledger, cfg, now=time.time() + 1)
     assert ledger.db.execute('SELECT COUNT(*) FROM notification_renders').fetchone()[0] == count
     assert not calls
 
@@ -115,7 +117,7 @@ def test_local_source_edit_never_reposts_an_unsettled_card(local_then_cloud, sta
     _closed_cloud_is_silent(ledger)
     assert not calls
     _adopt_local_edit(local_then_cloud)
-    notify_cards.sweep(ledger, cfg, now=NOW + 1)
+    notify_card_maintenance.sweep(ledger, cfg, now=NOW + 1)
     after = _latest_render(ledger)
     assert after['delivery_id'] == before['delivery_id'] and after['render_rev'] == before['render_rev']
     assert after['state'] == prior['state'] and after['spec_json'] == before['spec_json']

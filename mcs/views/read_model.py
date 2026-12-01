@@ -33,7 +33,9 @@ import json
 import math
 from datetime import datetime
 from inference_version import CURRENT_VERSION
-from mcs_queries import ELIGIBLE_MESSAGE, JST, EXTRACTION_KINDS, karte_summary_bound
+from mcs_queries import JST, EXTRACTION_KINDS
+from extraction_predicates import ELIGIBLE_MESSAGE
+from karte_summary_queries import karte_summary_bound
 from mcs_queries import (_LEGACY_UNSCOPED_KINDS, _context_inputs, extraction_kind_map,
                          source_patient_context)
 from snapshot_access import snapshot_meta, table_exists

@@ -6,7 +6,7 @@ import pytest
 
 import ledger
 import mcs_view
-import notify_recovery
+import notify_card_resolve
 from notify_testkit import CFG, NOW, SCOPE, _uuid, led as led
 from test_card_part_resolve import prepare
 
@@ -184,7 +184,7 @@ def test_queued_transport_scope_is_still_rejected_against_stored_attempt(led, tm
     queued = json.loads(next(inbox.glob('*.json')).read_text())
     before = dict(led.db.execute('SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?',
                                 (req['delivery_id'], req['part_id'])).fetchone())
-    result = notify_recovery.apply_card_resolve(led, queued, CFG, NOW + 1)
+    result = notify_card_resolve.apply_card_resolve(led, queued, CFG, NOW + 1)
     assert result['outcome'] == 'rejected' and result['error'] == 'scope_mismatch'
     assert dict(led.db.execute('SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?',
                               (req['delivery_id'], req['part_id'])).fetchone()) == before

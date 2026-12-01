@@ -12,6 +12,7 @@ import cloud_backlog
 import cloud_client
 import cloud_inference
 import cloud_policy as policy
+import cloud_usage_record
 import external_transfer
 from semantic_cloud_testkit import cloud as cloud, rows
 
@@ -380,7 +381,7 @@ def test_a_recovery_read_error_is_named_only_by_a_proven_reason(priced, monkeypa
     def recover(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(policy, "recover_response", recover)
+    monkeypatch.setattr(cloud_usage_record, "recover_response", recover)
     unit = _unit(ledger, cfg, input_binding="a" * 64)
     _refused(unit, cloud_client.CloudNotSent, "budget_exceeded")
     assert unit.refusal == ("history", code) and not calls

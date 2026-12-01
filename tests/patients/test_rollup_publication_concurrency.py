@@ -8,6 +8,8 @@ import sqlite3
 import pytest
 
 import rollup
+import rollup_coverage
+import rollup_source_signature
 from test_inference_v1_rollup import _seed
 
 
@@ -51,8 +53,8 @@ class _ArtifactSelectionReader:
 def _assert_publication_selection_matches_legacy(db, project_id):
     candidate = _ArtifactSelectionReader(db)
     legacy = _ArtifactSelectionReader(db, legacy=True)
-    signature = rollup._publication_source_signature(candidate, project_id)
-    assert signature == rollup._publication_source_signature(legacy, project_id)
+    signature = rollup_source_signature._publication_source_signature(candidate, project_id)
+    assert signature == rollup_source_signature._publication_source_signature(legacy, project_id)
     assert candidate.rows == legacy.rows
     return signature, candidate.rows
 
@@ -126,7 +128,7 @@ def test_artifact_union_rechecks_changed_inputs_after_data_version(tmp_path, mon
                 ledger.db.execute("UPDATE ledger_relation_guards SET mode='shadow' WHERE relation='artifacts'")
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
-        signature = rollup._publication_source_signature
+        signature = rollup_source_signature._publication_source_signature
         versions = []
 
         def compare(db, project_id, **kwargs):
@@ -232,7 +234,7 @@ def test_nonartifact_input_change_preserves_previous_rollup(tmp_path, monkeypatc
 
 def test_signature_build_and_expiry_share_one_read_snapshot(tmp_path, monkeypatch):
     with closing(_seed(tmp_path)) as ledger:
-        source = rollup._message_source_signature
+        source = rollup_source_signature._message_source_signature
         build = rollup.build_rollup
         observations = []
 
@@ -305,7 +307,7 @@ def test_publication_witness_streams_framed_values_on_borrowed_snapshot(tmp_path
         db.execute('SAVEPOINT caller_source')
         db.execute('UPDATE patients SET patient_name=?,disease=? WHERE project_id=1',
                    ('x' * 32767 + '界' + '完全合成' * 20000, sqlite3.Binary(b'\x00\xff')))
-        expected = rollup._publication_source_signature(db, 1)
+        expected = rollup_source_signature._publication_source_signature(db, 1)
         db.text_factory = factory
         reads, closed = [], []
 
@@ -333,13 +335,13 @@ def test_publication_witness_streams_framed_values_on_borrowed_snapshot(tmp_path
                 return Blob(db.blobopen(*args, **kwargs))
 
         before = db.total_changes
-        assert rollup._publication_source_signature(Reader(), 1) == expected
+        assert rollup_source_signature._publication_source_signature(Reader(), 1) == expected
         assert db.in_transaction and db.total_changes == before
         assert reads and max(reads) == 32768 and closed
         db.execute("UPDATE patients SET patient_name='a',disease='bc' WHERE project_id=1")
-        split = rollup._publication_source_signature(db, 1)
+        split = rollup_source_signature._publication_source_signature(db, 1)
         db.execute("UPDATE patients SET patient_name='ab',disease='c' WHERE project_id=1")
-        assert rollup._publication_source_signature(db, 1) != split
+        assert rollup_source_signature._publication_source_signature(db, 1) != split
         db.execute('ROLLBACK TO caller_source')
         db.execute('RELEASE caller_source')
         assert not db.in_transaction
@@ -352,7 +354,7 @@ def test_revalidation_failure_never_replaces_cached_rollup(tmp_path, monkeypatch
         before = _cached(ledger.db)
         clock = [0]
         monkeypatch.setattr(rollup.time, 'monotonic', lambda: clock[0])
-        signature = rollup._publication_source_signature
+        signature = rollup_source_signature._publication_source_signature
         calls = []
         error = sqlite3.OperationalError('synthetic resource failure')
         error.sqlite_errorcode = sqlite3.SQLITE_FULL
@@ -510,7 +512,7 @@ def test_clock_rollback_is_unverified_not_a_source_change(tmp_path, monkeypatch)
     with closing(_seed(tmp_path)) as ledger:
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
-        real = rollup._completion_valid_until
+        real = rollup_coverage._completion_valid_until
 
         def rewind(*args):
             out = real(*args)
@@ -532,7 +534,7 @@ def test_non_finite_observation_time_is_unverified(tmp_path, monkeypatch, jump):
     with closing(_seed(tmp_path)) as ledger:
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
-        real = rollup._completion_valid_until
+        real = rollup_coverage._completion_valid_until
 
         def corrupt(*args):
             out = real(*args)

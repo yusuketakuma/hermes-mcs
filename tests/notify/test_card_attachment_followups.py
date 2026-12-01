@@ -6,6 +6,7 @@ import pytest
 
 import ledger
 import notify_cards
+import notify_card_maintenance
 import mcs_util
 import notify_parts
 import notify_sender
@@ -126,7 +127,7 @@ def test_retention_releases_attachment_parts_held_by_card_revocation(led, tmp_pa
         led.db.execute("UPDATE notify_outbox SET state='accepted'")
         led.db.execute("UPDATE notification_renders SET state='delivered'")
         card_id = led.db.execute("SELECT card_id FROM notification_renders").fetchone()[0]
-        notify_cards.revoke_card(led.db, card_id, NOW)
+        notify_card_maintenance.revoke_card(led.db, card_id, NOW)
     assert tuple(led.db.execute(
         "SELECT state,error_code FROM notification_render_parts WHERE kind='attachment_part'"
     ).fetchone()) == ("held", "card_revoked")
@@ -357,7 +358,7 @@ def test_late_slack_file_source_scope_and_revocation_fail_closed(
             led.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=100")
         else:
             card = led.db.execute("SELECT card_id FROM notification_cards").fetchone()[0]
-            notify_cards.revoke_card(led.db, card, NOW + 10)
+            notify_card_maintenance.revoke_card(led.db, card, NOW + 10)
     notify_flush.flush(led)
     asyncio.run(_late_slack_cycle(world, led))
     notify_flush.flush(led)
@@ -651,7 +652,7 @@ def test_a_followup_held_before_the_first_updates_thread_receipt_replans_once_it
         held_seen.extend(_identity_held(led))
         before = _snapshot(led)
         for _ in range(2):
-            notify_cards.sweep(led, notify_flush._config())
+            notify_card_maintenance.sweep(led, notify_flush._config())
             assert _snapshot(led) == before, _parts_dump(led)
     _cycle_card_then_thread(world, led, before_thread=before_thread)
     # While the first update's thread was unproven the second followup was held, and
@@ -661,11 +662,11 @@ def test_a_followup_held_before_the_first_updates_thread_receipt_replans_once_it
     monkeypatch.setattr(ledger.time, "time", lambda: NOW + 11 + notify_cards.RESEAT_S)
     # The tick's card sweep is what reconsiders a held card (flush does not): with the first
     # update's receipts all in, it replaces the held update.
-    notify_cards.sweep(led, notify_flush._config())
+    notify_card_maintenance.sweep(led, notify_flush._config())
     assert not _identity_held(led), _parts_dump(led)
     notify_flush.flush(led)
     asyncio.run(_late_slack_cycle(world, led))
-    notify_cards.sweep(led, notify_flush._config())
+    notify_card_maintenance.sweep(led, notify_flush._config())
     notify_flush.flush(led)
     assert all(_late_followup_state(led, eid) == "accepted" for eid in events), _parts_dump(led)
     assert not _identity_held(led), _parts_dump(led)
@@ -688,7 +689,7 @@ def test_a_followup_held_before_the_first_updates_thread_receipt_replans_once_it
         return [call for call in world.client.calls if call[0] in ("create", "files_upload_v2", "update", "delete")]
     sent = writes()
     notify_spool.recover(led, SLACK, {})
-    notify_cards.sweep(led, notify_flush._config())
+    notify_card_maintenance.sweep(led, notify_flush._config())
     notify_flush.flush(led)
     asyncio.run(_late_slack_cycle(world, led))
     assert len(world.client.upload_calls) == 2 and writes() == sent, writes()[len(sent):]
@@ -746,7 +747,7 @@ def test_a_held_followup_is_not_replanned_while_the_first_update_is_unsettled_or
         assert notify_render.source_fingerprint(
             led.db, notify_scope.card_row(led.db, card_id)) != fingerprint
     for _ in range(3):           # real sweeps and flushes neither replan nor touch any stored row
-        notify_cards.sweep(led, notify_flush._config())
+        notify_card_maintenance.sweep(led, notify_flush._config())
         notify_flush.flush(led)
         assert _snapshot(led) == before, _parts_dump(led)
     assert _identity_held(led) == [held], _parts_dump(led)
@@ -759,6 +760,7 @@ def test_a_non_identity_held_update_waits_for_the_delivered_render_before_it(led
     import notify_card_renders
     import notify_flush
     import notify_scope
+    import notify_delivery_health
 
     world, _events, _blobs, _legacy = _two_late_files_recovered(led, tmp_path, monkeypatch)
     _cycle_card_then_thread(world, led)
@@ -785,13 +787,13 @@ def test_a_non_identity_held_update_waits_for_the_delivered_render_before_it(led
     monkeypatch.setattr(notify_flush, "_config", lambda: drifted)
     before = _snapshot(led)
     for _ in range(2):           # the route drift would cancel the held update; it waits instead
-        notify_cards.sweep(led, drifted)
+        notify_card_maintenance.sweep(led, drifted)
         assert _snapshot(led) == before, _parts_dump(led)
     card = notify_scope.card_row(led.db, card_id)
     assert not notify_card_renders._prior_parts_admit(led.db, card)
     # Health names the wait the admission applies: an unknown part, so it needs attention.
     now = NOW + 12 + notify_cards.RESEAT_S
-    breakdown = notify_scope.pending_breakdown(led.db, now)
+    breakdown = notify_delivery_health.pending_breakdown(led.db, now)
     assert breakdown["by_reason"].get("card_parts_unknown", {}).get("count", 0) >= 1, breakdown
     assert breakdown["attention"] >= 1, breakdown
     led.db.execute("SAVEPOINT revoked_card")
@@ -800,21 +802,21 @@ def test_a_non_identity_held_update_waits_for_the_delivered_render_before_it(led
         # for a revoked card; an unknown part on its latest render, when that one was delivered,
         # is still reported as before.
         led.db.execute("UPDATE notification_cards SET delivery_state='revoked' WHERE card_id=?", (card_id,))
-        assert "card_parts_unknown" not in notify_scope.pending_breakdown(led.db, now)["by_reason"]
+        assert "card_parts_unknown" not in notify_delivery_health.pending_breakdown(led.db, now)["by_reason"]
         led.db.execute("UPDATE notification_renders SET state='delivered' WHERE delivery_id=?", (held,))
         led.db.execute("UPDATE notification_render_parts SET state='unknown' WHERE delivery_id=? "
                        "AND part_id=(SELECT part_id FROM notification_render_parts WHERE delivery_id=? "
                        "AND kind IN ('body_part','attachment_part','file_group') ORDER BY idx LIMIT 1)",
                        (held, held))
         assert led.db.execute("SELECT changes()").fetchone()[0] == 1
-        assert "card_parts_unknown" in notify_scope.pending_breakdown(led.db, now)["by_reason"]
+        assert "card_parts_unknown" in notify_delivery_health.pending_breakdown(led.db, now)["by_reason"]
     finally:
         led.db.execute("ROLLBACK TO revoked_card")
         led.db.execute("RELEASE revoked_card")
     with led.db:
         led.db.execute("UPDATE notification_render_parts SET state='delivered' "
                        "WHERE delivery_id=? AND kind=?", (earlier, kind))
-    assert "card_parts_unknown" not in notify_scope.pending_breakdown(led.db, now)["by_reason"]
+    assert "card_parts_unknown" not in notify_delivery_health.pending_breakdown(led.db, now)["by_reason"]
     # Once that receipt is known, an unpublished queued latest render no longer waits either.
     assert notify_card_renders._prior_parts_admit(led.db, card)
     with led.db:
@@ -822,7 +824,7 @@ def test_a_non_identity_held_update_waits_for_the_delivered_render_before_it(led
     assert notify_card_renders._prior_parts_admit(led.db, notify_scope.card_row(led.db, card_id))
     with led.db:
         led.db.execute("UPDATE notification_renders SET state='held' WHERE delivery_id=?", (held,))
-    notify_cards.sweep(led, drifted)
+    notify_card_maintenance.sweep(led, drifted)
     assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
                           (held,)).fetchone()[0] == "cancelled", _parts_dump(led)
     assert led.db.execute("SELECT MAX(render_rev) FROM notification_renders WHERE card_id=?", (card_id,)).fetchone()[0] \
@@ -850,7 +852,7 @@ def test_a_replacement_whose_build_fails_after_a_passing_trial_leaves_the_hold_i
 
     monkeypatch.setattr(notify_card_renders, "_build_spec", build)
     before = _snapshot(led)
-    result = notify_cards.sweep(led, notify_flush._config())
+    result = notify_card_maintenance.sweep(led, notify_flush._config())
     assert len(builds) == 2 and builds == ["update", "update"], builds
     assert any(row.get("card_id") == card_id and row.get("error") == "card_sweep_card_failed"
                for row in result.get("failed") or []), result
@@ -865,6 +867,7 @@ def _failed_slack_thread_file(led, tmp_path, monkeypatch, result="not_sent"):
     from adapters.common import envelopes
     import notify_flush
     import notify_transport
+    import notify_part_receipts
     from slack_testkit import ROOT_TS
 
     monkeypatch.setattr(ledger.time, "time", lambda: NOW)
@@ -890,7 +893,7 @@ def _failed_slack_thread_file(led, tmp_path, monkeypatch, result="not_sent"):
         led, envelopes.transport_receipt(claim, "delivered", message_id=ROOT_TS),
         SLACK, now=NOW)["applied"]
     thread = next(p for p in spec["parts"]["manifest"] if p["kind"] == "thread")
-    assert notify_transport.apply_part_receipt(
+    assert notify_part_receipts.apply_part_receipt(
         led, envelopes.part_receipt(claim, thread, result, error_code="http_404"),
         SLACK, now=NOW)["applied"]
     assert led.db.execute(
@@ -924,7 +927,7 @@ def test_failed_slack_thread_file_falls_back_only_with_safe_witness(
         result="unknown" if blocked == "unknown_thread" else "not_sent")
     if blocked == "revoked":
         with led.db:
-            notify_cards.revoke_card(led.db, _latest_render(led)["card_id"], NOW)
+            notify_card_maintenance.revoke_card(led.db, _latest_render(led)["card_id"], NOW)
     elif blocked == "foreign_scope":
         cfg["notify"] = {**cfg["notify"], "slack": {
             **cfg["notify"]["slack"], "channel_id": "C_FOREIGN_SYNTHETIC"}}

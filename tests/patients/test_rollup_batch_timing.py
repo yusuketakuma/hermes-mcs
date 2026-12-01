@@ -4,13 +4,14 @@ from types import SimpleNamespace
 import pytest
 
 import rollup
+import rollup_source_pages
 
 
 def test_batch_timing_includes_interrupted_attempts_and_counts_only_completed(monkeypatch):
     clock = [10.0]
     calls, changed, unknown, reasons, timings = [], [], [], {}, {}
     monkeypatch.setattr(rollup, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    monkeypatch.setattr(rollup.rollup_builder, "_check_deadline", lambda deadline: None)
+    monkeypatch.setattr(rollup_source_pages, "_check_deadline", lambda deadline: None)
 
     def rebuild(ledger, pid, **kwargs):
         calls.append(pid)
@@ -71,7 +72,7 @@ def test_pre_attempt_deadline_and_empty_batch_have_no_patient_time(monkeypatch):
     def expired(deadline):
         raise rollup.RollupDeadlineExceeded()
 
-    monkeypatch.setattr(rollup.rollup_builder, "_check_deadline", expired)
+    monkeypatch.setattr(rollup_source_pages, "_check_deadline", expired)
     monkeypatch.setattr(rollup, "time", SimpleNamespace(
         monotonic=lambda: pytest.fail("no rebuild attempt has started")))
     unknown, timings = [], {}

@@ -17,7 +17,7 @@ def _text(value) -> bool:
 
 def _chat_item(item, *, medication: bool, rule: bool) -> dict[str, JSON] | None:
     """Allowlist stored candidates; no master identity, unit conversion or authority."""
-    from mcs_queries import item_unverified
+    from medication_queries import item_unverified
 
     if not isinstance(item, dict) or not _text(item.get("name")):
         return None

@@ -29,8 +29,8 @@ def qc(view, pid, mid, limit, cursor, needs_confirmation=False):
     candidates). With --message-id: the full per-item verdicts for that
     message (``--needs-confirmation`` is rejected there)."""
     import extract_llm
-    from mcs_queries import (JSON_OBJECT_SQL, current_qc_pred,
-                             json_or_null, qc_source_id)
+    from extraction_predicates import current_qc_pred, json_or_null, qc_source_id
+    from medication_queries import JSON_OBJECT_SQL
     from semantic_qc import QC_REALTIME_MAX_AGE_S, qc_scope_sql
     version = extract_llm.EXTRACT_VERSION
     if mid is not None:

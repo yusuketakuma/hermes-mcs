@@ -8,7 +8,8 @@ import extract_llm_runner
 import extract_llm_source_contract
 import extract_llm_store
 
-import rollup_builder
+import rollup_request_replies
+import rollup_source_pages
 import json
 
 import pytest
@@ -21,6 +22,7 @@ import mcs_queries
 from extract_testkit import _message, _hash
 from common_testkit import ledger_fixture
 import rollup
+import rollup_scan
 from semantic_projection import PROJECTION_VERSION
 
 
@@ -266,7 +268,7 @@ def test_invalid_rollup_schedule_is_rebuilt(db, field, value):
     meta[field] = value
     db.db.execute("UPDATE artifacts SET meta=? WHERE kind=?",
                   (json.dumps(meta), rollup.KIND))
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
 
 @pytest.mark.parametrize("flag", [True, "false", 0, None, "yes"])
@@ -342,7 +344,7 @@ def test_rollup_carries_request_kind_condition_due_text(db):
         == ("request", "血圧が160を超えるようなら", "明日まで")
     assert set(plain) == {"kind", "ctx", "at", "mid", "unverified"}
     rollup.rebuild(db, 1)
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
 
 
 def _thread(db, rows, *, bodies=None):
@@ -491,7 +493,7 @@ def test_rollup_reply_work_is_bounded_by_returned_requests(db, monkeypatch):
             calls.append(key)
             return super().get(key, default)
 
-    monkeypatch.setattr(rollup_builder, "_REPLY_STAGE", Stages(rollup_builder._REPLY_STAGE))
+    monkeypatch.setattr(rollup_request_replies, "_REPLY_STAGE", Stages(rollup_request_replies._REPLY_STAGE))
     rows = rollup.build_rollup(db.db, 1)["recent_requests"]
     assert [row["ctx"] for row in rows] == (
         [f"合成ルール{i}" for i in range(4)] + [f"合成依頼{i:03d}" for i in range(11)])
@@ -594,13 +596,13 @@ def test_rollup_old_name_based_reply_is_rebuilt(db):
     db.db.execute("UPDATE messages SET sender_id=1 WHERE message_id=2")
     db.db.execute("UPDATE artifacts SET meta=json_set(meta,"
                   " '$.period_check_version',2) WHERE kind=?", (rollup.KIND,))
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     db.db.commit()
     rollup.rebuild(db, 1)
     content = db.db.execute("SELECT content FROM artifacts WHERE kind=?",
                             (rollup.KIND,)).fetchone()[0]
     assert "reply_state" not in json.loads(content)["recent_requests"][0]
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
 
 
 def test_pre_flag_rollup_is_rebuilt_with_unverified_flag(db):
@@ -621,7 +623,7 @@ def test_pre_flag_rollup_is_rebuilt_with_unverified_flag(db):
     meta["period_check_version"] = 1
     db.db.execute("UPDATE artifacts SET content=?, meta=? WHERE kind=?",
                   (json.dumps(content), json.dumps(meta), rollup.KIND))
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
 
     db.db.commit()
     for _ in range(2):  # an interrupted tick retrying stays idempotent
@@ -631,7 +633,7 @@ def test_pre_flag_rollup_is_rebuilt_with_unverified_flag(db):
         assert len(rows) == 1
         assert [r["unverified"] for r in
                 json.loads(rows[0][0])["recent_requests"]] == [True]
-        assert rollup.dirty_projects(db) == []
+        assert rollup_scan.dirty_projects(db) == []
 
 
 @pytest.mark.parametrize("shadow, decodes", [(False, 2), (True, 4)])
@@ -818,9 +820,9 @@ def test_rollup_decodes_in_bounded_pages_and_preserves_source_order(monkeypatch)
         assert kinds == ['extract_llm'] * len(rows)
         return [row['message_id'] % 2 == 0 for row in rows]
 
-    monkeypatch.setattr(rollup_builder, 'decode_current_extractions', decode)
-    monkeypatch.setattr(rollup_builder, '_measurement_sources_bound', bound)
-    inputs = rollup_builder._rollup_inputs(None, messages, arts, {}, None)
+    monkeypatch.setattr(rollup_source_pages, 'decode_current_extractions', decode)
+    monkeypatch.setattr(rollup_source_pages, '_measurement_sources_bound', bound)
+    inputs = rollup_source_pages._rollup_inputs(None, messages, arts, {}, None)
     first = next(inputs)
     assert first[0]['message_id'] == 0 and first[-1] is True
     assert decoded == list(range(64))
@@ -922,8 +924,8 @@ def test_new_karte_summary_dirties_rollup(db):
     db.save_messages([_message(mid=1, body="合成本文",
                                posted_at="2026-09-01T09:00:00+09:00")])
     rollup.rebuild(db, 1)
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []
     db.karte_summary_store(1, 10, _summary())
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     rollup.rebuild(db, 1)
-    assert rollup.dirty_projects(db) == []
+    assert rollup_scan.dirty_projects(db) == []

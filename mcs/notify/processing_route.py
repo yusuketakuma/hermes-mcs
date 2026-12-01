@@ -6,7 +6,7 @@ import sqlite3
 
 import mcs_util
 import provider_registry
-from mcs_queries import FACT_KINDS_SQL, current_fact_pred
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
 from mcs_util import payload_hash, strict_json
 
 PROVIDERS = (*provider_registry.CLOUD_PROVIDERS, "jev", "local")
@@ -234,7 +234,7 @@ def provider_states(db, project_id, message_id, cfg=None, *, bundle_cache=None, 
                 return result()
             # The projection's own metadata cannot prove its producer. Recheck
             # against the current source document and audit receipts instead.
-            import semantic_publication
+            import semantic_projection_provenance
             source = db.execute("SELECT content FROM artifacts WHERE kind=? AND project_id=? "
                                 "AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
                                 (semantic_policy.KIND_FACTS_V2, project_id, message_id)).fetchone()
@@ -242,7 +242,7 @@ def provider_states(db, project_id, message_id, cfg=None, *, bundle_cache=None, 
                 return result()
             doc = strict_json(source["content"])
             projection_sequence = {}
-            if not isinstance(doc, dict) or proof != semantic_publication._projection_provenance(
+            if not isinstance(doc, dict) or proof != semantic_projection_provenance._projection_provenance(
                     db, project_id, message_id, bundle["source_fingerprint"], policy, member, doc, content,
                     sequence_out=projection_sequence):
                 return result()

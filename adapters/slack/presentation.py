@@ -26,6 +26,11 @@ _STATE_LABELS = {"done": "実行済み", "partial": "一部実行・一部省略
 _STATE_MARKS = {"done": "✓", "partial": "✓↷", "skipped": "↷", "unused": "−", "pending": "…", "failed": "!", "unknown": "?", "used": "✓"}
 
 
+
+def escape_mrkdwn(text: str) -> str:
+    """Slack's required ``&``/``<``/``>`` entity escaping for literal text."""
+    return escape(text, quote=False)
+
 def _visible_providers(value):
     keys = [key for key, _ in _PROVIDER_NAMES]
     if (not isinstance(value, list) or value != [key for key in keys if key in value]
@@ -215,12 +220,12 @@ def context_list_blocks(view: dict, allowed) -> list | None:
             blocks.append({"type": "divider"})
         elif kind == "group":
             blocks.append({"type": "section", "text": {
-                "type": "mrkdwn", "text": f"*{escape(e['text'], quote=False)}*"}})
+                "type": "mrkdwn", "text": f"*{escape_mrkdwn(e['text'])}*"}})
         elif kind in ("quotes", "empty"):
             blocks += text_sections(e["text"])
         elif e["url"]:
             # the date opens the MCS room; the rest is plain_text so * _ ~ ` stay literal
-            text = f"<{escape(e['url'], quote=False)}|{escape(e['date'], quote=False)}>"
+            text = f"<{escape_mrkdwn(e['url'])}|{escape_mrkdwn(e['date'])}>"
             rest = contexts(e["rest"])
             elements = [{"type": "mrkdwn", "text": text[:CONTEXT_MAX]}]
             blocks.append({"type": "context", "elements": elements + (rest[0]["elements"] if rest else [])})
@@ -331,9 +336,9 @@ def _link_context(text):
     found = re.search(r"MCSで開く (https://[^\s<>|]+)", text)
     if not found or not safe_url(found[1]):
         return None
-    link = f"<{escape(found[1], quote=False)}|MCSで開く>"
-    mrkdwn = (escape(text[:found.start()], quote=False) + link
-              + escape(text[found.end():], quote=False))
+    link = f"<{escape_mrkdwn(found[1])}|MCSで開く>"
+    mrkdwn = (escape_mrkdwn(text[:found.start()]) + link
+              + escape_mrkdwn(text[found.end():]))
     if len(mrkdwn) > CONTEXT_MAX:
         return None
     return [{"type": "context", "elements": [{"type": "mrkdwn", "text": mrkdwn}]}]

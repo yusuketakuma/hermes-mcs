@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 import notify_flush
+import notify_event_format
 import notify_sender
 from notify_testkit import _attach, _intent, _msg, _patient, led
 
@@ -32,10 +33,10 @@ def test_message_fields_are_plain_at_hermes_boundary(led, monkeypatch, field):
     elif field in {"body_html", "sender_name", "organization", "profession"}:
         value = html.escape(PAYLOAD) if field == "body_html" else PAYLOAD
         led.db.execute(f"UPDATE messages SET {field}=?", (value,))
-    monkeypatch.setattr(notify_flush.structured_view, "structured_lines",
+    monkeypatch.setattr(notify_event_format.structured_view, "structured_lines",
                         lambda *a, **kw: [PAYLOAD] if field == "summary" else [])
     monkeypatch.setattr(semantic_render, 'semantic_summary_block', lambda *a: "")
-    monkeypatch.setattr(notify_flush, "_attachments_map", lambda *a:
+    monkeypatch.setattr(notify_event_format, "_attachments_map", lambda *a:
                         {100: [{"name": PAYLOAD, "file_id": 1, "state": "pending"}]}
                         if field == "attachment_name" else {})
     monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_target": "discord:42"})

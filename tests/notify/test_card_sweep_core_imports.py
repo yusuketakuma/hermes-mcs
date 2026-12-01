@@ -33,6 +33,7 @@ def test_core_only_entrypoint_uses_canonical_slack_contract(tmp_path, operation)
         from common_testkit import make_ledger
         from notify_testkit import NOW, _attach, _dispatch, _intent, _latest_render, _seed_thread
         import notify_cards
+        import notify_card_maintenance
         cfg = {'notify': {'interactive': 'slack', 'route_epoch': 1, 'card_thread': True,
                          'slack': {'profile': 'synthetic', 'application_id': 'A_SYNTHETIC',
                                    'team_id': 'T_SYNTHETIC', 'channel_id': 'C_SYNTHETIC'}},
@@ -44,7 +45,7 @@ def test_core_only_entrypoint_uses_canonical_slack_contract(tmp_path, operation)
                 assert _dispatch(led, _intent(led, payload={'message_ids': [100]}), cfg)['dispatched']
                 prior = _latest_render(led)['delivery_id']
                 _attach(led, 100)
-                result = notify_cards.sweep(led, cfg, now=NOW + 1)
+                result = notify_card_maintenance.sweep(led, cfg, now=NOW + 1)
                 render = _latest_render(led)
                 spec = json.loads(render['spec_json'])
                 assert render['delivery_id'] != prior

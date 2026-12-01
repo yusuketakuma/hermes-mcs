@@ -17,6 +17,7 @@ import pytest
 
 import notification_cancel as cancel
 import notify_transport
+import notify_part_receipts
 from common_testkit import make_ledger
 from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
 from slack_testkit import SLACK, SCOPE
@@ -548,7 +549,7 @@ def test_delivered_primary_with_unknown_body_part_survives_cancel_and_late_part_
     req = _receipt(render, f"p:{render['delivery_id'].replace('-', '')}:{body['part_id']}", "delivered")
     req.update(op="part_receipt", part_id=body["part_id"], kind=body["kind"], remote_id="1790000000.000104")
     del req["message_id"], req["error_code"]
-    outcome = notify_transport.apply_part_receipt(case.led, req, SLACK, now=NOW + 3)
+    outcome = notify_part_receipts.apply_part_receipt(case.led, req, SLACK, now=NOW + 3)
     assert outcome["applied"] is True
     assert db.execute("SELECT state,remote_id FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
                       (render["delivery_id"], body["part_id"])).fetchone()[:] == ("delivered", "1790000000.000104")

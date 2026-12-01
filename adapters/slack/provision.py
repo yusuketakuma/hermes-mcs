@@ -6,7 +6,7 @@ import time
 
 import config_edit
 import slack_channel_setup as setup
-from .delivery import single_attempt
+from .wire import single_attempt
 
 
 def _payload(value):

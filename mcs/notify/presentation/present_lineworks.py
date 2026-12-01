@@ -47,10 +47,10 @@ CAPTION = "preview"            # attachment caption: post preview text
 def face(containers, footer, op, cfg):
     """No silent mentions on LINE WORKS: configured names go in now; an
     update is a new post, so it is marked 🔄 更新版."""
-    import notify_render
+    import notify_card_footer
     import notify_scope
     names = (notify_scope.notify_cfg(cfg).get("lineworks") or {}).get("user_names")
-    footer = [dict(f, text=notify_render.lineworks_member_names(f["text"], names))
+    footer = [dict(f, text=notify_card_footer.lineworks_member_names(f["text"], names))
               if f.get("type") == "text" else f for f in footer]
     if op == "update":
         containers = mark_reposted(containers)
@@ -76,8 +76,8 @@ def card_link(card) -> str | None:
 
 def owner_label(owner: str, member_names) -> str:
     """No silent mentions: configured member names replace <@id>."""
-    import notify_render
-    return notify_render.lineworks_member_names(owner, member_names)
+    import notify_card_footer
+    return notify_card_footer.lineworks_member_names(owner, member_names)
 
 
 def urgent_room_head(parts) -> dict:
@@ -92,7 +92,7 @@ POST_ACTIONS = False          # one text bubble: no per-post controls
 ACCENT_URGENT = True           # urgent: the heading on a red header band
 # Layout 7: a post cannot be edited, so a stamp-only change waits for the
 # next repost (owner decision 2026-11-16); per-post rows replace the
-# footer aggregate (notify_render.QUIET_STAMP_LAYOUT).
+# footer aggregate (notify_card_identity.QUIET_STAMP_LAYOUT).
 QUIET_STAMPS = True
 
 

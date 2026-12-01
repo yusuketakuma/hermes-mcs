@@ -18,6 +18,10 @@ import semantic_runtime as runtime
 import semantic_send_gate
 import semantic_store
 import semantic_transport
+import semantic_job_assessment
+import semantic_job_audit
+import semantic_job_promotion
+import semantic_job_summary
 from semantic_testkit import (NO_FACTS, _FakeJev, _PassJev, _canonical_cfg, _cfg, _kind_rows, _llm, _llm_v2,
                               _seeded, _seeded_two)
 
@@ -89,7 +93,8 @@ def _reasons(monkeypatch):
     def why(diagnostics, reason):
         seen.append(reason)
         return real(diagnostics, reason)
-    monkeypatch.setattr(semantic_job_processor, "_why", why)
+    for _module in (semantic_job_processor, semantic_job_assessment, semantic_job_summary, semantic_job_audit, semantic_job_promotion):
+        monkeypatch.setattr(_module, "_why", why)
     return seen
 
 
@@ -740,8 +745,8 @@ def test_unbound_prior_pass_is_reaudited_after_reseed(tmp_path, monkeypatch):
 
         reasons = []
         real_why = semantic_job_processor._why
-        monkeypatch.setattr(semantic_job_processor, "_why",
-                            lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
+        for _module in (semantic_job_processor, semantic_job_assessment, semantic_job_summary, semantic_job_audit, semantic_job_promotion):
+            monkeypatch.setattr(_module, "_why", lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
         summaries = sum("要約器" in prompt for prompt in prompts)
         jev = _FakeJev()
         for _ in range(3):

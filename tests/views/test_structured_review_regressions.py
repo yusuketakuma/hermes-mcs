@@ -1,7 +1,7 @@
 import clinical_display
 import extract_validation
 import pytest
-import extract
+import rules_message
 
 
 @pytest.mark.parametrize(('body', 'event'), [
@@ -42,7 +42,7 @@ def test_explicit_patient_event_is_current_only_without_family_negation_or_corre
 ])
 def test_readings_never_mix_subject_or_time(body, vitals, forbidden):
     llm = extract_validation.validate({'vitals': vitals}, body)
-    rules = extract.extract_message(body, '2026-09-28')
+    rules = rules_message.extract_message(body, '2026-09-28')
     assert forbidden not in clinical_display.vital_line(llm, rules)
 
 

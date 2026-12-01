@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-import cloud_backlog
+import cloud_backlog_codes
 import semantic_fact_stages as facts
-import semantic_job_processor as processor
+import semantic_job_assessment
+import semantic_job_run
 import semantic_summary_stages as summary
 from inference_version import CURRENT_VERSION, VERSION_KEY
 
@@ -77,7 +78,7 @@ def test_empty_repair_first_failed_gate_is_read_only(empty_candidate, where, key
     assert summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
                                          reason_out=diag) == (None, True)
     assert diag == {'code': 'empty_repair_' + reason}
-    assert diag['code'] in cloud_backlog._SEMANTIC_STOP_REASONS
+    assert diag['code'] in cloud_backlog_codes._SEMANTIC_STOP_REASONS
     assert observed == calls
     assert db.total_changes == before
     # past the marker gates, a candidate linked to the marker gets one more
@@ -342,7 +343,7 @@ def test_fact_repaired_cache_hold_does_not_dispatch(monkeypatch, proof, reason):
         'canonical', forbidden, forbidden, 100)
     assert early == {'outcome': 'incomplete', 'v2_doc': None, 'diagnostic_reason': reason}
     assert found is build is None
-    assert processor._fact_stop_reason(early) == reason
+    assert semantic_job_assessment._fact_stop_reason(early) == reason
 
 
 @pytest.mark.parametrize('failure,outcome,reason', [
@@ -370,13 +371,13 @@ def test_fact_extraction_failure_keeps_outcome_and_one_attempt(monkeypatch, fail
 
 @pytest.mark.parametrize('untrusted', ['synthetic-private-detail', None, [], {'private': True}])
 def test_fact_reason_whitelist_rejects_arbitrary_details(untrusted):
-    assert processor._fact_stop_reason({'outcome': 'incomplete', 'diagnostic_reason': untrusted}) == 'fact_stage_incomplete'
+    assert semantic_job_assessment._fact_stop_reason({'outcome': 'incomplete', 'diagnostic_reason': untrusted}) == 'fact_stage_incomplete'
 
 
 @pytest.mark.parametrize('failure', ['private-exception-text', None, [], {'private': True}])
 def test_empty_reason_whitelist_precedes_job_diagnostic(failure):
     diagnostics = summary._job_diagnostics()
-    summary._why(diagnostics, processor._fixed_stop_reason(failure, 'empty_repair_unverified'))
+    summary._why(diagnostics, semantic_job_run._fixed_stop_reason(failure, 'empty_repair_unverified'))
     assert diagnostics['code'] == 'empty_repair_unverified'
 
 

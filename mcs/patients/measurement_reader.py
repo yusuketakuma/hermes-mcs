@@ -11,7 +11,7 @@ import time
 import measurement_sources
 import measurement_timeline
 import semantic_policy
-from mcs_queries import current_extract_pred, current_fact_pred
+from extraction_predicates import current_extract_pred, current_fact_pred
 from mcs_util import html_to_text
 from patient_read_scope import patient_scope_valid as patient_scope_valid
 

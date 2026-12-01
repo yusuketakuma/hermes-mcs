@@ -20,6 +20,8 @@ The transport's own wire calls live behind ``_perform`` and
 receipts, retries — is shared here. Spec/result scans and selected
 publications use ``asyncio.to_thread``. Journal appends and registry
 mutations remain synchronous, preserving their phase/durability order.
+Journal growth and reconcile live in ``worker_journal``; dependent
+render parts live in ``worker_parts`` (both mixed into DeliveryWorker).
 """
 from __future__ import annotations
 
@@ -30,8 +32,9 @@ import os
 import time
 from typing import Any
 
-from . import envelopes, journal, paths, registry
+from . import envelopes, journal, paths, registry, worker_journal
 from . import spec as spec_mod
+from .worker_parts import PartsMixin
 from contextlib import suppress
 
 POLL_S = 2.0
@@ -41,17 +44,13 @@ SIGNAL_OFF_RETRY_S = 300.0     # denied_signal_notify_off re-claim backoff
 MAX_BEGIN_RETRIES = 20         # shared cap on begin republishes and in_flight
                                # re-begins (each in_flight cycle spends 2)
 CLAIM_STALE_S = 60.0           # orphan .claimed marker age before reclaim
-JOURNAL_SEGMENT_BYTES = 8 << 20  # rotate the live journal segment past this
 EXPIRE_EVERY_S = 300.0         # registry TTL sweep cadence (TTLs are
                                # >= 10 min; modal/confirm/followup reads
                                # check expiry on access anyway)
-RECONCILE_EVERY_S = 300.0      # retry receipt recovery without restarting the sender
 STARTUP_RETRY_MAX_S = 300.0    # cap on the supervisor start-up retry backoff
 STARTUP_STOP_CHECK_S = 8.0     # a backoff sleep re-checks stopping() this often,
                                # so a superseded supervisor frees its scope lock
                                # well inside a successor's handoff window
-RESTORE_MARGIN_S = 86400.0     # journal rows this much older than the restore
-                               # horizon are no longer restore evidence
 
 # HTTP statuses that prove the send was rejected outright — never
 # committed server-side. Timeouts/cancellations are unknown instead.
@@ -167,7 +166,7 @@ async def retry_startup(step, stopping, log) -> bool:
     return False
 
 
-class DeliveryWorker:
+class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
     """The durable claim/grant/send/receipt loop; a transport subclass
     supplies ``_perform`` and any companion-message bookkeeping."""
 
@@ -201,7 +200,7 @@ class DeliveryWorker:
         # in-memory: a restart costs one extra denied begin, bounded
         self._retry_after: dict[str, float] = {}
         self._next_expire = 0.0               # first tick sweeps at once
-        self._next_reconcile = time.monotonic() + RECONCILE_EVERY_S
+        self._next_reconcile = time.monotonic() + worker_journal.RECONCILE_EVERY_S
 
     # -- scope lock --------------------------------------------------
 
@@ -261,244 +260,6 @@ class DeliveryWorker:
                     self._log("scope_lock_handoff_wait")
             await asyncio.sleep(0.25)
         return True
-
-    # -- journal helpers ----------------------------------------------
-
-    def _journal(self, phase: str, **fields) -> None:
-        journal.append(self._dirs["state"], self._worker_id,
-                       {"phase": phase, **fields}, segment=self._segment)
-
-    def _journal_path(self) -> str:
-        """The live segment this worker appends to."""
-        return journal.segment_path(self._dirs["state"], self._worker_id,
-                             self._segment)
-
-    # -- journal growth bound ------------------------------------------
-
-    def _restore_horizon(self) -> float | None:
-        """mtime of the oldest backup a restore could rewind to, capped at
-        backup_names.JOURNAL_HORIZON_MAX_S ago (the cap alone with no backup
-        set) — journal rows newer than that are the post-restore reconcile's
-        only witness. An unreadable backup set prunes nothing."""
-        from . import mcs_api
-        mcs_api.bootstrap()
-        import backup_names
-        return backup_names.journal_horizon(
-            os.path.join(self._root, "backups"), time.time())
-
-    def _compact_journal(self, claims: set, done: set) -> int:
-        # while a restore is pending, its backup may be about to vanish
-        # from backups/ and move the horizon forward — the journal is the
-        # post-restore reconcile's evidence, so never prune then
-        if paths.restore_marker_present(self._root):
-            return 0
-        horizon = self._restore_horizon()
-        if horizon is None:
-            return 0
-        cutoff = horizon - RESTORE_MARGIN_S
-        live = {os.path.basename(p)[:-5] for p in self._spec_files()}
-
-        def owned(rows):
-            envs = [r[k] for r in rows
-                    for k in ("begin_envelope", "receipt_envelope")
-                    if isinstance(r.get(k), dict)]
-            return bool(envs) and all(self._ours(e) for e in envs)
-
-        def prunable(aid, rows):
-            delivery_id = str(rows[-1].get("delivery_id"))
-            phases = {r["phase"] for r in rows if r.get("phase") in journal.PHASES}
-            return (bool(phases & {"receipt", "denied"})
-                    and not any(r.get("result") == "unknown" for r in rows)
-                    and all(isinstance(r.get("ts"), (int, float))
-                            and r["ts"] < cutoff for r in rows)
-                    and all(str(r.get("delivery_id")) == delivery_id
-                            for r in rows)
-                    and delivery_id not in claims
-                    and (delivery_id in done or delivery_id not in live))
-
-        return journal.compact(
-            self._dirs["state"],
-            active=self._journal_path(),
-            file_ok=owned, prunable=prunable)
-
-    async def maintain_journal(self, *, rotate: bool = False) -> None:
-        """Rotate the live segment once it is large, then compact closed
-        files. Settled attempts whose delivery needs no more parts, and
-        which predate every restorable backup, are dropped; unknown
-        outcomes, unfinished or unreported attempts and anything a claim
-        or pending part may still read are kept."""
-        try:
-            size = os.path.getsize(self._journal_path())
-        except OSError:
-            size = 0
-        if size > JOURNAL_SEGMENT_BYTES:
-            self._segment += 1
-            rotate = True
-        if not rotate:
-            return
-        claims = set(self._reg.claims())
-        done = self._reg.done_parts()
-        dropped = await asyncio.to_thread(
-            self._compact_journal, claims, done)
-        self._jview.invalidate()   # rewritten files re-read from scratch
-        if dropped:
-            self._log("journal_compacted", rows=dropped)
-
-    # -- startup reconcile --------------------------------------------
-
-    async def reload_reconcile(self) -> dict:
-        """Reload the registry, settle orphaned attempts in one batch, and
-        log non-zero stats — the startup step shared by Slack and Discord."""
-        self._reg.reload()
-        with self._reg.batch():
-            stats = await self.reconcile()
-        if any(stats.values()):
-            self._log("reconciled", **stats)
-        return stats
-
-    async def reconcile(self, *, periodic: bool = False) -> dict:
-        """Settle orphaned attempts before any new claim runs.
-
-        - unreported results  -> republish the recorded receipt
-        - pre-HTTP attempts   -> not_sent (journal integrity + held
-          scope lock + dead worker prove the send never began)
-        - post-HTTP attempts  -> unknown receipt; never resend
-        """
-        # A full scan rechecks damaged files; cached absence cannot prove
-        # a send never started.
-        records, clean = await asyncio.to_thread(journal.scan_checked,
-                                                 self._dirs["state"])
-        if periodic:
-            # Startup owns only dead predecessors. Between ticks this
-            # worker still owns live grants, including missing witnesses.
-            records = {aid: rows for aid, rows in records.items()
-                       if not any(r.get("worker_id") == self._worker_id
-                                  and r.get("phase") != "receipt" for r in rows)}
-        if not clean:
-            # An unreadable row may be the sole started witness of a
-            # dependent part. No new wire call can infer it was unsent.
-            self._journal_incomplete = True
-            self._log("journal_incomplete")
-        stats = {"receipt_republished": 0, "not_sent": 0, "unknown": 0}
-        for aid, info in journal.unreported(records).items():
-            row = info["record"]
-            claim = self._reg.claimed(row.get("delivery_id"))
-            env = self._receipt_env(aid, info["rows"], claim)
-            if env is None or not self._ours(env):
-                continue
-            env["result"] = row.get("result", "unknown")
-            if row.get("message_id"):
-                env["message_id"] = str(row["message_id"])
-            if row.get("error_code"):
-                env["error_code"] = row["error_code"]
-            await asyncio.to_thread(
-                envelopes.publish_command, self._dirs["cmd_int"], env)
-            self._journal("receipt", attempt_id=aid,
-                          delivery_id=row.get("delivery_id"),
-                          result=env["result"], reconcile=True)
-            stats["receipt_republished"] += 1
-            await self._retire_reconciled(aid, env, claim, info["rows"])
-        for aid, info in journal.unfinished(records).items():
-            row = info["record"]
-            claim = self._reg.claimed(row.get("delivery_id"))
-            env = self._receipt_env(aid, info["rows"], claim)
-            if env is None or not self._ours(env):
-                continue
-            if info["phase"] == "pre_http" and clean:
-                env["result"] = "not_sent"
-                env["error_code"] = "worker_restart"
-                stats["not_sent"] += 1
-            else:
-                env["result"] = "unknown"
-                env["error_code"] = "worker_crash" if clean else "journal_incomplete"
-                stats["unknown"] += 1
-            await asyncio.to_thread(
-                envelopes.publish_command, self._dirs["cmd_int"], env)
-            self._journal("receipt", attempt_id=aid,
-                          delivery_id=row.get("delivery_id"),
-                          result=env["result"], reconcile=True)
-            await self._retire_reconciled(aid, env, claim, info["rows"])
-        # A persisted claim can outlive its whole journal file. Absence
-        # of its started witness cannot establish that HTTP never ran.
-        for delivery_id, claim in list(self._reg.claims().items()):
-            if periodic and claim.get("worker_id") == self._worker_id:
-                continue
-            aid = claim.get("attempt_id")
-            if aid in records:
-                continue
-            env = self._receipt_env(aid, [], claim)
-            if env is None or not self._ours(env):
-                continue
-            env.update(result="unknown", error_code="journal_incomplete")
-            await asyncio.to_thread(
-                envelopes.publish_command, self._dirs["cmd_int"], env)
-            self._journal("receipt", attempt_id=aid, delivery_id=delivery_id,
-                          result="unknown", reconcile=True)
-            stats["unknown"] += 1
-            await self._retire_reconciled(aid, env, claim, [])
-        # A crash after receipt publication but before the registry flush
-        # leaves an old granted claim. Its journal still forbids resending.
-        for aid, rows in records.items():
-            if not any(r.get("phase") == "receipt" for r in rows):
-                continue
-            claim = self._reg.claimed(rows[-1].get("delivery_id"))
-            env = self._receipt_env(aid, rows, claim)
-            if env is not None and self._ours(env):
-                await self._retire_reconciled(aid, env, claim, rows)
-        # predecessors' files are closed now — bound their growth
-        await self.maintain_journal(rotate=True)
-        self._next_reconcile = time.monotonic() + RECONCILE_EVERY_S
-        return stats
-
-    async def _periodic_reconcile(self) -> None:
-        if self._lock_fd is None or time.monotonic() < self._next_reconcile:
-            return
-        # A failed publication retries at the cadence, not every poll.
-        self._next_reconcile = time.monotonic() + RECONCILE_EVERY_S
-        started = time.monotonic()
-        with self._reg.batch():
-            stats = await self.reconcile(periodic=True)
-        self._log("reconcile_pass", **stats, ts=time.time(),
-                  elapsed_s=round(time.monotonic() - started, 3))
-
-    async def _retire_reconciled(self, aid, env, claim, rows) -> None:
-        # An attempt that never read a grant never sent, and its not_sent
-        # receipt settles it runner-side: the render stays queued (denied
-        # begin) or is reissued under a fresh delivery_id (granted begin,
-        # after which this spec only gets not_queued). Only one attempt
-        # per render is ever granted and a send needs the grant of the
-        # claim's own attempt_id, so leaving the delivery claimable
-        # cannot double-send — a tombstone would strand a transient
-        # denial (signal_notify_off) forever.
-        granted = any(r.get("phase") in ("granted", "started", "result")
-                      for r in rows)
-        unknown = next((r.get("result") for r in reversed(rows)
-                        if r.get("phase") == "receipt"), env.get("result")) == "unknown"
-        if claim is not None and claim.get("attempt_id") == aid:
-            await self._drop_claim(
-                claim, dead=unknown or granted
-                or claim.get("phase") != "begin_sent")
-        elif claim is None and (granted or unknown) \
-                and not self._reg.is_dead(env["delivery_id"]) \
-                and os.path.isfile(os.path.join(
-                    self._dirs["render"], env["delivery_id"] + ".json")):
-            self._reg.mark_dead(env["delivery_id"])
-
-    def _receipt_env(self, attempt_id, rows, claim) -> dict | None:
-        """Rebuild a receipt envelope from claim state or the envelope
-        the journal recorded at begin — never from memory alone."""
-        import uuid
-        env = next((r["receipt_envelope"] for r in reversed(rows)
-                    if isinstance(r.get("receipt_envelope"), dict)),
-                   None)
-        if env:
-            env = dict(env)
-            env["command_id"] = str(uuid.uuid4())
-            env["attempt_id"] = attempt_id
-            return env
-        if claim is not None and claim.get("attempt_id") == attempt_id:
-            return envelopes.transport_receipt(claim, "unknown")
-        return None
 
     # -- claim scan ----------------------------------------------------
 
@@ -600,305 +361,6 @@ class DeliveryWorker:
         """One HTTP attempt. Returns {result, message_id?, error_code?}.
         Only a definitive rejection maps to not_sent; anything that can
         have committed is unknown (§4)."""
-        raise NotImplementedError
-
-    # -- durable render parts (T7) -------------------------------------
-
-    async def _deliver_parts(self, claim: dict, message_id: str) -> None:
-        """Dependent-part delivery after a settled card send — the
-        sealed manifest's thread/body/attachment parts each journal
-        their own started/result/receipt. The runner seals a manifest
-        into every spec; one without it has no dependent parts."""
-        spec = claim["spec"]
-        manifest = (spec.get("parts") or {}).get("manifest")
-        if not manifest:
-            return
-        ctx = {"card_message_id": message_id, "thread": None,
-               "thread_id": spec["delivery"].get("thread_id"),
-               "history": None, "consumed": set(),
-               "_fresh_primary_drive": claim.get("worker_id") == self._worker_id}
-        records = await asyncio.to_thread(self._jview.refresh)
-        await self._drive_parts(claim, manifest, ctx, records)
-
-    async def _resume_parts(self, spec: dict,
-                            records: dict | None = None, *,
-                            card_message_ids: dict | None = None,
-                            part_owners: dict | None = None) -> None:
-        """Restart-resume a settled spec's dependent parts — only parts
-        the journal proves never began; a started-only attempt stays
-        honestly unknown and is never resent."""
-        manifest = (spec.get("parts") or {}).get("manifest")
-        if not manifest or len(manifest) < 2:
-            # no dependent parts — done, so the tick stops rescanning
-            self._reg.put_parts_done(spec["delivery_id"])
-            return
-        if records is None:
-            records = await asyncio.to_thread(self._jview.refresh)
-        mid = (card_message_ids.get(spec["delivery_id"])
-               if card_message_ids is not None
-               else journal.card_message_id(records, spec["delivery_id"]))
-        if not mid:
-            # card unproven. A dead, unclaimed delivery_id never gets
-            # another card attempt, so no delivered result can appear
-            # later: parts can never attach — stop the per-tick rescan.
-            self._reg.put_parts_done(spec["delivery_id"])
-            return
-        claim = {"attempt_id": "resume", "worker_id": self._worker_id,
-                 "spec": spec,
-                 "payload_hash": envelopes.payload_hash(spec),
-                 "spec_path": None, "phase": "settled"}
-        ctx = {"card_message_id": mid, "thread": None,
-               "thread_id": spec["delivery"].get("thread_id"),
-               "history": None, "consumed": set()}
-        ctx["part_owners"] = part_owners
-        await self._drive_parts(claim, manifest, ctx, records)
-
-    def _part_owners(self, records, primaries=None) -> dict:
-        if primaries is None:
-            primaries, _invalid = journal.primary_results(records)
-        owners = {}
-        for row in journal.all_rows(records):
-            if (row.get("phase") == "result" and row.get("result") == "delivered"
-                    and row.get("kind") in ("body_part", "attachment_part")
-                    and row.get("remote_id")
-                    and isinstance(row.get("receipt_envelope"), dict)
-                    and self._ours(row["receipt_envelope"])):
-                did = row.get("delivery_id")
-                if not isinstance(did, str):
-                    did = None
-                owners.setdefault(str(row["remote_id"]), set()).add((did, primaries.get(did)))
-        return owners
-
-    async def _drive_parts(self, claim: dict, manifest: list,
-                           ctx: dict, records: dict) -> None:
-        """Walk the manifest in declared order; every unjournaled part
-        gets exactly one attempt, journaled phases dedupe the rest.
-        After a complete pass all parts are final, so the delivery is
-        marked done — the registry flag bounds resume scans to one
-        journal read per pending spec per tick."""
-        spec = claim["spec"]
-        if spec_mod.post_scoped(spec):
-            # Old workers could bind two cards to the same body post. A
-            # recorded prior is not safe when another card also owns it.
-            priors = {p["prior_remote_id"] for p in manifest if p.get("prior_remote_id")}
-            if priors:
-                owners = ctx.get("part_owners")
-                if owners is None:
-                    owners = await asyncio.to_thread(self._part_owners, records)
-                foreign_parts = set()
-                for part in manifest:
-                    remote_id = part.get("prior_remote_id")
-                    if not remote_id:
-                        continue
-                    entries = owners.get(remote_id, ())
-                    blocked = any(did != spec["delivery_id"] and mid != ctx.get("card_message_id")
-                                  for did, mid in entries)
-                    if "prior_owner_message_id" in part:
-                        prior_owner = part["prior_owner_message_id"]
-                        mids = {mid for _, mid in entries}
-                        blocked = not (part.get("kind") == "attachment_part"
-                            and part.get("unavailable") is not True and part.get("edit_only") is not True
-                            and spec.get("kind") == "thread" and spec.get("op") in ("create", "update")
-                            and spec.get("delivery", {}).get("transport") == "slack"
-                            and spec_mod.reply_card_key(spec.get("card_key"))
-                            and spec["parts"].get("source_thread") is True
-                            and isinstance(prior_owner, str) and bool(prior_owner)
-                            and prior_owner == spec["delivery"].get("thread_id")
-                            and prior_owner in mids and mids <= {prior_owner, ctx.get("card_message_id")}
-                            and None not in mids)
-                    if blocked:
-                        foreign_parts.add(part["part_id"])
-                ctx["foreign_prior_part_ids"] = foreign_parts
-        # Discord file groups: member files ride their surface's single
-        # HTTP call and the group part is only the journal/settlement
-        # anchor — neither gets an independent wire attempt here.
-        grouped = set()
-        if self.transport == "discord":
-            for gp in manifest:
-                if gp.get("kind") == "file_group":
-                    grouped.add(gp["part_id"])
-                    grouped.update(gp.get("members") or ())
-        for part in manifest:
-            kind = part.get("kind")
-            if part["part_id"] in grouped:
-                continue
-            if kind == "card" or (part.get("unavailable")
-                                  and not part.get("caption")):
-                continue              # card mirrors the primary attempt;
-                                      # an uncaptioned unavailable file was
-                                      # settled at issue; a captioned one
-                                      # posts its 📎 … — 取得失敗 line
-            aid = envelopes.part_attempt_id(spec["delivery_id"],
-                                            part["part_id"])
-            rows = records.get(aid, [])
-            phases = {r["phase"] for r in rows if r.get("phase") in journal.PHASES}
-            if "receipt" not in phases and "result" in phases:
-                await self._republish_part_receipt(claim, part, rows)
-            if phases & {"result", "receipt", "denied"}:
-                if kind == "attachment_part":
-                    res = next((r for r in reversed(rows)
-                                if r.get("phase") == "result"), None)
-                    if (res and res.get("result") == "delivered"
-                            and isinstance(res.get("remote_id"), str) and res["remote_id"]):
-                        ctx.setdefault("part_remotes", {})[part["part_id"]] = str(res["remote_id"])
-                if kind == "thread":
-                    res = next((r for r in reversed(rows)
-                                if r.get("phase") == "result"), None)
-                    ctx["thread_id"] = str(res["remote_id"]) \
-                        if res and res.get("result") == "delivered" \
-                        and res.get("remote_id") else None
-                continue
-            if "started" in phases:
-                continue              # unknown — reconcile reports it
-            missing = [p for p in manifest
-                       if p.get("kind") == "attachment_part" and not p.get("unavailable")
-                       and p["part_id"] not in ctx.get("part_remotes", {})]
-            blocked_group = kind == "file_group" and bool(missing)
-            if blocked_group and not (self.transport == "slack" and ctx.get("_fresh_primary_drive") is True
-                                      and claim.get("worker_id") == self._worker_id):
-                # Legacy absence never proves a group was not sent.
-                self._settle_blocked_group(spec, manifest, missing, ctx, records)
-                return
-            if kind != "thread" and not ctx.get("thread_id"):
-                if blocked_group:
-                    self._settle_blocked_group(spec, manifest, missing, ctx, records)
-                    return
-                continue              # held — dependents need a thread
-            # revocation withdraws the spec file (the worker never reads
-            # the DB); the manifest in memory must not outrun it
-            if not await asyncio.to_thread(os.path.isfile, os.path.join(
-                    self._dirs["render"], spec["delivery_id"] + ".json")):
-                return
-            if not await self._send_allowed(spec):
-                return                # retain unfinished parts for resume
-            await self._attempt_part(claim, part, ctx)
-            if blocked_group:
-                return  # The local stage_receipt_missing result is durable; stages remain unknown.
-        self._reg.put_parts_done(spec["delivery_id"])
-
-    def _settle_blocked_group(self, spec: dict, manifest: list, missing: list,
-                              ctx: dict, records: dict) -> None:
-        """A file group whose missing attachments can never gain their
-        remotes records that blocked end, so resume stops rescanning it
-        every tick; the group itself is never attempted. An attachment is
-        final once it carries a journal phase (no settled or started part
-        is ever resent), and an unattempted one is too when it waits for a
-        thread whose own part is final without a thread id."""
-        final = {"started", "result", "receipt", "denied"}
-
-        def journaled(part):
-            aid = envelopes.part_attempt_id(spec["delivery_id"], part["part_id"])
-            return bool({r.get("phase") for r in records.get(aid, ())} & final)
-
-        threadless = not ctx.get("thread_id") and any(
-            p.get("kind") == "thread" and journaled(p) for p in manifest)
-        if threadless or all(journaled(p) for p in missing):
-            self._reg.put_parts_done(spec["delivery_id"])
-
-    async def _republish_part_receipt(self, claim: dict, part: dict,
-                                      rows: list) -> None:
-        """A journaled result whose receipt never published gets its
-        recorded envelope replayed — the stored truth, never a guess."""
-        import uuid
-        res = next((r for r in reversed(rows)
-                    if r.get("phase") == "result"), None)
-        env = res.get("receipt_envelope") if res else None
-        if not isinstance(env, dict):
-            return
-        env = dict(env)
-        env["command_id"] = str(uuid.uuid4())
-        # A failed publication must leave parts_done unset so the next
-        # resume retries the receipt. The recorded send is never repeated.
-        await asyncio.to_thread(
-            envelopes.publish_command, self._dirs["cmd_int"], env)
-        self._journal("receipt",
-                      attempt_id=envelopes.part_attempt_id(
-                          claim["spec"]["delivery_id"], part["part_id"]),
-                      delivery_id=claim["spec"]["delivery_id"],
-                      part_id=part["part_id"], kind=part["kind"],
-                      result=env["result"], republish=True)
-
-    async def _attempt_part(self, claim: dict, part: dict,
-                            ctx: dict) -> None:
-        """One journaled attempt for one part — the same ordering
-        contract as the card send: started before HTTP, result before
-        receipt, crash-anywhere classifiable."""
-        spec = claim["spec"]
-        aid = envelopes.part_attempt_id(spec["delivery_id"],
-                                        part["part_id"])
-        self._journal("started", attempt_id=aid,
-                      delivery_id=spec["delivery_id"],
-                      part_id=part["part_id"], kind=part["kind"],
-                      receipt_envelope=envelopes.part_receipt(
-                          claim, part, "unknown"))
-        if part.get("part_id") in ctx.get("foreign_prior_part_ids", ()):
-            outcome = {"result": "unknown", "error_code": "part_owner_ambiguous"}
-        else:
-            outcome = await _outcome_of(
-                self._perform_part(claim, part, ctx))
-        # past the wire — journal the true outcome before any fallible
-        # publish so a crash replays fact, never a resend
-        env = envelopes.part_receipt(
-            claim, part, outcome["result"],
-            remote_id=outcome.get("remote_id"),
-            error_code=outcome.get("error_code"),
-            files=outcome.get("files"))
-        origin = {}
-        if (part["kind"] == "attachment_part" and not part.get("unavailable")
-                and outcome["result"] == "delivered"
-                and outcome.get("attachment_origin") in ("upload", "remote_match", "edit")):
-            # The same fsync as the result binds how this exact sealed file was delivered.
-            origin["attachment_origin"] = {
-                "method": outcome["attachment_origin"],
-                "attachment_id": part["attachment_id"],
-                "sha256": part["sha256"], "bytes": part["bytes"],
-                "thread_id": ctx.get("thread_id")}
-        self._journal("result", attempt_id=aid,
-                      delivery_id=spec["delivery_id"],
-                      part_id=part["part_id"], kind=part["kind"],
-                      result=outcome["result"],
-                      remote_id=outcome.get("remote_id"),
-                      error_code=outcome.get("error_code"),
-                      receipt_envelope=env, **origin)
-        await asyncio.to_thread(
-            envelopes.publish_command, self._dirs["cmd_int"], env)
-        self._journal("receipt", attempt_id=aid,
-                      delivery_id=spec["delivery_id"],
-                      part_id=part["part_id"], kind=part["kind"],
-                      result=outcome["result"])
-        if part["kind"] == "attachment_part" and outcome["result"] == "delivered"                 and outcome.get("remote_id"):
-            ctx.setdefault("part_remotes", {})[part["part_id"]] = str(outcome["remote_id"])
-        if part["kind"] == "thread":
-            # Discord: the card's thread binding also rides the legacy
-            # thread_receipt envelope — best-effort, because the
-            # journaled part_receipt already carries the truth (the
-            # runner still needs it to mark an unknown thread 'failed').
-            # Slack skips it: that v1 envelope has no transport/team_id
-            # and the runner can only answer scope_mismatch.
-            if self.transport == "discord":
-                with suppress(OSError):
-                    env2 = envelopes.thread_receipt(
-                        spec["delivery_id"], ctx["card_message_id"],
-                        thread_id=outcome.get("remote_id")
-                        if outcome["result"] == "delivered" else None,
-                        error_code=outcome.get("error_code")
-                        if outcome["result"] != "delivered" else None)
-                    await asyncio.to_thread(
-                        envelopes.publish_command,
-                        self._dirs["cmd_int"], env2)
-            if outcome["result"] == "delivered" \
-                    and outcome.get("remote_id"):
-                ctx["thread_id"] = str(outcome["remote_id"])
-                ctx["thread"] = outcome.get("thread")
-            else:
-                ctx["thread"] = None
-                ctx["thread_id"] = None     # dependents hold, not retry
-
-    async def _perform_part(self, claim: dict, part: dict,
-                            ctx: dict) -> dict:
-        """One part's wire call. Returns
-        {result, remote_id?, error_code?}; definitive rejects map to
-        not_sent exactly like the card attempt."""
         raise NotImplementedError
 
     # -- the per-claim step ----------------------------------------------

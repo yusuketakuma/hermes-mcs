@@ -613,6 +613,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     import semantic_policy
     from semantic_policy import semantic_config
     import cloud_policy
+    import cloud_profile_contract
     import provider_registry
 
     def shown(value):
@@ -683,7 +684,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     if provider in provider_registry.CLOUD_PROVIDERS:
         for label, route, purpose in (("患者コンテキスト", "patient_context", "patient_context"),
                                       ("同じ患者コンテキストの品質修復", "patient_context", "quality_repair")):
-            selection, profile_errors = cloud_policy.profile_for_settings(cfg, cloud, route=route, purpose=purpose)
+            selection, profile_errors = cloud_profile_contract.profile_for_settings(cfg, cloud, route=route, purpose=purpose)
             if profile_errors:
                 print(f"  {label}: 設定を確認できません")
             else:

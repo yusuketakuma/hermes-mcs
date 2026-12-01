@@ -86,7 +86,7 @@ def test_stale_unknown_observation_stays_recorded_not_current(tmp_path):
 def _parts_block(status='recorded', observed_at=399, closed=4,
                  unknown=3, not_sent=2, pending=0, held=0):
     """Active unfinished parts plus acknowledged-closed ones, in the shape
-    notify_scope.incomplete_parts_health reports them."""
+    notify_delivery_health.incomplete_parts_health reports them."""
     active_states = {'pending': pending, 'unknown': unknown,
                      'not_sent': not_sent, 'held': held}
     active = sum(active_states.values())

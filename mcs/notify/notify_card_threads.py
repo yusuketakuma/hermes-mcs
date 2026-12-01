@@ -4,12 +4,12 @@ import initial_import_state
 import notify_scope
 import json
 from mcs_util import loads_dict
-from notify_render import (
-    anchor_keys, signal_evidence,
-    presenter, reply_source)
+from notify_render import presenter
+from notify_signal_text import signal_evidence
+from notify_card_identity import anchor_keys, reply_source
 import notify_action_context as action_context
 from notify_card_state import (
-    LIVE_RENDER, RESEAT_S, _parts_in_flight
+    LIVE_RENDER, RESEAT_S, _parts_in_flight, latest_render
 )
 
 def _thread_root(db, mid, project_id):
@@ -333,7 +333,7 @@ def _move_signal(db, card, thread_id, now) -> tuple[dict, bool, bool]:
     wait is true while delivered parts are still settling. Borrow the
     caller's transaction without committing or publishing.
     """
-    latest = db.execute("SELECT * FROM notification_renders WHERE card_id=? ORDER BY render_rev DESC LIMIT 1", (card["card_id"],)).fetchone()
+    latest = latest_render(db, card["card_id"])
     if _parts_in_flight(db, latest):
         return card, False, True
     state = "created" if thread_id else "none"

@@ -16,6 +16,7 @@ import pytest
 import extract_llm
 import ledger as _ledger
 import notify_cards
+import notify_card_maintenance
 import notify_card_renders
 import notify_spool
 import notify_action_context
@@ -24,7 +25,8 @@ import notify_actions
 import notify_cmds
 import notify_flush
 import notify_render
-import notify_views
+import notify_card_footer
+import notify_patient_summary
 from semantic_projection import PROJECTION_VERSION
 from mcs_queries import extract_feedback
 from notify_testkit import (
@@ -109,7 +111,7 @@ def test_new_content_starts_unconfirmed(led):
     _deliver(led)
     assert _button(_spec(led), "ack")["style"] == "success"
     _msg(led, 102, 1, parent=100, body="新しい返信")
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     spec = _spec(led)
     assert _button(spec, "ack")["style"] == "secondary"
     assert "✅" not in _footer(spec)
@@ -174,13 +176,13 @@ def test_assign_toggle_takeover_and_release(led):
 @pytest.mark.parametrize("actor,label", [
     ("discord:3922000000000001", "<@3922000000000001>"),
     ("slack:T123:U0AB12CD", "<@U0AB12CD>"),
-    ("slack:U0AB12CD", notify_render.UNKNOWN_ACTOR),     # no team part
-    ("nurse-1", notify_render.UNKNOWN_ACTOR),
-    ("discord:<@everyone>", notify_render.UNKNOWN_ACTOR),
-    (None, notify_render.UNKNOWN_ACTOR),
+    ("slack:U0AB12CD", notify_card_footer.UNKNOWN_ACTOR),     # no team part
+    ("nurse-1", notify_card_footer.UNKNOWN_ACTOR),
+    ("discord:<@everyone>", notify_card_footer.UNKNOWN_ACTOR),
+    (None, notify_card_footer.UNKNOWN_ACTOR),
 ])
 def test_actor_label_never_renders_raw_ids(actor, label):
-    assert notify_render.actor_label(actor) == label
+    assert notify_card_footer.actor_label(actor) == label
 
 
 def test_stored_legacy_owner_renders_as_mention(led):
@@ -192,7 +194,7 @@ def test_stored_legacy_owner_renders_as_mention(led):
         "last_actor,updated_at) VALUES(1,'discord:3922000000000001',"
         "'assigned',1,'discord:3922000000000001',?)", (NOW,))
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     footer = _footer(_spec(led))
     assert "👤 担当: <@3922000000000001>" in footer
     assert "discord:" not in footer
@@ -315,14 +317,14 @@ def test_patient_actions_fit_worst_case_without_global_shortcuts(
 
 def test_footer_lists_open_tasks_and_tasks_button(led):
     _delivered_card(led)
-    today = notify_render.today_jst(NOW)
+    today = notify_card_footer.today_jst(NOW)
     _add_request(led, title="期限切れの確認", assignee="山田（みどり薬局）",
              due="2020-01-01")
     _add_request(led, src_mid=101, title="<@999> 返信の件", due=today)
     _add_request(led, title="三件目")
     _add_request(led, title="四件目")
     _add_request(led, title="完了済み", status="done")
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     spec = _spec(led)
     footer = _footer(spec)
     # the face counts open tasks; titles live in タスク一覧
@@ -334,7 +336,7 @@ def test_footer_lists_open_tasks_and_tasks_button(led):
 
     led.db.execute("UPDATE requests SET status='done'")
     led.db.commit()
-    notify_cards.sweep(led, CFG, now=NOW + 2)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 2)
     spec = _spec(led)
     assert "tasks" not in _ids(spec) and "📝" not in _footer(spec)
 
@@ -342,7 +344,7 @@ def test_footer_lists_open_tasks_and_tasks_button(led):
 def test_task_status_rerenders_the_card(led):
     spec = _delivered_card(led)
     _add_request(led, title="対応する")
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     _deliver(led)
     spec = _spec(led)
     r = _click(led, spec, "tasks", now=NOW + 2)
@@ -570,7 +572,7 @@ def test_summary_karte_summary_line(led, ks, line):
     if ks != "never":
         led.karte_summary_store(1, 1, ks)
     led.db.commit()
-    body = notify_views.patient_summary_text(led.db, 1)[1]
+    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
     assert "古い要約" not in body
     assert f"{line}\n" in body or body.endswith(line)   # nothing after it
     assert body.count("\n■ 連携サマリー（MCS") == 1
@@ -602,14 +604,14 @@ def test_report_mark_clears_when_v4_becomes_current(led, tmp_path):
     _deliver(led)
     assert _report(led, str(tmp_path / "data"), aid)["outcome"] == "applied"
     card = notify_scope.card_row(led.db, 1)
-    assert notify_render.feedback_pending(led.db, card)
+    assert notify_card_footer.feedback_pending(led.db, card)
     led.db.execute(
         "INSERT INTO artifacts(kind,project_id,message_id,content,model,"
         "meta,created_at) VALUES('semantic_facts_v4',1,101,'{}','v4',?,?)",
         (json.dumps({"hash": f"{101:064x}", "engine_version": 4,
                      "projection_version": PROJECTION_VERSION, VERSION_KEY: CURRENT_VERSION}), NOW))
     led.db.commit()
-    assert not notify_render.feedback_pending(led.db, card)
+    assert not notify_card_footer.feedback_pending(led.db, card)
     assert extract_feedback(led.db, 1)[0]["current"] == 0
 
 
@@ -643,7 +645,7 @@ def test_report_pins_extraction_repends_once_and_marks_card(led, tmp_path):
     led.db.commit()
     assert 101 not in _pending_ids(led)
     assert extract_feedback(led.db, 1)[0]["current"] == 0
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert "誤り報告" not in _footer(_spec(led))
     # a report on the superseded artifact is refused
     stale = _report(led, root, aid, n=2)
@@ -677,7 +679,7 @@ def _send_time(monkeypatch, at):
 def test_due_and_overdue_reminders_fire_once(led, monkeypatch):
     _delivered_card(led)
     # activation baseline before any task exists
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-09-20", 9)) == 0
     due = _add_request(led, title="今日の確認", assignee="山田", due="2026-10-01")
     late = _add_request(led, src_mid=101, title="<@1> 昨日の件",
@@ -687,10 +689,10 @@ def test_due_and_overdue_reminders_fire_once(led, monkeypatch):
     led.db.execute("UPDATE messages SET organization='合成所属' WHERE message_id=101")
     led.db.commit()
     morning = _at("2026-10-01", 9)
-    assert notify_cards.task_reminders(led, CFG_OFF, now=morning) == 0
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-10-01", 23)) == 0
-    assert notify_cards.task_reminders(led, CFG, now=morning) == 2
-    assert notify_cards.task_reminders(led, CFG, now=morning + 60) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG_OFF, now=morning) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-10-01", 23)) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=morning) == 2
+    assert notify_card_maintenance.task_reminders(led, CFG, now=morning + 60) == 0
     events = led.db.execute(
         "SELECT * FROM notify_outbox WHERE kind='task_reminder' "
         "ORDER BY event_id").fetchall()
@@ -703,33 +705,33 @@ def test_due_and_overdue_reminders_fire_once(led, monkeypatch):
     assert all("<@" not in text for text in texts)
     assert "昨日の件" in texts[0][:40] and "今日の確認" in texts[1][:40]
     # the next day the due-day task gets its one overdue reminder
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-10-02", 9)) == 1
     stages = led.db.execute(
         "SELECT request_id, stage FROM notification_task_reminders "
         "WHERE request_id>0 ORDER BY request_id, stage").fetchall()
     assert [tuple(r) for r in stages] == [
         (due, "due"), (due, "overdue"), (late, "overdue")]
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-10-03", 9)) == 0
 
 
 
 def test_long_reminder_title_keeps_source_five_fields_in_outgoing_text(led, monkeypatch):
     _delivered_card(led)
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-09-20", 9)) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-09-20", 9)) == 0
     _add_request(led, src_mid=101, title="承認済みの主内容" + "要" * 400, due="2026-10-01")
     with led.db:
         led.db.execute("UPDATE patients SET patient_name=? WHERE project_id=1", ("患" * 30,))
         led.db.execute("UPDATE messages SET sender_name=?,organization=?,posted_at='2026-10-06T08:30:00+09:00' WHERE message_id=101", ("発" * 24, "所" * 24))
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-10-01", 9)) == 1
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-10-01", 9)) == 1
     event = led.db.execute("SELECT * FROM notify_outbox WHERE kind='task_reminder' ORDER BY event_id DESC LIMIT 1").fetchone()
     _send_time(monkeypatch, _at("2026-10-01", 9))
     text = notify_flush._format_event(led, event)[0]
     assert "患" * 30 in text and "承認済みの主内容" in text[:50]
     assert "発" * 24 in text and "所" * 24 in text and "10-06 08:30" in text
     assert "2026-10-01" in text and len(text) <= 600
-    assert notify_cards.task_reminders(led, CFG, now=_at("2026-10-01", 10)) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=_at("2026-10-01", 10)) == 0
 
 
 def test_first_activation_baselines_old_overdue_tasks(led):
@@ -739,9 +741,9 @@ def test_first_activation_baselines_old_overdue_tasks(led):
     old = _add_request(led, title="古い期限切れ", due="2026-09-01")
     today = _add_request(led, title="本日", due="2026-10-01")
     # the baseline runs even outside the posting hours
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-10-01", 23)) == 0
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-10-02", 9)) == 1       # today's → overdue
     sent = [r["request_id"] for r in led.db.execute(
         "SELECT request_id FROM notification_task_reminders"
@@ -751,21 +753,21 @@ def test_first_activation_baselines_old_overdue_tasks(led):
 
 def test_reminders_capped_per_tick_and_rearmed_by_due_change(led):
     _delivered_card(led)
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-09-20", 9)) == 0       # baseline
     ids = [_add_request(led, title=f"t{i}", due="2026-10-01") for i in range(5)]
     morning = _at("2026-10-01", 9)
-    assert notify_cards.task_reminders(led, CFG, now=morning) \
-        == notify_cards.REMINDER_LIMIT == 3
-    assert notify_cards.task_reminders(led, CFG, now=morning + 300) == 2
-    assert notify_cards.task_reminders(led, CFG, now=morning + 600) == 0
+    assert notify_card_maintenance.task_reminders(led, CFG, now=morning) \
+        == notify_card_maintenance.REMINDER_LIMIT == 3
+    assert notify_card_maintenance.task_reminders(led, CFG, now=morning + 300) == 2
+    assert notify_card_maintenance.task_reminders(led, CFG, now=morning + 600) == 0
     # moving the due date re-arms the task (the rest are done)
     led.db.execute("UPDATE requests SET status='done' WHERE request_id!=?",
                    (ids[0],))
     led.db.execute("UPDATE requests SET due_date='2026-10-03'"
                    " WHERE request_id=?", (ids[0],))
     led.db.commit()
-    assert notify_cards.task_reminders(
+    assert notify_card_maintenance.task_reminders(
         led, CFG, now=_at("2026-10-03", 9)) == 1
 
 
@@ -798,7 +800,7 @@ def test_worst_case_footer_stays_under_the_text_budget(led, tmp_path,
         _add_request(led, title="題" * 200, assignee="担" * 120,
                  due="2020-01-01")
     assert _report(led, str(tmp_path), aid)["outcome"] == "applied"
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     spec = _spec(led)
     footer = _footer(spec)
     containers = "\n".join(c.get("text", "")
@@ -893,13 +895,13 @@ def test_summary_karte_summary_line_without_rollup_reads_artifact(led):
     連携サマリー line still reflects the stored artifact."""
     _patient(led, 1)
     led.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
-    body = notify_views.patient_summary_text(led.db, 1)[1]
+    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
     assert "連携サマリー（MCS）: 未取得" in body
     led.karte_summary_store(1, 10, {
         "comment": "合成のサマリー本文", "updated_at": "2026-09-30T10:00:00+09:00",
         "user": {"profession": "薬剤師", "name": "SYNTH"},
         "is_editable": True})
-    body = notify_views.patient_summary_text(led.db, 1)[1]
+    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
     assert "連携サマリー（MCS・更新 09/30・薬剤師）: 合成のサマリー本文" in body
     assert body.count("連携サマリー") == 1
 

@@ -8,6 +8,8 @@ import pytest
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_record
 import cloud_usage_accounting
 import openai_client
 from ledger import Ledger
@@ -42,7 +44,7 @@ def _events(capsys):
     ('request_fp', {'request_fp': ['synthetic-private']}, {'request_fp': 'synthetic'}, 'unknown'),
 ])
 def test_comparisons_keep_presence_nullable_values_and_types(field, stored, current, expected):
-    assert cloud_policy._repeat_comparison(stored, current, field) == expected
+    assert cloud_request_guard._repeat_comparison(stored, current, field) == expected
 
 
 @pytest.mark.parametrize('removed,expected', [
@@ -56,7 +58,7 @@ def test_primary_reason_uses_fixed_precedence(removed, expected):
         candidate['input_binding'] = 'c' * 64
     if 'unit_key' in removed:
         candidate['unit_key'] = previous['unit_key']
-    assert cloud_policy._repeat_observation(previous, candidate, 'legacy_unproven')['primary_reason'] == expected
+    assert cloud_request_guard._repeat_observation(previous, candidate, 'legacy_unproven')['primary_reason'] == expected
 
 
 @pytest.mark.parametrize('change,path,reason,comparison,match', [
@@ -159,14 +161,14 @@ def test_guard_reports_the_comparison_it_used_without_inferred_recovery(tmp_path
     with closing(_db(tmp_path)) as ledger:
         with legacy_cloud_routes():
             reservation = _reserve(ledger, 'synthetic prompt', provider, route='reextract')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_402', 'payment_required'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_402', 'payment_required'))
         if kind != 'logical_equal':
             with ledger.db:
                 ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
                                   "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
         body = openai_client.OpenAIClient('synthetic').body('synthetic prompt', 100, None) if provider == 'openai' else None
         with pytest.raises(cloud_client.CloudError) as caught:
-            cloud_policy._guard_repeated_request(ledger, reservation, current_body=body)
+            cloud_request_guard._guard_repeated_request(ledger, reservation, current_body=body)
         assert caught.value.history_observation['guard_match'] == kind
         cloud_inference._history_read_error('request_send_block_reason', caught.value)
     event, = _events(capsys)
@@ -180,9 +182,9 @@ def test_other_routes_and_unbound_messages_have_no_new_fields(tmp_path, monkeypa
     with closing(_db(tmp_path)) as ledger:
         with legacy_cloud_routes():
             reservation = _reserve(ledger, 'synthetic prompt', route=route, message_id=mid)
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_402', 'payment_required'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_402', 'payment_required'))
         with pytest.raises(cloud_client.CloudError) as caught:
-            cloud_policy._guard_repeated_request(ledger, reservation)
+            cloud_request_guard._guard_repeated_request(ledger, reservation)
         assert not hasattr(caught.value, 'history_observation')
         cloud_inference._history_read_error('request_send_block_reason', caught.value)
     event, = _events(capsys)
@@ -194,9 +196,9 @@ def test_patient_context_reports_the_comparison_for_its_pass_record(tmp_path, mo
     with closing(_db(tmp_path)) as ledger:
         with legacy_cloud_routes():
             reservation = _reserve(ledger, 'synthetic prompt', route='patient_context', message_id=None)
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_402', 'payment_required'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_402', 'payment_required'))
         with pytest.raises(cloud_client.CloudError) as caught:
-            cloud_policy._guard_repeated_request(ledger, reservation)
+            cloud_request_guard._guard_repeated_request(ledger, reservation)
         compared = caught.value.history_observation
         assert compared['guard_match'] == 'logical_equal'
         assert compared['unit_key_cmp'] == 'same'
@@ -243,18 +245,18 @@ def test_recovery_distinguishes_confirmed_rejections_using_existing_rows(tmp_pat
     with closing(_db(tmp_path)) as ledger:
         with legacy_cloud_routes():
             reservation = _reserve(ledger, 'synthetic prompt', route='reextract')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'not_sent', None))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'not_sent', None))
         observation = {}
         args = dict(route='reextract', project_id=1, message_id=1, unit_key=reservation['unit_key'],
                     input_binding=None, request_fp=reservation['request_fp'], observation=observation)
         # The exact query's NULL equality returns no rows for a legacy unbound reservation.
-        assert cloud_policy.recover_response(ledger, **args) is None
+        assert cloud_usage_record.recover_response(ledger, **args) is None
         assert observation == {'recovery_path': 'no_exact_rows'}
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.input_binding',?) "
                               "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')", ('a' * 64,))
         args['input_binding'] = 'a' * 64
-        assert cloud_policy.recover_response(ledger, **args) is None
+        assert cloud_usage_record.recover_response(ledger, **args) is None
         assert observation == {'recovery_path': 'confirmed_rejection_only'}
 
 
@@ -269,7 +271,7 @@ def test_changed_history_can_make_exact_keys_same_without_proving_a_race(paid, m
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
                               "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
-        recover = cloud_policy.recover_response
+        recover = cloud_usage_record.recover_response
         def changed(*args, **kwargs):
             result = recover(*args, **kwargs)
             assert result is None
@@ -277,7 +279,7 @@ def test_changed_history_can_make_exact_keys_same_without_proving_a_race(paid, m
                 ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.input_binding',?) "
                                   "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')", (provider._input_binding(),))
             return result
-        monkeypatch.setattr(cloud_policy, 'recover_response', changed)
+        monkeypatch.setattr(cloud_usage_record, 'recover_response', changed)
         with pytest.raises(cloud_client.CloudNotSent):
             _ask(provider)
         assert len(calls) == 1
@@ -302,11 +304,11 @@ def test_observation_is_fresh_for_each_call_and_repair_child(paid, monkeypatch, 
                               "'$.logical_request_fp') "
                               "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
         observed = []
-        recover = cloud_policy.recover_response
+        recover = cloud_usage_record.recover_response
         def capture(*args, **kwargs):
             observed.append(kwargs['observation'])
             return recover(*args, **kwargs)
-        monkeypatch.setattr(cloud_policy, 'recover_response', capture)
+        monkeypatch.setattr(cloud_usage_record, 'recover_response', capture)
         for caller in [provider, provider, child]:
             with pytest.raises(cloud_client.CloudNotSent):
                 _ask(caller)
@@ -328,7 +330,7 @@ def test_observation_build_failure_preserves_original_refusal(paid, monkeypatch,
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
                               "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
-        monkeypatch.setattr(cloud_policy, '_repeat_observation', failed)
+        monkeypatch.setattr(cloud_request_guard, '_repeat_observation', failed)
         with pytest.raises(cloud_client.CloudNotSent) as caught:
             _ask(unit(ledger, binding='synthetic-changed'))
         assert (caught.value.kind, caught.value.detail) == ('budget_exceeded', 'cloud_unit_unresolved')

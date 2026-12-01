@@ -115,6 +115,7 @@ import _mcs_path  # noqa: F401
 import extract_bench_assertions as assertions
 import extract_bench_stored as stored_outputs
 import extract_validation
+import extract_validation_vocab
 
 DEFAULT_CASES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "..", "..", "..", "evaluation",
@@ -220,10 +221,11 @@ def _match_request(expected: dict, got: list) -> bool:
 
 
 def _lab_key(item: dict) -> tuple:
-    import clinical_values
-    n = clinical_values.lab_candidate(
+    import clinical_labs
+    import clinical_medication_text
+    n = clinical_labs.lab_candidate(
         item.get("name", ""), item.get("value", ""), item.get("unit"), None)
-    return (n["analyte"] or clinical_values.fold_surface(item.get("name", "")),
+    return (n["analyte"] or clinical_medication_text.fold_surface(item.get("name", "")),
             n["value"], n["unit"])
 
 
@@ -628,7 +630,7 @@ def _section_valid(section, *, forbid: bool = False) -> bool:
     bad kind KEY, and the bench's reply shapes (null / list) are not
     extractor output. `forbid` admits the labels only a forbid block may
     carry (an allergy assertion that abstains on subject or time)."""
-    import clinical_events
+    import clinical_care_detail
     import patient_context
     if not isinstance(section, dict):
         return False
@@ -659,7 +661,7 @@ def _section_valid(section, *, forbid: bool = False) -> bool:
             if isinstance(record, dict) and "care_detail" in record:
                 detail = record["care_detail"]
                 if (not isinstance(detail, dict) or set(detail) - {"event_type", "workflow_status"}
-                        or detail.get("event_type") not in clinical_events.CARE_DETAIL_TYPES
+                        or detail.get("event_type") not in clinical_care_detail.CARE_DETAIL_TYPES
                         or ("workflow_status" in detail
                             and detail["workflow_status"] not in WORKFLOW_STATUSES)):
                     return False
@@ -669,12 +671,12 @@ def _section_valid(section, *, forbid: bool = False) -> bool:
         section["event_records"] = records
     replies = section.pop("reply", None)
     for r in (replies if isinstance(replies, list) else [replies]):
-        if r is not None and _reply_kind(r) not in extract_validation._REPLY_KINDS:
+        if r is not None and _reply_kind(r) not in extract_validation_vocab._REPLY_KINDS:
             return False
     for r in section.get("requests") or []:
         # an explicit null is the documented 'must be absent' pin
         if isinstance(r, dict) and r.get("kind") is not None \
-                and r["kind"] not in extract_validation._REQ_KINDS:
+                and r["kind"] not in extract_validation_vocab._REQ_KINDS:
             return False
     # bench-only lab keys _validate ignores: a typo ("false", 2026/10/01)
     # would make a forbid label match nothing and pass vacuously
@@ -716,7 +718,7 @@ def _text_labels_valid(section: dict) -> bool:
     if "vitals" in section:
         vitals = section["vitals"]
         if (not isinstance(vitals, dict) or not vitals
-                or set(vitals) - extract_validation._VITAL_KEYS
+                or set(vitals) - extract_validation_vocab._VITAL_KEYS
                 or any(type(value) not in (int, float) for value in vitals.values())):
             return False
     return True

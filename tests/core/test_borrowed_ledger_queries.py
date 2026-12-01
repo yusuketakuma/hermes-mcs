@@ -6,7 +6,8 @@ from contextlib import closing
 
 import pytest
 
-from mcs_queries import iter_artifacts, karte_summary_block, karte_summary_current
+from mcs_queries import iter_artifacts
+from karte_summary_queries import karte_summary_block, karte_summary_current
 
 
 @pytest.fixture

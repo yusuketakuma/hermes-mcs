@@ -12,16 +12,20 @@ import sys
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_action_context
 import notify_action_tokens
 import notify_actions
+import notify_action_views
 import notify_cmds
 import notify_flush
+import notify_event_format
 import notify_sender
 import mcs_util
 import notify_render
-import notify_transport
+import notify_card_footer
+import notify_part_receipts
 from mcs_util import payload_hash
 from semantic_projection import PROJECTION_VERSION
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -85,14 +89,14 @@ def test_earlier_native_content_fp_drifts_layout_once_and_keeps_ack_source(led, 
                            "a": content.get("actor_fp")})
     card.update(content_fp=old_fp, source_fp=content["source_fp"])
     source_generation = card["source_generation"]
-    acknowledged = notify_render.current_ackers(led.db, card["card_id"], source_generation, content["shown"])
+    acknowledged = notify_card_footer.current_ackers(led.db, card["card_id"], source_generation, content["shown"])
     assert acknowledged == [actor]
     drift = notify_cards._generation_drift(card, content)
     assert drift["presentation_generation"] == card["presentation_generation"] + 1
     assert "source_generation" not in drift and "source_fp" not in drift
     card.update(drift)
     assert card["source_generation"] == source_generation
-    assert notify_render.current_ackers(led.db, card["card_id"], source_generation, content["shown"]) == acknowledged
+    assert notify_card_footer.current_ackers(led.db, card["card_id"], source_generation, content["shown"]) == acknowledged
     assert notify_cards._generation_drift(card, content) == {}
     changed = {**content, "preview_text": "別のプレビュー"}
     assert notify_cards._presentation_fp(card, changed) == card["content_fp"]
@@ -163,7 +167,7 @@ def test_followup_aborts_while_a_card_part_owns_the_file(led, tmp_path, state):
     led.db.execute("UPDATE notification_render_parts SET state=? "
                    "WHERE kind='attachment_part'", (state,))
     with pytest.raises(semantic_send_gate.StaleSend):
-        notify_flush._followup_files(
+        notify_event_format._followup_files(
             led, {"attachment_id": aid, "message_id": 100}, 1)
 
 
@@ -177,7 +181,7 @@ def _part_receipt(led, render, part_id, **fields):
            "payload_hash": render["payload_hash"], "route_epoch": 1,
            "correlation": render["correlation"], **SCOPE,
            "part_id": part_id, **fields}
-    return notify_transport.apply_part_receipt(led, req, CFG, now=NOW)
+    return notify_part_receipts.apply_part_receipt(led, req, CFG, now=NOW)
 
 
 def test_failed_thread_hands_held_files_to_the_text_followup(led, tmp_path):
@@ -198,7 +202,7 @@ def test_failed_thread_hands_held_files_to_the_text_followup(led, tmp_path):
         (aid,)).fetchone()["state"] == "held"
     assert _followups(led) == [aid]
     # the held part never blocks the followup it was handed to
-    text, files = notify_flush._followup_files(
+    text, files = notify_event_format._followup_files(
         led, {"attachment_id": aid, "message_id": 100}, 1)
     assert files and "添付ファイル（後送）" in text
 
@@ -220,7 +224,7 @@ def test_tasks_view_is_live_and_not_persisted(led):
     import notify_testkit as kit
     spec = _delivered_card(led)
     kit._add_request(led, title="合成タスク1")
-    notify_cards.sweep(led, CFG, now=NOW + 1)
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     kit._deliver(led)
     spec = _spec(led)
     tok = _token_for(spec, "tasks")
@@ -344,8 +348,8 @@ def test_view_results_expire_after_an_hour(led):
     assert "body" in json.loads(open(path, encoding="utf-8").read())
     import time
     age = time.time() - os.stat(path).st_mtime
-    assert notify_action_tokens.TOKEN_WRITE_S - notify_actions.LIVE_RESULT_S - 60 < age
-    notify_cards.gc(led, CFG, now=time.time() + notify_actions.LIVE_RESULT_S + 1)
+    assert notify_action_tokens.TOKEN_WRITE_S - notify_action_views.LIVE_RESULT_S - 60 < age
+    notify_card_maintenance.gc(led, CFG, now=time.time() + notify_action_views.LIVE_RESULT_S + 1)
     assert not os.path.exists(path)
 
 

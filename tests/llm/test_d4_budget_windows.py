@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import cloud_policy as policy
+import cloud_usage_tally
 from ledger import Ledger
 from test_cloud_policy import _body
 
@@ -62,7 +63,7 @@ def test_period_removal_skips_only_window_accounting_and_preserves_reservations(
     cfg = settings()
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         with monkeypatch.context() as patch:
-            patch.setattr(policy, "_window_tally", lambda *a: pytest.fail("no period was configured"))
+            patch.setattr(cloud_usage_tally, "_window_tally", lambda *a: pytest.fail("no period was configured"))
             reserve = policy.usage_reserver(ledger, cfg, route="reextract", project_id=1, unit_key="synthetic")
             receipt = reserve(_body("synthetic"), 2)
             assert receipt["max_cost_usd"] != "0"
@@ -90,6 +91,6 @@ def test_all_four_caps_are_checked_against_the_same_tally(
         observed.append(now)
         return tally
 
-    monkeypatch.setattr(policy, "_tally", read)
+    monkeypatch.setattr(cloud_usage_tally, "_tally", read)
     assert policy.budget_block_reason(None, settings(), max_tokens=100) == reason
     assert observed == [clock]

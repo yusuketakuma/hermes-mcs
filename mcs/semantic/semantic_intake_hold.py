@@ -425,8 +425,8 @@ def hold_tx(ledger, project_id, root, message_ids, origin, *, eligible_ids=None,
 
 def _release_schema(db):
     """Reject shadow tables and unverified write triggers."""
-    from ledger_schema import (CLOUD_USAGE_GUARD_DDL, _CLOUD_USAGE_DDL,
-                               _GUARD_RELATIONS, cloud_usage_guard_state)
+    from ledger_cloud_usage_guard import CLOUD_USAGE_GUARD_DDL, _CLOUD_USAGE_DDL, cloud_usage_guard_state
+    from ledger_relation_guards import _GUARD_RELATIONS
     if db.execute("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') "
                   "AND lower(name) IN ('fetch_jobs','artifacts','notify_outbox','messages',"
                   "'attachments','message_revisions','patients','cloud_usage_guard') LIMIT 1").fetchone():

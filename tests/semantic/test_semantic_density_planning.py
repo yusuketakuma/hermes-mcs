@@ -14,6 +14,7 @@ import semantic_facts as sf
 import semantic_llm
 from semantic_testkit import _PassJev, _canonical_cfg, _drain, _seeded_two
 from test_semantic_facts_v2 import FP, NO_FACTS, _FakeLedger, _llm, _member
+import semantic_v1_hints
 
 
 def _case():
@@ -58,7 +59,7 @@ def test_dense_229_character_case_is_planned_before_inference_with_all_obligatio
     assert calls == pieces and result["extraction_complete"]
     assert result["complete"] and not result["coverage"]["open_obligation_ids"]
     with monkeypatch.context() as old_rules:
-        old_rules.setattr(extraction, "_symptom_names", lambda _source, names: list(names))
+        old_rules.setattr(semantic_v1_hints, "_symptom_names", lambda _source, names: list(names))
         split_before_fix = extraction.extract_facts_v2(llm, _member(body), source_fingerprint=FP)
         assert not split_before_fix["complete"]
         old_rules.setattr(clinical_chunking, "plan_chunks", lambda source, size: [source])
@@ -85,8 +86,8 @@ def test_dense_229_character_case_is_planned_before_inference_with_all_obligatio
     ("疼痛時間が長く、架空薬を使用。", True), ("痛みときどきあり、架空薬を使用。", True),
 ])
 def test_prn_reference_filter_keeps_reports_mixed_negation_and_uncertain_conditions(body, signal):
-    assert ("symptom_state" in extraction._v1_category_signals(body, "")) is signal
-    symptoms = [item for item in extraction._v1_hint_items(body, "") if item["kind"] == "symptom_state"]
+    assert ("symptom_state" in semantic_v1_hints._v1_category_signals(body, "")) is signal
+    symptoms = [item for item in semantic_v1_hints._v1_hint_items(body, "") if item["kind"] == "symptom_state"]
     assert bool(symptoms) is signal
 
 

@@ -8,8 +8,11 @@ from types import SimpleNamespace
 import pytest
 
 import notify_cards
+import notify_card_maintenance
 import notify_parts
+import notify_part_chunks
 import notify_scope
+import notify_delivery_health
 import notify_spool
 import present_slack
 from adapters.slack import delivery
@@ -69,11 +72,11 @@ def _run(world, spec, text, part):
                                   "合成\n" + "&<😀>" * 1400 + "\n" + "本文" * 1600 + "\n末尾"],
                          ids=["multibyte_1899", "escaped", "emoji", "wire_exact", "wire_above", "escape_exact", "escape_above", "mixed_multiline"])
 def test_existing_splitter_bounds_encoded_wire_without_losing_characters(text):
-    chunks = notify_parts.split_body_chunks(
+    chunks = notify_part_chunks.split_body_chunks(
         text, wire_limit=present_slack.THREAD_PART_WIRE_LIMIT,
         wire_size=present_slack.thread_part_wire_size)
     assert "".join(chunks) == text
-    assert all(0 < len(chunk) <= notify_parts.THREAD_PART_LIMIT for chunk in chunks)
+    assert all(0 < len(chunk) <= notify_part_chunks.THREAD_PART_LIMIT for chunk in chunks)
     assert all(len(escape(chunk, quote=False).encode("utf-8")) <= delivery.BODY_WIRE_MAX
                for chunk in chunks)
     assert present_slack.THREAD_PART_WIRE_LIMIT == delivery.BODY_WIRE_MAX == 3500
@@ -81,7 +84,7 @@ def test_existing_splitter_bounds_encoded_wire_without_losing_characters(text):
 
 def test_character_boundaries_stay_unchanged_when_wire_already_fits():
     text = "合成見出し\n" + "x" * 6100 + "\n末尾"
-    assert notify_parts.split_body_chunks(text) == notify_parts.split_body_chunks(
+    assert notify_part_chunks.split_body_chunks(text) == notify_part_chunks.split_body_chunks(
         text, wire_limit=4000, wire_size=present_slack.thread_part_wire_size)
 
 
@@ -95,10 +98,10 @@ def test_character_boundaries_stay_unchanged_when_wire_already_fits():
 ], ids=["multibyte_tail", "escaped_tail", "middle_newlines", "leading_newlines",
         "middle_spaces", "repeated_boundaries"])
 def test_wire_boundary_whitespace_is_rebalanced_losslessly(text):
-    chunks = notify_parts.split_body_chunks(
+    chunks = notify_part_chunks.split_body_chunks(
         text, wire_limit=4000, wire_size=present_slack.thread_part_wire_size)
     assert "".join(chunks) == text
-    assert all(chunk.strip() and len(chunk) <= notify_parts.THREAD_PART_LIMIT
+    assert all(chunk.strip() and len(chunk) <= notify_part_chunks.THREAD_PART_LIMIT
                and present_slack.thread_part_wire_size(chunk) <= 4000 for chunk in chunks)
 
 
@@ -205,7 +208,7 @@ def test_sweep_replans_known_length_rejection_once_and_preserves_prior(led, monk
         with led.db:
             led.db.execute("UPDATE notification_renders SET spec_json=NULL WHERE delivery_id=?",
                            (failed["delivery_id"],))
-    result = notify_cards.sweep(led, SLACK, now=NOW + 2)
+    result = notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert result["updated"] == 1
     repaired = _latest_render(led)
     assert repaired["delivery_id"] != failed["delivery_id"]
@@ -224,23 +227,23 @@ def test_sweep_replans_known_length_rejection_once_and_preserves_prior(led, monk
         "SELECT name,remote_id FROM notification_render_parts WHERE delivery_id=? "
         "AND name LIKE 'm:100#%' ORDER BY idx", (repaired["delivery_id"],)).fetchall()
     assert "".join(posted[row["remote_id"]] for row in source_rows) == text
-    notify_cards.sweep(led, SLACK, now=NOW + 3)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 3)
     assert _latest_render(led)["delivery_id"] == repaired["delivery_id"]
     # The previous factual records stay intact; repair owns a fresh render.
     assert led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND name='m:100#1'",
                           (initial["delivery_id"],)).fetchone()[0] == "delivered"
     assert led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND name='m:100#1'",
                           (failed["delivery_id"],)).fetchone()[0] == "not_sent"
-    before_gc = notify_scope.incomplete_parts_health(led.db, NOW + 4, SLACK)
-    notify_cards.gc(led, SLACK, now=NOW + 5)
-    after_gc = notify_scope.incomplete_parts_health(led.db, NOW + 6, SLACK)
+    before_gc = notify_delivery_health.incomplete_parts_health(led.db, NOW + 4, SLACK)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 5)
+    after_gc = notify_delivery_health.incomplete_parts_health(led.db, NOW + 6, SLACK)
     assert (before_gc["total"], after_gc["total"]) == (0, 0)
 
 
 def test_unknown_length_attempt_is_never_replanned_or_released(led, monkeypatch):
     world, _, failed, _, _ = _old_failed_update(led, monkeypatch, MULTIBYTE, unknown=True)
     before = len(world.client.calls)
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert _latest_render(led)["delivery_id"] == failed["delivery_id"]
     assert len(world.client.calls) == before
     assert led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND name='m:100#1'",
@@ -255,7 +258,7 @@ def test_known_size_repair_waits_while_another_part_is_unknown(led, monkeypatch)
         "SELECT * FROM notification_render_parts WHERE delivery_id=? ORDER BY idx",
         (failed["delivery_id"],))]
     assert any(part["state"] == "unknown" for part in before)
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert _latest_render(led)["delivery_id"] == failed["delivery_id"]
     assert [dict(row) for row in led.db.execute(
         "SELECT * FROM notification_render_parts WHERE delivery_id=? ORDER BY idx",
@@ -267,6 +270,6 @@ def test_missing_gc_spec_without_wire_size_proof_does_not_guess(led, monkeypatch
     with led.db:
         led.db.execute("UPDATE notification_renders SET spec_json=NULL WHERE delivery_id=?",
                        (failed["delivery_id"],))
-    notify_cards.sweep(led, SLACK, now=NOW + 2)
+    notify_card_maintenance.sweep(led, SLACK, now=NOW + 2)
     assert _latest_render(led)["delivery_id"] == failed["delivery_id"]
     assert not notify_parts.needs_wire_replan(led.db, notify_scope.card_row(led.db, 1), _latest_render(led))

@@ -6,6 +6,7 @@ import time
 from contextlib import closing
 import pytest
 import ledger
+import ledger_karte_summary
 from ingest_testkit import _ledger, _message, _unread_patient
 
 
@@ -106,7 +107,7 @@ def test_karte_summary_missing_orders_oldest_first_and_limits(tmp_path):
     db.karte_summary_failed(3)                                   # backoff: skipped
     assert db.karte_summary_missing(10) == [1]
     db.db.execute("UPDATE patients SET karte_summary_failed_at=?",
-                  (time.time() - ledger.KARTE_SUMMARY_BACKOFF_S - 1,))
+                  (time.time() - ledger_karte_summary.KARTE_SUMMARY_BACKOFF_S - 1,))
     db.db.commit()
     assert db.karte_summary_missing(10) == [3, 1]
     db.close()

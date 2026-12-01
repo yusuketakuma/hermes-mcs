@@ -3,6 +3,7 @@
 import re
 
 import clinical_values
+import clinical_medication_text
 from mcs_util import search_fold
 
 
@@ -14,7 +15,7 @@ def medication_display_name(item, *, body=None):
     span = item.get("evidence_span")
     if isinstance(item.get("span"), dict):
         span = [item["span"].get("start"), item["span"].get("end")]
-    if clinical_values.medication_source_dose_unrecorded(
+    if clinical_medication_text.medication_source_dose_unrecorded(
             body, name, evidence=item.get("evidence"), evidence_span=span):
         return f"{name}（用量要確認: {dose}）"
     folded_name, folded_dose = search_fold(name), search_fold(dose)

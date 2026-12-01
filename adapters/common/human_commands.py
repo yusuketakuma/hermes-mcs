@@ -244,7 +244,7 @@ def _control_reference(view, payload):
         if 'source_key' in payload:
             from attachment_feedback import target
             return None if target(view.db, payload) is not None else 'extraction_changed'
-        from mcs_queries import current_extract_pred
+        from extraction_predicates import current_extract_pred
         if not view.db.execute(
                 "SELECT 1 FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
                 "WHERE a.artifact_id=? AND a.kind='extract_llm' AND a.message_id=? "

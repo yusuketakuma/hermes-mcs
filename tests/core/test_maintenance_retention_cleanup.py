@@ -663,6 +663,7 @@ def test_unknown_receipt_scope_and_unparseable_metadata_pin_only_that_batch_row(
 def test_global_uuid_conflicts_remain_rejection_evidence_after_retention(tmp_path, monkeypatch, batch, kind):
     from datetime import datetime
     import cloud_policy
+    import cloud_usage_record
     from anthropic_client import MODEL
 
     db = _ledger(tmp_path)
@@ -687,19 +688,19 @@ def test_global_uuid_conflicts_remain_rejection_evidence_after_retention(tmp_pat
             unit_key=unit_key, owner={'repair_input_key': repair_key, 'unit_key': unit_key}, on_reserved_tx=reserved)(request, 2)
         result = {'model': MODEL, 'request_fp': reservation['request_fp'], 'usage': {'input_tokens': 10, 'output_tokens': 2},
                   'http_class': 'http_200', 'request_id': 'req_synthetic', 'error_kind': None}
-        cloud_policy.record_result(db, reservation, result)
+        cloud_usage_record.record_result(db, reservation, result)
         if kind == 'cloud_usage_disposition':
             # Obtain genuine public-writer bytes without leaving the fixture's
             # original successful occurrence already discarded.
             db.db.execute('SAVEPOINT synthetic_disposition')
-            aid = cloud_policy.record_disposition_tx(db, reservation, 'discarded_scope')
+            aid = cloud_usage_record.record_disposition_tx(db, reservation, 'discarded_scope')
             conflict = dict(db.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (aid,)).fetchone())
             db.db.execute('ROLLBACK TO synthetic_disposition')
             db.db.execute('RELEASE synthetic_disposition')
         else:
             conflict = dict(db.db.execute("SELECT * FROM artifacts WHERE kind='cloud_usage_result' AND project_id=1").fetchone())
         other = cloud_policy.usage_reserver(db, cfg, route='patient_context', project_id=2, unit_key='b' * 64)(request, 2)
-        cloud_policy.record_result(db, other, {**result, 'request_fp': other['request_fp']})
+        cloud_usage_record.record_result(db, other, {**result, 'request_fp': other['request_fp']})
         unrelated = {row[0] for row in db.db.execute("SELECT artifact_id FROM artifacts WHERE project_id=2 AND kind IN "
             "('cloud_usage_reserve','cloud_usage_result','cloud_usage_disposition')")}
         _expire_repair_accounting(db, now)

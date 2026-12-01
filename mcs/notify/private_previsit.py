@@ -469,7 +469,7 @@ def _live_pins(db, project_id, meta):
 def _write_hold(db, event_id, reason, now):
     # Keep the existing outbox hold marker format used by other uncertain sends,
     # in the same statement as the terminal state so both commit atomically.
-    from mcs_queries import HOLD_PROGRESS_SET
+    from extraction_predicates import HOLD_PROGRESS_SET
     db.execute("UPDATE notify_outbox SET state='failed',next_try=NULL,"
                + HOLD_PROGRESS_SET + ",updated_at=? WHERE event_id=?",
                (reason, now, event_id))

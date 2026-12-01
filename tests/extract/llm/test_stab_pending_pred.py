@@ -15,8 +15,8 @@ from semantic_projection import PROJECTION_VERSION
 from extract_llm import (EXTRACT_VERSION, KIND, _human_flagged_sql,
                          _qc_flagged_sql, _thin_pending_sql)
 from extract_testkit import _hash, _ledger, _message
-from mcs_queries import (ELIGIBLE_MESSAGE, V4_PROJECTION_KIND,
-                         current_extract_pred, current_v4_id, json_or_null)
+from extraction_predicates import (ELIGIBLE_MESSAGE, V4_PROJECTION_KIND, current_extract_pred, current_v4_id,
+                                   json_or_null)
 
 
 def _reference_pending_pred(db) -> str:

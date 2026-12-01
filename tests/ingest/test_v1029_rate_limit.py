@@ -6,6 +6,7 @@ import pytest
 
 import collection_stages
 import mcs_adapter
+import mcs_reaction_actors
 from mcs_contract import MCSError
 
 
@@ -195,7 +196,7 @@ def test_reaction_actor_rate_limit_after_a_page_keeps_the_last_complete_observat
                 "paginate": {"timestamp": 123, "current_page": 1, "has_next": True}}
 
     def fetch(pid, mid):
-        walk = mcs_adapter.walk_reaction_actors(get, pid, mid)
+        walk = mcs_reaction_actors.walk_reaction_actors(get, pid, mid)
         walks.append(walk)
         return walk
 

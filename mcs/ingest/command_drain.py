@@ -131,13 +131,19 @@ def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False
                     receipt = notify_tracking_ack.apply(ledger, req)
                 elif req["cmd"] == "ops.card_part_resolve":
                     import notify_recovery
+                    import notify_attachment_confirm
+                    import notify_card_resolve
                     receipt = notify_recovery.apply_card_part_resolve(ledger, req)
                 elif req["cmd"] == "ops.attachment_identity_confirm":
                     import notify_recovery
-                    receipt = notify_recovery.apply_attachment_identity_confirm(ledger, req)
+                    import notify_attachment_confirm
+                    import notify_card_resolve
+                    receipt = notify_attachment_confirm.apply_attachment_identity_confirm(ledger, req)
                 elif req["cmd"] == "ops.card_resolve":
                     import notify_recovery
-                    receipt = notify_recovery.apply_card_resolve(ledger, req)
+                    import notify_attachment_confirm
+                    import notify_card_resolve
+                    receipt = notify_card_resolve.apply_card_resolve(ledger, req)
                 else:
                     receipt = mcs_requests.apply_command(ledger, req)
             except mcs_requests.AliasCommitUnknown:

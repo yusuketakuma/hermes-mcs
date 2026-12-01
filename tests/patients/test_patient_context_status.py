@@ -94,7 +94,7 @@ def test_unprovable_coverage_row_is_a_pending_gap_not_a_loss(ledger):
 
 def _retained_karte_gap(ledger, pid=1):
     """A replaced karte comment leaves a gap that only an exact audited scan resolves."""
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     _patients(ledger, pid)
     with ledger.db:
         ledger.db.execute("UPDATE patients SET karte_id=17 WHERE project_id=?", (pid,))

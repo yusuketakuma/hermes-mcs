@@ -7,7 +7,7 @@ import pytest
 
 import drug_map
 import mcs_queries
-import notify_views
+import notify_drug_views
 import read_model
 import structured_view
 from medications_testkit import DOCUMENT
@@ -87,7 +87,7 @@ def test_attachment_medication_matched_now_is_shown_as_current(led, tmp_path, mo
               "page": 1, "extraction_artifact_id": 1, "source_key": "attachment_ocr:1:1"}
     monkeypatch.setattr(attachment_extraction, "iter_sources", lambda *a, **k: iter([source]))
     monkeypatch.setattr(mcs_queries, "attachment_ocr_coverage", lambda *a, **k: {"complete": True})
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = json.dumps(view, ensure_ascii=False)
     assert "候補: 架空成分甲" in text
     assert "次回の処理で反映" not in text
@@ -100,7 +100,7 @@ def test_rule_fallback_medications_are_not_promised_a_next_run_match(led, tmp_pa
     _extract(led, 101, {"medications": [{"name": "キラナ", "dose": "5mg"}],
                         "rx_actions": [{"action": "start", "ctx": "キラナ錠開始"}]})
     cfg = _dictionary(tmp_path, led)
-    view = notify_views.meds_view(led.db, 1, 101, cfg=cfg)
+    view = notify_drug_views.meds_view(led.db, 1, 101, cfg=cfg)
     text = json.dumps(view, ensure_ascii=False)
     assert "キラナ" in text and "開始:キラナ錠開始" in text
     assert "次回の処理で反映" not in text

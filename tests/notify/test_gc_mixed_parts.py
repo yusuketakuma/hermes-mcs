@@ -1,7 +1,7 @@
 """A mixed incomplete plan still needs its worker spec while any part remains pending or unknown."""
 from pathlib import Path
 
-import notify_cards
+import notify_card_maintenance
 import notify_spool
 from notify_testkit import CFG, NOW, _begin, _dispatch, _intent, _latest_render, _receipt, _seed_thread
 from notify_testkit import _part_receipt, led as led
@@ -26,7 +26,7 @@ def test_incomplete_render_keeps_spec_until_all_uncertain_parts_settle(led):
     spec = Path(notify_spool.notify_dirs(notify_spool.data_root(led))["discord_render"]) / (
         render["delivery_id"] + ".json")
     assert spec.is_file()
-    assert notify_cards.gc(led, CFG, now=NOW + 1)["spec_files"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 1)["spec_files"] == 0
     assert spec.is_file()
     assert notify_spool.recover(led, CFG, {})["republished"] == 0
     sealed = spec.read_bytes()
@@ -41,11 +41,11 @@ def test_incomplete_render_keeps_spec_until_all_uncertain_parts_settle(led):
     assert pending
     for row in pending:
         assert _part_receipt(led, render, row[0])["applied"]
-    assert notify_cards.gc(led, CFG, now=NOW + 2)["spec_files"] == 0
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 2)["spec_files"] == 0
     assert spec.read_bytes() == sealed
     current = _latest_render(led)
     assert current["spec_json"] == render["spec_json"]
     assert current["payload_hash"] == render["payload_hash"]
     assert _part_receipt(led, render, body)["applied"]
-    assert notify_cards.gc(led, CFG, now=NOW + 3)["spec_files"] == 1
+    assert notify_card_maintenance.gc(led, CFG, now=NOW + 3)["spec_files"] == 1
     assert not spec.exists()

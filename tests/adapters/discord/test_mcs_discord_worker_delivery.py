@@ -1,6 +1,6 @@
 """Synthetic mcs discord worker delivery contracts with isolated shared fixtures."""
 from __future__ import annotations
-import notify_recovery
+import notify_card_resolve
 import asyncio
 import json
 import os
@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import ledger as _ledger
-import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_actions
 import notify_cmds
@@ -142,7 +142,7 @@ def test_restore_after_send_holds_until_reconcile(world):
            "channel_id": "42", "message_id": str(msg.id),
            "evidence": {"method": "remote_receipt",
                         "ref": f"msg:{msg.id}"}}
-    out = notify_recovery.apply_card_resolve(world.led, req, CFG)
+    out = notify_card_resolve.apply_card_resolve(world.led, req, CFG)
     assert out["outcome"] == "applied"
     card = dict(world.led.db.execute(
         "SELECT * FROM notification_cards WHERE card_id=1"
@@ -209,7 +209,7 @@ def test_delivery_denied_revoked_card(world):
     world.seed()
     world.dispatch()
     worker, reg, bot = world.mkworker()
-    notify_cards.revoke_card(world.led.db, 1, NOW)
+    notify_card_maintenance.revoke_card(world.led.db, 1, NOW)
     world.led.db.commit()
 
     async def run():
@@ -551,7 +551,7 @@ def test_revoke_op_deletes_message(world):
         world.led.db.execute(
             "UPDATE patients SET is_archived=1 WHERE project_id=1")
         world.led.db.commit()
-        notify_cards.sweep(world.led, CFG)
+        notify_card_maintenance.sweep(world.led, CFG)
         await _deliver(world, worker)
         return msg
 
@@ -714,7 +714,7 @@ def test_revoke_delete_404_is_delivered(world):
         world.led.db.execute(
             "UPDATE patients SET is_archived=1 WHERE project_id=1")
         world.led.db.commit()
-        notify_cards.sweep(world.led, CFG)
+        notify_card_maintenance.sweep(world.led, CFG)
         await _deliver(world, worker)
 
     asyncio.run(run())
@@ -1007,7 +1007,7 @@ def test_unknown_never_resends_late_success_binds_update(world):
     r = world.led.db.execute(
         "SELECT COUNT(*) c FROM notification_renders").fetchone()
     assert r["c"] == 1
-    notify_cards.sweep(world.led, CFG)
+    notify_card_maintenance.sweep(world.led, CFG)
     assert world.led.db.execute(
         "SELECT COUNT(*) c FROM notification_renders"
     ).fetchone()["c"] == 1
@@ -1017,7 +1017,7 @@ def test_unknown_never_resends_late_success_binds_update(world):
     attempt = world.led.db.execute(
         "SELECT attempt_id,delivery_id FROM notification_delivery_attempts"
     ).fetchone()
-    res = notify_recovery.apply_card_resolve(world.led, {
+    res = notify_card_resolve.apply_card_resolve(world.led, {
         "version": 1, "cmd": "ops.card_resolve",
         "command_id": "00000000-0000-4000-8000-0000000000aa",
         "actor": "op-user", "human_confirmed": True,
@@ -1040,7 +1040,7 @@ def test_unknown_never_resends_late_success_binds_update(world):
         "UPDATE messages SET body_text='追記あり',content_hash=? "
         "WHERE message_id=101", ("e" * 64,))
     world.led.db.commit()
-    notify_cards.sweep(world.led, CFG)
+    notify_card_maintenance.sweep(world.led, CFG)
     r2 = world.led.db.execute(
         "SELECT op,spec_json FROM notification_renders "
         "ORDER BY render_rev DESC LIMIT 1").fetchone()

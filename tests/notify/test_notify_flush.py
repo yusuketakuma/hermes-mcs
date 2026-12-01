@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import notify_flush
+import notify_event_format
 import notify_sender
 import mcs_util
 import structured_view
@@ -242,7 +243,7 @@ def test_deleted_message_cannot_supply_notification_content(tmp_path):
             "INSERT INTO attachments(attachment_id,message_id,file_id,name,state,local_path) "
             "VALUES(1,1,'file1','synthetic.txt','downloaded','synthetic')")
         db.db.commit()
-        signal = notify_flush._signal_text(
+        signal = notify_event_format._signal_text(
             db, {"text": "候補\n場所", "project_id": 1},
             {"evidence": {"message_ids": [1]}})
         assert "合成削除本文" not in signal

@@ -7,6 +7,7 @@ import pytest
 import extraction_progress
 import notify_cards
 import notify_render
+import notify_preview
 from inference_dependency_loss import source_binding
 from notify_testkit import _card, _deliver, _dispatch, _intent, _seed_thread, led
 
@@ -154,8 +155,9 @@ def test_thread_body_includes_summary_and_attachment_caption_keeps_source(led, t
     raw = "原文の要約という単語を削除しません。"
     with led.db:
         led.db.execute("UPDATE messages SET body_text=?,organization='合成所属' WHERE message_id=100", (raw,))
-    monkeypatch.setattr(notify_render, "structured_block", lambda *_args, **_kw: {
-        "type": "text", "text": "📋 要約\nGENERATED-SUMMARY-CANARY"})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *_args, **_kw: {
+            "type": "text", "text": "📋 要約\nGENERATED-SUMMARY-CANARY"})
     monkeypatch.setattr(notify_render, "progress_state", lambda *_args: {
         "state": "processing", "completed": 1, "total": 3})
     file = tmp_path / "synthetic.pdf"
@@ -230,8 +232,9 @@ def test_header_status_uses_only_visible_nondeleted_posts(led, monkeypatch, layo
                 103: {"state": "processing", "completed": 0, "total": 1}}
     monkeypatch.setattr(notify_render, "PAGE_THREAD", 2)
     monkeypatch.setattr(notify_render, "progress_state", lambda db, mid, cfg: progress[mid])
-    monkeypatch.setattr(notify_render, "structured_block", lambda *_args, **_kwargs:
-                        {"type": "text", "text": "📋 要約\n・合成の臨床要約"})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, "structured_block", lambda *_args, **_kwargs:
+                            {"type": "text", "text": "📋 要約\n・合成の臨床要約"})
     for page, expected, ids in [(0, "complete", [100, 101]),
                                 (1, "attention", [102, 103]),
                                 (2, "unknown", [104])]:

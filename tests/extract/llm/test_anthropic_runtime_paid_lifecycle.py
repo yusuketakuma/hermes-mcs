@@ -19,7 +19,9 @@ import threading
 import time
 import pytest
 from anthropic_client import AnthropicClient
+import cloud_backlog_pool
 import cloud_policy
+import cloud_usage_record
 import extract_llm as worker
 import cloud_inference
 import mcs_util
@@ -111,14 +113,14 @@ def test_dryrun_estimate_is_atomic_with_successful_extraction(routed, monkeypatc
     prior = [dict(row) for row in led.artifacts(worker.KIND)]
     row = _bound_source(led)
     row["_cloud_mode"] = "dry_run"
-    record = cloud_policy.dryrun_tx
+    record = cloud_usage_record.dryrun_tx
     def estimate(*args, **kwargs):
         assert led.db.in_transaction
         record(*args, **kwargs)
         assert led.db.in_transaction
         if abort:
             raise RuntimeError("synthetic_save_failure")
-    monkeypatch.setattr(cloud_policy, "dryrun_tx", estimate)
+    monkeypatch.setattr(cloud_usage_record, "dryrun_tx", estimate)
     if abort:
         with pytest.raises(RuntimeError, match="synthetic_save_failure"):
             worker._replace_current(led, row, "{}")
@@ -179,7 +181,7 @@ def test_completed_http_uses_result_dispatch_and_never_labels_only_deadline_as_s
         after_result(reservation, {"http_class": "http_200"})
         return {"status": 200, "finish_reason": "stop", "text": '{"symptoms":[]}'}
     monkeypatch.setattr(worker.anthropic_client.AnthropicClient, "complete", complete)
-    monkeypatch.setattr(cloud_policy, "record_result", lambda ledger, reservation, metadata: outcomes.append(metadata))
+    monkeypatch.setattr(cloud_usage_record, "record_result", lambda ledger, reservation, metadata: outcomes.append(metadata))
     def dispatch(fn, *, result=False):
         dispatches.append(result)
         return fn()
@@ -564,7 +566,7 @@ def test_lane_two_updated_exits_without_reusing_stale_carry(tmp_path, monkeypatc
     monkeypatch.setattr(worker, "Ledger", lambda *args: ledger)
     monkeypatch.setattr(extract_llm_resident, 'Ledger', worker.Ledger)
     monkeypatch.setattr(ledger, "close", lambda: events.append("ledger_closed"))
-    monkeypatch.setattr(worker.cloud_backlog, "CloudBacklogPool", Pool)
+    monkeypatch.setattr(cloud_backlog_pool, "CloudBacklogPool", Pool)
     monkeypatch.setattr(worker, "load_config", lambda: {})
     monkeypatch.setattr(extract_llm_context, 'load_config', worker.load_config)
     monkeypatch.setattr(extract_llm_prepare, 'load_config', worker.load_config)

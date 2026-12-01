@@ -8,7 +8,7 @@ import pytest
 
 from adapters.common import envelopes
 import inference_dependency_loss
-import notify_cards
+import notify_card_maintenance
 import notify_cmds
 import notify_spool
 import semantic_drain
@@ -129,7 +129,7 @@ def test_quiet_reprocess_avoids_semantic_notice_but_sweep_updates_thread(led, mo
     assert led.db.execute("SELECT COUNT(*) FROM notify_outbox WHERE kind='new_messages'").fetchone()[0] == new_messages_before
 
     # Snapshot each boundary separately; a spool file alone is not a send.
-    sweep = notify_cards.sweep(led, CFG, now=NOW + 301)
+    sweep = notify_card_maintenance.sweep(led, CFG, now=NOW + 301)
     newer = led.db.execute("SELECT * FROM notification_renders WHERE card_id=? AND render_rev>? "
                            "ORDER BY render_rev", (before["card_id"], before["render_rev"])).fetchall()
     spool = Path(notify_spool.notify_dirs(fake.root)["discord_render"])

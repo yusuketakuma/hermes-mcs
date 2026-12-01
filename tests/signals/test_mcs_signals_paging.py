@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-import mcs_queries
+import extraction_predicates
+import medication_queries
 import mcs_signals
 import signal_detectors
 import signal_store
@@ -100,14 +101,14 @@ def _fetchall_period_rows(db):
         "SELECT m.project_id, m.message_id, a.content "
         "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
         "WHERE a.kind='extract_v1'"
-        f"{mcs_queries.current_extract_pred(error_check=False)} "
-        f"AND json_array_length({mcs_queries.json_or_null('a.content')},"
+        f"{extraction_predicates.current_extract_pred(error_check=False)} "
+        f"AND json_array_length({extraction_predicates.json_or_null('a.content')},"
         "'$.med_periods')>0").fetchall()
 
 
 def test_med_period_artifacts_same_rows_and_order(seeded):
     led, _ = seeded
-    got = [tuple(r) for r in mcs_queries.med_period_artifacts(led.db)]
+    got = [tuple(r) for r in medication_queries.med_period_artifacts(led.db)]
     want = [tuple(r) for r in _fetchall_period_rows(led.db)]
     assert len(got) == N + 3 and got == want
 
@@ -115,7 +116,7 @@ def test_med_period_artifacts_same_rows_and_order(seeded):
 def test_med_period_artifacts_holds_bounded_rows(seeded):
     led, _ = seeded
     n, peak = _peak_rows(led.db, lambda: sum(
-        1 for _ in mcs_queries.med_period_artifacts(led.db)))
+        1 for _ in medication_queries.med_period_artifacts(led.db)))
     assert n == N + 3 and peak <= 8, peak
 
 

@@ -5,8 +5,7 @@ import sqlite3
 import pytest
 
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY
-from mcs_queries import (FACT_KINDS_SQL, current_fact_pred,
-                         current_projection_id, current_v4_id)
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, current_projection_id, current_v4_id
 from semantic_projection import PROJECTION_VERSION
 
 

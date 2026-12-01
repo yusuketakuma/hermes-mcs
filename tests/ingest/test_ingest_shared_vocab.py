@@ -3,7 +3,7 @@ import project_metadata_contract
 import stamp_contract
 import pytest
 
-import mcs_adapter
+import mcs_read_api
 
 _OLD_READER = {"schema_error", "http_error", "forbidden", "session_expired",
                "network_error", "deadline_exceeded", "fetch_error",
@@ -39,7 +39,7 @@ def test_attempt_state(dataset, complete, reason, state):
 @pytest.mark.parametrize("count,budget", [(0, {}), (100, {}), (101, {"max_pages": 11}),
                                           (250, {"max_pages": 25})])
 def test_thread_page_budget_matches_the_inline_formula(count, budget):
-    assert mcs_adapter.thread_page_budget(count) == budget
+    assert mcs_read_api.thread_page_budget(count) == budget
 
 
 @pytest.mark.parametrize("kind,ok", [("like", True), ("a_b-9", True), ("all", False),

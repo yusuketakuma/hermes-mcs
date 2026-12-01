@@ -9,6 +9,7 @@ import pytest
 import semantic_jev as jev
 import semantic_runtime as runtime
 import writer_lock
+import semantic_jev_window
 
 
 def answer(body):
@@ -502,7 +503,7 @@ def test_jev_pending_split_refuses_wire_and_reservation_for_explicit_root(tmp_pa
         bound.models()
     assert raised.value.detail == 'semantic_config_unreadable'
     with pytest.raises(jev.JevError) as raised:
-        runtime._jev_window_check(True, config_path=other / 'config.json')
+        semantic_jev_window._jev_window_check(True, config_path=other / 'config.json')
     assert raised.value.detail == 'semantic_config_unreadable' and raised.value.retryable is True
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         reserve = runtime.manual_usage_reserver(ledger, operation='wire_smoke',
@@ -523,14 +524,14 @@ def test_jev_explicit_split_root_uses_its_own_until(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, 'HOME', str(default))
     monkeypatch.setattr(mcs_util, 'CONF_PATH', str(default / 'config.json'))
     with pytest.raises(jev.JevError) as raised:
-        runtime._jev_window_check(config_path=other / 'config.json')
+        semantic_jev_window._jev_window_check(config_path=other / 'config.json')
     assert raised.value.detail == 'semantic_until_expired'
 
 
 def test_jev_unconfigured_legacy_root_still_permits_window_check(tmp_path):
     root = tmp_path / 'legacy'
     root.mkdir(mode=0o700)
-    assert runtime._jev_window_check(config_path=root / 'config.json') is None
+    assert semantic_jev_window._jev_window_check(config_path=root / 'config.json') is None
 
 
 def test_jev_legacy_read_rechecks_provider_state_before_allowing(tmp_path, monkeypatch):
@@ -547,5 +548,5 @@ def test_jev_legacy_read_rechecks_provider_state_before_allowing(tmp_path, monke
         return {**current, 'state': 'pending'} if len(calls) == 2 else current
     monkeypatch.setattr(provider_settings, 'probe', changed)
     with pytest.raises(jev.JevError) as raised:
-        runtime._jev_window_check(config_path=root / 'config.json')
+        semantic_jev_window._jev_window_check(config_path=root / 'config.json')
     assert raised.value.detail == 'semantic_config_unreadable' and len(calls) == 2

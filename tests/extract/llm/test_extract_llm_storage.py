@@ -508,10 +508,10 @@ def test_v3_pass_folds_v1v2_inline(tmp_path, monkeypatch):
     assert out["done"] == 1
     v1 = db.artifacts("extract_v1", message_id=1)
     assert v1 and "カロナール" in v1[0]["content"]
-    import extract
+    import rules_message
     body, posted_at = db.db.execute(
         "SELECT body_text, posted_at FROM messages WHERE message_id=1").fetchone()
-    assert seen["hints"] == extract.extract_message(body, posted_at)
+    assert seen["hints"] == rules_message.extract_message(body, posted_at)
     db.close()
 
 

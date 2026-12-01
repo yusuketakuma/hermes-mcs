@@ -6,6 +6,7 @@ import urllib.parse
 from datetime import datetime
 import pytest
 import mcs_adapter
+import mcs_read_api
 import mcs_download
 from ingest_testkit import _message
 import pytest as _pytest
@@ -851,7 +852,7 @@ def test_fetch_memo_summary_truncates_oversize_comment():
     out = _memo_adapter({"is_editable": False, "is_read": True,
                          "read_style": "single_line",
                          "comment": "あ" * 1000}).fetch_memo_summary(1)
-    assert len(out["comment"]) == mcs_adapter.KARTE_SUMMARY_MAX_CHARS
+    assert len(out["comment"]) == mcs_read_api.KARTE_SUMMARY_MAX_CHARS
     assert out["updated_at"] == "" and out["user"] == {"profession": "",
                                                         "name": ""}
 

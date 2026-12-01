@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 import notify_parts
+import notify_part_order
+import notify_attachment_identity
 
 
 class _Rows:
@@ -54,8 +56,10 @@ def test_lineworks_reuses_card_only_for_same_visibility(
     spec = {"op": "update", "parts": new_parts, "source_generation": "synthetic",
             "ui_revision": 1, "delivery": {}}
     card = {"transport": "lineworks", "card_id": 1, "message_id": "synthetic-card"}
-    monkeypatch.setattr(notify_parts, "scope_matches", lambda *_: True)
-    monkeypatch.setattr(notify_parts, "stored_scope", lambda *_: {})
+    for _module in (notify_parts, notify_attachment_identity, notify_part_order):
+        monkeypatch.setattr(_module, "scope_matches", lambda *_: True)
+    for _module in (notify_parts, notify_attachment_identity, notify_part_order):
+        monkeypatch.setattr(_module, "stored_scope", lambda *_: {})
     parts, hold = notify_parts.build_manifest(_DB(previous), card, spec, {"shown": [100]}, False)
     assert hold is None
     assert bool(parts["manifest"][0].get("prior_remote_id")) is reuse
@@ -79,8 +83,10 @@ def test_lineworks_v4_reuse_requires_matching_header(
     previous = {"parts": old_parts, "source_generation": "synthetic", "ui_revision": 1, "delivery": {}}
     spec = {"op": "update", "parts": new_parts, "source_generation": "synthetic", "ui_revision": 1, "delivery": {}}
     card = {"transport": "lineworks", "card_id": 1, "message_id": "synthetic-card"}
-    monkeypatch.setattr(notify_parts, "scope_matches", lambda *_: True)
-    monkeypatch.setattr(notify_parts, "stored_scope", lambda *_: {})
+    for _module in (notify_parts, notify_attachment_identity, notify_part_order):
+        monkeypatch.setattr(_module, "scope_matches", lambda *_: True)
+    for _module in (notify_parts, notify_attachment_identity, notify_part_order):
+        monkeypatch.setattr(_module, "stored_scope", lambda *_: {})
     parts, hold = notify_parts.build_manifest(_DB(previous), card, spec, {"shown": [100]}, False)
     assert hold is None
     assert bool(parts["manifest"][0].get("prior_remote_id")) is reuse
@@ -190,8 +196,10 @@ def test_lineworks_reuse_respects_display_format(monkeypatch, old_marker, new_ma
     spec = {'op': 'update', 'parts': new_parts, 'source_generation': 'synthetic',
             'ui_revision': 1, 'delivery': {}}
     card = {'transport': 'lineworks', 'card_id': 1, 'message_id': 'synthetic-card'}
-    monkeypatch.setattr(notify_parts, 'scope_matches', lambda *_: True)
-    monkeypatch.setattr(notify_parts, 'stored_scope', lambda *_: {})
+    for _module in (notify_parts, notify_attachment_identity, notify_part_order):
+        monkeypatch.setattr(_module, 'scope_matches', lambda *_: True)
+    for _module in (notify_parts, notify_attachment_identity, notify_part_order):
+        monkeypatch.setattr(_module, 'stored_scope', lambda *_: {})
     parts, hold = notify_parts.build_manifest(_DB(previous), card, spec, {'shown': [100]}, False)
     assert hold is None
     assert bool(parts['manifest'][0].get('prior_remote_id')) is reuse

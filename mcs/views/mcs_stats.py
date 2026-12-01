@@ -22,9 +22,8 @@ import json
 import sqlite3
 from datetime import datetime
 
-from mcs_queries import (DAY_S, EXTRACT_FEEDBACK_KIND,
-                         FACT_KINDS_SQL, JST, current_fact_pred,
-                         json_or_null)
+from mcs_queries import DAY_S, JST
+from extraction_predicates import EXTRACT_FEEDBACK_KIND, FACT_KINDS_SQL, current_fact_pred, json_or_null
 import extraction_audit
 import stats_contract
 import clinical_urgency

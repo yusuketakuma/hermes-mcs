@@ -1,5 +1,4 @@
 """Event-level medication detail contracts."""
-import semantic_audit
 import time
 
 import pytest
@@ -8,6 +7,7 @@ import semantic_assessment as assessment
 import semantic_jev as jev
 from semantic_runtime import RuntimeGuardError
 from semantic_testkit import _ledger, _message
+import semantic_audit_rules
 
 
 SCFG = {"model": jev.JEV_MODEL, "match_threshold": 0.7,
@@ -197,7 +197,7 @@ def test_confident_detail_disagreement_blocks_audit_without_rewriting_fact(tmp_p
         assert facts[0]["status"] == "execution_reported"
         assert any(f["code"] == "medication_detail_mismatch"
                    and f["dimension"] == "status" for f in result["findings"])
-        assert semantic_audit.audit_status_for(result["findings"], [], True, False) == "NEEDS_REVIEW"
+        assert semantic_audit_rules.audit_status_for(result["findings"], [], True, False) == "NEEDS_REVIEW"
     finally:
         db.close()
 
