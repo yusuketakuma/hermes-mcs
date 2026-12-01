@@ -9,7 +9,9 @@
     "健康監視（health_watch・health_report）の警報文、OCRの状態、処理の滞留の判定を別モジュールへ分け、評価と報告の組み立てを小さな関数に分けました。出力は変わりません。",
     "収集実行（run_check・collection_stages・job_ops）のスナップショット検証、派生処理、同意・コマンドだけの実行、再ログインと停止時の処理、コマンド取込を別モジュールへ分けました。",
     "シグナル（mcs_signals）の保存・検出・通知文、表示（mcs_view・mcs_stats・patient_context_view）の状態・品質確認・引数・統計・患者表示を別モジュールへ分けました。稼働中の Hermes gateway が古い通知モジュールのまま動いても壊れないよう、mcs_signals から移した名前は1リリースの間そのまま参照できます。",
-    "保存基盤の履歴の保持期間の削除（history_retention）と、独立実行の再起動の調整（restart_coordination）を別モジュールへ分けました。"
+    "保存基盤の履歴の保持期間の削除（history_retention）と、独立実行の再起動の調整（restart_coordination）を別モジュールへ分けました。",
+    "ローカルチャット画面のスクリプト（app.js）を、共通部品・画面本体・パネル・依頼操作・起動の各ファイルに分けました。画面の動作は変わりません。更新後はブラウザで画面を再読み込みしてください。",
+    "解析（semantic）の未保存記録の扱いと、評価の記録・影の比較を別モジュールへ分けました。移した名前は1リリースの間、元のモジュールからも参照できます。"
   ],
   "refs": [
     "mcs/ops/mcs_local_chat.py",
@@ -28,6 +30,10 @@
     "mcs/signals/",
     "mcs/views/",
     "mcs/core/history_retention.py",
-    "mcs_standalone/restart_coordination.py"
+    "mcs_standalone/restart_coordination.py",
+    "mcs/views/local_chat/",
+    "mcs/semantic/semantic_intake_unstored.py",
+    "mcs/semantic/eval/semantic_evaluation_records.py",
+    "mcs/semantic/eval/semantic_evaluation_shadow.py"
   ]
 }
