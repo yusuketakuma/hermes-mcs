@@ -9,6 +9,7 @@ import cloud_cli
 import cloud_policy
 import cloud_usage_accounting
 from ledger import Ledger
+import setup_doctor
 
 
 @pytest.fixture
@@ -73,7 +74,7 @@ def test_doctor_text_distinguishes_dryrun_estimates_and_missing_key_from_usage(l
     monkeypatch.setattr(cloud_cli.mcs_util, "HOME", str(root))
     monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: cfg)
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", (3, 51, 3))
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda _: {
         "python": "3.14.8", "sqlite": "3.51.3", "packages": {}})
     assert mcs_setup.main(["doctor", "--probe", "data"]) == 0
@@ -190,7 +191,7 @@ def test_doctor_text_explains_a_provider_the_facility_review_holds(local, monkey
     monkeypatch.setattr(cloud_cli.mcs_util, "HOME", str(root))
     monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: cfg)
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", (3, 51, 3))
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda _: {
         "python": "3.14.8", "sqlite": "3.51.3", "packages": {}})
     external_transfer.require(root)

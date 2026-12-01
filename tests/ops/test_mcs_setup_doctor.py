@@ -13,6 +13,8 @@ import pytest
 
 import local_llm
 import mcs_setup
+import setup_check_warnings
+import setup_doctor
 from ops_testkit import bounded_python, git_reads_or
 
 
@@ -26,12 +28,12 @@ def local_config(monkeypatch):
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: {
         "python": "3.14.8", "sqlite": "3.51.3",
         "packages": {"discord.py": None, "slack-bolt": None, "slack-sdk": None}})
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 3))
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version", "3.51.3")
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", (3, 51, 3))
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version", "3.51.3")
     monkeypatch.setattr(environment_diagnostics, "env_value",
                         lambda *a, **k: pytest.fail("secret access"))
-    monkeypatch.setattr(mcs_setup, "_queue_warnings",
-                        lambda *a: pytest.fail("DB access"))
+    monkeypatch.setattr(setup_check_warnings, "_queue_warnings",
+                        lambda *a, **k: pytest.fail("DB access"))
 
 
 @pytest.mark.parametrize("marker", ["pending", "authority"])
@@ -183,7 +185,7 @@ def test_service_probe_excludes_arbitrary_diagnostic_text(local_config, monkeypa
     ((3, 44, 5), False), ((3, 44, 6), True), ((3, 45, 9), False),
 ])
 def test_sqlite_wal_fix_controls_doctor_exit(local_config, monkeypatch, capsys, version, safe):
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", version)
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", version)
     assert mcs_setup.main(["doctor", "--json"]) == (0 if safe else 1)
     assert json.loads(capsys.readouterr().out)["checks"]["interpreter"]["status"] \
         == ("healthy" if safe else "blocked")
@@ -467,7 +469,7 @@ def test_check_uses_one_diagnostic_snapshot(monkeypatch, capsys):
     monkeypatch.setattr(service_management, "script_drift", lambda *a, **k: ([], []))
     monkeypatch.setattr(mcs_setup, "validate_config", lambda value: ([], []))
     monkeypatch.setattr(mcs_setup, "check_environment", lambda value: ([], []))
-    monkeypatch.setattr(mcs_setup, "_queue_warnings", lambda value: [])
+    monkeypatch.setattr(setup_check_warnings, "_queue_warnings", lambda value, **_: [])
     assert mcs_setup.cmd_check(None) == 0
     assert len(calls) == 1
     assert "設定確認: 正常" in capsys.readouterr().out

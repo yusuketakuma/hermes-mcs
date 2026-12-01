@@ -9,6 +9,7 @@ import scheduled_jobs
 import json
 import subprocess
 import mcs_setup
+import setup_check_warnings
 import local_llm
 import mcs_util
 
@@ -230,7 +231,7 @@ def _check_only(monkeypatch, runtime=([], []), config=([], [])):
     monkeypatch.setattr(mcs_setup, "check_environment",
                         lambda cfg: ([], []))
     monkeypatch.setattr(service_management, 'script_drift', lambda**_service_kwargs: ([], []))
-    monkeypatch.setattr(mcs_setup, "_queue_warnings", lambda cfg: [])
+    monkeypatch.setattr(setup_check_warnings, "_queue_warnings", lambda cfg, **_: [])
 
 
 # ---- runtime: services interpreter, launchd hermes, recovery, llama ----

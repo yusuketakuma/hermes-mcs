@@ -29,6 +29,7 @@ PRODUCT_ENTRIES = {
     'hermes_plugin/__init__.py',
     'lineworks_adapter/__main__.py',
     'mcs/ops/mcs_setup.py',
+    'mcs/ops/setup/setup_doctor.py',  # `mcs_setup.py doctor` reads the v3 status here
     'mcs/ops/update/update_cli.py',
     'mcs_standalone/__main__.py',
     'mcs_standalone/runtime.py',
@@ -61,7 +62,8 @@ ENTRY_IMPORTS = {
     'adapters/sdc/protocol.py': {'release_auto_transport'},
     'hermes_plugin/__init__.py': {'runtime_entry'},
     'lineworks_adapter/__main__.py': {'runtime_entry'},
-    'mcs/ops/mcs_setup.py': {'release_auto_status', 'runtime_entry'},
+    'mcs/ops/mcs_setup.py': set(),
+    'mcs/ops/setup/setup_doctor.py': {'release_auto_status', 'runtime_entry'},
     'mcs/ops/update/update_cli.py': {'release_auto_consent', 'release_auto_contract',
                               'release_auto_driver', 'release_auto_state',
                               'release_auto_status', 'release_auto_wire_factory',

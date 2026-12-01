@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 
 import mcs_setup
+import sqlite3
 from test_mcs_update import updater as updater
 from ops_testkit import git_reads_or
 from mcs_setup_testkit import _serve_config
@@ -108,7 +109,7 @@ def test_probe_executes_real_stdlib_script_inside_isolated_test_environment():
     facts = runtime_inspection.probe_python(sys.executable)
     assert facts is not None
     assert facts["python"] == ".".join(map(str, sys.version_info[:3]))
-    assert facts["sqlite"] == mcs_setup.sqlite3.sqlite_version
+    assert facts["sqlite"] == sqlite3.sqlite_version
     assert set(facts["packages"]) == {"discord.py", "slack-bolt", "slack-sdk"}
 
 
@@ -144,7 +145,7 @@ def test_doctor_reports_selected_versions_not_parent(
     monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
     monkeypatch.setattr(mcs_setup, "AGENTS_DIR", str(tmp_path / "agents"))
     monkeypatch.setattr(mcs_setup, "HERMES_PY", "/synthetic/hermes-python")
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 3))
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 51, 3))
     calls = []
     def probe(exe):
         calls.append(exe)
@@ -188,7 +189,7 @@ def test_doctor_blocks_unsafe_recovery_without_touching_services(
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
     (tmp_path / "org.mcs.recovery.plist").write_bytes(plistlib.dumps(
         {"ProgramArguments": ["/synthetic/recovery-python", "watchdog.py"]}))
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 3))
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 51, 3))
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe:
                         _facts("3.9.6", "3.51.0") if exe == "/synthetic/recovery-python"
                         else _facts())
@@ -281,7 +282,7 @@ def test_safe_service_runtimes_keep_python_roles_and_rendering(monkeypatch, tmp_
         return _facts("3.14.8", "3.44.6") if exe == recovery else _facts("3.14.8", "3.50.7")
 
     monkeypatch.setattr(runtime_inspection, "probe_python", probe)
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 0))
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 51, 0))
     assert mcs_setup.cmd_services(args) == 0
     assert probes == [selected, recovery]
     assert any(call[:2] == ["launchctl", "bootstrap"] for call in calls)
@@ -317,7 +318,7 @@ def test_updater_precheck_probes_actual_runtimes_not_parent(
         return facts if exe == (selected if role == "selected" else recovery) else _facts()
 
     monkeypatch.setattr(runtime_inspection, "probe_python", probe)
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info", (3, 51, 0))
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 51, 0))
     before = _tree(tmp_path)
     errors = updater.precheck_local(cfg)
     assert bool(errors) is blocked

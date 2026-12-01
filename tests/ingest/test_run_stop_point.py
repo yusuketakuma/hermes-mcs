@@ -10,6 +10,7 @@ import collection_stages
 import health_report
 import health_watch
 import mcs_setup
+import setup_doctor
 import notify_flush
 import run_check
 from ingest_testkit import _ledger
@@ -134,9 +135,9 @@ def test_immediate_notice_shows_stage_cause_and_step_without_raw_detail():
 
 def test_doctor_reports_the_last_stop(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
-    monkeypatch.setattr(mcs_setup.time, "time", lambda: 1000)
+    monkeypatch.setattr(setup_doctor.time, "time", lambda: 1000)
     _health(tmp_path, "failed", {"stage": "derive", "category": "postprocess"})
-    result = mcs_setup._doctor_collection({}, probe=True)
+    result = setup_doctor._doctor_collection({}, probe=True, home=mcs_setup.HOME)
     assert result["stop"] == {"stage": "derive", "category": "postprocess"}
 
 

@@ -12,6 +12,7 @@ import pytest
 
 import extract_llm
 import operational_status as observation
+import setup_doctor
 
 NOW = 20000.0
 
@@ -260,7 +261,7 @@ def test_doctor_includes_stored_operations_without_probes_or_exit_change(
     monkeypatch.setattr(mcs_setup, "_config_problem", lambda: None)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: {
         "python": "3.14.8", "sqlite": "3.51.3", "packages": {}})
-    monkeypatch.setattr(mcs_setup.sqlite3, "sqlite_version_info",
+    monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info",
                         (3, 51, 3) if sqlite_safe else (3, 50, 6))
     monkeypatch.setattr(observation.time, "time", lambda: NOW)
 
