@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import re
 import subprocess
 
 import pytest
@@ -318,12 +319,22 @@ def test_workspace_identifies_itself_and_explains_current_recommendation(capsys)
     assert "MCS訪問薬剤管理" in help_text and "現時点では利用を推奨していません。" in help_text
 
 
+_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js")
+
+
+def test_page_loads_scripts_in_dependency_order():
+    """boot.js starts the page, so every file it calls must load before it."""
+    html = (chat.ASSETS / "index.html").read_text()
+    assert tuple(re.findall(r'<script src="([^"]+)" defer></script>', html)) == _SCRIPT_ORDER
+    assert all(name in {asset for asset, _ in chat.FILES.values()} for name in _SCRIPT_ORDER)
+
+
 def test_browser_dom_contracts():
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
     subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                    *(str(chat.ASSETS / name) for name in ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js"))],
+                    *(str(chat.ASSETS / name) for name in _SCRIPT_ORDER if name != "pharmacy.js")],
                    check=True, capture_output=True, text=True)
 
 
