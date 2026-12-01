@@ -8,7 +8,7 @@ import json
 import pytest
 
 import cloud_policy
-import maintenance
+import history_retention
 import patient_context_quality_receipts as quality_receipts
 import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
@@ -29,11 +29,11 @@ __all__ = ['real_cloud', 'runtime', 'cloud']
 def _retire(ledger, monkeypatch, *, pinned, batch=5000):
     """Run usage retention as if every stored receipt had passed its 62 days."""
     if not pinned:
-        monkeypatch.setattr(maintenance, '_context_scan_cloud_pins',
+        monkeypatch.setattr(history_retention, '_context_scan_cloud_pins',
                             lambda con, rows: (set(), set()), raising=False)
-    monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
+    monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
     newest = ledger.db.execute("SELECT MAX(created_at) FROM artifacts WHERE kind LIKE 'cloud_usage_%'").fetchone()[0]
-    maintenance._prune_cloud_usage(ledger.db, newest + 1)
+    history_retention._prune_cloud_usage(ledger.db, newest + 1)
 
 
 def _cited(ledger, kind):

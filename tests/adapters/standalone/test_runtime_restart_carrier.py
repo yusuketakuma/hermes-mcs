@@ -7,7 +7,7 @@ import os
 import pytest
 
 from adapters.common.worker import await_settled
-from mcs_standalone import runtime
+from mcs_standalone import restart_coordination, runtime
 
 
 class Carrier:
@@ -47,7 +47,7 @@ def world(tmp_path, monkeypatch):
     (tmp_path / 'config.json').write_text(json.dumps(cfg))
     host = runtime.Runtime(tmp_path, cfg)
     monkeypatch.setattr(runtime.subprocess, 'Popen', lambda *_a, **_k: pytest.fail('no real child'))
-    monkeypatch.setattr(runtime, 'RestartCarrier', Carrier)
+    monkeypatch.setattr(restart_coordination, 'RestartCarrier', Carrier)
     return host
 
 

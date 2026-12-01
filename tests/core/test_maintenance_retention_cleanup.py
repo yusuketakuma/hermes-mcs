@@ -17,6 +17,7 @@ import pytest
 import ledger
 import local_backup
 import maintenance
+import history_retention
 from ingest_testkit import _ledger, _message
 
 
@@ -389,7 +390,7 @@ def test_cloud_retention_is_62_days_and_jev_stays_seven(tmp_path):
             rid = db.artifact_add(kind, "{}")
             db.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?", (now - days * 86400, rid))
     db.db.commit()
-    maintenance.prune_history(db.db, now=now)
+    history_retention.prune_history(db.db, now=now)
     assert len(db.artifacts("semantic_usage")) == 1
     for kind in ("cloud_usage_reserve", "cloud_usage_result", "cloud_usage_dryrun",
                  "cloud_compare_v1", "cloud_usage_disposition"):
@@ -422,7 +423,7 @@ def test_prune_keeps_unknown_summary_usage_and_invalid_evidence(tmp_path):
                   ('{"operation":"other","operation":"patient_summary_quality"}', ids["corrupt"]))
     db.db.execute("UPDATE artifacts SET created_at=? WHERE kind='semantic_usage'", (now - 8 * 86400,))
     db.db.commit()
-    maintenance.prune_history(db.db, now=now)
+    history_retention.prune_history(db.db, now=now)
     remaining = {row[0] for row in db.db.execute("SELECT artifact_id FROM artifacts WHERE kind='semantic_usage'")}
     assert remaining == {ids[name] for name in ("unbound", "unknown", "resolved_invalid", "missing_answer", "corrupt")}
     db.close()
@@ -439,7 +440,7 @@ def test_context_scan_generations_and_all_fact_chunks_survive_history_retention(
         db.db.execute('UPDATE artifacts SET created_at=? WHERE artifact_id=?', (now-400*86400, rid))
     db.db.commit()
     before = [tuple(row) for row in db.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
-    maintenance.prune_history(db.db, now=now)
+    history_retention.prune_history(db.db, now=now)
     assert [tuple(row) for row in db.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')] == before
     assert [row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts ORDER BY artifact_id')] == ids
     db.close()
@@ -483,8 +484,8 @@ def test_repair_retention_pins_only_exact_original_receipts_and_preserves_stagin
         _expire_repair_accounting(db, now)
         immutable = [tuple(db.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (linked[key],)).fetchone())
                      for key in ('reserve', 'result', 'disposition', 'header', 'slot')]
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
-        maintenance.prune_history(db.db, now=now)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
+        history_retention.prune_history(db.db, now=now)
         # pruning also leaves its durable cutoff for period budgets
         assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='cloud_usage_pruned_before'").fetchone()[0] == 1
         assert {row[0] for row in db.db.execute(
@@ -538,7 +539,7 @@ def test_broken_repair_binding_holds_only_its_patient_receipts(tmp_path, broken)
                 raw = json.dumps(meta)
             db.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (raw, linked['slot']))
         _expire_repair_accounting(db, now)
-        maintenance.prune_history(db.db, now=now)
+        history_retention.prune_history(db.db, now=now)
         remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
         assert {linked[key] for key in ('reserve', 'result', 'disposition')} <= remaining
         assert {same_patient[key] for key in ('reserve', 'result', 'disposition')} <= remaining
@@ -560,7 +561,7 @@ def test_orphan_or_partial_candidate_keeps_known_receipts_without_pinning_unrela
         else:
             db.db.execute('DELETE FROM artifacts WHERE artifact_id=?', (linked[orphan],))
         _expire_repair_accounting(db, now)
-        maintenance.prune_history(db.db, now=now)
+        history_retention.prune_history(db.db, now=now)
         remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
         assert {linked[key] for key in ('result', 'disposition', 'slot')} <= remaining
         assert not set(unrelated.values()).intersection(remaining)
@@ -577,7 +578,7 @@ def test_unscoped_repair_corruption_stops_deletion_instead_of_inventing_a_patien
         _expire_repair_accounting(db, now)
         before = [tuple(row) for row in db.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
         with pytest.raises(maintenance.MaintenanceError, match='source_repair_retention_scope_invalid'):
-            maintenance._prune_cloud_usage(db.db, now - maintenance.CLOUD_USAGE_KEEP_S)
+            history_retention._prune_cloud_usage(db.db, now - history_retention.CLOUD_USAGE_KEEP_S)
         assert before == [tuple(row) for row in db.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
     finally:
         db.close()
@@ -590,7 +591,7 @@ def test_unlinked_malformed_old_accounting_keeps_ordinary_retention(tmp_path):
         rows = _repair_accounting(db, 1, 'a', header=False, slot=False)
         db.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', ('{"broken":', rows['result']))
         _expire_repair_accounting(db, now)
-        maintenance.prune_history(db.db, now=now)
+        history_retention.prune_history(db.db, now=now)
         assert not db.artifacts('cloud_usage_reserve') and not db.artifacts('cloud_usage_result')
         assert not db.artifacts('cloud_usage_disposition')
     finally:
@@ -605,7 +606,7 @@ def test_exact_repair_receipt_survives_a_corrupt_row_scope(tmp_path, kind):
         linked = _repair_accounting(db, 1, 'a')
         db.db.execute('UPDATE artifacts SET project_id=NULL WHERE artifact_id=?', (linked[kind],))
         _expire_repair_accounting(db, now)
-        maintenance.prune_history(db.db, now=now)
+        history_retention.prune_history(db.db, now=now)
         remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
         assert {linked[key] for key in ('reserve', 'result', 'disposition', 'header', 'slot')} <= remaining
     finally:
@@ -625,7 +626,7 @@ def test_ambiguous_receipt_scope_and_binding_pin_the_exact_batch_row(tmp_path, k
         meta[broken_field] = 'invalid'
         db.db.execute('UPDATE artifacts SET project_id=2,meta=? WHERE artifact_id=?', (json.dumps(meta), linked[kind]))
         _expire_repair_accounting(db, now)
-        maintenance.prune_history(db.db, now=now)
+        history_retention.prune_history(db.db, now=now)
         remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
         assert linked[kind] in remaining
         assert {linked[key] for key in ('reserve', 'result', 'disposition', 'header', 'slot')} <= remaining
@@ -647,8 +648,8 @@ def test_unknown_receipt_scope_and_unparseable_metadata_pin_only_that_batch_row(
                'nonfinite': '{"project_id":1,"unused":1e999}'}[corrupt]
         db.db.execute('UPDATE artifacts SET project_id=2,meta=? WHERE artifact_id=?', (raw, linked[kind]))
         _expire_repair_accounting(db, now)
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
-        maintenance.prune_history(db.db, now=now)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
+        history_retention.prune_history(db.db, now=now)
         remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
         assert {linked[key] for key in ('reserve', 'result', 'disposition', 'header', 'slot')} <= remaining
         assert not set(unrelated.values()).intersection(remaining)
@@ -668,7 +669,7 @@ def test_global_uuid_conflicts_remain_rejection_evidence_after_retention(tmp_pat
     try:
         now = datetime(2026, 10, 26, 12, tzinfo=cloud_policy.JST).timestamp()
         monkeypatch.setattr(cloud_policy.time, 'time', lambda: now)
-        monkeypatch.setattr(maintenance, 'RETENTION_BATCH', batch)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
         cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1, 2]}}
         repair_key, unit_key = 'e' * 64, 'a' * 64
         owned = {}
@@ -713,7 +714,7 @@ def test_global_uuid_conflicts_remain_rejection_evidence_after_retention(tmp_pat
             "('cloud_usage_reserve','cloud_usage_result') ORDER BY artifact_id")]
         with pytest.raises(ValueError, match='cloud_receipt_invalid'):
             cloud_policy.reservation_evidence(db.db, owned['reserve'])
-        maintenance.prune_history(db.db, now=now)
+        history_retention.prune_history(db.db, now=now)
         assert db.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (conflict_id,)).fetchone()
         assert original == [tuple(row) for row in db.db.execute("SELECT * FROM artifacts WHERE project_id=1 AND kind IN "
             "('cloud_usage_reserve','cloud_usage_result') ORDER BY artifact_id")]

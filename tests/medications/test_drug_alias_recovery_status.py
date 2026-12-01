@@ -224,11 +224,11 @@ def test_recovery_receipt_and_retirement_share_commit(corpus, committed):
 
 
 def test_retirement_survives_restart_and_normal_pruning(corpus):
-    import maintenance
+    import history_retention
     store, cfg, config = corpus
     req = _uncertain(store, cfg, False)
     assert mcs_requests.apply_command(store, rollback(req['command_id']))['outcome'] == 'applied'
-    maintenance.prune_history(store.db)
+    history_retention.prune_history(store.db)
     store.db.commit()
     db_path = config.parent / 'data' / 'ledger.db'
     reopened = ledger.Ledger(str(db_path))

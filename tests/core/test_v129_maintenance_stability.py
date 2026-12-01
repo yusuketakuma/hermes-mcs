@@ -7,6 +7,7 @@ import time
 import ledger
 import local_backup
 import maintenance
+import history_retention
 
 
 def test_rotate_log_never_follows_a_symlinked_live_log(tmp_path, monkeypatch):
@@ -90,7 +91,7 @@ def test_signature_moves_on_in_place_request_and_patient_edits(tmp_path):
     db.close()
 
 
-OLD = time.time() - maintenance.RETENTION_S - 86400
+OLD = time.time() - history_retention.RETENTION_S - 86400
 
 
 def _card(con, card_id):
@@ -141,7 +142,7 @@ def test_retention_drops_only_unsent_superseded_renders_and_free_manifests(tmp_p
     con.execute("INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,"
                 "command_id,created_at) VALUES(1,3,'nurse-1','cmd-1',?)", (OLD,))
     con.commit()
-    out = maintenance.prune_history(con)
+    out = history_retention.prune_history(con)
     assert out["unsent_renders"] == 1
     renders = {r[0] for r in con.execute("SELECT delivery_id FROM notification_renders")}
     assert renders == {"file", "sent", "fresh", "effect", "bound", "latest"}

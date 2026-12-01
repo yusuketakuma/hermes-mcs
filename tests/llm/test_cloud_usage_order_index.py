@@ -9,6 +9,7 @@ import pytest
 import cloud_policy as c
 import ledger_schema
 import maintenance
+import history_retention
 from ledger import Ledger
 from test_cloud_policy import _reserve, _result, now
 
@@ -226,12 +227,12 @@ def test_no_build_without_a_finite_deadline_with_enough_time(tmp_path, monkeypat
         # the daily pass itself starts (30 s left) but nothing is left for the build afterwards
         clock = [1000.0]
         monkeypatch.setattr(maintenance, "monotonic", lambda: clock[0])
-        real_prune = maintenance.prune_history
+        real_prune = history_retention.prune_history
 
         def slow(*args, **kwargs):
             clock[0] += 20
             return real_prune(*args, **kwargs)
-        monkeypatch.setattr(maintenance, "prune_history", slow)
+        monkeypatch.setattr(history_retention, "prune_history", slow)
         out = maintenance.db_maintenance(path, deadline=1000.0 + maintenance.DB_MAINT_MIN_S + 1)
     else:
         out = maintenance.db_maintenance(path)
@@ -262,7 +263,7 @@ def test_a_failed_daily_pass_never_builds(tmp_path, monkeypatch):
 
     def broken(*args, **kwargs):
         raise maintenance.MaintenanceError("source_repair_retention_scope_invalid")
-    monkeypatch.setattr(maintenance, "prune_history", broken)
+    monkeypatch.setattr(history_retention, "prune_history", broken)
     with pytest.raises(maintenance.MaintenanceError):
         maintenance.db_maintenance(path, deadline=time.monotonic() + 300)
     assert calls == [] and _index(path) == "absent"
