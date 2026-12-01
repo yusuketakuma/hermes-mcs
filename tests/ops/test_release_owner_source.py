@@ -137,6 +137,18 @@ def test_development_writer_outputs_only_review_material_and_check_rejects_tampe
     assert capsys.readouterr().out.strip() == 'RELEASE_PROVIDER_SOURCE_HOLD'
 
 
+def test_cli_can_write_and_check_an_explicit_repository_root(repository, capsys):
+    assert source.main(['--write', '--repo', str(repository)]) == 0
+    saved = source.validate_manifest((repository / source.MANIFEST_PATH).read_bytes())
+    assert capsys.readouterr().out.strip() == source.digest(saved)
+    assert source.main(['--check', '--repo', str(repository)]) == 0
+    capsys.readouterr()
+    target = repository / source.REQUIRED[0]
+    target.write_bytes(target.read_bytes() + b'\n# synthetic changed source\n')
+    assert source.main(['--check', '--repo', str(repository)]) == 2
+    assert capsys.readouterr().out.strip() == 'RELEASE_PROVIDER_SOURCE_HOLD'
+
+
 def test_native_launcher_without_a_suffix_is_part_of_the_source_closure(repository):
     value = manifest(repository)
     assert 'scripts/mcs' in [row['path'] for row in value['files']]

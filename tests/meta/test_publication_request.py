@@ -143,3 +143,21 @@ def test_identify_does_not_gate_or_bind_tag_to_unreliable_workflow_run_head_bran
     resolve = identify.split("      - name: resolve build request (PUB10)\n", 1)[1]
     assert "TAG:" not in resolve.split("        run: |\n", 1)[0]
     assert "--hint hint/publication-request.json" in resolve
+
+
+def test_package_verifies_candidate_source_manifest_before_bundle_with_publisher_helper():
+    workflow = (ROOT / ".github/workflows/release-publish.yml").read_text()
+    package = workflow.split("  package:\n", 1)[1].split("\n  authorize-publish:", 1)[0]
+    verify = "      - name: verify candidate source manifest (PUB20)\n"
+    bundle = "      - name: create complete git bundle (PUB20)\n"
+    assert verify in package and bundle in package
+    assert package.index(verify) < package.index(bundle)
+    step = package.split(verify, 1)[1].split(bundle, 1)[0]
+    assert "cd \"$RUNNER_TEMP\"" in step
+    assert "os.environ[\"BUILD_REQUEST\"]" in step
+    assert "git rev-parse HEAD" in step
+    assert "[ \"$ACTUAL\" != \"$EXPECTED\" ]" in step
+    assert "exit 1" in step
+    assert "publisher-src/mcs/ops/release_owner_source.py" in step
+    assert "--check --repo \"$GITHUB_WORKSPACE\"" in step
+    assert "publisher-src/mcs/ops/release_owner_source.py \\\n            --check" in step
