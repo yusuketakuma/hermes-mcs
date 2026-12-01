@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "タグCI成功後のRelease自動公開が始まらない問題を修正",
+  "summary": "厳密なvX.Y.ZタグのCIが成功しても、workflow_runのhead_branchがタグ名として使えずrelease-publishが開始されない問題を修正しました。公開対象のタグはtag CIが出力したhintから読み、build_requestがGitHub API・tag peel・正式受入票と照合します。",
+  "upgrade": "追加操作は不要です。次回の厳密なvX.Y.ZタグCI成功時に、release-publishのidentify以降が起動します。",
+  "details": [
+    "hintは従来どおり未信頼データとして扱い、tag peel・upstream run・受入票との完全一致で検証します。",
+    "ci workflowがtag pushだけを対象にする構成は変更しません。"
+  ],
+  "refs": [".github/workflows/release-publish.yml"]
+}
