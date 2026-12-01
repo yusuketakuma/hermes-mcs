@@ -46,7 +46,8 @@ def _negative_resolution(db, render, part, command_id):
         "json_extract(receipt_json,'$.kind') IN ('ops.card_part_resolve','notify.auto_part_resolve') AND "
         "(json_extract(receipt_json,'$.delivery_id')=? AND json_extract(receipt_json,'$.part_id')=? "
         "OR EXISTS(SELECT 1 FROM json_each(receipt_json,'$.plans') j WHERE "
-        "json_extract(j.value,'$.delivery_id')=? AND json_extract(j.value,'$.part_id')=?)) ELSE 0 END "
+        "CASE WHEN j.type='object' THEN json_extract(j.value,'$.delivery_id')=? "
+        "AND json_extract(j.value,'$.part_id')=? ELSE 0 END)) ELSE 0 END "
         "LIMIT 33", ((command_id,) if command_id is not None else ())
         + (render['delivery_id'], part['part_id']) * 2).fetchall()
     if len(rows) > 32:

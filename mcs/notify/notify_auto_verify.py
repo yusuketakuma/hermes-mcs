@@ -84,6 +84,9 @@ def run(ledger, cfg, now=None, *, limit=CARD_LIMIT) -> dict:
         if evidence[1]:
             counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
             return counts
+        # A held render the journal contradicts is left to a human and must not use a slot.
+        probes = _probe_candidates(db, limit, scope, lambda delivery_id: recovery.identity_journal_error(
+            ledger, delivery_id, journal_evidence=evidence))
         for plan in parts:
             outcome = _auto_part(db, ledger, cfg, now, plan, evidence, specs)
             if outcome:
@@ -226,7 +229,7 @@ def part_resolution_witness(saved, row):
 
 # --- (b) attachment identity holds ----------------------------------------
 
-def _probe_candidates(db, limit, scope) -> list:
+def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: False) -> list:
     """(delivery_id, identity plans) for held latest updates of open cards whose every file has one remote."""
     rows = db.execute(
         "SELECT DISTINCT r.delivery_id,r.card_id FROM notification_renders r "
@@ -244,7 +247,7 @@ def _probe_candidates(db, limit, scope) -> list:
                 or not _card_open(db, row["card_id"], scope) or recovery.identity_confirm_blocked(db, card)):
             continue
         plans = _probe_plans(db, row["delivery_id"])
-        if plans and not _tried(db, PROBE_KIND, row["card_id"], _probe_targets(plans)):
+        if plans and not journal_blocked(row["delivery_id"]) and not _tried(db, PROBE_KIND, row["card_id"], _probe_targets(plans)):
             found.append((row["delivery_id"], plans))
     return found
 

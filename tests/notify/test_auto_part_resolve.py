@@ -143,3 +143,19 @@ def test_cards_of_a_previous_destination_never_take_a_slot_or_a_receipt(led, mon
     before = recovery_state(led)
     assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
     assert recovery_state(led) == before and not _auto_receipts(led)
+
+
+def test_malformed_plans_element_cannot_abort_the_receipt_lookup(led, monkeypatch):
+    import notify_tracking_ack
+    from notify_scope import render_row
+    from slack_testkit import SLACK
+    req, *_ = preflight_recovery(led, monkeypatch)
+    assert notify_auto_verify.run(led, SLACK, NOW + 2)["part_resolved"] == 1
+    render = render_row(led.db, req["delivery_id"])
+    part = led.db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
+                          (req["delivery_id"], req["part_id"])).fetchone()
+    with led.db:
+        led.db.execute("INSERT INTO command_receipts(command_id,payload_hash,outcome,receipt_json,processed_at) "
+                       "VALUES('x','h','applied',?,1)",
+                       ('{"kind":"ops.card_part_resolve","plans":[1,"a",null]}',))
+    assert notify_tracking_ack._negative_resolution(led.db, render, part, None) is not None

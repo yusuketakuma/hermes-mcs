@@ -57,13 +57,13 @@ def test_worker_mismatch_writes_nothing_and_the_probe_is_never_repeated(led, upl
     remote = _part(led, prior["delivery_id"], part["part_id"])["remote_id"]
     world.client._files[remote] = {**world.client._files[remote], "sha256": "0" * 64}
     assert notify_auto_verify.run(led, SLACK, NOW + 2)["probe_sealed"] == 1
-    updates = [kw for kind, kw in world.client.calls if kind == "update"]
+    calls_before = len(world.client.calls)
     uploads = len(world.client.upload_calls)
     asyncio.run(_granted_card(world.worker, led, world.root))
     row = _part(led, latest["delivery_id"], held["part_id"])
     assert row["state"] == "unknown" and row["error_code"] == "edit_file_unverified"
-    assert not any(kw.get("file_ids") for kind, kw in world.client.calls
-                   if kind == "update" and kw not in updates)
+    assert not any(kw.get("file_ids") for kind, kw in world.client.calls[calls_before:]
+                   if kind == "update")
     assert len(world.client.upload_calls) == uploads
     with led.db:
         notify_cards.issue_render(led.db, 1, SLACK, NOW + 3, [], force=True)

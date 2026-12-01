@@ -379,7 +379,7 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 
 ## 過去の未配送部品の運用追跡を終了する
 
-Slackの過去の未配送部品は、同じ配送先で後続のカードが配送済みであることを確認して、運用上の追跡を終了できます。対象は長文拒否で確定した `not_sent` の本文部品と、元の人承認記録または自動確定（`notify.auto_part_resolve`）のreceiptで `not_sent` を証明できる添付部品・ファイルグループです。添付の計画に含まれる `resolution_command_id` は元の承認記録を指すため、変更せずに渡します。現行部品、送信結果不明、処理中、保留、復元保留中は対象になりません。過去の内容は未回収のままです。
+Slackの過去の未配送部品は、同じ配送先で後続のカードが配送済みであることを確認して、運用上の追跡を終了できます。対象は長文拒否で確定した `not_sent` の本文部品と、元の人承認記録または自動確定（`notify.auto_part_resolve`）のreceiptで `not_sent` を証明できる添付部品、または元の人承認記録で `not_sent` を証明できるファイルグループです（自動確定の対象は添付部品だけで、ファイルグループにはそのグループ自身の人承認記録が必要です）。添付の計画に含まれる `resolution_command_id` は元の承認記録を指すため、変更せずに渡します。現行部品、送信結果不明、処理中、保留、復元保留中は対象になりません。過去の内容は未回収のままです。
 
 監視処理は、`auto_recovery.enabled` が無効でない環境で、元の人承認記録または自動確定のreceiptを持つ添付部品・ファイルグループだけを10分間隔・1回最大20件で確認し、全対象の証拠を適用直前に再照合できた場合だけ自動で運用追跡を終了します。内部receiptは `actor=system:auto-recovery`・`human_confirmed=false` で人承認と区別されます。自動確定（`notify.auto_part_resolve`のreceipt）で未送信になった添付部品も、同じ証拠として再照合できれば対象です。証拠を再照合できない部品、更新・復元で保留中の部品、結果不明の部品、本文部品は自動で閉じません。自動receiptは512件の上限で安全停止します。監視集計の読取上限は手動分との合計で4096件ですが、自動処理はそのうち512件を超えて使いません。
 
@@ -407,10 +407,10 @@ Slackの過去の未配送部品は、同じ配送先で後続のカードが配
 | Slackの添付説明の部品が`unknown`（`edit_target_unverified`・`edit_history_unverified`） | 「Slackの添付説明だけが更新できない場合」の`local_preflight_rejected`と同じ照合が通ること。journalに開始・送信前拒否・受領の3行がそろい、送達の記録（remote_id）がなく、編集先が受領記録から1つに決まる。拒否の理由はworkerが書込み前に編集先を確認できなかったことで、Slackが対象メッセージ不在を返した場合も含みます（どちらも内容は書き込まれていません） | `not_sent`に確定し、現在の内容から計画を作り直します（同じカードの関連部品もまとめます） |
 | Slackの更新が`attachment_upload_identity_unverified`で保留 | 保留中のすべての添付で、記録上の配送先（ファイルIDと配送時の名前）が1つに絞れること。`attachment_identity_plan`が作れる条件と同じ | その既存ファイルの再利用（`edit_only`）として計画を封緘し直して送ります。workerは書き込む前に、ファイルグループではfiles.infoでBot自身のファイルか・名前・容量を（Slackがhashを返す場合はhashも）、説明の編集ではスレッド内のBot自身の投稿を確かめます。一致すれば配送済みになり、以後の更新は保留されません。一致しなければ書き込まずに`unknown`で止まります |
 
-同じ対象への自動処理は1回だけです。送信前拒否は「部品・編集先」、添付の同一性は「添付・hash・ファイルID」の組ごとに、作り直した配送でまた失敗しても2回目は行いません。記録上の配送先が1つに絞れない保留など、候補にならないものは何も記録せず、これまでどおり人の承認待ちです。journalが部品の未送信を証明できなかったものなど、記録した照合不成立と2回目の失敗も、これまでどおり`card_part_resolve`・`attachment_identity_confirm`の人の承認で解きます。
+同じ対象への自動処理は1回だけです。送信前拒否は「部品・編集先」、添付の同一性は「添付・hash・ファイルID」の組ごとに、作り直した配送でまた失敗しても2回目は行いません。記録上の配送先が1つに絞れない保留など、候補にならないものは何も記録せず、これまでどおり人の承認待ちです。添付の保留でjournalに開始行など矛盾する記録があるものは、受領記録を残さず人の確認に回します（候補の枠にも数えません）。journalが部品の未送信を証明できなかったものなど、記録した照合不成立と2回目の失敗も、これまでどおり`card_part_resolve`・`attachment_identity_confirm`の人の承認で解きます。
 
 自動処理は`command_receipts`に記録を残します。送信前拒否は`kind=notify.auto_part_resolve`、添付の同一性は`kind=notify.attachment_identity_probe`で、`actor=system:auto-recovery`・`human_confirmed=false`により人の承認と区別できます。照合が通らなかった場合も`outcome=rejected`と理由を残します。自動で未送信に確定した部品は、人の承認で確定した部品と同じく、後続カードの配送を確認できれば運用追跡の終了（`card_part_tracking_ack`）の対象になります。設定中の通知先（チャンネル）と異なる旧通知先のカードは対象にしません。自動の封緘は添付の同一性を証明する記録ではなく、workerがSlackの実物と照合して配送できた受領だけが、以後の再利用の根拠になります。
 
-workerの照合が一致しなかった添付は、書き込まれないまま`unknown`（`edit_file_unverified`）で止まり、後続の更新を待たせます。この場合は配送先で、記録上のファイルIDのファイルが今の添付と同じものか（名前・容量・内容）を人が確認し、確認できた場合に限り既存の`card_part_resolve`で`mark_delivered`（`remote_id`は記録上のファイルID）として解いてください。確認できないものは`unknown`のまま調査します。journalに開始行があるため`no_journal_started`では解けません。添付説明の編集で対象を確認できなかった場合は、理由コードが`edit_target_unverified`になり、前記の自動確定の対象です。
+workerの照合が一致しなかった添付は、書き込まれないまま`unknown`（`edit_file_unverified`）で止まり、後続の更新を待たせます。この場合は配送先で、記録上のファイルIDのファイルが今の添付と同じものか（名前・容量・内容）を人が確認し、確認できた場合に限り既存の`card_part_resolve`で`mark_delivered`（`remote_id`は記録上のファイルID）として解いてください。確認できないものは`unknown`のまま調査します。journalに開始行があるため`no_journal_started`では解けません。添付説明の編集で対象を確認できなかった場合（`edit_target_unverified`）やスレッド履歴を取得できなかった場合（`edit_history_unverified`）は、前記の自動確定の対象です。
 
 workerとspecの形式は変わらないため、Hermesのgateway再起動は不要です。Discord・LINE WORKSと、`worker_crash`・`part_owner_ambiguous`などの理由の部品は対象外です。
