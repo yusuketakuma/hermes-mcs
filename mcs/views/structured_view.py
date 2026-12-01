@@ -728,6 +728,9 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
                   if line not in free_text and line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
         frame = post_summary.build_post_summary(db, mid, legacy_lines=lines)
+        unsupported = unsupported or any(
+            group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
+            for group in frame.groups)
         grouped_lines = post_summary.render_post_summary(frame, max_chars=1000)
         if not unsupported and grouped_lines != lines:
             if any(line.startswith('薬剤:') for line in grouped_lines):

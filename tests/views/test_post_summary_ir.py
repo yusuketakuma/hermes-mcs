@@ -331,3 +331,48 @@ def test_event_record_keeps_validated_span_and_media_ref_is_not_dropped():
     record = next(row for row in rows if row.kind == 'event_record')
     assert (record.evidence_refs[0].start, record.evidence_refs[0].end) == (3, 6)
     assert any(row.fields.get('event') == 'media_ref' for row in rows)
+
+
+def test_grouped_ir_preserves_rule_request_kind_and_patient_scope():
+    frame = post_summary.post_summary_from_documents(
+        {'requests': [{'kind': 'confirm', 'ctx': '残薬を確認'}],
+         'symptoms': ['家族の発熱', '本人の咳'],
+         'med_periods': [{'start': '昨日', 'end': '今日', 'raw': '家族の薬は昨日から今日まで'}]},
+        {'vitals': {'bt': 37.1}},
+        body='残薬を確認。家族の発熱。本人の咳。家族の薬は昨日から今日まで。体温は37.1℃。')
+    text = '\n'.join(post_summary.render_post_summary(frame))
+    assert '依頼・指示: 確認:残薬を確認' in text
+    assert '本人の咳' in text
+    assert '家族の発熱' not in text
+    assert '服薬期間' not in text
+
+
+def test_summary_block_caller_enables_grouped_ir(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','体温は37.1℃')")
+        store.artifact_add('extract_llm', json.dumps({'vitals': {'bt': 37.1}}), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        block = notify_render._summary_block(store.db, 1, cfg={})
+        assert 'バイタル・測定: 体温 37.1℃' in block['text']
+    finally:
+        store.close()
+
+
+def test_grouped_summary_falls_back_when_only_unconfirmed_request_candidates(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','看護師へ連絡かもしれない。体温は37.1℃')")
+        content = {'requests': [{'to': '看護師', 'action': '連絡', 'unverified': True}],
+                   'vitals': {'bt': 37.1}}
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        legacy = structured_view.structured_lines(store.db, 1, plain=True, request_first=True)
+        grouped = structured_view.structured_lines(store.db, 1, plain=True, request_first=True, grouped=True)
+        assert grouped == legacy
+    finally:
+        store.close()

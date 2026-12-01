@@ -12,8 +12,8 @@ from patient_context import DETAIL_LABELS
 from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
 from mcs_util import locate_quote_span
 from structured_view import (
-    RX_LABEL as _RX_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL, _ROUTE_JP as _ROUTE_LABEL,
-    _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL)
+    RX_LABEL as _RX_LABEL, REQ_LABEL as _REQ_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL,
+    _ROUTE_JP as _ROUTE_LABEL, _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL)
 
 
 DISPLAY_GROUPS = (
@@ -244,7 +244,8 @@ def _symptom_rows(llm, v1, body):
     rows = []
     if not _items(llm, 'symptoms'):
         for index, text in enumerate(_items(v1, 'symptoms')):
-            if isinstance(text, str) and text:
+            if isinstance(text, str) and text \
+                    and item_scope({}, (body, None, 'patient'), text) == 'patient':
                 rows.append(_row(1000 + index, 'symptom_condition_pain', 'symptom', {'text': text},
                                  body, (text,), state=_state('mentioned'), priority=45))
     for index, item in enumerate(_items(llm, 'symptoms')):
@@ -404,7 +405,8 @@ def _patient_context_rows(llm, body):
 def _plan_rows(v1, body):
     rows = []
     for index, item in enumerate(_items(v1, 'med_periods')):
-        if not isinstance(item, dict) or not item.get('raw'):
+        if not isinstance(item, dict) or not item.get('raw') \
+                or item_scope(item, (body, None, 'patient'), item['raw']) != 'patient':
             continue
         rows.append(_row(index, 'medication_adherence_adverse_effect', 'medication_period',
                          {'start': item.get('start'), 'end': item.get('end'), 'text': item['raw']},
@@ -491,10 +493,12 @@ def build_post_summary(db, mid, *, legacy_lines=()):
 
 def _field_text(row):
     fields = row.fields
-    if row.domain == 'request_instruction_progress' and row.kind in ('request', 'question', 'self_plan'):
+    if row.domain == 'request_instruction_progress' and row.kind in ('request', 'question', 'self_plan', *_REQ_LABEL):
         to = fields.get('to')
         target = '' if to in (None, '', '不明', 'unknown', '-') else f'{to}へ'
         prefix = {'self_plan': '予定:', 'question': '確認依頼:'}.get(row.kind, '')
+        if not prefix and row.kind in _REQ_LABEL and row.kind != 'request':
+            prefix = _REQ_LABEL[row.kind] + ':'
         sender = fields.get('from')
         if sender not in (None, '', '不明', 'unknown', '-'):
             prefix += f'{sender}→'
