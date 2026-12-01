@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "Slack通知の保留を記録とSlackの照合で自動解消",
+  "summary": "Slackカードの更新を止める2種類の保留を、記録とSlack上の実物の照合を通ったものだけ人の承認なしで解きます。送信前拒否で結果不明の添付説明は未送信に確定して更新し直し、添付の同一性が未確認の更新は既存ファイルの再利用として送ります。同じ対象に1回だけで、照合できないものは従来の人の承認のままです。",
+  "upgrade": "追加操作は不要です。通知の書込み処理の更新だけで有効になり、Hermesのgateway再起動は不要です。auto_recovery.enabled=false の環境ではこの自動解消も止まります。人の承認コマンド（card_part_resolve・attachment_identity_confirm）は従来どおり使えます。",
+  "details": [
+    "対象はSlackだけです。添付説明の送信前拒否（edit_target_unverified・edit_history_unverified）の結果不明部品と、attachment_upload_identity_unverified で保留された更新です。Discord・LINE WORKSや、worker_crash などの理由の部品は対象外です。 設定中の通知先と異なる旧通知先のカードは対象にしません。添付の保留でjournalに対象の配送の delivered・unknown の記録などの矛盾があるものは受領記録を残さず人の確認に回します。journalは保留候補がある回だけ読むため、held_back=1 が出ないことはjournalが正常だった証拠ではありません。journalの読取りは人の確認と同じ上限（5秒・32MiB・10万行）です。 journalを読めない・上限超過・壊れた行がある回（照合に必要な行がそろわないだけの場合は照合不成立として記録します）は定期処理の結果に notify_auto_verify.held_back=1 が出ます。",
+    "自動処理は人の承認コマンドと同じ照合・確定・再封緘の処理を通ります。復元保留中・journalを読めない・壊れた行がある・送信中の試行がある・取消済みのカードは、記録を残さず次回に回します。--no-notify の実行では行いません。1回の処理で種類ごとに最大5枚のカードを扱います。",
+    "自動処理は command_receipts に kind=notify.auto_part_resolve または notify.attachment_identity_probe、actor=system:auto-recovery、human_confirmed=false の記録を残し、照合が通らなかった場合も理由を残します。同じ対象への2回目は行いません。",
+    "自動の封緘は添付の同一性の証明として扱わず、workerがSlack上の実物と照合して配送できた受領だけを以後の再利用の根拠にします。照合が一致しなければworkerは書き込まずに結果不明で止まります。 一致しなかった添付は結果不明（edit_file_unverified）で止まるため、配送先で記録上のファイルが今の添付と同じことを人が確認できた場合だけ card_part_resolve の mark_delivered で解きます。",
+    "自動で未送信にした添付部品は、人の承認で確定した部品と同じく、後続カードの配送を確認できれば運用追跡の終了（自動を含む）の対象になります。"
+  ],
+  "refs": [
+    "mcs/notify/notify_tracking_ack.py",
+    "mcs/notify/notify_auto_verify.py",
+    "mcs/notify/notify_recovery.py",
+    "mcs/ingest/run_check.py",
+    "docs/guides/NOTIFICATION_RECOVERY.md"
+  ]
+}
