@@ -7,6 +7,7 @@ import pytest
 
 import cloud_inference
 import cloud_policy as policy
+import cloud_usage_record
 import mcs_util
 import semantic_extraction as extraction
 import semantic_facts as facts
@@ -50,7 +51,7 @@ def dataset(tmp_path, now):
                     reservation = policy.usage_reserver(
                         ledger, _cfg(daily_request_budget=1000), route="semantic_backlog",
                         project_id=pid, message_id=mid, unit_key=unit)(_body(unit), 2)
-                policy.record_result(ledger, reservation, _result(reservation))
+                cloud_usage_record.record_result(ledger, reservation, _result(reservation))
                 rid = reservation["reservation_id"]
                 reserves.append(dict(ledger.db.execute(
                     "SELECT * FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",

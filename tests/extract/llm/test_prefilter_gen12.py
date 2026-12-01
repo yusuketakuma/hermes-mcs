@@ -12,6 +12,8 @@ import anthropic_client
 import clinical_allergies
 import cloud_inference
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_record
 import extract_llm as worker
 import extract_llm_context
 import extract_llm_errors
@@ -95,7 +97,7 @@ def _paid(ledger, state="reserved"):
     reservation = cloud_policy.usage_reserver(ledger, cfg, route="reextract", project_id=1,
         message_id=1, unit_key="1")(body, 2)
     if state in ("unknown", "settled"):
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             "model": reservation["model"], "request_fp": reservation["request_fp"],
             "usage": {"input_tokens": 10, "output_tokens": 2} if state == "settled" else None,
             "http_class": "http_200" if state == "settled" else "transport",
@@ -103,7 +105,7 @@ def _paid(ledger, state="reserved"):
     if state == "malformed":
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta='{' WHERE kind='cloud_usage_reserve'")
-    assert cloud_policy.owns_request(ledger.db, route="reextract", project_id=1, message_id=1)
+    assert cloud_request_guard.owns_request(ledger.db, route="reextract", project_id=1, message_id=1)
 
 
 @pytest.mark.parametrize("body", ["こんにちは。", "ありがとうございます。"])

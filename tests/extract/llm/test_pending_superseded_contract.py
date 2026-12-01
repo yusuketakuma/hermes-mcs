@@ -11,6 +11,8 @@ import anthropic_client
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
 from clinical_chunking import plan_chunks
 import extract_llm as worker
 import extract_llm_context
@@ -212,7 +214,7 @@ def test_multi_piece_superseded_body_stays_held(routed):
 def _real_reserve(ledger, cfg, monkeypatch, prompt="完全合成の予約確認。"):
     _use_real_cloud_accounting(monkeypatch)
     cfg["cloud_llm"]["provider"] = "anthropic"
-    selection, errors = cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         cfg, route="reextract", purpose="backlog", root=worker.HOME)
     assert not errors and selection is not None
     reserve = cloud_policy.usage_reserver(
@@ -268,7 +270,7 @@ def test_owned_paid_history_still_migrates_to_local_final(routed, monkeypatch):
     _real_reserve(ledger, cfg, monkeypatch, prompt="完全合成の旧cloud要求。")
     before = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context",
                                      "cloud_usage_reserve", "cloud_usage_result"))
-    assert cloud_policy.owns_request(ledger.db, route="reextract",
+    assert cloud_request_guard.owns_request(ledger.db, route="reextract",
                                      project_id=1, message_id=1)
     prompts = []
 
@@ -282,7 +284,7 @@ def test_owned_paid_history_still_migrates_to_local_final(routed, monkeypatch):
     assert calls == [] and reserved == [] and results == []
     # the old paid unit is preserved exactly: ownership, reservation rows,
     # and every pre-existing checkpoint/frame row are byte-for-byte unchanged
-    assert cloud_policy.owns_request(ledger.db, route="reextract",
+    assert cloud_request_guard.owns_request(ledger.db, route="reextract",
                                      project_id=1, message_id=1)
     after = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context",
                                     "cloud_usage_reserve", "cloud_usage_result"))

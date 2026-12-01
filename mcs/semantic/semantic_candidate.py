@@ -91,6 +91,13 @@ _MODULES += (
     'rollup_source_pages',
     'rollup_vitals',
     'rollup_request_replies',
+    'cloud_profile_contract',
+    'cloud_request_guard',
+    'cloud_usage_record',
+    'cloud_usage_tally',
+    'cloud_backlog_codes',
+    'cloud_backlog_pool',
+    'cloud_backlog_locks',
 )
 
 # Runtime paths and callable registries are bound by loaded source, not runtime values.

@@ -8,6 +8,7 @@ import pytest
 
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 import extract_llm as worker
 import extract_llm_engine
 import extract_llm_pass_guards
@@ -27,7 +28,7 @@ def _paid(ledger, monkeypatch, mid=1, *, result=True):
     (test_legacy_negation_paid_proof's seed), then the legacy shape: no input binding, no
     stored answer."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    selection, errors = cloud_policy.resolve_profile(_PAID_CFG, route='reextract', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(_PAID_CFG, route='reextract', purpose='backlog')
     assert not errors
     client = worker.openai_client.OpenAIClient('synthetic', model=selection['model'], effort=selection['effort'])
     request = client.body(f'完全合成の旧要求{mid}-{uuid.uuid4()}', selection['max_tokens'], None)

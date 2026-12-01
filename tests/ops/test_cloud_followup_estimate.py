@@ -12,6 +12,7 @@ import pytest
 
 import cloud_cli as cli
 import cloud_policy
+import cloud_profile_contract
 import extract_llm as worker
 from extract_testkit import _message
 from test_cloud_after_local import local_then_cloud, routed, _local_pass, _cloud_pass
@@ -117,7 +118,7 @@ def test_estimate_skips_attested_attention_without_promoting_quality(local_then_
     assert _cloud_pass(ledger)['done'] == 0 and not cloud_calls
     with legacy_cloud_routes():
         assert _cloud_pass(ledger)['done'] == 1
-        selection, errors = cloud_policy.resolve_profile(cfg, route='reextract', purpose='backlog')
+        selection, errors = cloud_profile_contract.resolve_profile(cfg, route='reextract', purpose='backlog')
         assert not errors
         contract = worker.cloud_inference.cloud_provider_contract(selection=selection)
         source = ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone()

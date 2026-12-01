@@ -6,6 +6,8 @@ import sqlite3
 import pytest
 
 import cloud_backlog
+import cloud_backlog_codes
+import cloud_backlog_pool
 import cloud_inference
 import cloud_policy
 import extract_llm
@@ -26,7 +28,7 @@ _REAL_CLOUD_MODE = extract_llm_provider._cloud_mode
 @pytest.fixture(autouse=True)
 def ample_memory(monkeypatch):
     """The capacity retirement never samples this host's memory."""
-    monkeypatch.setattr(cloud_backlog, "memory_workers", lambda limit: limit)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
 
 
 @pytest.mark.parametrize("cloud_ready", [True, False])
@@ -84,45 +86,45 @@ def test_context_child_does_not_enter_after_source_generation_changes(runtime, r
 
 
 def test_context_retry_delay_distinguishes_partial_scans_from_idle_and_cloud_defers():
-    assert cloud_backlog._context_retry_delay({"done": 1}) == 1
-    assert cloud_backlog._context_retry_delay(
+    assert cloud_backlog_codes._context_retry_delay({"done": 1}) == 1
+    assert cloud_backlog_codes._context_retry_delay(
         {"done": 1, "reason": "patient_context_waiting"}) == 1
-    assert cloud_backlog._context_retry_delay(
+    assert cloud_backlog_codes._context_retry_delay(
         {"done": 0, "reason": "patient_context_selection_busy"}) == 20
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_scan_incomplete",
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_scan_incomplete",
                                              "covered": False, "scan_interrupts": 0}) == 5
     for reason in ("patient_context_waiting", "patient_context_scan_incomplete"):
-        assert cloud_backlog._context_retry_delay({"done": 0, "reason": reason}) == 60
+        assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": reason}) == 60
     # A partial scan keeps moving; only an interrupted or complete wait backs off.
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
                                                "covered": False, "scan_interrupts": 0}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
                                                "covered": False, "scan_interrupts": 1}) == 60
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_waiting",
                                                "covered": True, "scan_interrupts": 0}) == 60
-    assert cloud_backlog._context_retry_delay(
+    assert cloud_backlog_codes._context_retry_delay(
         {"done": 0, "reason": "run_lock"}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 0}) == 5
+    assert cloud_backlog_codes._context_retry_delay({"done": 0}) == 5
     # A full send slot frees within seconds; a cap, a circuit or a pending result does not.
-    assert cloud_backlog._context_retry_delay(
+    assert cloud_backlog_codes._context_retry_delay(
         {"done": 0, "reason": "patient_context_cloud_deferred:cloud_capacity"}) == 5
     for code in ("daily_cap", "circuit_open", "env_file_unreadable", "result_pending", ""):
-        assert cloud_backlog._context_retry_delay(
+        assert cloud_backlog_codes._context_retry_delay(
             {"done": 0, "reason": "patient_context_cloud_deferred:" + code}) == 60
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_deferred"}) == 60
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_budget"}) == 60
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_cloud_deferred"}) == 60
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_cloud_budget"}) == 60
     # Every patient the pass reached is served by the other worker role.
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_other_role"}) == 60
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_role_changed"}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent"}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_other_role"}) == 60
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_role_changed"}) == 5
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent"}) == 5
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
                                              "cloud_refusal": "cloud_result_missing"}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
                                              "cloud_refusal": "repeat_success"}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": "patient_context_cloud_not_sent",
                                              "cloud_refusal": "unknown"}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 0, "reason": 7}) == 5
-    assert cloud_backlog._context_retry_delay({"done": 1, "reason": "patient_context_cloud_deferred:daily_cap"}) == 1
+    assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": 7}) == 5
+    assert cloud_backlog_codes._context_retry_delay({"done": 1, "reason": "patient_context_cloud_deferred:daily_cap"}) == 1
 
 
 @pytest.mark.parametrize("stop,expected", [
@@ -132,11 +134,11 @@ def test_context_retry_delay_distinguishes_partial_scans_from_idle_and_cloud_def
     ("a" * 81, "unclassified"), (7, "unclassified"), (["daily_cap"], "unclassified"),
 ])
 def test_context_pass_reports_only_a_declared_cloud_refusal_code(stop, expected):
-    record = cloud_backlog._context_pass_observation({
+    record = cloud_backlog_codes._context_pass_observation({
         "status": "deferred", "reason": "patient_context_cloud_deferred:" + str(stop), "cloud_refusal": stop})
     # The reason keeps its fixed base; the stop code passes only when the classifier declares it.
     assert record["reason"] == "patient_context_cloud_deferred" and record["cloud_refusal"] == expected
-    assert "cloud_refusal" not in cloud_backlog._context_pass_observation(
+    assert "cloud_refusal" not in cloud_backlog_codes._context_pass_observation(
         {"status": "deferred", "reason": "patient_context_waiting"})
 
 
@@ -144,16 +146,16 @@ def test_context_pass_reports_only_fixed_bounded_diagnostics():
     result = {"status": "deferred", "done": 0, "reason": "patient_context_waiting",
               "scanned": 8, "scan_ms": 900000, "work_ms": 46000, "save_ms": 0, "lane": "B", "project_id": 123,
               "continued": 1, "error": "synthetic private source", "patient": "synthetic private patient"}
-    assert cloud_backlog._context_pass_observation(result) == {
+    assert cloud_backlog_codes._context_pass_observation(result) == {
         "status": "deferred", "done": 0, "reason": "patient_context_waiting", "continued": 1,
         "scanned": 8, "scan_ms": 900000, "work_ms": 46000, "save_ms": 0, "lane": "B"}
     # The patient the worker stayed with is reported as a flag, never as an id.
-    assert "continued" not in cloud_backlog._context_pass_observation({**result, "continued": 123})
+    assert "continued" not in cloud_backlog_codes._context_pass_observation({**result, "continued": 123})
     # A time outside its bound or of another type is left out, like every other field.
     for key in ("scan_ms", "work_ms", "save_ms"):
         for invalid in (900001, -1, 1.5, True, "12"):
-            assert key not in cloud_backlog._context_pass_observation({"status": "deferred", key: invalid})
-    assert cloud_backlog._context_pass_observation({"status": "complete", "done": 0}) == {
+            assert key not in cloud_backlog_codes._context_pass_observation({"status": "deferred", key: invalid})
+    assert cloud_backlog_codes._context_pass_observation({"status": "complete", "done": 0}) == {
         "status": "complete", "done": 0}
 
 
@@ -162,7 +164,7 @@ def test_context_pass_reports_only_fixed_bounded_diagnostics():
     "patient_summary_quality_source_changed", "RuntimeStale", "OperationalError",
 ])
 def test_context_pass_reports_a_fixed_quality_detail(detail):
-    record = cloud_backlog._context_pass_observation(
+    record = cloud_backlog_codes._context_pass_observation(
         {"status": "deferred", "done": 0, "reason": "summary_quality_unavailable:RuntimeStale", "quality_detail": detail})
     assert record == {"status": "deferred", "done": 0, "reason": "summary_quality_unavailable", "quality_detail": detail}
 
@@ -172,7 +174,7 @@ def test_context_pass_reports_a_fixed_quality_detail(detail):
     "synthetic-private patient", "deadline ",
 ])
 def test_context_pass_rejects_any_other_quality_detail(detail):
-    record = cloud_backlog._context_pass_observation(
+    record = cloud_backlog_codes._context_pass_observation(
         {"status": "source_changed", "done": 0, "quality_detail": detail})
     assert record == {"status": "source_changed", "done": 0, "quality_detail": "unclassified"}
 
@@ -180,8 +182,8 @@ def test_context_pass_rejects_any_other_quality_detail(detail):
 def test_context_pass_omits_an_absent_quality_detail():
     for result in ({"status": "deferred", "reason": "source_quality_pending"},
                    {"status": "deferred", "reason": "source_quality_pending", "quality_detail": None}):
-        assert "quality_detail" not in cloud_backlog._context_pass_observation(result)
-    record = cloud_backlog._context_pass_observation(
+        assert "quality_detail" not in cloud_backlog_codes._context_pass_observation(result)
+    record = cloud_backlog_codes._context_pass_observation(
         {"status": "source_changed", "done": 0, "quality_detail": "save_receipt_invalid"})
     assert record == {"status": "source_changed", "done": 0, "quality_detail": "save_receipt_invalid"}
 
@@ -193,7 +195,7 @@ def test_context_pass_omits_an_absent_quality_detail():
     "patient_context_waiting:anything",
 ])
 def test_context_pass_classifies_suffixed_reasons_by_fixed_base(reason):
-    record = cloud_backlog._context_pass_observation({"status": "deferred", "reason": reason})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", "reason": reason})
     assert record["reason"] == reason.partition(":")[0]
     assert ":" not in record["reason"]
 
@@ -202,7 +204,7 @@ def test_context_pass_classifies_suffixed_reasons_by_fixed_base(reason):
     "synthetic-private:detail", "unknown_base:x", ":leading", "a" * 100 + ":x",
 ])
 def test_context_pass_rejects_suffixed_reasons_with_unknown_base(reason):
-    record = cloud_backlog._context_pass_observation({"status": "deferred", "reason": reason})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", "reason": reason})
     assert record["reason"] == "unclassified"
 
 
@@ -223,12 +225,12 @@ def test_context_pass_rejects_suffixed_reasons_with_unknown_base(reason):
 ])
 def test_context_pass_reports_bounded_failed_and_error_codes(status, key, value, expected):
     result = {"status": status, "done": 0, key: value}
-    assert cloud_backlog._context_pass_observation(result)["reason"] == expected
+    assert cloud_backlog_codes._context_pass_observation(result)["reason"] == expected
 
 
 def test_context_pass_keeps_deferred_reasons_strictly_whitelisted():
     for reason in ("cloud_result_discarded", "ValueError", "RuntimeStale"):
-        record = cloud_backlog._context_pass_observation({"status": "deferred", "reason": reason})
+        record = cloud_backlog_codes._context_pass_observation({"status": "deferred", "reason": reason})
         assert record["reason"] == "unclassified"
 
 
@@ -247,19 +249,19 @@ def test_context_pass_keeps_deferred_reasons_strictly_whitelisted():
     "patient_context_other_role",
 ])
 def test_context_pass_reports_known_deferral_reasons(reason):
-    record = cloud_backlog._context_pass_observation({"status": "deferred", "reason": reason})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", "reason": reason})
     assert record["reason"] == reason
 
 
 @pytest.mark.parametrize("value", [True, False, -1, 1.5, "synthetic-private", [], {}, 2**63])
 def test_context_pass_rejects_arbitrary_status_reasons_lanes_and_counts(value):
     result = {key: value for key in ("status", "reason", "lane", "done", "scanned", "scan_ms")}
-    assert cloud_backlog._context_pass_observation(result) == {"status": "unclassified", "reason": "unclassified"}
+    assert cloud_backlog_codes._context_pass_observation(result) == {"status": "unclassified", "reason": "unclassified"}
 
 
 @pytest.mark.parametrize("key,value", [("done", 2), ("scanned", 9), ("scan_ms", 900001)])
 def test_context_pass_omits_counts_outside_the_real_unit_limits(key, value):
-    assert cloud_backlog._context_pass_observation({"status": "deferred", key: value}) == {
+    assert cloud_backlog_codes._context_pass_observation({"status": "deferred", key: value}) == {
         "status": "deferred", "reason": "unclassified"}
 
 
@@ -268,7 +270,7 @@ def test_context_pass_reports_scan_refusal_and_bounded_scan_stats():
               "scan_refusal": "bookmark_cas", "covered": False,
               "waiting": 3, "scan_reads": 2, "scan_interrupts": 1,
               "project_id": 123, "error": "synthetic private source"}
-    assert cloud_backlog._context_pass_observation(result) == {
+    assert cloud_backlog_codes._context_pass_observation(result) == {
         "status": "deferred", "reason": "patient_context_scan_incomplete",
         "scan_refusal": "bookmark_cas", "covered": False,
         "waiting": 3, "scan_reads": 2, "scan_interrupts": 1}
@@ -277,37 +279,37 @@ def test_context_pass_reports_scan_refusal_and_bounded_scan_stats():
 def test_context_pass_reports_a_takeover_lane_passed_over_patients_within_their_budget():
     """A local lane's takeover passes over up to 64 patients that wait for a child, on top of the
     16 a pass counts as waiting."""
-    record = cloud_backlog._context_pass_observation(
+    record = cloud_backlog_codes._context_pass_observation(
         {"status": "deferred", "reason": "patient_context_waiting", "waiting": 80, "wait_cloud_worker": 64})
     assert (record["waiting"], record["wait_cloud_worker"]) == (80, 64)
-    beyond = cloud_backlog._context_pass_observation({"status": "deferred", "waiting": 81, "wait_cloud_worker": 65})
+    beyond = cloud_backlog_codes._context_pass_observation({"status": "deferred", "waiting": 81, "wait_cloud_worker": 65})
     assert "waiting" not in beyond and "wait_cloud_worker" not in beyond
 
 
 @pytest.mark.parametrize("value", ["synthetic-private", "合成の未知理由", 1, True, ["bookmark_cas"], {"x": 1}])
 def test_context_pass_rejects_arbitrary_scan_refusals(value):
-    record = cloud_backlog._context_pass_observation({"status": "deferred", "scan_refusal": value})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", "scan_refusal": value})
     assert record["scan_refusal"] == "unclassified"
 
 
 def test_context_pass_reports_generation_quota_reason_and_unverified_records():
     result = {"status": "deferred", "reason": "patient_context_waiting",
               "generation_reason": "patient_context_generation_unverified", "unverified_records": 2}
-    record = cloud_backlog._context_pass_observation(result)
+    record = cloud_backlog_codes._context_pass_observation(result)
     assert record["generation_reason"] == "patient_context_generation_unverified"
     assert record["unverified_records"] == 2
-    unknown = cloud_backlog._context_pass_observation({"status": "deferred", "generation_reason": "synthetic-private"})
+    unknown = cloud_backlog_codes._context_pass_observation({"status": "deferred", "generation_reason": "synthetic-private"})
     assert unknown["generation_reason"] == "unclassified"
 
 
 def test_context_pass_omits_absent_scan_refusal():
-    record = cloud_backlog._context_pass_observation({"status": "deferred", "scan_refusal": None})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", "scan_refusal": None})
     assert "scan_refusal" not in record
 
 
 @pytest.mark.parametrize("name", ["SQLITE_BUSY", "SQLITE_INTERRUPT", "SQLITE_IOERR_SHORT_READ", "unclassified"])
 def test_context_pass_reports_a_standard_scan_sqlite_error_name(name):
-    record = cloud_backlog._context_pass_observation(
+    record = cloud_backlog_codes._context_pass_observation(
         {"status": "deferred", "scan_refusal": "read_sqlite", "scan_sqlite_error": name})
     assert record["scan_refusal"] == "read_sqlite" and record["scan_sqlite_error"] == name
 
@@ -315,12 +317,12 @@ def test_context_pass_reports_a_standard_scan_sqlite_error_name(name):
 @pytest.mark.parametrize("value", ["database is locked", "sqlite_busy", "SQLITE_", "SQLITE_BUSY ",
                                    "SQLITE_" + "X" * 41, "合成の未知理由", 5, True, ["SQLITE_BUSY"]])
 def test_context_pass_rejects_any_other_scan_sqlite_error(value):
-    record = cloud_backlog._context_pass_observation({"status": "deferred", "scan_sqlite_error": value})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", "scan_sqlite_error": value})
     assert record["scan_sqlite_error"] == "unclassified"
 
 
 def test_context_pass_omits_an_absent_scan_sqlite_error():
-    assert "scan_sqlite_error" not in cloud_backlog._context_pass_observation(
+    assert "scan_sqlite_error" not in cloud_backlog_codes._context_pass_observation(
         {"status": "deferred", "scan_refusal": "read_sqlite"})
 
 
@@ -330,7 +332,7 @@ def test_context_pass_omits_an_absent_scan_sqlite_error():
     ("covered", 1), ("covered", "true"), ("covered", 0),
 ])
 def test_context_pass_omits_scan_stats_outside_type_or_bounds(key, value):
-    record = cloud_backlog._context_pass_observation({"status": "deferred", key: value})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", key: value})
     assert key not in record
 
 
@@ -339,7 +341,7 @@ def test_context_pass_omits_scan_stats_outside_type_or_bounds(key, value):
     ("covered", True), ("covered", False),
 ])
 def test_context_pass_accepts_scan_stats_at_real_bounds(key, value):
-    record = cloud_backlog._context_pass_observation({"status": "deferred", key: value})
+    record = cloud_backlog_codes._context_pass_observation({"status": "deferred", key: value})
     assert record[key] == value
 
 
@@ -382,7 +384,7 @@ def test_context_child_retires_when_memory_capacity_drops(monkeypatch, tmp_path,
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
     monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda _: {"mode": "on", "max_concurrency": 10})
     monkeypatch.setattr(resident, "_context_memory_available", lambda: True)
-    monkeypatch.setattr(cloud_backlog, "memory_workers", lambda limit: min(limit, capacity["value"]))
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(limit, capacity["value"]))
     monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: len(events) < 3)
     monkeypatch.setattr(cloud_backlog, "_event", lambda event, **fields: events.append((event, fields)))
 
@@ -442,17 +444,17 @@ def test_context_child_exits_before_engine_when_import_fence_is_stale(runtime, r
 ])
 def test_context_pass_wait_branch_counters_are_strict_and_bounded(key, limit):
     for valid in (0, limit):
-        assert cloud_backlog._context_pass_observation({'status': 'deferred', key: valid})[key] == valid
+        assert cloud_backlog_codes._context_pass_observation({'status': 'deferred', key: valid})[key] == valid
     for invalid in (True, False, -1, limit + 1, 1.0, '合成の非公開値', None, [], {}):
-        assert key not in cloud_backlog._context_pass_observation({'status': 'deferred', key: invalid})
-    assert 'wait_unregistered' not in cloud_backlog._context_pass_observation({
+        assert key not in cloud_backlog_codes._context_pass_observation({'status': 'deferred', key: invalid})
+    assert 'wait_unregistered' not in cloud_backlog_codes._context_pass_observation({
         'status': 'deferred', 'wait_unregistered': 1})
 
 
 @pytest.mark.parametrize("wait,expected", [(60, 60), (1, 1), (0, None), (61, None), (-1, None),
                                            (1.5, None), (True, None), ("60", None)])
 def test_context_pass_reports_the_bounded_run_lock_wait(wait, expected):
-    record = cloud_backlog._context_pass_observation(
+    record = cloud_backlog_codes._context_pass_observation(
         {"status": "deferred", "done": 0, "reason": "run_lock", "lock_wait_s": wait})
     assert record.get("lock_wait_s") == expected and record["reason"] == "run_lock"
 
@@ -463,7 +465,7 @@ def test_context_pass_reports_the_bounded_run_lock_wait(wait, expected):
     ("a" * 81, "unclassified"), (7, "unclassified"),
 ])
 def test_context_pass_reports_only_a_bounded_guard_refusal_code(guard, expected):
-    record = cloud_backlog._context_pass_observation(
+    record = cloud_backlog_codes._context_pass_observation(
         {"status": "deferred", "reason": "patient_context_cloud_not_sent", "guard_error": guard})
     assert record["reason"] == "patient_context_cloud_not_sent" and record["guard_error"] == expected
 
@@ -507,14 +509,14 @@ def test_context_child_waits_through_unreadable_provider_settings(monkeypatch, t
 
 
 def test_context_pass_patient_invalid_reason_and_skip_code_are_bounded():
-    record = cloud_backlog._context_pass_observation({
+    record = cloud_backlog_codes._context_pass_observation({
         'status': 'deferred', 'reason': 'patient_context_patient_invalid',
         'skip_patient_invalid': 1, 'skip_patient_code': 'patient_context_source_scope_invalid'})
     assert record['reason'] == 'patient_context_patient_invalid'
     assert record['skip_patient_invalid'] == 1
     assert record['skip_patient_code'] == 'patient_context_source_scope_invalid'
     for bad in ('合成の非公開値', 'synthetic private text', 7, 'x' * 81):
-        assert cloud_backlog._context_pass_observation({
+        assert cloud_backlog_codes._context_pass_observation({
             'status': 'deferred', 'skip_patient_code': bad})['skip_patient_code'] == 'unclassified'
 
 
@@ -556,12 +558,12 @@ def test_context_child_holds_the_cloud_role_and_retries_a_failed_hold(monkeypatc
 def test_deferral_delay_is_shared_by_the_child_pause_and_the_lane_a_retry_time():
     # Lane A writes next_try with this one function: a full send slot is retried in 5 s,
     # every other deferral (cap, circuit, pending result, waiting child) in 60 s.
-    assert cloud_backlog.deferral_delay("patient_context_cloud_deferred:cloud_capacity") == 5
+    assert cloud_backlog_codes.deferral_delay("patient_context_cloud_deferred:cloud_capacity") == 5
     for reason in ("patient_context_cloud_deferred:daily_cap", "patient_context_cloud_deferred:result_pending",
                    "patient_context_waiting", "summary_quality_deferred", None):
-        assert cloud_backlog.deferral_delay(reason) == 60
+        assert cloud_backlog_codes.deferral_delay(reason) == 60
         if reason and reason.startswith("patient_context_cloud_deferred:"):
-            assert cloud_backlog._context_retry_delay({"done": 0, "reason": reason}) == 60
+            assert cloud_backlog_codes._context_retry_delay({"done": 0, "reason": reason}) == 60
 
 
 @pytest.mark.parametrize("limit,index,window_open,retires", [
@@ -579,8 +581,8 @@ def test_context_child_leaves_one_place_to_an_opened_window(monkeypatch, tmp_pat
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
     monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda _: {"mode": "on", "max_concurrency": limit})
     monkeypatch.setattr(resident, "_context_memory_available", lambda: True)
-    monkeypatch.setattr(cloud_backlog, "memory_workers", lambda limit: limit)
-    monkeypatch.setattr(cloud_backlog, "backlog_admits", lambda *a: window_open)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", lambda *a: window_open)
     monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: len(events) < 3)
     monkeypatch.setattr(cloud_backlog, "_event", lambda event, **fields: events.append((event, fields)))
     monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(
@@ -602,8 +604,8 @@ def test_context_child_leaves_its_place_after_a_window_opens_during_its_pass(mon
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
     monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda _: {"mode": "on", "max_concurrency": 2})
     monkeypatch.setattr(resident, "_context_memory_available", lambda: True)
-    monkeypatch.setattr(cloud_backlog, "memory_workers", lambda limit: limit)
-    monkeypatch.setattr(cloud_backlog, "backlog_admits", lambda *a: window[-1])
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", lambda *a: window[-1])
     monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: len(events) < 4)
     monkeypatch.setattr(cloud_backlog, "_event", lambda event, **fields: events.append((event, fields)))
     monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(
@@ -626,7 +628,7 @@ def test_context_child_exits_when_patient_context_is_switched_off(monkeypatch, t
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
     monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda _: {"mode": "on", "max_concurrency": 2})
     monkeypatch.setattr(resident, "_context_memory_available", lambda: True)
-    monkeypatch.setattr(cloud_backlog, "memory_workers", lambda limit: limit)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
     monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: len(events) < 5)
     monkeypatch.setattr(cloud_backlog, "_event", lambda event, **fields: events.append((event, fields)))
     monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 0.0))
@@ -648,11 +650,11 @@ def test_a_failing_window_check_never_retires_a_context_child(monkeypatch, tmp_p
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
     monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda _: {"mode": "on", "max_concurrency": 2})
     monkeypatch.setattr(resident, "_context_memory_available", lambda: True)
-    monkeypatch.setattr(cloud_backlog, "memory_workers", lambda limit: limit)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
 
     def broken(*args):
         raise sqlite3.OperationalError("synthetic")
-    monkeypatch.setattr(cloud_backlog, "backlog_admits", broken)
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", broken)
     monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: len(events) < 3)
     monkeypatch.setattr(cloud_backlog, "_event", lambda event, **fields: events.append((event, fields)))
     monkeypatch.setattr(cloud_backlog, "time", SimpleNamespace(

@@ -3,6 +3,7 @@ import pytest
 
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 import extract_llm_provider as provider
 
 
@@ -71,7 +72,7 @@ def test_off_reason_of_a_closed_route_reads_no_credentials(monkeypatch):
 def test_off_reason_of_an_unresolvable_profile_and_an_unnamed_key_problem(monkeypatch):
     cfg = {'cloud_llm': dict(_ON)}
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None: 'synthetic-key')
-    monkeypatch.setattr(cloud_policy, 'resolve_profile', lambda *args, **kwargs: (None, ['config: synthetic']))
+    monkeypatch.setattr(cloud_profile_contract, 'resolve_profile', lambda *args, **kwargs: (None, ['config: synthetic']))
     assert provider.cloud_off_reason(None, cfg, 'patient_context', 1) == 'profile_invalid'
     monkeypatch.undo()
     # The key read failed although the next read of its file finds no problem: a temporary read

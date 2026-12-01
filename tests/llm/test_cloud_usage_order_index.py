@@ -6,7 +6,8 @@ from contextlib import closing
 
 import pytest
 
-import cloud_policy as c
+import cloud_usage_record
+import cloud_usage_tally
 import ledger_cloud_usage_guard
 import maintenance
 import history_retention
@@ -33,7 +34,7 @@ def _history(ledger, now):
     with equal timestamps, a late result for an out-of-period reservation and a kind change."""
     reservations = [_reserve(ledger, unit=f"unit-{index}") for index in range(6)]
     for reservation in reservations[:4]:
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
     ids = [row[0] for row in ledger.db.execute(
         "SELECT artifact_id FROM artifacts WHERE kind IN ('cloud_usage_reserve','cloud_usage_result') "
         "ORDER BY artifact_id")]
@@ -52,11 +53,11 @@ def _decisions(ledger, now):
     """Fresh tallies, the usage report and a refused reservation, as the budget checks see them."""
     ledger._cloud_usage_tally = None
     ledger._cloud_window_tally = None
-    tally = c._tally(ledger, now)
-    window = c._window_tally(ledger, now - DAY)
+    tally = cloud_usage_tally._tally(ledger, now)
+    window = cloud_usage_tally._window_tally(ledger, now - DAY)
     return (str(tally.total), tally.last_id, bool(tally.invalid), sorted(tally.orphans), tally.prefix,
             str(window.total), window.prefix,
-            c.usage_report(ledger, now=now), c.usage_report(ledger, now=now, period="day"))
+            cloud_usage_tally.usage_report(ledger, now=now), cloud_usage_tally.usage_report(ledger, now=now, period="day"))
 
 
 def _traced(ledger, call):
@@ -78,7 +79,7 @@ def test_canonical_ddl_is_what_sqlite_stores_and_matches_the_readers_predicate(t
         assert _state(ledger.db) == "present"
         # the readers repeat the index predicate verbatim, so the partial index applies
         import inspect
-        source = inspect.getsource(c)
+        source = inspect.getsource(cloud_usage_tally)
         assert source.count(f"\"WHERE {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_KINDS_SQL}") == 3
         # it is not one of the H4 guard objects
         assert INDEX not in ledger_cloud_usage_guard._CLOUD_USAGE_DDL
@@ -89,8 +90,8 @@ def test_present_index_removes_the_temporary_sort_from_each_reader(tmp_path, now
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         _history(ledger, now)
         _create(ledger.db)
-        tally = c._tally(ledger, now)
-        source = c._accounting_order_source(ledger.db)
+        tally = cloud_usage_tally._tally(ledger, now)
+        source = cloud_usage_tally._accounting_order_source(ledger.db)
         assert source == f"artifacts INDEXED BY {INDEX}"
         base = (f"SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM {source} "
                 f"WHERE {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_KINDS_SQL} AND created_at>=?")
@@ -136,7 +137,7 @@ def test_a_different_object_with_the_name_keeps_the_original_reads_and_is_never_
             ledger.db.execute(other)
         stored = ledger.db.execute("SELECT type,sql FROM sqlite_master WHERE name=?", (INDEX,)).fetchone()
         assert _state(ledger.db) == "schema_mismatch"
-        assert c._accounting_order_source(ledger.db) == "artifacts"
+        assert cloud_usage_tally._accounting_order_source(ledger.db) == "artifacts"
         statements = _traced(ledger, lambda: _decisions(ledger, now))
         assert not any("INDEXED BY " + INDEX in sql for sql in statements)
         assert _decisions(ledger, now) == expected
@@ -309,5 +310,5 @@ def test_older_code_reads_the_same_answers_with_the_index_left_in_place(tmp_path
         _history(ledger, now)
         _create(ledger.db)
         indexed = _decisions(ledger, now)
-        monkeypatch.setattr(c, "_accounting_order_source", lambda db: "artifacts")   # a version without H5
+        monkeypatch.setattr(cloud_usage_tally, "_accounting_order_source", lambda db: "artifacts")   # a version without H5
         assert _decisions(ledger, now) == indexed

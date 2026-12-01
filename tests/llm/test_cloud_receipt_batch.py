@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 import cloud_policy
+import cloud_usage_record
 import cloud_usage_accounting
 import ledger_cloud_usage_guard
 from ledger import Ledger
@@ -17,7 +18,7 @@ def _receipts(db, count):
     ids = []
     for i in range(count):
         reservation = _reserve(db, unit=f'synthetic-{i}')
-        cloud_policy.record_result(db, reservation, _result(reservation))
+        cloud_usage_record.record_result(db, reservation, _result(reservation))
         ids.append(db.db.execute(
             "SELECT MAX(artifact_id) FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()[0])
     return ids

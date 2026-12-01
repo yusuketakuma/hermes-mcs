@@ -8,6 +8,10 @@ import pytest
 
 import anthropic_client
 import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
+import cloud_usage_record
+import cloud_usage_tally
 import mcs_requests
 import mcs_util
 import openai_client
@@ -52,10 +56,10 @@ def test_transport_failure_retries_same_logical_prompt_even_after_provider_switc
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
         _reserve(ledger, 'synthetic prompt', provider)
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
-        assert cloud_policy.usage_report(ledger)['unresolved_requests'] == 2
+        assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == 2
 
 
 @pytest.mark.parametrize('legacy', [False, True])
@@ -64,7 +68,7 @@ def test_patient_transport_failure_retries_only_when_the_logical_prompt_is_verif
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', route='patient_context', unit='old-unit',
                                owner={'workday_id': 'old', 'source_sig': 'old'}, message_id=1)
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
         if legacy:
             with ledger.db:
                 ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
@@ -88,7 +92,7 @@ def test_patient_unknown_does_not_block_distinct_message(tmp_path, monkeypatch):
         ledger.save_messages([_message(mid=2)])
         reservation = _reserve(ledger, 'synthetic prompt', route='patient_context', unit='old-unit',
                                owner={'workday_id': 'old', 'source_sig': 'old'}, message_id=1)
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
         _reserve(ledger, 'synthetic prompt', 'openai', route='patient_context', unit='new-unit',
                  owner={'workday_id': 'new', 'source_sig': 'new'}, message_id=2)
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
@@ -99,7 +103,7 @@ def test_patient_settled_success_allows_distinct_model_and_different_prompt(tmp_
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', route='patient_context', unit='old',
                             owner={'workday_id': 'old', 'source_sig': 'old'})
-        cloud_policy.record_result(ledger, previous, {
+        cloud_usage_record.record_result(ledger, previous, {
             **_result(previous, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}})
         _reserve(ledger, 'synthetic prompt', 'openai', route='patient_context', unit='new',
                  owner={'workday_id': 'new', 'source_sig': 'new'})
@@ -112,7 +116,7 @@ def test_definitive_refusal_allows_retry_without_erasing_accounting(tmp_path, mo
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, status, error))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, status, error))
         _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
         assert len(ledger.artifacts('cloud_usage_result')) == 1
@@ -130,8 +134,8 @@ def test_openai_verified_quota_retries_only_after_receipted_human_resume(tmp_pat
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
         result = {**_result(reservation, 'http_429', 'payment_required'),
                   'openai_error_code': 'project_spend_limit_exceeded'}
-        cloud_policy.record_result(ledger, reservation, result)
-        usage = cloud_policy.usage_report(ledger)
+        cloud_usage_record.record_result(ledger, reservation, result)
+        usage = cloud_usage_tally.usage_report(ledger)
         assert usage['unresolved_requests'] == 1
         assert usage['max_reserved_cost_usd'] == reservation['max_cost_usd']
         with pytest.raises(anthropic_client.AnthropicError):
@@ -148,7 +152,7 @@ def test_openai_verified_quota_retries_only_after_receipted_human_resume(tmp_pat
         assert receipt['outcome'] == 'applied'
         _reserve(ledger, 'synthetic prompt', 'openai')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
-        assert cloud_policy.usage_report(ledger)['unresolved_requests'] == 2
+        assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == 2
 
 
 @pytest.mark.parametrize('status,error', [('http_429', 'payment_required'),
@@ -157,7 +161,7 @@ def test_old_unconfirmed_receipt_still_blocks_after_resume(tmp_path, monkeypatch
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, status, error))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, status, error))
         cloud_policy.resume(ledger)
         with pytest.raises(anthropic_client.AnthropicError) as caught:
             _reserve(ledger, 'synthetic prompt', 'openai')
@@ -170,7 +174,7 @@ def test_corrupt_quota_marker_cannot_prove_retry(tmp_path, monkeypatch, change):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             **_result(reservation, 'http_429', 'payment_required'),
             'openai_error_code': 'project_spend_limit_exceeded'})
         expressions = {'marker_false': "'$.openai_error_code',json('false')",
@@ -186,7 +190,7 @@ def test_corrupt_quota_marker_cannot_prove_retry(tmp_path, monkeypatch, change):
             else:
                 ledger.db.execute("UPDATE artifacts SET meta=json_set(meta," + expressions[change] + ") "
                                   "WHERE kind='cloud_usage_result'")
-        assert cloud_policy.usage_report(ledger)['pricing_unverified'] is True
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is True
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt', 'openai')
 
@@ -205,7 +209,7 @@ def test_accounted_success_does_not_resend_an_identical_unit(tmp_path, monkeypat
         reservation = _reserve(ledger, 'synthetic prompt')
         result = {**_result(reservation, 'http_200', None),
                   'usage': {'input_tokens': 10, 'output_tokens': 2}}
-        cloud_policy.record_result(ledger, reservation, result)
+        cloud_usage_record.record_result(ledger, reservation, result)
         with pytest.raises(anthropic_client.AnthropicError) as caught:
             _reserve(ledger, 'synthetic prompt')
         assert caught.value.detail == 'cloud_unit_unresolved'
@@ -246,7 +250,7 @@ def test_old_definitive_refusal_remains_retryable_without_losing_accounting(tmp_
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, status, error))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, status, error))
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET created_at=created_at-? "
                               "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')", (70 * 86400,))
@@ -293,7 +297,7 @@ def test_semantic_retry_across_job_units_uses_the_same_logical_failure_budget(tm
         owner = {'semantic_target_id': 1, 'semantic_source': 'source',
                  'semantic_generation': 'generation', 'semantic_phase': 'facts'}
         reservation = _reserve(ledger, 'synthetic prompt', unit='older-job', owner=owner)
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
         _reserve(ledger, 'synthetic prompt', unit='newer-job', owner=owner)
         _reserve(ledger, 'a different synthetic chunk', unit='newer-job', owner=owner)
         assert len(ledger.artifacts('cloud_usage_reserve')) == 3
@@ -309,7 +313,7 @@ def test_distinct_semantic_unit_is_not_a_duplicate(tmp_path, monkeypatch, change
         changed = dict(owner)
         provider = 'anthropic'
         if change == 'model':
-            cloud_policy.record_result(ledger, previous, {**_result(previous, 'http_200', None),
+            cloud_usage_record.record_result(ledger, previous, {**_result(previous, 'http_200', None),
                                        'usage': {'input_tokens': 10, 'output_tokens': 2}})
             provider = 'openai'
         else:
@@ -322,7 +326,7 @@ def _medium_selection(route):
     purpose = 'patient_context' if route == 'patient_context' else 'backlog'
     cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'openai',
                          'profiles': {purpose: 'luna-medium'}}}
-    selected, errors = cloud_policy.resolve_profile(cfg, route=route, purpose=purpose)
+    selected, errors = cloud_profile_contract.resolve_profile(cfg, route=route, purpose=purpose)
     assert not errors
     return selected
 
@@ -345,7 +349,7 @@ def test_transport_failure_survives_generation_unit_and_effort_changes_with_prom
     with closing(_db(tmp_path)) as ledger:
         owner = _owner() if route == 'semantic_backlog' else {'workday_id': 'old', 'source_sig': 'old'}
         old = _reserve(ledger, 'synthetic prompt', 'openai', route=route, unit='old', owner=owner)
-        cloud_policy.record_result(ledger, old, _result(old, 'timeout', 'timeout'))
+        cloud_usage_record.record_result(ledger, old, _result(old, 'timeout', 'timeout'))
         if legacy:
             with ledger.db:
                 ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp',"
@@ -365,7 +369,7 @@ def test_validated_legacy_low_success_allows_same_model_medium(tmp_path, monkeyp
     with closing(_db(tmp_path)) as ledger:
         owner = _owner() if route == 'semantic_backlog' else {'workday_id': 'old', 'source_sig': 'old'}
         old = _reserve(ledger, 'synthetic prompt', 'openai', route=route, unit='old', owner=owner)
-        cloud_policy.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
+        cloud_usage_record.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
         selected = _medium_selection(route)
         owner = _owner('new-generation') if route == 'semantic_backlog' else {
             'workday_id': 'new', 'source_sig': 'new'}
@@ -386,7 +390,7 @@ def test_semantic_generation_change_transport_failure_retries_with_a_new_reserva
 
     with closing(_db(tmp_path)) as ledger:
         old = _reserve(ledger, 'synthetic prompt', 'openai', unit='old', owner=_owner())
-        cloud_policy.record_result(ledger, old, _result(old, 'timeout', 'timeout'))
+        cloud_usage_record.record_result(ledger, old, _result(old, 'timeout', 'timeout'))
         reserve = cloud_policy.usage_reserver(ledger, cfg, route='semantic_backlog', project_id=1,
             message_id=1, unit_key='new', owner=_owner('new-generation'), selection=selected)
         instance = openai_client.OpenAIClient('synthetic', model=selected['model'], effort=selected['effort'],
@@ -401,7 +405,7 @@ def test_legacy_success_without_prompt_proof_cannot_authorize_model_change(tmp_p
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         old = _reserve(ledger, 'synthetic prompt', unit='old', owner=_owner())
-        cloud_policy.record_result(ledger, old, {**_result(old, 'http_200', None),
+        cloud_usage_record.record_result(ledger, old, {**_result(old, 'http_200', None),
                                                  'usage': {'input_tokens': 10, 'output_tokens': 2}})
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
@@ -417,11 +421,11 @@ def test_legacy_luna_success_exact_envelope_proves_prompt_for_sol_change(tmp_pat
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'openai',
                          'profiles': {'backlog': 'sol-medium'}}}
-    selected, errors = cloud_policy.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
+    selected, errors = cloud_profile_contract.resolve_profile(cfg, route='semantic_backlog', purpose='backlog')
     assert not errors
     with closing(_db(tmp_path)) as ledger:
         old = _reserve(ledger, 'synthetic prompt', 'openai', unit='old', owner=_owner())
-        cloud_policy.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
+        cloud_usage_record.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
                               "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
@@ -434,7 +438,7 @@ def test_unproved_legacy_low_cannot_authorize_effort_change(tmp_path, monkeypatc
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         old = _reserve(ledger, 'synthetic prompt', 'openai', unit='old', owner=_owner())
-        cloud_policy.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
+        cloud_usage_record.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.request_fp',?) "
                               "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')", ('0' * 64,))
@@ -448,14 +452,14 @@ def test_unproved_legacy_low_cannot_authorize_effort_change(tmp_path, monkeypatc
 def test_same_model_settled_medium_to_high_is_intentional_reprocessing(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'openai'}}
-    medium, errors = cloud_policy.resolve_profile(cfg, route='patient_context', purpose='patient_context')
+    medium, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors
-    high, errors = cloud_policy.resolve_profile(cfg, route='patient_context', purpose='quality_repair')
+    high, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='quality_repair')
     assert not errors and medium['model'] == high['model']
     with closing(_db(tmp_path)) as ledger:
         old = _reserve(ledger, 'synthetic prompt', 'openai', route='patient_context', unit='old',
                        selection=medium, max_tokens=medium['max_tokens'])
-        cloud_policy.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
+        cloud_usage_record.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
         _reserve(ledger, 'synthetic prompt', 'openai', route='patient_context', unit='new',
                  selection=high, max_tokens=high['max_tokens'])
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
@@ -464,11 +468,11 @@ def test_same_model_settled_medium_to_high_is_intentional_reprocessing(tmp_path,
 def test_token_limit_change_alone_cannot_authorize_resend(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'openai', 'model': openai_client.MODEL}}
-    selected, errors = cloud_policy.resolve_profile(cfg, route='reextract', purpose='backlog')
+    selected, errors = cloud_profile_contract.resolve_profile(cfg, route='reextract', purpose='backlog')
     assert not errors and selected['effort'] == 'low'
     with closing(_db(tmp_path)) as ledger:
         old = _reserve(ledger, 'synthetic prompt', 'openai', route='reextract', unit='old')
-        cloud_policy.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
+        cloud_usage_record.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt', 'openai', route='reextract', unit='new',
                      selection=selected, max_tokens=selected['max_tokens'])
@@ -479,10 +483,10 @@ def test_discarded_settled_result_cannot_authorize_effort_change(tmp_path, monke
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         old = _reserve(ledger, 'synthetic prompt', 'openai', unit='old', owner=_owner())
-        cloud_policy.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
+        cloud_usage_record.record_result(ledger, old, {**_result(old, 'http_200', None), 'usage': _openai_usage()})
         with ledger.db:
             ledger.db.execute('BEGIN')
-            cloud_policy.record_disposition_tx(ledger, old, 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, old, 'discarded_scope')
         selected = _medium_selection('semantic_backlog')
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt', 'openai', unit='new', owner=_owner(),
@@ -592,13 +596,13 @@ def test_openai_rate_diagnostic_keeps_reserved_maximum_and_existing_retry(tmp_pa
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
         result = {**_result(reservation, 'http_429', 'rate_limited'),
                   'openai_429_diagnostic': diagnostic, 'body': 'synthetic-secret-canary'}
-        cloud_policy.record_result(ledger, reservation, result)
+        cloud_usage_record.record_result(ledger, reservation, result)
         stored = ledger.artifacts('cloud_usage_result')[0]
         meta = json.loads(stored['meta'])
         assert meta['openai_429_diagnostic'] == diagnostic
         assert meta['cost_usd'] == reservation['max_cost_usd']
         assert 'synthetic-secret-canary' not in json.dumps(dict(stored))
-        report = cloud_policy.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report['unresolved_requests'] == 1 and not report['pricing_unverified']
         _reserve(ledger, 'synthetic prompt', 'openai')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
@@ -624,7 +628,7 @@ def test_invalid_openai_rate_diagnostic_is_not_saved(tmp_path, monkeypatch, chan
         for key in remove:
             result.pop(key)
         with pytest.raises(cloud_policy.AnthropicError):
-            cloud_policy.record_result(ledger, reservation, result)
+            cloud_usage_record.record_result(ledger, reservation, result)
         assert not ledger.artifacts('cloud_usage_result')
 
 
@@ -634,7 +638,7 @@ def test_anthropic_result_cannot_carry_openai_rate_diagnostic(tmp_path, monkeypa
         reservation = _reserve(ledger, 'synthetic prompt', 'anthropic')
         result = {**_result(reservation, 'http_429', 'rate_limited'), 'openai_429_diagnostic': 'slow_down'}
         with pytest.raises(cloud_policy.AnthropicError):
-            cloud_policy.record_result(ledger, reservation, result)
+            cloud_usage_record.record_result(ledger, reservation, result)
         assert not ledger.artifacts('cloud_usage_result')
 
 
@@ -643,14 +647,14 @@ def test_corrupt_stored_openai_rate_diagnostic_cannot_authorize_retry(tmp_path, 
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             **_result(reservation, 'http_429', 'rate_limited'), 'openai_429_diagnostic': 'slow_down'})
         row = ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_result'").fetchone()
         meta = json.loads(row['meta'])
         meta['openai_429_diagnostic'] = bad
         with ledger.db:
             ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
-        assert cloud_policy.usage_report(ledger)['pricing_unverified'] is True
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is True
         with pytest.raises(cloud_policy.AnthropicError):
             _reserve(ledger, 'synthetic prompt', 'openai')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
@@ -661,13 +665,13 @@ def test_conflicting_result_records_pricing_stop_and_keeps_maximum(tmp_path, mon
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
         first = {**_result(reservation, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}}
-        cloud_policy.record_result(ledger, reservation, first)
+        cloud_usage_record.record_result(ledger, reservation, first)
         conflict = {**first, 'usage': {'input_tokens': 11, 'output_tokens': 2}}
         with pytest.raises(cloud_policy.AnthropicError) as error:
-            cloud_policy.record_result(ledger, reservation, conflict)
+            cloud_usage_record.record_result(ledger, reservation, conflict)
         assert error.value.kind == 'pricing_unverified'
         assert len(ledger.artifacts('cloud_usage_result')) == 2
-        report = cloud_policy.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report['pricing_unverified'] and report['unresolved_requests'] == 1
         from decimal import Decimal
         assert Decimal(report['monthly_cost_usd']) == Decimal(reservation['max_cost_usd'])
@@ -681,11 +685,11 @@ def test_success_after_terminal_result_does_not_clear_circuit(tmp_path, monkeypa
     with closing(_db(tmp_path)) as ledger:
         terminal = _reserve(ledger, 'synthetic first prompt', unit='first')
         paid = _reserve(ledger, 'synthetic second prompt', unit='second')
-        cloud_policy.record_result(ledger, terminal, _result(terminal, 'http_401', 'auth_error'))
+        cloud_usage_record.record_result(ledger, terminal, _result(terminal, 'http_401', 'auth_error'))
         before = [dict(row) for row in ledger.artifacts('cloud_circuit')]
         assert cloud_policy.global_block_reason(ledger) == 'auth_error'
         success = {**_result(paid, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}}
-        cloud_policy.record_result(ledger, paid, success)
+        cloud_usage_record.record_result(ledger, paid, success)
         assert len(ledger.artifacts('cloud_usage_result')) == 2
         assert [dict(row) for row in ledger.artifacts('cloud_circuit')] == before
         assert cloud_policy.global_block_reason(ledger) == 'auth_error'
@@ -700,19 +704,19 @@ def test_corrupt_stored_accounting_forces_pricing_stop_without_overwrite(tmp_pat
         reservation = _reserve(ledger, 'synthetic prompt')
         metadata = {**_result(reservation, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}}
         if corrupt_kind == 'cloud_usage_result':
-            cloud_policy.record_result(ledger, reservation, metadata)
+            cloud_usage_record.record_result(ledger, reservation, metadata)
         row = ledger.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=?', (corrupt_kind,)).fetchone()
         corrupt = '{"reservation_id":"synthetic-duplicate",' + row['meta'][1:]
         with ledger.db:
             ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (corrupt, row['artifact_id']))
         expected_results = 1 if corrupt_kind == 'cloud_usage_result' else 0
         with pytest.raises(cloud_policy.AnthropicError) as error:
-            cloud_policy.record_result(ledger, reservation, metadata)
+            cloud_usage_record.record_result(ledger, reservation, metadata)
         assert error.value.kind == 'pricing_unverified'
         assert ledger.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?', (row['artifact_id'],)).fetchone()[0] == corrupt
         assert len(ledger.artifacts('cloud_usage_result')) == expected_results
         assert cloud_policy.global_block_reason(ledger) == 'pricing_unverified'
-        assert cloud_policy.usage_report(ledger)['pricing_unverified'] is True
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is True
         with pytest.raises(cloud_policy.AnthropicError):
             _reserve(ledger, 'synthetic next prompt', unit='next')
 
@@ -736,7 +740,7 @@ def test_repeat_refusal_carries_its_fixed_class_without_changing_the_refusal(
     with closing(_db(tmp_path)) as ledger:
         for _ in range(failed_sends):
             reservation = _reserve(ledger, 'synthetic prompt')
-            cloud_policy.record_result(ledger, reservation, {**_result(reservation, status, error), 'usage': usage})
+            cloud_usage_record.record_result(ledger, reservation, {**_result(reservation, status, error), 'usage': usage})
         assert _refusal_of(ledger, 'synthetic prompt') == expected
         assert len(ledger.artifacts('cloud_usage_reserve')) == failed_sends
 
@@ -747,7 +751,7 @@ def test_a_settled_paid_failure_allows_a_new_billed_resend(tmp_path, monkeypatch
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, {**_result(reservation, 'http_200', 'contract_error'),
+        cloud_usage_record.record_result(ledger, reservation, {**_result(reservation, 'http_200', 'contract_error'),
                                                          'usage': {'input_tokens': 10, 'output_tokens': 2}})
         _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
@@ -755,7 +759,7 @@ def test_a_settled_paid_failure_allows_a_new_billed_resend(tmp_path, monkeypatch
 
 def _settled_failure(ledger, prompt='synthetic prompt'):
     reservation = _reserve(ledger, prompt)
-    cloud_policy.record_result(ledger, reservation, {
+    cloud_usage_record.record_result(ledger, reservation, {
         **_result(reservation, 'http_200', 'contract_error'),
         'usage': {'input_tokens': 10, 'output_tokens': 2}})
     return reservation
@@ -770,7 +774,7 @@ def test_settled_failure_resends_stop_after_five_retries(tmp_path, monkeypatch):
             _settled_failure(ledger)
         sixth = _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
-        cloud_policy.record_result(ledger, sixth, {
+        cloud_usage_record.record_result(ledger, sixth, {
             **_result(sixth, 'http_200', 'contract_error'),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
         cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic'}}
@@ -792,10 +796,10 @@ def test_cloud_send_failures_share_the_first_plus_five_retry_cap(tmp_path, monke
     with closing(_db(tmp_path)) as ledger:
         for _ in range(5):
             reservation = _reserve(ledger, 'synthetic prompt')
-            cloud_policy.record_result(ledger, reservation, _result(reservation, status, error))
+            cloud_usage_record.record_result(ledger, reservation, _result(reservation, status, error))
         sixth = _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
-        cloud_policy.record_result(ledger, sixth, _result(sixth, status, error))
+        cloud_usage_record.record_result(ledger, sixth, _result(sixth, status, error))
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
@@ -806,10 +810,10 @@ def test_unbilled_rate_limit_does_not_consume_the_retry_cap(tmp_path, monkeypatc
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(semantic_runtime, 'circuit_open', lambda *args, **kwargs: False)
     with closing(_db(tmp_path)) as ledger:
-        for _ in range(cloud_policy.FAILED_SEND_BILLED_LIMIT + 1):
+        for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 1):
             reservation = _reserve(ledger, 'synthetic prompt')
-            cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_429', 'rate_limited'))
-        assert len(ledger.artifacts('cloud_usage_reserve')) == cloud_policy.FAILED_SEND_BILLED_LIMIT + 1
+            cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_429', 'rate_limited'))
+        assert len(ledger.artifacts('cloud_usage_reserve')) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 1
 
 
 def test_guarded_transport_retries_reserve_and_record_every_send(tmp_path, monkeypatch):
@@ -828,7 +832,7 @@ def test_guarded_transport_retries_reserve_and_record_every_send(tmp_path, monke
         client = anthropic_client.AnthropicClient('synthetic', post_fn=post, wait_fn=lambda delay: None)
         with pytest.raises(anthropic_client.AnthropicError, match='timeout'):
             client.complete('synthetic prompt', deadline=time.monotonic() + 60, reserve_fn=reserve,
-                            after_result=lambda reservation, meta, **_answer: cloud_policy.record_result(
+                            after_result=lambda reservation, meta, **_answer: cloud_usage_record.record_result(
                                 ledger, reservation, meta))
         assert len(posts) == 6
         assert len(ledger.artifacts('cloud_usage_reserve')) == 6
@@ -841,7 +845,7 @@ def test_a_success_in_the_failure_history_still_refuses(tmp_path, monkeypatch):
     with closing(_db(tmp_path)) as ledger:
         _settled_failure(ledger)
         other = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, other, {
+        cloud_usage_record.record_result(ledger, other, {
             **_result(other, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}})
         assert _refusal_of(ledger, 'synthetic prompt') == 'repeat_success'
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
@@ -853,10 +857,10 @@ def test_mixed_failure_kinds_share_one_retry_cap(tmp_path, monkeypatch):
     with closing(_db(tmp_path)) as ledger:
         _settled_failure(ledger)
         second = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, second, _result(second, 'timeout', 'timeout'))
+        cloud_usage_record.record_result(ledger, second, _result(second, 'timeout', 'timeout'))
         for _ in range(4):
             reservation = _reserve(ledger, 'synthetic prompt')
-            cloud_policy.record_result(ledger, reservation, {
+            cloud_usage_record.record_result(ledger, reservation, {
                 **_result(reservation, 'http_200', 'contract_error'),
                 'usage': {'input_tokens': 10, 'output_tokens': 2}})
         assert _refusal_of(ledger, 'synthetic prompt') == 'repeat_failed'
@@ -870,7 +874,7 @@ def test_a_settled_refusal_is_refused_and_never_counted(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             **_result(reservation, 'http_200', 'contract_error'),
             'usage': {'input_tokens': 10, 'output_tokens': 2},
             'contract_error_detail': 'refusal'})
@@ -889,7 +893,7 @@ def test_a_refusal_in_the_history_blocks_later_resends(tmp_path, monkeypatch):
         _settled_failure(ledger)
         second = _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
-        cloud_policy.record_result(ledger, second, {
+        cloud_usage_record.record_result(ledger, second, {
             **_result(second, 'http_200', 'contract_error'),
             'usage': {'input_tokens': 10, 'output_tokens': 2},
             'contract_error_detail': 'refusal'})
@@ -910,7 +914,7 @@ def test_disposition_is_classified_apart_from_a_repeat(tmp_path, monkeypatch):
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
         ledger.db.execute('BEGIN IMMEDIATE')
-        cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+        cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
         ledger.db.commit()
         assert _refusal_of(ledger, 'synthetic prompt') == 'disposition'
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
@@ -939,9 +943,9 @@ def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tm
     }))
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             **_result(reservation, status, 'payment_required'), **marker})
-        usage = cloud_policy.usage_report(ledger)
+        usage = cloud_usage_tally.usage_report(ledger)
         assert usage['unresolved_requests'] == 1
         assert usage['max_reserved_cost_usd'] == reservation['max_cost_usd']
         with pytest.raises(anthropic_client.AnthropicError):
@@ -958,7 +962,7 @@ def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tm
         assert receipt['outcome'] == 'applied'
         _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
-        assert cloud_policy.usage_report(ledger)['unresolved_requests'] == 2
+        assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == 2
 
 
 @pytest.mark.parametrize('status,error', [('http_400', 'payment_required'),
@@ -967,7 +971,7 @@ def test_an_old_unmarked_anthropic_payment_receipt_still_blocks_after_resume(tmp
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, status, error))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, status, error))
         cloud_policy.resume(ledger)
         with pytest.raises(anthropic_client.AnthropicError) as caught:
             _reserve(ledger, 'synthetic prompt')
@@ -981,7 +985,7 @@ def test_corrupt_anthropic_payment_marker_cannot_prove_retry(tmp_path, monkeypat
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             **_result(reservation, 'http_429', 'payment_required'),
             'anthropic_error_code': 'enforced_spend_limit_reached'})
         expressions = {'marker_false': "'$.anthropic_error_code',json('false')",
@@ -998,7 +1002,7 @@ def test_corrupt_anthropic_payment_marker_cannot_prove_retry(tmp_path, monkeypat
             else:
                 ledger.db.execute("UPDATE artifacts SET meta=json_set(meta," + expressions[change] + ") "
                                   "WHERE kind='cloud_usage_result'")
-        assert cloud_policy.usage_report(ledger)['pricing_unverified'] is True
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is True
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt')
 
@@ -1014,7 +1018,7 @@ def test_stored_payment_marker_mixed_with_200_evidence_stays_held(tmp_path, monk
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             **_result(reservation, 'http_429', 'payment_required'),
             'anthropic_error_code': 'enforced_spend_limit_reached'})
         field, value = next(iter(evidence.items()))
@@ -1022,7 +1026,7 @@ def test_stored_payment_marker_mixed_with_200_evidence_stays_held(tmp_path, monk
             ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,?,?) "
                               "WHERE kind='cloud_usage_result'", ('$.' + field, value))
         stored = ledger.db.execute("SELECT meta FROM artifacts WHERE kind='cloud_usage_result'").fetchone()[0]
-        assert cloud_policy.usage_report(ledger)['pricing_unverified'] is True
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is True
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt')
         cloud_policy.resume(ledger)
@@ -1039,18 +1043,18 @@ def test_stored_rate_limited_mixed_with_200_evidence_stays_held(tmp_path, monkey
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_policy.record_result(ledger, reservation, _result(reservation, 'http_429', 'rate_limited'))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_429', 'rate_limited'))
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.answer_text_sha256_v1',?) "
                               "WHERE kind='cloud_usage_result'", ('a' * 64,))
-        assert cloud_policy.usage_report(ledger)['pricing_unverified'] is True
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is True
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
 
 
 def _anthropic_profile(route, purpose):
-    selected, errors = cloud_policy.resolve_profile(
+    selected, errors = cloud_profile_contract.resolve_profile(
         {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic'}},
         route=route, purpose=purpose)
     assert not errors
@@ -1081,7 +1085,7 @@ def test_c1_failed_unit_is_resent_as_a_new_billed_attempt(tmp_path, monkeypatch)
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', 'anthropic', route='patient_context', unit='old',
                             owner={'workday_id': 'old', 'source_sig': 'old'})
-        cloud_policy.record_result(ledger, previous, {
+        cloud_usage_record.record_result(ledger, previous, {
             **_result(previous, 'http_200', 'contract_error'),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
         _reserve(ledger, 'synthetic prompt', 'anthropic', route='patient_context', unit='new',
@@ -1100,7 +1104,7 @@ def test_c1_completed_backlog_is_not_rebuilt_under_haiku_medium(tmp_path, monkey
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', 'anthropic', route='semantic_backlog',
                             unit='old', owner=_owner())
-        cloud_policy.record_result(ledger, previous, {
+        cloud_usage_record.record_result(ledger, previous, {
             **_result(previous, 'http_200', None),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
         with pytest.raises(anthropic_client.AnthropicError) as caught:
@@ -1123,14 +1127,14 @@ def test_c1_completed_patient_work_is_rebuilt_once_under_sonnet(tmp_path, monkey
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', 'anthropic', route='patient_context',
                             unit='old', owner={'workday_id': 'old', 'source_sig': 'old'})
-        cloud_policy.record_result(ledger, previous, {
+        cloud_usage_record.record_result(ledger, previous, {
             **_result(previous, 'http_200', None),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
         rebuilt = _reserve(ledger, 'synthetic prompt', 'anthropic', route='patient_context',
                            unit='new', owner={'workday_id': 'new', 'source_sig': 'new'},
                            max_tokens=selected['max_tokens'], selection=selected)
         assert rebuilt['model'] == anthropic_client.SONNET_MODEL
-        cloud_policy.record_result(ledger, rebuilt, {
+        cloud_usage_record.record_result(ledger, rebuilt, {
             **_result(rebuilt, 'http_200', None),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
         with pytest.raises(anthropic_client.AnthropicError) as caught:
@@ -1152,14 +1156,14 @@ def test_c1_completed_semantic_quality_repair_is_rebuilt_once_under_sonnet(tmp_p
     with closing(_db(tmp_path)) as ledger:
         previous = _reserve(ledger, 'synthetic prompt', 'anthropic', route='semantic_backlog',
                             unit='old', owner=_owner())
-        cloud_policy.record_result(ledger, previous, {
+        cloud_usage_record.record_result(ledger, previous, {
             **_result(previous, 'http_200', None),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
         rebuilt = _reserve(ledger, 'synthetic prompt', 'anthropic', route='semantic_backlog',
                            unit='new', owner=_owner(),
                            max_tokens=selected['max_tokens'], selection=selected)
         assert rebuilt['model'] == anthropic_client.SONNET_MODEL
-        cloud_policy.record_result(ledger, rebuilt, {
+        cloud_usage_record.record_result(ledger, rebuilt, {
             **_result(rebuilt, 'http_200', None),
             'usage': {'input_tokens': 10, 'output_tokens': 2}})
         with pytest.raises(anthropic_client.AnthropicError) as caught:
@@ -1178,7 +1182,7 @@ def _semantic_owner(generation, *, phase='facts', source=None):
 
 
 def _settled_success(ledger, reservation):
-    cloud_policy.record_result(ledger, reservation, {
+    cloud_usage_record.record_result(ledger, reservation, {
         **_result(reservation, 'http_200', None),
         'usage': {'input_tokens': 10, 'output_tokens': 2}})
 
@@ -1249,7 +1253,7 @@ def _make_prebinding_legacy(ledger, reservation):
         ledger.db.execute(
             "UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve' "
             "AND json_extract(meta,'$.reservation_id')=?",
-            (cloud_policy.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1, reservation['reservation_id']))
+            (cloud_request_guard.SEMANTIC_MEMBER_BINDING_START_EPOCH - 1, reservation['reservation_id']))
 
 
 def test_prebinding_semantic_success_is_migration_evidence_not_duplicate_proof(tmp_path, monkeypatch):

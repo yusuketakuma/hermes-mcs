@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import cloud_budget_cli
 import cloud_policy as policy
+import cloud_profile_contract
 import mcs_util
 import provider_registry
 
@@ -83,7 +84,7 @@ def providers_command(args, *, origin="cloud_llm_providers"):
     profiles = {}
     for route, purpose in (("reextract", "backlog"), ("patient_context", "patient_context"),
                            ("reextract", "quality_repair")):
-        selection, profile_errors = policy.profile_for_settings(cfg, settings, route=route, purpose=purpose)
+        selection, profile_errors = cloud_profile_contract.profile_for_settings(cfg, settings, route=route, purpose=purpose)
         if profile_errors:
             print("AI利用先: 用途別のモデル設定を確認できません。")
             return 1

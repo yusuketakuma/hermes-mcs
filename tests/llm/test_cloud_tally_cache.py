@@ -11,6 +11,9 @@ import pytest
 
 import cloud_usage_accounting
 import cloud_policy as c
+import cloud_request_guard
+import cloud_usage_record
+import cloud_usage_tally
 from anthropic_client import AnthropicClient, AnthropicError, MODEL
 from ledger import Ledger
 from test_cloud_policy import _cfg, _late_results, _reserve, _result, now
@@ -19,15 +22,15 @@ __all__ = ['now']
 
 
 def _read(ledger, period, now):
-    return c._tally(ledger, now) if period == 'month' else c._window_tally(ledger, now - 10)
+    return cloud_usage_tally._tally(ledger, now) if period == 'month' else cloud_usage_tally._window_tally(ledger, now - 10)
 
 
 @pytest.mark.parametrize('completion_fails', [False, True])
 def test_close_releases_accounting_caches_even_when_completed_cleanup_fails(tmp_path, now, completion_fails):
     ledger = Ledger(str(tmp_path / 'synthetic.db'))
     _reserve(ledger)
-    monthly = weakref.ref(c._tally(ledger, now))
-    window = weakref.ref(c._window_tally(ledger, now - 10))
+    monthly = weakref.ref(cloud_usage_tally._tally(ledger, now))
+    window = weakref.ref(cloud_usage_tally._window_tally(ledger, now - 10))
     class Completed:
         def close(self):
             raise RuntimeError('synthetic_cleanup_failure')
@@ -62,14 +65,14 @@ def test_unchanged_precheck_avoids_accounting_scans(tmp_path, now, period):
 def _drop_usage_guard(ledger):
     with ledger.db:
         ledger.db.execute('DROP TRIGGER cloud_usage_guard_update')
-    assert c._guard_mutations(ledger.db) is None
+    assert cloud_usage_tally._guard_mutations(ledger.db) is None
 
 
 @pytest.mark.parametrize('guard', [True, False])
 def test_reservation_rechecks_inside_transaction_and_obeys_new_caps(tmp_path, now, guard):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _reserve(ledger)
-        c._tally(ledger)
+        cloud_usage_tally._tally(ledger)
         if not guard:
             _drop_usage_guard(ledger)
         statements = []
@@ -120,7 +123,7 @@ def test_same_length_invalid_metadata_blocks_next_reservation(tmp_path, now, ext
     path = str(tmp_path / 'synthetic.db')
     with closing(Ledger(path)) as ledger:
         _reserve(ledger)
-        c._tally(ledger)
+        cloud_usage_tally._tally(ledger)
         row = ledger.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=?', (c.KINDS[0],)).fetchone()
         changed = re.sub(r'("project_id"\s*:\s*)1', r'\g<1>2', row['meta'])
         assert changed != row['meta'] and len(changed) == len(row['meta'])
@@ -130,7 +133,7 @@ def test_same_length_invalid_metadata_blocks_next_reservation(tmp_path, now, ext
         with pytest.raises(AnthropicError, match='budget_exceeded') as caught:
             _reserve(ledger, unit='next')
         assert caught.value.detail == 'cloud_unit_unresolved'
-        assert c.usage_report(ledger)['pricing_unverified']
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified']
         assert len(ledger.artifacts(c.KINDS[0])) == 1
 
 
@@ -139,7 +142,7 @@ def _window_cfg():
 
 
 def _assert_unverified_without_http(ledger, cfg, *, expected_kind='pricing_unverified'):
-    report = c.usage_report(ledger)
+    report = cloud_usage_tally.usage_report(ledger)
     assert report['pricing_unverified'] and report['monthly_cost_usd'] is None
     assert c.budget_block_reason(ledger, cfg) == 'pricing_unverified'
     with pytest.raises(AnthropicError, match='pricing_unverified'):
@@ -164,16 +167,16 @@ def test_invalid_timestamp_in_any_accounting_row_blocks_all_budget_paths(tmp_pat
     with closing(Ledger(path)) as ledger:
         reservation = _reserve(ledger)
         if kind == c.KINDS[1]:
-            c.record_result(ledger, reservation, _result(reservation))
+            cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         cfg = _window_cfg()
-        c._tally(ledger)
+        cloud_usage_tally._tally(ledger)
         c.window_spend(ledger, cfg)
         row = ledger.db.execute('SELECT artifact_id FROM artifacts WHERE kind=?', (kind,)).fetchone()
         with closing(sqlite3.connect(path)) if external else nullcontext(ledger.db) as writer:
             with writer:
                 writer.execute('UPDATE artifacts SET created_at=? WHERE artifact_id=?', (bad, row['artifact_id']))
         _assert_unverified_without_http(ledger, cfg)
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report['daily_requests'] is None
         saved = ledger.db.execute('SELECT created_at FROM artifacts WHERE artifact_id=?', (row['artifact_id'],)).fetchone()
         assert saved is not None and saved['created_at'] == bad
@@ -185,7 +188,7 @@ def test_ambiguous_accounting_metadata_is_unverified(tmp_path, now, kind, damage
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         reservation = _reserve(ledger)
         if kind == c.KINDS[1]:
-            c.record_result(ledger, reservation, _result(reservation))
+            cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         row = ledger.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=?', (kind,)).fetchone()
         raw = row['meta']
         if damage == 'duplicate':
@@ -203,7 +206,7 @@ def test_ambiguous_accounting_metadata_is_unverified(tmp_path, now, kind, damage
 def test_corrupt_prior_period_orphan_reservation_is_unverified(tmp_path, now, damage):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _late_results(ledger, 1, c._periods(now)[1] - 1, now)
-        c._tally(ledger)
+        cloud_usage_tally._tally(ledger)
         row = ledger.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=?', (c.KINDS[0],)).fetchone()
         with ledger.db:
             if damage == 'timestamp':
@@ -221,14 +224,14 @@ def test_paid_result_survives_unrelated_corrupt_timestamp_but_new_sends_stop(tmp
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         other = _reserve(ledger, unit='other')
         if bad_kind == c.KINDS[1]:
-            c.record_result(ledger, other, _result(other))
+            cloud_usage_record.record_result(ledger, other, _result(other))
         bad_row = ledger.db.execute('SELECT artifact_id,created_at FROM artifacts WHERE kind=?', (bad_kind,)).fetchone()
         received = []
         sent = []
 
         def post(body, timeout):
             sent.append(True)
-            before = c.usage_report(ledger)
+            before = cloud_usage_tally.usage_report(ledger)
             assert before['unresolved_requests'] >= 1
             with ledger.db:
                 ledger.db.execute('UPDATE artifacts SET created_at=NULL WHERE artifact_id=?', (bad_row['artifact_id'],))
@@ -239,7 +242,7 @@ def test_paid_result_survives_unrelated_corrupt_timestamp_but_new_sends_stop(tmp
 
         def save(reservation, metadata, **answer):
             received.append((reservation, metadata))
-            c.record_result(ledger, reservation, metadata, **answer)
+            cloud_usage_record.record_result(ledger, reservation, metadata, **answer)
 
         client = AnthropicClient('synthetic', post_fn=post, max_attempts=1)
         reserve = c.usage_reserver(ledger, _cfg(), route='patient_context', project_id=1, unit_key='paid')
@@ -247,13 +250,13 @@ def test_paid_result_survives_unrelated_corrupt_timestamp_but_new_sends_stop(tmp
                                  reserve_fn=reserve, after_result=save)
         assert answer['text'] == '合成の回答' and sent == [True] and len(received) == 1
         paid, metadata = received[0]
-        c.record_result(ledger, paid, metadata)
+        cloud_usage_record.record_result(ledger, paid, metadata)
         rows = c._matching_bound_rows(ledger, c.KINDS[1], paid['reservation_id'])
         assert len(rows) == 1
         saved = json.loads(rows[0]['meta'])
         cost, settled = c._settled(paid, c._decimal(paid['max_cost_usd']), [(saved, rows[0])])
         assert settled and cost == c.usage_cost(metadata['usage'], model=MODEL)
-        assert c.usage_report(ledger)['pricing_unverified']
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified']
         assert c.budget_block_reason(ledger, _cfg()) == 'pricing_unverified'
         with pytest.raises(AnthropicError, match='pricing_unverified'):
             client.complete('新しい合成入力', deadline=time.monotonic() + 30, max_tokens=100,
@@ -265,7 +268,7 @@ def test_paid_result_survives_unrelated_corrupt_timestamp_but_new_sends_stop(tmp
         with ledger.db:
             ledger.db.execute('UPDATE artifacts SET created_at=? WHERE artifact_id=?',
                               (bad_row['created_at'], bad_row['artifact_id']))
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         other_cost = (c._decimal(other['max_cost_usd']) if bad_kind == c.KINDS[0]
                       else c.usage_cost(_result(other)['usage'], model=MODEL))
         assert not report['pricing_unverified']
@@ -280,7 +283,7 @@ def test_result_rejects_damage_to_its_own_reservation_or_result(tmp_path, now, k
         reservation = _reserve(ledger)
         metadata = _result(reservation)
         if kind == c.KINDS[1]:
-            c.record_result(ledger, reservation, metadata)
+            cloud_usage_record.record_result(ledger, reservation, metadata)
         row = ledger.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=?', (kind,)).fetchone()
         with ledger.db:
             if damage == 'timestamp':
@@ -301,7 +304,7 @@ def test_result_rejects_damage_to_its_own_reservation_or_result(tmp_path, now, k
         before = [tuple(r) for r in ledger.db.execute('SELECT * FROM artifacts WHERE kind IN (?,?) ORDER BY artifact_id',
                                                        c.KINDS[:2])]
         with pytest.raises(AnthropicError, match='pricing_unverified'):
-            c.record_result(ledger, reservation, metadata)
+            cloud_usage_record.record_result(ledger, reservation, metadata)
         after = [tuple(r) for r in ledger.db.execute('SELECT * FROM artifacts WHERE kind IN (?,?) ORDER BY artifact_id',
                                                       c.KINDS[:2])]
         assert after == before
@@ -311,7 +314,7 @@ def test_result_rejects_damage_to_its_own_reservation_or_result(tmp_path, now, k
 def test_changed_accounting_columns_rebuild_or_reject_tally(tmp_path, now, column):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _reserve(ledger)
-        original = c._tally(ledger)
+        original = cloud_usage_tally._tally(ledger)
         row = ledger.db.execute('SELECT * FROM artifacts WHERE kind=?', (c.KINDS[0],)).fetchone()
         changed = {'artifact_id': row['artifact_id'] + 100, 'kind': c.KINDS[1], 'project_id': 2,
                    'message_id': 2, 'model': 'invalid', 'meta': row['meta'].replace('"u"', '"v"'),
@@ -324,9 +327,9 @@ def test_changed_accounting_columns_rebuild_or_reject_tally(tmp_path, now, colum
             ledger.db.execute(f'UPDATE artifacts SET {column}=? WHERE artifact_id=?', (changed, row['artifact_id']))
         if column in ('project_id', 'message_id', 'model'):
             with pytest.raises(AnthropicError, match='pricing_unverified'):
-                c._tally(ledger)
+                cloud_usage_tally._tally(ledger)
         else:
-            rebuilt = c._tally(ledger)
+            rebuilt = cloud_usage_tally._tally(ledger)
             assert rebuilt is not original
             if column == 'kind':
                 assert rebuilt.invalid
@@ -350,7 +353,7 @@ def test_unrelated_write_and_append_preserve_incremental_tally(tmp_path, monkeyp
             decoded.append(raw)
             return original_loads(raw)
 
-        monkeypatch.setattr(c, '_accounting_meta', loads)
+        monkeypatch.setattr(cloud_usage_tally, '_accounting_meta', loads)
         monkeypatch.setattr(cloud_usage_accounting, '_accounting_meta', loads)
         ledger.artifact_add('synthetic_observation', '{}')
         assert _read(ledger, period, now) is original
@@ -383,7 +386,7 @@ def test_commit_during_refresh_is_not_cached_with_new_stamp(tmp_path, monkeypatc
     path = str(tmp_path / 'synthetic.db')
     with closing(Ledger(path)) as ledger:
         reservation = _reserve(ledger)
-        original = c._Tally.update
+        original = cloud_usage_tally._Tally.update
         committed = []
 
         def update(tally, owner, current):
@@ -396,11 +399,11 @@ def test_commit_during_refresh_is_not_cached_with_new_stamp(tmp_path, monkeypatc
                                    json.dumps({**reservation, 'reservation_id': 'b' * 32, 'unit_key': 'other'}),
                                    '{}', now))
 
-        monkeypatch.setattr(c._Tally, 'update', update)
-        first = c._tally(ledger)
+        monkeypatch.setattr(cloud_usage_tally._Tally, 'update', update)
+        first = cloud_usage_tally._tally(ledger)
         total = first.total
         assert first.precheck is None and ledger._cloud_usage_tally is first
-        assert c._tally(ledger).total == 2 * total
+        assert cloud_usage_tally._tally(ledger).total == 2 * total
 
 
 @pytest.mark.parametrize('guard', [True, False])
@@ -413,7 +416,7 @@ def test_unrelated_commit_during_warm_keeps_tally_for_writer_transaction(tmp_pat
         _reserve(ledger)
         if not guard:
             _drop_usage_guard(ledger)
-        original = c._Tally.update
+        original = cloud_usage_tally._Tally.update
         committed = []
 
         def update(tally, owner, current):
@@ -424,14 +427,14 @@ def test_unrelated_commit_during_warm_keeps_tally_for_writer_transaction(tmp_pat
                     writer.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('synthetic_observation','{}',?)",
                                    (now,))
 
-        monkeypatch.setattr(c._Tally, 'update', update)
-        warmed = c._tally(ledger, now)
+        monkeypatch.setattr(cloud_usage_tally._Tally, 'update', update)
+        warmed = cloud_usage_tally._tally(ledger, now)
         assert committed and warmed.precheck is None and ledger._cloud_usage_tally is warmed
         statements = []
         ledger.db.execute('BEGIN IMMEDIATE')
         ledger.db.set_trace_callback(statements.append)
         try:
-            assert c._tally(ledger, now) is warmed and not warmed.invalid
+            assert cloud_usage_tally._tally(ledger, now) is warmed and not warmed.invalid
         finally:
             ledger.db.set_trace_callback(None)
             ledger.db.rollback()
@@ -443,9 +446,9 @@ def test_concurrent_precheck_commit_cannot_bypass_transactional_cap_or_open_circ
     path = str(tmp_path / 'synthetic.db')
     with closing(Ledger(path)) as ledger:
         reservation = _reserve(ledger)
-        c._tally(ledger)
+        cloud_usage_tally._tally(ledger)
         ledger.artifact_add('synthetic_observation', '{}')
-        original = c._Tally.update
+        original = cloud_usage_tally._Tally.update
         committed = []
 
         def update(tally, owner, current):
@@ -458,7 +461,7 @@ def test_concurrent_precheck_commit_cannot_bypass_transactional_cap_or_open_circ
                                    json.dumps({**reservation, 'reservation_id': 'b' * 32, 'unit_key': 'other'}),
                                    '{}', now))
 
-        monkeypatch.setattr(c._Tally, 'update', update)
+        monkeypatch.setattr(cloud_usage_tally._Tally, 'update', update)
         cfg = _cfg(daily_request_budget=2)
         assert c.budget_block_reason(ledger, cfg) is None
         assert committed and ledger._cloud_usage_tally.precheck is None
@@ -481,7 +484,7 @@ def test_mutation_between_fingerprint_and_update_uses_one_snapshot(tmp_path, mon
         ledger.artifact_add('synthetic_observation', '{}')
         # The verification (the guarded tail check or the full fingerprint) has passed
         # when another writer commits a change, before update() reads appended rows.
-        unchanged = c._Tally.unchanged
+        unchanged = cloud_usage_tally._Tally.unchanged
         committed = []
 
         def changed(tally, owner, current):
@@ -492,7 +495,7 @@ def test_mutation_between_fingerprint_and_update_uses_one_snapshot(tmp_path, mon
                     writer.execute('UPDATE artifacts SET project_id=2 WHERE kind=?', (c.KINDS[0],))
             return result
 
-        monkeypatch.setattr(c._Tally, 'unchanged', changed)
+        monkeypatch.setattr(cloud_usage_tally._Tally, 'unchanged', changed)
         snapshot = _read(ledger, period, now)
         assert committed and snapshot is original and not snapshot.invalid and snapshot.total > 0
         attribute = '_cloud_usage_tally' if period == 'month' else '_cloud_window_tally'
@@ -532,10 +535,10 @@ def test_prior_reservation_retention_boundary_expires_unchanged_cache(tmp_path, 
         original = _read(ledger, period, now)
         assert not original.invalid and original.precheck is not None
         monkeypatch.setattr(c.time, 'time', lambda: now + 1)
-        at_boundary = c._tally(ledger) if period == 'month' else _read(ledger, period, now)
+        at_boundary = cloud_usage_tally._tally(ledger) if period == 'month' else _read(ledger, period, now)
         assert at_boundary is original
         monkeypatch.setattr(c.time, 'time', lambda: now + 2)
-        expired = c._tally(ledger) if period == 'month' else _read(ledger, period, now)
+        expired = cloud_usage_tally._tally(ledger) if period == 'month' else _read(ledger, period, now)
         assert expired is not original and expired.invalid
 
 
@@ -550,7 +553,7 @@ def test_clock_rollback_rechecks_previously_expired_duplicate(tmp_path, monkeypa
         original = _read(ledger, period, now)
         assert not original.invalid and original.precheck is not None
         monkeypatch.setattr(c.time, 'time', lambda: now - 2)
-        earlier = c._tally(ledger) if period == 'month' else _read(ledger, period, now)
+        earlier = cloud_usage_tally._tally(ledger) if period == 'month' else _read(ledger, period, now)
         assert earlier is not original and earlier.invalid
 
 
@@ -559,7 +562,7 @@ def test_period_change_does_not_reuse_old_total(tmp_path, now, period):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _reserve(ledger)
         assert _read(ledger, period, now).total > 0
-        later = c._tally(ledger, now + 32 * 86400) if period == 'month' else c._window_tally(ledger, now + 1)
+        later = cloud_usage_tally._tally(ledger, now + 32 * 86400) if period == 'month' else cloud_usage_tally._window_tally(ledger, now + 1)
         assert later.total == 0
 
 
@@ -567,9 +570,9 @@ def test_connection_identity_is_part_of_precheck(tmp_path, now):
     with closing(Ledger(str(tmp_path / 'first.db'))) as first, closing(Ledger(str(tmp_path / 'second.db'))) as second:
         _reserve(first)
         owner = SimpleNamespace(db=first.db)
-        assert c._tally(owner).total > 0
+        assert cloud_usage_tally._tally(owner).total > 0
         owner.db = second.db
-        assert c._tally(owner).total == 0
+        assert cloud_usage_tally._tally(owner).total == 0
 
 
 def test_invalid_total_is_revalidated_instead_of_cached(tmp_path, now):
@@ -578,8 +581,8 @@ def test_invalid_total_is_revalidated_instead_of_cached(tmp_path, now):
         ledger.artifact_add(c.KINDS[1], '{}', project_id=1, model=MODEL,
                             meta={**reservation, 'usage': {'input_tokens': -1, 'output_tokens': 2},
                                   'http_class': 'http_200', 'cost_usd': '0'})
-        first = c._tally(ledger)
-        second = c._tally(ledger)
+        first = cloud_usage_tally._tally(ledger)
+        second = cloud_usage_tally._tally(ledger)
         assert first.invalid and second.invalid and first is not second
         assert first.precheck is None and second.precheck is None
 
@@ -606,10 +609,10 @@ def test_matching_semantic_history_does_not_walk_json_twice(identified):
         db.set_progress_handler(lambda: steps.__setitem__(0, steps[0] + 1) or 0, 1000)
         try:
             if identified:
-                c._guard_repeated_request(SimpleNamespace(db=db), candidate)
+                cloud_request_guard._guard_repeated_request(SimpleNamespace(db=db), candidate)
             else:
                 with pytest.raises(AnthropicError, match='budget_exceeded') as caught:
-                    c._guard_repeated_request(SimpleNamespace(db=db), candidate)
+                    cloud_request_guard._guard_repeated_request(SimpleNamespace(db=db), candidate)
                 assert caught.value.detail == 'cloud_unit_unresolved'
         finally:
             db.set_progress_handler(None, 0)
@@ -627,7 +630,7 @@ def test_duplicate_keys_cannot_hide_reservation_after_predicate_reordering(tmp_p
         with ledger.db:
             ledger.db.execute('UPDATE artifacts SET meta=? WHERE kind=?', (meta, c.KINDS[0]))
         with pytest.raises(AnthropicError, match='budget_exceeded'):
-            c._guard_repeated_request(ledger, {**reservation, 'route': 'semantic_backlog'})
+            cloud_request_guard._guard_repeated_request(ledger, {**reservation, 'route': 'semantic_backlog'})
 
 
 @pytest.mark.parametrize('raw', ['{}', b'{"amount":1.25}', '{"nested":{"value":2}}'])
@@ -657,7 +660,7 @@ def test_incremental_tally_streams_and_closes_rows(tmp_path, now, interrupted):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _reserve(ledger, unit='first')
         _reserve(ledger, unit='second')
-        expected = c.usage_report(ledger, now=now)
+        expected = cloud_usage_tally.usage_report(ledger, now=now)
         cursors = []
 
         class Rows:
@@ -694,10 +697,10 @@ def test_incremental_tally_streams_and_closes_rows(tmp_path, now, interrupted):
         reader = SimpleNamespace(db=Connection())
         if interrupted:
             with pytest.raises(sqlite3.OperationalError, match='interrupted'):
-                c._tally(reader, now)
+                cloud_usage_tally._tally(reader, now)
             assert reader._cloud_usage_tally is None
         else:
-            tally = c._tally(reader, now)
+            tally = cloud_usage_tally._tally(reader, now)
             assert str(tally.total) == expected['monthly_cost_usd']
             assert len(tally.open) == expected['unresolved_requests'] == 2
         assert len(cursors) == 1 and cursors[0].closed
@@ -712,13 +715,13 @@ def test_appended_rows_extend_the_verified_digest_without_a_second_history_read(
         _reserve(ledger)
         if not guard:
             _drop_usage_guard(ledger)
-        first = c._tally(ledger)
+        first = cloud_usage_tally._tally(ledger)
         first_total = first.total
         _reserve(ledger, unit='appended')
         statements = []
         ledger.db.set_trace_callback(statements.append)
         try:
-            second = c._tally(ledger)
+            second = cloud_usage_tally._tally(ledger)
         finally:
             ledger.db.set_trace_callback(None)
         assert second.total == 2 * first_total
@@ -734,7 +737,7 @@ def test_writer_transaction_verifies_history_once_and_extends_it(tmp_path, now, 
     so the tail is empty), or by one full re-hash without the guard."""
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _reserve(ledger)
-        c._tally(ledger, now)
+        cloud_usage_tally._tally(ledger, now)
         if not guard:
             _drop_usage_guard(ledger)
         # a row the cached tally has not seen yet, as when another reservation landed meanwhile
@@ -749,7 +752,7 @@ def test_writer_transaction_verifies_history_once_and_extends_it(tmp_path, now, 
         assert sum('AND artifact_id<=' in sql for sql in statements[begin:]) == (0 if guard else 1)
         assert not any('artifact_id BETWEEN' in sql for sql in statements[begin:])
         assert any('FROM cloud_usage_guard' in sql for sql in statements[begin:]) is guard
-        tally = c._tally(ledger, now)
+        tally = cloud_usage_tally._tally(ledger, now)
         assert tally.prefix == tally.fingerprint(ledger, now)
 
 
@@ -758,15 +761,15 @@ def test_extended_prefix_adds_prior_reservations_after_the_main_rows(tmp_path, n
     current = now
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _late_results(ledger, 3, current - 40 * 86400, current - 30)
-        first = c._tally(ledger, current)
+        first = cloud_usage_tally._tally(ledger, current)
         assert first.orphans
         _late_results_more = c.usage_reserver(ledger, _cfg(), route='patient_context', project_id=1,
                                               unit_key='after')
         _late_results_more({'model': MODEL, 'max_tokens': 100, 'system': 'synthetic system',
                             'messages': [{'role': 'user', 'content': 'after'}]}, 2)
-        second = c._tally(ledger, current)
+        second = cloud_usage_tally._tally(ledger, current)
         assert second.prefix == second.fingerprint(ledger, current)
-        fresh = c._Tally(second.month, ledger.db)
+        fresh = cloud_usage_tally._Tally(second.month, ledger.db)
         fresh.update(ledger, current)
         assert (str(second.total), second.last_id, second.invalid, sorted(second.orphans)) == \
             (str(fresh.total), fresh.last_id, fresh.invalid, sorted(fresh.orphans))
@@ -851,8 +854,8 @@ def test_guarded_tail_reads_an_artifact_id_range(tmp_path, order_index):
                 ledger.db, deadline=time.monotonic() + 30) in ('created', 'present')
         else:
             ledger.db.execute('DROP INDEX IF EXISTS ' + ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_INDEX)
-        source = c._accounting_order_source(ledger.db)
-        sql = c._GUARDED_TAIL_SQL.format(source=source if source != 'artifacts' else 'artifacts NOT INDEXED')
+        source = cloud_usage_tally._accounting_order_source(ledger.db)
+        sql = cloud_usage_tally._GUARDED_TAIL_SQL.format(source=source if source != 'artifacts' else 'artifacts NOT INDEXED')
         plan = [row[3] for row in ledger.db.execute('EXPLAIN QUERY PLAN ' + sql, (1, 2, 0))]
         expected = (f'SEARCH artifacts USING INDEX {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_INDEX} '
                     '(artifact_id>? AND artifact_id<?)' if order_index

@@ -255,6 +255,13 @@ _LOADED_SOURCE_PATHS.update({
     'clinical_labs': str(Path(__file__).resolve().parents[1] / 'clinical' / 'clinical_labs.py'),
     'clinical_care_detail': str(Path(__file__).resolve().parents[1] / 'clinical' / 'clinical_care_detail.py'),
     'rules_message': str(Path(__file__).resolve().parents[1] / 'rules' / 'rules_message.py'),
+    'cloud_profile_contract': str(Path(__file__).resolve().parents[2] / 'llm' / 'cloud_profile_contract.py'),
+    'cloud_request_guard': str(Path(__file__).resolve().parents[2] / 'llm' / 'cloud_request_guard.py'),
+    'cloud_usage_record': str(Path(__file__).resolve().parents[2] / 'llm' / 'cloud_usage_record.py'),
+    'cloud_usage_tally': str(Path(__file__).resolve().parents[2] / 'llm' / 'cloud_usage_tally.py'),
+    'cloud_backlog_codes': str(Path(__file__).resolve().parents[2] / 'llm' / 'cloud_backlog_codes.py'),
+    'cloud_backlog_pool': str(Path(__file__).resolve().parents[2] / 'llm' / 'cloud_backlog_pool.py'),
+    'cloud_backlog_locks': str(Path(__file__).resolve().parents[2] / 'llm' / 'cloud_backlog_locks.py'),
 })
 
 

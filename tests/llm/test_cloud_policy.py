@@ -12,6 +12,11 @@ import pytest
 import cloud_usage_accounting
 import ledger_cloud_usage_guard
 import cloud_policy as c
+import llm_retry
+import cloud_profile_contract
+import cloud_usage_record
+import cloud_request_guard
+import cloud_usage_tally
 from anthropic_client import AnthropicError, MODEL
 from ledger import Ledger
 
@@ -56,7 +61,7 @@ def _result(r, **kw):
     ('semantic_backlog', 'quality_repair', 'gpt-6.1-sol', 'high', 32768),
 ])
 def test_openai_profile_resolution_is_purpose_bound(route, purpose, model, effort, limit):
-    selection, errors = c.resolve_profile(_cfg(provider='openai'), route=route, purpose=purpose)
+    selection, errors = cloud_profile_contract.resolve_profile(_cfg(provider='openai'), route=route, purpose=purpose)
     assert not errors
     assert (selection['model'], selection['effort'], selection['max_tokens']) == (model, effort, limit)
     with pytest.raises(TypeError):
@@ -67,7 +72,7 @@ def test_ordered_resolution_prefers_first_unblocked_provider(monkeypatch):
     cfg = _cfg(provider='anthropic', provider_order=['anthropic', 'openai'])
     monkeypatch.setattr(c, 'global_block_reason', lambda *a, **kw: None)
     monkeypatch.setattr(c, 'budget_block_reason', lambda *a, **kw: None)
-    selection, errors = c.resolve_profile(cfg, ledger=object(), ordered=True, route='reextract', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, ledger=object(), ordered=True, route='reextract', purpose='backlog')
     assert not errors and selection['provider'] == 'anthropic'
 
 
@@ -77,7 +82,7 @@ def test_ordered_resolution_never_adopts_a_fallback_provider_on_budget_block(mon
     monkeypatch.setattr(c, 'budget_block_reason',
                         lambda db, settings, *, max_tokens=1600, input_bound=None, selection=None:
                         'provider_daily_cap' if selection['provider'] == 'anthropic' else None)
-    selection, errors = c.resolve_profile(cfg, ledger=object(), ordered=True, route='reextract', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, ledger=object(), ordered=True, route='reextract', purpose='backlog')
     # the installation's key belongs to the configured provider alone: a
     # fallback entry could never leave the wire, so the unit keeps the
     # primary contract beside its own block reason — for history matching,
@@ -89,7 +94,7 @@ def test_ordered_resolution_reports_selected_provider_block_when_every_provider_
     cfg = _cfg(provider='anthropic', provider_order=['anthropic', 'openai'])
     monkeypatch.setattr(c, 'global_block_reason', lambda *a, **kw: None)
     monkeypatch.setattr(c, 'budget_block_reason', lambda *a, **kw: 'provider_daily_cap')
-    selection, errors = c.resolve_profile(cfg, ledger=object(), ordered=True, route='reextract', purpose='backlog')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, ledger=object(), ordered=True, route='reextract', purpose='backlog')
     # The selected provider's block still returns its resolvable selection: the
     # unit keeps the ordered contract it was reserved under, and send-time
     # admission reports the same reason again.
@@ -98,22 +103,22 @@ def test_ordered_resolution_reports_selected_provider_block_when_every_provider_
 
 def test_explicit_legacy_model_and_invalid_profile_fail_closed():
     cfg = _cfg(provider='openai', model='gpt-6-luna')
-    selection, errors = c.resolve_profile(cfg, route='patient_context', purpose='patient_context')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors and (selection['model'], selection['effort'], selection['max_tokens']) == ('gpt-6-luna', 'low', 16384)
     cfg['cloud_llm']['profiles'] = {'patient_context': 'sol-medium'}
-    selection, errors = c.resolve_profile(cfg, route='patient_context', purpose='patient_context')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors and selection['model'] == 'gpt-6.1-sol'
     cfg['cloud_llm']['profiles'] = {'patient_context': 'unknown'}
-    assert c.resolve_profile(cfg, route='patient_context', purpose='patient_context')[0] is None
-    assert c.resolve_profile(_cfg(provider='openai'), route='reextract', purpose='patient_context')[0] is None
+    assert cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')[0] is None
+    assert cloud_profile_contract.resolve_profile(_cfg(provider='openai'), route='reextract', purpose='patient_context')[0] is None
 
 
 def test_explicit_sol_model_keeps_medium_for_formal_quality_repair():
     cfg = _cfg(provider='openai', model='gpt-6.1-sol')
-    normal, errors = c.resolve_profile(cfg, route='patient_context', purpose='patient_context')
+    normal, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors and (normal['model'], normal['effort'], normal['max_tokens']) == (
         'gpt-6.1-sol', 'medium', 16384)
-    repair, errors = c.resolve_profile(cfg, route='patient_context', purpose='quality_repair')
+    repair, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='quality_repair')
     assert not errors and (repair['model'], repair['effort'], repair['max_tokens']) == (
         'gpt-6.1-sol', 'medium', 32768)
 
@@ -175,9 +180,9 @@ def test_key_is_only_mcs_dotenv(tmp_path, monkeypatch):
 def test_unknown_result_never_refunds_and_retry_is_another_request(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
-        c.record_result(db, r, _result(r, usage=None, http_class="transport", error_kind="transport"))
+        cloud_usage_record.record_result(db, r, _result(r, usage=None, http_class="transport", error_kind="transport"))
         _reserve(db, unit="retry")
-        report = c.usage_report(db)
+        report = cloud_usage_tally.usage_report(db)
         assert report["daily_requests"] == 2 and report["unresolved_requests"] == 2
         assert Decimal(report["monthly_cost_usd"]) == 2 * _max()
 
@@ -185,9 +190,9 @@ def test_unknown_result_never_refunds_and_retry_is_another_request(tmp_path, now
 def test_usage_settlement_and_duplicate_delivery_are_exact(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
-        c.record_result(db, r, _result(r))
-        c.record_result(db, r, _result(r))
-        report = c.usage_report(db)
+        cloud_usage_record.record_result(db, r, _result(r))
+        cloud_usage_record.record_result(db, r, _result(r))
+        report = cloud_usage_tally.usage_report(db)
         assert report["daily_requests"] == 1 and report["unresolved_requests"] == 0
         assert Decimal(report["monthly_cost_usd"]) == Decimal("0.000002")
         assert len(db.artifacts("cloud_usage_result")) == 1
@@ -196,15 +201,15 @@ def test_usage_settlement_and_duplicate_delivery_are_exact(tmp_path, now):
 def test_conflicting_result_restores_max_and_requires_explicit_resume(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
-        c.record_result(db, r, _result(r))
+        cloud_usage_record.record_result(db, r, _result(r))
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            c.record_result(db, r, _result(r, usage={"input_tokens": 11, "output_tokens": 2}))
-        report = c.usage_report(db)
+            cloud_usage_record.record_result(db, r, _result(r, usage={"input_tokens": 11, "output_tokens": 2}))
+        report = cloud_usage_tally.usage_report(db)
         assert report["pricing_unverified"]
         assert Decimal(report["monthly_cost_usd"]) == _max()
         assert c.block_reason(db, _cfg(), "patient_context", 1) == "pricing_unverified"
         # Later success must not reset a terminal circuit.
-        c._circuit_result(db, None)
+        cloud_usage_record._circuit_result(db, None)
         assert c.block_reason(db, _cfg(), "patient_context", 1) == "pricing_unverified"
 
 
@@ -213,11 +218,11 @@ def test_discard_receipt_preserves_billing_and_result_idempotence(tmp_path, now,
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         reservation = _reserve(db)
         if settled:
-            c.record_result(db, reservation, _result(reservation))
-        before = c.usage_report(db)
+            cloud_usage_record.record_result(db, reservation, _result(reservation))
+        before = cloud_usage_tally.usage_report(db)
         results = [dict(row) for row in db.artifacts("cloud_usage_result")]
         with pytest.raises(RuntimeError, match="transaction_required"):
-            c.record_disposition_tx(db, reservation, "discarded_scope")
+            cloud_usage_record.record_disposition_tx(db, reservation, "discarded_scope")
         # Pre-existing legacy receipt has no profile fields; replay must not rewrite it.
         assert "effort" not in reservation and "profile" not in reservation
         old = {key: reservation.get(key) for key in c._BINDING_KEYS if key not in ("effort", "profile", "input_binding")}
@@ -225,14 +230,14 @@ def test_discard_receipt_preserves_billing_and_result_idempotence(tmp_path, now,
         receipt = db.artifact_add("cloud_usage_disposition", "{}", project_id=1, model=MODEL, meta=old)
         old_rows = [dict(row) for row in db.artifacts("cloud_usage_disposition")]
         db.db.execute("BEGIN IMMEDIATE")
-        assert c.record_disposition_tx(db, reservation, "discarded_scope") == receipt
+        assert cloud_usage_record.record_disposition_tx(db, reservation, "discarded_scope") == receipt
         db.db.commit()
         assert [dict(row) for row in db.artifacts("cloud_usage_disposition")] == old_rows
-        assert c.usage_report(db) == before
+        assert cloud_usage_tally.usage_report(db) == before
         assert [dict(row) for row in db.artifacts("cloud_usage_result")] == results
         if settled:
-            c.record_result(db, reservation, _result(reservation))
-            assert c.usage_report(db) == before
+            cloud_usage_record.record_result(db, reservation, _result(reservation))
+            assert cloud_usage_tally.usage_report(db) == before
         assert len(db.artifacts("cloud_usage_disposition")) == 1
 
 
@@ -243,21 +248,21 @@ def test_discard_receipt_preserves_new_profile_fields_and_rejects_partial_bindin
         db.db.execute("UPDATE artifacts SET meta=? WHERE kind='cloud_usage_reserve'", (json.dumps(reservation),))
         db.db.commit()
         db.db.execute("BEGIN IMMEDIATE")
-        receipt = c.record_disposition_tx(db, reservation, "discarded_scope")
-        assert c.record_disposition_tx(db, reservation, "discarded_scope") == receipt
+        receipt = cloud_usage_record.record_disposition_tx(db, reservation, "discarded_scope")
+        assert cloud_usage_record.record_disposition_tx(db, reservation, "discarded_scope") == receipt
         db.db.commit()
         rows = db.artifacts("cloud_usage_disposition")
         assert len(rows) == 1
         stored = json.loads(rows[0]["meta"])
         assert "effort" in stored and stored["effort"] is None
         assert "profile" in stored and stored["profile"] is None
-        assert c.usage_report(db)["unresolved_requests"] == 1
+        assert cloud_usage_tally.usage_report(db)["unresolved_requests"] == 1
         damaged = {key: value for key, value in reservation.items() if key != "profile"}
         db.db.execute("UPDATE artifacts SET meta=? WHERE kind='cloud_usage_reserve'", (json.dumps(damaged),))
         db.db.commit()
         db.db.execute("BEGIN IMMEDIATE")
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            c.record_disposition_tx(db, damaged, "discarded_scope")
+            cloud_usage_record.record_disposition_tx(db, damaged, "discarded_scope")
         db.db.rollback()
         assert len(db.artifacts("cloud_usage_disposition")) == 1
 
@@ -267,7 +272,7 @@ def test_discard_receipt_rejects_changed_identity_or_reason(tmp_path, now, chang
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         reservation = _reserve(db)
         db.db.execute("BEGIN IMMEDIATE")
-        c.record_disposition_tx(db, reservation, "discarded_scope")
+        cloud_usage_record.record_disposition_tx(db, reservation, "discarded_scope")
         db.db.commit()
         edited = dict(reservation)
         reason = "discarded_scope"
@@ -277,12 +282,12 @@ def test_discard_receipt_rejects_changed_identity_or_reason(tmp_path, now, chang
             edited[change] = 2 if change == "project_id" else "different"
         db.db.execute("BEGIN IMMEDIATE")
         with pytest.raises(AnthropicError):
-            c.record_disposition_tx(db, edited, reason)
+            cloud_usage_record.record_disposition_tx(db, edited, reason)
         db.db.rollback()
         assert len(db.artifacts("cloud_usage_disposition")) == 1
         db.db.execute("BEGIN IMMEDIATE")
         with pytest.raises(ValueError, match="disposition_invalid"):
-            c.record_disposition_tx(db, reservation, "free-form-error")
+            cloud_usage_record.record_disposition_tx(db, reservation, "free-form-error")
         db.db.rollback()
 
 
@@ -290,10 +295,10 @@ def test_discard_receipt_rolls_back_with_owner_transaction(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         reservation = _reserve(db)
         db.db.execute("BEGIN IMMEDIATE")
-        c.record_disposition_tx(db, reservation, "discarded_workday")
+        cloud_usage_record.record_disposition_tx(db, reservation, "discarded_workday")
         db.db.rollback()
         assert db.artifacts("cloud_usage_disposition") == []
-        assert c.usage_report(db)["unresolved_requests"] == 1
+        assert cloud_usage_tally.usage_report(db)["unresolved_requests"] == 1
 
 
 def test_maximum_budget_boundary_and_no_refund(tmp_path, now):
@@ -302,8 +307,8 @@ def test_maximum_budget_boundary_and_no_refund(tmp_path, now):
         r = _reserve(db, _cfg(monthly_cost_limit_usd=limit))
         with pytest.raises(AnthropicError, match="budget_exceeded"):
             _reserve(db, _cfg(monthly_cost_limit_usd=limit), unit="second")
-        assert c.usage_report(db)["daily_requests"] == 1
-        c.record_result(db, r, _result(r))
+        assert cloud_usage_tally.usage_report(db)["daily_requests"] == 1
+        cloud_usage_record.record_result(db, r, _result(r))
         _reserve(db, _cfg(monthly_cost_limit_usd=limit + .001), unit="next")
 
 
@@ -312,7 +317,7 @@ def test_daily_zero_and_null_have_distinct_meaning(tmp_path, now):
         with pytest.raises(AnthropicError, match="budget_exceeded"):
             _reserve(db, _cfg(daily_request_budget=0))
         _reserve(db, _cfg(daily_request_budget=None))
-        assert c.usage_report(db)["daily_requests"] == 1
+        assert cloud_usage_tally.usage_report(db)["daily_requests"] == 1
 
 
 def test_simultaneous_connections_cannot_overspend(tmp_path, now):
@@ -337,7 +342,7 @@ def test_jst_day_changes_without_month_refund(tmp_path, now, monkeypatch):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         _reserve(db)
         next_day = datetime(2026, 10, 27, tzinfo=c.JST).timestamp()
-        report = c.usage_report(db, now=next_day)
+        report = cloud_usage_tally.usage_report(db, now=next_day)
         assert report["daily_requests"] == 0
         assert Decimal(report["monthly_cost_usd"]) == _max()
 
@@ -351,14 +356,14 @@ def test_cloud_result_across_midnight_stays_bound_to_reservation_period(tmp_path
     monkeypatch.setattr(c.time, 'time', lambda: clock[0])
     with closing(Ledger(str(tmp_path / 'l.db'))) as db:
         reservation = _reserve(db)
-        assert c.usage_report(db)['daily_requests'] == 1
+        assert cloud_usage_tally.usage_report(db)['daily_requests'] == 1
         clock[0] = datetime(*finish, tzinfo=c.JST).timestamp()
-        c.record_result(db, reservation, _result(reservation))
-        report = c.usage_report(db)
+        cloud_usage_record.record_result(db, reservation, _result(reservation))
+        report = cloud_usage_tally.usage_report(db)
         assert not report['pricing_unverified'] and report['daily_requests'] == 0
         assert Decimal(report['monthly_cost_usd']) == (Decimal('0.000002') if same_month else Decimal(0))
         _reserve(db, unit='new-day')
-        assert c.usage_report(db)['daily_requests'] == 1
+        assert cloud_usage_tally.usage_report(db)['daily_requests'] == 1
         assert len(db.artifacts('cloud_usage_result')) == 1
 
 
@@ -373,11 +378,11 @@ def test_expired_prices_stop_and_dryrun_is_scope_free(tmp_path, now, monkeypatch
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         with db.db:
             db.db.execute("BEGIN")
-            c.dryrun_tx(db, route="reextract", project_id=1, unit_key="private-id", input_chars=123)
+            cloud_usage_record.dryrun_tx(db, route="reextract", project_id=1, unit_key="private-id", input_chars=123)
         row = db.artifacts("cloud_usage_dryrun")[0]
         assert row["project_id"] is None and row["message_id"] is None
         assert "private-id" not in json.dumps(dict(row))
-        assert c.usage_report(db)["daily_requests"] == 0
+        assert cloud_usage_tally.usage_report(db)["daily_requests"] == 0
         last = max(d["price_valid_until"] for (m, _v), d in c.PRICE_DEFINITIONS.items() if m == c.MODEL)
         expired = datetime.fromisoformat(last).replace(tzinfo=c.JST).timestamp() + 86400
         monkeypatch.setattr(c.time, "time", lambda: expired)
@@ -389,11 +394,11 @@ def test_expired_prices_stop_and_dryrun_is_scope_free(tmp_path, now, monkeypatch
 def test_dryrun_requires_success_transaction_and_rolls_back_with_it(tmp_path):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         with pytest.raises(RuntimeError, match="cloud_dryrun_transaction_required"):
-            c.dryrun_tx(db, route="reextract", project_id=1, unit_key="synthetic")
+            cloud_usage_record.dryrun_tx(db, route="reextract", project_id=1, unit_key="synthetic")
         with pytest.raises(ValueError, match="synthetic publish failure"):
             with db.db:
                 db.artifact_add_tx("synthetic_success", "{}")
-                c.dryrun_tx(db, route="reextract", project_id=1, unit_key="synthetic")
+                cloud_usage_record.dryrun_tx(db, route="reextract", project_id=1, unit_key="synthetic")
                 raise ValueError("synthetic publish failure")
         assert db.artifacts("synthetic_success") == []
         assert db.artifacts("cloud_usage_dryrun") == []
@@ -402,8 +407,8 @@ def test_dryrun_requires_success_transaction_and_rolls_back_with_it(tmp_path):
 @pytest.mark.parametrize("kind", ["auth_error", "payment_required", "pricing_unverified"])
 def test_terminal_circuit_only_resume_clears(tmp_path, now, kind):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
-        c._circuit_result(db, AnthropicError(kind))
-        c._circuit_result(db, None)
+        cloud_usage_record._circuit_result(db, AnthropicError(kind))
+        cloud_usage_record._circuit_result(db, None)
         assert c.block_reason(db, _cfg(), "patient_context", 1) == kind
         c.resume(db)
         assert c.block_reason(db, _cfg(), "patient_context", 1) is None
@@ -430,7 +435,7 @@ def test_openai_quota_429_is_reconstructed_as_terminal(tmp_path, now, monkeypatc
         body = openai_client.OpenAIClient("synthetic").body("synthetic", 100, None)
         reservation = c.usage_reserver(ledger, cfg, route="patient_context", project_id=1,
                                        unit_key="synthetic")(body, 2)
-        c.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             "model": openai_client.MODEL, "request_fp": reservation["request_fp"],
             "usage": None, "http_class": "http_429", "error_kind": "payment_required",
             "openai_error_code": "credit_balance_exhausted"})
@@ -438,7 +443,7 @@ def test_openai_quota_429_is_reconstructed_as_terminal(tmp_path, now, monkeypatc
         assert seen[0].status == 429
         assert not ledger.db.in_transaction and len(ledger.artifacts("cloud_circuit")) == 1
         assert c.global_block_reason(ledger, model=openai_client.MODEL) == "payment_required"
-        assert c.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
+        assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
 
 
 @pytest.mark.parametrize('status,marker', [
@@ -460,7 +465,7 @@ def test_anthropic_payment_limit_is_reconstructed_as_terminal(tmp_path, now, mon
     monkeypatch.setattr(semantic_runtime, "_record_cloud_circuit_result_tx", observe)
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             "model": MODEL, "request_fp": reservation["request_fp"],
             "usage": None, "http_class": status, "error_kind": "payment_required", **marker})
         assert len(seen) == 1 and seen[0].kind == "payment_required" and seen[0].retryable is False
@@ -470,7 +475,7 @@ def test_anthropic_payment_limit_is_reconstructed_as_terminal(tmp_path, now, mon
         assert stored["usage"] is None
         assert not ledger.db.in_transaction and len(ledger.artifacts("cloud_circuit")) == 1
         assert c.global_block_reason(ledger, model=MODEL) == "payment_required"
-        assert c.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
+        assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
 
 
 @pytest.mark.parametrize('changes', [
@@ -491,7 +496,7 @@ def test_invalid_anthropic_payment_marker_is_held_not_saved(tmp_path, now, monke
                 "anthropic_error_code": "enforced_spend_limit_reached"}
         base.update(changes)
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            c.record_result(ledger, reservation, base)
+            cloud_usage_record.record_result(ledger, reservation, base)
         # The hold writes no result row for this reservation.
         assert not [row for row in ledger.artifacts("cloud_usage_result")
                     if json.loads(row["meta"]).get("reservation_id") == reservation["reservation_id"]]
@@ -502,14 +507,14 @@ def test_anthropic_payment_marker_survives_storage_and_validates_on_read(tmp_pat
         monkeypatch.setattr(module, "pricing_valid", lambda *args, **kwargs: True)
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, {
+        cloud_usage_record.record_result(ledger, reservation, {
             "model": MODEL, "request_fp": reservation["request_fp"], "usage": None,
             "http_class": "http_400", "error_kind": "payment_required",
             "anthropic_400_diagnostic": "usage_limit"})
         stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
         assert stored["anthropic_400_diagnostic"] == "usage_limit"
         assert stored["cost_usd"] == str(reservation["max_cost_usd"]) or stored["cost_usd"] == reservation["max_cost_usd"]
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report["unresolved_requests"] == 1 and not report["pricing_unverified"]
 
 
@@ -527,7 +532,7 @@ def test_a_200_refusal_detail_reaches_the_circuit_without_opening_it(tmp_path, n
         for index in range(5):
             reservation = _reserve(ledger, unit=f"refusal-{index}")
             usage = {"input_tokens": 10, "output_tokens": 2}
-            c.record_result(ledger, reservation, {
+            cloud_usage_record.record_result(ledger, reservation, {
                 "model": MODEL, "request_fp": reservation["request_fp"], "usage": usage,
                 "http_class": "http_200", "error_kind": "contract_error",
                 "contract_error_detail": "refusal"})
@@ -537,7 +542,7 @@ def test_a_200_refusal_detail_reaches_the_circuit_without_opening_it(tmp_path, n
         assert c.block_reason(ledger, _cfg(), "patient_context", 1) is None
         stored = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_result")]
         assert all(meta["contract_error_detail"] == "refusal" for meta in stored)
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report["unresolved_requests"] == 0 and report["daily_requests"] == 5
 
 
@@ -558,7 +563,7 @@ def test_invalid_contract_error_detail_is_held_not_saved(tmp_path, now, monkeypa
                 "contract_error_detail": "refusal"}
         base.update(changes)
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            c.record_result(ledger, reservation, base)
+            cloud_usage_record.record_result(ledger, reservation, base)
         assert not [row for row in ledger.artifacts("cloud_usage_result")
                     if json.loads(row["meta"]).get("reservation_id") == reservation["reservation_id"]]
 
@@ -575,16 +580,16 @@ def test_only_200_contract_violations_count_toward_the_cloud_circuit(tmp_path, n
         # A refusal, a non-retryable 4xx and a pre-send failure are the unit's own
         # request, never provider health: none of them may open the circuit.
         for detail, status in (("refusal", 200), ("incomplete_response", 400), ("", 413), ("", 0)):
-            c._circuit_result(db, AnthropicError("contract_error", detail, status=status))
-        c._circuit_result(db, AnthropicError("transport", retryable=True))
+            cloud_usage_record._circuit_result(db, AnthropicError("contract_error", detail, status=status))
+        cloud_usage_record._circuit_result(db, AnthropicError("transport", retryable=True))
         assert c.block_reason(db, _cfg(), "patient_context", 1) is None
         # the retryable transport above counts once toward provider health, so
         # the circuit opens exactly when the contract violations complete the
         # attempt-count limit — checked one short, then at the limit
-        for _ in range(c.CLOUD_MAX_ATTEMPTS - 2):
-            c._circuit_result(db, AnthropicError("contract_error", "incomplete_response", status=200))
+        for _ in range(llm_retry.CLOUD_MAX_ATTEMPTS - 2):
+            cloud_usage_record._circuit_result(db, AnthropicError("contract_error", "incomplete_response", status=200))
         assert c.block_reason(db, _cfg(), "patient_context", 1) is None
-        c._circuit_result(db, AnthropicError("contract_error", "incomplete_response", status=200))
+        cloud_usage_record._circuit_result(db, AnthropicError("contract_error", "incomplete_response", status=200))
         assert c.block_reason(db, _cfg(), "patient_context", 1) == "contract_error"
 
 
@@ -593,7 +598,7 @@ def test_corrupt_usage_result_never_reduces_reserve(tmp_path, now):
         r = _reserve(db)
         metadata = {**r, "usage": {"input_tokens": -1, "output_tokens": 2}, "cost_usd": "0"}
         db.artifact_add("cloud_usage_result", "{}", project_id=1, model=MODEL, meta=metadata)
-        report = c.usage_report(db)
+        report = cloud_usage_tally.usage_report(db)
         assert report["pricing_unverified"]
         assert Decimal(report["monthly_cost_usd"]) == _max()
         with pytest.raises(AnthropicError, match="pricing_unverified"):
@@ -604,8 +609,8 @@ def test_successful_http_without_usage_stops_and_retains_maximum(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            c.record_result(db, r, _result(r, usage=None))
-        assert Decimal(c.usage_report(db)["monthly_cost_usd"]) == _max()
+            cloud_usage_record.record_result(db, r, _result(r, usage=None))
+        assert Decimal(cloud_usage_tally.usage_report(db)["monthly_cost_usd"]) == _max()
         assert c.block_reason(db, _cfg(), "patient_context", 1) == "pricing_unverified"
 
 
@@ -662,8 +667,8 @@ def test_unrequested_output_tokens_are_unpriced(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            c.record_result(db, r, _result(r, usage={"input_tokens": 1, "output_tokens": 101}))
-        assert Decimal(c.usage_report(db)["monthly_cost_usd"]) == _max()
+            cloud_usage_record.record_result(db, r, _result(r, usage={"input_tokens": 1, "output_tokens": 101}))
+        assert Decimal(cloud_usage_tally.usage_report(db)["monthly_cost_usd"]) == _max()
 
 
 def test_broken_reservation_amount_never_creates_budget(tmp_path, now):
@@ -672,7 +677,7 @@ def test_broken_reservation_amount_never_creates_budget(tmp_path, now):
         changed = {**r, "max_cost_usd": "0"}
         db.db.execute("UPDATE artifacts SET meta=? WHERE kind='cloud_usage_reserve'", (json.dumps(changed),))
         db.db.commit()
-        assert c.usage_report(db)["pricing_unverified"]
+        assert cloud_usage_tally.usage_report(db)["pricing_unverified"]
         # the reservation gate's incremental tally notices the edited row too
         with pytest.raises(AnthropicError, match="pricing_unverified"):
             _reserve(db, unit="after_edit", message_id=1)
@@ -685,18 +690,18 @@ def test_a_reservation_stored_before_input_bound_keeps_its_plain_input_amount(tm
         legacy["max_cost_usd"] = str(c._reservation_cost(c.INPUT_RESERVATION_BOUND, 100, legacy=True))
         db.db.execute("UPDATE artifacts SET meta=? WHERE kind='cloud_usage_reserve'", (json.dumps(legacy),))
         db.db.commit()
-        assert not c.usage_report(db)["pricing_unverified"]
-        assert Decimal(c.usage_report(db)["monthly_cost_usd"]) == Decimal(legacy["max_cost_usd"])
+        assert not cloud_usage_tally.usage_report(db)["pricing_unverified"]
+        assert Decimal(cloud_usage_tally.usage_report(db)["monthly_cost_usd"]) == Decimal(legacy["max_cost_usd"])
 
 
 @pytest.mark.parametrize("disposition", ["discarded_scope", "discarded_workday"])
 def test_discarded_result_still_settles_actual_usage(tmp_path, now, disposition):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
-        c.record_result(db, r, _result(r, disposition=disposition))
+        cloud_usage_record.record_result(db, r, _result(r, disposition=disposition))
         meta = json.loads(db.artifacts("cloud_usage_result")[0]["meta"])
         assert meta["disposition"] == disposition
-        assert Decimal(c.usage_report(db)["monthly_cost_usd"]) == Decimal("0.000002")
+        assert Decimal(cloud_usage_tally.usage_report(db)["monthly_cost_usd"]) == Decimal("0.000002")
 
 
 def test_legacy_result_replay_preserves_existing_row_without_profile_backfill(tmp_path, now):
@@ -711,9 +716,9 @@ def test_legacy_result_replay_preserves_existing_row_without_profile_backfill(tm
                    request_id="req_synthetic", error_kind=None)
         db.artifact_add("cloud_usage_result", "{}", project_id=1, model=MODEL, meta=old)
         before = [dict(row) for row in db.artifacts("cloud_usage_result")]
-        c.record_result(db, reservation, metadata)
+        cloud_usage_record.record_result(db, reservation, metadata)
         assert [dict(row) for row in db.artifacts("cloud_usage_result")] == before
-        assert not c.usage_report(db)["pricing_unverified"]
+        assert not cloud_usage_tally.usage_report(db)["pricing_unverified"]
 
 
 @pytest.mark.parametrize("missing", ["effort", "profile"])
@@ -725,7 +730,7 @@ def test_result_rejects_reservation_with_only_one_profile_field(tmp_path, now, m
         db.db.execute("UPDATE artifacts SET meta=? WHERE kind='cloud_usage_reserve'", (json.dumps(damaged),))
         db.db.commit()
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            c.record_result(db, damaged, _result(damaged))
+            cloud_usage_record.record_result(db, damaged, _result(damaged))
         assert not db.artifacts("cloud_usage_result")
 
 
@@ -809,14 +814,14 @@ def test_month_crossing_bindings_use_batched_queries_and_linear_python_decoding(
             decoded.append(1)
             return original(raw)
 
-        monkeypatch.setattr(c, "_accounting_meta", tracked)
+        monkeypatch.setattr(cloud_usage_tally, "_accounting_meta", tracked)
         monkeypatch.setattr(cloud_usage_accounting, "_accounting_meta", tracked)
         if not guard:
             db.db.execute('DROP TRIGGER cloud_usage_guard_delete')
             assert ledger_cloud_usage_guard.cloud_usage_guard_state(db.db) is None
         statements = []
         db.db.set_trace_callback(statements.append)
-        report = c.usage_report(db, now=current)
+        report = cloud_usage_tally.usage_report(db, now=current)
         assert not report["pricing_unverified"] and report["daily_requests"] == 0
         assert Decimal(report["monthly_cost_usd"]) == 0  # All reservations belong to October.
         selects = [sql for sql in statements if sql.startswith("SELECT")]
@@ -859,21 +864,21 @@ def test_month_crossing_binding_at_retention_boundary_is_not_lost(tmp_path, now,
                                            meta={**meta, "unit_key": "conflict"})
             db.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?", (boundary, conflicting))
             db.db.commit()
-        report = c.usage_report(db, now=current)
+        report = cloud_usage_tally.usage_report(db, now=current)
         assert report["pricing_unverified"] is duplicate
         if not duplicate:
             db.db.execute("UPDATE artifacts SET created_at=? WHERE kind='cloud_usage_reserve'", (boundary - 1,))
             db.db.commit()
-            assert c.usage_report(db, now=current)["pricing_unverified"]
+            assert cloud_usage_tally.usage_report(db, now=current)["pricing_unverified"]
 
 
 def test_result_without_any_reservation_still_fails_closed(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         reservation = _reserve(db)
-        c.record_result(db, reservation, _result(reservation))
+        cloud_usage_record.record_result(db, reservation, _result(reservation))
         db.db.execute("DELETE FROM artifacts WHERE kind='cloud_usage_reserve'")
         db.db.commit()
-        assert c.usage_report(db)["pricing_unverified"]
+        assert cloud_usage_tally.usage_report(db)["pricing_unverified"]
 
 
 @pytest.mark.parametrize("invalid_meta", ["{invalid", "[]", "null", "1", None])
@@ -884,7 +889,7 @@ def test_retained_corrupt_prior_reservation_stops_cross_month_usage(tmp_path, no
         db.db.execute("INSERT INTO artifacts(kind,meta,created_at) VALUES('cloud_usage_reserve',?,?)",
                       (invalid_meta, current - 86400))
         db.db.commit()
-        assert c.usage_report(db, now=current)["pricing_unverified"]
+        assert cloud_usage_tally.usage_report(db, now=current)["pricing_unverified"]
         with pytest.raises(AnthropicError, match="pricing_unverified"):
             c._matching_rows_many(db, "cloud_usage_reserve", [f"{10000:032x}"], now=current)
 
@@ -894,8 +899,8 @@ def test_retained_corrupt_prior_reservation_stops_cross_month_usage(tmp_path, no
 def test_only_a_proven_unsent_attempt_settles_at_zero(tmp_path, now, http_class, billed):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
-        c.record_result(db, r, _result(r, usage=None, http_class=http_class, error_kind="rate_limited"))
-        report = c.usage_report(db)
+        cloud_usage_record.record_result(db, r, _result(r, usage=None, http_class=http_class, error_kind="rate_limited"))
+        report = cloud_usage_tally.usage_report(db)
         assert not report["pricing_unverified"]
         assert Decimal(report["monthly_cost_usd"]) == (_max() if billed else 0)
         assert report["unresolved_requests"] == int(billed)
@@ -911,16 +916,19 @@ def test_todays_result_of_yesterdays_reservation_is_validated_in_full(tmp_path, 
                         meta={**{k: r[k] for k in ("reservation_id", "request_fp", "route", "project_id",
                               "unit_key", "message_id", "model", "price_version")}, "error_kind": None,
                               "request_id": None, "http_class": "http_200", **bad})
-        assert c.usage_report(db, period="day", now=now + 86400)["pricing_unverified"]
+        assert cloud_usage_tally.usage_report(db, period="day", now=now + 86400)["pricing_unverified"]
 
 
 def test_reservation_gate_decodes_each_usage_row_once_but_still_catches_corruption(tmp_path, now, monkeypatch):
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         r = _reserve(db)
-        c.record_result(db, r, _result(r))
+        cloud_usage_record.record_result(db, r, _result(r))
         original = c._accounting_meta
         decoded = []
-        monkeypatch.setattr(c, "_accounting_meta", lambda raw: decoded.append(1) or original(raw))
+        monkeypatch.setattr(cloud_usage_tally, "_accounting_meta", lambda raw: decoded.append(1) or original(raw))
+        for module in (cloud_request_guard, cloud_usage_record):
+            if hasattr(module, "_accounting_meta"):
+                monkeypatch.setattr(module, "_accounting_meta", lambda raw: decoded.append(1) or original(raw))
         monkeypatch.setattr(cloud_usage_accounting, "_accounting_meta", lambda raw: decoded.append(1) or original(raw))
         _reserve(db, unit="second")
         seen = len(decoded)
@@ -928,7 +936,7 @@ def test_reservation_gate_decodes_each_usage_row_once_but_still_catches_corrupti
         _reserve(db, _cfg(monthly_cost_limit_usd=10), unit="capped")
         # only the rows written since the previous gate are decoded again
         assert len(decoded) - seen <= 2
-        assert c.usage_report(db)["daily_requests"] == 3
+        assert cloud_usage_tally.usage_report(db)["daily_requests"] == 3
         db.artifact_add("cloud_usage_result", "{}", project_id=1, model=MODEL,
                         meta={**r, "usage": {"input_tokens": -1, "output_tokens": 2}, "cost_usd": "0"})
         with pytest.raises(AnthropicError, match="pricing_unverified"):
@@ -979,7 +987,7 @@ def test_reservation_hook_commits_its_slot_with_real_usage(tmp_path, now):
         assert len(seen) == 1
         assert tuple(ledger.db.execute("SELECT * FROM synthetic_slot").fetchone()) == (
             reservation["reservation_id"], reservation["request_fp"])
-        assert c.usage_report(ledger)["unresolved_requests"] == 1
+        assert cloud_usage_tally.usage_report(ledger)["unresolved_requests"] == 1
 
 
 @pytest.mark.parametrize("failure", ["raise", "count", "receipt"])
@@ -1000,7 +1008,7 @@ def test_reservation_hook_failure_rolls_back_usage_and_slot(tmp_path, now, failu
         assert not ledger.db.in_transaction
         assert not ledger.artifacts("cloud_usage_reserve")
         assert ledger.db.execute("SELECT count(*) FROM synthetic_slot").fetchone()[0] == 0
-        assert c.usage_report(ledger)["daily_requests"] == 0
+        assert cloud_usage_tally.usage_report(ledger)["daily_requests"] == 0
 
 
 def test_reservation_hook_never_commits_borrowed_transaction(tmp_path, now):
@@ -1023,7 +1031,7 @@ def test_reservation_hook_never_commits_borrowed_transaction(tmp_path, now):
 def test_retained_original_receipt_is_verified_by_exact_id_without_a_62_day_lookup_window(tmp_path, now):
     with closing(Ledger(str(tmp_path / 'l.db'))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         aid = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         before = c.reservation_evidence(ledger.db, aid)
         with ledger.db:
@@ -1042,7 +1050,7 @@ def test_retained_original_receipt_is_verified_by_exact_id_without_a_62_day_look
 def test_original_receipt_evidence_rejects_ambiguous_or_changed_accounting(tmp_path, now, damage):
     with closing(Ledger(str(tmp_path / 'l.db'))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         aid = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         with ledger.db:
             if damage == 'missing':
@@ -1058,7 +1066,7 @@ def test_original_receipt_evidence_rejects_ambiguous_or_changed_accounting(tmp_p
                 ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.http_class','transport','$.error_kind','timeout') WHERE kind='cloud_usage_result'")
             else:
                 ledger.db.execute('BEGIN')
-                c.record_disposition_tx(ledger, reservation, 'discarded_scope')
+                cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
         with pytest.raises(ValueError, match='cloud_receipt_invalid'):
             c.reservation_evidence(ledger.db, aid)
 
@@ -1069,13 +1077,13 @@ def test_original_receipt_evidence_rejects_ambiguous_or_changed_accounting(tmp_p
 def test_original_receipt_evidence_strictly_rejects_duplicate_and_nonfinite_json(tmp_path, now, damage):
     with closing(Ledger(str(tmp_path / 'l.db'))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         aid = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         assert c.reservation_evidence(ledger.db, aid)['reservation'] == reservation
         with ledger.db:
             if damage in ('hidden_disposition', 'foreign_hidden_disposition'):
                 ledger.db.execute('BEGIN')
-                c.record_disposition_tx(ledger, reservation, 'discarded_scope')
+                cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
                 target = ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_disposition'").fetchone()
                 different = ('0' if reservation['reservation_id'][0] != '0' else '1') + reservation['reservation_id'][1:]
                 raw = '{"reservation_id":' + json.dumps(different) + ',' + target['meta'][1:]
@@ -1108,10 +1116,10 @@ def test_original_receipt_evidence_strictly_rejects_duplicate_and_nonfinite_json
 def test_unknown_scope_corruption_holds_new_evidence_without_changing_existing_billing(tmp_path, now):
     with closing(Ledger(str(tmp_path / 'l.db'))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         aid = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         expected = c.reservation_evidence(ledger.db, aid)
-        billing = c.usage_report(ledger)
+        billing = cloud_usage_tally.usage_report(ledger)
         assert expected['reservation'] == reservation
         unrelated = ledger.artifact_add('cloud_usage_disposition', '{}', project_id=2)
         raw = '{"reservation_id":"synthetic-other","unused":0,"unused":1}'
@@ -1119,7 +1127,7 @@ def test_unknown_scope_corruption_holds_new_evidence_without_changing_existing_b
             ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?',
                              (raw, unrelated))
         assert c._loads(raw) == json.loads(raw)
-        assert c.usage_report(ledger) == billing
+        assert cloud_usage_tally.usage_report(ledger) == billing
         with pytest.raises(ValueError, match='cloud_receipt_invalid'):
             c.reservation_evidence(ledger.db, aid)
 
@@ -1127,16 +1135,16 @@ def test_unknown_scope_corruption_holds_new_evidence_without_changing_existing_b
 def test_original_receipt_evidence_permits_normal_bound_receipts_of_another_patient(tmp_path, now):
     with closing(Ledger(str(tmp_path / 'l.db'))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         aid = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         expected = c.reservation_evidence(ledger.db, aid)
         other = c.usage_reserver(ledger, _cfg(project_ids=[1, 2]), route='patient_context', project_id=2,
             unit_key='synthetic-other')({'model': MODEL, 'max_tokens': 100}, 2)
-        c.record_result(ledger, other, _result(other))
+        cloud_usage_record.record_result(ledger, other, _result(other))
         ledger.db.execute('BEGIN')
         with ledger.db:
-            c.record_disposition_tx(ledger, other, 'discarded_scope')
-        assert c.usage_report(ledger)['daily_requests'] == 2
+            cloud_usage_record.record_disposition_tx(ledger, other, 'discarded_scope')
+        assert cloud_usage_tally.usage_report(ledger)['daily_requests'] == 2
         assert c.reservation_evidence(ledger.db, aid) == expected
 
 
@@ -1144,13 +1152,13 @@ def test_original_receipt_evidence_permits_normal_bound_receipts_of_another_pati
 def test_genuine_disposition_with_lost_scope_and_corrupt_json_never_becomes_success(tmp_path, now, damage):
     with closing(Ledger(str(tmp_path / 'l.db'))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         aid = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         assert c.reservation_evidence(ledger.db, aid)['reservation'] == reservation
-        billing = c.usage_report(ledger)
+        billing = cloud_usage_tally.usage_report(ledger)
         ledger.db.execute('BEGIN')
         with ledger.db:
-            discarded = c.record_disposition_tx(ledger, reservation, 'discarded_scope')
+            discarded = cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
         raw = {'syntax': '{"broken":',
                'duplicate': '{"reservation_id":"synthetic-other","reservation_id":' + json.dumps(reservation['reservation_id']) + '}',
                'nonfinite': '{"unused":1e999}', 'nan': '{"unused":NaN}',
@@ -1158,7 +1166,7 @@ def test_genuine_disposition_with_lost_scope_and_corrupt_json_never_becomes_succ
                'null': None, 'nonobject': '[]'}[damage]
         with ledger.db:
             ledger.db.execute('UPDATE artifacts SET project_id=2,meta=? WHERE artifact_id=?', (raw, discarded))
-        assert c.usage_report(ledger) == billing
+        assert cloud_usage_tally.usage_report(ledger) == billing
         with pytest.raises(ValueError, match='cloud_receipt_invalid'):
             c.reservation_evidence(ledger.db, aid)
 
@@ -1172,11 +1180,11 @@ def _slot(db, created_at, content):
 def test_evidence_hold_counts_are_bounded_observations_without_ids(tmp_path, now):
     with closing(Ledger(str(tmp_path / 'l.db'))) as ledger:
         reservation = _reserve(ledger)
-        c.record_result(ledger, reservation, _result(reservation))
-        assert c.evidence_hold_counts(ledger.db, now=now) == {
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
+        assert cloud_usage_tally.evidence_hold_counts(ledger.db, now=now) == {
             "unattributable_accounting_rows": 0, "old_reserved_repair_slots": 0, "unparseable_repair_slots": 0,
-            "reserved_age_s": c.RESERVED_AGE_S, "scan_limit": c.EVIDENCE_SCAN_LIMIT}
-        old, young = now - c.RESERVED_AGE_S - 1, now - c.RESERVED_AGE_S + 1
+            "reserved_age_s": cloud_usage_tally.RESERVED_AGE_S, "scan_limit": cloud_usage_tally.EVIDENCE_SCAN_LIMIT}
+        old, young = now - cloud_usage_tally.RESERVED_AGE_S - 1, now - cloud_usage_tally.RESERVED_AGE_S + 1
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta='{\"a\":1,\"a\":2}' WHERE kind='cloud_usage_result'")
             _slot(ledger.db, old, json.dumps({"phase": "reserved"}))     # counted: old and reserved
@@ -1187,7 +1195,7 @@ def test_evidence_hold_counts_are_bounded_observations_without_ids(tmp_path, now
             _slot(ledger.db, "yesterday", json.dumps({"phase": "reserved"}))  # unreadable creation time
             _slot(ledger.db, float("-inf"), json.dumps({"phase": "reserved"}))  # non-finite creation time
             _slot(ledger.db, old, '"' + "x" * 40000 + '"')                    # oversized, never parsed
-        counts = c.evidence_hold_counts(ledger.db, now=now)
+        counts = cloud_usage_tally.evidence_hold_counts(ledger.db, now=now)
         assert (counts["unattributable_accounting_rows"], counts["old_reserved_repair_slots"],
                 counts["unparseable_repair_slots"]) == (1, 1, 5)
         # The global structure check is the one that holds every repair adoption.
@@ -1197,7 +1205,7 @@ def test_evidence_hold_counts_are_bounded_observations_without_ids(tmp_path, now
         statements = []
         ledger.db.set_trace_callback(statements.append)
         try:
-            bounded = c.evidence_hold_counts(ledger.db, now=now, scan_limit=1)
+            bounded = cloud_usage_tally.evidence_hold_counts(ledger.db, now=now, scan_limit=1)
         finally:
             ledger.db.set_trace_callback(None)
         # Over the bound only the two LIMIT-ed presence counts run; no row is scanned beyond it.
@@ -1210,8 +1218,8 @@ def test_dryrun_records_selected_provider_model_and_version(tmp_path):
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         with ledger.db:
             ledger.db.execute("BEGIN")
-            c.dryrun_tx(ledger, route="reextract", project_id=1, unit_key="first", input_chars=10)
-            c.dryrun_tx(ledger, route="reextract", project_id=1, unit_key="second", input_chars=20,
+            cloud_usage_record.dryrun_tx(ledger, route="reextract", project_id=1, unit_key="first", input_chars=10)
+            cloud_usage_record.dryrun_tx(ledger, route="reextract", project_id=1, unit_key="second", input_chars=20,
                         model=c.openai_client.MODEL)
         rows = ledger.artifacts("cloud_usage_dryrun")
         assert [(row["model"], json.loads(row["meta"])["price_version"]) for row in rows] == [
@@ -1220,7 +1228,7 @@ def test_dryrun_records_selected_provider_model_and_version(tmp_path):
         with pytest.raises(c.AnthropicError):
             with ledger.db:
                 ledger.db.execute("BEGIN")
-                c.dryrun_tx(ledger, route="reextract", project_id=1, unit_key="bad", model="unknown")
+                cloud_usage_record.dryrun_tx(ledger, route="reextract", project_id=1, unit_key="bad", model="unknown")
 
 
 def test_explicit_sol_model_uses_supported_effort_without_pinning_profiles(monkeypatch):
@@ -1228,7 +1236,7 @@ def test_explicit_sol_model_uses_supported_effort_without_pinning_profiles(monke
 
     monkeypatch.setattr(c, 'provider_key', lambda *args, **kwargs: 'synthetic')
     cfg = {'cloud_llm': {'provider': 'openai', 'mode': 'off', 'model': openai_client.SOL_MODEL}}
-    choice, errors = c.resolve_profile(cfg, route='reextract', purpose='backlog')
+    choice, errors = cloud_profile_contract.resolve_profile(cfg, route='reextract', purpose='backlog')
     assert errors == []
     assert (choice['model'], choice['effort'], choice['profile'], choice['max_tokens']) == (
         openai_client.SOL_MODEL, 'medium', 'sol-medium', 8192)

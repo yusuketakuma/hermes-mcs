@@ -5,6 +5,7 @@ import time
 import pytest
 
 import cloud_policy
+import cloud_usage_record
 import openai_client
 from anthropic_client import AnthropicClient, AnthropicError, MODEL
 from ledger import Ledger
@@ -33,7 +34,7 @@ def test_late_success_is_saved_without_reopening_cloud_sends(tmp_path, monkeypat
         with legacy_cloud_routes():
             reservation = _reserve(owner)
             _open(owner, clock[0])
-            cloud_policy.record_result(other, reservation, {
+            cloud_usage_record.record_result(other, reservation, {
                 'model': MODEL, 'request_fp': reservation['request_fp'],
                 'usage': {'input_tokens': 10, 'output_tokens': 2},
                 'http_class': 'http_200', 'request_id': None, 'error_kind': None})

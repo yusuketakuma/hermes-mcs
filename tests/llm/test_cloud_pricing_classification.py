@@ -6,6 +6,7 @@ import pytest
 
 import cloud_client
 import cloud_policy
+import cloud_usage_record
 from ledger import Ledger
 from test_cloud_response_recovery import legacy_cloud_routes, paid
 
@@ -26,7 +27,7 @@ def test_corrupt_result_preflight_keeps_pricing_stop_and_never_falls_back(paid, 
         if circuit_error is not None:
             def unavailable(*args, **kwargs):
                 raise circuit_error('synthetic circuit store unavailable')
-            monkeypatch.setattr(cloud_policy, '_circuit_result', unavailable)
+            monkeypatch.setattr(cloud_usage_record, '_circuit_result', unavailable)
         provider = unit(ledger, owner='next-synthetic-pass')
         with pytest.raises(cloud_client.CloudNotSent) as refused:
             provider('different synthetic prompt', deadline=time.monotonic() + 60, max_tokens=100)

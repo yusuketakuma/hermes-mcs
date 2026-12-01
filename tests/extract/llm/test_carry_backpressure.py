@@ -20,6 +20,7 @@ import weakref
 
 import pytest
 
+import cloud_backlog_pool
 import cloud_inference
 import extract_llm as worker
 from extract_testkit import _ledger, _message
@@ -190,7 +191,7 @@ def test_resident_waits_for_save_before_context_or_semantic(tmp_path, monkeypatc
     monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
                         lambda cfg: {'mode': 'off', 'max_concurrency': 1})
-    monkeypatch.setattr(worker.cloud_backlog, 'CloudBacklogPool', Pool)
+    monkeypatch.setattr(cloud_backlog_pool, 'CloudBacklogPool', Pool)
     monkeypatch.setattr(worker, 'legacy_admissions', lambda *args: None)
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', worker.legacy_admissions)
     monkeypatch.setattr(extract_llm_resident, 'legacy_admissions', worker.legacy_admissions)

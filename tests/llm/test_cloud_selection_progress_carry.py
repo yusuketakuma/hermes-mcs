@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 import pytest
 import cloud_policy
+import cloud_usage_record
 import extract_llm
 import cloud_inference
 from anthropic_client import AnthropicClient
@@ -319,7 +320,7 @@ def test_paid_checkpoint_replays_after_later_candidate_database_error(cloud_cand
     cfg['cloud_llm']['max_concurrency'] = 1
     sent = []
     monkeypatch.setattr(cloud_policy, 'usage_reserver', _REAL_RESERVER)
-    monkeypatch.setattr(cloud_policy, 'record_result', _REAL_RESULT)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', _REAL_RESULT)
     monkeypatch.setattr(cloud_policy, 'block_reason', _REAL_BLOCK)
     monkeypatch.setattr(extract_llm.anthropic_client, 'AnthropicClient', AnthropicClient)
     def response(self, method, body, timeout, **kwargs):

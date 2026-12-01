@@ -4,6 +4,7 @@ import copy
 import pytest
 
 import cloud_policy
+import cloud_profile_contract
 import mcs_util
 import semantic_policy
 import setup_wizard
@@ -57,7 +58,7 @@ def test_openai_preview_uses_only_patient_context_profiles(monkeypatch, capsys):
         calls.append(purpose)
         return {'model': 'synthetic-' + purpose, 'effort': 'low'}, []
 
-    monkeypatch.setattr(cloud_policy, 'profile_for_settings', profile)
+    monkeypatch.setattr(cloud_profile_contract, 'profile_for_settings', profile)
     monkeypatch.setattr(setup_wizard, 'ask', lambda *a, **k: False)
     cfg = {'cloud_llm': {'provider': 'openai'}}
     before = copy.deepcopy(cfg)

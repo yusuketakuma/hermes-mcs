@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-import cloud_policy as c
+import cloud_usage_record
 import cloud_usage_accounting as acc
 import ledger_cloud_usage_guard
 from ledger import Ledger
@@ -20,10 +20,10 @@ def _history(ledger):
     """Three settled units, one discarded unit and one unit still unresolved."""
     reservations = [_reserve(ledger, unit=f'unit-{i}') for i in range(5)]
     for reservation in reservations[:4]:
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
-        c.record_disposition_tx(ledger, reservations[3], 'discarded_scope')
+        cloud_usage_record.record_disposition_tx(ledger, reservations[3], 'discarded_scope')
     return reservations
 
 

@@ -8,6 +8,8 @@ import json
 import pytest
 
 import cloud_policy
+import cloud_request_guard
+import cloud_usage_record
 import history_retention
 import patient_context_quality_receipts as quality_receipts
 import patient_context_refresh as refresh
@@ -49,7 +51,7 @@ def _guard_sources(runtime, cfg):
 
 
 def _scan_history(ledger):
-    return [row['artifact_id'] for row in cloud_policy._verified_request_history(
+    return [row['artifact_id'] for row in cloud_request_guard._verified_request_history(
         ledger, route='patient_context', project_id=1, message_id=1, unit_key='scan:1')]
 
 
@@ -104,7 +106,7 @@ def test_discarded_scan_receipt_stays_rejected_after_retention(runtime, real_clo
     reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
     with ledger.db:
         ledger.db.execute('BEGIN IMMEDIATE')
-        cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+        cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
     with pytest.raises(ValueError):
         _guard_sources(runtime, cfg)
     dispositions = [row['artifact_id'] for row in ledger.artifacts('cloud_usage_disposition')]
@@ -127,16 +129,16 @@ def test_published_summary_receipt_guard_after_retention(runtime, real_cloud, mo
     cited = _cited(ledger, state.CHUNK) + _cited(ledger, state.SCAN) + _cited(ledger, state.KIND)
     cited = list(dict.fromkeys(cited))
     proof, sent = cloud_policy.reservation_evidence_batch(ledger.db, cited), len(posts)
-    cloud_policy.guard_context_origins(ledger, 1, origin)
+    cloud_request_guard.guard_context_origins(ledger, 1, origin)
     _retire(ledger, monkeypatch, pinned=pinned)
     if not pinned:
         with pytest.raises(ValueError):
-            cloud_policy.guard_context_origins(ledger, 1, origin)
+            cloud_request_guard.guard_context_origins(ledger, 1, origin)
         with pytest.raises(ValueError):
             _guard_sources(runtime, cfg)
         return
     assert cloud_policy.reservation_evidence_batch(ledger.db, cited) == proof
-    cloud_policy.guard_context_origins(ledger, 1, origin)
+    cloud_request_guard.guard_context_origins(ledger, 1, origin)
     _guard_sources(runtime, cfg)
     assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] == 'complete'
     assert len(posts) == sent and refresh.context_view_input(ledger.db, 1, cfg=cfg)
@@ -155,13 +157,13 @@ def test_summary_without_receipt_refs_is_refused_after_retention(runtime, real_c
                           (json.dumps(meta, separators=(',', ':')), row['artifact_id']))
     origin = [(None, 'summary', meta['provider']['model'], meta)]
     # While the receipts exist, the guard falls back to the unit's whole verified history.
-    cloud_policy.guard_context_origins(ledger, 1, origin)
+    cloud_request_guard.guard_context_origins(ledger, 1, origin)
     _retire(ledger, monkeypatch, pinned=True)
     kept = {row['artifact_id'] for row in ledger.artifacts('cloud_usage_reserve')}
     assert kept and not kept & set(own)
     # An empty history cannot establish the adopted answer, so the row is refused, not passed.
     with pytest.raises(ValueError, match='patient_context_cloud_source_unverified'):
-        cloud_policy.guard_context_origins(ledger, 1, origin)
+        cloud_request_guard.guard_context_origins(ledger, 1, origin)
 
 
 @pytest.mark.parametrize('pinned', [True, False])

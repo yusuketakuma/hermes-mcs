@@ -20,6 +20,7 @@ import os
 import time
 import pytest
 import extract_llm as worker
+import cloud_usage_record
 import cloud_inference
 import patient_context_refresh as context_refresh
 from extract_testkit import _message
@@ -586,7 +587,7 @@ def test_dryrun_estimate_is_atomic_with_context_and_progress(runtime, cloud, mon
         assert led.db.in_transaction
         if abort:
             raise RuntimeError("synthetic_save_failure")
-    monkeypatch.setattr(worker.cloud_policy, "dryrun_tx", estimate)
+    monkeypatch.setattr(cloud_usage_record, "dryrun_tx", estimate)
     if abort:
         with pytest.raises(RuntimeError, match="synthetic_save_failure"):
             step(runtime)

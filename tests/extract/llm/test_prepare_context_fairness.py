@@ -9,6 +9,7 @@ import pytest
 import cloud_backlog
 import cloud_inference
 import cloud_policy
+import cloud_usage_record
 import extract_llm as worker
 import extraction_context as frames
 from inference_dependency_loss import source_binding
@@ -284,7 +285,7 @@ def test_owned_unknown_unit_holds_while_independent_local_proceeds(routed, monke
     old(ledger)                                                        # stale extract: cloud-owned once sent
     ledger.save_messages([_message(2, "別の合成本文。", project_id=1)])  # fresh row: local lane
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
     monkeypatch.setattr(cloud_backlog, 'request_slot', lambda *a: nullcontext(True))

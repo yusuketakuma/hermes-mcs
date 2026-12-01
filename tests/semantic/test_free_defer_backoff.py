@@ -15,6 +15,7 @@ import pytest
 
 import anthropic_client
 import cloud_policy
+import cloud_request_guard
 import semantic_drain
 import semantic_job_processor
 import semantic_job_summary
@@ -445,7 +446,7 @@ def _refuse_heads(monkeypatch, kind):
         seen.append(mid)
         if kind in ("settled_repeat", "unsettled_repeat"):
             # the same error the real guard raises for its repeat verdict
-            raise cloud_policy._classified(cloud_policy.AnthropicError(
+            raise cloud_request_guard._classified(cloud_policy.AnthropicError(
                 "budget_exceeded", "cloud_unit_unresolved"),
                 "repeat_failed" if kind == "settled_repeat" else "repeat_unsettled")
         if kind == "read_locked":
@@ -454,8 +455,8 @@ def _refuse_heads(monkeypatch, kind):
 
     monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
     if kind == "owned_send_wait":
-        owns = cloud_policy.owns_member_request
-        monkeypatch.setattr(cloud_policy, "owns_member_request", lambda db, **kw: (
+        owns = cloud_request_guard.owns_member_request
+        monkeypatch.setattr(cloud_request_guard, "owns_member_request", lambda db, **kw: (
             kw.get("target_id") in _CLOUD_HEADS or owns(db, **kw)))
     return seen
 
