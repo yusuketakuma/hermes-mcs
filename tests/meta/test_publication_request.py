@@ -208,12 +208,11 @@ def test_package_fetches_acceptance_main_snapshot_descendant(tmp_path):
     env, candidate, target, snapshot = _publication_history(tmp_path)
     assert _git(candidate, 'cat-file', '-e', snapshot + '^{commit}',
                 env=env, check=False).returncode != 0
-    work = candidate / 'work'
-    work.mkdir()
+    runner_temp = tmp_path / 'runner-temp'
+    work = runner_temp / 'work'
+    work.mkdir(parents=True)
     (work / 'build-request.json').write_text(json.dumps(
         {'source': {'main_snapshot_sha': snapshot}}))
-    runner_temp = tmp_path / 'runner-temp'
-    runner_temp.mkdir()
     result = subprocess.run(['bash', '-c', _snapshot_fetch_script()],
                             cwd=candidate, capture_output=True, text=True,
                             timeout=30,
@@ -228,18 +227,17 @@ def test_package_fetches_acceptance_main_snapshot_descendant(tmp_path):
 
 def test_package_rejects_snapshot_not_reachable_from_main(tmp_path):
     env, candidate, _target, snapshot = _publication_history(tmp_path)
-    _git(candidate, 'checkout', '--quiet', '--detach', snapshot, env=env)
+    _git(candidate, 'checkout', '--quiet', '--detach', 'v1.2.3', env=env)
     (candidate / 'side.txt').write_text('side\n')
     _git(candidate, 'add', '.', env=env)
     _git(candidate, 'commit', '--quiet', '-m', 'side', env=env)
     side = _git(candidate, 'rev-parse', 'HEAD', env=env).stdout.strip()
     _git(candidate, 'checkout', '--quiet', '--detach', 'v1.2.3', env=env)
-    work = candidate / 'work'
-    work.mkdir()
+    runner_temp = tmp_path / 'runner-temp'
+    work = runner_temp / 'work'
+    work.mkdir(parents=True)
     (work / 'build-request.json').write_text(json.dumps(
         {'source': {'main_snapshot_sha': side}}))
-    runner_temp = tmp_path / 'runner-temp'
-    runner_temp.mkdir()
     result = subprocess.run(['bash', '-c', _snapshot_fetch_script()],
                             cwd=candidate, capture_output=True, text=True,
                             timeout=30,
