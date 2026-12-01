@@ -35,6 +35,8 @@ from semantic_usage_receipts import (
     PRE_SEND_STOPS as PRE_SEND_STOPS,
     source_requests_superseded as source_requests_superseded,
     supersede_unresolved_source_requests_tx as supersede_unresolved_source_requests_tx,
+    patient_source_reask_at as patient_source_reask_at,
+    seal_unanswered_source_requests_tx as seal_unanswered_source_requests_tx,
     _quality_result_parts as _quality_result_parts,
     _quality_answer_evidence as _quality_answer_evidence,
     _source_quality_rows as _source_quality_rows,

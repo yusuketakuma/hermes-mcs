@@ -13,6 +13,8 @@ SCHEMA_VERSION = "2026-09-20"
 POLICY_VERSION = "2026-10-16.1"
 # Background work leaves this share of the daily Jev budget for new arrivals.
 BACKLOG_BUDGET_RESERVE = 0.10
+# Upper bound of semantic.attempt_timeout_seconds: the longest one Jev attempt may wait.
+ATTEMPT_TIMEOUT_MAX_S = 60.0
 JOB_KIND = "semantic"
 QC_JOB_KIND = "extract_qc"
 SCHED_KIND = "semantic_sched"
@@ -195,7 +197,7 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
                 errors.append(f"config: semantic_{key}_invalid")
             else:
                 out[key] = min(v, jev.DAILY_REQUEST_LIMIT) if key == "daily_request_budget" else v
-    for key, lo, hi in (("attempt_timeout_seconds", 1.0, 60.0),
+    for key, lo, hi in (("attempt_timeout_seconds", 1.0, ATTEMPT_TIMEOUT_MAX_S),
                         # 1260 s holds a full backlog commit reserve
                         # (semantic_drain); the pass (+30 s) stays well
                         # inside llm_admission.LEASE_S (1800 s)

@@ -1135,6 +1135,7 @@ def _quality_bind_client(st):
 
     Returns the step's result when the client cannot report its attempts, else None."""
     import semantic_jev
+    import semantic_policy
     import semantic_runtime
 
     scfg = st.scfg
@@ -1147,9 +1148,11 @@ def _quality_bind_client(st):
     # unknown-outcome send, so retrying inside one operation would weaken
     # the duplicate-billing contract. Cross-tick retries remain bounded by
     # the quality failure backoff; unifying this path needs logical-request
-    # accounting in semantic_usage first.
+    # accounting in semantic_usage first. A request without an answer leaves
+    # its questions unknown for hours (UNANSWERED_REASK_S), so this one send
+    # waits as long as the setting may allow.
     client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
-        attempt_timeout=scfg["attempt_timeout_seconds"], job_budget=scfg["job_budget_seconds"],
+        attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
         max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):
         _note("jev_client_hooks")
@@ -1184,6 +1187,10 @@ def _quality_pages(st):
         if len(prior) == len(ids):
             continue
         problem = semantic_runtime.patient_summary_request_problem(ledger.db, pid, identity, ids, purpose=purpose)
+        if (problem == "patient_summary_request_unknown" and purpose == "source"
+                and patient_context_quality_receipts._quality_seal_unanswered(ledger, pid, identity, claim, ids, current)):
+            # A request left without an answer long enough is asked once more.
+            problem = semantic_runtime.patient_summary_request_problem(ledger.db, pid, identity, ids, purpose=purpose)
         if problem:
             _note("request_problem")
         if problem == "patient_summary_invalid_exhausted":

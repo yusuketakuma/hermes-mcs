@@ -1280,6 +1280,8 @@ class _Unit:
         self.quality_skipped = False
         self.source_quality_skipped = False
         self.source_quality_unknown_held = False
+        # When a held unknown's unanswered request may be asked once more, if it may.
+        self.source_quality_reask_at = None
         self.write_proof = claim.selected_proof
         self.readiness_state = "verified"
         # Fixed code of the last guard refusal that became patient_context_cloud_not_sent.
@@ -2149,11 +2151,15 @@ def _work_audit(u):
         u.result = None
         if quality_status == "unknown" and quality_result is not None:
             import semantic_runtime
-            # Only a request outcome that stays unknown waits for a changed input.
+            # Only a request outcome that stays unknown waits for a changed input, or until a
+            # request of it left without an answer may be asked once more.
             try:
                 u.source_quality_unknown_held = semantic_runtime.patient_summary_request_problem(
                     ledger.db, pid, quality_result, quality_result["fact_ids"],
                     purpose="source") is not None
+                u.source_quality_reask_at = (semantic_runtime.patient_source_reask_at(
+                    ledger.db, pid, quality_result, quality_result["fact_ids"])
+                    if u.source_quality_unknown_held else None)
             except (ValueError, KeyError, TypeError):
                 u.source_quality_unknown_held = False
         raise patient_context_refresh_state.Deferred("source_quality_" + quality_status)
@@ -2180,6 +2186,7 @@ def _work_audit(u):
         result.pop("source_quality_state", None)
     result.pop("quality_state", None)
     result.pop("quality_hold_key", None)
+    result.pop("quality_reask_at", None)
     result.pop("quality_refused_sig", None)
 
 
@@ -2614,6 +2621,8 @@ def _save_audit_hold(u):
          "quality_hold_key": patient_context_refresh_sources._source_quality_state_key(
              ledger.db, pid, cfg, source, saved["_chunks_sig"],
              unknown=quality == "unknown" and u.source_quality_unknown_held),
+         "quality_reask_at": (u.source_quality_reask_at
+                              if quality == "unknown" and u.source_quality_unknown_held else None),
          "next_try": u.now + (0 if quality == "pending" else 60)},
         u.meta, source["message_id"])
 

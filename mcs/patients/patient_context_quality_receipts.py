@@ -719,6 +719,36 @@ def _quality_record_failure(ledger, pid, identity, claim, page_key, failure_clas
         os.close(fd)
 
 
+def _quality_seal_unanswered(ledger, pid, identity, claim, fact_ids, current):
+    """Seal this source's requests left without an answer long enough to ask them once more.
+
+    Returns the number sealed; a changed source or a lost claim raises like a failure record."""
+    import semantic_runtime
+    if ledger.db.in_transaction:
+        raise RuntimeError("patient_summary_transaction_active")
+    if not current():
+        raise ValueError("patient_summary_quality_source_changed")
+    fd = _acquire(current=current)
+    if fd is None:
+        raise patient_context_refresh_state.Deferred("patient_summary_quality_lock")
+    try:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        try:
+            if not _quality_owns(ledger.db, pid, identity["input_key"], claim) or not current():
+                raise ValueError("patient_summary_quality_source_changed")
+            sealed = semantic_runtime.seal_unanswered_source_requests_tx(
+                ledger.db, pid, identity, fact_ids, patient_context_refresh_state.time.time())
+            if not current(sealed):
+                raise ValueError("patient_summary_quality_source_changed")
+            ledger.db.commit()
+            return sealed
+        except BaseException:
+            ledger.db.rollback()
+            raise
+    finally:
+        os.close(fd)
+
+
 def _quality_reserve_repair_tx(ledger, pid, identity, claim, current, receipt_fence,
                                reservation, artifact_id, owner):
     """Consume the repair in its monetary reservation's existing transaction."""
