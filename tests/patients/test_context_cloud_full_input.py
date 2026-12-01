@@ -104,9 +104,11 @@ def test_no_signal_scan_skips_model_call(runtime, monkeypatch):
     def answer(*_args, **_kwargs):
         raise AssertionError("no-signal scan must not call the model")
 
+    guarded = []
     monkeypatch.setattr(controller, "_ask", answer)
     result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,
-                              lambda: True, replay=None)
+                              lambda: True, replay=None, local_guard=guarded.append)
+    assert len(guarded) == 1 and "おはようございます。" in guarded[0]
     assert result["complete"] and result["facts"] == [] and result["chunk_span"] == [0, len(source["body_text"])]
 
 

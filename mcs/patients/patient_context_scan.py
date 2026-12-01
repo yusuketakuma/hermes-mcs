@@ -11,7 +11,7 @@ def facts_signature(facts):
 
 
 def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, source_repair=None,
-                skip_model=False):
+                skip_model=False, skip_guard=None):
     """Validate one answer through the shared scan and protected-fact rules."""
     chunks, cursor, saved, items = context_plan.scan_plan(source, saved)
     chunk = chunks[cursor]
@@ -29,6 +29,12 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         # A caller-proven no-signal source has no missing fact for the model
         # to find. Keep the ordinary checkpoint shape so audit and reuse rules
         # do not distinguish it from an empty model answer.
+        payload = {"instruction": context_plan.SCAN_INSTRUCTION,
+            **context_plan.scan_schema(), "already_found": items, "source": chunk,
+            "source_identity": {"key": context_plan.source_key(source),
+                                "signature": context_plan.source_signature(source)}}
+        if skip_guard is not None:
+            skip_guard(json.dumps(payload, ensure_ascii=False))
         return {"chunk_span": [offset, offset + len(chunk)], "cursor": cursor + 1,
                 "chunks": len(chunks), "complete": cursor + 1 == len(chunks),
                 "facts": [], "audited": False, **({"split": split} if split else {})}
