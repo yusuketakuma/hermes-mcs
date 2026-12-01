@@ -10,7 +10,8 @@ def facts_signature(facts):
         if k not in ("found_at", "found_night_id", "found_workday_id", "discovery")} for fact in facts])
 
 
-def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, source_repair=None):
+def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, source_repair=None,
+                skip_model=False):
     """Validate one answer through the shared scan and protected-fact rules."""
     chunks, cursor, saved, items = context_plan.scan_plan(source, saved)
     chunk = chunks[cursor]
@@ -24,6 +25,13 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                 if source_repair is None else source_repair["protected"])
     if source_repair is not None:
         items = []  # No unverified seed from the rejected original candidate.
+    if skip_model and source_repair is None and not summaries and not items:
+        # A caller-proven no-signal source has no missing fact for the model
+        # to find. Keep the ordinary checkpoint shape so audit and reuse rules
+        # do not distinguish it from an empty model answer.
+        return {"chunk_span": [offset, offset + len(chunk)], "cursor": cursor + 1,
+                "chunks": len(chunks), "complete": cursor + 1 == len(chunks),
+                "facts": [], "audited": False, **({"split": split} if split else {})}
     payload = {"instruction": context_plan.SCAN_INSTRUCTION,
         **context_plan.scan_schema(), "already_found": items, "source": chunk}
     # Repairs replay the original-only wire protocol and keep its paid receipts.

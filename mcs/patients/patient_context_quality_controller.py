@@ -1421,5 +1421,8 @@ def _scan(cfg, source, saved, workday_id, deadline, admit, *, provider=None, met
             return replay(payload)
         return _ask(cfg, payload, deadline, admit, local_guard=local_guard, **({"provider": provider} if provider else {}),
                     **({"evidence_out": evidence_out} if evidence_out is not None else {}))
+    import extract_llm
+    no_signal = (provider is None and source_repair is None and replay is None
+                 and extract_llm._low_signal(source.get("body_text"), extract_llm._rule_hints(source)))
     return context_scan.scan_source(source, saved, workday_id, answer_for=answer, clock=patient_context_refresh_state.time.time,
-                                    metrics=metrics, source_repair=source_repair)
+                                    metrics=metrics, source_repair=source_repair, skip_model=no_signal)
