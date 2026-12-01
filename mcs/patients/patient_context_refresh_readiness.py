@@ -550,8 +550,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             key = semantic_jev.api_key()
             scfg, errs = semantic_policy.semantic_config(cfg, key_present=bool(key))
             semantic_runtime._jev_window_check()
-            cap = scfg["daily_request_budget"] - math.ceil(
-                scfg["daily_request_budget"] * semantic_policy.BACKLOG_BUDGET_RESERVE)
+            # The highest cap among the skipped checks: an overview's check may use more of the day.
+            cap = max(semantic_policy.patient_context_jev_cap(scfg["daily_request_budget"], purpose)
+                      for purpose, skipped in (("summary", meta.get("quality_audit_status") == "SKIPPED"),
+                                               ("source", any(scan.get("_audit_skipped") for scan in scans)))
+                      if skipped)
             view = SimpleNamespace(db=db)
             # Outside Jev's patient scope a SKIPPED check stays final (OUT_OF_SCOPE).
             recheck_available = bool(not errs and semantic_policy.jev_available(scfg, key)

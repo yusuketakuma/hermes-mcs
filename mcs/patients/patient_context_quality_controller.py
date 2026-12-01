@@ -770,8 +770,8 @@ class _QualityStep:
             try:
                 semantic_runtime._jev_window_check()
                 live_used = jev_usage_today(reader)
-                live_cap = live_semantic["daily_request_budget"] - math.ceil(
-                    live_semantic["daily_request_budget"] * semantic_policy.BACKLOG_BUDGET_RESERVE)
+                live_cap = semantic_policy.patient_context_jev_cap(
+                    live_semantic["daily_request_budget"], "summary" if self.source is None else "source")
                 still_skipped = ((self.skip_reason == "not_configured" and not live_key)
                                  or (self.skip_reason == semantic_jev.REVIEW_HELD and live_semantic["jev_held"])
                                  or (self.skip_reason == "disabled" and live_semantic["daily_request_budget"] <= 0)
@@ -1037,8 +1037,8 @@ def _quality_skip(st):
                   patient_context_quality_receipts.OUT_OF_SCOPE if st.out_of_scope else None)
     st.skip_reason = st.no_send
     if st.no_send is None:
-        lane_cap = st.scfg["daily_request_budget"] - math.ceil(
-            st.scfg["daily_request_budget"] * semantic_policy.BACKLOG_BUDGET_RESERVE)
+        lane_cap = semantic_policy.patient_context_jev_cap(
+            st.scfg["daily_request_budget"], "summary" if st.source is None else "source")
         try:
             semantic_runtime._jev_window_check()
         except (semantic_jev.JevError, ValueError, sqlite3.Error):
@@ -1052,7 +1052,8 @@ def _quality_skip(st):
         st.skip_reason = (semantic_jev.REVIEW_HELD if st.scfg["jev_held"] else
                           "not_configured" if not st.key else
                           "disabled" if st.scfg["daily_request_budget"] <= 0 else
-                          "backlog_reserved" if used >= lane_cap else None)
+                          ("daily_budget" if st.source is None else "backlog_reserved")
+                          if used >= lane_cap else None)
     if st.no_send is None and semantic_runtime.circuit_open(ledger):
         state = semantic_runtime._circuit_state(ledger)
         if state["failure_class"] not in semantic_runtime._CIRCUIT_FAILURE_CLASSES:

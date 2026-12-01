@@ -871,15 +871,14 @@ def manual_usage_reserver(ledger, *, operation: str, daily_request_budget=None, 
 
 def patient_summary_usage_reserver(ledger, *, project_id, guard, daily_request_budget, identity, purpose="summary"):
     """Reserve one patient-summary Jev request under the shared daily budget."""
-    from semantic_jev import DAILY_REQUEST_LIMIT, JevError, model_in_use
-    from semantic_policy import BACKLOG_BUDGET_RESERVE
+    from semantic_jev import JevError, model_in_use
+    from semantic_policy import patient_context_jev_cap
     if (type(project_id) is not int or project_id <= 0 or not callable(guard)
             or type(daily_request_budget) is not int or daily_request_budget < 0):
         raise ValueError("patient_summary_reservation_invalid")
     identity = _quality_identity(identity, purpose=purpose)
     operation, _ = _quality_purpose(purpose)
-    limit = min(daily_request_budget, DAILY_REQUEST_LIMIT)
-    limit -= math.ceil(limit * BACKLOG_BUDGET_RESERVE)
+    limit = patient_context_jev_cap(daily_request_budget, purpose)
 
     def reserve(body, timeout):
         if ledger.db.in_transaction:

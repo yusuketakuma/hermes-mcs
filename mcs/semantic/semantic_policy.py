@@ -4,6 +4,8 @@ policy fingerprint. Fixed Jev registry defaults and conditional candidate
 approval checks share this policy boundary with runtime and offline callers."""
 from __future__ import annotations
 
+import math
+
 from mcs_util import payload_hash, until_epoch
 import provider_settings
 import semantic_jev as jev
@@ -15,6 +17,16 @@ POLICY_VERSION = "2026-10-16.1"
 BACKLOG_BUDGET_RESERVE = 0.10
 # Upper bound of semantic.attempt_timeout_seconds: the longest one Jev attempt may wait.
 ATTEMPT_TIMEOUT_MAX_S = 60.0
+
+
+def patient_context_jev_cap(daily_request_budget, purpose):
+    """The day's Jev request count at which a patient-context quality check stops asking.
+
+    A source check leaves the backlog reserve to new posts, like the semantic backlog. An
+    overview check, a condition of showing the overview with few requests a day, may use
+    the whole daily budget, so it is not held back by source checks or the backlog."""
+    budget = min(daily_request_budget, jev.DAILY_REQUEST_LIMIT)
+    return budget if purpose == "summary" else budget - math.ceil(budget * BACKLOG_BUDGET_RESERVE)
 JOB_KIND = "semantic"
 QC_JOB_KIND = "extract_qc"
 SCHED_KIND = "semantic_sched"
