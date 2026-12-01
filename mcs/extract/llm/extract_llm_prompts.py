@@ -373,6 +373,12 @@ patient_context.detailsのvalueはevidenceに含まれる原文の連続した�
 """
 
 
+# Fixed leading prompt sections eligible for provider prefix caching.  The
+# repair head is deliberately separate: repair prompts do not start with the
+# first-pass extraction head, but still share one stable head across calls.
+_CLOUD_CACHE_HEADS = (_PROMPT_HEAD, _BATCH_HEAD, _REPAIR_HEAD)
+
+
 def gen12_repair_head():
     """Build the next repair head without selecting it for runtime use."""
     schema = extract_schema.gen12_schema()["schema"]

@@ -211,6 +211,7 @@ from extract_llm_prompts import (
     _PROMPT_SPEC as _PROMPT_SPEC,
     _PROMPT_EXAMPLES as _PROMPT_EXAMPLES,
     _PROMPT_HEAD as _PROMPT_HEAD,
+    _CLOUD_CACHE_HEADS as _CLOUD_CACHE_HEADS,
     _CTX_HEAD as _CTX_HEAD,
     _CTX_TAIL as _CTX_TAIL,
     _KARTE_HEAD as _KARTE_HEAD,

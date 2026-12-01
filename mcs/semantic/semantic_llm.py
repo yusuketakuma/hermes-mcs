@@ -181,6 +181,23 @@ _REPAIR_SUFFIX = """
 JSON:"""
 
 
+def _printf_cache_head(template):
+    """The fixed leading part of one %-formatted prompt template."""
+    head, marker, _tail = template.partition("%s")
+    if not marker or not head:
+        raise RuntimeError("semantic_prompt_contract")
+    return head
+
+
+# Fixed leading sections shared by semantic cloud calls.  The request-following
+# and repair variants keep these same heads; only the input or suffix changes.
+_CLOUD_CACHE_HEADS = tuple(dict.fromkeys((
+    _printf_cache_head(_FACT_PROMPT),
+    _printf_cache_head(_FACT_V2_PROMPT),
+    _printf_cache_head(_SUMMARY_PROMPT),
+)))
+
+
 def _facts_brief(facts: list) -> str:
     lines = []
     for i, f in enumerate(facts):
