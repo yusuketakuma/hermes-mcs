@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "アラート通知の「要確認」表示が signals.tiers の設定に従うよう修正",
+  "summary": "signals.tiers で通知の階層（immediate / digest）を型ごとに変えると、アラートのカード見出しの「要確認」表示もその設定に従うようになりました。これまでは配信のタイミングだけが設定に従い、見出しは既定の階層のままでした（既定で即時の型を digest にしても「要確認」が付き、digest の型を即時にしても付かない）。signals.tiers を設定していない環境の表示は変わりません。",
+  "upgrade": "設定値の変更は不要です。signals.tiers を設定している環境では、更新後に Hermes の gateway と LINE WORKS アダプターを再起動してください（通知カードの表示処理が変わるため）。再起動までは旧表示のままです。設定済みの環境では、既存のアラートカードの見出しが次回の更新時に設定どおりへ変わることがあります。",
+  "details": [
+    "カード表示（notify_render）の階層判定を、配信と検出の順序で使う共通の判定（signal_store._signal_tier）へ統一しました。"
+  ],
+  "refs": ["mcs/notify/notify_render.py", "mcs/signals/signal_store.py"]
+}
