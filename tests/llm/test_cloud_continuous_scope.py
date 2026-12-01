@@ -9,6 +9,7 @@ import extract_llm_selection
 import extract_llm_store
 import semantic_due_selection
 import semantic_job_processor
+import semantic_job_run
 import json
 import time
 
@@ -138,7 +139,8 @@ def test_continuous_scope_selects_history_with_a_later_reply(history, monkeypatc
     monkeypatch.setattr(cloud_inference, 'load_config', lambda *args: cfg)
     monkeypatch.setattr(semantic_drain, 'load_config', lambda *args: cfg)
     monkeypatch.setattr(semantic_due_selection, 'load_config', semantic_drain.load_config)
-    monkeypatch.setattr(semantic_job_processor, 'load_config', semantic_drain.load_config)
+    for _module in (semantic_job_processor, semantic_job_run):
+        monkeypatch.setattr(_module, 'load_config', semantic_drain.load_config)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: 'synthetic-key')
     history.semantic_seed(1, [1], {'source': 'history_import'})
     _continuous(history)

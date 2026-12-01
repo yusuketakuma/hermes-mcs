@@ -28,6 +28,7 @@ from extract_testkit import _ledger, _message
 from mcs_queries import JST
 import cloud_inference
 import patient_context_refresh as context_refresh
+import semantic_audit_rules
 
 
 CFG = {'extract': {'patient_context': {'enabled': True, 'publication': True}},
@@ -144,10 +145,10 @@ def _semantic_proof(led, pid, mid, cfg=CFG, *, observation_quote=None):
                                       else 'not_supported', 'confidence': 1.0}
                                 for qid in questions}}
 
-    code_findings = semantic_audit.audit_code(bundle, facts, summary)
+    code_findings = semantic_audit_rules.audit_code(bundle, facts, summary)
     findings, evaluated = semantic_audit.audit_claims(
         QuotedSourceAudit(), bundle, summary, deadline)
-    status = semantic_audit.audit_status_for(code_findings, findings, evaluated, False)
+    status = semantic_audit_rules.audit_status_for(code_findings, findings, evaluated, False)
     assert status == 'PASS', (code_findings, findings)
     summary['audit_status'] = status
     result = {'summary': summary, 'findings': code_findings + findings, 'repaired': False,

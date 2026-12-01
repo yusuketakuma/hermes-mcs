@@ -1,5 +1,4 @@
 """Small acceptance-edge contracts for Unicode evidence and closed requests."""
-import semantic_audit
 import semantic_extraction
 import semantic_policy
 import semantic_store
@@ -11,6 +10,7 @@ import uuid
 import mcs_requests
 import semantic_loops
 from semantic_testkit import _cfg, _FakeJev, _message, _pending_fact, _seeded
+import semantic_audit_rules
 
 
 def test_unicode_evidence_uses_codepoints_and_rejects_utf16_offsets():
@@ -50,12 +50,12 @@ def test_unicode_evidence_uses_codepoints_and_rejects_utf16_offsets():
         "fact_refs": [0],
         "evidence_refs": [evidence["evidence_id"]],
     }]}
-    assert not semantic_audit.audit_code(bundle, facts, summary)
+    assert not semantic_audit_rules.audit_code(bundle, facts, summary)
 
     utf16 = copy.deepcopy(facts)
     utf16[0]["_evidence"]["end_codepoint"] = (
         len(quote.encode("utf-16-le")) // 2)
-    findings = semantic_audit.audit_code(bundle, utf16, summary)
+    findings = semantic_audit_rules.audit_code(bundle, utf16, summary)
     assert any(f["code"] == "evidence_span_mismatch" for f in findings)
 
 

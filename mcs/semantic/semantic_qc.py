@@ -21,6 +21,7 @@ from mcs_util import load_config, strict_json
 from mcs_queries import current_qc_pred, qc_source_id
 import semantic_jev as jev
 import semantic_runtime as runtime
+import semantic_jev_window
 from semantic_policy import QC_ARTIFACT, QC_JOB_KIND, runtime_config, waits_for_jev_quota
 
 QC_MAX_ITEMS = 16
@@ -351,7 +352,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
     def guard(stage):
         if skip_reason is not None:
             try:
-                runtime.verify_jev_skip(ledger, skip_reason, scfg, lane=lane, cfg_path=cfg_path)
+                semantic_jev_window.verify_jev_skip(ledger, skip_reason, scfg, lane=lane, cfg_path=cfg_path)
             except (jev.JevError, ValueError):
                 raise runtime.RuntimeOff(stage + ':jev_unverified') from None
         def current_source():
@@ -451,7 +452,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
     except jev.JevError as error:
         with suppress(Exception):
             jev_client.last_error = error
-        from semantic_audit import jev_skip_reason
+        from semantic_audit_rules import jev_skip_reason
         reason = jev_skip_reason(error)
         if reason == "daily_budget" and waits_for_jev_quota(scfg, lane, QC_JOB_KIND):
             # the next quota window asks only what is still unanswered

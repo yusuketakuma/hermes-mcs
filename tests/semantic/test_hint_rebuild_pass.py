@@ -19,6 +19,7 @@ import semantic_loops
 import semantic_send_gate
 import semantic_publication as v4
 from semantic_testkit import _summary_from_facts, NO_FACTS, _cfg, _kind_rows, _ledger, _message, _patient, _PassJev
+import semantic_chunk_cache
 
 HELD = ("semantic_summary", "semantic_audit", "semantic_coverage",
         "semantic_facts_audit")
@@ -192,7 +193,7 @@ def test_preflight_not_stored_is_never_asked_again(world):
         meta = json.loads(row["meta"])
         proof = meta["provider_provenance"]
         proof["result_hash"] = mcs_util.payload_hash(content)
-        binding = se._chunk_provider_binding(meta, row["project_id"], row["message_id"], row["model"],
+        binding = semantic_chunk_cache._chunk_provider_binding(meta, row["project_id"], row["message_id"], row["model"],
                                              proof["provider"], proof["result_hash"], proof["reservation_id"])
         proof["binding_hash"] = mcs_util.payload_hash(binding)
         db.db.execute("UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?",

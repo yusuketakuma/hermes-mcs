@@ -12,10 +12,10 @@ import semantic_publication as v4
 import semantic_conversion as cohort
 import semantic_send_gate as send_gate
 import semantic_observe as observe
-import semantic_runtime as runtime
 from semantic_projection import PROJECTION_VERSION
 from semantic_testkit import _message
 from test_semantic_poison_rows import poison_json
+import semantic_circuit
 
 
 @pytest.fixture
@@ -87,10 +87,10 @@ def test_deep_circuit_content_preserves_bounded_fail_closed_cooldown(ledger, rec
     raw = '[' * 20000 + '0' + ']' * 20000
     with pytest.raises(RecursionError):
         json.loads(raw)
-    aid = ledger.artifact_add(runtime._CIRCUIT_ARTIFACT_KIND, raw)
+    aid = ledger.artifact_add(semantic_circuit._CIRCUIT_ARTIFACT_KIND, raw)
     created_at = ledger.db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()[0]
-    assert runtime.circuit_open(ledger, created_at + 1)
-    assert not runtime.circuit_open(ledger, created_at + runtime._CIRCUIT_COOLDOWN_SECONDS + 1)
+    assert semantic_circuit.circuit_open(ledger, created_at + 1)
+    assert not semantic_circuit.circuit_open(ledger, created_at + semantic_circuit._CIRCUIT_COOLDOWN_SECONDS + 1)
 
 
 @pytest.mark.parametrize("path_attr,reader", [("_FMT_PATH", semantic_transport._format_marks), ("_LONG_PATH", semantic_transport._long_marks)])
