@@ -1,6 +1,8 @@
 """Historical file non-deliveries require their exact original approval and a successor."""
 import copy
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -125,6 +127,87 @@ def test_exact_original_negative_approval_allows_only_receipt_closure(history, m
     with history.db:
         history.db.execute('UPDATE notification_renders SET spec_json=NULL')
     assert notify_scope.incomplete_parts_health(history.db, NOW + 7, SLACK)['acknowledged_unresolved_total'] == 1
+
+
+def test_auto_ack_closes_only_file_history_with_original_negative_approval(history):
+    req = {**history.ack, 'cmd': tracking.AUTO_COMMAND, 'command_id': _uuid(931),
+           'actor': tracking.AUTO_ACTOR, 'reason': tracking.AUTO_REASON,
+           'human_confirmed': False}
+    before = originals(history.db)
+    receipt = tracking.apply(history.ledger, req, SLACK, NOW + 4)
+    assert receipt['outcome'] == 'applied' and receipt['kind'] == tracking.AUTO_COMMAND
+    assert receipt['actor'] == tracking.AUTO_ACTOR and receipt['human_confirmed'] is False
+    assert originals(history.db) == before
+    health = notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)
+    assert health['acknowledged_unresolved_total'] == 1
+
+
+def test_auto_repair_pass_closes_file_history_once_without_operator_input(history):
+    import notify_auto_repair
+    db_path = history.db.execute('PRAGMA database_list').fetchone()[2]
+    home = str(Path(db_path).parent.parent)
+    result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
+    assert result['enabled'] is True and result['last_result']['applied'] == 1
+    assert result['last_result']['errors'] == {}
+    assert notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)['acknowledged_unresolved_total'] == 1
+    second = notify_auto_repair.run(home, SLACK, NOW + 5, min_interval_s=0)
+    assert second['last_result']['applied'] == 0
+    assert history.db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "
+                              "AND json_extract(receipt_json,'$.kind')=?",
+                              (tracking.AUTO_COMMAND,)).fetchone()[0] == 1
+
+
+def test_auto_repair_uses_the_shared_writer_lock(history, monkeypatch):
+    import notify_auto_repair
+    import writer_lock
+    paths = []
+    monkeypatch.setattr(writer_lock, 'acquire_run_lock', lambda path=None: paths.append(path) or None)
+    db_path = history.db.execute('PRAGMA database_list').fetchone()[2]
+    home = str(Path(db_path).parent.parent)
+    result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
+    assert result['reason'] == 'writer_busy'
+    assert paths == [os.path.join(home, 'data', 'run.lock')]
+
+
+def test_auto_repair_uses_remaining_receipt_budget(history, monkeypatch):
+    import notify_auto_repair
+    monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: notify_auto_repair.AUTO_RECEIPT_BUDGET - 19)
+    db_path = history.db.execute('PRAGMA database_list').fetchone()[2]
+    home = str(Path(db_path).parent.parent)
+    result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
+    assert result['last_result']['applied'] == 1
+    assert result['last_result']['errors'] == {}
+
+
+def test_auto_repair_caps_targets_at_remaining_receipt_budget(monkeypatch):
+    import notify_auto_repair
+    rows = [{'delivery_id': _uuid(980), 'part_id': 'one', 'oldest': 1},
+            {'delivery_id': _uuid(981), 'part_id': 'two', 'oldest': 2}]
+    monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: notify_auto_repair.AUTO_RECEIPT_BUDGET - 1)
+    monkeypatch.setattr(notify_auto_repair, '_candidate_rows', lambda db, cfg: rows)
+    monkeypatch.setattr(tracking, 'receipt_targets', lambda db: {})
+    monkeypatch.setattr(tracking, 'acknowledged', lambda db, row, receipts, cfg: False)
+    monkeypatch.setattr(tracking, 'target', lambda db, delivery_id, part_id, cfg: {
+        'delivery_id': delivery_id, 'part_id': part_id, 'successor_id': _uuid(982), 'proof': 'a' * 64})
+    batches = []
+    monkeypatch.setattr(notify_auto_repair, '_apply_chunk',
+                        lambda db, cfg, targets, now: batches.append(targets) or (len(targets), {}))
+    result, _cursor = notify_auto_repair._drain(None, SLACK, NOW, {'cursor': 0})
+    assert len(batches) == 1 and len(batches[0]) == 1
+    assert result['scanned'] == 1 and result['eligible'] == 1 and result['applied'] == 1
+
+
+def test_auto_repair_stops_before_receipt_observation_budget(history, monkeypatch):
+    import notify_auto_repair
+    monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: notify_auto_repair.AUTO_RECEIPT_BUDGET)
+    db_path = history.db.execute('PRAGMA database_list').fetchone()[2]
+    home = str(Path(db_path).parent.parent)
+    result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
+    assert result['last_result']['applied'] == 0
+    assert result['last_result']['errors'] == {'auto_receipt_budget_exceeded': 1}
+    assert history.db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "
+                              "AND json_extract(receipt_json,'$.kind')=?",
+                              (tracking.AUTO_COMMAND,)).fetchone()[0] == 0
 
 
 @pytest.mark.parametrize('fault', ['missing', 'receipt', 'digest', 'part', 'attempt', 'scope',
