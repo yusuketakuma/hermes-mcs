@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストで支払い済みの履歴の照合が送信を止めた周回に、その前の止まった理由と比較の結果を残す",
+  "summary": "患者コンテキストの周回の記録（patient_context_pass と、ローカルのレーンの patient_context）に、支払い済みの要求の履歴の照合が送信を止めたとき、その照合の前に止まっていた理由（history_stop）と、止めた要求と支払い済みの要求の比較（history_*_cmp・history_guard_match・history_primary_reason）を残します。これまでは照合の理由（repeat_success など）で上書きされ、同じ資料が60秒ごとに止まり続ける原因を数えられませんでした。処理・再試行の間隔・保留の判断は変えません。",
+  "upgrade": "追加操作は不要です。Hermes モードは gateway の再起動後に反映されます。記録に残るのは固定の理由コードと比較の分類だけで、資料の本文や識別子は残しません。",
+  "details": [
+    "history_stop は cloud_send_admission の理由コードか no_stop だけを残し、それ以外は unclassified とする。比較の値は cloud_inference._HISTORY_OBSERVATIONS の許可リストの値だけを残し、それ以外は unknown とする。",
+    "比較の分類は、これまで再抽出の経路だけが作っていた。患者コンテキストの経路でも同じ分類を作る。標準エラーへ出る cloud_history_read_error の記録にも、同じ許可リストの値が付く。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_policy.py",
+    "mcs/llm/cloud_backlog.py",
+    "mcs/patients/patient_context_refresh.py"
+  ]
+}
