@@ -1,10 +1,10 @@
 {
   "01-delivery": {
-    "svg": "05325eca669f928e3b379bf09aa800c1fc0f3664f2aa32596d3e85323788919c",
-    "png": "824c8cdeea247748c82663846ca943a1e75e9acf29eadd02f327b380cb5f851d"
+    "svg": "f157ad76b75b1d3aeee2a51ce90e49bfcd2224cb18e0d9e22eda5780fda8b9c3",
+    "png": "d9c890aa33720af827c22d1b0ca305b3845fb09cdcca947c2a155cc1633c431e"
   },
   "02-task-confirm": {
     "svg": "73ebe43da4d3fdacc2fa2f1da0cd053bd87dbd1bde089ee9d2e9e63c85e41980",
-    "png": "001ec05cca74bae07be6fb98c874b2864e4bdb71f7d5f39f3cfd10726156449b"
+    "png": "e9f55c6cfcfc2e8d1874b23d3996d45dadc912990366489d3878d7b458426197"
   }
 }
