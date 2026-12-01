@@ -549,6 +549,7 @@ def test_patient_context_retry_wait_releases_writer_lock_after_settlement(cloud,
     import subprocess
     import sys
     import cloud_policy
+    import cloud_usage_record
     import extract_llm
     import openai_client
     import writer_lock
@@ -575,7 +576,7 @@ def test_patient_context_retry_wait_releases_writer_lock_after_settlement(cloud,
     assert lock_fd is not None
     deadline = time.monotonic() + 60
     events = []
-    original_result = cloud_policy.record_result
+    original_result = cloud_usage_record.record_result
 
     def assert_locked():
         other = writer_lock.acquire_run_lock(str(lock_path))
@@ -618,7 +619,7 @@ finally:
 
     cls = a.AnthropicClient if provider == "anthropic" else openai_client.OpenAIClient
     monkeypatch.setattr(cls, "request", request)
-    monkeypatch.setattr(cloud_policy, "record_result", settle)
+    monkeypatch.setattr(cloud_usage_record, "record_result", settle)
     monkeypatch.setattr(cloud_inference, "time", SimpleNamespace(
         monotonic=time.monotonic, time=time.time, sleep=wait))
     try:

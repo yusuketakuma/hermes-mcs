@@ -214,13 +214,14 @@ def test_the_bundle_limit_is_a_fixed_constant():
 def test_a_settled_but_unsuccessful_result_is_not_success(legacy, monkeypatch):
     """A reextract reservation whose only result is a timeout is not a proven success."""
     import cloud_policy
+    import cloud_usage_record
     from test_cloud_resend_guard import _reserve, _result
     ledger, _ = legacy
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     ledger.save_messages([_message(3)])
     with legacy_cloud_routes():   # reextract sends are closed in the live policy, like the fixture's seed
         reservation = _reserve(ledger, 'synthetic prompt', route='reextract', unit='3', message_id=3)
-    cloud_policy.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
+    cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
     with ledger.db:
         ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.input_binding') "
                           "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result') AND message_id=3")
@@ -364,11 +365,12 @@ def test_a_reader_limit_leaves_the_rest_unverified_and_the_preview_partial(legac
 
 def test_an_unreadable_tally_is_a_fixed_reason_for_every_candidate(legacy, monkeypatch):
     import cloud_policy
+    import cloud_usage_tally
     ledger, _ = legacy
 
     def broken(*_args, **_kwargs):
         raise cloud_policy.AnthropicError('pricing_unverified', 'synthetic')
-    monkeypatch.setattr(cloud_policy, '_tally', broken)
+    monkeypatch.setattr(cloud_usage_tally, '_tally', broken)
     report = local_rebuild.preview(ledger)
     assert report['excluded']['tally_invalid'] == 2 and report['plan'] is None
 

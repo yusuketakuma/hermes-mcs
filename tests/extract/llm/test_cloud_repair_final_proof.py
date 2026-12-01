@@ -15,6 +15,7 @@ import time
 import pytest
 
 import cloud_policy
+import cloud_profile_contract
 import extract_llm as worker
 import cloud_inference
 import extraction_context
@@ -86,7 +87,7 @@ def test_qc_proof_replays_after_atomic_replacement(routed, monkeypatch, tmp_path
         assert worker._frame_medications(row) is not None
     assert qc and qc["src"] == source_id and qc["qc"] == qc_id
     prior = worker._prior_identity(worker._prior_extract(led.db, row))
-    selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog")
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
     assert not errors and selection is not None
     row["_provider_contract"] = cloud_inference.cloud_provider_contract(selection=selection)
     row["_target"] = ("", selection["model"])
@@ -247,7 +248,7 @@ def _repair_run(routed, monkeypatch, tmp_path, repair_vitals, *, new_contract=Fa
         assert worker._frame_medications(row) is not None
     prior_row = worker._prior_extract(led.db, row)
     prior = worker._prior_identity(prior_row) if prior_row is not None else None
-    selection, errors = cloud_policy.resolve_profile(cfg, route="reextract", purpose="backlog")
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
     assert not errors and selection is not None
     row["_provider_contract"] = cloud_inference.cloud_provider_contract(selection=selection)
     row["_target"] = ("", selection["model"])

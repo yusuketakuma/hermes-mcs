@@ -9,6 +9,7 @@ import pytest
 
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 import extract_llm
 import notify_render
 import processing_route
@@ -23,7 +24,7 @@ def test_legacy_cloud_reader_has_no_invented_transport_status(led, monkeypatch, 
     monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg: {"mode": "on", "provider": "openai"})
     monkeypatch.setattr(cloud_policy, "eligible", lambda *args: True)
     monkeypatch.setattr(cloud_policy, "history_thread_allowed", lambda *args: True)
-    monkeypatch.setattr(cloud_policy, "resolve_profile", lambda *args, **kw: ({"provider": "openai"}, []))
+    monkeypatch.setattr(cloud_profile_contract, "resolve_profile", lambda *args, **kw: ({"provider": "openai"}, []))
     contract = {"backend": "openai", "model": "synthetic", "prompt": "a" * 16}
     monkeypatch.setattr(cloud_inference, "cloud_provider_contract", lambda **kw: contract)
     calls = []

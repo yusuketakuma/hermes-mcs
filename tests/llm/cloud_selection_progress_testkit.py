@@ -14,6 +14,8 @@ from contextlib import contextmanager
 import time
 import pytest
 import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
 import extract_llm
 import cloud_inference
 import inference_dependency_loss
@@ -28,7 +30,7 @@ __all__ = ["routed"]
 _REAL_RESERVER = cloud_policy.usage_reserver
 
 
-_REAL_RESULT = cloud_policy.record_result
+_REAL_RESULT = cloud_usage_record.record_result
 
 
 _REAL_BLOCK = cloud_policy.block_reason
@@ -115,7 +117,7 @@ def _claim_count(led):
 def _complete_cloud_tx(ledger, source):
     """Simulate another worker's source-bound, completed cloud artifact."""
     assert ledger.db.in_transaction
-    selection, errors = cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         extract_llm.load_config(), route='reextract', purpose='backlog')
     assert not errors and selection is not None
     contract = cloud_inference.cloud_provider_contract(selection=selection)
@@ -143,7 +145,7 @@ def _complete_local_tx(ledger, source):
         '0': {'state': 'hint_gaps_resolved', 'remaining_hint_candidates': 0}}}
     assert extract_llm._replace_current_tx(ledger, row, '{"symptoms":[]}', integrity=integrity) == 'written'
     assert extract_llm.progress_for_message(ledger.db, row, model=target[1])['state'] == 'complete'
-    selection, errors = cloud_policy.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_profile(
         extract_llm.load_config(), route='reextract', purpose='backlog')
     assert not errors and selection is not None
     contract = cloud_inference.cloud_provider_contract(selection=selection)

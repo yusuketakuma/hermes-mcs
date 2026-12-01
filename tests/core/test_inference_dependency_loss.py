@@ -15,6 +15,7 @@ import pytest
 
 import anthropic_client
 import cloud_policy
+import cloud_usage_record
 import cloud_inference
 import cloud_client
 import inference_dependency_loss as loss
@@ -663,7 +664,7 @@ def _context_receipt(store, source, repair_input_key, unit_key):
             {'model': cloud_policy.MODEL, 'max_tokens': 100,
              'system': cloud_client.SYSTEM,
              'messages': [{'role': 'user', 'content': 'synthetic unit ' + unit_key}]}, 2)
-    cloud_policy.record_result(store, reservation, {'model': cloud_policy.MODEL, 'request_fp': reservation['request_fp'],
+    cloud_usage_record.record_result(store, reservation, {'model': cloud_policy.MODEL, 'request_fp': reservation['request_fp'],
         'usage': {'input_tokens': 10, 'output_tokens': 2}, 'http_class': 'http_200',
         'request_id': 'synthetic_receipt', 'error_kind': None})
     artifact_id = store.db.execute("SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
@@ -789,7 +790,7 @@ def test_adopted_context_needs_its_original_receipt_for_capture_and_correction(s
             store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.request_fp',?) WHERE artifact_id=?",
                              ('0' * 64, result_id))
         elif damage == 'disposition':
-            cloud_policy.record_disposition_tx(store, fixture['receipt'], 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(store, fixture['receipt'], 'discarded_scope')
         else:
             store.db.execute("INSERT OR IGNORE INTO patients(project_id,patient_name) VALUES(2,'synthetic-2')")
             store.db.execute('UPDATE artifacts SET project_id=2,message_id=NULL WHERE artifact_id=?', (result_id,))

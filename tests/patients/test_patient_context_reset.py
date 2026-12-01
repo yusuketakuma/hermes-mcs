@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import cloud_policy
+import cloud_usage_tally
 import patient_context_quota
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
@@ -54,7 +55,7 @@ def _copy_to_other_route(ledger):
 
 
 def _usage(ledger):
-    return {period: cloud_policy.usage_report(SimpleNamespace(db=ledger.db), period=period)
+    return {period: cloud_usage_tally.usage_report(SimpleNamespace(db=ledger.db), period=period)
             for period in ("day", "month")}
 
 

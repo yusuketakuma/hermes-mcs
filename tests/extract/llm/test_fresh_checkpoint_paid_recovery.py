@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import json
 
 import cloud_policy
+import cloud_usage_tally
 import extract_llm as worker
 from test_anthropic_runtime import AnthropicClient, _use_real_cloud_accounting, old, routed as routed
 from test_cloud_response_recovery import legacy_cloud_routes
@@ -62,4 +63,4 @@ def test_refused_fresh_checkpoint_reuses_saved_paid_answer_after_finite_wait(rou
         "('cloud_usage_reserve','cloud_usage_result','cloud_usage_disposition') ORDER BY artifact_id")] == money
     assert not ledger.artifacts('extract_llm_chunk')
     assert not ledger.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='extract_claim'").fetchone()
-    assert float(cloud_policy.usage_report(ledger)['max_reserved_cost_usd']) == 0
+    assert float(cloud_usage_tally.usage_report(ledger)['max_reserved_cost_usd']) == 0

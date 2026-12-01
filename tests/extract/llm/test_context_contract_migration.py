@@ -12,6 +12,7 @@ import pytest
 import anthropic_client
 import cloud_backlog
 import cloud_policy
+import cloud_usage_record
 import extract_llm as worker
 import extraction_context as frames
 import extraction_medications
@@ -76,7 +77,7 @@ def test_pre_fix_frame_keeps_paid_recovery_or_unknown_hold_at_next_cap(routed, m
     ledger, cfg, _fake_calls, _reserves, _results = routed
     old(ledger)
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
     monkeypatch.setattr(cloud_backlog, 'request_slot', lambda *a: nullcontext(True))

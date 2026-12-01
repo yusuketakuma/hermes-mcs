@@ -6,6 +6,7 @@ import json
 import pytest
 import anthropic_client
 import cloud_policy
+import cloud_usage_record
 
 import cloud_inference
 import extract_llm as worker
@@ -167,7 +168,7 @@ def test_recognizing_prior_split_never_relaxes_financial_resend_proof(tmp_path, 
                            'timeout' if outcome == 'unknown' else None)
         if outcome == 'settled':
             metadata['usage'] = _openai_usage()
-        cloud_policy.record_result(ledger, old, metadata)
+        cloud_usage_record.record_result(ledger, old, metadata)
         before = [tuple(r) for r in ledger.db.execute("SELECT * FROM artifacts WHERE kind IN "
             "('cloud_usage_reserve','cloud_usage_result') ORDER BY artifact_id")]
         assert worker._pending_context_frame(ledger.db, row, attempt=attempt, enabled=False) == frame

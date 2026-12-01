@@ -15,6 +15,7 @@ import time
 import pytest
 from anthropic_client import AnthropicClient
 import cloud_policy
+import cloud_usage_record
 from cloud_policy import record_disposition_tx as real_record_disposition_tx
 from cloud_policy import record_result as real_record_result
 from cloud_policy import usage_reserver as real_usage_reserver
@@ -79,12 +80,12 @@ def routed(tmp_path, monkeypatch):
         assert threading.get_ident() == owner
         ledger.db.execute("SELECT 1").fetchone()
         results.append(reservation)
-    monkeypatch.setattr(cloud_policy, "record_result", record)
+    monkeypatch.setattr(cloud_usage_record, "record_result", record)
     def disposition(ledger, reservation, reason):
         assert threading.get_ident() == owner and ledger.db.in_transaction
         return ledger.artifact_add_tx("cloud_usage_disposition", "{}",
                                       meta={"attempt": reservation["n"], "disposition": reason})
-    monkeypatch.setattr(cloud_policy, "record_disposition_tx", disposition)
+    monkeypatch.setattr(cloud_usage_record, "record_disposition_tx", disposition)
     class Client(AnthropicClient):
         def __init__(self, key, *, model=AnthropicClient.MODEL, effort=None):
             assert key == "synthetic-key"
@@ -166,7 +167,7 @@ def _split_checkpoint_cloud_jobs(routed, monkeypatch, workers):
 
 def _use_real_cloud_accounting(monkeypatch):
     monkeypatch.setattr(cloud_policy, "usage_reserver", real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, "record_result", real_record_result)
-    monkeypatch.setattr(cloud_policy, "record_disposition_tx", real_record_disposition_tx)
+    monkeypatch.setattr(cloud_usage_record, "record_result", real_record_result)
+    monkeypatch.setattr(cloud_usage_record, "record_disposition_tx", real_record_disposition_tx)
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda *args, **kwargs: True)
     monkeypatch.setattr(worker.anthropic_client, "AnthropicClient", AnthropicClient)

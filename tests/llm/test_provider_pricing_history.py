@@ -8,6 +8,8 @@ from types import MappingProxyType
 import pytest
 
 import cloud_policy as c
+import cloud_usage_record
+import cloud_usage_tally
 import cloud_cli
 import cloud_usage_accounting
 from ledger import Ledger
@@ -26,8 +28,8 @@ def _rotate_anthropic(monkeypatch):
     model, version = "synthetic-next-model", "synthetic-next-version"
     prices = MappingProxyType({**previous["prices"], "input": "1", "output": "5"})
     successor = MappingProxyType({**previous, "model": model, "price_version": version, "prices": prices})
-    monkeypatch.setattr(c, "PRICE_DEFINITIONS", MappingProxyType({**c.PRICE_DEFINITIONS, (model, version): successor}))
-    monkeypatch.setattr(cloud_usage_accounting, "PRICE_DEFINITIONS", c.PRICE_DEFINITIONS)
+    monkeypatch.setattr(cloud_usage_tally, "PRICE_DEFINITIONS", MappingProxyType({**c.PRICE_DEFINITIONS, (model, version): successor}))
+    monkeypatch.setattr(cloud_usage_accounting, "PRICE_DEFINITIONS", cloud_usage_tally.PRICE_DEFINITIONS)
     monkeypatch.setitem(c.PROVIDERS, "anthropic", model)
     monkeypatch.setattr(c.anthropic_client, "PRICE_VERSION", version)
     return model
@@ -39,7 +41,7 @@ def test_old_reservation_and_result_keep_original_prices_after_rotation(tmp_path
             {"model": c.MODEL, "max_tokens": 100, "messages": [{"role": "user", "content": "synthetic"}]}, 2)
         maximum = Decimal(reservation["max_cost_usd"])
         model = _rotate_anthropic(monkeypatch)
-        pending = c.usage_report(ledger)
+        pending = cloud_usage_tally.usage_report(ledger)
         assert Decimal(pending["monthly_cost_usd"]) == maximum
         assert pending["unresolved_requests"] == 1 and not pending["pricing_unverified"]
         capped = _cfg(provider="anthropic", provider_budgets={"anthropic": {"daily_cost_limit_usd": 0.0008,
@@ -51,13 +53,13 @@ def test_old_reservation_and_result_keep_original_prices_after_rotation(tmp_path
                 {"model": model, "max_tokens": 100,
                  "messages": [{"role": "user", "content": "synthetic"}]}, 2)
         assert duplicate.value.detail == "cloud_unit_unresolved"
-        c.record_result(ledger, reservation, _result(reservation))
-        report = c.usage_report(ledger)
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
+        report = cloud_usage_tally.usage_report(ledger)
         assert Decimal(report["monthly_cost_usd"]) == Decimal("0.000002")
         assert report["unresolved_requests"] == 0 and not report["pricing_unverified"]
         assert Decimal(report["providers"]["anthropic"]["cost_usd"]) == Decimal("0.000002")
         assert c.usage_cost({"input_tokens": 10, "output_tokens": 2}, model=model) == Decimal("0.00002")
-        assert c._tally(ledger).provider_totals["anthropic"] == Decimal("0.000002")
+        assert cloud_usage_tally._tally(ledger).provider_totals["anthropic"] == Decimal("0.000002")
         assert cloud_cli._calibration(ledger.db, 0)["settled_requests_with_characters"] == 1
 
 
@@ -68,8 +70,8 @@ def test_november_reservation_settles_after_its_table_expires(tmp_path, now, mon
         later = datetime(2026, 12, 16, 12, tzinfo=c.JST).timestamp()
         monkeypatch.setattr(c.time, "time", lambda: later)
         assert c.current_price_version(c.MODEL) == "anthropic-haiku-5-5-2026-11-24"
-        c.record_result(ledger, reservation, _result(reservation))
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         settled = ledger.artifacts("cloud_usage_result")
         assert len(settled) == 1
         meta = json.loads(settled[0]["meta"])
@@ -85,7 +87,7 @@ def test_unknown_historical_version_stops_accounting_and_new_reservations(tmp_pa
         meta["price_version"] = "synthetic-unknown-version"
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row["artifact_id"]))
-        assert c.usage_report(ledger)["pricing_unverified"] is True
+        assert cloud_usage_tally.usage_report(ledger)["pricing_unverified"] is True
         assert c.budget_block_reason(ledger, _cfg()) == "pricing_unverified"
         with pytest.raises(c.AnthropicError):
             _reserve(ledger, unit="another")
@@ -107,14 +109,14 @@ def test_openai_old_reservation_keeps_price_and_provider_caps_after_rotation(tmp
         model, version = "synthetic-openai-next", "synthetic-openai-next-version"
         prices = MappingProxyType({**previous["prices"], "input": "1", "output": "5"})
         successor = MappingProxyType({**previous, "model": model, "price_version": version, "prices": prices})
-        monkeypatch.setattr(c, "PRICE_DEFINITIONS", MappingProxyType({**c.PRICE_DEFINITIONS, (model, version): successor}))
-        monkeypatch.setattr(cloud_usage_accounting, "PRICE_DEFINITIONS", c.PRICE_DEFINITIONS)
+        monkeypatch.setattr(cloud_usage_tally, "PRICE_DEFINITIONS", MappingProxyType({**c.PRICE_DEFINITIONS, (model, version): successor}))
+        monkeypatch.setattr(cloud_usage_accounting, "PRICE_DEFINITIONS", cloud_usage_tally.PRICE_DEFINITIONS)
         monkeypatch.setitem(c.PROVIDERS, "openai", model)
         monkeypatch.setattr(c.openai_client, "PRICE_VERSION", version)
         monkeypatch.setattr(c.openai_client, "CURRENT_PRICE_VERSIONS", MappingProxyType({
             **c.openai_client.CURRENT_PRICE_VERSIONS, model: version}))
 
-        pending = c.usage_report(ledger)
+        pending = cloud_usage_tally.usage_report(ledger)
         assert Decimal(pending["providers"]["openai"]["cost_usd"]) == maximum
         assert pending["unresolved_requests"] == 1 and not pending["pricing_unverified"]
         next_cost = c.max_cost(100, input_bound=256, model=model)
@@ -126,14 +128,14 @@ def test_openai_old_reservation_keeps_price_and_provider_caps_after_rotation(tmp
 
         metadata = {"model": old_model, "request_fp": reservation["request_fp"], "usage": usage,
                     "http_class": "http_200", "request_id": "synthetic", "error_kind": None}
-        c.record_result(ledger, reservation, metadata)
+        cloud_usage_record.record_result(ledger, reservation, metadata)
         old_cost = c.usage_cost(usage, model=old_model, price_version=old_version)
         assert old_cost == Decimal("0.000002")
         assert c.usage_cost(usage, model=model) == Decimal("0.00002")
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert Decimal(report["providers"]["openai"]["cost_usd"]) == old_cost
         assert report["unresolved_requests"] == 0 and not report["pricing_unverified"]
-        assert c._tally(ledger).provider_totals["openai"] == old_cost
+        assert cloud_usage_tally._tally(ledger).provider_totals["openai"] == old_cost
         settled_cap = float(next_cost + old_cost / 2)
         capped = _cfg(provider="openai", provider_budgets={"openai": {
             "daily_cost_limit_usd": settled_cap, "monthly_cost_limit_usd": settled_cap}})
@@ -157,21 +159,21 @@ def test_openai_30m_cache_details_survive_historical_settlement_and_tally(tmp_pa
         model, version = "synthetic-openai-next", "synthetic-openai-next-version"
         prices = MappingProxyType({**previous["prices"], "input": "1", "output": "5"})
         successor = MappingProxyType({**previous, "model": model, "price_version": version, "prices": prices})
-        monkeypatch.setattr(c, "PRICE_DEFINITIONS", MappingProxyType({**c.PRICE_DEFINITIONS, (model, version): successor}))
-        monkeypatch.setattr(cloud_usage_accounting, "PRICE_DEFINITIONS", c.PRICE_DEFINITIONS)
+        monkeypatch.setattr(cloud_usage_tally, "PRICE_DEFINITIONS", MappingProxyType({**c.PRICE_DEFINITIONS, (model, version): successor}))
+        monkeypatch.setattr(cloud_usage_accounting, "PRICE_DEFINITIONS", cloud_usage_tally.PRICE_DEFINITIONS)
         monkeypatch.setitem(c.PROVIDERS, "openai", model)
         monkeypatch.setattr(c.openai_client, "PRICE_VERSION", version)
         metadata = {"model": old_model, "request_fp": reservation["request_fp"], "usage": usage,
                     "http_class": "http_200", "request_id": "synthetic", "error_kind": None}
-        c.record_result(ledger, reservation, metadata)
+        cloud_usage_record.record_result(ledger, reservation, metadata)
         saved = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
         assert saved["usage"]["input_tokens_details"] == details
         assert Decimal(saved["cost_usd"]) == Decimal("0.00000192")
         assert c.usage_cost(usage, model=old_model, price_version=old_version) == Decimal("0.00000192")
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert Decimal(report["providers"]["openai"]["cost_usd"]) == Decimal("0.00000192")
         assert report["unresolved_requests"] == 0 and not report["pricing_unverified"]
-        assert c._tally(ledger).provider_totals["openai"] == Decimal("0.00000192")
+        assert cloud_usage_tally._tally(ledger).provider_totals["openai"] == Decimal("0.00000192")
         assert cloud_cli._calibration(ledger.db, 0)["settled_requests_with_characters"] == 1
 
 
@@ -194,8 +196,8 @@ def test_openai_unpriced_cache_details_do_not_settle_or_release_reservation(tmp_
         metadata = {"model": reservation["model"], "request_fp": reservation["request_fp"], "usage": usage,
                     "http_class": "http_200", "request_id": "synthetic", "error_kind": None}
         with pytest.raises(c.AnthropicError):
-            c.record_result(ledger, reservation, metadata)
+            cloud_usage_record.record_result(ledger, reservation, metadata)
         assert not ledger.artifacts("cloud_usage_result")
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report["unresolved_requests"] == 1
         assert Decimal(report["providers"]["openai"]["cost_usd"]) == Decimal(reservation["max_cost_usd"])

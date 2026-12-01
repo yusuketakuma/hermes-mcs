@@ -15,6 +15,9 @@ import uuid
 
 import cloud_budget_cli
 import cloud_policy as policy
+import cloud_profile_contract
+import cloud_usage_record
+import cloud_usage_tally
 import cloud_provider_cli
 import mcs_util
 import provider_registry
@@ -210,7 +213,7 @@ def diagnostics(cfg, *, root=None, probe=False):
                 "daily_cost_limit_usd": cloud["daily_cost_limit_usd"],
                 "monthly_cost_limit_usd": cloud["monthly_cost_limit_usd"],
                 "scope": "all" if cloud["project_ids"] is None else "none" if not cloud["project_ids"] else "selected",
-                **policy.earliest_price_info(cfg, cloud), "model": cloud["model"],
+                **cloud_profile_contract.earliest_price_info(cfg, cloud), "model": cloud["model"],
                 "provider_budgets": cloud["provider_budgets"],
                 "accounting": None, "dry_run": None,
                 "block_reason": "cost_limit_required" if errors and not policy.blocking_errors(errors) else None}}
@@ -255,7 +258,7 @@ def diagnostics(cfg, *, root=None, probe=False):
         try:
             with _reader(root) as (db, deadline):
                 borrowed = SimpleNamespace(db=db)
-                out[status_key]["accounting"] = policy.usage_report(borrowed)
+                out[status_key]["accounting"] = cloud_usage_tally.usage_report(borrowed)
                 out[status_key]["dry_run"] = _dryrun_report(db, deadline, time.time(), cloud["provider"])
                 reason = policy.global_block_reason(borrowed, model=cloud["model"]) or policy.budget_block_reason(borrowed, cloud)
                 if reason and held:
@@ -311,7 +314,7 @@ def _route_counts(db, cfg, settings, deadline):
             item["requests_estimate"] += pending["summary_units"] + chunks
     if "reextract" in settings["routes"] and policy.reextract_planned(settings):
         import extract_llm as extract
-        selection, errors = policy.profile_for_settings(cfg, settings, route="reextract", purpose="backlog")
+        selection, errors = cloud_profile_contract.profile_for_settings(cfg, settings, route="reextract", purpose="backlog")
         if errors or selection is None:
             raise ValueError("cloud_profile_unverified")
         scope, params = _source_scope(settings)
@@ -432,7 +435,7 @@ def _costs(item, ratio, fx=None, *, output_limit=policy.ORIGINAL_MAX_TOKENS, out
     return item
 
 
-_DISPOSITIONS = ("discarded_scope", "discarded_workday", policy.SUPERSEDED_LOCAL)
+_DISPOSITIONS = ("discarded_scope", "discarded_workday", cloud_usage_record.SUPERSEDED_LOCAL)
 
 
 def _safe_log(row, meta):
@@ -558,7 +561,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         evidence_holds = retained_observation = None
         completed, phase = [], "accounting"
         try:
-            accounting = policy.usage_report(borrowed)
+            accounting = cloud_usage_tally.usage_report(borrowed)
             _check_reader(db, deadline)
             if accounting and not accounting.get("pricing_unverified"):
                 completed.append("accounting")
@@ -640,7 +643,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 # Last read of the snapshot: a deadline or size stop leaves it unknown
                 # instead of failing the estimate it accompanies.
                 try:
-                    evidence_holds = policy.evidence_hold_counts(db, now=now)
+                    evidence_holds = cloud_usage_tally.evidence_hold_counts(db, now=now)
                     _check_reader(db, deadline)
                 except ValueError:   # the reader's row/byte budget
                     _check_reader(db, deadline)
@@ -770,7 +773,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         "estimate_excludes": ["unmeasured_repair_retry", "prompt_overhead_and_added_context"],
         "cost_basis": "reference_range_not_budget_reservation_or_invoice",
         "reservation_input_upper_bound_tokens": policy.INPUT_RESERVATION_BOUND,
-        **policy.earliest_price_info(cfg, settings),
+        **cloud_profile_contract.earliest_price_info(cfg, settings),
         "provider": settings["provider"], "model": settings["model"],
         "provider_budgets": settings["provider_budgets"],
         "usd_jpy": settings["usd_jpy"], "log": log}
@@ -848,8 +851,8 @@ def apply_control_tx(db, req, now):
             return "cloud_config_invalid", {}
         if not key:
             return "no_api_key", {}
-        if (not all(policy.pricing_valid(model=model) for model in policy.configured_models(cfg, settings))
-                or policy.usage_report(SimpleNamespace(db=db))["pricing_unverified"]):
+        if (not all(policy.pricing_valid(model=model) for model in cloud_profile_contract.configured_models(cfg, settings))
+                or cloud_usage_tally.usage_report(SimpleNamespace(db=db))["pricing_unverified"]):
             return "pricing_unverified", {}
         policy.capture_history_tx(db, req["command_id"], now, continuous=True)
         state = {"consecutive_failures": 0, "open_until": 0.0,

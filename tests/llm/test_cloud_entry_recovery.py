@@ -10,6 +10,7 @@ import anthropic_client
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 from ledger import Ledger
 from test_cloud_response_recovery import legacy_cloud_routes, paid
 
@@ -91,7 +92,7 @@ def test_current_source_denial_still_precedes_saved_answer_recovery(paid):
 
 def unrelated_reservation(ledger, cfg, route, *, project_id=1, message_id=1):
     purpose = 'patient_context' if route == 'patient_context' else 'backlog'
-    selection, errors = cloud_policy.resolve_profile(cfg, route=route, purpose=purpose)
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route=route, purpose=purpose)
     assert not errors and selection['provider'] == 'anthropic'
     client = anthropic_client.AnthropicClient(
         'synthetic-key', model=selection['model'], effort=selection['effort'])

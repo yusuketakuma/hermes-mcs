@@ -6,6 +6,8 @@ import os
 import pytest
 
 import cloud_policy as c
+import cloud_usage_record
+import cloud_usage_tally
 import environment_diagnostics
 import mcs_util
 import semantic_policy
@@ -177,7 +179,7 @@ def test_period_budget_counts_all_spending_since_its_start_and_refuses_before_it
         reservation = reserve(ledger, _period(), "u1")
         maximum = c.max_cost(100, input_bound=c.input_bound(body("u1")))
         assert c.window_spend(ledger, _period()) == maximum          # unsettled: held at its maximum
-        c.record_result(ledger, reservation, {"model": c.MODEL, "request_fp": reservation["request_fp"],
+        cloud_usage_record.record_result(ledger, reservation, {"model": c.MODEL, "request_fp": reservation["request_fp"],
                         "usage": {"input_tokens": 10, "output_tokens": 2}, "http_class": "http_200",
                         "request_id": "req_synthetic", "error_kind": None})
         spent = c.window_spend(ledger, _period())
@@ -438,12 +440,12 @@ def test_a_result_after_the_price_table_expires_is_settled_at_its_reservation_pr
         result = {"model": c.MODEL, "request_fp": reservation["request_fp"], "http_class": "http_200",
                   "usage": {"input_tokens": 10, "output_tokens": 2}, "request_id": "req_synthetic",
                   "error_kind": None}
-        c.record_result(ledger, reservation, result)
+        cloud_usage_record.record_result(ledger, reservation, result)
         assert ledger.artifacts("cloud_usage_result")
         # new sends still stop
         assert c.budget_block_reason(ledger, _period()) == "pricing_unverified"
         with pytest.raises(c.AnthropicError):
-            c.record_result(ledger, {**reservation, "price_version": "older-table"}, result)
+            cloud_usage_record.record_result(ledger, {**reservation, "price_version": "older-table"}, result)
 
 
 def test_an_expired_price_table_refuses_a_reservation_without_opening_the_circuit(tmp_path, now, monkeypatch):
@@ -483,7 +485,7 @@ def test_provider_cap_reduction_preserves_paid_result_but_blocks_new_reservation
         result = {"model": c.MODEL, "request_fp": reservation["request_fp"],
                   "usage": {"input_tokens": 10, "output_tokens": 2},
                   "http_class": "http_200", "request_id": "synthetic", "error_kind": None}
-        c.record_result(ledger, reservation, result)
+        cloud_usage_record.record_result(ledger, reservation, result)
         assert len(ledger.artifacts("cloud_usage_result")) == 1
         assert c.budget_block_reason(ledger, low) == "provider_daily_cap"
         with pytest.raises(c.AnthropicError) as raised:
@@ -499,7 +501,7 @@ def test_cloud_result_and_circuit_roll_back_together_on_interruption(tmp_path, n
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         reservation = c.usage_reserver(ledger, _period(), route="patient_context", project_id=1, unit_key="atomic")(
             {"model": c.MODEL, "max_tokens": 100}, 2)
-        c._circuit_result(ledger, c.AnthropicError("timeout", retryable=True))
+        cloud_usage_record._circuit_result(ledger, c.AnthropicError("timeout", retryable=True))
         before = [dict(row) for row in ledger.artifacts("cloud_circuit")]
         original = semantic_runtime._write_circuit_state
 
@@ -513,11 +515,11 @@ def test_cloud_result_and_circuit_roll_back_together_on_interruption(tmp_path, n
         metadata = {"model": c.MODEL, "request_fp": reservation["request_fp"], "usage": None,
                     "http_class": "timeout", "error_kind": "timeout"}
         with pytest.raises(failure, match="synthetic interruption"):
-            c.record_result(ledger, reservation, metadata)
+            cloud_usage_record.record_result(ledger, reservation, metadata)
         assert not ledger.db.in_transaction
         assert not ledger.artifacts("cloud_usage_result")
         assert [dict(row) for row in ledger.artifacts("cloud_circuit")] == before
-        report = c.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report["unresolved_requests"] == 1
         assert report["max_reserved_cost_usd"] == reservation["max_cost_usd"]
 
@@ -528,10 +530,10 @@ def test_replayed_cloud_result_does_not_increment_circuit_twice(tmp_path, now):
             {"model": c.MODEL, "max_tokens": 100}, 2)
         metadata = {"model": c.MODEL, "request_fp": reservation["request_fp"], "usage": None,
                     "http_class": "timeout", "error_kind": "timeout"}
-        c.record_result(ledger, reservation, metadata)
+        cloud_usage_record.record_result(ledger, reservation, metadata)
         first = semantic_runtime._circuit_state(ledger, kind="cloud_circuit")
         circuit_rows = [dict(row) for row in ledger.artifacts("cloud_circuit")]
-        c.record_result(ledger, reservation, metadata)
+        cloud_usage_record.record_result(ledger, reservation, metadata)
         assert first["consecutive_failures"] == 1 and first["failure_class"] == "timeout"
         assert semantic_runtime._circuit_state(ledger, kind="cloud_circuit") == first
         assert [dict(row) for row in ledger.artifacts("cloud_circuit")] == circuit_rows

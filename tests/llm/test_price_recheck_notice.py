@@ -71,13 +71,14 @@ def test_an_undefined_configured_table_stops_instead_of_falling_back(monkeypatch
 
 def test_notice_follows_the_configured_model_whose_table_runs_out_first():
     import cloud_policy
+    import cloud_profile_contract
     cfg = {"cloud_llm": {"mode": "on", "provider": "openai", "model": openai_client.SOL_MODEL,
                          "profiles": {"backlog": "luna-medium"},
                          "project_ids": [1], "daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 10}}
     settings, errors = cloud_policy.resolve_settings(cfg)
     assert not cloud_policy.blocking_errors(errors)
-    models = cloud_policy.configured_models(cfg, settings)
+    models = cloud_profile_contract.configured_models(cfg, settings)
     assert models == sorted({openai_client.SOL_MODEL, openai_client.MODEL}), "the backlog profile uses Luna"
     for day, expires in ((20, "2026-12-15"), (24, "2026-12-24")):
-        info = cloud_policy.earliest_price_info(cfg, settings, now=_at(2026, 11, day))
+        info = cloud_profile_contract.earliest_price_info(cfg, settings, now=_at(2026, 11, day))
         assert (info["price_model"], info["price_valid_until"]) == (openai_client.MODEL, expires)

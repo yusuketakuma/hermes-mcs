@@ -14,6 +14,7 @@ import time
 import pytest
 import anthropic_client
 import cloud_policy
+import cloud_usage_record
 import extract_llm
 import cloud_inference
 import semantic_drain
@@ -102,7 +103,7 @@ def summary_receipt(ledger, owner, prompt, *, failed=False):
     body = {"model": anthropic_client.MODEL, "max_tokens": 100, "system": "synthetic system",
             "messages": [{"role": "user", "content": prompt}]}
     reservation = reserve(body, 2)
-    cloud_policy.record_result(ledger, reservation, {
+    cloud_usage_record.record_result(ledger, reservation, {
         "model": anthropic_client.MODEL, "request_fp": reservation["request_fp"],
         "usage": None if failed else {"input_tokens": 10, "output_tokens": 2},
         "http_class": "transport" if failed else "http_200",

@@ -11,6 +11,7 @@ import attachment_ocr
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_request_guard
 import extract_llm as worker
 import ledger as ledger_module
 import mcs_queries
@@ -227,13 +228,13 @@ def test_install_without_jev_publishes_a_cloud_context_only_on_its_receipts(runt
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_args: None)
     monkeypatch.setattr(semantic_jev, 'JevClient',
                         lambda **_kwargs: pytest.fail('an install without Jev must not construct a client'))
-    guard = cloud_policy.guard_context_origins
+    guard = cloud_request_guard.guard_context_origins
     if receipt == 'missing':
         def guard_without_receipt(ledger_, pid, origins):
             return guard(ledger_, pid, [(*binding, {**meta, 'cloud_receipts': [
                 {'artifact_id': 10 ** 9, 'witness': ref['witness']} for ref in meta['cloud_receipts']]})
                 for *binding, meta in origins])
-        monkeypatch.setattr(cloud_policy, 'guard_context_origins', guard_without_receipt)
+        monkeypatch.setattr(cloud_request_guard, 'guard_context_origins', guard_without_receipt)
     outcomes = [step(runtime, cfg=cfg, local_admit=lambda: False) for _ in range(30)]
     skipped = ledger.artifacts(state.QUALITY_SKIP)
     assert posts and not ledger.synthetic_jev_requests
