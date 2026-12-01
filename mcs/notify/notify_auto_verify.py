@@ -51,8 +51,11 @@ def run(ledger, cfg, now=None, *, limit=CARD_LIMIT) -> dict:
 
     Shares the ``auto_recovery.enabled`` switch (default on) with the other
     proof-only notification repair. Nothing is tried while a restore is
-    pending or the journal is unreadable or incomplete."""
-    counts = {"part_resolved": 0, "part_rejected": 0, "probe_sealed": 0, "probe_rejected": 0}
+    pending or the journal is unreadable, incomplete or over the read bounds;
+    ``held_back`` counts a pass stopped by the journal with candidates waiting,
+    so a stalled pass is told apart from having nothing to do."""
+    counts = {"part_resolved": 0, "part_rejected": 0, "probe_sealed": 0, "probe_rejected": 0,
+              "held_back": 0}
     section = cfg.get("auto_recovery", {}) if isinstance(cfg, dict) else {}
     if type(section) is not dict or section.get("enabled", True) is not True:
         return counts
@@ -76,9 +79,11 @@ def run(ledger, cfg, now=None, *, limit=CARD_LIMIT) -> dict:
                 notify_spool.notify_dirs(root), deadline=time.monotonic() + JOURNAL_DEADLINE_S,
                 max_bytes=JOURNAL_MAX_BYTES, max_rows=JOURNAL_MAX_ROWS)
         except (OSError, notify_journal.JournalReadLimit):
-            return counts  # too large to read in this pass: nothing is concluded from it
+            counts["held_back"] = 1  # too large or unreadable: nothing is concluded from it
+            return counts
         if evidence[1]:
-            return counts  # a torn journal line anywhere is retried, never a rejection
+            counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
+            return counts
         for plan in parts:
             outcome = _auto_part(db, ledger, cfg, now, plan, evidence, specs)
             if outcome:

@@ -15,6 +15,12 @@ pytestmark = pytest.mark.usefixtures("v1_thread_bodies")
 __all__ = ["led"]
 
 
+def _idle(counts, *, held_back=0):
+    """No hold was settled or rejected; held_back says a journal stopped a pass with candidates."""
+    return counts == {"part_resolved": 0, "part_rejected": 0, "probe_sealed": 0,
+                      "probe_rejected": 0, "held_back": held_back}
+
+
 def _auto_receipts(led):
     return [json.loads(raw) for (raw,) in led.db.execute(
         "SELECT receipt_json FROM command_receipts WHERE json_extract(receipt_json,'$.kind')=?",
@@ -26,7 +32,7 @@ def test_proven_refusal_is_settled_once_and_replanned_from_current_content(led, 
     from slack_testkit import SLACK
     req, _original, target, _path, _ = preflight_recovery(led, monkeypatch, error=error, sibling=True)
     counts = notify_auto_verify.run(led, SLACK, NOW + 2)
-    assert counts == {"part_resolved": 1, "part_rejected": 0, "probe_sealed": 0, "probe_rejected": 0}
+    assert counts == {"part_resolved": 1, "part_rejected": 0, "probe_sealed": 0, "probe_rejected": 0, "held_back": 0}
     settled = led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
                              (req["delivery_id"], req["part_id"])).fetchone()
     assert settled["state"] == "not_sent"
@@ -57,7 +63,7 @@ def test_unproven_refusal_is_tried_once_then_left_to_the_human_command(led, monk
     receipt, = _auto_receipts(led)
     assert receipt["outcome"] == "rejected" and receipt["error"] == "local_preflight_unproven"
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    assert not any(notify_auto_verify.run(led, SLACK, NOW + 3).values())
+    assert _idle(notify_auto_verify.run(led, SLACK, NOW + 3))
     assert recovery_state(led) == before
     # the human path is unchanged and still settles the part
     assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 4)["outcome"] == "applied"
@@ -69,12 +75,12 @@ def test_restore_hold_or_unreadable_journal_leaves_everything_untouched(led, mon
     before = recovery_state(led)
     with monkeypatch.context() as patch:
         patch.setattr(notify_spool, "restore_pending", lambda root: {"synthetic": True})
-        assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
+        assert _idle(notify_auto_verify.run(led, SLACK, NOW + 2))
     with monkeypatch.context() as patch:
         def unreadable(dirs, **_):
             raise OSError("synthetic")
         patch.setattr(notify_auto_verify.notify_journal, "scan_journals", unreadable)
-        assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
+        assert _idle(notify_auto_verify.run(led, SLACK, NOW + 2), held_back=1)
     assert recovery_state(led) == before and not _auto_receipts(led)
     assert notify_auto_verify.run(led, SLACK, NOW + 3)["part_resolved"] == 1
 
@@ -123,7 +129,7 @@ def test_torn_journal_anywhere_spends_no_attempt(led, monkeypatch):
     torn = path.with_name("journal-torn.jsonl")
     torn.write_text('{"v": 1, "truncat')
     before = recovery_state(led)
-    assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
+    assert _idle(notify_auto_verify.run(led, SLACK, NOW + 2), held_back=1)
     assert recovery_state(led) == before and not _auto_receipts(led)
     torn.unlink()
     assert notify_auto_verify.run(led, SLACK, NOW + 3)["part_resolved"] == 1
