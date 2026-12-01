@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import health_watch
+import health_alert_text
 
 CFG = {"runtime_mode": "standalone"}
 NOW = 1_800_000_000.0
@@ -119,13 +120,13 @@ def test_evaluate_merges_host_reasons_and_uses_standalone_hints(tmp_path):
     report = health_watch.evaluate(home=str(tmp_path), now=NOW, cfg=CFG)
     assert report["status"] == "degraded" and report["alert"] is True
     assert report["state_reasons"] == ["standalone_child_failing"]
-    text = "\n".join(health_watch._alert_lines(report))
+    text = "\n".join(health_alert_text._alert_lines(report))
     assert report["host_details"]["standalone_child_failing"] == "cmd 3回連続"
     assert "cmd 3回連続" not in text
     assert "hostの子プロセスが異常終了を繰り返しています" in text
     assert "mcs_standalone status" in text
     assert "コード: degraded standalone_child_failing" in text
-    rows = health_watch._reason_rows({**report, "oldest_age_s": {}},
+    rows = health_alert_text._reason_rows({**report, "oldest_age_s": {}},
                                      ["extract_backlog_stalled", "card_delivery_stalled"])
     assert "launchctl list" not in "\n".join(rows) and "hermes gateway" not in "\n".join(rows)
     assert "ai.mcs.standalone" in rows[3]
@@ -143,7 +144,7 @@ def test_hermes_mode_is_unchanged(tmp_path):
     _health(tmp_path)
     report = health_watch.evaluate(home=str(tmp_path), now=NOW, cfg={"runtime_mode": "hermes"})
     assert report["status"] == "ok" and "runtime_mode" not in report
-    rows = health_watch._reason_rows({"oldest_age_s": {}}, ["card_delivery_stalled"])
+    rows = health_alert_text._reason_rows({"oldest_age_s": {}}, ["card_delivery_stalled"])
     assert "hermes gateway restart" in rows[1]
 
 

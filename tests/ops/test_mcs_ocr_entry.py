@@ -711,7 +711,7 @@ def test_status_breakdown_yields_to_the_reader_size_limit():
 
 
 def test_cli_status_file_carries_a_breakdown_the_health_reader_accepts(tmp_path, monkeypatch):
-    import health_report
+    import ocr_health
     monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_ocr.sys, "argv", ["mcs_ocr", "--run"])
     monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {
@@ -722,7 +722,7 @@ def test_cli_status_file_carries_a_breakdown_the_health_reader_accepts(tmp_path,
     assert mcs_ocr.main() == 1
     cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
     at = mcs_ocr.json.loads((tmp_path / "attachment_ocr_status.json").read_text())["at"]
-    report = health_report.attachment_ocr_health(str(tmp_path), cfg, at + 1)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), cfg, at + 1)
     assert report["reason"] == "attachment_ocr_local_inference_deferred"
     assert report["local_deferred_reasons"] == {"memory_unknown": 2}
     assert report["local_deferred_primary"] == "memory_unknown"
@@ -730,7 +730,7 @@ def test_cli_status_file_carries_a_breakdown_the_health_reader_accepts(tmp_path,
 
 
 def test_health_reader_drops_an_observation_breakdown_that_overcounts(tmp_path, monkeypatch):
-    import health_report
+    import ocr_health
     monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_ocr.sys, "argv", ["mcs_ocr", "--run"])
     monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {
@@ -741,7 +741,7 @@ def test_health_reader_drops_an_observation_breakdown_that_overcounts(tmp_path, 
     assert mcs_ocr.main() == 1
     cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
     at = mcs_ocr.json.loads((tmp_path / "attachment_ocr_status.json").read_text())["at"]
-    report = health_report.attachment_ocr_health(str(tmp_path), cfg, at + 1)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), cfg, at + 1)
     assert report["local_deferred_reasons"] == {"unclassified": 1}
     assert "local_llm_defer_reasons" not in report
 
@@ -769,6 +769,7 @@ def test_live_restart_intent_yields_before_opening_the_database(tmp_path, monkey
 def test_a_run_refused_before_the_drain_keeps_the_last_aggregate_until_it_is_stale(
         tmp_path, monkeypatch, refusal):
     import health_report
+    import ocr_health
     cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
     monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_ocr.sys, "argv", ["mcs_ocr", "--run"])
@@ -779,14 +780,14 @@ def test_a_run_refused_before_the_drain_keeps_the_last_aggregate_until_it_is_sta
     status = tmp_path / "attachment_ocr_status.json"
     completed = status.read_bytes()
     at = mcs_ocr.json.loads(completed)["at"]
-    assert health_report.attachment_ocr_health(str(tmp_path), cfg, at + 1)["state"] == "ok"
+    assert ocr_health.attachment_ocr_health(str(tmp_path), cfg, at + 1)["state"] == "ok"
     monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"reason": refusal})
     for _ in range(3):
         assert mcs_ocr.main() == 0
     assert status.read_bytes() == completed
-    assert health_report.attachment_ocr_health(str(tmp_path), cfg, at + 1)["state"] == "ok"
+    assert ocr_health.attachment_ocr_health(str(tmp_path), cfg, at + 1)["state"] == "ok"
     late = at + health_report.freshness_deadline(cfg) + 1
-    report = health_report.attachment_ocr_health(str(tmp_path), cfg, late)
+    report = ocr_health.attachment_ocr_health(str(tmp_path), cfg, late)
     assert report["state"] == "unknown" and report["reason"] == "attachment_ocr_status_stale"
 
 

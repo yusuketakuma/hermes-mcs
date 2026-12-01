@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import health_watch
+import health_alert_text
 
 
 NOW = 1900000001
@@ -27,7 +28,7 @@ def test_extreme_stored_time_keeps_the_original_status_and_evidence(tmp_path, at
     report = health_watch.classify_health(str(path), NOW, 1800)
     report.update(alert=True, disk_alert=False)
     before = copy.deepcopy(report)
-    lines = health_watch._alert_lines(report)
+    lines = health_alert_text._alert_lines(report)
     assert report == before
     assert report["status"] == status
     assert report["health_at"] == at and report["last_ok_at"] == last_ok

@@ -6,6 +6,7 @@ import pytest
 import collection_diagnostics as diagnostics
 import health_report
 import health_watch
+import health_alert_text
 from test_collection_diagnostics import db as db, observe
 from test_health_observation_budget import stored as stored
 from test_health_watch_consecutive import _tick
@@ -50,12 +51,12 @@ def test_collection_verdict_does_not_claim_missing_patients_when_current_counts_
     path = tmp_path / 'health.json'
     path.write_text(json.dumps(health))
     report = health_watch.classify_health(str(path), 3710, 600)
-    lines = '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
+    lines = '\n'.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert report['state_reasons'] == ['collection_incomplete']
     assert '観測対象との差' in lines and '未取得は0件' in lines
     assert '収集全体の完了は断定できません' in lines
     assert '一部の患者の記録を取得できていません' not in lines
-    assert '一部患者の記録取得に遅れや不具合' not in health_watch._impact(report, report['state_reasons'])
+    assert '一部患者の記録取得に遅れや不具合' not in health_alert_text._impact(report, report['state_reasons'])
 
 
 @pytest.mark.parametrize('intake', [None, 'present', 'unverified'])
@@ -64,7 +65,7 @@ def test_unknown_counts_or_unstored_intake_are_never_presented_as_zero(db, intak
     if intake is None:
         block['incomplete'] = diagnostics.unknown_incomplete()
     report = {'collection_diagnostics': block, 'semantic_intake_unstored': intake}
-    rows = '\n'.join(health_watch._reason_rows(report, ['collection_incomplete']))
+    rows = '\n'.join(health_alert_text._reason_rows(report, ['collection_incomplete']))
     assert '未取得は0件' not in rows
     if intake == 'present':
         assert '保存できず' in rows
@@ -81,7 +82,7 @@ def test_continuous_reason_count_does_not_claim_the_whole_reason_set_is_unchange
     state = json.loads((tmp_path / health_watch.STATE_REL).read_text())
     assert state['streak']['count'] == {'stage_errors': 3, 'notification_pending': 2}
     assert report['streak']['count'] == 3
-    lines = '\n'.join(health_watch._alert_lines(report))
+    lines = '\n'.join(health_alert_text._alert_lines(report))
     assert '監視理由ごとの連続観測は最大3回' in lines and '同じ異常' not in lines
 
 
@@ -110,7 +111,7 @@ def test_notification_part_breakdown_is_explicit_or_unconfirmed(tmp_path, damage
         assert report['state_reasons'] == ['notification_parts_unavailable']
     else:
         assert report['state_reasons'] == ['notification_parts_incomplete']
-    rows = '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
+    rows = '\n'.join(health_alert_text._reason_rows(report, report['state_reasons']))
     if damage is None:
         assert '709件（現行126・過去583／結果不明114・未送信590・処理待ち5）' in rows
     else:

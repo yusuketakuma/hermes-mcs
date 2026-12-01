@@ -4,7 +4,7 @@ import sys
 from adapters.common.context_view import context_entries, safe_url
 
 import card_worker_status
-import health_watch
+import health_alert_text
 
 VIEW = {"layout": "patient_context", "title": "患者の全体像", "head": ["関係者: 看護師"],
         "items": [{"group": "主病名", "project_id": 1, "quotes": ["疾患A"], "date": "10/01",
@@ -45,8 +45,8 @@ def test_lineworks_adapter_start_is_diagnosed_like_other_workers(tmp_path, monke
 
 def test_lineworks_alert_actions_point_at_the_adapter_not_the_gateway():
     report = {"status": "degraded", "notify_transport": "lineworks"}
-    text = "\n".join(health_watch._reason_rows(report, ["card_delivery_stalled", "worker_start_unverified"]))
+    text = "\n".join(health_alert_text._reason_rows(report, ["card_delivery_stalled", "worker_start_unverified"]))
     label = "ai.mcs.lineworks" if sys.platform == "darwin" else "hermes-mcs-lineworks.service"
     assert label in text and "hermes gateway" not in text
-    slack = "\n".join(health_watch._reason_rows({"status": "degraded"}, ["card_delivery_stalled"]))
+    slack = "\n".join(health_alert_text._reason_rows({"status": "degraded"}, ["card_delivery_stalled"]))
     assert "hermes gateway restart" in slack

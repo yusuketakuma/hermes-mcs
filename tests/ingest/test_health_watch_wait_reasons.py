@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import health_watch
+import health_alert_text
 
 
 def _health(tmp_path, **extra):
@@ -36,7 +37,7 @@ def test_blocks_are_read_and_rendered(tmp_path):
         "intent_card_delivery_unknown": 1, "hold_reason:delivery_held": 1}}
     assert report["backup_local"] == {"state": "verified", "newest_age_s": 5400.0}
     assert report["last_interrupt"] == {"reason": "unknown", "detected_at": 880.0}
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "内訳: 送信を保留 1件、カードの配信結果が不明 1件、要確認 1件" in text
     assert "日次ローカルバックアップ: 1.5時間前の保存ファイルと検証記録が一致" in text
     assert "直近の中断: 原因を特定できません" in text
@@ -68,13 +69,13 @@ def test_absent_or_malformed_blocks_are_ignored(tmp_path, extra):
     assert report["state_reasons"] == baseline["state_reasons"]
     for key in ("notify_wait", "backup_local", "last_interrupt"):
         assert report[key] is None
-    assert health_watch._alert_lines({**report, "alert": True, "disk_alert": False})
+    assert health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False})
 
 
 def test_old_interrupts_are_not_shown(tmp_path):
     old = {"run": {"last_interrupt": {"reason": "host_restart", "detected_at": 900.0 - 90000}}}
     report = _health(tmp_path, **old)
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "直近の中断" not in text
 
 
@@ -86,7 +87,7 @@ def test_old_interrupts_are_not_shown(tmp_path):
 ])
 def test_unverified_local_backup_states(tmp_path, state, expected):
     report = _health(tmp_path, backup={"state": "disabled", "local": {"state": state, "newest_age_s": None}})
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert expected in text
 
 
@@ -99,7 +100,7 @@ def test_a_stale_file_shows_its_observations_as_recorded(tmp_path):
     p.write_text(json.dumps(body))
     report = health_watch.classify_health(str(p), now=100000.0, deadline_s=900)
     assert report["status"] == "stale" and report["observations_recorded"]
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "（内訳:" not in text
     assert "保存ファイルと検証記録が一致" not in text
     assert "直近の中断" not in text
@@ -109,7 +110,7 @@ def test_every_wait_code_has_a_label():
     import notify_scope
     for code in notify_scope.RESEAT_REASONS | {"intent_card_delivery_unknown", "card_parts_pending",
                                                "card_parts_unknown", "unknown", "stale", "unrecorded"}:
-        assert code in health_watch._WAIT_JA
+        assert code in health_alert_text._WAIT_JA
 
 
 @pytest.mark.parametrize('mode', ['hermes', 'standalone'])
@@ -123,7 +124,7 @@ def test_every_wait_code_has_a_label():
 ])
 def test_wait_actions_do_not_promise_delivery(mode, reason, wait, expected):
     report = {'runtime_mode': mode, 'notify_wait': ({'attention': 0, **wait} if wait else None)}
-    rows = '\n'.join(health_watch._reason_rows(report, [reason]))
+    rows = '\n'.join(health_alert_text._reason_rows(report, [reason]))
     assert expected in rows
     assert '次回の収集で送信されます' not in rows
 
@@ -133,6 +134,6 @@ def test_history_processing_has_a_distinct_wait_label(tmp_path, phase, label):
     report = _health(tmp_path, notify={"pending": 1, "oldest_age_s": None, "pending_by_reason": {
         "total": 1, "attention": 0, "oldest_age_s": None, "by_reason": {
             "initial_history_" + phase: {"count": 1, "oldest_age_s": 7200.0}}}})
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert label in text
     assert "待ちの理由が未記録" not in text

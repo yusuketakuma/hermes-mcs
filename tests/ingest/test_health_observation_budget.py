@@ -6,6 +6,7 @@ import pytest
 
 import health_report
 import health_watch
+import health_alert_text
 import notify_recovery
 import notify_scope
 import status_snapshot
@@ -725,7 +726,7 @@ def _stall_alert(tmp_path, jobs):
                                 "state_reasons": ["semantic_backlog_stalled"],
                                 "semantic_jobs": jobs}))
     report = health_watch.classify_health(str(path), NOW + 1, 1800)
-    lines = health_watch._alert_lines({**report, "alert": True, "disk_alert": False})
+    lines = health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False})
     return report, next(line for line in lines if line.startswith("・意味チェック"))
 
 

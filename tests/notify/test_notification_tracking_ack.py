@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import health_watch
+import health_alert_text
 import job_ops
 import mcs_requests
 import mcs_util
@@ -260,7 +261,7 @@ def test_observer_global_unknown_cannot_be_hidden_by_zero_current_parts(tmp_path
     assert report['notify_unknown_part_outcomes'] == 1
     # every unknown-outcome record is outside the zero active scope here:
     # separate records, named as such — never hidden, never double-added
-    assert '別に結果不明の記録 1件' in '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
+    assert '別に結果不明の記録 1件' in '\n'.join(health_alert_text._reason_rows(report, report['state_reasons']))
 
 
 def test_auto_ack_is_not_an_operator_command_and_never_closes_body_parts(past):

@@ -6,7 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 import health_report
+import ocr_health
 import health_watch
+import health_alert_text
 
 
 CFG = {"notify": {"interactive": "slack", "slack": {
@@ -48,11 +50,11 @@ def test_stale_delivery_records_remain_past_and_current_observation_has_own_time
     assert report["status"] == "stale" and report["alert"]
     assert report["state_reasons"] == ["notification_delivery_waiting"]
     assert report["recorded_delivery_reasons"] == ["worker_restart_required", "notification_parts_incomplete"]
-    text = "\n".join(health_watch._alert_lines(report))
+    text = "\n".join(health_alert_text._alert_lines(report))
     assert "古い通知が待機し、直近の配送進捗を確認できません" in text
-    assert f"通知の現在の観測（{health_watch._jst(4000)} JST）" in text
-    assert f"過去の通知記録（{health_watch._jst(1000, with_year=True)} JST）" in text
-    assert f"再起動の記録（{health_watch._jst(90, with_year=True)} JST）: 結果不明" in text
+    assert f"通知の現在の観測（{health_alert_text._jst(4000)} JST）" in text
+    assert f"過去の通知記録（{health_alert_text._jst(1000, with_year=True)} JST）" in text
+    assert f"再起動の記録（{health_alert_text._jst(90, with_year=True)} JST）: 結果不明" in text
     assert text.index("古い通知が待機") < text.index("過去の通知記録")
     assert "synthetic-secret" not in text + json.dumps(report)
     assert "止まっています" not in text and "再起動待ち" not in text
@@ -71,7 +73,7 @@ def test_alert_explains_worker_observation_separately_from_delivery(tmp_path, mo
     value["delivery"].update(state="unknown", reason="database_busy")
     monkeypatch.setattr(health_watch, "_observe_delivery", lambda *args: value)
     report = health_watch.evaluate(str(tmp_path), 4000, cfg=CFG)
-    text = "\n".join(health_watch._alert_lines(report))
+    text = "\n".join(health_alert_text._alert_lines(report))
     assert f"worker 未確認（{detail}）" in text
     assert "配送記録を読めません（データベースが応答しません）" in text
     assert reason not in text
@@ -87,7 +89,7 @@ def test_new_recorded_reason_in_same_stale_episode_alerts_once_without_becoming_
     new = health_watch.evaluate(str(tmp_path), 4002, cfg={})
     assert new["status"] == "stale" and new["alert"] and new["state_reasons"] is None
     assert new["health_at"] == 4002 and new["evidence_at"] == 1
-    assert "送信待ち" in "\n".join(health_watch._alert_lines(new))
+    assert "送信待ち" in "\n".join(health_alert_text._alert_lines(new))
     assert not health_watch.evaluate(str(tmp_path), 4003, cfg={})["alert"]
     _health(tmp_path, at=4004, reasons=["worker_restart_required"])
     assert not health_watch.evaluate(str(tmp_path), 4004, cfg={})["alert"]
@@ -178,7 +180,7 @@ def test_missing_current_evidence_does_not_clear_a_previous_delivery_fault(tmp_p
     assert report["status"] == "degraded"
     assert report["state_reasons"] == ["notification_delivery_unverified"]
     assert "recovered_from" not in report
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True}))
     assert "現在の通知配送状況を確認できません" in text
     assert "synthetic-private-error" not in text + json.dumps(report)
 
@@ -193,7 +195,7 @@ def test_sending_or_unknown_outcome_is_reported_as_unconfirmed(tmp_path, monkeyp
     monkeypatch.setattr(health_watch, "_observe_delivery", observe)
     report = health_watch.evaluate(str(tmp_path), 4000, cfg=CFG)
     assert report["state_reasons"] == ["notification_delivery_outcome_unconfirmed"]
-    text = "\n".join(health_watch._alert_lines(report))
+    text = "\n".join(health_alert_text._alert_lines(report))
     assert f"送信中 {sending}件、結果不明 {unknown}件" in text
     assert "送信結果を確認できません" in text
     assert "自動で再送しません" in text
@@ -222,7 +224,7 @@ def test_new_stalled_queue_alerts_once_while_outcome_remains_unconfirmed(tmp_pat
         "notification_delivery_waiting", "notification_delivery_outcome_unconfirmed"]
     assert second["delivery_observation"]["delivery"]["issues"] == [
         "waiting_without_progress", "outcome_unconfirmed"]
-    text = "\n".join(health_watch._alert_lines(second))
+    text = "\n".join(health_alert_text._alert_lines(second))
     assert "古い通知が待機" in text and "送信結果を確認できません" in text
     assert not health_watch.evaluate(str(tmp_path), 4002, cfg=CFG)["alert"]
 
@@ -272,7 +274,7 @@ def test_probe_failure_alone_alerts_only_after_three_fresh_observations(tmp_path
         _health(tmp_path, at=now, unread=now, reasons=[], overall="ok")
         report = health_watch.evaluate(str(tmp_path), now, cfg=CFG)
         assert report["alert"] is (now == 4002)
-    text = "\n".join(health_watch._alert_lines(report))
+    text = "\n".join(health_alert_text._alert_lines(report))
     assert "通知の状態を確認できません" in text
     assert "通知に遅れや不具合" not in text
     assert "synthetic-private-error" not in text
@@ -379,7 +381,7 @@ def test_timed_out_delivery_and_parts_observations_never_display_as_zero(tmp_pat
     monkeypatch.setattr(health_watch, "_observe_delivery",
                         lambda home, cfg, now: health_delivery._empty(now))
     report = health_watch.evaluate(str(tmp_path), 4000, cfg=CFG)
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True}))
     assert "待機 不明、送信中 不明、結果不明 不明" in text
     assert "件数は未測定: 観測が制限時間で打ち切られました" in text
     assert "0件" not in text
@@ -468,7 +470,7 @@ def test_new_scope_pending_does_not_prove_recovery(tmp_path, monkeypatch):
 
 def test_scope_change_does_not_realert_unchanged_current_ocr(tmp_path, monkeypatch):
     _health(tmp_path, at=1000, reasons=[])
-    monkeypatch.setattr(health_report, "attachment_ocr_health", lambda *args: {
+    monkeypatch.setattr(ocr_health, "attachment_ocr_health", lambda *args: {
         "state": "deferred", "reason": "attachment_ocr_processing_deferred"})
     def observe(home, cfg, now):
         value = _snapshot(now, delivery="waiting_without_progress" if cfg is CFG else "idle")
@@ -565,7 +567,7 @@ def test_later_waiting_in_new_scope_is_not_the_old_scope_reflap(tmp_path, monkey
 
 def test_scope_change_ends_only_delivery_reflap_history(tmp_path, monkeypatch):
     _health(tmp_path, at=4000, unread=4000, reasons=[], overall="ok")
-    monkeypatch.setattr(health_report, "attachment_ocr_health", lambda *args: {
+    monkeypatch.setattr(ocr_health, "attachment_ocr_health", lambda *args: {
         "state": "deferred", "reason": "attachment_ocr_processing_deferred"})
     current = ["waiting_without_progress"]
     def observe(home, cfg, now):

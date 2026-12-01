@@ -9,6 +9,7 @@ import drug_map
 import extract
 import health_report
 import health_watch
+import health_alert_text
 import mcs_signals
 import rollup
 import run_check
@@ -376,7 +377,7 @@ def test_scan_deadline_stays_partial_and_reaches_existing_health_deferred_guidan
                                'state_reasons': ['stage_errors'], 'collection_diagnostics': block}))
     report = health_watch.classify_health(str(path), 3710, 600)
     assert report['status'] == 'degraded'
-    lines = '\n'.join(health_watch._reason_rows(report, report['state_reasons']))
+    lines = '\n'.join(health_alert_text._reason_rows(report, report['state_reasons']))
     assert '時間内に終わらず先送り' in lines and '異常ではありません' in lines
     assert '対処不要。次回以降に実行されます' in lines
     assert '収集後の処理が失敗しました' not in lines

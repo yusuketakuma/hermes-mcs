@@ -4,7 +4,7 @@ backup deadline skips and the change-gated snapshot. Temp ledger,
 temp health file and stubs only."""
 import llm_availability
 import health_report
-import health_watch
+import health_alert_text
 import json
 import time
 
@@ -177,7 +177,7 @@ def test_a_stale_daily_backup_degrades_health_whatever_the_cause(
     assert ("backup_local_overdue" in health["state_reasons"]) is alerted
     if alerted:
         assert health["overall"] == "degraded"
-        rows = health_watch._reason_rows(health, ["backup_local_overdue"])
+        rows = health_alert_text._reason_rows(health, ["backup_local_overdue"])
         assert rows[0].startswith("・日次ローカルバックアップが2日以上更新されていません")
         assert "mcs_local_backup.py list --verify" in rows[1]
     # a deadline skip already reports the stale copy under its own reason

@@ -6,6 +6,7 @@ import pytest
 import access_log
 import health_report
 import health_watch
+import health_alert_text
 from ledger import Ledger
 
 CFG = {"backup": {"enabled": False}}
@@ -51,10 +52,10 @@ def test_the_alert_says_answers_are_withheld_since_when_and_what_to_check(ledger
     health.write_text(json.dumps(health_report.build_health(stored.db, {"errors": []}, "ok", cfg=CFG)))
     report = health_watch.classify_health(str(health), now=1_790_000_900, deadline_s=900)
     assert report["access_log_since"] == 1_790_000_000
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
-    meaning, action = health_watch._REASON_JA["access_log_unwritable"]
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
+    meaning, action = health_alert_text._REASON_JA["access_log_unwritable"]
     assert "閲覧・操作記録" in meaning and "返していません" in meaning
     assert "access_log" in action and "空き容量" in action
-    assert meaning + "（" + health_watch._jst(1_790_000_000) + " から）" in text
+    assert meaning + "（" + health_alert_text._jst(1_790_000_000) + " から）" in text
     assert "閲覧・操作記録に遅れや不具合があります" in text and "原因未分類" not in text
     assert "MCS-HLT-ACCESS-LOG-UNWRITABLE" in text and "slack:T1:U1" not in text

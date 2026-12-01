@@ -1444,7 +1444,7 @@ def cmd_doctor(args) -> int:
               f"（{labels.get(worker['reason'], '診断コード: ' + worker['reason'])}）")
         if lineworks:
             # Same remedy text health_watch alerts show for the separate adapter.
-            from health_watch import _lineworks_actions
+            from health_alert_text import _lineworks_actions
             actions = _lineworks_actions()
             if worker['reason'] in actions:
                 print(f"    対処: {actions[worker['reason']]}")

@@ -9,6 +9,7 @@ import collection_diagnostics as diagnostics
 import collection_stages
 import health_report
 import health_watch
+import health_alert_text
 import mcs_setup
 import notify_flush
 import run_check
@@ -95,7 +96,7 @@ def test_alert_names_the_stopped_stage_and_the_cause_specific_step(tmp_path):
     stop = {"stage": "unread", "category": "network"}
     report = health_watch.classify_health(_health(tmp_path, "failed", stop), 1000, 600)
     assert report["run_stop"] == stop
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "・収集の実行が失敗しました（止まった処理: 未読投稿の取得）" in text
     assert "　・通信: MCSとの通信に失敗しました" in text
     assert "　　→ 次回の収集で再試行されます。続く場合はネットワーク接続を確認" in text
@@ -112,7 +113,7 @@ def test_stop_from_a_successful_record_is_ignored(tmp_path):
     report = health_watch.classify_health(
         _health(tmp_path, "ok", {"stage": "unread", "category": "network"}), 1000, 600)
     assert report["run_stop"] is None
-    text = "\n".join(health_watch._alert_lines({**report, "alert": True, "disk_alert": False}))
+    text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "止まった処理" not in text and "data/mcs.log の末尾を確認" in text
 
 
