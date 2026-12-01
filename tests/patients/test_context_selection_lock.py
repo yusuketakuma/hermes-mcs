@@ -7,6 +7,7 @@ import sys
 import pytest
 
 import patient_context_refresh as refresh
+import patient_context_refresh_selection as refresh_selection
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import writer_lock
@@ -138,7 +139,7 @@ def test_selection_wait_is_bounded_and_skips_a_lock_that_cannot_be_made(runtime,
         assert not sleeps
     finally:
         os.close(held)
-    monkeypatch.setattr(refresh, '_selection_lock', lambda db: (None, 'patient_context_selection_unavailable'))
+    monkeypatch.setattr(refresh_selection, '_selection_lock', lambda db: (None, 'patient_context_selection_unavailable'))
     assert refresh._wait_selection_lock(led.db, clock.mono + 600) == (None, 'patient_context_selection_unavailable')
     assert not sleeps
 

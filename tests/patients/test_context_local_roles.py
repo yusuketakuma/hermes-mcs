@@ -16,6 +16,7 @@ import ledger as ledger_module
 import local_llm
 import patient_context_plan as plan
 import patient_context_refresh as refresh
+import patient_context_refresh_selection as refresh_selection
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 from test_context_cloud_update_identity import cloud, real_cloud, runtime
@@ -132,7 +133,7 @@ def test_patient_lock_failure_skips_only_that_patient(runtime, monkeypatch):
             return None
         return real(db, pid)
 
-    monkeypatch.setattr(refresh, '_patient_lock', busy_first)
+    monkeypatch.setattr(refresh_selection, '_patient_lock', busy_first)
     result = step(runtime)
     assert result['status'] == 'progressed' and result.get('wait_patient_busy') == 1, result
     assert _bodies(calls) == [OUT_OF_SCOPE]
@@ -227,7 +228,7 @@ def test_local_role_exits_before_the_selection_lock_when_the_cloud_serves_every_
     cfg, _ = real_cloud
     seed(ledger, mid=1, pid=1, body=IN_SCOPE)
     cfg['cloud_llm']['project_ids'] = None
-    monkeypatch.setattr(refresh, '_selection_lock', lambda db: pytest.fail('selection lock taken'))
+    monkeypatch.setattr(refresh_selection, '_selection_lock', lambda db: pytest.fail('selection lock taken'))
     result = refresh.run_due(ledger, cfg, deadline=clock.mono + 600, admit=lambda: True, role='local')
     assert result == {'status': 'deferred', 'done': 0, 'reason': 'patient_context_other_role'}
     assert not calls
@@ -678,7 +679,7 @@ def test_skipped_patients_write_no_bookmark_and_admission_runs_outside_the_write
         admitted.append(ledger.db.in_transaction)
         return True
 
-    monkeypatch.setattr(refresh, '_advance_patient_scan', counted)
+    monkeypatch.setattr(refresh_selection, '_advance_patient_scan', counted)
     first = refresh.run_due(ledger, cfg, deadline=clock.mono + 600, admit=admit, role='cloud')
     assert 8 < first['wait_other_role'] <= refresh._ROLE_SKIP_LIMIT, first
     # At most one write per candidate, one for the skips at the end and one for a cancelled
@@ -930,7 +931,7 @@ def test_a_busy_selection_after_a_child_wait_keeps_its_pause(lanes, monkeypatch)
         calls.append(1)
         return real(db) if len(calls) == 1 else (None, 'patient_context_selection_busy')
 
-    monkeypatch.setattr(refresh, '_selection_lock', selection_lock)
+    monkeypatch.setattr(refresh_selection, '_selection_lock', selection_lock)
     started = lanes.clock.mono
     outcome = lanes.lane()
     # The second unit found the selection busy for the whole of its short wait.
