@@ -112,13 +112,15 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
 
 def _apply_job_status(ledger, token, limit: int, status: str,
                       budget_short: bool, out: dict,
-                      free_hold: bool = False) -> bool:
+                      free_hold: bool = False, *, reason_code: str | None = None) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
     ``free_hold`` marks a deterministic hold that spent nothing: its
     answer cannot change until a re-seed (which resets next_try), so it
-    waits NOT_SENT_BACKOFF_S instead of being re-selected every minute."""
+    waits NOT_SENT_BACKOFF_S instead of being re-selected every minute.
+    ``reason_code`` (a ``failure_reason_code`` label) is written by a
+    charged retry or a failure, so a job that ends failed names its cause."""
     if status == "done":
         out["done"] += 1
     elif status in ("deferred", "deferred_short"):
@@ -136,12 +138,13 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                            retry_in=NOT_SENT_BACKOFF_S)
     elif status == "retry":
         runtime.transition(ledger, token, "retry", retry_in=300,
-                           max_attempts=limit)
+                           max_attempts=limit, reason_code=reason_code)
         out["deferred"] += 1
         if budget_short:
             return True  # same reason as deferred_short: no call fits
     elif status == "failed":
-        runtime.transition(ledger, token, "retry", max_attempts=1)
+        runtime.transition(ledger, token, "retry", max_attempts=1,
+                           reason_code=reason_code)
         out["failed"] += 1
     elif status == "stale":
         # The worker that observed this row no longer owns it.  Do not

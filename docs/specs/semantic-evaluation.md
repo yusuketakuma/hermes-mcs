@@ -237,6 +237,14 @@ required when its input/output components are available.
 
 この出力だけでは患者単位/run単位のp50/p95評価は完成しない。同じ患者の複数jobの合計は意味処理に費やした時間であり、取得・待機・通知を含む患者全体の遅延ではない。プロセス強制終了で結果JSONが出なかった実行の計測値を復元するものでもない。API token使用量と評価器への集計方法は下記の節を参照。
 
+### 失敗したjobの理由と回答の検証失敗
+
+semantic jobの状態遷移（`semantic_runtime.transition_tx`）は、どの遷移でも `fetch_jobs.reason_code` を同じUPDATEで書く。試行を使う再試行と失敗は `job_metrics.retry_reason` と同じ固定ラベル（例: `fact_extract_model`、`assess_scope_invalid`）を書き、例外は `exception`、試行上限超過の行は `attempt_limit`、それ以外の値は `unclassified` にする。本文・識別子・例外文は書かない。完了と先送りは理由を空にする。`revive_failed` と、入力変更などでjobをpendingへ戻す再投入は理由を空にし、同じ入力のまま失敗に留まる再投入は理由を残す。`semantic_payload_invalid` は取込み保留だけが書き、自動再試行の対象外のまま。巡回の健全性（`attention.failed_jobs_24h`）と並べて、24時間以内に失敗したsemantic jobの理由別件数を `attention.failed_semantic_reasons_24h` に出す（理由のない行は `unrecorded`）。
+
+事実抽出の回答は、最初の `{` から始まる1つのJSON objectだけを読む（`mcs_util.json_answer_object`）。文字列内の生の制御文字（原文のTABを含む逐語引用）は読み、それ以外の文法は緩めない。全体が壊れた回答から内側のobjectを拾い直さない。読めない回答、`facts` が配列でない回答、無効な項目を落とした回答は、既存の失敗規則どおりchunkの `model` 失敗とし、クラウドの有料回答なら既存の `cloud_usage_validation_failure` 注記を付ける。注記のある回答は同じ要求の再利用（`recover_response`）に使われず、次の試行は既存の送信上限（`FAILED_SEND_BILLED_LIMIT`）・試行上限・予算の範囲で別に課金される新しい送信になる。有料の結果記録自体は変更しない。修復要求の使えない回答はjobの失敗ではないため注記しない。
+
+方針の指紋（`policy_fingerprint`）を持たない旧形式の一次評価行は、現在の方針に結び付けられない行として採用しない。同じ識別値の旧形式行より古い行へも戻らず、その対象をJevで評価し直す（新しい行が旧形式行より新しく記録されれば、それを採用する）。指紋の値が空・型違い、元の識別値（`fingerprint`）がないなどの壊れた行は、これまでどおり `assess_scope_invalid` でjobを失敗させる。
+
 ### 関係評価の回答単位の取得失敗
 
 関係評価の回答単位の形式違反は、`loop_relation_rejected` に

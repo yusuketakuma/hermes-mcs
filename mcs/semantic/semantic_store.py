@@ -454,7 +454,7 @@ def _assessment_history_rows(db, pid, mids):
 
 
 def _primary_assessment_history(db, pid, mid, fp, policy, *, rows=None):
-    assessment, previous = None, []
+    assessment, previous, shadowed = None, [], False
     stored_rows = (rows if rows is not None else db.execute(
         'SELECT content,meta,model FROM artifacts WHERE kind=? AND project_id=? '
         'AND message_id=? ORDER BY artifact_id DESC', (KIND_ASSESS, pid, mid)))
@@ -466,10 +466,18 @@ def _primary_assessment_history(db, pid, mid, fp, policy, *, rows=None):
             if not _valid_detail_assessment(content, meta, mid):
                 raise ValueError('semantic_assessment_detail_invalid')
             continue
-        if (type(meta.get('fingerprint')) is not str or not meta['fingerprint']
-                or type(meta.get('policy_fingerprint')) is not str or not meta['policy_fingerprint']):
+        if type(meta.get('fingerprint')) is not str or not meta['fingerprint']:
             raise ValueError('semantic_assessment_binding_invalid')
-        if meta.get('fingerprint') != fp or meta.get('policy_fingerprint') != policy:
+        if 'policy_fingerprint' not in meta:
+            # Written before assessments were bound to a policy: it never
+            # stands for the current policy, and for this source it also
+            # hides every older row, so the target is evaluated again
+            # instead of failing the job or falling back past it.
+            shadowed = shadowed or meta['fingerprint'] == fp
+            continue
+        if type(meta['policy_fingerprint']) is not str or not meta['policy_fingerprint']:
+            raise ValueError('semantic_assessment_binding_invalid')
+        if shadowed or meta.get('fingerprint') != fp or meta.get('policy_fingerprint') != policy:
             continue
         if assessment is None:
             assessment = {'content': content, 'meta': meta, 'model': stored['model']}

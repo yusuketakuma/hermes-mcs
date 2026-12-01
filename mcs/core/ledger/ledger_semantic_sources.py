@@ -552,11 +552,14 @@ class LedgerSemanticSourcesMixin:
                         # Re-seeding the same exhausted input must not revive
                         # a job that only an explicit human retry may extend.
                         state = "failed"
+                # A failure cause describes only a failed row: a re-seed that
+                # makes the job pending again clears it.
                 self.db.execute(
                     "UPDATE fetch_jobs SET state=?,payload=?,"
-                    "attempts=?,next_try=?,updated_at=? WHERE job_id=?",
+                    "attempts=?,next_try=?,updated_at=?,"
+                    "reason_code=CASE WHEN ?='failed' THEN reason_code END WHERE job_id=?",
                     (state, json.dumps(pl, ensure_ascii=False, sort_keys=True),
-                     attempts, next_try, now, existing["job_id"]))
+                     attempts, next_try, now, state, existing["job_id"]))
             else:
                 payload = {"targets": sorted(set(ids)),
                            VERSION_KEY: CURRENT_VERSION,

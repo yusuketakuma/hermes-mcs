@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "意味解析の事実抽出が同じ回答で失敗し続ける問題を修正",
+  "summary": "原文のタブを含む引用を持つ事実抽出の回答を正しく読み、保存済みの回答から解析を完了します。読めない有料回答は再利用せず、既存の上限内で送り直します。方針の記録がない旧評価は評価し直し、失敗したjobには理由を記録して健全性に件数を出します。",
+  "upgrade": "追加操作は不要です。Hermesモードではgateway再起動後に反映されます。止まっていたjobの多くは保存済みの回答から追加送信なしで完了します。読めない回答だったjobは既存の送信上限・試行上限・予算の範囲で一部が再送されます。旧形式の評価行を持つjobはJevで評価し直します。",
+  "details": [
+    "事実抽出の回答は最初のJSON objectだけを読み、壊れた全体から内側のobjectを拾い直しません。",
+    "読めない回答・事実が配列でない回答・無効な項目を落とした回答には、既存の検証失敗の注記を付けます。有料の結果記録は変更しません。",
+    "壊れた評価行は従来どおりjobを失敗させます。",
+    "失敗したsemantic jobのreason_codeには固定の理由ラベルだけを書き、自動再試行と入力変更でpendingへ戻すときは消します。"
+  ],
+  "refs": ["mcs/core/mcs_util.py", "mcs/semantic/semantic_extraction.py", "mcs/semantic/semantic_llm.py",
+           "mcs/semantic/semantic_store.py", "mcs/semantic/semantic_runtime.py", "mcs/semantic/semantic_drain.py",
+           "mcs/semantic/semantic_drain_accounting.py", "mcs/core/ledger/ledger_semantic_sources.py",
+           "mcs/ingest/health_report.py"]
+}
