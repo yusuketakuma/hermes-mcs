@@ -473,12 +473,25 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                 max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS)
         except cloud_client.CloudNotSent as error:
             reason = cloud_client.not_sent_reason(error)
+            held_before = provider.message_id in possibly_sent_targets
             # This call ended unverifiable — the flag may already be True from
             # an earlier member's residue, but this member's own pre-send check
             # also failed, so mark it too. The flag can only be True here when
             # the call could not prove the request fresh.
             if provider.possibly_sent:
                 possibly_sent_targets.add(provider.message_id)
+            if reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(provider):
+                # The member's own paid history ended this request for good (missing past
+                # the stale threshold, or a failure never sent again): its rows now carry
+                # superseded_local receipts, the send stays refused, and only local work
+                # may answer. A target still owned by another live request keeps its hold.
+                if not held_before:
+                    possibly_sent_targets.discard(provider.message_id)
+                if not target_owned(provider.message_id):
+                    if local_fallback is None:
+                        # The cloud-only lane cannot run it: leave the job to a local lane.
+                        raise runtime.LLMNotSent('cloud_superseded_local') from error
+                    return local(prompt, timeout)
             if (reason == 'cloud_unit_unresolved' and local_fallback is not None
                     and provider.message_id not in possibly_sent_targets
                     and not target_owned(provider.message_id)):

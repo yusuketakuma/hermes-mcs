@@ -44,6 +44,7 @@ _CLOUD_FALLBACK_CODES = frozenset({
     "cloud_profile_invalid", "cloud_unit_changed", "cloud_repair_invalid", "cloud_send_blocked",
     "cloud_unit_failed", "cloud_incomplete_response", "cloud_invalid_response",
     "cloud_owner_stopped", "cloud_validation_failed", "cloud_local_context_unavailable",
+    "cloud_superseded_local",
 })
 _SQLITE_ERROR_PRIMARY = frozenset({
     "SQLITE_ERROR", "SQLITE_INTERNAL", "SQLITE_PERM", "SQLITE_ABORT", "SQLITE_BUSY",
@@ -588,6 +589,7 @@ _DEFER_REASONS = {"deadline", "probe_unobserved", "admission", "endpoint_down",
                   "cloud_unit_unresolved", "cloud_owner_transaction", "cloud_deadline",
                   "cloud_budget_blocked", "cloud_pricing_unverified",
                   "cloud_not_sent", "cloud_scope_or_budget", "llm_turn_busy", "budget_short",
+                  "cloud_superseded_local",
                   "paused", "mode_off", "out_of_scope", "jev_skip_unverified",
                   "prepare_deadline", "prepare_source_changed", "prepare_source_unbindable",
                   "prepare_cloud_disabled",
@@ -642,7 +644,7 @@ _DEFER_REASONS.update(_COMMIT_REJECTION_CODES)
 _FALLBACK_CODES = frozenset({
     "cloud_incomplete_response", "cloud_invalid_response", "cloud_owner_stopped", "cloud_validation_failed",
     "cloud_local_context_unavailable", "cloud_profile_invalid", "cloud_unit_changed", "cloud_repair_invalid",
-    "cloud_send_blocked", "cloud_unit_failed", "other"})
+    "cloud_send_blocked", "cloud_unit_failed", "cloud_superseded_local", "other"})
 
 _HOLD_DEFER_REASONS = frozenset(
     {"cloud_unit_unresolved", "cloud_source_unverified", "currentness_unverified",
