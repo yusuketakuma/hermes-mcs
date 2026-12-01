@@ -16,7 +16,8 @@ import notify_cards as cards
 import notify_spool
 import notify_journal
 from notify_card_state import latest_render
-import notify_transport
+import notify_part_receipts
+import notify_transport_settle
 from notify_scope import (card_projects, card_row, render_row, stored_scope,
                           scope_fields, scope_matches, retired_transports,
                           TRANSPORT_VERSIONS, SUPPORTED_TRANSPORTS,
@@ -191,7 +192,7 @@ def apply_card_resolve(ledger, req, cfg=None, now=None) -> dict:
             else:
                 result = ("delivered" if req["result"] == "mark_delivered"
                           else "not_sent")
-                notify_transport.settle_attempt_tx(db, attempt, render, result, now,
+                notify_transport_settle.settle_attempt_tx(db, attempt, render, result, now,
                                 message_id=req.get("message_id"),
                                 error_code=f"resolve:{req['result']}")
                 receipt["outcome"] = "applied"
@@ -274,7 +275,7 @@ def _rebind_apply(db, req, hold, card, now) -> None:
     if render is not None:
         # A surviving render still owns the part plan and fan-out coverage.
         # The operator proves this card's result, never its sibling cards.
-        notify_transport.settle_attempt_tx(db, {"attempt_id": req["attempt_id"]}, render,
+        notify_transport_settle.settle_attempt_tx(db, {"attempt_id": req["attempt_id"]}, render,
                         "delivered" if delivered else "not_sent", now,
                         message_id=req.get("message_id") if delivered else None,
                         error_code=f"resolve:{req['result']}")
@@ -852,7 +853,7 @@ def validate_card_part_resolve(req) -> str | None:
     if evidence.get("worker_stopped") is not True:
         return "worker_not_proven_stopped"
     if "files" in evidence and (transport != "discord" or req.get("result") != "mark_delivered"
-            or notify_transport.files_echo_error({"transport": transport, "files": evidence["files"]})):
+            or notify_transport_settle.files_echo_error({"transport": transport, "files": evidence["files"]})):
         return "bad_evidence"
 
     if req["expected_state"] == "not_sent":
@@ -1360,7 +1361,7 @@ def _discord_file_group_resolution_error(db, render, card, group_row, req):
         discord_bound_spec(db, render, card)
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return "file_group_identity_unverified"
-    return notify_transport._discord_group_part_error(db, render, group_row, req)
+    return notify_part_receipts._discord_group_part_error(db, render, group_row, req)
 
 
 def _file_group_resolution_error(db, render, card, plan, req):
@@ -1525,7 +1526,7 @@ def apply_card_part_resolve(ledger, req, cfg=None, now=None) -> dict:
                         "remote_id": req.get("remote_id"), "error_code": "operator_part_resolve"}
                 if "files" in req["evidence"]:
                     fact["files"] = req["evidence"]["files"]
-                settled = notify_transport.settle_part_receipt(db, fact, now)
+                settled = notify_part_receipts.settle_part_receipt(db, fact, now)
                 if not settled["applied"]:
                     error = "part_settle_rejected"
                     break

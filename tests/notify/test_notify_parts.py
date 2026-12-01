@@ -1251,7 +1251,7 @@ def test_reply_summary_arrives_after_delivery_and_updates_its_existing_post(led,
 
 
 def test_part_settlement_preserves_borrowed_transaction_and_savepoint(led):
-    import notify_transport
+    import notify_part_receipts
     _seed_thread(led)
     _dispatch(led, _intent(led))
     render = _latest_render(led)
@@ -1263,7 +1263,7 @@ def test_part_settlement_preserves_borrowed_transaction_and_savepoint(led):
     led.db.execute("BEGIN IMMEDIATE")
     try:
         led.db.execute("SAVEPOINT borrowed_part")
-        receipt = notify_transport.settle_part_receipt(led.db, req, NOW)
+        receipt = notify_part_receipts.settle_part_receipt(led.db, req, NOW)
         assert receipt["applied"]
         assert led.db.in_transaction
         assert _part(led, render["delivery_id"], "thread")["state"] == "delivered"

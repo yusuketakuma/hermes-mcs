@@ -8,6 +8,7 @@ import pytest
 import mcs_requests
 import notify_spool
 import notify_transport as transport
+import notify_part_receipts
 import notify_cards
 import notify_card_maintenance
 from notify_testkit import (CFG, NOW, _begin, _dispatch, _intent, _latest_render,
@@ -198,7 +199,7 @@ def test_settlement_rejection_rolls_back_partial_changes_and_consumes_command(le
         db.execute("UPDATE notification_render_parts SET state='delivered'")
         return {"applied": False, "error": "part_conflict"}
 
-    monkeypatch.setattr(transport, "settle_part_receipt", reject)
+    monkeypatch.setattr(notify_part_receipts, "settle_part_receipt", reject)
     monkeypatch.setattr(mcs_util, "load_config", lambda *a, **kw: CFG)
     command_dir = Path(notify_spool.data_root(led)) / "cmd"
     command_dir.mkdir()
@@ -224,7 +225,7 @@ def test_settlement_storage_failure_still_propagates_and_rolls_back(led, monkeyp
         db.execute("UPDATE notification_render_parts SET state='delivered'")
         raise sqlite3.OperationalError("synthetic storage failure")
 
-    monkeypatch.setattr(transport, "settle_part_receipt", fail)
+    monkeypatch.setattr(notify_part_receipts, "settle_part_receipt", fail)
     with pytest.raises(sqlite3.OperationalError, match="synthetic storage failure"):
         notify_recovery.apply_card_part_resolve(led, req, CFG, NOW + 1)
     assert [tuple(row) for row in led.db.execute("SELECT * FROM notification_render_parts")] == before
@@ -280,7 +281,7 @@ def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", miss
             remote = ("1790000000.000001" if part["kind"] in ("thread", "file_group") else
                       "F_SYNTHETIC_" + str(part["attachment_id"]) if part["kind"] == "attachment_part" else
                       f"1790000001.{part['index']:06d}")
-            assert transport.apply_part_receipt(
+            assert notify_part_receipts.apply_part_receipt(
                 led, envelopes.part_receipt(claim, part, "unknown" if unknown else "delivered",
                                             remote_id=None if unknown else remote,
                                             error_code=rejection if unknown else None), SLACK, now=NOW)["applied"]
@@ -567,7 +568,7 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
     for part in spec["parts"]["manifest"][1:]:
         remote = ("1790000000.000001" if part["kind"] in ("thread", "file_group") else
                   target["prior_remote_id"] if part["kind"] == "attachment_part" else f"synthetic-{part['index']}")
-        assert transport.apply_part_receipt(led, envelopes.part_receipt(
+        assert notify_part_receipts.apply_part_receipt(led, envelopes.part_receipt(
             claim, part, "delivered", remote_id=remote), SLACK, now=NOW + 4)["applied"]
     notify_card_maintenance.gc(led, SLACK, now=NOW + 5, limit=100)
     with led.db:

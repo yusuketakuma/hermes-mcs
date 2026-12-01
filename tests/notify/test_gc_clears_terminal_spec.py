@@ -10,6 +10,7 @@ import notify_card_maintenance
 import notify_parts
 import notify_spool
 import notify_transport
+import notify_part_receipts
 from notify_testkit import (CFG, NOW, _attach, _dispatch, _intent, _latest_render,
                             _seed_thread, _surface_file_echo, _wire_parts, led as led)
 from slack_testkit import SLACK
@@ -38,7 +39,7 @@ def settle(led, cfg, render, *, error=None, kind="attachment_part"):
                                          remote_id=None if unknown else remote_id,
                                          error_code=error if unknown else None,
                                          files=None if unknown else _surface_file_echo(spec, part["part_id"]))
-        assert notify_transport.apply_part_receipt(led, receipt, cfg, now=NOW)["applied"]
+        assert notify_part_receipts.apply_part_receipt(led, receipt, cfg, now=NOW)["applied"]
     return claim, target
 
 
@@ -89,7 +90,7 @@ def test_gc_retains_slack_caption_specs_until_unknown_is_resolved(led, monkeypat
     receipt = envelopes.part_receipt(claim, target, resolved,
                                      remote_id=target["prior_remote_id"] if resolved == "delivered" else None,
                                      error_code="synthetic_rejection" if resolved == "not_sent" else None)
-    assert notify_transport.apply_part_receipt(led, receipt, SLACK, now=NOW + 3)["applied"]
+    assert notify_part_receipts.apply_part_receipt(led, receipt, SLACK, now=NOW + 3)["applied"]
     result = notify_card_maintenance.gc(led, SLACK, now=NOW + 4)
     assert result["spec_json_cleared"] == 1 and result["spec_files"] == 1
     current = _latest_render(led)

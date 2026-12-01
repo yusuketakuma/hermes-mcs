@@ -60,6 +60,7 @@ def test_shared_file_recovery_preserves_public_identity_classes_and_exact_bytes(
 def group_unknown(led):
     import json
     import notify_transport
+    import notify_part_receipts
     from adapters.common import envelopes
     from notify_testkit import NOW, _attach, _dispatch, _intent, _latest_render, _seed_thread, _uuid
     from slack_testkit import SLACK, ROOT_TS
@@ -83,7 +84,7 @@ def group_unknown(led):
         remote = (ROOT_TS if part["kind"] == "thread" else
                   "F_SYNTHETIC_" + str(part["attachment_id"]) if part["kind"] == "attachment_part" else
                   f"1790000001.{part['index']:06d}")
-        assert notify_transport.apply_part_receipt(led, envelopes.part_receipt(
+        assert notify_part_receipts.apply_part_receipt(led, envelopes.part_receipt(
             claim, part, "unknown" if group else "delivered", remote_id=None if group else remote,
             error_code="timeouterror" if group else None), SLACK, now=NOW)["applied"]
     plan = notify_recovery.card_part_resolve_plan(led, render["delivery_id"], "file_group")

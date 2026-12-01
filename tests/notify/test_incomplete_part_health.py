@@ -449,7 +449,7 @@ def test_hashless_held_attachment_requires_its_sealed_unavailable_identity(store
 @pytest.mark.parametrize('caption', [None, 'Synthetic attachment unavailable'])
 def test_unavailable_seed_is_complete_only_after_its_caption_delivery(stored, caption):
     import notify_parts
-    import notify_transport
+    import notify_part_receipts
 
     _, delivery = _render(stored, [], transport='discord')
     part = {'part_id': 'attach:0001', 'kind': 'attachment_part', 'index': 0,
@@ -462,7 +462,7 @@ def test_unavailable_seed_is_complete_only_after_its_caption_delivery(stored, ca
     assert tuple(row) == (('pending', None) if caption else ('not_sent', 'attachment_unavailable'))
     if caption:
         with stored:
-            result = notify_transport.settle_part_receipt(stored, {
+            result = notify_part_receipts.settle_part_receipt(stored, {
                 'delivery_id': delivery, 'part_id': part['part_id'], 'render_rev': 1,
                 'payload_hash': 'synthetic-hash', 'route_epoch': 1, 'correlation': delivery,
                 **notify_scope.stored_scope(notify_scope.render_row(stored, delivery)),

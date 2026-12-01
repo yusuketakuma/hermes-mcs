@@ -25,7 +25,7 @@ import notify_sender
 import mcs_util
 import notify_render
 import notify_card_footer
-import notify_transport
+import notify_part_receipts
 from mcs_util import payload_hash
 from semantic_projection import PROJECTION_VERSION
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -181,7 +181,7 @@ def _part_receipt(led, render, part_id, **fields):
            "payload_hash": render["payload_hash"], "route_epoch": 1,
            "correlation": render["correlation"], **SCOPE,
            "part_id": part_id, **fields}
-    return notify_transport.apply_part_receipt(led, req, CFG, now=NOW)
+    return notify_part_receipts.apply_part_receipt(led, req, CFG, now=NOW)
 
 
 def test_failed_thread_hands_held_files_to_the_text_followup(led, tmp_path):

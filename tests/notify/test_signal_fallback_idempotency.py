@@ -9,6 +9,7 @@ import notify_card_maintenance
 import notify_scope
 import notify_spool
 import notify_transport
+import notify_part_receipts
 from adapters.common.spec import validate
 from adapters.slack.cards import validate as validate_slack
 from notify_testkit import CFG, NOW, _card, _dispatch, _intent, _latest_render, _seed_thread, _signal_row, _uuid, delivered_source, led
@@ -37,7 +38,7 @@ def _begin(store, render, cfg, now=LATE):
 
 
 def _part(store, render, cfg, part, remote, now=LATE):
-    result = notify_transport.apply_part_receipt(store, {
+    result = notify_part_receipts.apply_part_receipt(store, {
         **_identity(render, cfg), "op": "part_receipt", "command_id": _uuid(next(SERIAL)),
         "attempt_id": "p:" + render["delivery_id"].replace("-", "") + ":" + part,
         "part_id": part, "result": "delivered", "remote_id": remote}, cfg, now=now)

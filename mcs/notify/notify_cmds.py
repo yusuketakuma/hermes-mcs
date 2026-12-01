@@ -31,6 +31,8 @@ import notify_action_tokens
 import notify_actions
 import notify_action_views
 import notify_transport
+import notify_part_receipts
+import notify_transport_settle
 from mcs_util import valid_text
 from mcs_util import canonical, positive, valid_uuid
 from mcs_util import valid_hash
@@ -304,7 +306,7 @@ def _val_transport_receipt(req, cid) -> str | None:
             or _route_identity(req)
             or _guild_id(req)
             or _result_fields(req, "message_id")
-            or notify_transport.files_echo_error(req))
+            or notify_transport_settle.files_echo_error(req))
 
 
 def _val_part_receipt(req, cid) -> str | None:
@@ -322,7 +324,7 @@ def _val_part_receipt(req, cid) -> str | None:
             or _guild_id(req)
             or _part_identity(req)
             or _result_fields(req, "remote_id")
-            or notify_transport.files_echo_error(req))
+            or notify_transport_settle.files_echo_error(req))
 
 
 def _val_thread_receipt(req, cid, slack: bool) -> str | None:
@@ -371,7 +373,7 @@ def dispatch(ledger, req, cfg, root, now=None):
     if op == "thread_receipt":
         return notify_transport.apply_thread_receipt(ledger, req, cfg, now)
     if op == "part_receipt":
-        return notify_transport.apply_part_receipt(ledger, req, cfg, now)
+        return notify_part_receipts.apply_part_receipt(ledger, req, cfg, now)
     if req.get("cmd") in HUMAN_CMDS:
         # a confirm can outlive its preview: the kill switch, a pending
         # restore or a transport switch since then must still refuse it

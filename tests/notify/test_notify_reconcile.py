@@ -24,6 +24,7 @@ import notify_card_maintenance
 import notify_spool
 import notify_reconcile
 import notify_transport
+import notify_part_receipts
 
 from adapters.common import envelopes, journal, registry
 from notify_reconcile_testkit import CFG, NOW, _journal_claim, _journal_result, world
@@ -324,14 +325,14 @@ def test_part_confirmed_receipt_releases_only_its_own_hold(world):
     claim = {"attempt_id": "a" * 16, "worker_id": "b" * 16,
              "spec": spec, "payload_hash": render["payload_hash"]}
     env = envelopes.part_receipt(claim, part, "unknown")
-    out = notify_transport.apply_part_receipt(world.led, env, CFG)
+    out = notify_part_receipts.apply_part_receipt(world.led, env, CFG)
     assert out.get("applied") in (True, False)
     assert any(h["attempt_id"] == paid and h["released_at"] is None
                for h in world.holds())
 
     env = envelopes.part_receipt(claim, part, "delivered",
                                  remote_id="synthetic-body-1")
-    out = notify_transport.apply_part_receipt(world.led, env, CFG)
+    out = notify_part_receipts.apply_part_receipt(world.led, env, CFG)
     assert out.get("applied") is True
     part_holds = [h for h in world.holds() if h["attempt_id"] == paid]
     assert all(h["released_at"] is not None for h in part_holds)

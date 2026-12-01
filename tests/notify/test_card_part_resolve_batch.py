@@ -14,7 +14,7 @@ import notify_cards
 import notify_journal
 import notify_recovery
 import notify_spool
-import notify_transport
+import notify_part_receipts
 from adapters.common.envelopes import part_attempt_id
 from notify_testkit import NOW, _latest_render, _uuid, led as led
 from slack_testkit import SLACK
@@ -161,7 +161,7 @@ def test_related_plans_cannot_expand_the_approval_contract(led, monkeypatch, cha
 def test_second_settlement_failure_rolls_back_the_whole_batch(led, monkeypatch, failure):
     req, *_ = batch(led, monkeypatch)
     before = recovery_state(led)
-    settle = notify_transport.settle_part_receipt
+    settle = notify_part_receipts.settle_part_receipt
     calls = []
 
     def fail_second(*args):
@@ -173,7 +173,7 @@ def test_second_settlement_failure_rolls_back_the_whole_batch(led, monkeypatch, 
             return {"applied": False}
         return result
 
-    monkeypatch.setattr(notify_transport, "settle_part_receipt", fail_second)
+    monkeypatch.setattr(notify_part_receipts, "settle_part_receipt", fail_second)
     if failure == "rejection":
         reject_preflight(led, req, monkeypatch, "part_settle_rejected")
     else:

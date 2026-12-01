@@ -55,6 +55,7 @@ from mcs_queries import HOLD_PROGRESS_SET
 from mcs_util import loads_dict
 from safe_io import fsync_dir, read_regular_nofollow
 import notify_transport
+import notify_part_receipts
 import notify_journal
 import notify_parts
 import notify_recovery
@@ -375,7 +376,7 @@ def _reconcile_part(ledger, db, cfg, aid, info, dirs, now) -> dict:
         receipt["error_code"] = "worker_crash"
     else:
         receipt["error_code"] = "restore_unfinished"
-    out = notify_transport.apply_part_receipt(
+    out = notify_part_receipts.apply_part_receipt(
         ledger, receipt, cfg, now=now)
     if out.get("applied"):
         return {"attempt_id": aid, "delivery_id": delivery_id,
@@ -508,7 +509,7 @@ def promote_group_parts(db, now, delivery_id=None) -> list:
     ``restore_beyond_journal_horizon``: exactly what a resolvable surface gave
     them at reconcile, so the surface's receipt or ``ops.card_part_resolve``
     settles them. Runs from every beyond-horizon reconcile and from every
-    settled Discord surface (notify_transport.settle_part_receipt); a part
+    settled Discord surface (notify_part_receipts.settle_part_receipt); a part
     already promoted, or still unresolvable, is left unchanged."""
     codes = UNRESOLVABLE
     rows = db.execute(

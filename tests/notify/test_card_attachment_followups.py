@@ -867,6 +867,7 @@ def _failed_slack_thread_file(led, tmp_path, monkeypatch, result="not_sent"):
     from adapters.common import envelopes
     import notify_flush
     import notify_transport
+    import notify_part_receipts
     from slack_testkit import ROOT_TS
 
     monkeypatch.setattr(ledger.time, "time", lambda: NOW)
@@ -892,7 +893,7 @@ def _failed_slack_thread_file(led, tmp_path, monkeypatch, result="not_sent"):
         led, envelopes.transport_receipt(claim, "delivered", message_id=ROOT_TS),
         SLACK, now=NOW)["applied"]
     thread = next(p for p in spec["parts"]["manifest"] if p["kind"] == "thread")
-    assert notify_transport.apply_part_receipt(
+    assert notify_part_receipts.apply_part_receipt(
         led, envelopes.part_receipt(claim, thread, result, error_code="http_404"),
         SLACK, now=NOW)["applied"]
     assert led.db.execute(

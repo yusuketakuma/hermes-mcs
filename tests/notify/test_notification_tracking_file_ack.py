@@ -13,6 +13,7 @@ import notify_scope
 import notify_delivery_health
 import notify_tracking_ack as tracking
 import notify_transport
+import notify_part_receipts
 import present_slack
 from adapters.common import envelopes
 from notify_testkit import NOW, _latest_render, _uuid, led as led
@@ -98,7 +99,7 @@ def history(led, monkeypatch, request, tmp_path):
             ROOT_TS if part['kind'] in ('thread', 'file_group') else
             'F_SYNTHETIC_' + str(part['attachment_id']) if part['kind'] == 'attachment_part' else
             f"1790000001.{part['index']:06d}")
-        assert notify_transport.apply_part_receipt(
+        assert notify_part_receipts.apply_part_receipt(
             led, envelopes.part_receipt(claim, part, 'delivered', remote_id=remote), SLACK, now=NOW + 3)['applied']
     plan = tracking.build_plan(led.db, old['delivery_id'], 'file_group', cfg=SLACK)
     assert 'error' not in plan, plan

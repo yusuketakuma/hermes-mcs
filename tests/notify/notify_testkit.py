@@ -17,6 +17,7 @@ import notify_scope
 import notify_actions
 import notify_cmds
 import notify_transport
+import notify_part_receipts
 from common_testkit import ledger_fixture
 from mcs_queries import JST
 
@@ -298,7 +299,7 @@ def delivered_source(led, *, card_id=1, mids=(100, 101), cfg=CFG):
     assert notify_transport.apply_transport_receipt(led, {
         **identity, "op": "transport_receipt", "command_id": _uuid(serial + 1),
         "attempt_id": f"{serial:016x}", "result": "delivered", "message_id": root}, cfg, now=NOW)["applied"]
-    assert notify_transport.apply_part_receipt(led, {
+    assert notify_part_receipts.apply_part_receipt(led, {
         **identity, "op": "part_receipt", "command_id": _uuid(serial + 2),
         "attempt_id": "p:" + render["delivery_id"].replace("-", "") + ":thread",
         "part_id": "thread", "result": "delivered", "remote_id": thread}, cfg, now=NOW)["applied"]
@@ -375,7 +376,7 @@ def _part_receipt(led, render, part_id, result="delivered",
         req["files"] = files
     if mutate:
         mutate(req)
-    return notify_transport.apply_part_receipt(led, req, CFG, now=NOW)
+    return notify_part_receipts.apply_part_receipt(led, req, CFG, now=NOW)
 
 
 def _attach(led, mid, aid=None, state="downloaded",

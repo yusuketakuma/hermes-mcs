@@ -15,6 +15,7 @@ import notify_reconcile
 import notify_recovery
 import notify_spool
 import notify_transport
+import notify_part_receipts
 from adapters.common import envelopes
 from adapters.common.spec import discord_file_name
 from notify_reconcile_testkit import CFG, NOW, world
@@ -267,7 +268,7 @@ def test_late_receipt_with_the_worker_attempt_settles_a_held_part(world):
     render = _deliver_card_only(world)
     _restore_from(world, backup_names.JOURNAL_HORIZON_MAX_S + 86400)
     notify_reconcile.reconcile_after_restore(world.led, CFG, now=NOW)
-    late = notify_transport.apply_part_receipt(world.led, {
+    late = notify_part_receipts.apply_part_receipt(world.led, {
         "version": 1, "op": "part_receipt", "command_id": str(uuid.UUID(int=77)),
         "attempt_id": envelopes.part_attempt_id(render["delivery_id"], "body:0001"),
         "delivery_id": render["delivery_id"], "render_rev": render["render_rev"],
@@ -387,7 +388,7 @@ def test_discord_body_surface_groups_take_the_surface_attempt(led):
     # a late real receipt for the surface still settles its whole group
     second = groups[1]
     surface = next(p for p in spec["parts"]["manifest"] if p["part_id"] == second["surface"])
-    late = notify_transport.apply_part_receipt(led, envelopes.part_receipt(
+    late = notify_part_receipts.apply_part_receipt(led, envelopes.part_receipt(
         claim, surface, "delivered", remote_id="remote-late", files=_echo(spec, second)),
         TK_CFG, now=NOW + 1)
     assert late["applied"], late
@@ -592,7 +593,7 @@ def test_unresolvable_group_takes_its_surface_attempt_once_the_surface_settles(l
     claim = {"spec": spec, "attempt_id": "c" * 16, "worker_id": "b" * 16,
              "payload_hash": render["payload_hash"]}
     surface = next(p for p in spec["parts"]["manifest"] if p["part_id"] == group["surface"])
-    late = notify_transport.apply_part_receipt(led, envelopes.part_receipt(
+    late = notify_part_receipts.apply_part_receipt(led, envelopes.part_receipt(
         claim, surface, "delivered", remote_id="remote-late",
         files=_echo(spec, group) if files else None), TK_CFG, now=NOW + 1)
     assert late["applied"], late
