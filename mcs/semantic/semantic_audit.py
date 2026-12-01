@@ -907,11 +907,12 @@ def _patient_source_question_keys_v1(page, *, source_input_key, assessment):
 
     target, [source_context] = page["state"]["target"], page["state"]["context"]
     kind, passing = target["id"], "complete" if target["id"] == "source_coverage" else "supports"
-    return {entry["fact"]["id"]: payload_hash(["patient-source-question/v1", source_input_key, source_context, kind,
-                sorted(target["candidate_facts"] if kind == "source_coverage" else [entry["fact"]],
+    facts = {entry["id"]: entry["fact"] for entry in target["facts"]}
+    return {facts[qid]["id"]: payload_hash(["patient-source-question/v1", source_input_key, source_context, kind,
+                sorted(target["candidate_facts"] if kind == "source_coverage" else [facts[qid]],
                        key=lambda item: item["id"]),
-                page["questions"][entry["id"]], passing, assessment, jev.JEV_MODEL])
-            for entry in target["facts"]}
+                question, passing, assessment, jev.JEV_MODEL])
+            for qid, question in page["questions"].items()}
 
 
 def patient_source_quality_pages(source, facts, *, source_input_key, assessment,

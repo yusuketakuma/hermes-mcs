@@ -11,6 +11,7 @@ import openai_client
 import original_source_keys
 import patient_context_artifacts as artifacts
 import patient_context_refresh_state as state
+import semantic_audit
 from anthropic_context_testkit import (
     _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, cloud, runtime, source_repair,
 )
@@ -23,6 +24,29 @@ from test_patient_context_refresh import _raw_proof, _semantic_proof, seed
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 __all__ = ['cloud', 'runtime', 'source_repair', 'real_cloud']
+
+
+_CURRENT_IDENTITY = semantic_audit.patient_source_quality_identity
+
+
+def _format_one_identity(*args, question_format=1, **kwargs):
+    return _CURRENT_IDENTITY(*args, question_format=question_format, **kwargs)
+
+
+def _format_one_question_keys(body, *, source_input_key, assessment):
+    return semantic_audit._patient_source_question_keys_v1(body, source_input_key=source_input_key,
+                                                           assessment=assessment)
+
+
+@pytest.fixture
+def format_one_questions():
+    """Judge and repair with format-1 questions, as versions before the format was recorded did."""
+    patch = pytest.MonkeyPatch()
+    patch.setattr(semantic_audit, 'patient_source_quality_identity', _format_one_identity)
+    patch.setattr(semantic_audit, 'patient_source_question_keys', _format_one_question_keys)
+    patch.setattr(semantic_audit, 'PATIENT_SOURCE_QUESTION_FORMAT', 1)
+    yield patch
+    patch.undo()
 
 
 @pytest.fixture(params=['karte', 'attachment_ocr'])
@@ -151,3 +175,21 @@ def test_repair_origin_missing_source_signature_has_a_fixed_validation_error(pai
         artifacts.verify_source_repair_rows(ledger.db, 1, key, origin, rows)
     assert not ledger.db.in_transaction
     assert receipts(ledger) == before and len(posts) == sent
+
+
+def test_a_repair_accepted_before_the_format_was_recorded_still_replays(format_one_questions, paid_external):
+    ledger, _cfg, posts, key, origin, rows = paid_external
+    # Today's code, and the header as a version before the format was recorded wrote it.
+    format_one_questions.undo()
+    assert origin.pop('source_question_format') == 1 and semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT == 2
+    before, sent = receipts(ledger), len(posts)
+    original = original_source_keys.source(ledger.db, 1, key)
+    ledger.db.execute('BEGIN')
+    try:
+        artifacts.verify_source_repair_rows(ledger.db, 1, key, origin, rows)
+        with pytest.raises(ValueError, match='^patient_context_source_repair_invalid$'):
+            artifacts.verify_source_repair_rows(ledger.db, 1, key, {**origin, 'source_question_format': 2}, rows)
+    finally:
+        ledger.db.rollback()
+    assert receipts(ledger) == before and len(posts) == sent
+    assert original is not None
