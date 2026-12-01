@@ -283,8 +283,10 @@ def test_pre_cache_envelope_recovers_by_logical_prompt_after_contract_upgrade(pa
     monkeypatch.setattr(attachment_extraction, 'contract', lambda *a, **kw: generation[0])
     assert run(ledger, cfg, 'local')['done'] == 1
     cfg['cloud_llm']['mode'] = 'on'
-    with legacy_cloud_routes():
-        assert run(ledger, cfg, 'cloud')['done'] == 1
+    with monkeypatch.context() as old:
+        old.setattr(worker, '_input_binding', _legacy)
+        with legacy_cloud_routes():
+            assert run(ledger, cfg, 'cloud')['done'] == 1
     body = json.loads(json.dumps(cloud_calls[0]))
     content = body['messages'][0]['content']
     assert isinstance(content, list)
