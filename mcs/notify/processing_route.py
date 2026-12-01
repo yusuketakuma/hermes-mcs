@@ -378,8 +378,9 @@ def compact_header(header, quiet=False):
 def valid_context_progress(value):
     """Validate only the sealed display evidence, never grant inference or send permission."""
     from mcs_util import valid_hash
-    if (not isinstance(value, dict) or set(value) != {
-            'proof_version', 'percent', 'stage', 'held', 'source_sig', 'observed_at'}
+    if (not isinstance(value, dict) or not {'proof_version', 'percent', 'stage', 'held', 'source_sig', 'observed_at'} <= set(value)
+            or not set(value) <= {'proof_version', 'percent', 'stage', 'held', 'source_sig', 'observed_at', 'reason'}
+            or ('reason' in value and value['reason'] not in ('paused', 'cloud', 'quality', 'failure', 'wait'))
             or type(value['proof_version']) is not int or value['proof_version'] != 1
             or type(value['held']) is not bool
             or type(value['observed_at']) not in (int, float)
@@ -401,4 +402,8 @@ def context_progress_text(value):
     if value['stage'] == 'inactive':
         return ''
     percent = '—' if value['percent'] is None else str(value['percent']) + '%'
-    return '👤 ' + percent + (' 保留' if value['held'] else '')
+    icons = {'paused': '⏸', 'cloud': '☁', 'quality': '⚠', 'failure': '⚠', 'wait': '⏳'}
+    reason = icons.get(value.get('reason'))
+    if reason is None and value['held']:
+        reason = '⏸'
+    return '👤 ' + percent + (' ' + reason if reason else '')

@@ -17,9 +17,17 @@ MAX_SOURCES = 1024
 MAX_CHARS = 8 * 1024 * 1024
 
 
-def observation(percent=None, stage='unknown', *, held=False, source_sig=None):
-    return {'proof_version': 1, 'percent': percent, 'stage': stage,
-            'held': held, 'source_sig': source_sig}
+REASONS = frozenset({'paused', 'cloud', 'quality', 'failure', 'wait'})
+
+
+def observation(percent=None, stage='unknown', *, held=False, source_sig=None, reason=None):
+    value = {'proof_version': 1, 'percent': percent, 'stage': stage,
+             'held': held, 'source_sig': source_sig}
+    if reason is not None:
+        if reason not in REASONS:
+            raise ValueError('context_progress_reason_invalid')
+        value['reason'] = reason
+    return value
 
 
 def _covered(db, pid, source, route, scan):
@@ -112,10 +120,25 @@ def _read(db, pid, cfg):
         return observation(stage='inactive', source_sig=signature)
     progress, _ = state._latest(db, state.PROGRESS, pid)
     control_held = paused(db, pid)
-    held = bool(control_held or progress.get('source_sig') == signature and (progress.get('held') or progress.get('failure')
+    same_progress = progress.get('source_sig') == signature
+    held = bool(control_held or same_progress and (progress.get('held') or progress.get('failure')
                 or progress.get('quality_state') == 'held'))
-    def result(percent, stage):
-        return observation(percent, stage, held=held, source_sig=signature)
+
+    def progress_reason(scan_failed=False):
+        if control_held:
+            return 'paused'
+        if scan_failed or same_progress and progress.get('failure'):
+            return 'failure'
+        if same_progress and progress.get('quality_state') in ('pending', 'deferred', 'held', 'failed'):
+            return 'quality'
+        wait = progress.get('wait_reason') if same_progress else None
+        if type(wait) is str:
+            return 'cloud' if 'cloud' in wait or 'budget' in wait or 'generation' in wait else 'wait'
+        return 'paused' if held else None
+
+    def result(percent, stage, *, scan_failed=False):
+        return observation(percent, stage, held=held, source_sig=signature,
+                           reason=progress_reason(scan_failed))
     _, meta = state._shown(db, pid)
     partial_scope = None
     partial_checked = False
@@ -162,21 +185,23 @@ def _read(db, pid, cfg):
         proof = proof_for(snapshot, cfg)
         scans = sources._scans_from_read(db, pid, observed, snapshot['route'], cfg, proof)
         covered, audited = 0, 0
+        scan_failed = False
         for source in targets:
             scan = scans.get(plan.source_key(source), {})
-            held |= bool(scan.get('held') or scan.get('failure') or scan.get('_quality_held'))
+            scan_failed |= bool(scan.get('held') or scan.get('failure') or scan.get('_quality_held'))
+            held |= scan_failed
             if snapshot['route']['provider'] and not scan.get('_provider_contract'):
                 continue
             covered += _covered(db, pid, source, snapshot['route'], scan) if scan else 0
             audited += int(sources._scan_ready(scan))
         if covered < total:
-            return result(10 + 70 * covered // total, 'sources')
+            return result(10 + 70 * covered // total, 'sources', scan_failed=scan_failed)
         if audited < len(targets):
-            return result(80 + 10 * audited // len(targets), 'audit')
+            return result(80 + 10 * audited // len(targets), 'audit', scan_failed=scan_failed)
         coverage = readiness._inference_coverage(db, pid, cfg, snapshot, read_proof=proof, proof_for=proof_for)
         if coverage['complete'] and readiness._context_view_input(db, pid, cfg=cfg, proof_for=proof_for) is not None:
-            return result(100, 'complete')
-        return result(99 if coverage['summary']['current'] else 90, 'summary')
+            return result(100, 'complete', scan_failed=scan_failed)
+        return result(99 if coverage['summary']['current'] else 90, 'summary', scan_failed=scan_failed)
 
 
 def read(db, project_id, cfg):

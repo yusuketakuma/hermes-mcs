@@ -351,7 +351,7 @@ def _render_op(card) -> str | None:
     return "update"
 
 
-def _frozen_context_progress(db, card, cfg, now):
+def _frozen_context_progress(db, card, cfg, now, *, refresh=False):
     """Append one creation observation in the first sealed-plan transaction, not in previews."""
     import processing_route
     import patient_context_progress
@@ -373,32 +373,40 @@ def _frozen_context_progress(db, card, cfg, now):
             return unknown
         try:
             value, meta = strict_json(rows[0]['content']), strict_json(rows[0]['meta'])
-            bound = (isinstance(meta, dict) and meta == identity
-                     and type(meta.get('card_id')) is int and type(meta.get('project_id')) is int)
-            return value if bound and processing_route.valid_context_progress(value) else unknown
+            bound = (isinstance(meta, dict) and type(meta.get('card_id')) is int
+                     and type(meta.get('project_id')) is int)
+            if not bound or not processing_route.valid_context_progress(value):
+                return unknown
         except (ValueError, TypeError, RecursionError):
             return unknown
-    # A prior spec is historical evidence, not permission to observe its past anew.
-    old = bool(card['message_id'] is not None or card['desired_render_rev']
-               or card['applied_render_rev'] or db.execute(
-                   'SELECT 1 FROM notification_renders WHERE card_id=? LIMIT 1', (card['card_id'],)).fetchone())
-    value = ({**patient_context_progress.observation(), 'observed_at': 0} if old else
-             {**patient_context_progress.read(db, card['project_id'], cfg), 'observed_at': now})
+    if not refresh:
+        return value if rows and meta == identity else unknown
+    # A render is already being rebuilt for an independent reason. Refresh the
+    # observation then; progress alone still never queues a render.
+    value = {**patient_context_progress.read(db, card['project_id'], cfg), 'observed_at': now}
     if not processing_route.valid_context_progress(value):
         raise ValueError('context_progress_invalid')
-    db.execute('INSERT INTO artifacts(kind,project_id,content,model,meta,created_at) VALUES(?,?,?,?,?,?)',
-        (kind, card['project_id'], json.dumps(value, ensure_ascii=False), 'display', json.dumps(identity), now))
+    content = json.dumps(value, ensure_ascii=False)
+    meta = json.dumps(identity)
+    if rows:
+        db.execute('UPDATE artifacts SET content=?,meta=?,created_at=? WHERE artifact_id IN '
+            "(SELECT artifact_id FROM artifacts WHERE kind=? AND project_id=? AND json_extract(meta,'$.card_id')=? "
+            'ORDER BY artifact_id LIMIT 1)',
+            (content, meta, now, kind, card['project_id'], card['card_id']))
+    else:
+        db.execute('INSERT INTO artifacts(kind,project_id,content,model,meta,created_at) VALUES(?,?,?,?,?,?)',
+            (kind, card['project_id'], content, 'display', meta, now))
     return value
 
 
-def _context_progress_header(db, card, containers, cfg, now):
+def _context_progress_header(db, card, containers, cfg, now, *, refresh=False):
     import processing_route
     from notify_render import PROCESSING_STATUS_LABELS
 
     headers = [item for item in containers if item.get('provider_scope') == 'header']
     if len(headers) != 1 or 'processing_status' not in headers[0]:
         return containers
-    progress = _frozen_context_progress(db, card, cfg, now)
+    progress = _frozen_context_progress(db, card, cfg, now, refresh=refresh)
     header = headers[0]
     old = processing_route.provider_text(header['provider_states'], header['visible_providers'],
                                          header.get('provider_sequence'))
@@ -492,7 +500,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
                                       content["footer"], op, cfg)
     if card['kind'] == 'thread' and op != 'revoke':
         containers = _context_progress_header(db, card, containers,
-            cfg if progress_cfg is None else progress_cfg, now)
+            cfg if progress_cfg is None else progress_cfg, now, refresh=True)
     # per-post 💊 buttons outrank the optional list buttons: reserve
     # their component slots (section + accessory) before row 4 fills up
     # Discord answers a card-face click in the channel, so where the

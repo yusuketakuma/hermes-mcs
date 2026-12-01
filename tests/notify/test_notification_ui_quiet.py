@@ -47,7 +47,7 @@ def _progress(percent=73, stage="sources", held=False):
     (_header("unknown"), "09-24〜 · 2投稿 · ? 状況未取得 · Jev ✓  💻 ✓"),
     (_header("complete", {**DONE, "jev": "attention"}), "09-24〜 · 2投稿 · ✓ 完了 · Jev !  💻 ✓"),
     (_header("complete", progress=_progress(45, held=True)),
-     "09-24〜 · 2投稿 · ✓ 完了 · 👤 45% 保留 · Jev ✓  💻 ✓"),
+     "09-24〜 · 2投稿 · ✓ 完了 · 👤 45% ⏸ · Jev ✓  💻 ✓"),
     (_header("complete", progress=_progress(None, "unknown")),
      "09-24〜 · 2投稿 · ✓ 完了 · 👤 — · Jev ✓  💻 ✓"),
 ])

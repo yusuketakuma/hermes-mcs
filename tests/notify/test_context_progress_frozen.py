@@ -41,7 +41,7 @@ def test_creation_freezes_shared_compact_display_and_sealed_version(led, monkeyp
     validator = (__import__('adapters.slack.cards', fromlist=['validate']).validate if cfg is SLACK
                  else lineworks.validate if cfg is LINEWORKS else spec_module.validate)
     validator(spec)
-    expected = '👤 73% 保留'
+    expected = '👤 73% ⏸'
     assert expected in notify_render.display_text(spec['parts'])
     if cfg is SLACK:
         assert expected in str(render_parts(spec['parts'], card_kind='thread'))
@@ -96,18 +96,17 @@ def test_snapshot_and_first_spec_roll_back_together(led, monkeypatch):
     assert len(led.artifacts('patient_context_progress_snapshot_v1')) == 1
 
 
-def test_old_card_without_observation_is_unknown_and_scope_mismatch_never_reuses(led, monkeypatch):
+def test_independent_render_refreshes_missing_or_moved_observation(led, monkeypatch):
     monkeypatch.setattr(progress, 'read', lambda *args: value())
     _seed_thread(led, mids=(100,))
     _dispatch(led, _intent(led, payload={'message_ids': [100]}))
     with led.db:
-        # Simulate a pre-feature card: no historical observation can be reconstructed.
         led.db.execute("DELETE FROM artifacts WHERE kind='patient_context_progress_snapshot_v1'")
-        monkeypatch.setattr(progress, 'read', lambda *args: pytest.fail('no past reconstruction'))
-        frozen = renders._frozen_context_progress(led.db, _card(led), CFG, NOW + 1)
-        assert frozen['percent'] is None and frozen['observed_at'] == 0
+        monkeypatch.setattr(progress, 'read', lambda *args: value(41))
+        frozen = renders._frozen_context_progress(led.db, _card(led), CFG, NOW + 1, refresh=True)
+        assert frozen['percent'] == 41 and frozen['observed_at'] == NOW + 1
         moved = {**_card(led), 'channel_id': 'synthetic-other-channel'}
-        assert renders._frozen_context_progress(led.db, moved, CFG, NOW + 2)['percent'] is None
+        assert renders._frozen_context_progress(led.db, moved, CFG, NOW + 2, refresh=True)['percent'] == 41
     assert len(led.artifacts('patient_context_progress_snapshot_v1')) == 1
 
 
@@ -140,7 +139,7 @@ def test_old_queued_ocr_plan_is_unchanged_until_an_independent_render_reason(led
     _seed_thread(led, mids=(100,))
     _save(led, _attach(led, 100))
     original = renders._context_progress_header
-    monkeypatch.setattr(renders, '_context_progress_header', lambda db, card, containers, cfg, now: containers)
+    monkeypatch.setattr(renders, '_context_progress_header', lambda db, card, containers, cfg, now, **kwargs: containers)
     _dispatch(led, _intent(led, payload={'message_ids': [100]}))
     old = dict(_latest_render(led))
     assert json.loads(old['spec_json'])['parts']['processing_display_version'] == 2
