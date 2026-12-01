@@ -1,6 +1,6 @@
 """Project stored care-event records to source references without inventing dates."""
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import clinical_events
 import clinical_care_detail
@@ -8,6 +8,7 @@ from clinical_dates import written_day
 from mcs_util import valid_hash
 from patient_context_projection import paired_date_conflict
 from stats_math import finite_number
+from site_time import JST as _JST
 
 
 _DATED_EVENT = re.compile(
@@ -22,7 +23,6 @@ _EVENT_KIND = {
     "転倒": "fall", "転落": "fall", "訪問": "visit", "往診": "visit", "来訪": "visit",
     "受診": "exam", "検査": "exam", "採血": "exam",
 }
-_JST = timezone(timedelta(hours=9))
 _INTERVENTION_STATES = {"intervention_start": "started", "intervention_pause": "paused",
                         "intervention_resume": "resumed", "intervention_end": "ended"}
 

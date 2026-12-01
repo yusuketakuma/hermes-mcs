@@ -1,16 +1,16 @@
 """Limit automatic patient overviews with durable input-bound reservations."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
 import math
 import os
 import re
 
 from mcs_util import strict_json, valid_hash
+from site_time import JST as _JST
 
 KIND = "patient_context_generation_v1"
 DAILY_LIMIT = 4
 INTERVAL = 3 * 60 * 60
-_JST = timezone(timedelta(hours=9))
 _STATES = {"reserved", "started", "unknown", "complete", "failed", "released"}
 _FIELDS = {"version", "input_key", "token", "state", "reserved_at", "lease_until",
            "started_at", "finished_at", "resumes"}

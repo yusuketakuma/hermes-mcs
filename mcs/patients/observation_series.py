@@ -1,5 +1,5 @@
 """Group grounded written observations without inferring a current clinical value."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import math
 import re
 
@@ -9,11 +9,11 @@ from clinical_dates import measurement_day, written_day
 from patient_context_projection import paired_date_conflict
 from mcs_util import valid_hash
 import original_source_keys
+from site_time import JST as _JST
 
 _FIELDS = ("observation_name", "value", "unit", "condition", "measured_on", "observed_on", "last_confirmed_on")
 _RISK = re.compile(r"未確認|未確定|不明|疑い|かもしれ|未測定|未実施|未検査|ない|なし|無し|なく|"
                    r"ありません|認めず|認めません|否定|せず|予定|計画|見込み|明日|翌日|または|あるいは")
-_JST = timezone(timedelta(hours=9))
 _PATIENT = re.compile(r"(?:ご本人|本人|患者(?:本人|さん|様)?|利用者(?:本人|さん|様)?)(?:の|は|が|を|に|へ|も|、|，|:|：|\s|$)")
 _OTHER = re.compile(r"家族|母|父|他者|友人|夫|妻|息子|娘|配偶者|同居人")
 _CONDITION_CUE = re.compile(r"空腹|食前|食後|安静|起立|臥位|坐位|座位|室内気|酸素投与|酸素\s*\d")
