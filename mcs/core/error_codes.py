@@ -147,7 +147,7 @@ KNOWN_ERROR_CODES = frozenset({
     "standalone_restart_busy", "standalone_restart_request_unverified", "standalone_scope_invalid", "standalone_service_path_invalid", "standalone_service_platform_unsupported", "standalone_status_unavailable", "standalone_transport_invalid", "stat_not_exportable",
     "stat_or_preset_required", "state_unverified", "static_snapshot_required", "status_fields_invalid", "status_too_large", "summary_artifact_invalid", "summary_identity_invalid", "summary_repair_reference_invalid",
     "summary_repair_reference_missing", "summary_repair_reference_stale", "synthetic_cases_required", "synthetic_corpus_required", "text_budget", "text_delivery_progress_present", "text_unavailable", "time_budget_exceeded",
-    "timeout_invalid", "too_large", "tracking_ack_observation_incomplete", "tracking_ack_receipt_unverified", "unkeyed_candidate_timezone", "unknown_field", "unknown_preset", "unknown_project",
+    "timeout_invalid", "too_large", "tracking_ack_auto_confirmation_invalid", "tracking_ack_observation_incomplete", "tracking_ack_receipt_unverified", "unkeyed_candidate_timezone", "unknown_field", "unknown_preset", "unknown_project",
     "unknown_stat", "unknown_view", "unknown_view_action", "unreadable", "unrepresentable_wire_character", "unsafe_data_path", "unsafe_spec_path", "unsupported_event",
     "unsupported_transport", "until_invalid", "until_needs_offset", "update_busy", "update_in_progress", "update_journal_unverified", "update_lock_missing", "wait_fn_invalid",
     "wait_s_invalid", "watchdog_grace_config_invalid", "witness_columns", "witness_inconsistent", "witness_limit", "witness_params", "witness_row", "witness_sql",
