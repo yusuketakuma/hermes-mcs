@@ -222,8 +222,8 @@ def test_rollup_planned_med_is_separate_bucket(tmp_path):
 def test_med_period_same_year_not_year_apart():
     """F07: '9/24-10/7' posted 2026-09-23 resolves inside ONE year —
     the old start=past/end=future logic produced a ~1yr span."""
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "内服薬 9/24-10/7の予定", "2026-09-23T10:00:00+09:00")
     assert d["med_periods"] == [
         {"start": "2026-09-24", "end": "2026-10-07",
@@ -231,8 +231,8 @@ def test_med_period_same_year_not_year_apart():
 
 
 def test_med_period_past_same_year():
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "内服薬 9/1-9/14まで投与", "2026-09-23T10:00:00+09:00")
     assert d["med_periods"][0]["start"] == "2026-09-01"
     assert d["med_periods"][0]["end"] == "2026-09-14"
@@ -241,16 +241,16 @@ def test_med_period_past_same_year():
 def test_med_period_year_wrap_with_posted_inside():
     """Posted mid-wrap: '12/28-1/10' on 2027-01-05 is the range that
     already started last December."""
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "貼付薬 12/28-1/10の間使用", "2027-01-05T10:00:00+09:00")
     assert d["med_periods"][0]["start"] == "2026-12-28"
     assert d["med_periods"][0]["end"] == "2027-01-10"
 
 
 def test_med_period_upcoming_wrap():
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "注射 12/28-1/10の予定", "2026-09-23T10:00:00+09:00")
     assert d["med_periods"][0]["start"] == "2026-12-28"
     assert d["med_periods"][0]["end"] == "2027-01-10"
@@ -258,8 +258,8 @@ def test_med_period_upcoming_wrap():
 
 def test_med_period_requires_med_context():
     """A bare date span with no medication context is not a regimen."""
-    import extract
-    d = extract.extract_message(
+    import rules_message
+    d = rules_message.extract_message(
         "勤務予定表は9/1-9/14です", "2026-09-23T10:00:00+09:00")
     assert "med_periods" not in d
 
@@ -267,10 +267,10 @@ def test_med_period_requires_med_context():
 def test_unverified_med_is_not_patient_current():
     """F08: an item missing its status/subject basis is a candidate —
     never adopted as the patient's confirmed current med."""
-    import mcs_queries
-    assert not mcs_queries.med_is_patient_current(
+    import medication_queries
+    assert not medication_queries.med_is_patient_current(
         {"name": "薬A", "unverified": True})
-    assert mcs_queries.med_is_patient_current(
+    assert medication_queries.med_is_patient_current(
         {"name": "薬A", "status": "current", "subject": "patient"})
 
 

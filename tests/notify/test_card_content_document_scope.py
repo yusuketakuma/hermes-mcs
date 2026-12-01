@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import nullcontext
 
 import mcs_queries
+import notify_card_footer
 import notify_render
 from notify_testkit import CFG, NOW, _card, _dispatch, _intent, _msg, _patient, led
 
@@ -15,7 +16,7 @@ def test_card_content_resolves_each_document_once_and_matches_uncached_oracle(le
     _msg(led, 101, parent=100, body="合成の返信。")
     _dispatch(led, _intent(led))
     card = _card(led)
-    monkeypatch.setattr(notify_render.time, "time", lambda: NOW)
+    monkeypatch.setattr(notify_card_footer.time, "time", lambda: NOW)
     read = mcs_queries._current_message_content
     calls = Counter()
 

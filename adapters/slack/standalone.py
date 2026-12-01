@@ -6,7 +6,6 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager, suppress
-from html import escape
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -15,7 +14,9 @@ from adapters.common import eventlog
 from adapters.common.paths import read_verified_attachment
 from adapters.common.worker import SendNotAdmitted, await_settled
 from mcs_standalone.credential_gate import protected
-from .delivery import _TS, _failed, _payload, _upload_file_id
+from .delivery_files import _upload_file_id
+from .presentation import escape_mrkdwn
+from .wire import _TS, _failed, _payload
 from .tasks import Supervisor
 
 _API_METHODS = frozenset({
@@ -415,7 +416,7 @@ async def send(root, target, payload):
             # Slack parses explicit <!channel>/<@U…> even with parse=none.
             response = _payload(await client.chat_postMessage(
                 channel=settings["channel_id"],
-                text=escape(payload["text"], quote=False),
+                text=escape_mrkdwn(payload["text"]),
                 unfurl_links=False, unfurl_media=False, link_names=False,
                 parse="none", mrkdwn=False))
         except asyncio.CancelledError:

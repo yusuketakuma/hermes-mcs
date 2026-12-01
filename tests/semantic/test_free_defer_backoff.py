@@ -15,8 +15,10 @@ import pytest
 
 import anthropic_client
 import cloud_policy
+import cloud_request_guard
 import semantic_drain
 import semantic_job_processor
+import semantic_job_summary
 import semantic_llm
 import semantic_runtime as runtime
 import semantic_transport
@@ -235,14 +237,13 @@ def test_real_processor_reports_every_target_hold(tmp_path, monkeypatch, second_
     """Through the real summary loop: when both targets of a two-target job
     are held by the empty-repair gate, the hourly wait applies only if each
     target's own cause is deterministic. Only the gate verdict is injected."""
-    import semantic_job_processor
     import semantic_transport
     from semantic_testkit import _PassJev, _canonical_cfg, _llm_v2, _seeded_two
     monkeypatch.setattr(semantic_transport, "_LLM_FAILURE", None)
     db = _seeded_two(tmp_path)
     try:
         codes = {1: 'empty_repair_candidate_binding', 2: second_code}
-        real_gate = semantic_job_processor._empty_repair_candidate
+        real_gate = semantic_job_summary._empty_repair_candidate
 
         def gate(_db, _pid, mid, *args, reason_out=None, **kwargs):
             if codes[mid] is None:     # the real gate: target 2 publishes and is reused
@@ -250,7 +251,7 @@ def test_real_processor_reports_every_target_hold(tmp_path, monkeypatch, second_
             reason_out['code'] = codes[mid]
             return None, True
 
-        monkeypatch.setattr(semantic_job_processor, '_empty_repair_candidate', gate)
+        monkeypatch.setattr(semantic_job_summary, '_empty_repair_candidate', gate)
 
         def llm(prompt):
             semantic_transport._record_inference("local")
@@ -475,7 +476,7 @@ def _refuse_heads(monkeypatch, kind):
         seen.append(mid)
         if kind in ("settled_repeat", "unsettled_repeat"):
             # the same error the real guard raises for its repeat verdict
-            raise cloud_policy._classified(cloud_policy.AnthropicError(
+            raise cloud_request_guard._classified(cloud_policy.AnthropicError(
                 "budget_exceeded", "cloud_unit_unresolved"),
                 "repeat_failed" if kind == "settled_repeat" else "repeat_unsettled")
         if kind == "read_locked":
@@ -484,8 +485,8 @@ def _refuse_heads(monkeypatch, kind):
 
     monkeypatch.setattr(cloud_policy, "request_send_block_reason", guard)
     if kind == "owned_send_wait":
-        owns = cloud_policy.owns_member_request
-        monkeypatch.setattr(cloud_policy, "owns_member_request", lambda db, **kw: (
+        owns = cloud_request_guard.owns_member_request
+        monkeypatch.setattr(cloud_request_guard, "owns_member_request", lambda db, **kw: (
             kw.get("target_id") in _CLOUD_HEADS or owns(db, **kw)))
     return seen
 

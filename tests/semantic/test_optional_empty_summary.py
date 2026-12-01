@@ -1,5 +1,9 @@
 """Synthetic regression for an empty target in a multi-target bundle."""
 import semantic_job_processor
+import semantic_job_assessment
+import semantic_job_audit
+import semantic_job_promotion
+import semantic_job_summary
 import semantic_summary_stages
 import json
 import time
@@ -579,7 +583,7 @@ def test_empty_repair_candidate_survives_interrupted_audit(
     monkeypatch.setattr(semantic_drain, "summarize", summarize)
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
     monkeypatch.setattr(semantic_drain, "_obtain_summary", obtain)
-    monkeypatch.setattr(semantic_job_processor, '_obtain_summary', semantic_drain._obtain_summary)
+    monkeypatch.setattr(semantic_job_summary, '_obtain_summary', semantic_drain._obtain_summary)
     monkeypatch.setattr(semantic_audit, "audit_claims", audit)
     try:
         cfg = _cfg("enforce", budget=100, loop_mode="off")
@@ -763,7 +767,7 @@ def interrupted_empty_repair(tmp_path, monkeypatch):
     monkeypatch.setattr(semantic_drain, "summarize", summarize)
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
     monkeypatch.setattr(semantic_drain, "_obtain_summary", obtain)
-    monkeypatch.setattr(semantic_job_processor, '_obtain_summary', semantic_drain._obtain_summary)
+    monkeypatch.setattr(semantic_job_summary, '_obtain_summary', semantic_drain._obtain_summary)
     monkeypatch.setattr(semantic_audit, "audit_claims", audit)
     try:
         run()
@@ -932,8 +936,8 @@ def test_crash_during_empty_repair_audit_reaudits_after_restart(interrupted_empt
     state.phase = "recovered"
     reasons = []
     real_why = semantic_job_processor._why
-    monkeypatch.setattr(semantic_job_processor, "_why",
-                        lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
+    for _module in (semantic_job_processor, semantic_job_assessment, semantic_job_summary, semantic_job_audit, semantic_job_promotion):
+        monkeypatch.setattr(_module, "_why", lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
     for _ in range(3):
         state.retry()
         state.run()
@@ -1435,7 +1439,7 @@ def test_resumed_record_never_ends_in_a_releasable_status(interrupted_empty_repa
     llm_calls = state.llm_calls
     state.restart()
 
-    real_status = semantic_job_processor.audit_status_for
+    real_status = semantic_job_audit.audit_status_for
     calls = []
 
     def status_for(code_f, jev_f, evaluated, repaired):
@@ -1443,7 +1447,7 @@ def test_resumed_record_never_ends_in_a_releasable_status(interrupted_empty_repa
         real_status(code_f, jev_f, evaluated, repaired)
         return forced
 
-    monkeypatch.setattr(semantic_job_processor, "audit_status_for", status_for)
+    monkeypatch.setattr(semantic_job_audit, "audit_status_for", status_for)
     state.phase = "recovered"
     for _ in range(2):
         state.retry()
@@ -1569,8 +1573,8 @@ def test_held_prior_pair_releases_empty_repair_reservation(interrupted_empty_rep
     state.phase = "recovered"
     reasons = []
     real_why = semantic_job_processor._why
-    monkeypatch.setattr(semantic_job_processor, "_why",
-                        lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
+    for _module in (semantic_job_processor, semantic_job_assessment, semantic_job_summary, semantic_job_audit, semantic_job_promotion):
+        monkeypatch.setattr(_module, "_why", lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
     for _ in range(3):
         state.retry()
         state.run()
@@ -1624,8 +1628,8 @@ def test_empty_repair_prior_supersession_rules(interrupted_empty_repair, monkeyp
     state.phase = "recovered"
     reasons = []
     real_why = semantic_job_processor._why
-    monkeypatch.setattr(semantic_job_processor, "_why",
-                        lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
+    for _module in (semantic_job_processor, semantic_job_assessment, semantic_job_summary, semantic_job_audit, semantic_job_promotion):
+        monkeypatch.setattr(_module, "_why", lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
     for _ in range(2):
         state.retry()
         state.run()
@@ -1722,8 +1726,8 @@ def test_fact_rewrite_frees_recorded_negative_to_ordinary_path(interrupted_empty
 
     reasons = []
     real_why = semantic_job_processor._why
-    monkeypatch.setattr(semantic_job_processor, "_why",
-                        lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
+    for _module in (semantic_job_processor, semantic_job_assessment, semantic_job_summary, semantic_job_audit, semantic_job_promotion):
+        monkeypatch.setattr(_module, "_why", lambda diagnostics, reason: reasons.append(reason) or real_why(diagnostics, reason))
     state.phase = "recovered"
     for _ in range(3):
         state.retry()

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from adapters.common import envelopes, journal, worker as common_worker
+from adapters.common import envelopes, journal, worker as common_worker, worker_journal
 from adapters.lineworks import delivery
 from lineworks_testkit import overflow_spec, world
 
@@ -106,7 +106,7 @@ def test_periodic_reconcile_needs_scope_lock_and_backs_off_failure(tmp_path, mon
                 await worker._periodic_reconcile()
             await worker._periodic_reconcile()
             assert calls == [True]
-            now[0] += common_worker.RECONCILE_EVERY_S
+            now[0] += worker_journal.RECONCILE_EVERY_S
             with pytest.raises(OSError):
                 await worker._periodic_reconcile()
             assert calls == [True, True]

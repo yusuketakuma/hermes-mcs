@@ -1,5 +1,6 @@
 """Resident pass records and the bounded local lookahead behind a save wait."""
 import extract_llm_admission
+import cloud_backlog_pool
 import extract_llm_carry
 import extract_llm_context
 import extract_llm_engine
@@ -56,7 +57,7 @@ def _resident_env(monkeypatch, tmp_path, ledger, argv, *, stub_fence=True):
         monkeypatch.setattr(module, 'load_config', worker.load_config)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
                         lambda cfg: {'mode': 'off', 'max_concurrency': 1})
-    monkeypatch.setattr(worker.cloud_backlog, 'CloudBacklogPool', _Pool)
+    monkeypatch.setattr(cloud_backlog_pool, 'CloudBacklogPool', _Pool)
     monkeypatch.setattr(worker, 'legacy_admissions', lambda *args: None)
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', worker.legacy_admissions)
     monkeypatch.setattr(extract_llm_resident, 'legacy_admissions', worker.legacy_admissions)

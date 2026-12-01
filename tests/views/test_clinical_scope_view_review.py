@@ -16,7 +16,7 @@ from extract_testkit import _message
 from common_testkit import ledger_fixture
 import clinical_urgency
 import clinical_scope
-import clinical_values
+import clinical_dates
 
 
 store = ledger_fixture(name="store", patients=(1,))
@@ -131,7 +131,7 @@ def test_family_weight_never_enters_current_patient_rollup(store):
         start = body.index("体重")
         assert clinical_scope.patient_source_scope(body, start, start + len("体重")) == (
             "patient" if subject == "本人" else "family")
-        assert clinical_values.written_day(body)[1].isoformat() == "2026-09-19"
+        assert clinical_dates.written_day(body)[1].isoformat() == "2026-09-19"
         doc = extract_validation.validate({"labs": [{
             "name": "体重", "value": value, "unit": "kg", "subject": "patient",
             "measured_on": "2026-09-19", "evidence": body}]}, body)
@@ -169,7 +169,7 @@ def test_partial_bp_keeps_measured_side_without_inventing_missing_side(store):
 
 def test_dated_patient_bp_pair_is_current_when_source_proof_is_complete(store):
     body = "本人は2026-09-19測定でBP 90 / 60でした。"
-    assert clinical_values.written_day(body)[1].isoformat() == "2026-09-19"
+    assert clinical_dates.written_day(body)[1].isoformat() == "2026-09-19"
     seed(store, body, extract_validation.validate({"vitals": {"sbp": 90, "dbp": 60}}, body),
          measurement=True)
     result = rollup.build_rollup(store.db, 1, cfg={})

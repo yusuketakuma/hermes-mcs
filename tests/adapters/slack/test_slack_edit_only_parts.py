@@ -15,6 +15,7 @@ pytestmark = pytest.mark.thread_bodies
 def test_renamed_attachment_edits_existing_upload_across_two_updates(led, tmp_path, monkeypatch):
     import json
     import notify_cards
+    import notify_card_maintenance
     import notify_spool
     from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
     from slack_testkit import legacy_attachment_parts
@@ -72,7 +73,7 @@ def test_renamed_attachment_edits_existing_upload_across_two_updates(led, tmp_pa
                                (NOW - 100, first["delivery_id"]))
                 led.db.execute("UPDATE notification_renders SET updated_at=? WHERE delivery_id=?",
                                (NOW - 10, specs[0]["delivery_id"]))
-            result = notify_cards.gc(led, SLACK, now=NOW + 3, limit=1)
+            result = notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=1)
             assert result["spec_json_cleared"] == 1
             old = led.db.execute("SELECT spec_json FROM notification_renders WHERE delivery_id=?",
                                  (first["delivery_id"],)).fetchone()
@@ -178,8 +179,8 @@ def test_slack_edit_response_preserves_gone_rejection_and_unknown_outcomes(led, 
         return {"ok": True, "ts": "1790000000.000999" if reply == "echo" else target["ts"],
                 "channel": "C_FOREIGN" if reply == "channel" else spec["delivery"]["channel_id"]}
     w.client.chat_update = update
-    from adapters.slack import delivery
-    monkeypatch.setattr(delivery, "_rate_wait", lambda exc: None)
+    from adapters.slack import wire
+    monkeypatch.setattr(wire, "_rate_wait", lambda exc: None)
     posted = len(w.client.thread_posts)
     out = run(w, spec, part)
     assert out["result"] == ("delivered" if reply == "gone" and not scoped

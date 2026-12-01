@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_render
 import notify_action_tokens
@@ -427,7 +427,7 @@ def test_update_backfills_body_into_existing_thread(world, monkeypatch):
             "UPDATE messages SET body_text='追記あり',content_hash=? "
             "WHERE message_id=101", ("e" * 64,))
         world.led.db.commit()
-        notify_cards.sweep(world.led, CFG)
+        notify_card_maintenance.sweep(world.led, CFG)
         await _deliver(world, worker)
         world.drain()
         assert thread.sent                   # backfilled
@@ -462,7 +462,7 @@ def test_update_backfills_body_into_existing_thread(world, monkeypatch):
             "UPDATE messages SET body_text='さらに追記',content_hash=? "
             "WHERE message_id=101", ("f" * 64,))
         world.led.db.commit()
-        notify_cards.sweep(world.led, CFG)
+        notify_card_maintenance.sweep(world.led, CFG)
         await _deliver(world, worker)
         world.drain()
         assert len(thread.sent) == n

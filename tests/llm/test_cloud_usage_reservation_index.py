@@ -4,15 +4,15 @@ import json
 
 import pytest
 
-import cloud_policy as c
+import cloud_usage_record
 import cloud_usage_accounting as acc
-import ledger_schema
+import ledger_cloud_usage_guard
 from ledger import Ledger
 from test_cloud_policy import _reserve, _result, now
 
 __all__ = ['now']
 
-KINDS = ledger_schema.CLOUD_USAGE_KINDS
+KINDS = ledger_cloud_usage_guard.CLOUD_USAGE_KINDS
 FOREIGN = '0123456789abcdef0123456789abcdef'
 
 
@@ -20,10 +20,10 @@ def _history(ledger):
     """Three settled units, one discarded unit and one unit still unresolved."""
     reservations = [_reserve(ledger, unit=f'unit-{i}') for i in range(5)]
     for reservation in reservations[:4]:
-        c.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
-        c.record_disposition_tx(ledger, reservations[3], 'discarded_scope')
+        cloud_usage_record.record_disposition_tx(ledger, reservations[3], 'discarded_scope')
     return reservations
 
 
@@ -57,7 +57,7 @@ def _scan_decisions(ledger, ids):
     ledger.db.execute('SAVEPOINT scans_only')
     try:
         ledger.db.execute('DROP TRIGGER cloud_usage_guard_delete')
-        assert ledger_schema.cloud_usage_guard_state(ledger.db) is None
+        assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) is None
         return _decisions(ledger, ids)
     finally:
         ledger.db.execute('ROLLBACK TO scans_only')
@@ -78,10 +78,10 @@ def test_index_answers_every_lookup_like_the_scans(tmp_path, now):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         reservations = _history(ledger)
         ids = [r['reservation_id'] for r in reservations] + [FOREIGN]
-        assert ledger_schema.cloud_usage_guard_state(ledger.db) == (True, 0)
+        assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) == (True, 0)
         statements = _traced(ledger, lambda: _decisions(ledger, ids))
         lookups = [sql for sql in statements if 'FROM artifacts' in sql and 'reservation_id' in sql]
-        assert lookups and all(ledger_schema.CLOUD_USAGE_INDEX in sql for sql in lookups)
+        assert lookups and all(ledger_cloud_usage_guard.CLOUD_USAGE_INDEX in sql for sql in lookups)
         assert not any('json_tree(meta)' in sql for sql in statements)
         indexed = _decisions(ledger, ids)
         assert indexed == _scan_decisions(ledger, ids)
@@ -105,7 +105,7 @@ def test_well_formed_foreign_rows_keep_both_answers_equal(tmp_path, now, raw):
                 ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
                                   (kind, '{}', 'synthetic', raw, now))
         if '\\' not in raw:
-            assert ledger_schema.cloud_usage_guard_state(ledger.db) == (True, 0)
+            assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) == (True, 0)
         ids = [reservations[0]['reservation_id'], FOREIGN, '["aaaaaaaaaaaaaaaaaaaaaaaaaaaa"]']
         assert _decisions(ledger, ids) == _scan_decisions(ledger, ids)
 
@@ -130,11 +130,11 @@ def test_malformed_row_hands_every_lookup_back_to_the_scans(tmp_path, now, raw, 
             else:
                 ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) "
                                   "VALUES('cloud_usage_result','{}','synthetic',?,?)", (raw, now))
-        verified, mutations = ledger_schema.cloud_usage_guard_state(ledger.db)
+        verified, mutations = ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db)
         assert not verified and mutations == int(by_update)
         statements = _traced(ledger, lambda: _decisions(ledger, ids))
         # the guard's own sqlite_master lookup names the index; only a query through it counts
-        assert not any('INDEXED BY ' + ledger_schema.CLOUD_USAGE_INDEX in sql for sql in statements)
+        assert not any('INDEXED BY ' + ledger_cloud_usage_guard.CLOUD_USAGE_INDEX in sql for sql in statements)
         refused = _decisions(ledger, ids)
         assert refused == _scan_decisions(ledger, ids)
         # AnthropicError is an alias of CloudError, so the refusal's type name is CloudError
@@ -145,7 +145,7 @@ def test_malformed_row_hands_every_lookup_back_to_the_scans(tmp_path, now, raw, 
 def test_guard_counts_changes_to_retained_rows_but_not_appends(tmp_path, now):
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         _history(ledger)
-        state = lambda: ledger_schema.cloud_usage_guard_state(ledger.db)   # noqa: E731
+        state = lambda: ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db)   # noqa: E731
         assert state() == (True, 0)
         first = ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_reserve' "
                                   "ORDER BY artifact_id LIMIT 1").fetchone()
@@ -179,21 +179,21 @@ def test_existing_ledger_is_audited_once_and_a_cleared_guard_is_restored(tmp_pat
     with closing(Ledger(path)) as ledger:
         _history(ledger)
         with ledger.db:
-            for name in ledger_schema._CLOUD_USAGE_DDL:
-                ledger.db.execute(('DROP INDEX ' if name == ledger_schema.CLOUD_USAGE_INDEX else 'DROP TRIGGER ') + name)
+            for name in ledger_cloud_usage_guard._CLOUD_USAGE_DDL:
+                ledger.db.execute(('DROP INDEX ' if name == ledger_cloud_usage_guard.CLOUD_USAGE_INDEX else 'DROP TRIGGER ') + name)
             ledger.db.execute('DROP TABLE cloud_usage_guard')
             ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) "
                               "VALUES('cloud_usage_result','{}','synthetic','[',?)", (now,))
     with closing(Ledger(path)) as ledger:
-        assert ledger_schema.cloud_usage_guard_state(ledger.db) == (False, 0)
+        assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) == (False, 0)
         with ledger.db:
             ledger.db.execute("DELETE FROM artifacts WHERE meta='['")
     with closing(Ledger(path)) as ledger:    # a failed audit is not repeated on every open
-        assert ledger_schema.cloud_usage_guard_state(ledger.db) == (False, 1)
-    monkeypatch.setattr(ledger_schema, 'CLOUD_USAGE_RECHECK_S', 0.0)
+        assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) == (False, 1)
+    monkeypatch.setattr(ledger_cloud_usage_guard, 'CLOUD_USAGE_RECHECK_S', 0.0)
     with closing(Ledger(path)) as ledger:
-        assert ledger_schema.cloud_usage_guard_state(ledger.db) == (True, 1)
-        statements = _traced(ledger, lambda: ledger_schema.install_cloud_usage_guard(ledger.db))
+        assert ledger_cloud_usage_guard.cloud_usage_guard_state(ledger.db) == (True, 1)
+        statements = _traced(ledger, lambda: ledger_cloud_usage_guard.install_cloud_usage_guard(ledger.db))
         assert not any('BEGIN' in sql or 'json_tree' in sql for sql in statements)
 
 

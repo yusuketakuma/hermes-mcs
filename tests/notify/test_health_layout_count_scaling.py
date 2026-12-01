@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-import notify_scope
+import notify_delivery_health
 
 BASELINE = """
     SELECT c.transport,c.layout,c.delivery_state,COUNT(*) AS cards,
@@ -73,7 +73,7 @@ def test_multiple_unknown_parts_and_renders_count_one_card_and_retain_all_groups
             {'transport': 'slack', 'layout': 2, 'delivery_state': 'delivery_unknown', 'cards': 1, 'unknown_parts': 1},
             {'transport': 'slack', 'layout': 3, 'delivery_state': 'update_failed', 'cards': 1, 'unknown_parts': 0},
         ]
-        assert notify_scope.layout_migration_counts(db) == old_counts(db) == expected
+        assert notify_delivery_health.layout_migration_counts(db) == old_counts(db) == expected
         assert db.total_changes == before
         assert db.execute('SELECT COUNT(*) FROM notification_render_parts').fetchone()[0] == 12
         assert db.execute('SELECT COUNT(*) FROM notification_renders').fetchone()[0] == 9
@@ -82,11 +82,11 @@ def test_multiple_unknown_parts_and_renders_count_one_card_and_retain_all_groups
 @pytest.mark.parametrize('indexed', [False, True])
 def test_empty_and_no_unknown_parts_preserve_zero_counts(indexed):
     with closing(database(indexed=indexed)) as db:
-        assert notify_scope.layout_migration_counts(db) == old_counts(db) == []
+        assert notify_delivery_health.layout_migration_counts(db) == old_counts(db) == []
         history(db)
         db.execute("UPDATE notification_render_parts SET state='delivered'")
         before = db.total_changes
-        result = notify_scope.layout_migration_counts(db)
+        result = notify_delivery_health.layout_migration_counts(db)
         assert result == old_counts(db) and len(result) == 6
         assert all(row['unknown_parts'] == 0 for row in result)
         assert sum(row['cards'] for row in result) == 7
@@ -134,7 +134,7 @@ def test_vm_operation_growth_avoids_card_times_history_scan():
             scaled_history(db, size)
             before = db.total_changes
             expected, baseline = vm_steps(db, old_counts)
-            result, candidate = vm_steps(db, notify_scope.layout_migration_counts)
+            result, candidate = vm_steps(db, notify_delivery_health.layout_migration_counts)
             assert result == expected
             assert sum(row['cards'] for row in result) == size
             assert sum(row['unknown_parts'] for row in result) == size // 8

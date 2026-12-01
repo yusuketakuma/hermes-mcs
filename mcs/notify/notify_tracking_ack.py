@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 
 import notify_scope
+import notify_body_coverage
 from mcs_requests import replay_receipt
 from mcs_util import canonical, payload_hash, valid_uuid
 from mcs_util import strict_json, valid_hash, valid_text
@@ -38,7 +39,7 @@ def _valid_target(value):
 
 
 def _negative_resolution(db, render, part, command_id):
-    from notify_parts import _part_resolution_request
+    from notify_attachment_identity import _part_resolution_request
     rows = db.execute(
         "SELECT command_id,payload_hash,receipt_json FROM command_receipts WHERE outcome='applied' "
         + ("AND command_id=? " if command_id is not None else "")
@@ -116,7 +117,7 @@ def target(db, delivery_id, part_id, *, cfg, successor_id=None, resolution_comma
             or resolution_command_id is not None and not valid_uuid(resolution_command_id)):
         return {"error": "tracking_ack_targets_invalid"}
     render = notify_scope.render_row(db, delivery_id)
-    sealed = notify_scope._body_render_identity(render)
+    sealed = notify_body_coverage._body_render_identity(render)
     if sealed is None or render["op"] not in ("create", "update"):
         return {"error": "tracking_ack_delivery_unverified"}
     card = notify_scope.card_row(db, render["card_id"])
@@ -137,7 +138,7 @@ def target(db, delivery_id, part_id, *, cfg, successor_id=None, resolution_comma
             or not valid_hash(part["payload_sha256"])
             or part["attempt_id"] != "p:" + delivery_id.replace("-", "") + ":" + part_id):
         return {"error": "tracking_ack_part_ineligible"}
-    length_failure = part['kind'] == 'body_part' and part['error_code'] in notify_scope._LENGTH_ERRORS
+    length_failure = part['kind'] == 'body_part' and part['error_code'] in notify_body_coverage._LENGTH_ERRORS
     resolution = None
     if (part['kind'] in ('attachment_part', 'file_group')
             and part['error_code'] in ('operator_part_resolve', 'stage_receipt_missing')):
@@ -163,7 +164,7 @@ def target(db, delivery_id, part_id, *, cfg, successor_id=None, resolution_comma
     successor, root = None, None
     # Bound the first-plan search; later rechecks pin its concrete delivery ID.
     for candidate in later[:32]:
-        identity = notify_scope._body_render_identity(candidate)
+        identity = notify_body_coverage._body_render_identity(candidate)
         if identity is None or not valid_uuid(candidate["delivery_id"]):
             continue
         if not notify_scope.scope_matches(candidate, scope):

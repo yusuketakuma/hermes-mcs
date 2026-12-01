@@ -9,6 +9,8 @@ import anthropic_client
 import cloud_client
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
 import extract_llm
 import extract_llm_provider
 import patient_context_refresh_state as state
@@ -188,7 +190,7 @@ def test_paid_reservation_arriving_after_local_inference_blocks_adoption(runtime
     reservations = []
     def race(owner, prompt, **kwargs):
         result = original(owner, prompt, **kwargs)
-        selection, errors = cloud_policy.resolve_profile(cfg, route='patient_context',
+        selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context',
             purpose='patient_context', root=extract_llm.HOME)
         assert not errors and selection is not None
         reservation = cloud_policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1,
@@ -235,7 +237,7 @@ def test_legacy_summary_without_owner_never_uses_signature_difference_as_fresh_i
     ledger, _, local_calls = runtime
     cfg, posts = real_cloud
     seed(ledger, body='本人は合成の自宅で生活しています。')
-    selection, errors = cloud_policy.resolve_profile(cfg, route='patient_context',
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context',
         purpose='patient_context', root=extract_llm.HOME)
     assert not errors
     previous = {'instruction': '完全合成の同じ選択', 'reports': [{'id': '1'}],
@@ -246,7 +248,7 @@ def test_legacy_summary_without_owner_never_uses_signature_difference_as_fresh_i
     if discarded:
         with ledger.db:
             ledger.db.execute('BEGIN IMMEDIATE')
-            cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
     current = {**previous, 'source_identity': {'signature': 'b' * 64}}
     before = [tuple(row) for row in ledger.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
     with pytest.raises(cloud_client.CloudError):
@@ -296,7 +298,7 @@ def test_missing_or_discarded_paid_source_after_quality_cannot_enter_local_summa
         reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
         with ledger.db:
             ledger.db.execute('BEGIN IMMEDIATE')
-            cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
     else:
         with ledger.db:
             ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_usage_result'")
@@ -456,7 +458,7 @@ def test_paid_cloud_summary_reaudit_also_requires_source_receipts(runtime, real_
     with ledger.db:
         ledger.db.execute('BEGIN IMMEDIATE')
         if discarded:
-            cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
         else:
             results = ledger.artifacts('cloud_usage_result')
             result = next(row for row in results

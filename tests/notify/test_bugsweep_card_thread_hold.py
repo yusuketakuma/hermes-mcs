@@ -4,6 +4,7 @@ Synthetic temp ledgers and receipts only."""
 import json
 
 import notify_cards
+import notify_card_maintenance
 import notify_scope
 import notify_transport
 from notify_testkit import NOW, _latest_render, _uuid, led
@@ -27,7 +28,7 @@ def test_thread_hold_never_releases_a_quarantined_event(led, cfg):
     event, _, reply = _scene(led, cfg)   # root unproven: the reply waits for its thread
     assert json.loads(_outbox(led, event["event_id"])["progress"])["thread_hold"]
     led.outbox_hold(event["event_id"], "restore_unlinked")
-    notify_cards.sweep(led, cfg, now=NOW + 10)
+    notify_card_maintenance.sweep(led, cfg, now=NOW + 10)
     with led.db:
         notify_cards.issue_render(led.db, reply["card_id"], cfg, NOW + 11, [], force=True)
     row = _outbox(led, event["event_id"])

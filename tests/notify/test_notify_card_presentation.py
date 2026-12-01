@@ -4,7 +4,7 @@ from __future__ import annotations
 import notify_parts
 import json
 import pytest
-import notify_cards
+import notify_card_maintenance
 import notify_action_tokens
 import notify_actions
 import notify_render
@@ -426,7 +426,7 @@ def test_action_scope_and_stale_source_rejected(led, tmp_path):
     assert r["outcome"] == "rejected" and r["error"] == "scope_mismatch"
     # mutate source -> token's need_source_gen goes stale
     _msg(led, 103, 1, parent=100)
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     good = _notif(tok)
     good["origin"] = dict(ORIGIN, message_id="m-9")
     good["command_id"] = f"{tok}:{'ef' * 8}"
@@ -454,7 +454,7 @@ def test_page_nav_issues_new_render_and_tokens(led, tmp_path):
                for row in spec["parts"]["action_rows"] for b in row)
     for m in range(110, 120):
         _msg(led, m, 1, parent=100)
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     spec2 = json.loads(
         (tmp_path / "data" / "discord_render"
          / (_latest_render(led)["delivery_id"] + ".json")).read_text())
@@ -531,7 +531,7 @@ def test_gc_deletes_expired_tokens_and_old_specs(led, tmp_path):
     # the card settled but its durable parts are pending — the spec
     # file is the only copy a restart-resume can replay, so gc keeps
     # it until the part plan reaches a terminal mix
-    out = notify_cards.gc(led, CFG, now=NOW)
+    out = notify_card_maintenance.gc(led, CFG, now=NOW)
     assert out["spec_files"] == 0 and spec_path.exists()
     led.db.execute(
         "UPDATE notification_render_parts SET state='delivered' "
@@ -539,12 +539,12 @@ def test_gc_deletes_expired_tokens_and_old_specs(led, tmp_path):
     notify_parts.update_state(
         led.db, render["delivery_id"], NOW)
     led.db.commit()
-    out = notify_cards.gc(led, CFG, now=NOW)
+    out = notify_card_maintenance.gc(led, CFG, now=NOW)
     assert out["spec_files"] >= 1 and not spec_path.exists()
     led.db.execute("UPDATE notification_action_tokens SET expires_at=?",
                    (NOW - 1,))
     led.db.commit()
-    out = notify_cards.gc(led, CFG, now=NOW)
+    out = notify_card_maintenance.gc(led, CFG, now=NOW)
     assert out["tokens"] >= 1
 
 
@@ -561,7 +561,7 @@ def test_failed_thread_keeps_body_button(led, tmp_path):
         "error_code": "http_403"}, CFG, now=NOW)
     assert r["thread_state"] == "failed"
     _msg(led, 103, 1, parent=100)          # drift -> update render
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     upd = _latest_render(led)
     assert upd["op"] == "update"
     spec = json.loads(
@@ -585,7 +585,7 @@ def test_created_thread_update_carries_body_and_detail_button(led, tmp_path):
         "thread_id": "th-1"}, CFG, now=NOW)
     assert r["thread_state"] == "created"
     _msg(led, 103, 1, parent=100)
-    notify_cards.sweep(led, CFG)
+    notify_card_maintenance.sweep(led, CFG)
     upd = _latest_render(led)
     spec = json.loads(
         (tmp_path / "data" / "discord_render"
@@ -626,7 +626,7 @@ def test_tasks_button_only_on_thread_cards(led, tmp_path):
     ids = {b["id"] for row in spec["parts"]["action_rows"] for b in row}
     assert "tasks" not in ids                 # no open task yet
     _request(led, src_mid=101, title="返信タスク")
-    notify_cards.sweep(led, CFG, now=NOW)
+    notify_card_maintenance.sweep(led, CFG, now=NOW)
     render = _latest_render(led)
     spec1 = json.loads(
         (tmp_path / "data" / "discord_render"

@@ -3,7 +3,7 @@ from contextlib import closing
 import sqlite3
 
 import ledger
-import ledger_schema
+import ledger_migrations
 import pytest
 from test_supported_schema_upgrade import RELEASES, _historical, _records
 
@@ -36,7 +36,7 @@ def test_schema11_preserves_released_v110_parts_and_adds_group_only_after_commit
             db.set_authorizer(authorize)
             try:
                 with pytest.raises(sqlite3.DatabaseError):
-                    ledger_schema._migrate(db, schema_version=ledger.SCHEMA_VERSION, fts=False)
+                    ledger_migrations._migrate(db, schema_version=ledger.SCHEMA_VERSION, fts=False)
             finally:
                 db.set_authorizer(None)
             assert db.execute("PRAGMA user_version").fetchone()[0] == 10

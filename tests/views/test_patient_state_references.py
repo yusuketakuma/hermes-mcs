@@ -7,7 +7,7 @@ import pytest
 import extract_llm as llm
 import inference_dependency_loss as dependency_loss
 from inference_version import CURRENT_VERSION, VERSION_KEY
-import notify_views
+import notify_patient_summary
 import extraction_context as state
 import read_model
 import patient_context
@@ -53,7 +53,7 @@ def test_shared_and_private_lines_annotate_the_exact_frozen_reference(tmp_path):
         assert detail["refers_to"]["value"] == "冷蔵庫"
         assert "（参照: 10-01「冷蔵庫」）" in structured_view._pharmacy_detail_lines(led.db, 2)[0]
         assert any("（参照: 10-01「冷蔵庫」）" in line
-                   for line in notify_views._pharmacy_state_lines(led.db, 1, cached))
+                   for line in notify_patient_summary._pharmacy_state_lines(led.db, 1, cached))
         aggregate = read_model.message_patient_context(led.db, row, "aggregate")
         assert "冷蔵庫" not in json.dumps(aggregate, ensure_ascii=False)
     finally:
@@ -84,7 +84,7 @@ def test_updated_references_do_not_show_the_frozen_value_or_substitute_a_new_one
         line = structured_view._pharmacy_detail_lines(led.db, 2)[0]
         assert "前と同じ場所" in line and "参照先は更新済み" in line
         assert "冷蔵庫" not in line and "新しい薬品庫" not in line
-        private = next(line for line in notify_views._pharmacy_state_lines(led.db, 1, cached)
+        private = next(line for line in notify_patient_summary._pharmacy_state_lines(led.db, 1, cached)
                        if "投稿#2" in line)
         assert "参照先は更新済み" in private and "冷蔵庫" not in private
     finally:

@@ -1,5 +1,5 @@
 """Synthetic input-generation and audit completeness contracts (AT-003/035)."""
-import clinical_values
+import clinical_dates
 import semantic_audit
 import semantic_extraction
 import semantic_llm
@@ -8,6 +8,7 @@ import copy
 import time
 
 from semantic_testkit import _FakeJev, _llm, _seeded
+import semantic_audit_rules
 
 
 def test_fingerprint_changes_with_every_interpretation_input(tmp_path):
@@ -49,9 +50,9 @@ def test_missing_reply_cannot_receive_complete_audit(tmp_path):
         facts, complete, _ = semantic_extraction.extract_facts(_llm, bundle["members"][0])
         assert complete
         summary = semantic_llm.summarize(_llm, bundle, 1, facts, {})
-        findings = semantic_audit.audit_code(bundle, facts, summary)
+        findings = semantic_audit_rules.audit_code(bundle, facts, summary)
         assert any(f["code"] == "input_incomplete" for f in findings)
-        assert semantic_audit.audit_status_for(findings, [], True, False) == "PENDING"
+        assert semantic_audit_rules.audit_status_for(findings, [], True, False) == "PENDING"
     finally:
         db.close()
 
@@ -74,7 +75,7 @@ def test_low_confidence_support_is_not_a_pass(tmp_path):
         findings, complete = semantic_audit.audit_claims(
             Uncertain(), bundle, summary, time.monotonic() + 30)
         assert complete
-        assert semantic_audit.audit_status_for([], findings, complete, False) == "NEEDS_REVIEW"
+        assert semantic_audit_rules.audit_status_for([], findings, complete, False) == "NEEDS_REVIEW"
     finally:
         db.close()
 
@@ -90,13 +91,13 @@ def test_evidence_span_cannot_extend_past_original(tmp_path):
                         end_codepoint=len(member["body_original"]) + 1,
                         quote=member["body_original"])
         summary = semantic_llm.summarize(_llm, bundle, 1, facts, {})
-        findings = semantic_audit.audit_code(bundle, facts, summary)
+        findings = semantic_audit_rules.audit_code(bundle, facts, summary)
         assert any(f["code"] == "evidence_span_mismatch" for f in findings)
     finally:
         db.close()
 
 
 def test_impossible_calendar_date_stays_unresolved():
-    assert clinical_values.absolute_date("2026-02-31") is None
-    assert clinical_values.absolute_date("2024-02-29") == "2024-02-29"
-    assert clinical_values.absolute_date("次回1月") is None
+    assert clinical_dates.absolute_date("2026-02-31") is None
+    assert clinical_dates.absolute_date("2024-02-29") == "2024-02-29"
+    assert clinical_dates.absolute_date("次回1月") is None

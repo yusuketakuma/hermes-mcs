@@ -6,7 +6,8 @@ import json
 import pytest
 
 import notify_cards
-import notify_scope
+import notify_card_maintenance
+import notify_body_coverage
 import notify_spool
 from mcs_util import canonical, payload_hash
 from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
@@ -67,7 +68,7 @@ def collected_with_edit_witness(led, tmp_path, monkeypatch):
                        (NOW - 100, original["delivery_id"]))
         led.db.execute("UPDATE notification_renders SET updated_at=? WHERE delivery_id=?",
                        (NOW - 10, edit["delivery_id"]))
-    assert notify_cards.gc(led, SLACK, now=NOW + 3, limit=1)["spec_json_cleared"] == 1
+    assert notify_card_maintenance.gc(led, SLACK, now=NOW + 3, limit=1)["spec_json_cleared"] == 1
     witness = led.db.execute("SELECT spec_json FROM notification_renders WHERE delivery_id=?",
                              (original["delivery_id"],)).fetchone()[0]
     assert "attachment_identity" in json.loads(witness)
@@ -90,7 +91,7 @@ def test_matching_body_coverage_witness_and_later_edit_allow_same_file_edit(
     witness = {"body_delivery_coverage": {"version": 1,
                "payload_hash": original["payload_hash"], "proofs": [proof]}}
     raw = canonical(witness).decode()
-    assert notify_scope._body_witness_proofs(raw, original) == {tuple(proof)}
+    assert notify_body_coverage._body_witness_proofs(raw, original) == {tuple(proof)}
     uploads, posts = len(world.client.upload_calls), len(world.client.thread_posts)
     with led.db:
         led.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?",
@@ -544,7 +545,7 @@ def test_collected_only_upload_identity_is_held_then_confirmed_recovers(led, upl
     remote = led.db.execute("SELECT remote_id FROM notification_render_parts "
                             "WHERE delivery_id=? AND part_id=?", (did, pid)).fetchone()[0]
     # plan binds scope/card/part/attachment/route/history and the single collected remote
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     assert plan["cmd"] == "ops.attachment_identity_confirm" and plan["expected_state"] == "held"
     assert plan["remote_id"] == remote and plan["attachment_id"] == attachment_id
@@ -592,7 +593,7 @@ def test_collected_only_upload_identity_is_held_then_confirmed_recovers(led, upl
 @pytest.mark.parametrize("fault", ["hash", "shape"])
 def test_confirmation_never_reseals_a_tampered_group_or_partially_changes_parts(led, uploaded, fault):
     world, _prior, latest, _held, _part, _attachment_id = _held_collected(led, uploaded)
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
 
     spec = json.loads(latest["spec_json"])
     group = spec["parts"]["manifest"][-1]
@@ -625,7 +626,7 @@ def test_confirmation_never_reseals_a_tampered_group_or_partially_changes_parts(
 
 def test_attestation_rejects_unsafe_and_changed_state(led, uploaded):
     world, prior, latest, held, part, attachment_id = _held_collected(led, uploaded)
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     # stale attestation: attachment name changed after the plan was read
     with led.db:
@@ -657,7 +658,7 @@ def test_attestation_rejects_unsafe_and_changed_state(led, uploaded):
 
 def test_source_change_after_plan_rejects_and_history_bound(led, uploaded):
     world, prior, latest, held, part, attachment_id = _held_collected(led, uploaded)
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     req = _confirm_req(plan, 0xEE)
     # the card's source material changes between plan and apply → stale_source
@@ -684,7 +685,7 @@ def test_source_change_after_plan_rejects_and_history_bound(led, uploaded):
 
 def test_second_command_same_target_dedups_conflicting_rejects(led, uploaded):
     world, prior, latest, held, part, attachment_id = _held_collected(led, uploaded)
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     first = apply_attachment_identity_confirm(led, _confirm_req(plan, 0xF1))
     assert first["outcome"] == "applied"
@@ -704,7 +705,7 @@ def test_confirmed_then_second_rename_recovers_without_new_upload(led, uploaded)
     did, pid = prior["delivery_id"], part["part_id"]
     remote = led.db.execute("SELECT remote_id FROM notification_render_parts "
                             "WHERE delivery_id=? AND part_id=?", (did, pid)).fetchone()[0]
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     assert apply_attachment_identity_confirm(led, _confirm_req(plan, 0xF4))["outcome"] == "applied"
     sealed = _latest_render(led)
@@ -735,7 +736,7 @@ def test_confirmed_then_second_rename_recovers_without_new_upload(led, uploaded)
 def test_approval_never_promotes_later_unapproved_collected_row(led, uploaded):
     world, prior, latest, held, part, attachment_id = _held_collected(led, uploaded)
     did, pid = prior["delivery_id"], part["part_id"]
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     assert apply_attachment_identity_confirm(led, _confirm_req(plan, 0xF5))["outcome"] == "applied"
     # A later unapproved collected row carrying the same identity tuple must not
@@ -759,9 +760,9 @@ def test_approval_never_promotes_later_unapproved_collected_row(led, uploaded):
             cols = ",".join(row)
             led.db.execute(f"INSERT INTO notification_render_parts({cols}) "
                            f"VALUES({','.join('?' * len(row))})", tuple(row.values()))
-    import notify_parts
+    import notify_attachment_identity
     card = led.db.execute("SELECT * FROM notification_cards WHERE card_id=?", (latest["card_id"],)).fetchone()
-    _body, _att, identities = notify_parts._same_thread_delivered_parts(led.db, card)
+    _body, _att, identities = notify_attachment_identity._same_thread_delivered_parts(led.db, card)
     later = next(proof for proof in next(iter(identities.values()))
                  if proof is not None and proof[0] == pid and proof[6] == prior["render_rev"] + 50)
     assert later[5] == "collected"
@@ -776,16 +777,14 @@ def test_scope_tail_cannot_smuggle_request_fields_into_confirmed_identities(led,
     approved one while history is read from the unverified top-level copy.
     """
     world, prior, latest, held, part, attachment_id = _held_collected(led, uploaded)
-    from notify_recovery import (attachment_identity_confirm_plan,
-                                 apply_attachment_identity_confirm,
-                                 _confirmed_history_rows, _confirmed_history_digest)
-    import notify_parts
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm, _confirmed_history_rows, _confirmed_history_digest
+    import notify_attachment_identity
     plan = attachment_identity_confirm_plan(led.db, latest["delivery_id"], held["part_id"])
     req = _confirm_req(plan, 0xF7)
     assert apply_attachment_identity_confirm(led, req)["outcome"] == "applied"
     card = led.db.execute("SELECT * FROM notification_cards WHERE card_id=?",
                           (latest["card_id"],)).fetchone()
-    assert notify_parts._confirmed_upload_identities(led.db, card)
+    assert notify_attachment_identity._confirmed_upload_identities(led.db, card)
     # A second delivered identity that no approval covers.
     new_did = "d0ffee00-0000-4000-8000-0000000000f7"
     new_rev = prior["render_rev"] + 50
@@ -824,12 +823,12 @@ def test_scope_tail_cannot_smuggle_request_fields_into_confirmed_identities(led,
         led.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                        (json.dumps(forged), req["command_id"]))
     # The whole receipt is refused: no confirmed identity survives the forgery.
-    assert notify_parts._confirmed_upload_identities(led.db, card) == set()
+    assert notify_attachment_identity._confirmed_upload_identities(led.db, card) == set()
     with led.db:
         led.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                        (saved, req["command_id"]))
-    assert notify_parts._confirmed_upload_identities(led.db, card)
-    _body, _att, identities = notify_parts._same_thread_delivered_parts(led.db, card)
+    assert notify_attachment_identity._confirmed_upload_identities(led.db, card)
+    _body, _att, identities = notify_attachment_identity._same_thread_delivered_parts(led.db, card)
     proofs = [proof for group in identities.values() for proof in group]
     later = [proof for proof in proofs
              if proof is not None and proof[0] == "attach:9999" and proof[6] == new_rev]
@@ -866,7 +865,7 @@ def test_two_attachments_sequential_approval_then_gc_continuity(led, tmp_path, m
         "SELECT part_id FROM notification_render_parts WHERE delivery_id=? "
         "AND kind='attachment_part' AND state='held'", (held_render["delivery_id"],))]
     assert len(held_parts) == 2
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     # first approval: second part still unattested → render stays held
     plan1 = attachment_identity_confirm_plan(led.db, held_render["delivery_id"], held_parts[0])
     receipt1 = apply_attachment_identity_confirm(led, _confirm_req(plan1, 0xA1))
@@ -886,7 +885,7 @@ def test_two_attachments_sequential_approval_then_gc_continuity(led, tmp_path, m
     assert set(states.values()) == {"delivered"}
     assert len(world.client.upload_calls) == uploads
     # GC clears sealed manifests; receipts still drive later recovery
-    assert notify_cards.gc(led, SLACK, now=NOW + 100, limit=10)["spec_json_cleared"] >= 1
+    assert notify_card_maintenance.gc(led, SLACK, now=NOW + 100, limit=10)["spec_json_cleared"] >= 1
     remotes = {r[0]: r[1] for r in led.db.execute(
         "SELECT part_id,remote_id FROM notification_render_parts WHERE delivery_id=? "
         "AND kind='attachment_part'", (held_render["delivery_id"],))}
@@ -945,7 +944,7 @@ def test_legacy_sealed_group_reselas_to_current_on_identity_confirm(led, uploade
                        "WHERE delivery_id=?", (json.dumps(spec), payload_hash(spec), did))
         led.db.execute("UPDATE notification_render_parts SET payload_sha256=? "
                        "WHERE delivery_id=? AND part_id='file_group'", (legacy, did))
-    from notify_recovery import attachment_identity_confirm_plan, apply_attachment_identity_confirm
+    from notify_attachment_confirm import attachment_identity_confirm_plan, apply_attachment_identity_confirm
     plan = attachment_identity_confirm_plan(led.db, did, held["part_id"])
     receipt = apply_attachment_identity_confirm(led, _confirm_req(plan, 0xBB))
     assert receipt["outcome"] == "applied"

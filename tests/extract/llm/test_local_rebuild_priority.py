@@ -11,7 +11,7 @@ import time
 import extract_llm as worker
 import extract_llm_engine
 import extract_llm_local_rebuild as local_rebuild
-import mcs_queries
+import extraction_predicates
 from extract_testkit import _hash, _message, _v2_artifact
 from test_anthropic_runtime import routed
 from test_local_rebuild_execution import _approved, _no_cloud_unit, _paid, _usage
@@ -86,7 +86,7 @@ def _has_current(ledger, mid):
     return ledger.db.execute(
         "SELECT 1 FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
         "WHERE a.kind=? AND a.message_id=? "
-        + mcs_queries.current_extract_pred()
+        + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=? LIMIT 1",
         (worker.KIND, mid, worker.EXTRACT_VERSION)).fetchone() is not None
 

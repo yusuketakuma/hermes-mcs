@@ -14,6 +14,9 @@ import anthropic_client
 import cloud_client
 import cloud_cli
 import cloud_policy as policy
+import cloud_profile_contract
+import cloud_usage_record
+import cloud_usage_tally
 from anthropic_client import AnthropicError
 from ledger import Ledger
 import openai_client as client
@@ -44,12 +47,12 @@ def test_cache_write_details_survive_success_accounting_and_log(tmp_path, monkey
         reserve = policy.usage_reserver(ledger, cfg, route="patient_context", project_id=1, unit_key="synthetic")
         result = provider.complete("synthetic" * 100, deadline=time.monotonic() + 10, max_tokens=100,
                                    reserve_fn=reserve,
-                                   after_result=lambda reservation, meta, **_answer: policy.record_result(ledger, reservation, meta))
+                                   after_result=lambda reservation, meta, **_answer: cloud_usage_record.record_result(ledger, reservation, meta))
         assert calls == [True] and result["usage"] == tokens
         row = ledger.db.execute("SELECT kind,created_at,model,meta FROM artifacts WHERE kind=?", (policy.KINDS[1],)).fetchone()
         stored = json.loads(row["meta"])
         assert stored["usage"] == tokens and cloud_cli._safe_log(row, stored)["usage"] == tokens
-        report = policy.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert not report["pricing_unverified"] and report["unresolved_requests"] == 0
         assert Decimal(report["monthly_cost_usd"]) == policy.usage_cost(tokens, model=client.MODEL)
         assert policy.usage_cost(tokens, model=client.MODEL) == policy.usage_cost(usage(), model=client.MODEL)
@@ -105,7 +108,7 @@ def test_success_answer_hash_is_bound_to_settled_result_without_text(tmp_path, m
         reserve = policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, unit_key='synthetic')
         result = instance.complete('synthetic prompt', deadline=time.monotonic() + 10, max_tokens=100,
                                    reserve_fn=reserve,
-                                   after_result=lambda reservation, meta, **_answer: policy.record_result(ledger, reservation, meta))
+                                   after_result=lambda reservation, meta, **_answer: cloud_usage_record.record_result(ledger, reservation, meta))
         assert result['text'] == answer
         row = ledger.artifacts('cloud_usage_result')[0]
         metadata = json.loads(row['meta'])
@@ -126,12 +129,12 @@ def test_prior_success_without_hash_keeps_accounting_and_has_no_proof(tmp_path, 
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         reservation = policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, unit_key='synthetic')(
             instance.body('synthetic prompt', 100, None), 2)
-        policy.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
+        cloud_usage_record.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
             'usage': usage(), 'http_class': 'http_200', 'error_kind': None})
         reservation_id = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         evidence = policy.reservation_evidence(ledger.db, reservation_id)
         assert 'answer_text_sha256_v1' not in evidence['result']
-        assert policy.usage_report(ledger)['pricing_unverified'] is False
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is False
 
 
 @pytest.mark.parametrize('bad', [None, True, 7, 'A' * 64, 'z' * 64, 'f' * 63])
@@ -142,7 +145,7 @@ def test_invalid_stored_answer_hash_blocks_receipt_pricing_and_new_reservations(
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         reservation = policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, unit_key='synthetic')(
             instance.body('synthetic prompt', 100, None), 2)
-        policy.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
+        cloud_usage_record.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
             'usage': usage(), 'http_class': 'http_200', 'error_kind': None})
         row = ledger.artifacts('cloud_usage_result')[0]
         metadata = json.loads(row['meta'])
@@ -153,7 +156,7 @@ def test_invalid_stored_answer_hash_blocks_receipt_pricing_and_new_reservations(
         reservation_id = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         with pytest.raises(ValueError, match='cloud_receipt_invalid'):
             policy.reservation_evidence(ledger.db, reservation_id)
-        report = policy.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert report['pricing_unverified'] is True and report['unresolved_requests'] == 1
         maximum = Decimal(reservation['max_cost_usd'])
         assert Decimal(report['monthly_cost_usd']) == Decimal(report['max_reserved_cost_usd']) == maximum
@@ -173,10 +176,10 @@ def test_result_writer_rejects_invalid_new_answer_hash(tmp_path, monkeypatch, ba
         reservation = policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, unit_key='synthetic')(
             instance.body('synthetic prompt', 100, None), 2)
         with pytest.raises(AnthropicError, match='pricing_unverified'):
-            policy.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
+            cloud_usage_record.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
                 'usage': usage(), 'http_class': 'http_200', 'error_kind': None, 'answer_text_sha256_v1': bad})
         assert not ledger.artifacts('cloud_usage_result')
-        assert Decimal(policy.usage_report(ledger)['max_reserved_cost_usd']) == Decimal(reservation['max_cost_usd'])
+        assert Decimal(cloud_usage_tally.usage_report(ledger)['max_reserved_cost_usd']) == Decimal(reservation['max_cost_usd'])
 
 
 def test_discarded_success_hash_never_becomes_reservation_evidence(tmp_path, monkeypatch):
@@ -186,16 +189,16 @@ def test_discarded_success_hash_never_becomes_reservation_evidence(tmp_path, mon
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         reservation = policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, unit_key='synthetic')(
             instance.body('synthetic prompt', 100, None), 2)
-        policy.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
+        cloud_usage_record.record_result(ledger, reservation, {'model': client.MODEL, 'request_fp': reservation['request_fp'],
             'usage': usage(), 'http_class': 'http_200', 'error_kind': None,
             'answer_text_sha256_v1': hashlib.sha256(b'synthetic').hexdigest()})
         with ledger.db:
             ledger.db.execute('BEGIN')
-            policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+            cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
         reservation_id = ledger.artifacts('cloud_usage_reserve')[0]['artifact_id']
         with pytest.raises(ValueError, match='cloud_receipt_invalid'):
             policy.reservation_evidence(ledger.db, reservation_id)
-        assert policy.usage_report(ledger)['pricing_unverified'] is False
+        assert cloud_usage_tally.usage_report(ledger)['pricing_unverified'] is False
 
 
 def test_reasoning_only_length_has_hash_for_returned_empty_text():
@@ -225,7 +228,7 @@ def test_non_utf8_encodable_answer_is_charged_without_proof():
 def test_sol_selection_binds_reservation_result_and_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, 'pricing_valid', lambda *args, **kwargs: True)
     cfg = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1]}}
-    selection, errors = policy.resolve_profile(cfg, route='patient_context', purpose='patient_context')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors
     instance = client.OpenAIClient('synthetic', model=selection['model'], effort=selection['effort'])
     body = instance.body('synthetic prompt', selection['max_tokens'], None)
@@ -242,12 +245,12 @@ def test_sol_selection_binds_reservation_result_and_budget(tmp_path, monkeypatch
         assert reservation['price_version'] == client.SOL_PRICE_VERSION
         result = {'model': client.SOL_MODEL, 'request_fp': reservation['request_fp'],
                   'usage': usage(), 'http_class': 'http_200', 'error_kind': None}
-        policy.record_result(ledger, reservation, result)
+        cloud_usage_record.record_result(ledger, reservation, result)
         settled = json.loads(ledger.artifacts('cloud_usage_result')[0]['meta'])
         assert (settled['model'], settled['effort'], settled['profile']) == (
             client.SOL_MODEL, 'medium', 'sol-medium')
         assert Decimal(settled['cost_usd']) == policy.usage_cost(usage(), model=client.SOL_MODEL)
-        assert Decimal(policy.usage_report(ledger)['providers']['openai']['cost_usd']) == policy.usage_cost(usage(), model=client.SOL_MODEL)
+        assert Decimal(cloud_usage_tally.usage_report(ledger)['providers']['openai']['cost_usd']) == policy.usage_cost(usage(), model=client.SOL_MODEL)
 
 
 def test_openai_models_share_provider_budget_and_keep_price_versions(tmp_path, monkeypatch):
@@ -258,13 +261,13 @@ def test_openai_models_share_provider_budget_and_keep_price_versions(tmp_path, m
     with closing(Ledger(str(tmp_path / 'synthetic.db'))) as ledger:
         costs = []
         for purpose in ('patient_context', 'quality_repair'):
-            selection, errors = policy.resolve_profile(cfg, route='patient_context', purpose=purpose)
+            selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose=purpose)
             assert not errors
             instance = client.OpenAIClient('synthetic', model=selection['model'], effort=selection['effort'])
             body = instance.body('synthetic ' + purpose, selection['max_tokens'], None)
             reservation = policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1,
                                                 unit_key=purpose, selection=selection)(body, 2)
-            policy.record_result(ledger, reservation, {
+            cloud_usage_record.record_result(ledger, reservation, {
                 'model': selection['model'], 'request_fp': reservation['request_fp'],
                 'usage': usage(), 'http_class': 'http_200', 'error_kind': None})
             costs.append(policy.usage_cost(usage(), model=selection['model'],
@@ -276,7 +279,7 @@ def test_openai_models_share_provider_budget_and_keep_price_versions(tmp_path, m
             meta = json.loads(row['meta'])
             assert meta['route'] == 'patient_context'
             assert meta['price_version'] == client.CURRENT_PRICE_VERSIONS[row['model']]
-        report = policy.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert not report['pricing_unverified']
         assert Decimal(report['providers']['openai']['cost_usd']) == sum(costs)
         assert Decimal(report['monthly_cost_usd']) == sum(costs)
@@ -286,7 +289,7 @@ def test_sol_selection_zero_budget_blocks_before_reservation(tmp_path, monkeypat
     monkeypatch.setattr(policy, 'pricing_valid', lambda *args, **kwargs: True)
     cfg = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1],
                          'daily_cost_limit_usd': 0}}
-    selection, errors = policy.resolve_profile(cfg, route='patient_context', purpose='patient_context')
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors
     body = client.OpenAIClient('synthetic', model=selection['model'], effort=selection['effort']).body(
         'synthetic prompt', selection['max_tokens'], None)
@@ -330,8 +333,8 @@ def test_12h_cache_write_keeps_attempt_reserved_and_not_retried(tmp_path, monkey
         with pytest.raises(AnthropicError, match="pricing_unverified"):
             provider.complete("synthetic" * 100, deadline=time.monotonic() + 10, max_tokens=100,
                               reserve_fn=reserve,
-                              after_result=lambda reservation, meta, **_answer: policy.record_result(ledger, reservation, meta))
-        report = policy.usage_report(ledger)
+                              after_result=lambda reservation, meta, **_answer: cloud_usage_record.record_result(ledger, reservation, meta))
+        report = cloud_usage_tally.usage_report(ledger)
         assert calls == [True] and report["unresolved_requests"] == 1
         assert Decimal(report["max_reserved_cost_usd"]) > 0
 
@@ -409,8 +412,8 @@ def test_proven_unsent_timeout_releases_only_that_synthetic_reservation(tmp_path
         with pytest.raises(AnthropicError, match="budget_exceeded"):
             provider.complete("synthetic", deadline=time.monotonic() + 10, max_tokens=100,
                               reserve_fn=reserve,
-                              after_result=lambda reservation, meta, **_answer: policy.record_result(ledger, reservation, meta))
-        report = policy.usage_report(ledger)
+                              after_result=lambda reservation, meta, **_answer: cloud_usage_record.record_result(ledger, reservation, meta))
+        report = cloud_usage_tally.usage_report(ledger)
         assert len(calls) == 1 and report["unresolved_requests"] == 0
         assert Decimal(report["monthly_cost_usd"]) == 0
 
@@ -430,8 +433,8 @@ def test_duplicate_success_json_keeps_the_paid_attempt_reserved(tmp_path, monkey
         with pytest.raises(AnthropicError, match="pricing_unverified"):
             provider.complete("synthetic", deadline=time.monotonic() + 10, max_tokens=100,
                               reserve_fn=reserve,
-                              after_result=lambda reservation, meta, **_answer: policy.record_result(ledger, reservation, meta))
-        report = policy.usage_report(ledger)
+                              after_result=lambda reservation, meta, **_answer: cloud_usage_record.record_result(ledger, reservation, meta))
+        report = cloud_usage_tally.usage_report(ledger)
         assert len(calls) == 1 and report["unresolved_requests"] == 1
         assert Decimal(report["max_reserved_cost_usd"]) > 0
         with pytest.raises(AnthropicError):
@@ -627,9 +630,9 @@ def test_quota_marker_writer_rejects_inconsistent_evidence(tmp_path, monkeypatch
         if change == "usage_missing":
             del result["usage"]
         with pytest.raises(AnthropicError, match="pricing_unverified"):
-            policy.record_result(ledger, reservation, result)
+            cloud_usage_record.record_result(ledger, reservation, result)
         assert not ledger.artifacts("cloud_usage_result")
-        assert policy.usage_report(ledger)["unresolved_requests"] == 1
+        assert cloud_usage_tally.usage_report(ledger)["unresolved_requests"] == 1
 
 
 def test_transport_pins_endpoint_and_bearer_auth(monkeypatch):
@@ -667,8 +670,8 @@ def test_mixed_provider_budgets_keep_legacy_reserves_and_original_receipts(tmp_p
         reserve_id = ledger.db.execute("SELECT max(artifact_id) FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()[0]
         meta = {"model": client.MODEL, "request_fp": reserve["request_fp"], "usage": usage(),
                 "http_class": "http_200", "error_kind": None}
-        policy.record_result(ledger, reserve, meta)
-        report = policy.usage_report(ledger)
+        cloud_usage_record.record_result(ledger, reserve, meta)
+        report = cloud_usage_tally.usage_report(ledger)
         assert not report["pricing_unverified"] and report["unresolved_requests"] == 0
         assert Decimal(report["monthly_cost_usd"]) == policy.usage_cost(usage(), model=client.MODEL)
         assert policy.reservation_evidence(ledger.db, reserve_id)["reservation"]["model"] == client.MODEL
@@ -679,9 +682,9 @@ def test_mixed_provider_budgets_keep_legacy_reserves_and_original_receipts(tmp_p
         policy.usage_reserver(ledger, legacy, route="patient_context", project_id=1, unit_key="legacy")(
             {"model": policy.MODEL, "max_tokens": 100, "system": "synthetic system",
              "messages": [{"role": "user", "content": "another synthetic prompt"}]}, 2)
-        tally = policy._tally(ledger)
+        tally = cloud_usage_tally._tally(ledger)
         assert tally.provider_totals["anthropic"] > 0 and tally.provider_totals["openai"] > 0
-        assert policy.usage_report(ledger)["unresolved_requests"] == 1
+        assert cloud_usage_tally.usage_report(ledger)["unresolved_requests"] == 1
         blocked = {"cloud_llm": {**legacy["cloud_llm"], "daily_cost_limit_usd": 0}}
         assert policy.budget_block_reason(ledger, blocked) == "daily_cost_cap"
 

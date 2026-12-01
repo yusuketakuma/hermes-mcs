@@ -4,6 +4,7 @@ import copy
 import attachment_feedback
 from adapters.common import envelopes
 import notify_actions
+import notify_action_views
 import notify_scope
 from notify_testkit import CFG, NOW, _click, _delivered_card, led, pinned_clock
 
@@ -21,11 +22,11 @@ def _open(ledger, monkeypatch):
         report_refs.append(ref)
         return {'head': [], 'items': [], 'page': 0, 'pages': 1}
 
-    monkeypatch.setattr(notify_actions, 'meds_view', view)
-    monkeypatch.setattr(notify_actions, 'drug_search_available', lambda *a: False)
+    monkeypatch.setattr(notify_action_views, 'meds_view', view)
+    monkeypatch.setattr(notify_action_views, 'drug_search_available', lambda *a: False)
     base = {'actor': 'discord:1001', 'origin': {'thread_id': card['thread_id']}}
     with ledger.db:
-        result = notify_actions._act_view(ledger.db, base, card, 'meds', {}, NOW, CFG,
+        result = notify_action_views._act_view(ledger.db, base, card, 'meds', {}, NOW, CFG,
                                           {'message_id': 100})
     button, = result['navigation']
     return spec, ref, button, result['token_ctx'][button['token']]

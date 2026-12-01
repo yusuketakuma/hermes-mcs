@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import cloud_backlog
+import cloud_backlog_codes
 import cloud_policy
 import extract_llm
 import extract_llm_call_context
@@ -298,7 +299,7 @@ def test_lane3_takes_over_cloud_patients_after_child_absence_grace(lanes):
     lanes.clock.mono += resident.CHILD_ABSENT_GRACE_S - 10
     assert not lanes.lane().get('done') and not lanes.calls
     # The lane also keeps its one-minute pause after a pass that found only cloud patients.
-    lanes.clock.mono += 10 + cloud_backlog._context_retry_delay({'reason': 'patient_context_other_role'})
+    lanes.clock.mono += 10 + cloud_backlog_codes._context_retry_delay({'reason': 'patient_context_other_role'})
     refusals = []
 
     def lane():
@@ -422,7 +423,7 @@ def test_lane_reaches_its_patient_behind_many_cloud_patients(lanes):
     started = lanes.clock.mono
     outcomes = _until(lanes.lane, lambda: document(lanes.ledger, pid=71), limit=40)
     assert document(lanes.ledger, pid=71) is not None, outcomes
-    assert lanes.clock.mono - started < cloud_backlog._context_retry_delay(
+    assert lanes.clock.mono - started < cloud_backlog_codes._context_retry_delay(
         {'reason': 'patient_context_other_role'}), outcomes
     assert not lanes.posts and IN_SCOPE not in _bodies(lanes.calls)
 
@@ -454,7 +455,7 @@ def test_lane_paces_its_passes_like_the_children(lanes, monkeypatch, reason, chi
     pauses a minute too: nothing startable rarely changes within seconds. A
     takeover pass that found only patients waiting for a child waits like a busy selection
     (its unit holds back only its patient, which the selection passes over)."""
-    assert cloud_backlog._context_retry_delay({'reason': reason}) == child
+    assert cloud_backlog_codes._context_retry_delay({'reason': reason}) == child
     entered = []
 
     def run_due(*args, **kwargs):
@@ -857,7 +858,7 @@ def test_takeover_serves_a_fresh_patient_behind_stuck_ones(lanes, monkeypatch, s
     """Reproduction: a unit waiting for a child paused the whole lane for a minute, so fresh
     local work waited behind every stuck patient (1 stuck: 437 s, 4: 3223 s, 10: over 6000 s).
     The wait now holds back only its patient; the stuck ones are never redone locally or sent."""
-    assert refresh.CHILD_WAIT_S == cloud_backlog._context_retry_delay({'reason': refresh.CHILD_WAIT_REASON})
+    assert refresh.CHILD_WAIT_S == cloud_backlog_codes._context_retry_delay({'reason': refresh.CHILD_WAIT_REASON})
     fresh, sent = _stuck_patients(lanes, monkeypatch, stuck)
     sent_before, reserved = len(sent), len(lanes.ledger.artifacts('cloud_usage_reserve'))
     seconds, outcomes = _takeover_lane_seconds(lanes, lambda: document(lanes.ledger, pid=fresh))
@@ -906,7 +907,7 @@ def _write_transactions_per_minute(lanes, seconds=600):
 def test_a_lane_whose_patients_all_wait_for_a_child_pauses_briefly(lanes, monkeypatch):
     """Reproduction: with only stuck patients the lane walked every one of them each pass, two
     bookmark writes each, at the idle floor: 339 write transactions a minute for 10, now about 95."""
-    assert resident._CHILD_WAIT_PAUSE_S == cloud_backlog._context_retry_delay(
+    assert resident._CHILD_WAIT_PAUSE_S == cloud_backlog_codes._context_retry_delay(
         {'reason': 'patient_context_selection_busy'})
     fresh, _ = _stuck_patients(lanes, monkeypatch, 10)
     _takeover_lane_seconds(lanes, lambda: document(lanes.ledger, pid=fresh))

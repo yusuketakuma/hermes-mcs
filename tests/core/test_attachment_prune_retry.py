@@ -13,7 +13,7 @@ import health_report
 import ocr_health
 import health_alert_text
 import maintenance
-import notify_flush
+import notify_event_format
 from ingest_testkit import _ledger, _message
 
 
@@ -53,7 +53,7 @@ def test_failed_unlink_keeps_retry_path_without_a_sendable_payload(
     row = db.db.execute("SELECT state,local_path FROM attachments").fetchone()
     assert tuple(row) == ("withdrawn" if state == "withdrawn" else "pruned", str(path))
     assert path.exists()                   # raw is retained when an alias failed
-    assert notify_flush._collect_files(notify_flush._attachments_map(db, [1]), [1]) == []
+    assert notify_event_format._collect_files(notify_event_format._attachments_map(db, [1]), [1]) == []
     monkeypatch.setattr(maintenance.os, "unlink", unlink)
     assert maintenance.prune_attachments(str(tmp_path / "ledger.db")) == 1
     assert not path.exists() and not alias.exists()
@@ -404,7 +404,7 @@ def test_crash_after_unlink_is_resumable_and_does_not_count_missing_payload(tmp_
     assert tuple(db.db.execute("SELECT state,local_path FROM attachments").fetchone()) == (
         "pruned", str(path))
     assert not path.exists()
-    assert notify_flush._collect_files(notify_flush._attachments_map(db, [1]), [1]) == []
+    assert notify_event_format._collect_files(notify_event_format._attachments_map(db, [1]), [1]) == []
     monkeypatch.setattr(maintenance.os, "unlink", unlink)
     assert maintenance.prune_attachments(str(tmp_path / "ledger.db")) == 0
     assert db.db.execute("SELECT local_path FROM attachments").fetchone()[0] is None

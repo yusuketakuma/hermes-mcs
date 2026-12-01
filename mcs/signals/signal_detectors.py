@@ -9,15 +9,14 @@ from datetime import datetime
 import clinical_scope
 
 
-from mcs_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, DAY_S,
-                         FACT_KINDS_SQL, ITEM_CONFIRMED_SQL, JST,
-                         JSON_OBJECT_SQL, MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL,
-                         TRANSITION_EVENTS_SQL, current_fact_pred,
-                         iter_period_ends, json_or_null,
-                         med_capability_evidence,
-                         med_is_patient_current, med_period_artifacts,
-                         item_unverified, transition_cooccurrences)
-from clinical_values import MED_FORMS, patient_item_scope
+from mcs_queries import DAY_S, JST
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
+from medication_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL,
+                                MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL, TRANSITION_EVENTS_SQL,
+                                iter_period_ends, med_capability_evidence, med_is_patient_current,
+                                med_period_artifacts, item_unverified, transition_cooccurrences)
+from clinical_medication_text import MED_FORMS
+from clinical_values import patient_item_scope
 
 from self_identity import self_sets
 from signal_evidence_queries import (

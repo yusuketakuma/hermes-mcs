@@ -5,11 +5,9 @@ import sqlite3
 import pytest
 
 from inference_version import VERSION_KEY, read_version, valid_meta_pred
-from mcs_queries import (
-    FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
-    current_projection_id, current_v4_id, extraction_kind_map,
-    source_extract_pred,
-)
+from mcs_queries import extraction_kind_map
+from extraction_predicates import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred, current_projection_id,
+                                   current_v4_id, source_extract_pred)
 from test_inference_version import CASES, _decode
 from read_model import _fact_relations, _message_records
 from semantic_projection import PROJECTION_VERSION

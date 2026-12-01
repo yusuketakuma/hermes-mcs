@@ -9,6 +9,7 @@ import inference_version as inference
 from extract_testkit import _message, _hash
 from common_testkit import ledger_fixture
 import rollup
+import rollup_scan
 
 
 JST = timezone(timedelta(hours=9))
@@ -63,12 +64,12 @@ def test_period_boundary_rebuilds_without_a_new_message(db, monkeypatch):
     assert "med_period_candidate" not in rollup.build_rollup(db.db, 1)
 
     current[0] = datetime(2026, 9, 21, 0, tzinfo=JST).timestamp()
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     rollup.rebuild(db, 1)
     assert rollup.build_rollup(db.db, 1)["med_period_candidate"] == period
 
     current[0] = datetime(2026, 9, 23, 0, tzinfo=JST).timestamp()
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     rollup.rebuild(db, 1)
     assert "med_period_candidate" not in rollup.build_rollup(db.db, 1)
 
@@ -170,7 +171,7 @@ def test_pre9_rollup_keys_read_as_current_names_until_rebuilt(db, monkeypatch):
     assert read["med_period_candidate"] == period
     assert read["unrefreshed_message_ids"] == []
     assert "current_med_period" not in read and "possibly_deleted" not in read
-    assert rollup.dirty_projects(db) == [1]
+    assert rollup_scan.dirty_projects(db) == [1]
     new_id = rollup.rebuild(db, 1)
     rows = {row["artifact_id"]: row for row in _rollup_rows(db)}
     assert new_id != aid and set(rows) == {aid, new_id}

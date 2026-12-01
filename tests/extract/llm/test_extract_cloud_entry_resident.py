@@ -9,6 +9,7 @@ import pytest
 import anthropic_client
 import cloud_backlog
 import cloud_policy
+import cloud_usage_record
 import extract_llm as worker
 from extract_testkit import _message
 from test_anthropic_runtime import old, routed, real_usage_reserver, real_record_result
@@ -29,7 +30,7 @@ def test_resident_next_pass_reaches_input_recovery(routed, monkeypatch, prior, b
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
         cloud_policy.capture_history_tx(ledger.db, 'synthetic-entry-recovery', time.time())
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
     monkeypatch.setattr(cloud_backlog, 'request_slot', lambda *a: nullcontext(True))
@@ -91,7 +92,7 @@ def test_send_cap_does_not_reset_partial_cloud_chunks(routed, monkeypatch):
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
         cloud_policy.capture_history_tx(ledger.db, 'synthetic-entry-recovery', time.time())
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     with legacy_cloud_routes():
         unrelated_reservation(ledger, cfg, 'reextract')
@@ -120,7 +121,7 @@ def test_owned_unit_defers_when_history_unverifiable(routed, monkeypatch):
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
         # Deliberately no capture_history_tx: the scope snapshot cannot be taken.
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     with legacy_cloud_routes():
         unrelated_reservation(ledger, cfg, 'reextract')
@@ -147,7 +148,7 @@ def test_owned_unit_defers_when_history_snapshot_changes(routed, monkeypatch):
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
         cloud_policy.capture_history_tx(ledger.db, 'synthetic-entry-recovery', time.time())
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
     monkeypatch.setattr(cloud_backlog, 'request_slot', lambda *a: nullcontext(True))
@@ -193,7 +194,7 @@ def test_owned_unit_holds_on_unverifiable_reservation_meta(routed, monkeypatch, 
             ledger.artifact_add_tx('cloud_usage_reserve', '{}', project_id=1, message_id=1,
                                    model='synthetic', meta=meta)
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
     monkeypatch.setattr(cloud_backlog, 'request_slot', lambda *a: nullcontext(True))
@@ -227,7 +228,7 @@ def test_unverifiable_owned_head_holds_and_tail_goes_local(routed, monkeypatch):
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
         # Deliberately no capture_history_tx: the scope snapshot cannot be taken.
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     with legacy_cloud_routes():
         unrelated_reservation(ledger, cfg, 'reextract')
@@ -262,7 +263,7 @@ def test_owned_claim_unverifiable_keeps_head_and_tail_proceeds(routed, monkeypat
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
         cloud_policy.capture_history_tx(ledger.db, 'synthetic-entry-currentness', time.time())
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
     monkeypatch.setattr(cloud_backlog, 'request_slot', lambda *a: nullcontext(True))
@@ -309,7 +310,7 @@ def test_profile_unknown_owned_head_holds_and_tail_goes_local(routed, monkeypatc
         # only fails later, at profile resolution.
         cloud_policy.capture_history_tx(ledger.db, 'synthetic-entry-profile', time.time())
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     with legacy_cloud_routes():
         unrelated_reservation(ledger, cfg, 'reextract')
@@ -347,7 +348,7 @@ def test_owned_unit_scope_proven_on_resolved_settings(routed, monkeypatch, varia
         ledger.db.execute('UPDATE messages SET first_seen=?', (time.time() - 601,))
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
-    monkeypatch.setattr(cloud_policy, 'record_result', real_record_result)
+    monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     with legacy_cloud_routes():
         unrelated_reservation(ledger, cfg, 'reextract')

@@ -9,6 +9,7 @@ import health_report
 import health_watch
 import health_alert_text
 import notify_scope
+import notify_delivery_health
 from ingest_testkit import _ledger
 from notify_testkit import led as led
 
@@ -95,10 +96,10 @@ def test_retired_revoked_and_cancelled_are_separate_from_undisclosed_unavailable
     _render(stored, [('body_part', 'unknown', None)], render_state='cancelled')
     stored.commit()
     before = stored.total_changes
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == report['cards'] == 1 and report['oldest_age_s'] == 60
     assert report['by_state']['not_sent'] == 1 and stored.total_changes == before
-    assert notify_scope.incomplete_parts_health(stored, NOW)['total'] == 2
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW)['total'] == 2
 
 
 @pytest.mark.parametrize('kind', ['body_part', 'attachment_part', 'thread'])
@@ -107,7 +108,7 @@ def test_card_only_refresh_cannot_hide_an_old_unfinished_part(stored, kind, stat
     card, delivery = _render(stored, [(kind, state, 'synthetic_failure')])
     _render(stored, [('card', 'delivered', None)], card=card, revision=2)
     before = stored.total_changes
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == report['cards'] == 1
     assert report['by_state'][state] == 1 and report['oldest_age_s'] == 60
     assert stored.total_changes == before
@@ -153,7 +154,7 @@ def test_later_delivery_resolves_only_the_same_part(stored, kind, difference, re
     elif difference == 'remote':
         stored.execute("UPDATE notification_render_parts SET remote_id='' WHERE delivery_id=?", (new,))
     before = stored.total_changes
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == report['cards'] == int(not resolved)
     assert stored.total_changes == before
     assert stored.execute('SELECT state FROM notification_render_parts WHERE delivery_id=?', (old,)).fetchone()[0] == 'unknown'
@@ -194,22 +195,22 @@ def _split_repair(db, *, new_group='m:100', changed=False):
 
 
 def test_split_group_proof_survives_gc_without_body_or_replay(led):
-    import notify_cards
+    import notify_card_maintenance
     import notify_spool
 
     old, new = _split_repair(led.db)
     before = led.db.total_changes
-    assert notify_scope.incomplete_parts_health(led.db, NOW, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW, SLACK)['total'] == 0
     assert led.db.total_changes == before
-    notify_cards.gc(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
     raw = notify_scope.render_row(led.db, new)['spec_json']
     assert set(json.loads(raw)) == {'body_delivery_coverage'}
     assert 'SYNTHETIC_PRIVATE_BODY' not in raw and 'thread_body_parts' not in raw
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
-    notify_cards.gc(led, SLACK, now=NOW + 3)
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 3)
     assert notify_scope.render_row(led.db, new)['spec_json'] == raw
     assert notify_spool.recover(led, SLACK, {})['republished'] == 0
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 4, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 4, SLACK)['total'] == 0
     assert {row[0] for row in led.db.execute(
         'SELECT state FROM notification_render_parts WHERE delivery_id=?', (old,))} == {'not_sent'}
 
@@ -238,18 +239,18 @@ def test_split_proof_requires_complete_matching_group(stored, difference):
         stored.execute("UPDATE notification_render_parts SET bytes=bytes+1 WHERE delivery_id=? AND part_id='body:0001'", (old,))
     elif difference == 'old_unknown':
         stored.execute("UPDATE notification_render_parts SET state='unknown' WHERE delivery_id=?", (old,))
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['by_state']['unknown' if difference == 'old_unknown' else 'not_sent'] >= 2
 
 
 @pytest.mark.parametrize('difference', ['old_hash', 'new_remote', 'new_unknown', 'new_scope',
                                        'payload_hash', 'version', 'extra_content'])
 def test_compact_split_proof_revalidates_saved_evidence(led, difference):
-    import notify_cards
+    import notify_card_maintenance
 
     old, new = _split_repair(led.db)
-    notify_cards.gc(led, SLACK, now=NOW + 1)
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
     if difference == 'old_hash':
         led.db.execute("UPDATE notification_render_parts SET payload_sha256=? WHERE delivery_id=? AND part_id='body:0001'", ('a' * 64, old))
     elif difference == 'new_remote':
@@ -265,28 +266,28 @@ def test_compact_split_proof_revalidates_saved_evidence(led, difference):
         else:
             witness['body_delivery_coverage'][difference] = 2 if difference == 'version' else 'a' * 64
         led.db.execute('UPDATE notification_renders SET spec_json=? WHERE delivery_id=?', (json.dumps(witness), new))
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 3, SLACK)['by_state']['not_sent'] == 2
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 3, SLACK)['by_state']['not_sent'] == 2
     if difference == 'extra_content':
-        notify_cards.gc(led, SLACK, now=NOW + 4)
+        notify_card_maintenance.gc(led, SLACK, now=NOW + 4)
         assert notify_scope.render_row(led.db, new)['spec_json'] is None
 
 
 @pytest.mark.parametrize('difference', ['old_blob', 'new_blob', 'old_large_ordinal', 'new_large_ordinal'])
 def test_malformed_body_names_do_not_stop_health_or_gc(led, difference):
-    import notify_cards
+    import notify_card_maintenance
 
     old, new = _split_repair(led.db)
     delivery = old if difference.startswith('old_') else new
     name = sqlite3.Binary(b'synthetic-nontext-name') if difference.endswith('_blob') else 'm:100#' + '9' * 5000
     led.db.execute("UPDATE notification_render_parts SET name=? WHERE delivery_id=? AND part_id='body:0001'",
                    (name, delivery))
-    assert notify_scope.incomplete_parts_health(led.db, NOW, SLACK)['by_state']['not_sent'] == 2
-    notify_cards.gc(led, SLACK, now=NOW + 1)
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW, SLACK)['by_state']['not_sent'] == 2
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
 
 
 def test_compact_split_proof_cannot_move_to_another_matching_scope(led):
-    import notify_cards
+    import notify_card_maintenance
     from mcs_util import canonical, payload_hash
 
     old, new = _split_repair(led.db)
@@ -309,11 +310,11 @@ def test_compact_split_proof_cannot_move_to_another_matching_scope(led):
         other_chunks.append(original[offset:offset + row['bytes']].decode('utf-8'))
         offset += row['bytes']
     _seal_body_plan(led.db, other, other_chunks, retain=False)
-    notify_cards.gc(led, SLACK, now=NOW + 1)
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
     assert 'body_delivery_coverage' in json.loads(notify_scope.render_row(led.db, new)['spec_json'])
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
     led.db.execute("UPDATE notification_renders SET channel_id='SYNTHETIC_OTHER' WHERE delivery_id=?", (new,))
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 3, SLACK)['by_state']['not_sent'] == 4
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 3, SLACK)['by_state']['not_sent'] == 4
 
 
 @pytest.mark.parametrize('side', ['old', 'new'])
@@ -324,28 +325,28 @@ def test_compact_split_proof_cannot_move_to_another_matching_scope(led):
     ('render_rev', 'synthetic-nonnumeric-revision'),
 ])
 def test_invalid_render_metadata_remains_unproven_without_stopping_health_or_gc(led, side, field, value):
-    import notify_cards
+    import notify_card_maintenance
 
     old, new = _split_repair(led.db)
     delivery = old if side == 'old' else new
     # Column names are the fixed parameter cases above, never external input.
     led.db.execute(f'UPDATE notification_renders SET {field}=? WHERE delivery_id=?', (value, delivery))
-    assert notify_scope.incomplete_parts_health(led.db, NOW, SLACK)['by_state']['not_sent'] == 2
-    notify_cards.gc(led, SLACK, now=NOW + 1)
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW, SLACK)['by_state']['not_sent'] == 2
+    notify_card_maintenance.gc(led, SLACK, now=NOW + 1)
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['by_state']['not_sent'] == 2
 
 
 @pytest.mark.parametrize('later_hash', [None, 'b' * 64])
 def test_uncaptioned_unavailable_is_incomplete_until_its_later_receipt(stored, later_hash):
     card, old = _render(stored, [('attachment_part', 'not_sent', 'attachment_unavailable')])
     stored.execute('UPDATE notification_render_parts SET payload_sha256=NULL WHERE delivery_id=?', (old,))
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 1
     _, new = _render(stored, [('attachment_part', 'pending', None)], card=card, revision=2)
     stored.execute('UPDATE notification_render_parts SET payload_sha256=? WHERE delivery_id=?', (later_hash, new))
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['by_state']['not_sent'] == 1
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['by_state']['not_sent'] == 1
     stored.execute("UPDATE notification_render_parts SET state='delivered',remote_id='SYNTHETIC_CAPTION' "
                    'WHERE delivery_id=?', (new,))
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
 
 
 @pytest.mark.parametrize('kind', ['body_part', 'attachment_part', 'thread'])
@@ -353,10 +354,10 @@ def test_one_matching_delivery_resolves_older_claims_without_settling_them(store
     card, _ = _render(stored, [(kind, 'unknown', None)])
     _render(stored, [(kind, 'not_sent', 'synthetic_failure')], card=card, revision=2)
     _render(stored, [(kind, 'held', None)], card=card, revision=3)
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 3
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 3
     _render(stored, [(kind, 'delivered', None)], card=card, revision=4)
     before = stored.total_changes
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
     assert stored.total_changes == before
     assert [row[0] for row in stored.execute(
         'SELECT p.state FROM notification_render_parts p JOIN notification_renders r USING(delivery_id) '
@@ -369,7 +370,7 @@ def test_other_delivery_scope_cannot_resolve_an_old_part(stored, field):
     _, new = _render(stored, [('body_part', 'delivered', None)], card=card, revision=2)
     stored.execute(f'UPDATE notification_renders SET {field}=? WHERE delivery_id=?',
                    ('discord' if field == 'transport' else 'SYNTHETIC_OTHER', new))
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 1
 
 
 @pytest.mark.parametrize('transport', ['discord', 'slack', 'lineworks'])
@@ -381,7 +382,7 @@ def test_matching_malformed_scope_cannot_resolve_an_old_part(stored, transport, 
     _render(stored, [('body_part', 'delivered', None)], transport=transport, card=card, revision=2)
     stored.execute(f'UPDATE notification_renders SET {field}=? WHERE card_id=?', (invalid, card))
     before = stored.total_changes
-    report = notify_scope.incomplete_parts_health(stored, NOW)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW)
     assert report['total'] == report['cards'] == 1
     assert report['by_state']['unknown'] == 1 and stored.total_changes == before
     assert set(report) == {'total', 'cards', 'by_state', 'by_plan',
@@ -403,7 +404,7 @@ def test_complete_scope_with_unused_null_column_resolves_only_the_matching_part(
     unused = 'team_id' if transport == 'discord' else 'guild_id'
     assert stored.execute(f'SELECT {unused} FROM notification_renders WHERE delivery_id=?', (old,)).fetchone()[0] is None
     before = stored.total_changes
-    assert notify_scope.incomplete_parts_health(stored, NOW)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW)['total'] == 0
     assert stored.total_changes == before
     assert stored.execute('SELECT state FROM notification_render_parts WHERE delivery_id=?', (old,)).fetchone()[0] == 'held'
 
@@ -411,7 +412,7 @@ def test_complete_scope_with_unused_null_column_resolves_only_the_matching_part(
 def test_unrecognized_transport_cannot_supply_later_scope_proof(stored):
     card, _ = _render(stored, [('body_part', 'unknown', None)], transport='synthetic-unknown')
     _render(stored, [('body_part', 'delivered', None)], transport='synthetic-unknown', card=card, revision=2)
-    assert notify_scope.incomplete_parts_health(stored, NOW)['total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW)['total'] == 1
 
 
 def test_earlier_or_unconfirmed_delivery_and_text_acceptance_are_not_later_part_proof(stored):
@@ -423,7 +424,7 @@ def test_earlier_or_unconfirmed_delivery_and_text_acceptance_are_not_later_part_
     stored.execute("INSERT INTO notify_outbox(kind,project_id,payload,state,route,created_at,updated_at) "
                    "VALUES('attachment_followup',1,?,'accepted','text',?,?)",
                    (json.dumps({'attachment_id': 1, 'message_id': 100}), NOW, NOW))
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 2
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 2
 
 
 @pytest.mark.parametrize(('manifest', 'expected'), [
@@ -441,14 +442,14 @@ def test_hashless_held_attachment_requires_its_sealed_unavailable_identity(store
     stored.execute('UPDATE notification_render_parts SET payload_sha256=NULL')
     stored.execute('UPDATE notification_renders SET spec_json=? WHERE delivery_id=?',
                    (json.dumps(manifest) if manifest is not None else '{bad', old))
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == expected
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == expected
     assert stored.execute('SELECT remote_id FROM notification_render_parts WHERE delivery_id=?', (new,)).fetchone()[0]
 
 
 @pytest.mark.parametrize('caption', [None, 'Synthetic attachment unavailable'])
 def test_unavailable_seed_is_complete_only_after_its_caption_delivery(stored, caption):
     import notify_parts
-    import notify_transport
+    import notify_part_receipts
 
     _, delivery = _render(stored, [], transport='discord')
     part = {'part_id': 'attach:0001', 'kind': 'attachment_part', 'index': 0,
@@ -456,19 +457,19 @@ def test_unavailable_seed_is_complete_only_after_its_caption_delivery(stored, ca
     if caption:
         part['caption'] = caption
     notify_parts.seed_parts(stored, {'delivery_id': delivery, 'parts': {'manifest': [part]}}, NOW)
-    assert notify_scope.incomplete_parts_health(stored, NOW)['total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW)['total'] == 1
     row = stored.execute('SELECT state,error_code FROM notification_render_parts WHERE delivery_id=?', (delivery,)).fetchone()
     assert tuple(row) == (('pending', None) if caption else ('not_sent', 'attachment_unavailable'))
     if caption:
         with stored:
-            result = notify_transport.settle_part_receipt(stored, {
+            result = notify_part_receipts.settle_part_receipt(stored, {
                 'delivery_id': delivery, 'part_id': part['part_id'], 'render_rev': 1,
                 'payload_hash': 'synthetic-hash', 'route_epoch': 1, 'correlation': delivery,
                 **notify_scope.stored_scope(notify_scope.render_row(stored, delivery)),
                 'result': 'delivered', 'remote_id': 'SYNTHETIC_CAPTION',
             }, NOW)
         assert result['applied']
-        assert notify_scope.incomplete_parts_health(stored, NOW)['total'] == 0
+        assert notify_delivery_health.incomplete_parts_health(stored, NOW)['total'] == 0
 
 
 def test_real_failed_thread_then_card_only_delivery_keeps_the_old_plan_incomplete(led, tmp_path):
@@ -501,7 +502,7 @@ def test_real_failed_thread_then_card_only_delivery_keeps_the_old_plan_incomplet
     assert _begin(led, later, n=2)['granted']
     assert _receipt(led, later, f'{2:016x}', message_id='synthetic-card', n=10)['applied']
     before = led.db.total_changes
-    report = notify_scope.incomplete_parts_health(led.db, DELIVERY_NOW + 2, CFG)
+    report = notify_delivery_health.incomplete_parts_health(led.db, DELIVERY_NOW + 2, CFG)
     assert report['total'] == len(old_parts) and report['cards'] == 1
     assert report['by_state']['held'] == len(old_parts) - 1
     assert led.db.total_changes == before
@@ -549,7 +550,7 @@ def test_failed_part_replans_on_the_next_render_without_duplicating(led, tmp_pat
     assert all(not manifest[pid].get('prior_remote_id') for pid in owed)
     assert any(p['kind'] == 'body_part' and p.get('prior_remote_id')
                for p in manifest.values())
-    report = notify_scope.incomplete_parts_health(led.db, DELIVERY_NOW + 1, CFG)
+    report = notify_delivery_health.incomplete_parts_health(led.db, DELIVERY_NOW + 1, CFG)
     assert report['total'] == len(owed)
     assert report['by_plan'] == {'current': len(owed), 'superseded': 0}
     assert _begin(led, later, n=2)['granted']
@@ -557,7 +558,7 @@ def test_failed_part_replans_on_the_next_render_without_duplicating(led, tmp_pat
     for n, part in enumerate(_wire_parts(later_spec)[1:], 200):
         assert _part_receipt(led, later, part['part_id'], remote_id='r2-' + part['part_id'],
                              n=n, files=_surface_file_echo(later_spec, part['part_id']))['applied']
-    report = notify_scope.incomplete_parts_health(led.db, DELIVERY_NOW + 2, CFG)
+    report = notify_delivery_health.incomplete_parts_health(led.db, DELIVERY_NOW + 2, CFG)
     assert report['total'] == 0
     assert report['by_plan'] == {'current': 0, 'superseded': 0}
 
@@ -565,7 +566,7 @@ def test_failed_part_replans_on_the_next_render_without_duplicating(led, tmp_pat
 def test_by_plan_splits_live_debt_from_superseded_plan_history(stored):
     card, _ = _render(stored, [('body_part', 'not_sent', 'synthetic_failure')])
     _render(stored, [('body_part', 'not_sent', 'synthetic_failure')], card=card, revision=2)
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == 2 and report['cards'] == 1
     assert report['by_plan'] == {'current': 1, 'superseded': 1}
 
@@ -573,7 +574,7 @@ def test_by_plan_splits_live_debt_from_superseded_plan_history(stored):
 def test_by_plan_proven_parts_neither_current_nor_superseded(stored):
     card, _ = _render(stored, [('body_part', 'not_sent', 'synthetic_failure')])
     _render(stored, [('body_part', 'delivered', None)], card=card, revision=2)
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == 0
     assert report['by_plan'] == {'current': 0, 'superseded': 0}
 
@@ -583,7 +584,7 @@ def test_unconfirmed_later_render_keeps_the_delivered_plan_current(stored, new_s
     card, _ = _render(stored, [('body_part', 'unknown', None)])
     _render(stored, [('body_part', 'pending', None)], card=card, revision=2,
             render_state=new_state)
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['by_plan'] == {'current': 1, 'superseded': 0}
 
 
@@ -592,11 +593,11 @@ def test_by_plan_marks_only_the_same_card_newer_delivered_render(stored):
     _render(stored, [('body_part', 'unknown', None)])   # a different card's plan proves nothing
     _render(stored, [('body_part', 'delivered', None)], card=card, revision=2,
             render_state='queued')
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == 2 and report['cards'] == 2
     assert report['by_plan'] == {'current': 2, 'superseded': 0}
     _render(stored, [('body_part', 'delivered', None)], card=card, revision=3)
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == 1
     assert report['by_plan'] == {'current': 1, 'superseded': 0}
 
@@ -606,7 +607,7 @@ def test_by_plan_is_card_level_even_when_the_newer_scope_differs(stored):
     _, moved = _render(stored, [('body_part', 'delivered', None)], card=card, revision=2)
     stored.execute("UPDATE notification_renders SET channel_id='synthetic-channel-2' "
                    "WHERE delivery_id=?", (moved,))
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == 1
     assert report['by_plan'] == {'current': 0, 'superseded': 1}
 
@@ -617,12 +618,12 @@ def test_mixed_parts_count_cards_once_and_preserve_borrowed_transaction(stored):
                      ('card', 'unknown', None)])
     assert stored.in_transaction
     before = stored.total_changes
-    report = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    report = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     assert report['total'] == 4 and report['cards'] == 1
     assert report['by_state'] == dict.fromkeys(('pending', 'unknown', 'not_sent', 'held'), 1)
     assert stored.in_transaction and stored.total_changes == before
     stored.rollback()
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
 
 
 @pytest.mark.parametrize('new_state', ['queued', 'sending', 'cancelled', 'unknown'])
@@ -630,15 +631,15 @@ def test_unconfirmed_refresh_cannot_hide_the_last_delivered_cards_parts(stored, 
     card, _ = _render(stored, [('attachment_part', 'unknown', None)])
     _render(stored, [('attachment_part', 'pending', None)], card=card, revision=2,
             render_state=new_state)
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['by_state']['unknown'] == 1
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['by_state']['unknown'] == 1
     _render(stored, [('attachment_part', 'delivered', None)], card=card, revision=3)
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)['total'] == 0
 
 
 def test_missing_delivery_evidence_is_not_reported_as_zero(stored):
     stored.execute('DROP TABLE notification_render_parts')
     with pytest.raises(sqlite3.Error):
-        notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+        notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
 
 
 @pytest.mark.parametrize('parts', [
@@ -684,7 +685,7 @@ def test_discord_group_coverage_survives_spec_gc_and_is_read_only(stored, surfac
     before = stored.total_changes
     stored.execute('PRAGMA query_only=ON')
     try:
-        assert notify_scope.incomplete_parts_health(stored, NOW)['total'] == 0
+        assert notify_delivery_health.incomplete_parts_health(stored, NOW)['total'] == 0
         assert stored.total_changes == before
         assert stored.execute('SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?',
                               (old, group)).fetchone()[0] == 'unknown'
@@ -718,6 +719,6 @@ def test_discord_group_coverage_requires_all_bound_member_proofs(stored, differe
         stored.execute(f'UPDATE notification_render_parts SET {column}=? WHERE delivery_id=? AND idx=1',
                        (value, old if difference == 'old_hash' else new))
     before = stored.total_changes
-    remaining = {(r['delivery_id'], r['part_id']) for r in notify_scope._incomplete_part_rows(stored)}
+    remaining = {(r['delivery_id'], r['part_id']) for r in notify_delivery_health._incomplete_part_rows(stored)}
     assert (old, group) in remaining
     assert stored.total_changes == before

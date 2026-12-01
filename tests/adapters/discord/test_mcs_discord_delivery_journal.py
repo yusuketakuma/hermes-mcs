@@ -180,10 +180,10 @@ def test_tick_journal_reads_match_full_scan_across_rotation(
     peer's appends, a torn tail, compaction behind the cache's back,
     in-worker rotation + compaction and a deleted segment."""
     import time as _time
-    from adapters.common import worker as worker_mod
+    from adapters.common import worker as worker_mod, worker_journal, worker_parts
     state = _state(tmp_path)
     w, reg, _bot = _mkworker(tmp_path)
-    monkeypatch.setattr(worker_mod, "JOURNAL_SEGMENT_BYTES", 2048)
+    monkeypatch.setattr(worker_journal, "JOURNAL_SEGMENT_BYTES", 2048)
     views = []
     real_refresh = w._jview.refresh
 
@@ -198,7 +198,8 @@ def test_tick_journal_reads_match_full_scan_across_rotation(
 
     def scan(d):
         # only the worker's own full scans count, not this test's checks
-        if sys._getframe(1).f_code.co_filename == worker_mod.__file__:
+        if sys._getframe(1).f_code.co_filename in {
+                worker_mod.__file__, worker_journal.__file__, worker_parts.__file__}:
             scans.append(d)
         return real_scan(d)
     monkeypatch.setattr(journal, "scan", scan)

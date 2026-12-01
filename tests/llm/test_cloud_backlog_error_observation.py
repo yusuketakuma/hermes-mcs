@@ -7,13 +7,14 @@ import sqlite3
 import pytest
 
 import cloud_backlog as backlog
+import cloud_backlog_codes
 from test_cloud_backlog import carry_worker as carry_worker
 from test_cloud_response_recovery import legacy_cloud_routes
 
 
-@pytest.mark.parametrize("code", sorted(backlog._RUNTIME_ERROR_CODES))
+@pytest.mark.parametrize("code", sorted(cloud_backlog_codes._RUNTIME_ERROR_CODES))
 def test_runtime_error_reports_only_an_exact_known_reason(code):
-    assert backlog._exception_observation(RuntimeError(code)) == {
+    assert cloud_backlog_codes._exception_observation(RuntimeError(code)) == {
         "class": "RuntimeError", "error_code": code}
 
 
@@ -27,7 +28,7 @@ def test_runtime_error_reports_only_an_exact_known_reason(code):
     sqlite3.OperationalError("synthetic-private-error-detail"),
 ])
 def test_unknown_error_arguments_are_never_reported(error):
-    assert backlog._exception_observation(error) == {"class": type(error).__name__}
+    assert cloud_backlog_codes._exception_observation(error) == {"class": type(error).__name__}
 
 
 def test_error_observation_never_formats_exception_or_argument():
@@ -39,8 +40,8 @@ def test_error_observation_never_formats_exception_or_argument():
         def __str__(self):
             pytest.fail("private exception formatted")
 
-    assert backlog._exception_observation(RuntimeError(PrivateArgument())) == {"class": "RuntimeError"}
-    assert backlog._exception_observation(PrivateError("extract_insert_unverified")) == {"class": "PrivateError"}
+    assert cloud_backlog_codes._exception_observation(RuntimeError(PrivateArgument())) == {"class": "RuntimeError"}
+    assert cloud_backlog_codes._exception_observation(PrivateError("extract_insert_unverified")) == {"class": "PrivateError"}
 
 
 def test_real_sqlite_extended_error_uses_standard_identity_only():
@@ -49,7 +50,7 @@ def test_real_sqlite_extended_error_uses_standard_identity_only():
         db.execute("INSERT INTO synthetic VALUES('synthetic-private-error-detail')")
         with pytest.raises(sqlite3.IntegrityError) as caught:
             db.execute("INSERT INTO synthetic VALUES('synthetic-private-error-detail')")
-    assert backlog._exception_observation(caught.value) == {
+    assert cloud_backlog_codes._exception_observation(caught.value) == {
         "class": "IntegrityError", "sqlite_errorcode": sqlite3.SQLITE_CONSTRAINT_UNIQUE,
         "sqlite_errorname": "SQLITE_CONSTRAINT_UNIQUE"}
 
@@ -70,7 +71,7 @@ def test_sqlite_code_and_name_must_match_a_known_error_constant(code, name):
     expected = {"class": "OperationalError"}
     if type(code) is int and name in ("SQLITE_BUSY", "SQLITE_IOERR_READ") and getattr(sqlite3, name) == code:
         expected.update(sqlite_errorcode=code, sqlite_errorname=name)
-    assert backlog._exception_observation(error) == expected
+    assert cloud_backlog_codes._exception_observation(error) == expected
 
 
 def test_unreadable_sqlite_metadata_keeps_original_error_class():
@@ -79,7 +80,7 @@ def test_unreadable_sqlite_metadata_keeps_original_error_class():
         def sqlite_errorcode(self):
             raise RuntimeError("synthetic-private-error-detail")
 
-    assert backlog._exception_observation(MetadataError()) == {"class": "MetadataError"}
+    assert cloud_backlog_codes._exception_observation(MetadataError()) == {"class": "MetadataError"}
 
 
 @pytest.mark.parametrize("site", ["extract", "semantic", "carry", "exit_carry"])

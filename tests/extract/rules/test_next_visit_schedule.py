@@ -5,6 +5,7 @@ import json
 import pytest
 
 import extract
+import rules_message
 import extract_llm
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import rollup
@@ -45,7 +46,7 @@ from extract_testkit import _hash, _ledger, _message
     ("架空花子看護師：\n記録を共有します。\n次回往診予定：6/7", "2032-06-01", "2032-06-07"),
 ])
 def test_extended_visit_schedule_label_uses_existing_year_resolution(body, posted, expected):
-    assert extract.extract_message(body, posted)["next_planned"] == expected
+    assert rules_message.extract_message(body, posted)["next_planned"] == expected
 
 
 @pytest.mark.parametrize("body,posted", [
@@ -84,7 +85,7 @@ def test_extended_visit_schedule_label_uses_existing_year_resolution(body, poste
     ("担当医師の呼吸困難：\n次回診察予定日：2032/6/7", "2032-06-01"),
 ])
 def test_missing_or_invalid_visit_schedule_does_not_take_another_sentences_date(body, posted):
-    assert "next_planned" not in extract.extract_message(body, posted)
+    assert "next_planned" not in rules_message.extract_message(body, posted)
 
 
 @pytest.mark.parametrize("body", [
@@ -95,14 +96,14 @@ def test_missing_or_invalid_visit_schedule_does_not_take_another_sentences_date(
     "次回の日程は、6/7訪問診療です。",
 ])
 def test_long_or_trailing_planned_visit_does_not_become_past_visit_date(body):
-    doc = extract.extract_message(body, "2032-06-01")
+    doc = rules_message.extract_message(body, "2032-06-01")
     assert doc["next_planned"] == "2032-06-07"
     assert "visit_date" not in doc
 
 
 def test_cancelled_explicit_visit_is_neither_next_plan_nor_past_visit():
     body = "次回の訪問診療は6/7訪問診療予定でしたがキャンセルです。"
-    doc = extract.extract_message(body, "2032-06-01")
+    doc = rules_message.extract_message(body, "2032-06-01")
     assert "next_planned" not in doc and "visit_date" not in doc
 
 

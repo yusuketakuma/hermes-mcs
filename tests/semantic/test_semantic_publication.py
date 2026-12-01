@@ -9,7 +9,10 @@ from semantic_testkit import stage_ledger
 import extract_llm_engine
 import extract_llm_runner
 import semantic_fact_stages
-import semantic_job_processor
+import semantic_job_assessment
+import semantic_job_promotion
+import semantic_job_run
+import semantic_job_summary
 import semantic_summary_stages
 import semantic_drain
 import semantic_store
@@ -23,9 +26,10 @@ import cloud_inference
 import semantic_publication as v4
 import semantic_conversion as cohort
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import current_fact_pred
+from extraction_predicates import current_fact_pred
 from semantic_policy import KIND_FACT_REPAIR
 from semantic_projection import PROJECTION_VERSION
+import semantic_projection_provenance
 from semantic_testkit import (_AuditFailJev, _cfg, _drain, _ledger,
                               _message, _PassJev, _patient, _seeded_two)
 
@@ -275,10 +279,10 @@ def test_repaired_projection_replays_bound_answers_and_rejects_tampering(tmp_pat
 
         monkeypatch.setattr(cloud_inference, 'verify_cloud_repair_evidence', verify)
         result_meta = {**common, 'repaired': True, 'repair_artifact_id': completed_id}
-        proof = v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta)
+        proof = semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta)
         assert proof['providers'] == ['local', 'openai'] and proof['repair'][0]['reservation_id'] == rid
         allowed[0] = False
-        assert v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
+        assert semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
         allowed[0] = True
         for key, value in [('source_binding', 'wrong-source'), ('target_revision', 'wrong-revision'),
                            ('original_doc_hash', 'wrong-original'), ('repaired_doc_hash', 'wrong-result'),
@@ -286,10 +290,10 @@ def test_repaired_projection_replays_bound_answers_and_rejects_tampering(tmp_pat
             changed = copy.deepcopy(completed)
             changed['__mcs_internal_proof_v1'][key] = value
             db.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(changed), completed_id))
-            assert v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
+            assert semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
         completed['__mcs_internal_proof_v1']['answers'][0]['text'] += 'changed'
         db.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(completed), completed_id))
-        assert v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
+        assert semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member, repaired['doc'], result_meta) is None
     finally:
         db.close()
 
@@ -388,7 +392,7 @@ def test_fact_repair_long_answer_is_recorded_by_the_fact_stage(tmp_path, monkeyp
         repaired = semantic_store.current_artifact(db.db, "semantic_facts_v2", 1, fp)
         assert repaired["content"] == stage["v2_doc"] and repaired["meta"]["repaired"] is True
         assert repaired["meta"]["repair_artifact_id"] == completed["artifact_id"]
-        proof = v4._repaired_projection_producer(db.db, 1, 1, fp, policy, member,
+        proof = semantic_projection_provenance._repaired_projection_producer(db.db, 1, 1, fp, policy, member,
                                                  repaired["content"], repaired["meta"])
         assert proof is not None and proof["providers"] == ["local", "openai"]
         assert [item["reservation_id"] for item in proof["repair"]] == ["b" * 32]
@@ -412,7 +416,8 @@ def test_repaired_document_does_not_revive_spent_repair_for_a_new_profile(
     previous = {'content': document, 'meta': {'repaired': True}}
     monkeypatch.setattr(semantic_drain, 'current_artifact', lambda *_: previous)
     monkeypatch.setattr(semantic_fact_stages, 'current_artifact', semantic_drain.current_artifact)
-    monkeypatch.setattr(semantic_job_processor, 'current_artifact', semantic_drain.current_artifact)
+    for _module in (semantic_job_run, semantic_job_assessment, semantic_job_summary, semantic_job_promotion):
+        monkeypatch.setattr(_module, 'current_artifact', semantic_drain.current_artifact)
     monkeypatch.setattr(semantic_summary_stages, 'current_artifact', semantic_drain.current_artifact)
     monkeypatch.setattr(semantic_facts, 'cached_facts_plan', lambda *_: (previous, True, False))
     monkeypatch.setattr(semantic_transport, 'inference_contract', lambda: 'current')
@@ -469,7 +474,7 @@ def test_v4_outranks_legacy_and_projection(tmp_path):
         assert json.loads(picked[0]["content"])["canonical_facts"][0][
             "fact_id"] == "from-semantic_facts_v4"
         # bare qc_source_id with version=4 can never reach this kind
-        from mcs_queries import qc_source_id
+        from extraction_predicates import qc_source_id
         legacy = db.db.execute(
             f"SELECT {qc_source_id('m', version=4)} FROM messages m "
             "WHERE m.message_id=1").fetchone()[0]

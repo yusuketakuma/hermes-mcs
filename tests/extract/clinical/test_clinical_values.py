@@ -11,6 +11,7 @@ import json
 import pytest
 
 import clinical_values
+import clinical_labs
 import extract_llm
 import inference_dependency_loss
 import structured_view
@@ -313,14 +314,14 @@ def test_helper_digest_when_normalization_is_loaded():
 
 
 def test_sampling_date_comes_from_the_clause_holding_the_matched_reading():
-    from clinical_values import lab_candidate
+    from clinical_labs import lab_candidate
     quote = "Cr上昇の既往あり、2026年10月1日採血でCr 1.2mg/dL"
     lab = lab_candidate("Cr", "1.2", "mg/dL", quote)
     assert lab["measured_on"] == "2026-10-01"
 
 
 def test_family_reporter_and_mixed_source_do_not_discard_patient_lab():
-    from clinical_values import lab_candidate
+    from clinical_labs import lab_candidate
     for quote in ("娘からの報告。本人はCr 0.9 mg/dL。",
                   "母は発熱。本人はCr 0.9 mg/dL。"):
         assert lab_candidate("Cr", 0.9, "mg/dL", quote)["confirmation"] == "quote_supported"
@@ -328,9 +329,9 @@ def test_family_reporter_and_mixed_source_do_not_discard_patient_lab():
 
 def test_registered_patient_name_is_required_to_confirm_named_lab_quote():
     quote = "架空花子さんはCr 0.9mg/dLです。"
-    assert clinical_values.lab_candidate("Cr", 0.9, "mg/dL", quote)["confirmation"] == "unverified"
-    assert clinical_values.lab_candidate("Cr", 0.9, "mg/dL", quote, patient_name="架空花子")["confirmation"] == "quote_supported"
-    assert clinical_values.lab_candidate("Cr", 0.9, "mg/dL", quote, patient_name="別の架空患者")["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate("Cr", 0.9, "mg/dL", quote)["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate("Cr", 0.9, "mg/dL", quote, patient_name="架空花子")["confirmation"] == "quote_supported"
+    assert clinical_labs.lab_candidate("Cr", 0.9, "mg/dL", quote, patient_name="別の架空患者")["confirmation"] == "unverified"
 
 
 def test_item_scope_group_default_is_unknown_without_explicit_patient_source():
@@ -350,18 +351,18 @@ def test_numeric_lab_quote_with_a_closed_suffix_is_supported(name, value, unit, 
     # Given: a number+unit quote ending in a closed tail (copula, clause end,
     # a plain statement, a dosing clause). When: confirmation is computed.
     # Then: the quote still supports the reading.
-    assert clinical_values.lab_candidate(name, value, unit, quote)["confirmation"] == "quote_supported"
+    assert clinical_labs.lab_candidate(name, value, unit, quote)["confirmation"] == "quote_supported"
 
 
 @pytest.mark.parametrize("tail", ["で超速効型インスリン投与", "を測定しましたが誤りでした", "を測定します"])
 def test_a_treatment_or_unconfirmed_measurement_does_not_certify_a_numeric_quote(tail):
-    item = clinical_values.lab_candidate("血糖", 210, "mg/dL", "本日の血糖210mg/dL" + tail)
+    item = clinical_labs.lab_candidate("血糖", 210, "mg/dL", "本日の血糖210mg/dL" + tail)
     assert item["confirmation"] == "unverified"
 
 
 def test_numeric_lab_high_flag_cue_still_confirms():
     # Given: a quote whose closed tail carries the high cue the flag asks for.
-    lab = clinical_values.lab_candidate("Cr", 1.2, "mg/dL", "Cr 1.2mg/dL高値です。", flag="high")
+    lab = clinical_labs.lab_candidate("Cr", 1.2, "mg/dL", "Cr 1.2mg/dL高値です。", flag="high")
     assert lab["confirmation"] == "quote_supported"
 
 
@@ -382,7 +383,7 @@ def test_numeric_lab_high_flag_cue_still_confirms():
     ("eGFR", "45", "mL/min/1.73m2", "eGFR 45mL/min/1.73m2", "quote_supported"),
 ])
 def test_lab_candidate_unit_must_fit_the_named_item(name, value, unit, quote, expected):
-    assert clinical_values.lab_candidate(name, value, unit, quote)["confirmation"] == expected
+    assert clinical_labs.lab_candidate(name, value, unit, quote)["confirmation"] == expected
 
 
 @pytest.mark.parametrize("quote, expected", [
@@ -413,15 +414,15 @@ def test_lab_candidate_unit_must_fit_the_named_item(name, value, unit, quote, ex
     ("Cr 1.2mg/dL以上 K 4.0mEq/L", "unverified"),
 ])
 def test_numeric_lab_quote_is_not_confirmed_when_a_comparison_or_negation_follows(quote, expected):
-    assert clinical_values.lab_candidate("Cr", 1.2, "mg/dL", quote)["confirmation"] == expected
+    assert clinical_labs.lab_candidate("Cr", 1.2, "mg/dL", quote)["confirmation"] == expected
 
 
 @pytest.mark.parametrize("flag, cue", [("high", "高値"), ("low", "低値")])
 def test_lab_flag_is_bound_to_its_own_reading(flag, cue):
     first = f"Cr 1.2mg/dL{cue}、K 4.0mEq/L"
     neighboring = f"Cr 1.2mg/dL K 4.0mEq/L{cue}"
-    assert clinical_values.lab_candidate("Cr", 1.2, "mg/dL", first, flag=flag)["confirmation"] == "quote_supported"
-    assert clinical_values.lab_candidate("Cr", 1.2, "mg/dL", neighboring, flag=flag)["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate("Cr", 1.2, "mg/dL", first, flag=flag)["confirmation"] == "quote_supported"
+    assert clinical_labs.lab_candidate("Cr", 1.2, "mg/dL", neighboring, flag=flag)["confirmation"] == "unverified"
     validated = extract_validation.validate({"labs": [{
         "name": "Cr", "value": 1.2, "unit": "mg/dL", "flag": flag, "evidence": neighboring,
     }]}, neighboring)
@@ -431,7 +432,7 @@ def test_lab_flag_is_bound_to_its_own_reading(flag, cue):
 @pytest.mark.parametrize("tail", ["Cr 1.2mg/dL", "クレアチニン 1.2mg/dL", "K 4.0mEq/L Cr 1.2mg/dL"])
 def test_repeated_lab_reading_in_separate_columns_is_unverified(tail):
     quote = f"Cr 1.2mg/dL {tail}"
-    assert clinical_values.lab_candidate("Cr", 1.2, "mg/dL", quote)["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate("Cr", 1.2, "mg/dL", quote)["confirmation"] == "unverified"
 
 
 @pytest.mark.parametrize("name, value, unit, quote", [
@@ -439,7 +440,7 @@ def test_repeated_lab_reading_in_separate_columns_is_unverified(tail):
     ("Cr", 1.2, "mg/dL", "Cr 1.2mg/dL HbA1c 7.2% クレアチニン 1.2mg/dL"),
 ])
 def test_a_second_column_cannot_revive_an_ambiguous_lab_reading(name, value, unit, quote):
-    assert clinical_values.lab_candidate(name, value, unit, quote)["confirmation"] == "unverified"
+    assert clinical_labs.lab_candidate(name, value, unit, quote)["confirmation"] == "unverified"
     result = extract_validation.validate({"labs": [{
         "name": name, "value": value, "unit": unit, "evidence": quote,
     }]}, quote)
@@ -448,4 +449,4 @@ def test_a_second_column_cannot_revive_an_ambiguous_lab_reading(name, value, uni
 
 def test_a_distinct_lab_column_after_percent_is_supported():
     quote = "HbA1c 7.2% K 4.0mEq/L"
-    assert clinical_values.lab_candidate("HbA1c", 7.2, "%", quote)["confirmation"] == "quote_supported"
+    assert clinical_labs.lab_candidate("HbA1c", 7.2, "%", quote)["confirmation"] == "quote_supported"

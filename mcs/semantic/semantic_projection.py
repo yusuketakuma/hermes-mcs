@@ -68,7 +68,7 @@ def project_v2_facts(doc: dict, *, request_details: bool = False) -> list:
     ``request_details=True`` is staging-only: feeding its assignee/time
     values into persisted Loop identities requires an owner decision.
     """
-    from clinical_values import absolute_date
+    from clinical_dates import absolute_date
 
     def _mid(v):
         # v2 doc JSON carries message ids as strings; bundle members key
@@ -380,7 +380,7 @@ def project_v2_doc_legacy(doc: dict, *, request_details: bool = False) -> dict:
                     if record['kind'] not in out.setdefault('events', []):
                         out['events'].append(record['kind'])
         elif kind == "request_pending":
-            from clinical_values import absolute_date
+            from clinical_dates import absolute_date
             event_time = fact.get("event_time")
             due = absolute_date(event_time)
             item = {"to": "不明", "from": None,

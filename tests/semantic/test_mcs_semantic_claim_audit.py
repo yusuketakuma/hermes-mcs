@@ -9,6 +9,7 @@ import pytest
 import semantic_jev as jev
 from semantic_testkit import _FakeJev, _cfg, _llm, _seeded
 from mcs_semantic_testkit import _ClaimCapture as _ClaimCapture, _claim_case as _claim_case
+import semantic_audit_rules
 
 
 def test_claim_without_evidence_audit(tmp_path):
@@ -157,7 +158,7 @@ def test_quantity_untraced_needs_quote():
                       "revision_id": "r1", "start_codepoint": s,
                       "end_codepoint": s + len(quote),
                       "quote": quote}}]
-    findings = semantic_audit.audit_code(
+    findings = semantic_audit_rules.audit_code(
         {"members": [member]}, facts, {"claims": [], "limitations": []})
     assert any(f["code"] == "quantity_untraced" for f in findings)
     # a quantity inside its own quote still traces fine
@@ -166,7 +167,7 @@ def test_quantity_untraced_needs_quote():
     facts[0]["_evidence"]["quote"] = quote2
     facts[0]["_evidence"]["start_codepoint"] = s
     facts[0]["_evidence"]["end_codepoint"] = s + len(quote2)
-    findings = semantic_audit.audit_code(
+    findings = semantic_audit_rules.audit_code(
         {"members": [member]}, facts, {"claims": [], "limitations": []})
     assert not any(f["code"] == "quantity_untraced" for f in findings)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import hashlib
 import tempfile
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 # short key -> on-disk dir under the MCS data root
@@ -91,6 +91,31 @@ def atomic_write(path: str, raw: bytes, tmp_prefix: str = ".atomic-",
             os.unlink(tmp)
         raise
     return path
+
+
+def publish_exclusive(path, raw: bytes, *, tmp_prefix: str,
+                      guard=nullcontext) -> None:
+    """Publish a private file at a new ``path`` that is never overwritten:
+    tmp -> fsync -> (inside ``guard()``) os.link -> dir fsync. ``guard`` lets
+    the caller recheck its preconditions, or hold its own lock, around the
+    link. Unlike ``atomic_write`` and ``safe_io.publish_new_bytes``, a failed
+    staging unlink propagates: a leftover secret copy must fail the caller."""
+    from . import mcs_api
+    mcs_api.bootstrap()
+    from safe_io import fdopen_owned
+
+    parent = str(Path(path).parent)
+    fd, temporary = tempfile.mkstemp(prefix=tmp_prefix, dir=parent)
+    try:
+        with fdopen_owned(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        with guard():
+            os.link(temporary, path)
+            fsync_dir(parent)
+    finally:
+        os.unlink(temporary)
 
 
 def read_result(results_dir: str, command_id: str) -> dict | None:

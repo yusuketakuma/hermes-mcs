@@ -8,8 +8,9 @@ import pytest
 
 import brain_export
 import inference_dependency_loss
-import notify_views
+import notify_patient_summary
 import rollup
+import rollup_scan
 import semantic_projection as projection
 import semantic_publication as v4
 from semantic_testkit import _PassJev, _canonical_cfg, _ledger, _llm_v2, _message, _patient, _seeded_two
@@ -98,7 +99,7 @@ def test_old_projection_cache_is_safe_for_readers_and_recovers_once(tmp_path, mo
             db.db.execute("UPDATE artifacts SET content=?,meta=json_remove(meta,'$.projection_version') "
                           "WHERE kind='patient_rollup'", (json.dumps(cached),))
         cached, meta = _cached(db)
-        assert 1 in rollup.dirty_projects(db)
+        assert 1 in rollup_scan.dirty_projects(db)
         changes = db.db.total_changes
         original = rollup.build_rollup
         calls = []
@@ -116,7 +117,7 @@ def test_old_projection_cache_is_safe_for_readers_and_recovers_once(tmp_path, mo
         assert safe["msg_count"] == cached["msg_count"]
         assert not any(med.get("dose") == "50mg" for med in safe.get("medications", []))
         assert db.db.total_changes == changes
-        assert "50mg" not in notify_views.patient_summary_text(db.db, 1, cfg=_canonical_cfg())[1]
+        assert "50mg" not in notify_patient_summary.patient_summary_text(db.db, 1, cfg=_canonical_cfg())[1]
         # Same filter and renderer used by brain_export.run, without external output.
         exported = brain_export._patient_md(1, "架空太郎", {},
                                             rollup.current_cached_refs(db.db, 1, cached, meta))
@@ -132,7 +133,7 @@ def test_old_projection_cache_is_safe_for_readers_and_recovers_once(tmp_path, mo
         rollup.rebuild(db, 1)
         updated, meta = _cached(db)
         assert json.loads(meta)["projection_version"] == projection.PROJECTION_VERSION
-        assert rollup.dirty_projects(db) == []
+        assert rollup_scan.dirty_projects(db) == []
         losses = inference_dependency_loss.read(db.db, 1)['losses']
         if tampered:
             assert any(loss['origin']['message_id'] == 1 and loss['axis'] == 'use_state' for loss in losses)
@@ -158,7 +159,7 @@ def test_old_projection_cache_is_safe_for_readers_and_recovers_once(tmp_path, mo
         assert outputs[0]["rollup_freshness"] == "unknown"
         assert "medications" not in outputs[0]
         assert counts[0] == counts[1]
-        assert "50mg" not in notify_views.patient_summary_text(db.db, 1, cfg=_canonical_cfg())[1]
+        assert "50mg" not in notify_patient_summary.patient_summary_text(db.db, 1, cfg=_canonical_cfg())[1]
     finally:
         db.close()
 

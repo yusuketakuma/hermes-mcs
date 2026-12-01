@@ -4,6 +4,7 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_notices
 import notify_scope
 import notify_transport
 from notify_testkit import _uuid
@@ -27,7 +28,7 @@ def _begin(store, render, cfg, serial):
 def test_urgent_route_epoch_rebinds_unsent_and_keeps_uncertain_attempt(world, attempt):
     store, cfg, event, _ = _alert(world)
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    render = notify_cards._notice_renders(store.db, event["event_id"])[0]
+    render = notify_card_notices._notice_renders(store.db, event["event_id"])[0]
     if attempt != "none":
         granted, identity = _begin(store, render, cfg, 7100)
         assert granted["granted"]
@@ -37,7 +38,7 @@ def test_urgent_route_epoch_rebinds_unsent_and_keeps_uncertain_attempt(world, at
                 "attempt_id": f"{7100:016x}", "result": "unknown"}, cfg)["applied"]
     changed = {**cfg, "notify": {**cfg["notify"], "route_epoch": 2}}
     outcome = notify_cards.dispatch_intent(store, dict(event), changed)
-    renders = notify_cards._notice_renders(store.db, event["event_id"])
+    renders = notify_card_notices._notice_renders(store.db, event["event_id"])
     if attempt != "none":
         assert not outcome["dispatched"] and len(renders) == 1
         assert renders[0]["state"] == ("sending" if attempt == "granted" else "unknown")
@@ -55,4 +56,4 @@ def test_urgent_route_epoch_rebinds_unsent_and_keeps_uncertain_attempt(world, at
         **identity, "op": "transport_receipt", "command_id": _uuid(7201),
         "attempt_id": f"{7200:016x}", "result": "delivered", "message_id": "synthetic-alert-reply"}, changed)["applied"]
     assert notify_cards.dispatch_intent(store, dict(event), changed)["skipped"]
-    assert len(notify_cards._notice_renders(store.db, event["event_id"])) == 2
+    assert len(notify_card_notices._notice_renders(store.db, event["event_id"])) == 2

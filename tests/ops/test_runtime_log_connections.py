@@ -15,6 +15,7 @@ import pytest
 from adapters.common import eventlog
 from adapters.lineworks import service as lineworks_service
 import cloud_backlog
+import cloud_backlog_pool
 import mcs_util
 from test_cloud_response_recovery import legacy_cloud_routes
 import run_log
@@ -144,10 +145,10 @@ def test_cloud_pool_exec_preserves_parent_and_worker_arguments(tmp_path, monkeyp
 
     monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", resolve_settings)
     monkeypatch.setattr(extract_llm.cloud_policy, "selected_key", lambda *a, **k: "synthetic")
-    monkeypatch.setattr(cloud_backlog, "memory_workers", lambda limit: 1)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 1)
     monkeypatch.delenv("MCS_RUN_LOG_HELPER", raising=False)
     helper = str(tmp_path / "helper.py")
-    monkeypatch.setattr(cloud_backlog, "helper_path", lambda *a, **k: helper)
+    monkeypatch.setattr(cloud_backlog_pool, "helper_path", lambda *a, **k: helper)
     seen = []
     class Child:
         def poll(self): return None
@@ -155,8 +156,8 @@ def test_cloud_pool_exec_preserves_parent_and_worker_arguments(tmp_path, monkeyp
         def wait(self, **kwargs): return 0
 
     child = Child()
-    monkeypatch.setattr(cloud_backlog.subprocess, "Popen", lambda argv, **kw: seen.append((argv, kw)) or child)
-    pool = cloud_backlog.CloudBacklogPool(tmp_path)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", lambda argv, **kw: seen.append((argv, kw)) or child)
+    pool = cloud_backlog_pool.CloudBacklogPool(tmp_path)
     try:
         # Closed individual routes retire the spawn path: no launch, no lock.
         pool.sync(cfg)

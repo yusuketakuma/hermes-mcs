@@ -49,8 +49,8 @@ def _reprocess_patient_state(ledger, row, cfg, scfg, witness=None):
         if counts['incomplete'] or proof['status'] in ('unacquired', 'dependency_gap'):
             return 'incomplete'
         return 'pending'
-    import rollup
-    proof = rollup.completion_coverage(ledger.db, pid, cfg)
+    import rollup_coverage
+    proof = rollup_coverage.completion_coverage(ledger.db, pid, cfg)
     if not is_current(proof) or proof.get('current') is not True:
         return 'rollup_unverified'
     if witness is not None:
@@ -65,6 +65,7 @@ def _reprocess_proof_generation(ledger, cfg, scfg):
     """Bind completion to interpretation and scope, never credentials or spending caps."""
     import patient_context_refresh
     import rollup
+    import rollup_coverage
     import cloud_inference
     import local_llm
     cloud = cfg.get('cloud_llm', {})
@@ -91,7 +92,7 @@ def _reprocess_proof_generation(ledger, cfg, scfg):
         'cloud_contract': cloud_inference.cloud_provider_contract(contract_cfg),
         'cloud_repair_contract': cloud_inference.cloud_provider_contract(
             contract_cfg, route='semantic_backlog', purpose='quality_repair'),
-        'rollup': rollup.config_generation(cfg),
+        'rollup': rollup_coverage.config_generation(cfg),
         'dictionary': rollup.generation_signature(ledger.db),
         'references': tuple(ledger.db.execute('SELECT COUNT(*),MAX(artifact_id) FROM artifacts WHERE kind=?',
                                              (rollup.REF_KIND,)).fetchone()),

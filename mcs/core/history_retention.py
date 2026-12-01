@@ -372,7 +372,7 @@ def _prune_local_replacement_records(con, pid, raw):
     Local work may replace a paid request long after it was sent, so the record of that is
     younger than its reservation. It says nothing without the reservation and would otherwise
     stay behind as a disposition no reservation explains."""
-    from ledger_schema import CLOUD_USAGE_KINDS_SQL, CLOUD_USAGE_RESERVATION_SQL
+    from ledger_cloud_usage_guard import CLOUD_USAGE_KINDS_SQL, CLOUD_USAGE_RESERVATION_SQL
     from mcs_util import strict_json
     try:
         reservation_id = strict_json(raw).get('reservation_id')

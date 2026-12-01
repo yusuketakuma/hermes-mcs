@@ -51,13 +51,16 @@ import notify_cards as cards
 import notify_scope
 import notify_spool
 from notify_scope import card_row
-from mcs_queries import HOLD_PROGRESS_SET
+from extraction_predicates import HOLD_PROGRESS_SET
 from mcs_util import loads_dict
 from safe_io import fsync_dir, read_regular_nofollow
 import notify_transport
+import notify_part_receipts
 import notify_journal
 import notify_parts
 import notify_recovery
+import notify_card_resolve
+import notify_recovery_guidance
 
 _RESULT_VALUES = ("delivered", "not_sent", "unknown")
 _TERMINAL = ("delivered", "not_sent", "cancelled")
@@ -375,7 +378,7 @@ def _reconcile_part(ledger, db, cfg, aid, info, dirs, now) -> dict:
         receipt["error_code"] = "worker_crash"
     else:
         receipt["error_code"] = "restore_unfinished"
-    out = notify_transport.apply_part_receipt(
+    out = notify_part_receipts.apply_part_receipt(
         ledger, receipt, cfg, now=now)
     if out.get("applied"):
         return {"attempt_id": aid, "delivery_id": delivery_id,
@@ -508,7 +511,7 @@ def promote_group_parts(db, now, delivery_id=None) -> list:
     ``restore_beyond_journal_horizon``: exactly what a resolvable surface gave
     them at reconcile, so the surface's receipt or ``ops.card_part_resolve``
     settles them. Runs from every beyond-horizon reconcile and from every
-    settled Discord surface (notify_transport.settle_part_receipt); a part
+    settled Discord surface (notify_part_receipts.settle_part_receipt); a part
     already promoted, or still unresolvable, is left unchanged."""
     codes = UNRESOLVABLE
     rows = db.execute(
@@ -684,7 +687,7 @@ def _active_holds(db, text_held) -> tuple[list, int, bool]:
                       "delivery_id": r["delivery_id"],
                       "attempt_id": r["attempt_id"], "reason": r["reason"],
                       "scope": scope})
-        held_events = notify_recovery.hold_events(r)
+        held_events = notify_card_resolve.hold_events(r)
         if held_events is None:
             incomplete = True
         else:
@@ -765,7 +768,7 @@ def reconcile_after_restore(ledger, cfg, now=None) -> dict:
         if row["attempt_id"] in attempts:
             continue
         v = _apply_hold(db, row["attempt_id"], row["delivery_id"],
-                        notify_recovery.UNKNOWN_ATTEMPT_BEYOND_HORIZON if beyond_horizon
+                        notify_recovery_guidance.UNKNOWN_ATTEMPT_BEYOND_HORIZON if beyond_horizon
                         else "unknown_attempt", dirs, now)
         verdicts.append(v)
         held.append(v)
@@ -861,7 +864,7 @@ def reconcile_after_restore(ledger, cfg, now=None) -> dict:
         "by": marker.get("by"), "backup_path": marker.get("backup_path"),
         "counts": counts, "verdicts": verdicts,
         "held": open_holds,
-        "events_held": sum(len(notify_recovery.hold_events(h) or []) for h in hold_rows)
+        "events_held": sum(len(notify_card_resolve.hold_events(h) or []) for h in hold_rows)
                         + mass_held + len(text_held),
         "text_held": text_held,
         "parts_held": parts_held,

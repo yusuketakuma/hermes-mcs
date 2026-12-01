@@ -75,7 +75,7 @@ def test_upgrade_reprocesses_zero_nonzero_and_new_but_preserves_hold_and_pending
 def test_mock_rule_version_mismatch_reprocesses_and_backup_keeps_original(ledger, monkeypatch, tmp_path):
     """Changing the current module constant simulates a mismatch, not old code."""
     import sqlite3
-    import mcs_queries
+    import extraction_predicates
 
     body = '11/2に訪問調査です'
     ledger.save_messages([_message(mid=1, body=body)])
@@ -89,7 +89,7 @@ def test_mock_rule_version_mismatch_reprocesses_and_backup_keeps_original(ledger
         def visible():
             return ledger.db.execute("SELECT count(*) FROM artifacts a JOIN messages m "
                                      "ON m.message_id=a.message_id WHERE a.kind='extract_v1' "
-                                     + mcs_queries.current_extract_pred()).fetchone()[0]
+                                     + extraction_predicates.current_extract_pred()).fetchone()[0]
         assert visible() == 1
         monkeypatch.setattr(extract, 'RULE_VERSION', extract.RULE_VERSION - 1)
         assert visible() == 1

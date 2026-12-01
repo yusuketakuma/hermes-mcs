@@ -5,7 +5,7 @@ import extract_llm_store
 import clinical_values
 import pytest
 
-import extract
+import rules_message
 from inference_version import CURRENT_VERSION, VERSION_KEY
 
 
@@ -26,7 +26,7 @@ CASES = [
 
 @pytest.mark.parametrize("body,old_values", CASES)
 def test_rule_extraction_does_not_take_a_numeric_prefix(body, old_values):
-    assert not extract.extract_message(body, "2032-06-01T10:00:00+09:00").get("vitals")
+    assert not rules_message.extract_message(body, "2032-06-01T10:00:00+09:00").get("vitals")
 
 
 @pytest.mark.parametrize("body,old_values", CASES)
@@ -46,7 +46,7 @@ def test_cached_prefix_is_not_grounded_by_a_partial_regex_match(body, old_values
     ("本人のSpO2９８％", {"spo2": 98}),
 ])
 def test_supported_complete_readings_remain_available(body, values):
-    assert extract.extract_message(body, "2032-06-01T10:00:00+09:00")["vitals"] == values
+    assert rules_message.extract_message(body, "2032-06-01T10:00:00+09:00")["vitals"] == values
     assert clinical_values.patient_vitals(values, body) == values
 
 
@@ -116,7 +116,7 @@ POSTED = '2026-10-04T10:00:00+09:00'
     ('体温３８．２℃', 38.2), ('体温３９．５度', 39.5),
     ('体温38.2℃', 38.2), ('体温３８℃', 38)])
 def test_full_width_temperature_keeps_decimal(body, bt):
-    assert extract.extract_message(body, POSTED)['vitals']['bt'] == bt
+    assert rules_message.extract_message(body, POSTED)['vitals']['bt'] == bt
 
 
 @pytest.mark.parametrize('body,high', [
@@ -127,7 +127,7 @@ def test_full_width_temperature_keeps_decimal(body, bt):
     ('救急搬送しています', True), ('至急搬送してください', True),
     ('急ぎではありませんが至急ご確認ください', True)])
 def test_negated_urgent_forms(body, high):
-    assert (extract.extract_message(body, POSTED).get('urgency') == 'high') is high
+    assert (rules_message.extract_message(body, POSTED).get('urgency') == 'high') is high
 
 
 @pytest.mark.parametrize('body,want', [
@@ -135,4 +135,4 @@ def test_negated_urgent_forms(body, high):
     ('次回 2010/12/3', '2010-12-03'), ('次回10/20訪問', '2026-10-20'),
     ('次回2026年10月20日訪問', '2026-10-20')])
 def test_next_planned_explicit_year(body, want):
-    assert extract.extract_message(body, POSTED).get('next_planned') == want
+    assert rules_message.extract_message(body, POSTED).get('next_planned') == want

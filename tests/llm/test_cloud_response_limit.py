@@ -11,6 +11,9 @@ import bounded_http
 import cloud_client
 import cloud_inference
 import cloud_policy as policy
+import cloud_request_guard
+import cloud_usage_record
+import cloud_usage_tally
 import openai_client
 from ledger import Ledger
 from semantic_cloud_testkit import cloud as cloud, rows
@@ -175,7 +178,7 @@ def test_a_200_response_that_is_not_bytes_stays_a_protocol_error(provider):
 
 @pytest.mark.parametrize("provider", sorted(PROVIDERS))
 def test_an_answer_text_past_the_default_bound_is_returned_with_its_hash(provider):
-    # The stored and recovered answer share the read bound (cloud_policy._saved_answer),
+    # The stored and recovered answer share the read bound (cloud_usage_record._saved_answer),
     # and a decoded answer is never longer than the body it came in.
     results = []
     text = "x" * (bounded_http.MAX_RESPONSE_BYTES + 1)
@@ -203,14 +206,14 @@ def test_an_oversized_response_holds_only_its_unit_at_the_reserved_maximum(provi
     monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: True)
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         reservation = _reserve(ledger, provider)
-        policy.record_result(ledger, reservation, _result(reservation))
-        policy.record_result(ledger, reservation, _result(reservation))   # repeat delivery is idempotent
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation))   # repeat delivery is idempotent
         saved = ledger.artifacts("cloud_usage_result")
         assert len(saved) == 1
         meta = json.loads(saved[0]["meta"])
         assert meta["error_kind"] == "response_too_large" and meta["usage"] is None
         assert Decimal(meta["cost_usd"]) == Decimal(reservation["max_cost_usd"]) > 0
-        report = policy.usage_report(ledger)
+        report = cloud_usage_tally.usage_report(ledger)
         assert Decimal(report["monthly_cost_usd"]) == Decimal(reservation["max_cost_usd"])
         assert report["unresolved_requests"] == 1 and report["pricing_unverified"] is False
         # the global stop is untouched: no circuit row, and another unit still reserves
@@ -230,7 +233,7 @@ def test_any_other_200_without_usage_still_stops_all_cloud_sending(provider, kin
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         reservation = _reserve(ledger, provider)
         with pytest.raises(cloud_client.CloudError, match="pricing_unverified"):
-            policy.record_result(ledger, reservation, _result(reservation, error_kind=kind))
+            cloud_usage_record.record_result(ledger, reservation, _result(reservation, error_kind=kind))
         assert policy.global_block_reason(ledger, model=reservation["model"]) == "pricing_unverified"
 
 
@@ -242,9 +245,9 @@ def _unit(ledger, cfg, deadline):
 
 def _local_fallback_refusal(ledger, cfg, unit, body):
     with pytest.raises(cloud_client.CloudError) as local:
-        policy.guard_local_fallback(ledger, route="patient_context", project_id=1, message_id=None,
+        cloud_request_guard.guard_local_fallback(ledger, route="patient_context", project_id=1, message_id=None,
             unit_key="synthetic", request_factory=lambda: (
-                policy._request_identity(cloud_inference.resolve_cloud_settings(cfg), body,
+                cloud_request_guard._request_identity(cloud_inference.resolve_cloud_settings(cfg), body,
                     route="patient_context", project_id=1, message_id=None, unit_key="synthetic",
                     owner=None, selection=unit.selection, input_binding=None), body))
     return local.value

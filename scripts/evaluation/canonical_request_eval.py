@@ -15,7 +15,7 @@ import _mcs_path  # noqa: F401,E402
 import semantic_evaluation as evaluation  # noqa: E402
 import semantic_evaluation_records  # noqa: E402
 import semantic_facts as facts  # noqa: E402
-from mcs_queries import current_extract_pred, json_object_or_null  # noqa: E402
+from extraction_predicates import current_extract_pred, json_object_or_null  # noqa: E402
 from mcs_util import loads_dict  # noqa: E402
 from semantic_projection import project_v2_doc_legacy  # noqa: E402
 

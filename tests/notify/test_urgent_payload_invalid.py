@@ -8,6 +8,7 @@ import os
 import pytest
 
 import notify_cards
+import notify_card_notices
 import notify_spool
 import notify_urgent
 from notify_testkit import NOW, _begin
@@ -21,7 +22,7 @@ BROKEN = ['{"message_id": 100}', "{not json", "[]", '"text"', "null"]
 def _dispatched(world):
     store, cfg, event, _ = _alert(world)
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    return store, cfg, event, notify_cards._notice_renders(store.db, event["event_id"])[0]
+    return store, cfg, event, notify_card_notices._notice_renders(store.db, event["event_id"])[0]
 
 
 def _spec_path(store, render):

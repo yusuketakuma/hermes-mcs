@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: F401
 
-import notify_cards
+import notify_card_maintenance
 import notify_spool
 import notify_cmds
 import pytest
@@ -67,7 +67,7 @@ def test_quarantine_failure_keeps_the_file_and_drains_the_rest(led, tmp_path, mo
 def test_remove_failure_keeps_the_file_and_drains_the_rest(led, tmp_path, monkeypatch):
     root = tmp_path / "data"
     _write(root, [_notification(1), _notification(2)])
-    monkeypatch.setattr(notify_cards, "sweep", lambda *a, **k: None)
+    monkeypatch.setattr(notify_card_maintenance, "sweep", lambda *a, **k: None)
     _fail_once(monkeypatch, "unlink")
     result = {"errors": []}
     done = notify_cmds.drain_int_commands(led, result, CFG, str(root))
@@ -88,7 +88,7 @@ def test_an_applied_click_still_refreshes_cards_when_its_file_stays(
     root = tmp_path / "data"
     _write(root, [req])
     sweeps = []
-    monkeypatch.setattr(notify_cards, "sweep", lambda *a, **k: sweeps.append(1))
+    monkeypatch.setattr(notify_card_maintenance, "sweep", lambda *a, **k: sweeps.append(1))
     if failure == "consume":
         _fail_once(monkeypatch, "unlink")
     else:

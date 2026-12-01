@@ -7,9 +7,9 @@ import sqlite3
 import time
 import unicodedata
 
-import clinical_values
+import clinical_medication_text
 import drug_map
-import extract_validation
+import extract_med_grounding
 import mcs_util
 
 MAX_BODY = 3000
@@ -30,9 +30,9 @@ def _safe_label(value):
 
 
 def _expanded_end(body, start, end, alias):
-    base = clinical_values.medication_surface(alias)["base"]
+    base = clinical_medication_text.medication_surface(alias)["base"]
     for stop in range(end + 1, min(len(body), end + 32, start + 80) + 1):
-        surface = clinical_values.medication_surface(body[start:stop])
+        surface = clinical_medication_text.medication_surface(body[start:stop])
         if surface["base"] == base and (surface["form"] or surface["strength"]):
             end = stop
     return end
@@ -113,7 +113,7 @@ def _alias_table(dictionary, deadline):
             if not _safe_label(entry.id) or not _safe_label(entry.display):
                 partial = True
                 continue
-            aliases.setdefault(extract_validation.flat_text(alias), {})[entry.id] = entry
+            aliases.setdefault(extract_med_grounding.flat_text(alias), {})[entry.id] = entry
     _TABLE[:] = [key, aliases, partial, scanned]
     return aliases, partial
 
@@ -141,7 +141,7 @@ def _matches(dictionary, body, deadline):
             surface = body[start:end]
             if (2 <= len(alias) <= 80 and not any(c.isspace() for c in alias)
                     and (len(needle) > 2 or _short_context(body, start, end))
-                    and (start, end) in extract_validation._med_name_spans(body, surface)):
+                    and (start, end) in extract_med_grounding._med_name_spans(body, surface)):
                 key = (start, end)
                 if key not in matches and len(matches) >= MAX_OCCURRENCES:
                     partial = True

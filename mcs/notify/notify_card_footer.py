@@ -1,0 +1,238 @@
+"""通知カードのフッター（確認者・スタンプ・未完了タスク・フィードバック）を組み立てる。"""
+from __future__ import annotations
+
+from notify_render_layout import MENTION_TOKEN_PATTERN
+import json
+import re
+import time
+from mcs_queries import EXTRACT_FEEDBACK_KIND, JST, feedback_current
+from mcs_util import positive
+from message_observations import get_message_metadata
+from message_metadata import is_self_sender
+from stamp_format import self_stamps, stamp_counts
+from notify_scope import latest_signals
+from notify_card_identity import anchor_keys, own_post
+from notify_signal_text import signal_evidence
+
+
+_DISCORD_UID = re.compile(r"[0-9]{1,20}")
+
+
+_LINEWORKS_UID = re.compile(r"[A-Za-z0-9._@-]{1,128}")
+
+
+def lineworks_member_names(text: str, names) -> str:
+    """LINE WORKS has no silent mention: ``<@user>`` becomes the member
+    name configured in ``notify.lineworks.user_names`` or メンバー."""
+    names = names if isinstance(names, dict) else {}
+
+    def name(m):
+        value = names.get(m.group(1))
+        return value.strip()[:40] if isinstance(value, str) and value.strip() \
+            else "メンバー"
+    return MENTION_TOKEN_PATTERN.sub(name, text)
+
+
+_SLACK_UID = re.compile(r"[UW][A-Z0-9]{1,30}")
+
+
+UNKNOWN_ACTOR = "不明なユーザー"
+
+
+def actor_label(actor) -> str:
+    """A stored actor id as a ``<@id>`` user mention. The Discord worker
+    sends it with allowed_mentions=none (rendered as the name, no ping);
+    the Slack worker has no such switch and replaces every ``<@U…>``
+    with the member's display name or a neutral label before sending,
+    so no Slack card carries mention syntax. An unparsable actor gets a
+    neutral label, never the raw id."""
+    kind, _, rest = (actor if isinstance(actor, str) else "").partition(":")
+    if kind == "discord" and _DISCORD_UID.fullmatch(rest):
+        return f"<@{rest}>"
+    if kind == "slack":
+        uid = rest.rpartition(":")[2]          # slack:<team>:<user>
+        if ":" in rest and _SLACK_UID.fullmatch(uid):
+            return f"<@{uid}>"
+    if kind == "lineworks":
+        uid = rest.partition(":")[2]           # lineworks:<team>:<user>
+        if _LINEWORKS_UID.fullmatch(uid):
+            # the runner swaps it for the configured member name before
+            # a LINE WORKS card is sealed (lineworks_member_names)
+            return f"<@{uid}>"
+    return UNKNOWN_ACTOR
+
+
+def current_ackers(db, card_id, generation, shown) -> list:
+    """Actors whose live acknowledgement covers exactly this content —
+    the same source generation and shown set. New content (a reply, a
+    moved page) starts unconfirmed again; a withdrawn ack never counts."""
+    return [r["actor"] for r in db.execute(
+        """SELECT a.actor, MIN(a.ack_id) first
+           FROM notification_acknowledgements a
+           JOIN notification_view_manifests m
+             ON m.manifest_id=a.manifest_id
+           WHERE a.card_id=? AND a.withdrawn_at IS NULL
+             AND m.source_generation=? AND m.shown=?
+           GROUP BY a.actor ORDER BY first""",
+        (card_id, generation, json.dumps(shown, ensure_ascii=False)))]
+
+
+def open_tasks(db, card, *, legacy_scope=False) -> list:
+    """Open/in-progress requests anchored to a thread card's messages —
+    the same anchor the task list view uses."""
+    if card["kind"] != "thread" or not positive(card["root_message_id"]) \
+            or not positive(card["project_id"]):
+        return []
+    return db.execute(
+        """SELECT request_id,title,assignee,due_date FROM requests
+           WHERE project_id=? AND status IN ('open','in_progress')
+           AND source_message_id IN (
+             SELECT message_id FROM messages
+             WHERE (message_id=? OR parent_id=?) AND (? IS NULL OR message_id=?))
+           ORDER BY due_date IS NULL, due_date, request_id""",
+        (card["project_id"], card["root_message_id"],
+         card["root_message_id"], own_post(card, legacy_scope=legacy_scope),
+         own_post(card, legacy_scope=legacy_scope))).fetchall()
+
+
+FOOTER_ACKERS = 8
+
+
+def card_reactions(db, card, shown=None, *, legacy_scope=False) -> list:
+    """カードが参照する同患者の未削除投稿についてcaptureの反応だけを読む。"""
+    if card["kind"] == "thread":
+        own = own_post(card, legacy_scope=legacy_scope)
+        params = [card["project_id"], card["root_message_id"], card["root_message_id"], own, own]
+        selected = ""
+        if shown is not None:
+            selected = " AND message_id IN (" + ",".join("?" for _ in shown) + ")"
+            params.extend(shown)
+        posts = [(r[0], r[1]) for r in db.execute(
+            "SELECT message_id,sender_id FROM messages WHERE project_id=? "
+            "AND (message_id=? OR parent_id=?) AND body_state IS NOT 'deleted' "
+            "AND (? IS NULL OR message_id=?)"
+            + selected + " ORDER BY posted_at_ts,message_id", params)]
+    else:
+        keys = shown if shown is not None else anchor_keys(card)
+        sigs = latest_signals(db, keys, card["project_id"])
+        posts, seen = [], set()
+        for signal in sigs.values():
+            mid, message = signal_evidence(db, signal["content"])
+            if message and message["body_state"] != "deleted" and mid not in seen:
+                seen.add(mid)
+                posts.append((mid, message["sender_id"]))
+    out = []
+    for mid, sender_id in posts:
+        meta = get_message_metadata(db, mid)
+        # 送信者IDで判定する（同名別人を自分にしない）
+        meta["own_post"] = is_self_sender(db, sender_id)
+        out.append((mid, meta))
+    return out
+
+
+def card_reaction_lines(reactions) -> list:
+    """The card face's single stamp line: emoji totals over the shown
+    posts (one's own posts count others only), how many posts carry
+    one's own stamp, and how many are still unfetched. Per-post detail
+    lives in each post's thread message, keeping the face short."""
+    if not reactions:
+        return []
+    totals: dict = {}
+    mine = unfetched = 0
+    for _mid, meta in reactions:
+        counts = stamp_counts(meta)
+        if counts is None:
+            unfetched += 1
+            continue
+        for e, n in counts.items():
+            totals[e] = totals.get(e, 0) + n
+        mine += bool(self_stamps(meta))
+    # an observed zero is not shown (owner 2026-10-07): the row exists
+    # only for counts, own stamps, or an explicit unfetched/failed state
+    parts = [" ".join(f"{e}{n}" for e, n in totals.items())]
+    if mine:
+        parts.append(f"自分 {mine}投稿")
+    if unfetched:
+        parts.append(f"未取得 {unfetched}投稿")
+    if any(meta["last_error"] for _mid, meta in reactions):
+        parts.append("再取得失敗")
+    shown = [p for p in parts if p]
+    return ["スタンプ " + " · ".join(shown)] if shown else []
+
+
+def today_jst(now=None) -> str:
+    """The JST calendar day (YYYY-MM-DD) due dates are compared against."""
+    from datetime import datetime
+    return datetime.fromtimestamp(time.time() if now is None else now,
+                                  JST).date().isoformat()
+
+
+def feedback_pending(db, card, *, legacy_scope=False) -> bool:
+    """A ⚠ report still pins a current extraction of this card's
+    messages — the mark clears once a newer extraction replaced it or
+    a v4 read model became the message's current extraction."""
+    if card["kind"] != "thread":
+        return False
+    return db.execute(
+        f"""SELECT 1 FROM artifacts h
+            JOIN messages hm ON hm.message_id=h.message_id
+            WHERE h.kind='{EXTRACT_FEEDBACK_KIND}' AND hm.project_id=?
+              AND (hm.message_id=? OR hm.parent_id=?)
+              AND (? IS NULL OR hm.message_id=?)
+              AND {feedback_current('h')}
+            LIMIT 1""", (card["project_id"], card["root_message_id"],
+                         card["root_message_id"], own_post(card, legacy_scope=legacy_scope),
+                         own_post(card, legacy_scope=legacy_scope))).fetchone() is not None
+
+
+def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -> tuple:
+    """(footer items, toggles) — ``toggles`` is the same card state the
+    button faces show (acked / assigned / has_tasks), handed to
+    notify_cards._action_rows so a render queries it once. Not part of
+    the content fingerprint: the footer text already carries it."""
+    lines, who = [], []
+    tri = db.execute(
+        "SELECT owner,state,defer_until,last_actor FROM notification_triage"
+        " WHERE card_id=?", (card["card_id"],)).fetchone()
+    if tri and tri["state"] == "assigned" and tri["owner"]:
+        who.append(f"👤 担当: {actor_label(tri['owner'])}")
+    elif tri and tri["state"] == "deferred" and tri["defer_until"]:
+        # legacy state — 保留 is no longer offered; the sweep reopens it
+        from datetime import datetime
+        until = datetime.fromtimestamp(
+            tri["defer_until"], JST).strftime("%m-%d %H:%M")
+        who.append(f"⏸ 保留中（〜{until}）")
+    ackers = current_ackers(db, card["card_id"], generation, shown)
+    if ackers:
+        names = "・".join(actor_label(a) for a in ackers[:FOOTER_ACKERS])
+        if len(ackers) > FOOTER_ACKERS:
+            names += f" 他{len(ackers) - FOOTER_ACKERS}名"
+        who.append("✅ 確認: " + names)
+    if who:
+        lines.append(" · ".join(who))
+    work = []
+    tasks = open_tasks(db, card, **({"legacy_scope": True} if legacy_scope else {}))
+    if tasks:
+        today = today_jst()
+        late = sum(1 for t in tasks if t["due_date"] and t["due_date"] < today)
+        work.append(f"📝 タスク {len(tasks)}件"
+                    + (f"（期限切れ {late}）" if late else ""))
+    # Keep the only stamp summary when per-post details cannot be displayed.
+    if not stamp_details:
+        work.extend(card_reaction_lines(card_reactions(db, card, shown,
+                                                      **({"legacy_scope": True} if legacy_scope else {}))))
+    if work:
+        lines.append(" · ".join(work))
+    if feedback_pending(db, card, **({"legacy_scope": True} if legacy_scope else {})):
+        lines.append("⚠ 誤り報告あり・再抽出待ち")
+    if card["kind"] == "thread" and db.execute(
+            "SELECT 1 FROM patients WHERE project_id=? "
+            "AND fetch_state='incomplete'", (card["project_id"],)).fetchone():
+        lines.append("⚠ 履歴取得未完了")
+    if card["delivery_state"] == "revoked":
+        lines.append("⛔ 取り下げ済み")
+    # one footer item: every item costs a component slot on Discord
+    out = [{"type": "text", "text": "\n".join(lines)}] if lines else []
+    return out, {"acked": bool(ackers), "has_tasks": bool(tasks),
+                 "assigned": bool(tri and tri["state"] == "assigned"
+                                  and tri["owner"])}

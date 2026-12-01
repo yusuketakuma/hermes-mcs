@@ -4,7 +4,8 @@ import json
 import attachment_extraction
 import attachment_ocr
 import mcs_util
-import notify_views
+import notify_drug_views
+import notify_patient_summary
 import original_source_keys
 import structured_view
 from test_anthropic_runtime import routed
@@ -32,21 +33,21 @@ def test_actual_ready_reader_medication_button_and_document_source(page_store, m
         'status': 'current', 'subject': 'patient', 'negated': False, 'evidence': quote}]}
     monkeypatch.setattr(mcs_util, 'load_config', lambda: cfg)
     assert list(attachment_extraction.iter_sources(ledger.db, 1, cfg=cfg)) == []
-    pending = notify_views.meds_view(ledger.db, 1, 1, cfg=cfg)
+    pending = notify_drug_views.meds_view(ledger.db, 1, 1, cfg=cfg)
     assert not pending['items'] and '解析待ち' in pending['empty']
     assert run(ledger, cfg, 'local')['done'] == 1
     source, = attachment_extraction.iter_sources(ledger.db, 1, cfg=cfg)
     assert source['source_key'] == key and source['message_id'] == 0
     assert source['posted_at_ts'] is None and source['extraction_artifact_id'] > source['artifact_id']
     assert list(structured_view.medication_post_ids(ledger.db, [1])) == [1]
-    view = notify_views.meds_view(ledger.db, 1, 1, cfg=cfg)
+    view = notify_drug_views.meds_view(ledger.db, 1, 1, cfg=cfg)
     assert len(view['items']) == 1 and 'キラナ' in view['items'][0]['text']
     assert '添付#1・1ページ' in view['items'][0]['text']
     assert list(attachment_extraction.iter_sources(ledger.db, 2, cfg=cfg)) == []
     assert list(attachment_extraction.iter_sources(ledger.db, 1, mid=2, cfg=cfg)) == []
     cfg['attachment_ocr']['enabled'] = False
     assert list(attachment_extraction.iter_sources(ledger.db, 1, cfg=cfg)) == []
-    assert not notify_views.meds_view(ledger.db, 1, 1, cfg=cfg)['items']
+    assert not notify_drug_views.meds_view(ledger.db, 1, 1, cfg=cfg)['items']
 
 
 def test_actual_ready_pharmacy_reports_recheck_original_and_do_not_need_cached_rollup(page_store):
@@ -55,11 +56,11 @@ def test_actual_ready_pharmacy_reports_recheck_original_and_do_not_need_cached_r
     _page(ledger, key, quote)
     answers['local'] = {'symptoms': [], **pharmacy_document(quote)}
     assert run(ledger, cfg, 'local')['done'] == 1
-    lines = notify_views._pharmacy_state_lines(ledger.db, 1, {}, cfg=cfg)
+    lines = notify_patient_summary._pharmacy_state_lines(ledger.db, 1, {}, cfg=cfg)
     text = '\n'.join(lines)
     assert quote in text and '文書日時未確認' in text
     assert '親投稿#1・添付#1・1ページ' in text
     assert '投稿#0' not in text
     with ledger.db:
         ledger.db.execute("UPDATE attachments SET state='withdrawn' WHERE attachment_id=1")
-    assert notify_views._pharmacy_state_lines(ledger.db, 1, {}, cfg=cfg) == []
+    assert notify_patient_summary._pharmacy_state_lines(ledger.db, 1, {}, cfg=cfg) == []

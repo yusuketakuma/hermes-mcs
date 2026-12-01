@@ -4,7 +4,8 @@ import json
 
 import patient_context_refresh_readiness as readiness
 from extract_testkit import _message
-from mcs_queries import EXTRACT_FEEDBACK_KIND, selected_artifact_proof_valid
+from mcs_queries import selected_artifact_proof_valid
+from extraction_predicates import EXTRACT_FEEDBACK_KIND
 from test_patient_context_refresh import CFG, _raw_proof, runtime, seed, step, stamp
 from test_patient_context_partial import publish
 

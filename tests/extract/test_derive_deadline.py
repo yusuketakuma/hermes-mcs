@@ -1,6 +1,8 @@
 """Offline derivation stops between durable rows and resumes pending work."""
 import extract
+import rules_message
 import rollup
+import rollup_scan
 from ingest_testkit import _ledger, _message
 
 
@@ -10,7 +12,7 @@ def test_rule_deadline_commits_completed_prefix_and_resumes(tmp_path, monkeypatc
         db.save_messages([_message(mid=i) for i in range(1, 4)])
         clock = {"now": 1.0}
         monkeypatch.setattr(extract.time, "monotonic", lambda: clock["now"])
-        original = extract.extract_message
+        original = rules_message.extract_message
         def one_row(body, posted_at):
             value = original(body, posted_at)
             clock["now"] = 10.0
@@ -41,7 +43,7 @@ def test_rollup_deadline_preserves_unprocessed_dirty_projects(tmp_path, monkeypa
             return value
         monkeypatch.setattr(rollup, "rebuild", one_project)
         assert rollup.rebuild_many(db, [1, 2], deadline=5.0) == 1
-        assert 2 in rollup.dirty_projects(db)
+        assert 2 in rollup_scan.dirty_projects(db)
         assert rollup.rebuild_many(db, [2], deadline=5.0) == 0
         monkeypatch.setattr(rollup, "rebuild", original)
         assert rollup.rebuild_many(db, [2], deadline=20.0) == 1

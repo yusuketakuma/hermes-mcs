@@ -2,6 +2,9 @@
 import pytest
 
 import notify_render
+import notify_preview
+import notify_signal_text
+import notify_card_identity
 from notify_testkit import _msg, _patient, led as led
 
 
@@ -10,7 +13,7 @@ def test_minimal_full_message_with_invalid_hash_has_no_identifying_header(led, c
     _patient(led, name='合成 花子')
     _msg(led, 100, body='合成の本文', sender='合成職員', org='合成所属')
     led.db.execute('UPDATE messages SET content_hash=? WHERE message_id=100', (content_hash,))
-    preview = notify_render.notification_preview(
+    preview = notify_preview.notification_preview(
         led.db, {'kind': 'thread', 'project_id': 1}, {'shown': [100]},
         cfg={'notify': {'preview_privacy': 'minimal'}})
     assert preview == 'MCS: 新しい投稿'
@@ -21,7 +24,7 @@ def test_nonminimal_invalid_hash_retains_existing_missing_content_notice(led, pr
     _patient(led, name='合成 花子')
     _msg(led, 100, org='合成所属')
     led.db.execute("UPDATE messages SET content_hash='invalid' WHERE message_id=100")
-    preview = notify_render.notification_preview(
+    preview = notify_preview.notification_preview(
         led.db, {'kind': 'thread', 'project_id': 1}, {'shown': [100]},
         cfg={'notify': {'preview_privacy': privacy}})
     assert patient in preview
@@ -34,7 +37,7 @@ def test_minimal_unavailable_body_remains_generic(led, state):
     _patient(led, name='合成 花子')
     _msg(led, 100, org='合成所属')
     led.db.execute('UPDATE messages SET body_state=? WHERE message_id=100', (state,))
-    assert notify_render.notification_preview(
+    assert notify_preview.notification_preview(
         led.db, {'kind': 'thread', 'project_id': 1}, {'shown': [100]},
         cfg={'notify': {'preview_privacy': 'minimal'}}) == 'MCS: 新しい投稿'
 
@@ -42,33 +45,34 @@ def test_minimal_unavailable_body_remains_generic(led, state):
 def test_minimal_verified_post_keeps_urgency_and_request_without_identifiers(led, monkeypatch):
     _patient(led, name='合成 花子')
     _msg(led, 100, org='合成所属')
-    monkeypatch.setattr(notify_render, 'structured_block',
-                        lambda *args, **kwargs: {'text': '合成見出し\n・依頼: 合成の確認'})
+    for _module in (notify_render, notify_preview):
+        monkeypatch.setattr(_module, 'structured_block',
+                            lambda *args, **kwargs: {'text': '合成見出し\n・依頼: 合成の確認'})
     monkeypatch.setattr(notify_render.structured_view, 'urgency_qc_suffix', lambda *args: '')
-    preview = notify_render.notification_preview(
+    preview = notify_preview.notification_preview(
         led.db, {'kind': 'thread', 'project_id': 1}, {'shown': [100]},
         _urgencies={100: 'llm'}, cfg={'notify': {'preview_privacy': 'minimal'}})
-    assert preview == notify_render.URGENCY_PLAIN['llm'] + ' · MCS: 新しい投稿（依頼あり）'
+    assert preview == notify_signal_text.URGENCY_PLAIN['llm'] + ' · MCS: 新しい投稿（依頼あり）'
 
 
 @pytest.mark.parametrize('privacy', ['full', 'initial', 'minimal'])
 def test_task_reminder_text_follows_preview_privacy(led, privacy):
-    import notify_cards
+    import notify_card_maintenance
     from notify_testkit import CFG, _add_request, _at, _delivered_card
     _delivered_card(led)
     cfg = {**CFG, 'notify': {**CFG['notify'], 'preview_privacy': privacy}}
-    assert notify_cards.task_reminders(led, cfg, now=_at('2026-09-20')) == 0
+    assert notify_card_maintenance.task_reminders(led, cfg, now=_at('2026-09-20')) == 0
     _add_request(led, title='SYNTHETIC reminder', due='2026-10-01')
-    assert notify_cards.task_reminders(led, cfg, now=_at('2026-10-01')) == 1
+    assert notify_card_maintenance.task_reminders(led, cfg, now=_at('2026-10-01')) == 1
     text = led.db.execute(
         "SELECT payload FROM notify_outbox WHERE kind='task_reminder'").fetchone()[0]
-    label = notify_render.patient_label(led.db, 1)
+    label = notify_card_identity.patient_label(led.db, 1)
     if privacy == 'full':
         assert label in text and 'SYNTHETIC reminder' in text
     else:
         assert label not in text
     if privacy == 'initial':
-        assert notify_render.masked_name(label) in text
+        assert notify_preview.masked_name(label) in text
     if privacy == 'minimal':
         assert 'SYNTHETIC reminder' not in text and '担当' not in text
         assert '期限リマインド' in text and 'MCS' in text

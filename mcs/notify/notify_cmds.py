@@ -24,11 +24,15 @@ from contextlib import suppress
 
 import mcs_requests
 import notify_cards
+import notify_card_maintenance
 import notify_scope
 import notify_spool
 import notify_action_tokens
 import notify_actions
+import notify_action_views
 import notify_transport
+import notify_part_receipts
+import notify_transport_settle
 from mcs_util import valid_text
 from mcs_util import canonical, positive, valid_uuid
 from mcs_util import valid_hash
@@ -302,7 +306,7 @@ def _val_transport_receipt(req, cid) -> str | None:
             or _route_identity(req)
             or _guild_id(req)
             or _result_fields(req, "message_id")
-            or notify_transport.files_echo_error(req))
+            or notify_transport_settle.files_echo_error(req))
 
 
 def _val_part_receipt(req, cid) -> str | None:
@@ -320,7 +324,7 @@ def _val_part_receipt(req, cid) -> str | None:
             or _guild_id(req)
             or _part_identity(req)
             or _result_fields(req, "remote_id")
-            or notify_transport.files_echo_error(req))
+            or notify_transport_settle.files_echo_error(req))
 
 
 def _val_thread_receipt(req, cid, slack: bool) -> str | None:
@@ -369,7 +373,7 @@ def dispatch(ledger, req, cfg, root, now=None):
     if op == "thread_receipt":
         return notify_transport.apply_thread_receipt(ledger, req, cfg, now)
     if op == "part_receipt":
-        return notify_transport.apply_part_receipt(ledger, req, cfg, now)
+        return notify_part_receipts.apply_part_receipt(ledger, req, cfg, now)
     if req.get("cmd") in HUMAN_CMDS:
         # a confirm can outlive its preview: the kill switch, a pending
         # restore or a transport switch since then must still refuse it
@@ -586,7 +590,7 @@ def _publish_command_result(path, req, error, out, result, res_dir) -> bool:
             # age it so gc's TOKEN_WRITE_S sweep drops it after
             # LIVE_RESULT_S — view text never sits on disk for a week
             aged = time.time() - notify_action_tokens.TOKEN_WRITE_S \
-                + notify_actions.LIVE_RESULT_S
+                + notify_action_views.LIVE_RESULT_S
             with suppress(OSError):
                 os.utime(published, (aged, aged))
     except OSError as e:
@@ -677,7 +681,7 @@ def drain_int_commands(ledger, result, cfg, root, deadline=None,
         # skip it: begin/settle/resolve issue their own renders, and
         # recover + the tick sweep remain the unpublished-spec watchdog.
         try:
-            notify_cards.sweep(ledger, cfg)
+            notify_card_maintenance.sweep(ledger, cfg)
         except Exception as e:
             result.setdefault("errors", []).append(
                 f"cmd_int_sweep:{type(e).__name__}")

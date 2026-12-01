@@ -12,6 +12,7 @@ import health_watch
 import health_alert_text
 import mcs_signals
 import rollup
+import rollup_scan
 import run_check
 from run_check_stage_testkit import _patch_run_check
 import run_stage_budget
@@ -40,7 +41,7 @@ def test_derive_reserves_verification_and_existing_tail_for_every_stage(tmp_path
         def scan(*args, deadline, commit_deadline, **kwargs):
             seen["scan"] = deadline
             seen["scan_commit"] = commit_deadline
-            return rollup.RollupScan((), (1,), True, (("deadline", 1),))
+            return rollup_scan.RollupScan((), (1,), True, (("deadline", 1),))
         def rebuild(*args, deadline, **kwargs):
             seen["rebuild"] = deadline
             return 0
@@ -50,7 +51,7 @@ def test_derive_reserves_verification_and_existing_tail_for_every_stage(tmp_path
         monkeypatch.setattr(extract, "run_pending", rules)
         monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
         monkeypatch.setattr(drug_map, "derive", drugs)
-        monkeypatch.setattr(rollup, "scan_fair_dirty_projects", scan)
+        monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", scan)
         monkeypatch.setattr(rollup, "rebuild_many", rebuild)
         monkeypatch.setattr(mcs_signals, "evaluate", signals)
         result = {"errors": []}
@@ -84,8 +85,8 @@ def test_derive_takes_the_publish_reserve_only_when_the_publish_is_held(
         monkeypatch.setattr(extract, "run_pending", stage("rules", {"done": 0, "pids": []}))
         monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
         monkeypatch.setattr(drug_map, "derive", stage("drugs", {"pids": [], "status": "complete"}))
-        monkeypatch.setattr(rollup, "scan_fair_dirty_projects",
-                            stage("scan", rollup.RollupScan((), (), False)))
+        monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects",
+                            stage("scan", rollup_scan.RollupScan((), (), False)))
         monkeypatch.setattr(rollup, "rebuild_many", lambda *a, **k: 0)
         monkeypatch.setattr(mcs_signals, "evaluate", stage("signals", {"errors": []}))
         result = {"errors": []}
@@ -117,7 +118,7 @@ def test_derive_reserves_rebuild_time_and_excludes_unknown_touched(tmp_path, mon
             seen["scan_deadline"] = deadline
             seen["commit_deadline"] = commit_deadline
             clock[0] = deadline
-            return rollup.RollupScan((1,), (2,), True, (("deadline", 1),))
+            return rollup_scan.RollupScan((1,), (2,), True, (("deadline", 1),))
 
         def rebuild(_ledger, project_ids, *, deadline, **kwargs):
             seen["rebuilt"] = set(project_ids)
@@ -125,7 +126,7 @@ def test_derive_reserves_rebuild_time_and_excludes_unknown_touched(tmp_path, mon
             seen["rebuild_deadline"] = deadline
             return len(project_ids)
 
-        monkeypatch.setattr(rollup, "scan_fair_dirty_projects", scan)
+        monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", scan)
         monkeypatch.setattr(rollup, "rebuild_many", rebuild)
         result = {"errors": [], "trickle_imports": [{"pid": 2}]}
         run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
@@ -168,7 +169,7 @@ def test_real_scan_timeout_preserves_time_to_rebuild_confirmed_dirty(tmp_path, m
             rebuilt.append((project_id, clock[0], deadline))
             current_ledger.artifact_add(rollup.KIND, "synthetic", project_id=project_id)
 
-        monkeypatch.setattr(rollup, "_dirty_project_snapshot", dirty)
+        monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
         monkeypatch.setattr(rollup, "rebuild", rebuild)
         result = {"errors": []}
         run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
@@ -197,7 +198,7 @@ def test_cursor_busy_does_not_skip_confirmed_dirty_rebuild(tmp_path, monkeypatch
         monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
         monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
         monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
-        monkeypatch.setattr(rollup, "_dirty_project_snapshot", lambda *a, **k: True)
+        monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", lambda *a, **k: True)
         add = ledger.artifact_add_tx
 
         def busy_cursor(kind, *args, **kwargs):
@@ -252,7 +253,7 @@ def derive_case(tmp_path, monkeypatch):
             source_unknown_reasons.update(reasons or {})
             return len(project_ids) - len(changed) - len(unknown)
 
-        monkeypatch.setattr(rollup, 'scan_fair_dirty_projects', scan)
+        monkeypatch.setattr(rollup_scan, 'scan_fair_dirty_projects', scan)
         monkeypatch.setattr(rollup, 'rebuild_many', rebuild)
         result = {'errors': [], 'incomplete': []}
         run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
@@ -272,7 +273,7 @@ def derive_case(tmp_path, monkeypatch):
 ])
 def test_missing_or_mixed_scan_reasons_remain_scan_unknown(derive_case, reasons):
     _ledger, run = derive_case
-    result, rebuilt = run(rollup.RollupScan((1,), (2, 3), True, reasons))
+    result, rebuilt = run(rollup_scan.RollupScan((1,), (2, 3), True, reasons))
     assert rebuilt == [1]
     assert result['rollup_scan']['state'] == 'unknown'
     assert result['rollup_scan']['unknown_reasons'] == dict(reasons)
@@ -294,7 +295,7 @@ def test_scan_exceptions_remain_errors_without_disclosing_details(derive_case, e
 def test_scan_deferral_keeps_independent_rebuild_source_errors(derive_case, reason):
     _ledger, run = derive_case
     outcome = {'changed' if reason == 'source_changed' else 'unknown': (1,)}
-    result, rebuilt = run(rollup.RollupScan((1,), (2, 3), True, (('deadline', 2),)), **outcome)
+    result, rebuilt = run(rollup_scan.RollupScan((1,), (2, 3), True, (('deadline', 2),)), **outcome)
     assert rebuilt == [1] and result['rollups'] == 0
     expected = 'rollup_source_changed' if reason == 'source_changed' else 'rollup: source_unknown'
     assert result['errors'] == ['deadline_deferred:rollup_scan', expected]
@@ -306,7 +307,7 @@ def test_scan_deferral_keeps_independent_rebuild_source_errors(derive_case, reas
 def test_scan_deferral_uses_the_common_compact_marker_with_later_deferral(derive_case, monkeypatch):
     _ledger, run = derive_case
     monkeypatch.setattr(mcs_signals, 'evaluate', lambda *a, **k: {'errors': [], 'detectors_deferred': True})
-    result, rebuilt = run(rollup.RollupScan((1,), (2, 3), True, (('deadline', 2),)))
+    result, rebuilt = run(rollup_scan.RollupScan((1,), (2, 3), True, (('deadline', 2),)))
     assert rebuilt == [1]
     assert result['errors'] == ['deadline_deferred:rollup_scan,signals']
     assert result['deferred_stages'] == ['rollup_scan', 'signals']
@@ -324,7 +325,7 @@ def test_scan_deferral_uses_the_common_compact_marker_with_later_deferral(derive
 ])
 def test_rebuild_unknown_requires_valid_all_deadline_reasons(derive_case, reasons, expected, errors):
     _ledger, run = derive_case
-    result, rebuilt = run(rollup.RollupScan((1, 2), (), False, ()),
+    result, rebuilt = run(rollup_scan.RollupScan((1, 2), (), False, ()),
                           unknown=(1, 2), reasons=reasons)
     assert rebuilt == [1, 2, 3]
     assert result['rollup_source_unknown'] == 2
@@ -338,7 +339,7 @@ def test_rebuild_unknown_requires_valid_all_deadline_reasons(derive_case, reason
 
 def test_rebuild_deadline_does_not_hide_source_changed(derive_case):
     _ledger, run = derive_case
-    result, _rebuilt = run(rollup.RollupScan((1, 2), (), False, ()),
+    result, _rebuilt = run(rollup_scan.RollupScan((1, 2), (), False, ()),
                            changed=(1,), unknown=(2,), reasons={'deadline': 1})
     assert result['rollup_source_changed'] == 1
     assert result['rollup_source_unknown_reasons'] == {'deadline': 1}
@@ -347,7 +348,7 @@ def test_rebuild_deadline_does_not_hide_source_changed(derive_case):
 
 def test_scan_and_rebuild_deadline_use_one_deferred_marker(derive_case):
     _ledger, run = derive_case
-    result, rebuilt = run(rollup.RollupScan((1,), (2,), True, (('deadline', 1),)),
+    result, rebuilt = run(rollup_scan.RollupScan((1,), (2,), True, (('deadline', 1),)),
                           unknown=(1,), reasons={'deadline': 1})
     assert rebuilt == [1, 3]
     assert result['errors'] == ['deadline_deferred:rollup_scan,rollup_rebuild']
@@ -361,7 +362,7 @@ def test_scan_deadline_stays_partial_and_reaches_existing_health_deferred_guidan
     import notify_spool
 
     ledger, run = derive_case
-    result, rebuilt = run(rollup.RollupScan((1,), (2, 3), True, (('deadline', 2),)))
+    result, rebuilt = run(rollup_scan.RollupScan((1,), (2, 3), True, (('deadline', 2),)))
     assert rebuilt == [1] and result['rollup_scan']['state'] == 'unknown'
     monkeypatch.setattr(notify_cmds, 'drain_int_commands', lambda *a, **k: None)
     monkeypatch.setattr(notify_spool, 'publish_flags', lambda *a, **k: None)
@@ -393,7 +394,7 @@ def test_rebuild_deadline_stays_partial_and_reaches_existing_health_guidance(
     import notify_spool
 
     ledger, run = derive_case
-    result, _rebuilt = run(rollup.RollupScan((1, 2), (), False, ()),
+    result, _rebuilt = run(rollup_scan.RollupScan((1, 2), (), False, ()),
                            unknown=(2, 3), reasons={'deadline': 2})
     monkeypatch.setattr(notify_cmds, 'drain_int_commands', lambda *a, **k: None)
     monkeypatch.setattr(notify_spool, 'publish_flags', lambda *a, **k: None)
@@ -420,8 +421,8 @@ def test_rollup_source_change_is_reevaluation_pending_not_stage_error(tmp_path, 
         monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
         monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
         monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
-        monkeypatch.setattr(rollup, "scan_fair_dirty_projects", lambda *a, **k:
-                            rollup.RollupScan((1,), (), False, ()))
+        monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", lambda *a, **k:
+                            rollup_scan.RollupScan((1,), (), False, ()))
         monkeypatch.setattr(rollup, "rebuild_many", lambda ledger, ids, **kw:
                             (kw["source_changed"].extend(ids), 0)[1])
         result = {"errors": []}

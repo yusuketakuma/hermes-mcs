@@ -24,11 +24,13 @@ import uuid
 
 import pytest
 
+import cloud_usage_tally
 import cloud_client
 import cloud_budget_cli
 import cloud_cli as cli
 import cloud_provider_cli
 import cloud_policy
+import cloud_usage_record
 import extract_llm
 import cloud_inference
 import inference_version as inference
@@ -667,7 +669,7 @@ def test_usage_calibration_reports_its_measured_denominator_and_output_mean(worl
                 "messages": [{"role": "user", "content": "c" * 18}], "max_tokens": 1600}
         reserve = cloud_policy.usage_reserver(db, config, route="patient_context", project_id=1,
             unit_key="synthetic", message_id=1)(body, 1)
-        cloud_policy.record_result(db, reserve, {"model": cloud_policy.MODEL,
+        cloud_usage_record.record_result(db, reserve, {"model": cloud_policy.MODEL,
             "request_fp": reserve["request_fp"], "usage": {"input_tokens": 60, "output_tokens": 10},
             "http_class": "http_200", "request_id": "req_synthetic", "error_kind": None})
     report = cli.observe(config, root=str(root))
@@ -742,7 +744,7 @@ def _real_interrupt(monkeypatch):
     def interrupted(db, *, now):
         db.set_progress_handler(lambda: 1, 1)   # SQLite raises SQLITE_INTERRUPT inside the reader TX
         return original(db, now=now)
-    monkeypatch.setattr(cli.policy, "evidence_hold_counts", interrupted)
+    monkeypatch.setattr(cloud_usage_tally, "evidence_hold_counts", interrupted)
 
 
 def test_block_reason_bound_failure_is_structured_with_observation(world, monkeypatch):
@@ -804,7 +806,7 @@ def test_bound_failure_at_accounting_returns_partial_report(world, monkeypatch):
         ledger.db.set_progress_handler(lambda: 1, 1)
         return original(ledger, **kw)
 
-    monkeypatch.setattr(cli.policy, "usage_report", failing)
+    monkeypatch.setattr(cloud_usage_tally, "usage_report", failing)
     report = cli.observe(config, root=str(root))
     assert report["state"] == "partial"
     assert report["interrupted_section"] == "accounting"
@@ -877,7 +879,7 @@ def test_actual_shared_reader_budget_stops_at_original_section(world, monkeypatc
         def accounting(ledger):
             exhaust(ledger.db)
             return {'pricing_unverified': True}
-        monkeypatch.setattr(cli.policy, 'usage_report', accounting)
+        monkeypatch.setattr(cloud_usage_tally, 'usage_report', accounting)
     elif phase == 'period_budget':
         def pruned(ledger, settings):
             exhaust(ledger.db)
@@ -892,7 +894,7 @@ def test_actual_shared_reader_budget_stops_at_original_section(world, monkeypatc
         def holds(db, *, now):
             exhaust(db)
             return {'unknown': 'observation_budget_exceeded'}
-        monkeypatch.setattr(cli.policy, 'evidence_hold_counts', holds)
+        monkeypatch.setattr(cloud_usage_tally, 'evidence_hold_counts', holds)
 
     monkeypatch.setattr(cloud_observation, 'observe', lambda *a, **kw: pytest.fail('exhausted reader reused'))
     report = cli.observe(config, root=str(root), evidence_holds_wanted=True)
@@ -980,7 +982,7 @@ def test_compare_keeps_observed_zero_when_log_was_verified(world, monkeypatch, c
 
 def test_unverified_accounting_attaches_retained_observation(world, monkeypatch):
     root, _path, config = world
-    monkeypatch.setattr(cli.policy, "usage_report", lambda *a, **k: {
+    monkeypatch.setattr(cloud_usage_tally, "usage_report", lambda *a, **k: {
         "daily_requests": None, "monthly_cost_usd": None, "settled_cost_usd": None,
         "max_reserved_cost_usd": None, "unresolved_requests": None, "pricing_unverified": True})
     report = cli.observe(config, root=str(root))
@@ -989,7 +991,7 @@ def test_unverified_accounting_attaches_retained_observation(world, monkeypatch)
 
 def test_unverifiable_hold_counts_attach_retained_observation(world, monkeypatch):
     root, _path, config = world
-    monkeypatch.setattr(cli.policy, "evidence_hold_counts", lambda db, *, now: {
+    monkeypatch.setattr(cloud_usage_tally, "evidence_hold_counts", lambda db, *, now: {
         "unattributable_accounting_rows": None, "old_reserved_repair_slots": 0,
         "unparseable_repair_slots": 0, "reserved_age_s": 600, "scan_limit": 20000})
     report = cli.observe(config, root=str(root), evidence_holds_wanted=True)
@@ -1044,8 +1046,8 @@ def test_dryrun_report_respects_provider_and_historical_versions(world):
     with closing(Ledger(str(path))) as db:
         with db.db:
             db.db.execute("BEGIN")
-            cloud_policy.dryrun_tx(db, route="reextract", project_id=1, unit_key="a", input_chars=10)
-            cloud_policy.dryrun_tx(db, route="reextract", project_id=1, unit_key="b", input_chars=20,
+            cloud_usage_record.dryrun_tx(db, route="reextract", project_id=1, unit_key="a", input_chars=10)
+            cloud_usage_record.dryrun_tx(db, route="reextract", project_id=1, unit_key="b", input_chars=20,
                                    model=cloud_policy.openai_client.MODEL)
         now = cli.time.time()
         anthropic = cli._dryrun_report(db.db, float("inf"), now, "anthropic")

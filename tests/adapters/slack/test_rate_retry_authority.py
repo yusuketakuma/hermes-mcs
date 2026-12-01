@@ -8,7 +8,7 @@ import notify_cards
 import notify_cmds
 import pytest
 from adapters.common import journal
-from adapters.slack import delivery
+from adapters.slack import delivery, wire
 from notify_testkit import NOW, _dispatch, _intent, _seed_thread
 from slack_testkit import SLACK, _mkworld
 from slack_actions_testkit import fixture
@@ -154,15 +154,15 @@ def test_explicit_native_retry_authority_is_per_call(monkeypatch, allowed):
         pass
     monkeypatch.setattr(delivery.asyncio, "sleep", sleep)
     async def run():
-        token = delivery.RETRY_ALLOWED.set(ambient)
+        token = wire.RETRY_ALLOWED.set(ambient)
         try:
             if allowed:
-                assert await delivery.call_native(post, retry_allowed=permit, text="synthetic") == "sent"
+                assert await wire.call_native(post, retry_allowed=permit, text="synthetic") == "sent"
             else:
                 with pytest.raises(RateLimited):
-                    await delivery.call_native(post, retry_allowed=permit, text="synthetic")
-            assert delivery.RETRY_ALLOWED.get() is ambient
+                    await wire.call_native(post, retry_allowed=permit, text="synthetic")
+            assert wire.RETRY_ALLOWED.get() is ambient
         finally:
-            delivery.RETRY_ALLOWED.reset(token)
+            wire.RETRY_ALLOWED.reset(token)
     asyncio.run(run())
     assert checks == ["explicit"] and len(attempts) == (2 if allowed else 1)

@@ -3,8 +3,9 @@ from datetime import datetime, timedelta, timezone
 import math
 import re
 
-from clinical_values import (_FLOW_AFTER, _nearest_vital_label, _vital_numbers, grounded_vitals,
-                             lab_candidate, measurement_day, written_day)
+from clinical_values import _FLOW_AFTER, _nearest_vital_label, _vital_numbers, grounded_vitals
+from clinical_labs import lab_candidate
+from clinical_dates import measurement_day, written_day
 from patient_context_projection import paired_date_conflict
 from mcs_util import valid_hash
 import original_source_keys

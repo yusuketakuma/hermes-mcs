@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 
 import notify_cards
-import notify_scope
+import notify_card_maintenance
+import notify_delivery_health
 import present_lineworks
 from adapters.lineworks import cards as lineworks_cards
 from notify_lineworks_testkit import LINEWORKS
@@ -56,9 +57,10 @@ def test_one_failing_card_does_not_stop_the_sweep(led, monkeypatch):
             raise ValueError("synthetic-poison")
         return real(db, card_id, *args, **kwargs)
 
-    monkeypatch.setattr(notify_cards, "issue_render", issue)
+    for _module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(_module, "issue_render", issue)
     before = led.db.execute("SELECT source_generation FROM notification_cards WHERE card_id=1").fetchone()[0]
-    out = notify_cards.sweep(led, CFG, limit=50, now=NOW)
+    out = notify_card_maintenance.sweep(led, CFG, limit=50, now=NOW)
     assert seen[0] == 1 and len(seen) == out["scanned"] > 1   # the poison card comes first
     assert out["failed"] == [{"card_id": 1, "error": "card_sweep_card_failed", "type": "ValueError"}]
     assert "synthetic-poison" not in json.dumps(out)
@@ -80,7 +82,7 @@ def test_signal_waits_unsealed_while_cards_are_off_and_seals_on_restored_transpo
     row = _row(led, ev["event_id"])
     assert row["state"] == "pending" and row["attempts"] == 0
     assert json.loads(row["progress"])["wait"]["reason"] == "signals_interactive_off"
-    assert "signals_interactive_off" in notify_scope.RESEAT_REASONS
+    assert "signals_interactive_off" in notify_delivery_health.RESEAT_REASONS
     assert led.db.execute("SELECT COUNT(*) FROM notification_intent_batches").fetchone()[0] == 0
     assert led.db.execute("SELECT COUNT(*) FROM notification_cards").fetchone()[0] == 0
     _dispatch(led, ev, LINEWORKS, now=NOW + notify_cards.RESEAT_S + 5)

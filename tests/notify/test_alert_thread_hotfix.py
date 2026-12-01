@@ -4,6 +4,7 @@ import json
 import pytest
 
 import notify_cards
+import notify_card_notices
 import notify_scope
 import notify_flush
 import notify_transport
@@ -17,7 +18,7 @@ __all__ = ["led", "world"]
 def test_alert_seals_only_delivered_original_thread_and_receipt_is_idempotent(world):
     store, cfg, event, _ = _alert(world)
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    render = notify_cards._notice_renders(store.db, event["event_id"])[0]
+    render = notify_card_notices._notice_renders(store.db, event["event_id"])[0]
     spec = json.loads(render["spec_json"])
     display_spec.validate(spec)
     assert spec["parts"]["thread_notice"] is True and spec["parts"]["action_rows"] == []
@@ -36,7 +37,7 @@ def test_alert_seals_only_delivered_original_thread_and_receipt_is_idempotent(wo
     assert {k: replay[k] for k in first} == first
     assert _events(store)[0]["state"] == "accepted"
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["skipped"]
-    assert len(notify_cards._notice_renders(store.db, event["event_id"])) == 1
+    assert len(notify_card_notices._notice_renders(store.db, event["event_id"])) == 1
 
 
 @pytest.mark.parametrize("fault", ["thread_not_ready", "deleted", "scope", "coverage"])
@@ -51,7 +52,7 @@ def test_unverified_thread_is_parked_and_never_sent_to_channel(world, fault):
             store.db.execute("UPDATE notification_intent_cards SET coverage='[]'")
     result = notify_flush.flush(store)
     assert result["suppressed" if fault == "coverage" else "parked"] == 1 and not world[3]
-    assert notify_cards._notice_renders(store.db, event["event_id"]) == []
+    assert notify_card_notices._notice_renders(store.db, event["event_id"]) == []
     if fault != "coverage":
         assert json.loads(_events(store)[0]["progress"])["thread_hold"] == "source_thread_not_ready"
 
@@ -62,14 +63,14 @@ def test_thread_receipt_later_resumes_same_alert_without_new_top_level_post(worl
     with store.db:
         store.db.execute("UPDATE notification_cards SET thread_state='created'")
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    assert len(notify_cards._notice_renders(store.db, event["event_id"])) == 1
+    assert len(notify_card_notices._notice_renders(store.db, event["event_id"])) == 1
 
 
 @pytest.mark.parametrize("fault", ["source", "thread"])
 def test_runner_grant_rechecks_source_and_thread_binding(world, fault):
     store, cfg, event, _ = _alert(world)
     assert notify_cards.dispatch_intent(store, dict(event), cfg)["dispatched"]
-    render = notify_cards._notice_renders(store.db, event["event_id"])[0]
+    render = notify_card_notices._notice_renders(store.db, event["event_id"])[0]
     with store.db:
         if fault == "source":
             store.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=100")
@@ -94,7 +95,7 @@ def test_unknown_legacy_channel_send_is_held_and_never_duplicates_as_thread_post
         store.db.execute("UPDATE notify_outbox SET route='text',progress=? WHERE event_id=?",
                          (json.dumps({"sending": 0}), event["event_id"]))
     assert notify_flush.flush(store)["failed"] == 1 and not world[3]
-    assert notify_cards._notice_renders(store.db, event["event_id"]) == []
+    assert notify_card_notices._notice_renders(store.db, event["event_id"]) == []
     assert _events(store)[0]["next_try"] is None
 
 
@@ -121,4 +122,4 @@ def test_parked_alert_waits_minutely_then_hourly_and_is_dropped_after_the_hold(w
     late = row["created_at"] + notify_cards.SIGNAL_SOURCE_HOLD_MAX_S + 1
     assert notify_cards.dispatch_intent(store, dict(event), cfg, now=late)["suppressed"] == "source_thread_not_ready"
     assert _events(store)[0]["state"] == "suppressed"
-    assert notify_cards._notice_renders(store.db, event["event_id"]) == []
+    assert notify_card_notices._notice_renders(store.db, event["event_id"]) == []

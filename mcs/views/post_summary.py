@@ -5,11 +5,13 @@ from dataclasses import dataclass, field, replace
 import json
 import re
 
-import clinical_values
+import clinical_dates
+import clinical_labs
 from clinical_display import item_scope, medication_display_name, scoped_vitals
 from clinical_scope import source_axes, source_polarity
 from patient_context import DETAIL_LABELS
-from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
+from mcs_queries import current_message_extract, current_message_facts
+from medication_queries import med_is_patient_current
 from mcs_util import locate_quote_span
 from structured_view import (
     RX_LABEL as _RX_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL, _ROUTE_JP as _ROUTE_LABEL,
@@ -215,7 +217,7 @@ def _lab_rows(llm, body):
             fields['unit'] = item['unit']
         if item.get('flag') in _LAB_FLAG_LABEL:
             fields['flag'] = item['flag']
-        normalized = clinical_values.lab_candidate(
+        normalized = clinical_labs.lab_candidate(
             item['name'], item['value'], item.get('unit') if isinstance(item.get('unit'), str) else None,
             item.get('evidence') if isinstance(item.get('evidence'), str) else None,
             unverified=verification == 'candidate', flag=item.get('flag') if item.get('flag') in _LAB_FLAG_LABEL else None,
@@ -228,7 +230,7 @@ def _lab_rows(llm, body):
         raw_pos = evidence_text.find(raw_measured_on) if isinstance(raw_measured_on, str) else -1
         report_role = raw_pos >= 0 and re.match(r'(?:の|に(?:は)?)?(?:報告|記載|作成|発行|登録|入力|送信)', evidence_text[raw_pos + len(raw_measured_on):])
         if measured_on is None and isinstance(raw_measured_on, str) and raw_measured_on \
-                and (clinical_values.measurement_day(raw_measured_on) is not None
+                and (clinical_dates.measurement_day(raw_measured_on) is not None
                      or re.fullmatch(r'本日|今日|昨日|一昨日|[0-9０-９]+日前', raw_measured_on)) \
                 and raw_pos >= 0 and not report_role:
             measured_on = raw_measured_on

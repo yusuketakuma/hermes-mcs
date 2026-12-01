@@ -2,8 +2,9 @@
 import extract_llm_engine
 import extract_llm_runner
 import extract_quality
+import extract_rx_actions
 import extract_validation
-import mcs_queries
+import medication_queries
 import copy
 
 import pytest
@@ -191,7 +192,7 @@ def test_repeated_wrong_nonuse_is_not_coerced_or_retried_again(monkeypatch):
     out = extract_llm.llm_extract(body, meta_out=meta)
     med, = out['meds']
     assert med['name'] == '解熱剤' and med['evidence'] == body and med['unverified'] is True
-    assert 'negated' not in med and not mcs_queries.med_is_patient_current(med)
+    assert 'negated' not in med and not medication_queries.med_is_patient_current(med)
     assert out['summary'] == '合成要約'
     assert len(calls) == 2 and meta["repairs"] == 1
 
@@ -206,7 +207,7 @@ def test_family_drug_cannot_become_patient_medication(quote):
         candidate, = out['meds']
         assert candidate['name'] == '合成薬Z' and candidate['evidence'] == quote
         assert candidate['unverified'] is True and 'subject' not in candidate
-        assert not mcs_queries.med_is_patient_current(candidate)
+        assert not medication_queries.med_is_patient_current(candidate)
 
 
 @pytest.mark.parametrize("subject,quote", [
@@ -237,7 +238,7 @@ def test_rejected_medication_reports_the_specific_source_conflict(quote, reason)
         candidate, = out['meds']
         assert candidate['evidence'] == quote and candidate['name'] == '合成薬Z'
         assert candidate['unverified'] and 'subject' not in candidate
-        assert not mcs_queries.med_is_patient_current(candidate)
+        assert not medication_queries.med_is_patient_current(candidate)
 
 
 def test_concrete_medication_feedback_recovers_family_quote_in_one_repair(monkeypatch):
@@ -389,8 +390,8 @@ def test_a_proposed_dose_change_cannot_be_recorded_as_already_done(word):
     med = {**medication("合成薬E", body), "action": "decrease"}
     planned = extract_validation.validate({"meds": [{**med, "status": "planned"}]}, body)
     done = extract_validation.validate({"meds": [med]}, body)
-    assert not extract_quality._rx_action_gaps(planned, hints(body), body)
-    assert extract_quality._rx_action_gaps(done, hints(body), body)
+    assert not extract_rx_actions._rx_action_gaps(planned, hints(body), body)
+    assert extract_rx_actions._rx_action_gaps(done, hints(body), body)
 
 
 @pytest.mark.parametrize("quote", [
@@ -425,7 +426,7 @@ def test_unresolved_references_keep_the_change_as_an_unverified_candidate(body, 
     assert out["meds"][0]["action"] == action and out["meds"][0]["status"] == status
     assert out["meds"][0]["unverified"] and out["meds"][0]["evidence"] == quote
     assert quote in body and out['meds'][0]['name'] == name
-    assert not mcs_queries.med_is_patient_current(out["meds"][0])
+    assert not medication_queries.med_is_patient_current(out["meds"][0])
     assert out["_evidence_dropped"] == 1
 
 
@@ -441,7 +442,7 @@ def test_a_reference_cannot_bypass_an_explicit_different_drug_owner(body, name):
     assert candidate['name'] == name and candidate['evidence'] == body
     assert candidate['action'] == 'stop' and candidate['status'] == 'past'
     assert candidate['unverified'] and 'subject' not in candidate
-    assert not mcs_queries.med_is_patient_current(candidate)
+    assert not medication_queries.med_is_patient_current(candidate)
 
 
 @pytest.mark.parametrize("owner,subject,kept", [
@@ -456,7 +457,7 @@ def test_reference_scope_uses_known_owners_symmetrically_without_guessing_unknow
     candidate, = out['meds']
     assert candidate['name'] == '合成薬E' and candidate['evidence'] == body
     assert candidate['unverified'] and candidate['action'] == 'stop' and candidate['status'] == 'past'
-    assert not mcs_queries.med_is_patient_current(candidate)
+    assert not medication_queries.med_is_patient_current(candidate)
     if kept:  # The source supports this reported owner; identity remains unresolved.
         assert candidate['subject'] == subject
     else:

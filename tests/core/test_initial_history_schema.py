@@ -6,6 +6,7 @@ import pytest
 
 import ledger
 import ledger_schema
+import ledger_migrations
 
 FIXTURES = Path(__file__).resolve().parents[1] / 'fixtures' / 'schema_upgrade'
 
@@ -61,11 +62,11 @@ def test_card_migration_preserves_all_children_ids_unknown_receipts_and_connecti
 def test_migration_failure_rolls_back_version_parent_and_new_column_and_restores_fks(monkeypatch):
     db = _old()
     before = _rows(db)
-    original = ledger_schema._expand_card_kinds
+    original = ledger_migrations._expand_card_kinds
     def fail(connection):
         original(connection)
         raise RuntimeError('synthetic migration failure')
-    monkeypatch.setattr(ledger_schema, '_expand_card_kinds', fail)
+    monkeypatch.setattr(ledger_migrations, '_expand_card_kinds', fail)
     with pytest.raises(RuntimeError, match='synthetic migration failure'):
         ledger_schema.initialize(db, schema_version=ledger.SCHEMA_VERSION)
     assert _rows(db) == before

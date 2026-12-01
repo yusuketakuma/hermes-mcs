@@ -9,6 +9,7 @@ import pytest
 
 import mcs_view
 import notify_views
+import notify_task_views
 import patient_context_view as pcv
 from patient_context import extract_context
 from semantic_testkit import _message
@@ -114,7 +115,7 @@ def test_unpublished_context_refresh_adds_nothing(ctx):
 
 
 def _historical_karte(ctx, *, updated="2026-09-01T09:00:00+09:00", pid=1):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
 
     ctx.db.ensure_patient(pid)
     ctx.db.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=?", (pid,))
@@ -555,7 +556,7 @@ def test_cli_view_dispatch(ctx):
     lambda db, query: mcs_view.View._patient_context(
         SimpleNamespace(db=db), 1, "search", None, query, None),
     lambda db, query: pcv.search(db, 1, query),
-    lambda db, query: notify_views.patient_search_view(db, 1, query),
+    lambda db, query: notify_task_views.patient_search_view(db, 1, query),
 ], ids=["cli", "context", "shared"])
 @pytest.mark.parametrize("query", [None, "", " \t\u3000", "語" * 501, 42, [], {}])
 def test_search_rejects_invalid_input_before_reading_posts(search, query):

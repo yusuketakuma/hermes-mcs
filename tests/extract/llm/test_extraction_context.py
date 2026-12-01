@@ -566,7 +566,7 @@ def test_legitimate_metadata_aba_cannot_revive_old_reference_or_frame(tmp_path, 
 
 def _history_before_latest_join_change(db, source, *, version):
     """Independent compatibility oracle: original ordered LEFT JOIN and first-row rule."""
-    from mcs_queries import ELIGIBLE_MESSAGE, FACT_KINDS_SQL, current_fact_pred
+    from extraction_predicates import ELIGIBLE_MESSAGE, FACT_KINDS_SQL, current_fact_pred
     occurrence = state._source_occurrence_sql(db)
     rows = db.execute(f'''
         WITH earlier AS MATERIALIZED (

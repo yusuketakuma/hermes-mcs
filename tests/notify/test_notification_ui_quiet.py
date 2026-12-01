@@ -7,6 +7,8 @@ import pytest
 
 import notify_cards
 import notify_render
+import notify_preview
+import notify_card_identity
 import processing_route
 from adapters.lineworks import cards as lineworks_cards
 from adapters.lineworks import client as lineworks_client
@@ -75,19 +77,19 @@ def test_a_quiet_header_without_prefix_leaves_no_empty_line_on_any_transport():
 
 def test_preview_privacy_masks_names_and_validates_the_setting():
     import mcs_config
-    assert notify_render.masked_name("合成 花子") == "合○ 花○"
-    assert notify_render.masked_name("project 12") == "project 12"
-    assert notify_render.preview_privacy({"notify": {}}) == "full"
-    assert notify_render.preview_privacy({"notify": {"preview_privacy": "minimal"}}) == "minimal"
-    assert notify_render.preview_privacy({"notify": {"preview_privacy": "x"}}) == "full"
+    assert notify_preview.masked_name("合成 花子") == "合○ 花○"
+    assert notify_preview.masked_name("project 12") == "project 12"
+    assert notify_preview.preview_privacy({"notify": {}}) == "full"
+    assert notify_preview.preview_privacy({"notify": {"preview_privacy": "minimal"}}) == "minimal"
+    assert notify_preview.preview_privacy({"notify": {"preview_privacy": "x"}}) == "full"
     assert not mcs_config.validate_notify({"preview_privacy": "initial"})
     assert any("preview_privacy" in e for e in mcs_config.validate_notify({"preview_privacy": "none"}))
 
 
 def test_layout7_is_the_face_family_and_keeps_action_first_features():
-    assert notify_cards.CARD_LAYOUT == notify_cards.FACE_LAYOUT == notify_render.QUIET_STAMP_LAYOUT == 7
-    assert notify_cards.REPLY_LAYOUT == notify_render.ACTION_FIRST_LAYOUT == 6
-    assert [notify_render.reply_layout(n) for n in (None, 1, 3, 4, 5, 6, 7)] == [
+    assert notify_cards.CARD_LAYOUT == notify_cards.FACE_LAYOUT == notify_card_identity.QUIET_STAMP_LAYOUT == 7
+    assert notify_cards.REPLY_LAYOUT == notify_card_identity.ACTION_FIRST_LAYOUT == 6
+    assert [notify_card_identity.reply_layout(n) for n in (None, 1, 3, 4, 5, 6, 7)] == [
         False, False, False, True, True, True, False]
 
 

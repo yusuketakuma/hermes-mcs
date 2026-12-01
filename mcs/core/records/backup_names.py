@@ -2,7 +2,7 @@
 
 Names and stat only — nothing here opens a database or deletes a file.
 The local backup rotation (``local_backup``) and the delivery workers'
-journal compaction (``adapters/common/worker.py``) share this one reading,
+journal compaction (``adapters/common/worker_journal.py``) share this one reading,
 and post-restore reconcile uses the same cap to decide when a restored
 backup is older than the journal evidence kept for it.
 """

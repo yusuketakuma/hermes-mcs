@@ -7,6 +7,7 @@ import notify_cards
 import notify_card_renders
 import notify_scope
 import notify_transport
+import notify_part_receipts
 from notify_testkit import CFG, NOW, _dispatch, _intent, _latest_render, _seed_thread, _uuid, led
 from slack_testkit import SLACK
 
@@ -52,7 +53,7 @@ def _deliver(led, render, cfg, n, *, message_id, thread_id):
         "AND kind!='card' ORDER BY idx", (render["delivery_id"],)).fetchall()
     for part in parts:
         remote = thread_id if part["kind"] == "thread" else f"part-{n}-{part['idx']}"
-        assert notify_transport.apply_part_receipt(led, {
+        assert notify_part_receipts.apply_part_receipt(led, {
             **_echo(render), "part_id": part["part_id"], "result": "delivered",
             "remote_id": remote}, cfg, now=NOW + 3)["applied"]
 
@@ -209,7 +210,7 @@ def test_parent_drift_preserves_unknown_parts_of_delivered_reply(led, cfg):
     render = _latest_render(led, reply["card_id"])
     assert _begin(led, render, cfg, 200)["granted"]
     assert _receipt(led, render, cfg, 200)["applied"]
-    assert notify_transport.apply_part_receipt(led, {
+    assert notify_part_receipts.apply_part_receipt(led, {
         **_echo(render), "part_id": "thread", "result": "unknown",
         "error_code": "synthetic_timeout"}, cfg, now=NOW + 5)["applied"]
     before = [dict(row) for row in led.db.execute(

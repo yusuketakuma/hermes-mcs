@@ -18,11 +18,13 @@ import sqlite3
 from contextlib import closing
 import pytest
 import extract
+import rules_message
 import extract_llm as llm
 import cloud_inference
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
 import mcs_queries
+import extraction_predicates
 from extract_testkit import _message
 from inference_v1_writers_testkit import _scoped_error_rows as _scoped_error_rows, _synthetic_inference as _synthetic_inference, _write_intervention_v1 as _write_intervention_v1, add as add, source as source
 
@@ -37,7 +39,7 @@ def test_same_internal_version_legacy_is_pending_and_preserved_after_success(sou
     assert llm._current(led, 1, row["content_hash"])
     assert not led.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(led.db)).fetchone()
     current = led.db.execute("SELECT a.meta FROM artifacts a JOIN messages m USING(message_id) "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred(), (llm.KIND,)).fetchall()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred(), (llm.KIND,)).fetchall()
     assert len(current) == 1
     assert json.loads(current[0][0])[inference.VERSION_KEY] == inference.CURRENT_VERSION
 
@@ -155,7 +157,7 @@ def test_rule_source_change_during_extraction_does_not_commit(source, monkeypatc
 def test_rule_run_rechecks_selected_occurrence_before_writing(source, monkeypatch, change):
     led, row = source
     original = _message(body=row['body_text'], posted_at=row['posted_at'])
-    real_extract = extract.extract_message
+    real_extract = rules_message.extract_message
 
     def infer(*args):
         if change == 'posted_at':
@@ -233,9 +235,9 @@ def test_qc_and_feedback_pin_only_exact_current_public_generation(source):
     legacy = add(led, row)
     current = add(led, row, version=inference.CURRENT_VERSION)
     add(led, row, version="2.0")  # newest id alone cannot select a different generation
-    old_feedback = add(led, row, kind=mcs_queries.EXTRACT_FEEDBACK_KIND,
+    old_feedback = add(led, row, kind=extraction_predicates.EXTRACT_FEEDBACK_KIND,
         content={"artifact_id": legacy})
-    current_feedback = add(led, row, kind=mcs_queries.EXTRACT_FEEDBACK_KIND,
+    current_feedback = add(led, row, kind=extraction_predicates.EXTRACT_FEEDBACK_KIND,
         content={"artifact_id": current})
     flags = {r["artifact_id"]: r["current"] for r in mcs_queries.extract_feedback(led.db)}
     assert flags[old_feedback] == 0 and flags[current_feedback] == 1
@@ -526,7 +528,7 @@ def test_effective_source_change_never_revives_an_old_result_or_checkpoint(sourc
     assert old_ids <= {r[0] for r in led.db.execute('SELECT artifact_id FROM artifacts')}
     assert llm._replace_current(led,fresh,'{}')  # A new valid empty result stays empty; no old-result fallback.
     current = led.db.execute('SELECT a.content FROM artifacts a JOIN messages m USING(message_id) '
-        'WHERE a.kind=? '+mcs_queries.current_extract_pred(),(llm.KIND,)).fetchall()
+        'WHERE a.kind=? '+extraction_predicates.current_extract_pred(),(llm.KIND,)).fetchall()
     assert [json.loads(r[0]) for r in current]==[{}]
 
 
