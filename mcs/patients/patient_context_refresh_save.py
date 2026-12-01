@@ -565,9 +565,10 @@ def _save_accounting(u):
     Returns the pass's result after a rollback when the generation slot is no longer the unit's, else None."""
     import extract_llm
     import cloud_policy
+    import cloud_usage_record
     ledger, pid, lane, snapshot, failure = u.ledger, u.pid, u.lane, u.snapshot, u.failure
     if not failure and u.estimated_unit:
-        cloud_policy.dryrun_tx(ledger, route="patient_context", project_id=pid,
+        cloud_usage_record.dryrun_tx(ledger, route="patient_context", project_id=pid,
             unit_key=lane, input_chars=sum(source.get("body_length", 0) for source in snapshot["sources"]),
             max_tokens=cloud_policy.selection_max_tokens(u.cloud_selection), model=u.cloud_selection["model"])
     if not failure and u.shadow_call is not None:
@@ -581,7 +582,7 @@ def _save_accounting(u):
         extract_llm._cloud_compare_tx(ledger, route="patient_context", project_id=pid,
             left=left, right=None, rejected=None, held=None, repairs=None, unit=u.shadow_unit, pending=True)
     for failure_reason, reservation in u.validation_failures:
-        cloud_policy.record_validation_failure_tx(
+        cloud_usage_record.record_validation_failure_tx(
             ledger, reservation, failure_reason=failure_reason)
     if u.generation_claim is not None:
         outcome = ('complete' if not failure and u.deferred_reason is None else

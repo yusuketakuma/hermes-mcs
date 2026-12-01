@@ -193,12 +193,12 @@ def test_rejected_paid_answer_is_not_recovered_and_next_attempt_sends_again(clou
 
 
 def test_repeatedly_rejected_paid_answer_stays_bounded(cloud, monkeypatch):
-    import cloud_policy
+    import cloud_request_guard
     led, cfg, job, calls, member = _tab_cloud(cloud, monkeypatch)
     _answering(monkeypatch, led, calls, ["not json"])
-    for _ in range(cloud_policy.FAILED_SEND_BILLED_LIMIT):
+    for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT):
         assert _paid_extract(led, cfg, job, member)["failure_reason"] == "model"
-    assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
+    assert len(calls) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
     # The paid unit that can never be sent again ends here: only the local
     # lane answers, and nothing more is sent or billed.
     local_prompts = []
@@ -206,8 +206,8 @@ def test_repeatedly_rejected_paid_answer_stays_bounded(cloud, monkeypatch):
     _paid_extract(led, cfg, job, member,
                   local_fallback=lambda prompt, *a, **kw: local_prompts.append(prompt) or local_answer)
     assert len(local_prompts) == 1
-    assert len(calls) == cloud_policy.FAILED_SEND_BILLED_LIMIT
-    assert len(rows(led, "cloud_usage_validation_failure")) == cloud_policy.FAILED_SEND_BILLED_LIMIT
+    assert len(calls) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+    assert len(rows(led, "cloud_usage_validation_failure")) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
 
 
 # --- legacy primary assessment rows -------------------------------------------

@@ -13,7 +13,7 @@ import patient_context_quality_controller
 
 
 # Why a paid answer was unusable after the unit's own validation: recorded against that answer's
-# reservation (cloud_policy.VALIDATION_FAILURE_KIND), so it is never taken up again and the same
+# reservation (cloud_usage_record.VALIDATION_FAILURE_KIND), so it is never taken up again and the same
 # request is resent only within the send guard's billed limit, after which local work replaces it.
 _VALIDATION_FAILURES = frozenset({
     'patient_context_length_stop',
@@ -481,8 +481,8 @@ class _Unit:
         """Whether the cloud was ever asked for this unit key: a stored cloud cursor, or any
         reservation of the key. Its paid requests are what local work may have to replace; the
         local check itself matches them to the prompt."""
-        import cloud_policy
-        return bool(saved and saved.get("_provider_contract")) or cloud_policy.unit_reserved(
+        import cloud_request_guard
+        return bool(saved and saved.get("_provider_contract")) or cloud_request_guard.unit_reserved(
             self.ledger, route="patient_context", project_id=self.pid, message_id=mid, unit_key=unit_key)
 
     def cloud_progress(self, unit_key, mid, saved):
@@ -496,12 +496,12 @@ class _Unit:
         generation this pass resumes. A request refused between its reservation and its send
         (the tick withdrawn, the deadline, a circuit) left nothing with the provider: it is no
         work to wait for, although local work still checks it as part of the key's history."""
-        import cloud_policy
+        import cloud_request_guard
         if saved and saved.get("_provider_contract"):
             return True
         if self.lane == "A" and not (self.generation_decision is not None and self.generation_decision["resume"]):
             return False
-        return cloud_policy.unit_reserved(self.ledger, route="patient_context", project_id=self.pid,
+        return cloud_request_guard.unit_reserved(self.ledger, route="patient_context", project_id=self.pid,
             message_id=mid, unit_key=unit_key, source_sig=self.unit_sig(), sent_only=True)
 
     def cloud_stop(self, stop, progress, history):
@@ -702,7 +702,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     Returns the unit and None, or None and the pass's result when the unit does not run."""
     import extract_llm
     import cloud_inference
-    import cloud_policy
+    import cloud_profile_contract
     pid, lane, snapshot, source_keys, stats = claim.pid, claim.lane, claim.snapshot, claim.source_keys, claim.stats
     if lane == "A":
         # Facts need hydrated items; the hydrated read must still match the
@@ -733,11 +733,11 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     cloud_settings = cloud_inference.resolve_cloud_settings(cfg) if mode in ("on", "shadow", "dry_run") else None
     cloud_selection = None
     if cloud_settings is not None:
-        cloud_selection, errors = cloud_policy.resolve_profile(
+        cloud_selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route="patient_context", purpose="patient_context",
             root=extract_llm.HOME, ledger=ledger, ordered=True)
         if cloud_selection is None:
-            cloud_selection, errors = cloud_policy.resolve_profile(
+            cloud_selection, errors = cloud_profile_contract.resolve_profile(
                 cfg, route="patient_context", purpose="patient_context",
                 root=extract_llm.HOME)
             if errors or cloud_selection is None:

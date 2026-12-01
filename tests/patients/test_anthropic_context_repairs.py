@@ -22,6 +22,7 @@ import time
 import pytest
 import extract_llm as worker
 import cloud_inference
+import cloud_usage_tally
 import patient_context_refresh as context_refresh
 from test_patient_context_refresh import document, seed
 import semantic_jev as _source_repair_jev
@@ -710,7 +711,7 @@ def test_source_repair_losing_its_claim_after_the_budget_reservation_cannot_post
     assert slot['reservation_artifact_id'] == reserves[0]['artifact_id']
     assert slot['reservation_id'] == reservation['reservation_id'] == result['reservation_id']
     assert result['http_class'] == 'not_sent' and result['cost_usd'] == '0'
-    assert worker.cloud_policy.usage_report(led)['unresolved_requests'] == 0
+    assert cloud_usage_tally.usage_report(led)['unresolved_requests'] == 0
     original = [(item['artifact_id'], item['content'], item['meta']) for item in (headers[0], slots[0], reserves[0])]
     # The original input keeps its spent right and unresolved unit slot. A real
     # new revision may start B separately; it cannot redispatch this old unit.

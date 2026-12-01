@@ -52,6 +52,7 @@ import initial_import_state
 from ledger_migrations import MigrationError  # noqa: F401 - retained construction exception API
 from mcs_queries import iter_artifacts
 from snapshots import publish_snapshot  # noqa: F401 - retained public ledger API
+from writer_lock import TX_HOLD_REPORT_S as TX_HOLD_REPORT_S  # intake_tx_hold threshold; tests patch it here
 
 
 SCHEMA_VERSION = 12
@@ -61,11 +62,6 @@ HEAD_SYNC_OVERLAP_S = 120
 
 # WAL size a checkpoint truncates back to (bytes)
 JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024
-
-# Intake transactions holding a write lock past this are reported as
-# intake_tx_hold events — instrumentation for the writer-lock contention
-# survey; read/write behavior is unchanged.
-TX_HOLD_REPORT_S = 5.0
 
 
 class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,

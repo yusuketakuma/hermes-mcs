@@ -10,6 +10,8 @@ import stat
 import bounded_http
 import attachment_cloud_identity
 import cloud_policy
+import cloud_profile_contract
+import cloud_usage_record
 import original_source_keys
 from mcs_util import payload_hash, strict_json
 from safe_io import atomic_write, fsync_dir, read_private_bytes
@@ -69,7 +71,7 @@ def preserve(root, origin, reservation, metadata, answer):
         raise ValueError('attachment_paid_metadata_invalid')
     saved = None
     if answer is not None:
-        saved = cloud_policy._saved_answer(answer, metadata, reservation)
+        saved = cloud_usage_record._saved_answer(answer, metadata, reservation)
     value = {'schema': SCHEMA, 'origin': origin, 'reservation': reservation,
              'metadata': metadata, 'answer': saved}
     value['hash'] = payload_hash(value)
@@ -156,11 +158,11 @@ def replay(ledger, paths, cfg):
             recorded = cloud_policy._receipt_meta(rows[0]['meta'])
             if 'disposition' in recorded:
                 outcome['disposition'] = recorded['disposition']
-        cloud_policy.record_result(ledger, reservation, outcome, answer=value['answer'])
+        cloud_usage_record.record_result(ledger, reservation, outcome, answer=value['answer'])
         obsolete = original_source_keys.binding(ledger.db, origin['project_id'], origin['source_key']) != origin['source_binding']
         if isinstance(cfg, dict) and cfg:
             settings, errors = cloud_policy.resolve_settings(cfg)
-            chosen, profile_errors = cloud_policy.resolve_profile(
+            chosen, profile_errors = cloud_profile_contract.resolve_profile(
                 cfg, route='reextract', purpose=origin['purpose'], ledger=ledger, ordered=True)
             if not errors and not profile_errors and chosen is not None:
                 obsolete = (obsolete or cloud_policy.scope_generation({'cloud_llm': settings}) != origin['scope']
@@ -168,5 +170,5 @@ def replay(ledger, paths, cfg):
         if obsolete:
             with ledger.db:
                 ledger.db.execute('BEGIN IMMEDIATE')
-                cloud_policy.record_disposition_tx(ledger, reservation, 'discarded_scope')
+                cloud_usage_record.record_disposition_tx(ledger, reservation, 'discarded_scope')
         remove(path)

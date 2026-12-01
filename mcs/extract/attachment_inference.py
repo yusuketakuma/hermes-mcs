@@ -14,6 +14,7 @@ import attachment_inference_deferral
 import cloud_inference
 import cloud_client
 import cloud_policy
+import cloud_request_guard
 import extract_llm
 import local_llm
 import original_source_keys
@@ -312,7 +313,7 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                 # reservation created: owned pages still reach recovery or hold
                 # unless the config itself declares the scope revoked.
                 if stage == 'cloud' and _requirement(cfg, row['project_id'])[0] is not True and not (
-                        cloud_policy.owns_unit_request(ledger.db, route='reextract',
+                        cloud_request_guard.owns_unit_request(ledger.db, route='reextract',
                             project_id=row['project_id'], unit_key=key + ':cloud')
                         and not cloud_policy.scope_revoked(cfg, 'reextract', row['project_id'])):
                     continue

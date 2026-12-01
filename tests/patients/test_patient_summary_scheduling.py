@@ -22,6 +22,7 @@ import pytest
 
 import extract_llm as worker
 import cloud_inference
+import cloud_profile_contract
 import initial_import_state
 from test_patient_context_refresh import CFG, document, finish, runtime, seed, step
 from common_testkit import follow_cloud_mode
@@ -41,7 +42,7 @@ def cloud_schedule(runtime, monkeypatch):
             assert ledger is led
             route = kwargs.get('route') or 'patient_context'
             purpose = 'patient_context' if route == 'patient_context' else 'backlog'
-            resolved, errors = worker.cloud_policy.resolve_profile(
+            resolved, errors = cloud_profile_contract.resolve_profile(
                 config, route=route, purpose=purpose, root=worker.HOME)
             assert not errors and resolved is not None
             selection = kwargs.get('selection')
