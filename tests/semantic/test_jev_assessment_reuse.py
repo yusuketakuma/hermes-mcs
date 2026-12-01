@@ -177,10 +177,13 @@ def test_newer_damaged_primary_never_falls_back_to_older_valid(runtime, damage):
         del meta['policy_fingerprint']
     aid = db.artifact_add(drain.KIND_ASSESS, json.dumps(content), project_id=1, message_id=1,
                           model=jev.JEV_MODEL, meta=meta)
-    if damage in ('bad_meta', 'bad_content', 'missing_binding'):
-        if damage != 'missing_binding':
-            column = 'meta' if damage == 'bad_meta' else 'content'
-            db.db.execute(f'UPDATE artifacts SET {column}=? WHERE artifact_id=?', ('{broken', aid))
+    if damage == 'missing_binding':
+        # A row without a policy binding is unbindable, not corrupt: it hides
+        # the older valid row, so the target is evaluated again.
+        assert drain._primary_assessment_history(db.db, 1, 1, fp, policy) == (None, [])
+    elif damage in ('bad_meta', 'bad_content'):
+        column = 'meta' if damage == 'bad_meta' else 'content'
+        db.db.execute(f'UPDATE artifacts SET {column}=? WHERE artifact_id=?', ('{broken', aid))
         with pytest.raises((ValueError, TypeError)):
             drain._primary_assessment_history(db.db, 1, 1, fp, policy)
     else:

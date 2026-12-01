@@ -866,7 +866,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 # complete token CAS before any client, budget, or network path.
                 # Keep OFF/paused/out-of-scope rows untouched; they retain the
                 # existing queue hold contract until the feature can run again.
-                if runtime.transition(ledger, token, "failed"):
+                if runtime.transition(ledger, token, "failed",
+                                      reason_code=runtime.failure_reason_code("attempt_limit")):
                     out["failed"] += 1
                 else:
                     _defer_note(out, "commit_rejected")
@@ -1036,7 +1037,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             except Exception as e:
                 _why(diagnostics, f"exception_{type(e).__name__}")
                 runtime.transition(ledger, token, "retry", retry_in=300,
-                                   max_attempts=limit)
+                                   max_attempts=limit,
+                                   reason_code=runtime.failure_reason_code(diagnostics["code"]))
                 result["errors"].append(
                     f"semantic {job['message_id']}: {type(e).__name__}")
                 out["failed"] += 1
@@ -1130,7 +1132,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if _apply_job_status(ledger, token, limit, status, budget_short, out,
                                  free_hold=free_hold
                                  and _hold_waits_for_input(job, diagnostics),
-                                 worker_wait=diagnostics.get("unsent_worker_wait") is True):
+                                 worker_wait=diagnostics.get("unsent_worker_wait") is True,
+                                 reason_code=runtime.failure_reason_code(diagnostics["code"])):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,
@@ -1214,7 +1217,8 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
     attempts; ``auto_retry`` counts revivals of the current input so the
     per-input cap survives restarts, and ``retry_command_id`` fences a
     worker that captured the pre-revival payload (same mechanism as the
-    human retry command)."""
+    human retry command). A revived job is pending again, so its failure
+    ``reason_code`` is cleared; the next outcome writes its own."""
     now = time.time() if now is None else now
     out = {"revived": 0, "skipped_cap": 0}
     if cfg is not None:
@@ -1258,7 +1262,7 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
         with ledger.db:
             changed = ledger.db.execute(
                 "UPDATE fetch_jobs SET state='pending',payload=?,next_try=?,"
-                "updated_at=? WHERE job_id=? AND state='failed' "
+                "reason_code=NULL,updated_at=? WHERE job_id=? AND state='failed' "
                 "AND attempts IS ? AND payload IS ? AND updated_at IS ?",
                 (json.dumps(pl, ensure_ascii=False, sort_keys=True),
                  now, now, row["job_id"], row["attempts"], row["payload"],
