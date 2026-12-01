@@ -524,7 +524,7 @@ def test_binding_accepts_full_positive_sqlite_karte_id_range_and_rejects_overflo
 
 
 def test_worker_rule_hint_carries_prepared_binding_across_revisions_without_false_gap(store, monkeypatch):
-    import extract
+    import rules_message
     import extract_llm as llm
     monkeypatch.setattr(llm, '_writer_current', lambda **kw: True)
     monkeypatch.setattr(extract_llm_carry, '_writer_current', llm._writer_current)
@@ -543,7 +543,7 @@ def test_worker_rule_hint_carries_prepared_binding_across_revisions_without_fals
     assert llm._claim(store, prepared) is not None
     prepared['_input_context'] = llm._thread_context(store.db, prepared)
     prepared['_input_context_budget'] = llm._CTX_TOTAL_MAX
-    llm._ensure_v1(store, prepared, extract.extract_message(prepared['body_text'], prepared['posted_at']))
+    llm._ensure_v1(store, prepared, rules_message.extract_message(prepared['body_text'], prepared['posted_at']))
     metadata = json.loads(store.db.execute("SELECT meta FROM artifacts WHERE kind='extract_v1' "
         'AND message_id=1 ORDER BY artifact_id DESC LIMIT 1').fetchone()[0])
     assert metadata['source_binding'] == prepared['_source_binding']

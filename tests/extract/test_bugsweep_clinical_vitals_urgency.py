@@ -6,7 +6,7 @@ import clinical_display
 import clinical_urgency
 import clinical_values
 import clinical_labs
-import extract
+import rules_message
 import extract_validation
 import structured_view
 
@@ -15,7 +15,7 @@ TH = extract_validation._VITAL_THRESHOLDS_DEFAULT
 
 
 def _rule(body):
-    return extract.extract_message(body, POSTED)
+    return rules_message.extract_message(body, POSTED)
 
 
 @pytest.mark.parametrize("body, llm, line", [

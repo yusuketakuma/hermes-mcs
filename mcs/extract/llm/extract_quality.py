@@ -5,7 +5,7 @@ import json
 import re
 
 import clinical_values
-import extract
+import rules_message
 import extract_schema
 import extract_validation
 import inference_version as inference
@@ -556,7 +556,7 @@ def _rx_positions(hints, names, body):
         if not word or not isinstance(ctx, str) or not ctx:
             continue
         # v1 cuts ctx RX_CTX_BACK characters before its change word
-        words = [m for m in re.finditer(word, ctx) if m.start() <= extract.RX_CTX_BACK]
+        words = [m for m in re.finditer(word, ctx) if m.start() <= rules_message.RX_CTX_BACK]
         for found in re.finditer(re.escape(ctx), body) if words else ():
             start = found.start() + words[-1].start()
             if re.match(_RX_NOUN_AFTER, body[found.start() + words[-1].end():]):
@@ -868,7 +868,7 @@ def _rx_superseded(prior, candidate, hints, body):
     action instead. Every other field (dose, freq, route, subject, negation) must stay equal."""
     if (not isinstance(hints, dict) or not isinstance(prior, dict) or not isinstance(candidate, dict)
             # v1 keeps 10 rx_actions: a full list cannot prove a drug has only one change
-            or len(hints.get("rx_actions") or []) >= extract.RX_ACTIONS_CAP):
+            or len(hints.get("rx_actions") or []) >= rules_message.RX_ACTIONS_CAP):
         return set()
     names = _rx_names(candidate, hints) | _rx_names(prior, hints)
     action_names = _rx_action_names(names, hints, body)

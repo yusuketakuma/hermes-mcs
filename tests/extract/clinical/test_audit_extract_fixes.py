@@ -9,7 +9,7 @@ import pytest
 
 import clinical_values
 import clinical_labs
-import extract
+import rules_message
 import extract_llm
 import inference_dependency_loss
 import patient_context
@@ -32,7 +32,7 @@ def test_family_and_care_worker_values_are_not_the_patients(person):
     assert _scope(body, "38.5") in ("family", "other")
     assert clinical_values.grounded_vitals(body, {"sbp": 160, "dbp": 90}) == {}
     assert clinical_values.patient_current_vitals({"bt": 38.5}, body, patient_name=NAME) == {}
-    assert "vitals" not in extract.extract_message(body, POSTED)
+    assert "vitals" not in rules_message.extract_message(body, POSTED)
     lab = clinical_labs.lab_candidate("Cr", "1.8", "mg/dl", f"{person}のCr 1.8mg/dl")
     assert lab["confirmation"] == "unverified"
     assert _scope("ヘルパーさんは体温38.2℃", "38.2") == "other"
@@ -41,11 +41,11 @@ def test_family_and_care_worker_values_are_not_the_patients(person):
 def test_family_report_about_the_patient_still_counts():
     body = "ご家族より、本人の体温37.0℃"
     assert clinical_values.patient_current_vitals({"bt": 37.0}, body, patient_name=NAME) == {"bt": 37.0}
-    assert extract.extract_message("ご主人から連絡。体温37.0℃でした。", POSTED)["vitals"] == {"bt": 37.0}
-    assert extract.extract_message("体温37.0℃でした。", POSTED)["vitals"] == {"bt": 37.0}
+    assert rules_message.extract_message("ご主人から連絡。体温37.0℃でした。", POSTED)["vitals"] == {"bt": 37.0}
+    assert rules_message.extract_message("体温37.0℃でした。", POSTED)["vitals"] == {"bt": 37.0}
     # The drug-owner and actor readers share the same family vocabulary.
     assert patient_context._DRUG_OWNER.search("ご主人の薬")["who"] == "ご主人"
-    assert extract.extract_message("ご主人より連絡あり。", POSTED)["actors"] == ["family"]
+    assert rules_message.extract_message("ご主人より連絡あり。", POSTED)["actors"] == ["family"]
 
 
 @pytest.mark.parametrize("body, expected", [
@@ -65,13 +65,13 @@ def test_family_report_about_the_patient_still_counts():
     ("食欲不振で食べられない。", ["食欲不振"]),
 ])
 def test_negated_symptoms_are_not_counted(body, expected):
-    assert extract.extract_message(body, POSTED).get("symptoms") == expected
+    assert rules_message.extract_message(body, POSTED).get("symptoms") == expected
 
 
 @pytest.mark.parametrize("body", ["前回訪問時BP150/90", "昨日は体温38.5℃。", "先日の血圧150/90",
                                   "入院中の体温38.5℃"])
 def test_past_measurements_are_not_current(body):
-    out = extract.extract_message(body, POSTED)
+    out = rules_message.extract_message(body, POSTED)
     assert "vitals" not in out
     assert {m["scope"] for m in out["vital_mentions"]} == {"past"}
     values = {"bt": 38.5} if "体温" in body else {"sbp": 150, "dbp": 90}
@@ -79,7 +79,7 @@ def test_past_measurements_are_not_current(body):
 
 
 def test_since_yesterday_stays_current():
-    assert extract.extract_message("昨日から体温38.5℃。", POSTED)["vitals"] == {"bt": 38.5}
+    assert rules_message.extract_message("昨日から体温38.5℃。", POSTED)["vitals"] == {"bt": 38.5}
 
 
 def _bound_lab_store(tmp_path, monkeypatch):
@@ -152,7 +152,7 @@ def test_latest_labs_are_keyed_by_analyte(tmp_path, monkeypatch):
     ("昨日から、体温38.5℃。", {"bt": 38.5}),
 ])
 def test_sentence_leading_past_word_reaches_every_reading_of_the_sentence(body, current):
-    assert extract.extract_message(body, POSTED).get("vitals") == current
+    assert rules_message.extract_message(body, POSTED).get("vitals") == current
 
 
 def _labs_of_one_post(tmp_path, monkeypatch, labs, body):

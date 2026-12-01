@@ -14,6 +14,7 @@ import pytest
 
 import clinical_values
 import extract
+import rules_message
 import extract_llm
 import extract_validation
 import inference_dependency_loss
@@ -229,7 +230,7 @@ def test_unlocated_item_scans_a_long_body_once(heading_scans):
     body = "体温36.5℃、咳あり。" * 100
     assert clinical_values.patient_item_scope({}, body) == "patient"
     assert heading_scans.scans == 1  # was one full-body scan per clause end
-    extract.extract_message(body, "2026-09-01T09:00:00")
+    rules_message.extract_message(body, "2026-09-01T09:00:00")
     assert heading_scans.scans <= 3  # at most one more per provider_fields variant
 
 

@@ -648,7 +648,7 @@ _CLAUSE_PREDICATE_COMMA = re.compile(
 
 def _cancelled_visit_dates(body, patient_name=None):
     """Visit dates this post marks cancelled, postponed or undecided: (month, day) or ISO when a year is written."""
-    from extract import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
+    from rules_message import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
     out, previous = set(), None
     for match in re.finditer(r"(?<!\d)(?:(\d{4})[-－/／年])?(\d{1,2})[-－/／月](\d{1,2})(?!\d)日?", body):
         year, month, day = (int(v) if v else None for v in match.groups())

@@ -97,15 +97,15 @@ def test_indirect_question_never_becomes_a_completed_event(body, quote, status):
 
 
 def test_condition_consequent_after_a_comma_keeps_threshold_values_conditional():
-    import extract
+    import rules_message
     body = "もし体温38.0℃、脈拍120であれば連絡してください。"
     for target in ("体温38.0", "脈拍120"):
         start = body.index(target)
         assert clinical_scope.patient_source_scope(body, start, start + len(target), measurement=True) == "conditional"
-    assert not extract.extract_message(body, "2026-10-28T09:00:00+09:00").get("vitals")
+    assert not rules_message.extract_message(body, "2026-10-28T09:00:00+09:00").get("vitals")
     # An additive もし elsewhere in the sentence does not hold a real reading.
     observed = "本人の体温37.2℃、清拭もし、更衣も行いました。"
-    assert extract.extract_message(observed, "2026-10-28T09:00:00+09:00")["vitals"] == {"bt": 37.2}
+    assert rules_message.extract_message(observed, "2026-10-28T09:00:00+09:00")["vitals"] == {"bt": 37.2}
 
 
 @pytest.mark.parametrize("body, verified", [
