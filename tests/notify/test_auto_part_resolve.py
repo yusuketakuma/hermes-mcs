@@ -71,7 +71,7 @@ def test_restore_hold_or_unreadable_journal_leaves_everything_untouched(led, mon
         patch.setattr(notify_spool, "restore_pending", lambda root: {"synthetic": True})
         assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
     with monkeypatch.context() as patch:
-        def unreadable(dirs):
+        def unreadable(dirs, **_):
             raise OSError("synthetic")
         patch.setattr(notify_auto_verify.notify_journal, "scan_journals", unreadable)
         assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
@@ -127,3 +127,13 @@ def test_torn_journal_anywhere_spends_no_attempt(led, monkeypatch):
     assert recovery_state(led) == before and not _auto_receipts(led)
     torn.unlink()
     assert notify_auto_verify.run(led, SLACK, NOW + 3)["part_resolved"] == 1
+
+
+def test_cards_of_a_previous_destination_never_take_a_slot_or_a_receipt(led, monkeypatch):
+    from slack_testkit import SLACK
+    preflight_recovery(led, monkeypatch)
+    with led.db:
+        led.db.execute("UPDATE notification_cards SET channel_id='C_PREVIOUS'")
+    before = recovery_state(led)
+    assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
+    assert recovery_state(led) == before and not _auto_receipts(led)

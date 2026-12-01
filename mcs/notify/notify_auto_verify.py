@@ -29,11 +29,16 @@ import notify_journal
 import notify_recovery as recovery
 import notify_spool
 from notify_tracking_ack import AUTO_ACTOR as ACTOR
-from notify_scope import card_row, render_row, scope_keys_allowed, scope_matches, stored_scope
+from notify_scope import (card_row, delivery_scope, render_row, scope_keys_allowed, scope_matches,
+                          stored_scope)
 
 PART_KIND = "notify.auto_part_resolve"
 PROBE_KIND = "notify.attachment_identity_probe"
 CARD_LIMIT = 5
+# the same read bounds as the human journal check (card_part_check)
+JOURNAL_DEADLINE_S = recovery._CARD_PART_CHECK_DEADLINE_S
+JOURNAL_MAX_BYTES = recovery._CARD_PART_CHECK_MAX_BYTES
+JOURNAL_MAX_ROWS = recovery._CARD_PART_CHECK_MAX_ROWS
 _PROOF_METHOD = "writer_journal_check"
 _PROBE_ERROR = "attachment_upload_identity_unverified"
 # conditions that may clear by the next pass: never spend the one attempt on them
@@ -59,14 +64,19 @@ def run(ledger, cfg, now=None, *, limit=CARD_LIMIT) -> dict:
         db.execute("BEGIN IMMEDIATE")
         if notify_spool.restore_pending(root) is not None:
             return counts
-        parts = _preflight_candidates(db, limit)
-        probes = _probe_candidates(db, limit)
+        scope = delivery_scope(cfg)
+        if scope is None:
+            return counts  # only the configured destination's cards are addressed
+        parts = _preflight_candidates(db, limit, scope)
+        probes = _probe_candidates(db, limit, scope)
         if not parts and not probes:
             return counts
         try:
-            evidence = notify_journal.scan_journals(notify_spool.notify_dirs(root))
-        except OSError:
-            return counts
+            evidence = notify_journal.scan_journals(
+                notify_spool.notify_dirs(root), deadline=time.monotonic() + JOURNAL_DEADLINE_S,
+                max_bytes=JOURNAL_MAX_BYTES, max_rows=JOURNAL_MAX_ROWS)
+        except (OSError, notify_journal.JournalReadLimit):
+            return counts  # too large to read in this pass: nothing is concluded from it
         if evidence[1]:
             return counts  # a torn journal line anywhere is retried, never a rejection
         for plan in parts:
@@ -119,10 +129,10 @@ def _record(db, kind, card_id, targets, now, receipt) -> None:
                 canonical(receipt).decode(), now))
 
 
-def _card_open(db, card_id) -> bool:
-    """A live, unrevoked card that no attempt owns and no resend limit stops."""
+def _card_open(db, card_id, scope) -> bool:
+    """A live, unrevoked card of the configured destination that no attempt owns."""
     card = card_row(db, card_id)
-    return (card is not None and card["revoked_at"] is None
+    return (card is not None and card["revoked_at"] is None and scope_matches(card, scope)
             and card["delivery_state"] in ("delivered", "update_failed")
             and not cards.unsettled_attempt(db, card_id)
             and not cards._restore_hold_active(db, card_id=card_id))
@@ -130,7 +140,7 @@ def _card_open(db, card_id) -> bool:
 
 # --- (c) pre-send refusals ------------------------------------------------
 
-def _preflight_candidates(db, limit) -> list:
+def _preflight_candidates(db, limit, scope) -> list:
     """One full plan (with related parts) per open card whose latest render holds a refusal."""
     rows = db.execute(
         "SELECT p.delivery_id,p.part_id,r.card_id FROM notification_render_parts p "
@@ -143,7 +153,7 @@ def _preflight_candidates(db, limit) -> list:
         if row["card_id"] in seen or len(plans) >= limit:
             continue
         seen.add(row["card_id"])
-        if (not _card_open(db, row["card_id"]) or cards.resend_exhausted(db, row["card_id"])
+        if (not _card_open(db, row["card_id"], scope) or cards.resend_exhausted(db, row["card_id"])
                 or any(item["state"] == "pending" for item in recovery._preflight_unsettled_parts(db, row["card_id"]))):
             continue
         plan = recovery.card_part_resolve_plan(db, row["delivery_id"], row["part_id"], include_related=True)
@@ -211,7 +221,7 @@ def part_resolution_witness(saved, row):
 
 # --- (b) attachment identity holds ----------------------------------------
 
-def _probe_candidates(db, limit) -> list:
+def _probe_candidates(db, limit, scope) -> list:
     """(delivery_id, identity plans) for held latest updates of open cards whose every file has one remote."""
     rows = db.execute(
         "SELECT DISTINCT r.delivery_id,r.card_id FROM notification_renders r "
@@ -226,7 +236,7 @@ def _probe_candidates(db, limit) -> list:
         latest = recovery.latest_delivery_id(db, row["card_id"])
         card = card_row(db, row["card_id"])
         if (latest is None or latest["delivery_id"] != row["delivery_id"]
-                or not _card_open(db, row["card_id"]) or recovery.identity_confirm_blocked(db, card)):
+                or not _card_open(db, row["card_id"], scope) or recovery.identity_confirm_blocked(db, card)):
             continue
         plans = _probe_plans(db, row["delivery_id"])
         if plans and not _tried(db, PROBE_KIND, row["card_id"], _probe_targets(plans)):
