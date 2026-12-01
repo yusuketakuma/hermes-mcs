@@ -42,6 +42,9 @@ from signal_policy import (
     resolved_policy,
 )
 from signal_detectors import (
+    # compatibility for one release: public names that lived here before the split
+    ADHERENCE_PATTERNS, ADHERENCE_TERMINAL, INQUIRY_DRUG_WORDS, NON_DRUG_TERMS,  # noqa: F401
+    PHARM_TARGET_SQL, PHYSICIAN_TARGETS, REQ_ACTIONABLE_SQL,  # noqa: F401
     _request_overdue, _request_aging, _med_followup, _pharmacist_request,
     _rx_request_visibility, _pharmacist_inquiry, _adherence_concern,
     _discharge_notice, _inquiry_replied, _symptom_after_med, _comm_concentration,
