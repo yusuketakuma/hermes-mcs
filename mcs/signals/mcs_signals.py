@@ -49,6 +49,12 @@ from signal_detectors import (
 from signal_notices import _notify_opened
 from signal_store import (ARTIFACT_KIND, _insert, _signal_tier,
                           latest_signal_states, signal_message_ids)
+# Compatibility for one release: a running Hermes gateway keeps the old notify
+# modules until it restarts and may import these names from here on first use.
+from signal_notices import (med_followup_group_notice, med_group_key,  # noqa: E402,F401
+                            rescue_digest_members, sig_units, signal_notice_text)
+from signal_store import (DIGEST_INTERVAL_H, SIGNAL_TIERS,  # noqa: E402,F401
+                          open_signal_rows, signal_content)
 
 FEEDBACK_KIND = "signal_feedback_v1"
 EVAL_KIND = "signal_eval_v1"
