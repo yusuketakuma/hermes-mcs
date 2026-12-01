@@ -629,7 +629,7 @@ def _section_valid(section, *, forbid: bool = False) -> bool:
     bad kind KEY, and the bench's reply shapes (null / list) are not
     extractor output. `forbid` admits the labels only a forbid block may
     carry (an allergy assertion that abstains on subject or time)."""
-    import clinical_events
+    import clinical_care_detail
     import patient_context
     if not isinstance(section, dict):
         return False
@@ -660,7 +660,7 @@ def _section_valid(section, *, forbid: bool = False) -> bool:
             if isinstance(record, dict) and "care_detail" in record:
                 detail = record["care_detail"]
                 if (not isinstance(detail, dict) or set(detail) - {"event_type", "workflow_status"}
-                        or detail.get("event_type") not in clinical_events.CARE_DETAIL_TYPES
+                        or detail.get("event_type") not in clinical_care_detail.CARE_DETAIL_TYPES
                         or ("workflow_status" in detail
                             and detail["workflow_status"] not in WORKFLOW_STATUSES)):
                     return False
