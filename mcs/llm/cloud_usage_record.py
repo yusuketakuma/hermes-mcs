@@ -211,7 +211,8 @@ def recover_response(ledger, *, route, project_id, message_id, unit_key, input_b
         if route == 'reextract' and message_id is None and owner is not None and valid_hash(scope):
             from attachment_cloud_identity import recovery_rows
             rows.extend(recovery_rows(ledger.db, project_id=project_id, unit_key=unit_key,
-                binding=input_binding, request_fp=request_fp, owner=owner, scope=scope))
+                binding=input_binding, request_fp=request_fp, owner=owner, scope=scope,
+                logical_request_fp=logical_request_fp, model=model, effort=effort))
         observed = observation if route == 'reextract' and message_id is not None else None
         _observe_recovery(observed, 'unknown' if rows else 'no_exact_rows')
         saved = None

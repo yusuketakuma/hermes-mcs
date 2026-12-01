@@ -275,3 +275,30 @@ def test_background_scope_holds_the_existing_shared_turn_lock(tmp_path, monkeypa
             with pytest.raises(BlockingIOError):
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
     assert local_llm.request_slot() == local_llm.REALTIME_SLOT
+
+
+def test_pre_cache_envelope_recovers_by_logical_prompt_after_contract_upgrade(page_store, monkeypatch):
+    ledger, cfg, key, _local_calls, cloud_calls, _ = page_store
+    generation = ['a' * 64]
+    monkeypatch.setattr(attachment_extraction, 'contract', lambda *a, **kw: generation[0])
+    assert run(ledger, cfg, 'local')['done'] == 1
+    cfg['cloud_llm']['mode'] = 'on'
+    with legacy_cloud_routes():
+        assert run(ledger, cfg, 'cloud')['done'] == 1
+    body = json.loads(json.dumps(cloud_calls[0]))
+    content = body['messages'][0]['content']
+    assert isinstance(content, list)
+    body['messages'][0]['content'] = ''.join(part['text'] for part in content)
+    old_fp = payload_hash(body)
+    with ledger.db:
+        for row in ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind IN "
+                                     "('cloud_usage_reserve','cloud_usage_result')").fetchall():
+            meta = json.loads(row['meta'])
+            meta['request_fp'] = old_fp
+            ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?',
+                              (json.dumps(meta), row['artifact_id']))
+    generation[0] = 'b' * 64
+    assert run(ledger, cfg, 'local')['done'] == 1
+    sent = len(cloud_calls)
+    assert run(ledger, cfg, 'cloud')['done'] == 1
+    assert len(cloud_calls) == sent and worker.current(ledger.db, 1, key, cfg=cfg)['ready']

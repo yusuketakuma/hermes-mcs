@@ -51,20 +51,27 @@ def compatible_receipt(db, meta, source, scope):
                                          payload_hash([legacy, scope]))
 
 
-def recovery_rows(db, *, project_id, unit_key, binding, request_fp, owner, scope):
-    """Find prior-format receipts for this current occurrence and exact HTTP envelope, without sending."""
+def recovery_rows(db, *, project_id, unit_key, binding, request_fp, owner, scope,
+                  logical_request_fp=None, model=None, effort=None):
+    """Find prior-format receipts for this occurrence and exact or logically identical request."""
     candidate = {'route': 'reextract', 'project_id': project_id, 'message_id': None,
                  'unit_key': unit_key, 'owner': owner}
     bound = occurrence(db, candidate)
     if bound is None or binding != payload_hash([input_binding(bound[0]), scope]):
         return []
     result = []
+    exact_sql = "json_extract(meta,'$.request_fp')=?"
+    params = [project_id, unit_key, request_fp, binding]
+    if logical_request_fp is not None:
+        exact_sql = ("(json_extract(meta,'$.request_fp')=? OR "
+                     "(json_extract(meta,'$.logical_request_fp')=? AND json_extract(meta,'$.model')=? "
+                     "AND json_extract(meta,'$.effort') IS ?))")
+        params = [project_id, unit_key, request_fp, logical_request_fp, model, effort, binding]
     for row in db.execute("SELECT artifact_id,kind,project_id,message_id,model,meta,created_at "
             "FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=? AND message_id IS NULL "
             "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route')='reextract' "
-            "AND json_extract(meta,'$.unit_key')=? AND json_extract(meta,'$.request_fp')=? "
-            "AND json_extract(meta,'$.input_binding')!=? END ORDER BY artifact_id",
-            (project_id, unit_key, request_fp, binding)):
+            "AND json_extract(meta,'$.unit_key')=? AND " + exact_sql +
+            " AND json_extract(meta,'$.input_binding')!=? END ORDER BY artifact_id", params):
         try:
             meta = strict_json(row['meta'])
         except (ValueError, TypeError, RecursionError, OverflowError):
