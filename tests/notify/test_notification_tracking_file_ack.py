@@ -179,6 +179,24 @@ def test_auto_repair_uses_remaining_receipt_budget(history, monkeypatch):
     assert result['last_result']['errors'] == {}
 
 
+def test_auto_repair_caps_targets_at_remaining_receipt_budget(monkeypatch):
+    import notify_auto_repair
+    rows = [{'delivery_id': _uuid(980), 'part_id': 'one', 'oldest': 1},
+            {'delivery_id': _uuid(981), 'part_id': 'two', 'oldest': 2}]
+    monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: notify_auto_repair.AUTO_RECEIPT_BUDGET - 1)
+    monkeypatch.setattr(notify_auto_repair, '_candidate_rows', lambda db, cfg: rows)
+    monkeypatch.setattr(tracking, 'receipt_targets', lambda db: {})
+    monkeypatch.setattr(tracking, 'acknowledged', lambda db, row, receipts, cfg: False)
+    monkeypatch.setattr(tracking, 'target', lambda db, delivery_id, part_id, cfg: {
+        'delivery_id': delivery_id, 'part_id': part_id, 'successor_id': _uuid(982), 'proof': 'a' * 64})
+    batches = []
+    monkeypatch.setattr(notify_auto_repair, '_apply_chunk',
+                        lambda db, cfg, targets, now: batches.append(targets) or (len(targets), {}))
+    result, _cursor = notify_auto_repair._drain(None, SLACK, NOW, {'cursor': 0})
+    assert len(batches) == 1 and len(batches[0]) == 1
+    assert result['scanned'] == 1 and result['eligible'] == 1 and result['applied'] == 1
+
+
 def test_auto_repair_stops_before_receipt_observation_budget(history, monkeypatch):
     import notify_auto_repair
     monkeypatch.setattr(tracking, 'applied_receipt_count', lambda db, kind: notify_auto_repair.AUTO_RECEIPT_BUDGET)
