@@ -1,5 +1,5 @@
 """未発行のSlack・Discord・LINE WORKS通知と未送信が確定した集計通知を、履歴を残して取り消す。
-送信結果不明のrun_failed通知は証拠を保持したまま取り下げる。"""
+送信結果不明の運用警報（認証切れ・復旧・収集失敗など）は証拠を保持したまま取り下げる。"""
 from __future__ import annotations
 
 import argparse
@@ -23,6 +23,7 @@ from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from writer_lock import acquire_run_lock, code_stamp, wait_run_lock
 from safe_io import atomic_write, fsync_dir  # noqa: E402  # noqa: E402
 from notify_cards import mark_snapshot_dirty  # noqa: E402
+from notify_sender import SYSTEM_ALERT_KINDS  # noqa: E402
 from card_worker_status import REASONS, TRANSPORTS, VERSION  # noqa: E402
 from notify_spool import notify_dirs  # noqa: E402
 from safe_io import read_regular_nofollow  # noqa: E402
@@ -130,15 +131,15 @@ def _cancel_history_tx(db, event_id):
 
 
 def _retire_target(db, event_id):
-    """A stale run_failed operational alert: retirable only when its
-    delivery outcome is unknown and no delivery machinery exists. This
-    withdraws the notification — it never claims 'unsent', 'delivered',
-    or a recovered failure."""
+    """A stale operational alert (any system alert kind): retirable only
+    when its delivery outcome is unknown and no delivery machinery exists.
+    This withdraws the notification — it never claims 'unsent',
+    'delivered', or a recovered failure."""
     row = db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()
     # route has no CHECK constraint: only an explicit 'text' qualifies —
     # '' and unknown values are rejected, None keeps the schema default.
     route = row["route"] if row is not None and row["route"] is not None else "text"
-    if (row is None or row["kind"] != "run_failed" or row["project_id"] is not None
+    if (row is None or row["kind"] not in SYSTEM_ALERT_KINDS or row["project_id"] is not None
             or route != "text" or row["state"] != "failed"
             or row["next_try"] is not None):
         raise ValueError("unsupported_event")
