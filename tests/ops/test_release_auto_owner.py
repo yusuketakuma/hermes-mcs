@@ -16,6 +16,8 @@ import pytest
 
 from adapters.sdc import release_auto_state as state
 from adapters.sdc.storage import Store
+import release_auto_abort
+import release_auto_ids
 import release_auto_owner as owner_mod
 
 EXAMPLES = Path(__file__).resolve().parents[2] / 'adapters/sdc/contracts/mcs-auto/v3/examples'
@@ -371,9 +373,9 @@ def prepared(store, deps=None):
 # --- request id / hash ----------------------------------------------------
 
 def test_request_ids_deterministic_and_uuid_shaped():
-    a = owner_mod._request_ids('start', 'op1', 'att1')
-    b = owner_mod._request_ids('start', 'op1', 'att1')
-    c = owner_mod._request_ids('start', 'op1', 'att2')
+    a = release_auto_ids._request_ids('start', 'op1', 'att1')
+    b = release_auto_ids._request_ids('start', 'op1', 'att1')
+    c = release_auto_ids._request_ids('start', 'op1', 'att2')
     assert a == b and a != c
     uuid_re = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
     assert uuid_re.match(a[0]) and re.fullmatch(r'[0-9a-f]{64}', a[1])
@@ -839,7 +841,7 @@ def test_cancel_staged_defers_without_central(store):
     seed(store)
     deps = FakeDeps()
     op_id, _ = staged(store, deps)
-    result = owner_mod.cancel_prestart(store, deps, op_id)
+    result = release_auto_abort.cancel_prestart(store, deps, op_id)
     assert result == {'action': 'deferred', 'notified': False}
     owner = state.load(store)
     assert owner['active'] is None
@@ -856,7 +858,7 @@ def test_cancel_prepared_sends_abort_and_cancels(store):
     owner_mod.request_start(store, deps)  # 中央にoperation(grant)を作成
     active = state.load(store)['active']
     public = active['private_witness']['public']
-    result = owner_mod.cancel_prestart(store, deps, op_id,
+    result = release_auto_abort.cancel_prestart(store, deps, op_id,
                                        reason='REVOKED_BEFORE_START')
     assert result == {'action': 'cancelled', 'notified': True}
     owner = state.load(store)
@@ -875,7 +877,7 @@ def test_cancel_prepared_sends_abort_and_cancels(store):
     assert abort['execution_revision'] == public['execution_revision']
     assert abort['reason'] == 'REVOKED_BEFORE_START'
     # grant_idは中央採番値(derivedUuid)を再現 — 未消費でもbinding可能
-    assert abort['grant_id'] == owner_mod._expected_grant_id(
+    assert abort['grant_id'] == release_auto_ids._expected_grant_id(
         op_id, attempt_key)
     assert [p for p, _ in deps.sent][-1] == owner_mod.ABORT_PATH
     assert deps.restarts == 1
@@ -890,10 +892,10 @@ def test_cancel_rejects_started_and_invalid_reason(store):
     owner_mod.consume_start(store, deps, grant)
     op_id = state.load(store)['active']['operation_id']
     with pytest.raises(owner_mod.OwnerError) as e:
-        owner_mod.cancel_prestart(store, deps, op_id)
+        release_auto_abort.cancel_prestart(store, deps, op_id)
     assert e.value.code == 'PHASE_MISMATCH'
     with pytest.raises(owner_mod.OwnerError) as e:
-        owner_mod.cancel_prestart(store, deps, op_id, reason='BOGUS')
+        release_auto_abort.cancel_prestart(store, deps, op_id, reason='BOGUS')
     assert e.value.code == 'REASON_INVALID'
 
 
@@ -904,7 +906,7 @@ def test_cancel_pending_resumes_with_identical_bytes(store):
     owner_mod.request_start(store, deps)  # 中央にoperationを作成
     deps.abort_fail = True
     with pytest.raises(owner_mod.OwnerError) as e:
-        owner_mod.cancel_prestart(store, deps, op_id)
+        release_auto_abort.cancel_prestart(store, deps, op_id)
     assert e.value.code == 'ABORT_PENDING'
     owner = state.load(store)
     assert owner['active']['phase'] == 'PREPARED'  # 終端していない
@@ -931,7 +933,7 @@ def test_cancel_rejected_keeps_prepared_and_evidence(store):
     deps.abort_status_override = lambda status, abort: dict(
         status, state='granted')
     with pytest.raises(owner_mod.OwnerError) as e:
-        owner_mod.cancel_prestart(store, deps, op_id)
+        release_auto_abort.cancel_prestart(store, deps, op_id)
     assert e.value.code == 'ABORT_REJECTED'
     owner = state.load(store)
     assert owner['active']['phase'] == 'PREPARED'  # 終端しない
@@ -945,7 +947,7 @@ def test_abort_evidence_blocks_late_consume(store):
     owner_mod.request_start(store, deps)  # 中央にoperationを作成
     deps.abort_fail = True
     with pytest.raises(owner_mod.OwnerError):
-        owner_mod.cancel_prestart(store, deps, op_id)
+        release_auto_abort.cancel_prestart(store, deps, op_id)
     deps.abort_fail = False
     # abort証拠記録でexec_rev前進 → 旧prepared revisionのgrantはconsume不可
     grant = owner_mod.request_start(store, deps)
@@ -962,7 +964,7 @@ def test_abort_evidence_tamper_fails_closed(store):
     owner_mod.request_start(store, deps)  # 中央にoperationを作成
     deps.abort_fail = True
     with pytest.raises(owner_mod.OwnerError):
-        owner_mod.cancel_prestart(store, deps, op_id)
+        release_auto_abort.cancel_prestart(store, deps, op_id)
     deps.abort_fail = False
     entry = state.load(store)['operation_evidence'][0]
     deps.evidence[entry['object_key']] = b'{"tampered": true}'
@@ -975,7 +977,7 @@ def test_abort_evidence_tamper_fails_closed(store):
 def test_central_uuid_matches_central_derived_uuid():
     # CSDC consent.js derivedUuid('start-grant-id', {...}) の実測値との一致。
     # node実機で算出した値をpinする(JS/Python canonical parityの回帰防止)。
-    got = owner_mod._central_uuid('start-grant-id', {
+    got = release_auto_ids._central_uuid('start-grant-id', {
         'request_id': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         'operation_id': 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'})
     assert got == '08328f6d-a809-4f6a-9ec3-2996e804b36d'
@@ -1002,7 +1004,7 @@ def test_cancel_prepared_without_start_defers(store):
     seed(store)
     deps = FakeDeps()
     op_id = _prepared_owner(store, deps)  # request_start未呼出
-    result = owner_mod.cancel_prestart(store, deps, op_id)
+    result = release_auto_abort.cancel_prestart(store, deps, op_id)
     assert result == {'action': 'deferred', 'notified': False}
     owner = state.load(store)
     assert owner['active'] is None
@@ -1022,7 +1024,7 @@ def test_cancel_prepared_released_prestart_converges(store):
     owner_mod.request_start(store, deps)
     deps.central_ops[op_id] = 'released_prestart'  # reconciler解放を再現
     deps.abort_fail = True
-    result = owner_mod.cancel_prestart(store, deps, op_id)
+    result = release_auto_abort.cancel_prestart(store, deps, op_id)
     assert result == {'action': 'cancelled', 'notified': True}
     owner = state.load(store)
     assert owner['active'] is None
@@ -1039,7 +1041,7 @@ def test_cancel_prepared_status_failure_stays_pending(store):
     deps.abort_fail = True
     deps.status_fail = True
     with pytest.raises(owner_mod.OwnerError) as e:
-        owner_mod.cancel_prestart(store, deps, op_id)
+        release_auto_abort.cancel_prestart(store, deps, op_id)
     assert e.value.code == 'STATUS_PENDING'
     owner = state.load(store)
     assert owner['active']['phase'] == 'PREPARED'  # 終端しない

@@ -39,7 +39,7 @@ PRODUCT_ENTRIES = {
 V3_ENTRIES = {'scripts/development/release_publish.py'}
 
 WIRED = {
-    'release_auto_apply', 'release_auto_backup', 'release_auto_consent',
+    'release_auto_abort', 'release_auto_apply', 'release_auto_backup', 'release_auto_consent',
     'release_auto_contract', 'release_auto_deps', 'release_auto_drain',
     'release_auto_driver', 'release_auto_evidence', 'release_auto_git',
     'release_auto_health', 'release_auto_holds', 'release_auto_ids', 'release_auto_journal',
