@@ -57,11 +57,12 @@ def _local_sources_ready(db, pid, cfg):
 
 def _local_sources_ready_scoped(db, pid, cfg):
     import semantic_intake_hold
+    import semantic_intake_unstored
     import semantic_policy
     import semantic_store
 
     policy, errors = semantic_policy.runtime_config(cfg)
-    if errors or semantic_intake_hold.has_unstored(db, pid):
+    if errors or semantic_intake_unstored.has_unstored(db, pid):
         return False
     for row in db.execute('SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m '
             'LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?', (pid,)):

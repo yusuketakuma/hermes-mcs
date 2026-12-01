@@ -93,8 +93,8 @@ def _walk_patient_history(adapter, ledger, p, since, args, deadline, stats, resu
             new_ids = ledger.save_messages(
                 hist, notify_max_age_s=notify_max_age_s)
         except Exception as exc:
-            import semantic_intake_hold
-            recorded = semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            recorded = semantic_intake_unstored.report_write_failure(
                 ledger, result, p.project_id, exc, messages=hist)
             stats["errors"].append(f"db {p.project_id}: write_failed")
             expired = (isinstance(batch.error, SessionExpired)

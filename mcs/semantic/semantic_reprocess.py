@@ -27,8 +27,8 @@ def _reprocess_patient_state(ledger, row, cfg, scfg, witness=None):
     if (scfg['project_ids'] is not None and pid not in scfg['project_ids']
             or row['fetch_reason'] in ('forbidden', 'permission_denied', 'access_revoked')):
         return 'excluded'
-    import semantic_intake_hold
-    if semantic_intake_hold.has_unstored(ledger.db, pid):
+    import semantic_intake_unstored
+    if semantic_intake_unstored.has_unstored(ledger.db, pid):
         return 'held'
     if paused(ledger.db, pid):
         return 'paused'
@@ -189,11 +189,12 @@ def _reprocess_adoption_fences(ledger, sched, *, old_progress, epochs,
                                version, changes):
     """Writer fence shared by bulk and single-job reprocess adoption."""
     import semantic_intake_hold
+    import semantic_intake_unstored
     return (sched.get('inference_reprocess') == old_progress
             and all(sched.get(field, 0) == epochs[field]
                     for field in ('source_epoch', 'analysis_epoch', 'job_state_epoch'))
             and semantic_intake_hold.hold_epoch(ledger.db) == epochs['intake_hold_epoch']
-            and semantic_intake_hold.unstored_epoch(ledger.db) == epochs['intake_unstored_epoch']
+            and semantic_intake_unstored.unstored_epoch(ledger.db) == epochs['intake_unstored_epoch']
             and ledger.db.execute('PRAGMA data_version').fetchone()[0] == version
             and ledger.db.total_changes == changes)
 
@@ -201,6 +202,7 @@ def _reprocess_adoption_fences(ledger, sched, *, old_progress, epochs,
 def _reprocess_bookmark_sealed(ledger, old_progress, epochs, version, changes, cfg, scfg, generation):
     """Recheck a cached observation under the same writer fence without rewriting it."""
     import semantic_intake_hold
+    import semantic_intake_unstored
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
         current, _ = _reservation_sched(ledger)
@@ -208,7 +210,7 @@ def _reprocess_bookmark_sealed(ledger, old_progress, epochs, version, changes, c
                 and all(current.get(field, 0) == epochs[field]
                         for field in ('source_epoch', 'analysis_epoch', 'job_state_epoch'))
                 and semantic_intake_hold.hold_epoch(ledger.db) == epochs['intake_hold_epoch']
-                and semantic_intake_hold.unstored_epoch(ledger.db) == epochs['intake_unstored_epoch']
+                and semantic_intake_unstored.unstored_epoch(ledger.db) == epochs['intake_unstored_epoch']
                 and ledger.db.execute('PRAGMA data_version').fetchone()[0] == version
                 and ledger.db.total_changes == changes
                 and _reprocess_proof_generation(ledger, cfg, scfg) == generation
@@ -237,9 +239,10 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     fields = ('source_epoch', 'analysis_epoch', 'job_state_epoch')
     epochs = {field: original.get(field, 0) for field in fields}
     import semantic_intake_hold
+    import semantic_intake_unstored
     try:
         epochs['intake_hold_epoch'] = semantic_intake_hold.hold_epoch(ledger.db)
-        epochs['intake_unstored_epoch'] = semantic_intake_hold.unstored_epoch(ledger.db)
+        epochs['intake_unstored_epoch'] = semantic_intake_unstored.unstored_epoch(ledger.db)
     except sqlite3.Error:
         return {'status': 'intake_hold_unverified', 'complete': False}
     if any(original.get(field + '_invalid') or type(value) is not int
@@ -343,7 +346,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                     if (sched.get('inference_reprocess') != old_progress
                             or any(sched.get(field, 0) != epochs[field] for field in fields)
                             or semantic_intake_hold.hold_epoch(ledger.db) != epochs['intake_hold_epoch']
-                            or semantic_intake_hold.unstored_epoch(ledger.db) != epochs['intake_unstored_epoch']
+                            or semantic_intake_unstored.unstored_epoch(ledger.db) != epochs['intake_unstored_epoch']
                             or ledger.db.execute('PRAGMA data_version').fetchone()[0] != version
                             or ledger.db.total_changes != changes):
                         return {'status': 'source_changed', 'complete': False, 'processed': 0}
@@ -407,7 +410,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                 return {'status': 'source_changed', 'complete': False, 'processed': 0}
             actual = {field: sched.get(field, 0) for field in fields}
             actual['intake_hold_epoch'] = semantic_intake_hold.hold_epoch(ledger.db)
-            actual['intake_unstored_epoch'] = semantic_intake_hold.unstored_epoch(ledger.db)
+            actual['intake_unstored_epoch'] = semantic_intake_unstored.unstored_epoch(ledger.db)
             if any(sched.get(field + '_invalid') or type(value) is not int or not 0 <= value < 2**63
                    for field, value in actual.items()):
                 return {'status': 'invalid_source_epoch', 'complete': False, 'processed': 0}
@@ -478,6 +481,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                                     (_REPROCESS_JOB_MAX_BYTES + 1, JOB_KIND, *key)).fetchone()
             pl = semantic_store._reprocess_job_payload(ledger, old, *key) if old is not None else {}
             import semantic_intake_hold
+            import semantic_intake_unstored
             semantic_intake_hold.validate_indexes(ledger.db)
             if semantic_intake_hold.has_held_root(ledger.db, *key):
                 planned.append((row, 'held', None))
@@ -572,6 +576,7 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
         return {'status': 'unverified', 'complete': False, 'generation': generation}
     want = runtime.JobToken.from_row(job)
     import semantic_intake_hold
+    import semantic_intake_unstored
     from mcs_queries import paused
     original = _sched_state(ledger)
     old_progress = original.get('inference_reprocess')
@@ -579,7 +584,7 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
               for field in ('source_epoch', 'analysis_epoch', 'job_state_epoch')}
     try:
         epochs['intake_hold_epoch'] = semantic_intake_hold.hold_epoch(ledger.db)
-        epochs['intake_unstored_epoch'] = semantic_intake_hold.unstored_epoch(ledger.db)
+        epochs['intake_unstored_epoch'] = semantic_intake_unstored.unstored_epoch(ledger.db)
     except sqlite3.Error:
         return {'status': 'intake_hold_unverified', 'complete': False,
                 'generation': generation}
@@ -636,7 +641,7 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
         if paused(ledger.db, pid):
             return {'status': 'paused', 'complete': False,
                     'generation': live_generation}
-        if (semantic_intake_hold.has_unstored(ledger.db, pid)
+        if (semantic_intake_unstored.has_unstored(ledger.db, pid)
                 or semantic_intake_hold.has_held_root(ledger.db, pid, root)):
             return {'status': 'held', 'complete': False,
                     'generation': live_generation}

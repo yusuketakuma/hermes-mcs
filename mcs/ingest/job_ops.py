@@ -274,8 +274,8 @@ def run_reply_jobs(adapter, ledger, result, deadline,
                     notify_max_age_s=notify_max_age_s):
                 ledger.karte_summary_mark_due(job["project_id"])
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, job['project_id'], exc, ack_exclusions, job['job_id'], replies):
                 raise
             if window_error:
@@ -601,8 +601,8 @@ def run_history_jobs(adapter, ledger, result, deadline, trickle: bool = False,
                                                notify_max_age_s=notify_max_age_s,
                                                notify_late=True)
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, pid, exc, ack_exclusions, job['job_id'], hist):
                 raise
             if merged.error:
@@ -712,8 +712,8 @@ def run_reconcile_jobs(adapter, ledger, result, deadline,
                                            notify_max_age_s=notify_max_age_s,
                                            notify_late=True)
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, pid, exc, ack_exclusions, job['job_id'], batch.messages):
                 raise
             if merged.error:

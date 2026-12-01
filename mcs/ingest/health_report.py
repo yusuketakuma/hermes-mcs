@@ -22,7 +22,7 @@ import maintenance
 import backlog_health
 import ocr_health
 from health_observation import _observation_failure
-import semantic_intake_hold   # top-level: keep first-import compile out of the deadline-bound tail
+import semantic_intake_unstored   # top-level: keep first-import compile out of the deadline-bound tail
 
 HEALTH_FILE = os.path.join(HOME, HEALTH_REL)
 ATTACH_DISK_MARGIN_MB = 2048
@@ -850,7 +850,7 @@ def _intake_section(db, result: dict, coll: dict, source: str, remaining) -> tup
     """Whether semantic intake left unstored work: (state, diagnostic unpersisted); marks collection incomplete."""
     try:
         unstored_state = 'present' if bounded_health_read(
-            db, lambda _check: semantic_intake_hold.unstored_epoch(db),
+            db, lambda _check: semantic_intake_unstored.unstored_epoch(db),
             seconds=remaining()) else 'none_observed'
     except Exception:
         unstored_state = 'unverified'

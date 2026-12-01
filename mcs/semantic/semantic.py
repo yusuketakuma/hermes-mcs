@@ -194,8 +194,8 @@ def status_report(ledger, cfg: dict | None = None) -> dict:
     except sqlite3.Error:
         intake_hold = 'unverified'
     try:
-        import semantic_intake_hold
-        unstored = semantic_intake_hold.unstored_epoch(ledger.db)
+        import semantic_intake_unstored
+        unstored = semantic_intake_unstored.unstored_epoch(ledger.db)
         intake_unstored = 'present' if unstored else 'none_observed'
     except sqlite3.Error:
         intake_unstored = 'unverified'

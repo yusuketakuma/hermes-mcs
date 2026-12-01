@@ -92,7 +92,7 @@ def test_queue_module_does_not_own_generic_validation_primitives():
 
 CORE_UPWARD_IMPORTS = {
     'inference_dependency_loss': {'patient_context_plan', 'patient_context_projection', 'semantic_audit', 'semantic_runtime'},
-    'ledger_capture': {'attachment_ocr', 'semantic_intake_hold'},
+    'ledger_capture': {'attachment_ocr', 'semantic_intake_unstored'},
     'ledger_semantic_sources': {'semantic_intake_hold', 'semantic_notice', 'semantic_runtime'},
     'message_observations': {'signal_policy', 'stamp_contract'},
     'local_backup': {'homecare_store', 'llm_availability'},

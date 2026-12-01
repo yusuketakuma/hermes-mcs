@@ -995,8 +995,9 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
             render_roots = None
             if render_state:
                 import semantic_intake_hold
+                import semantic_intake_unstored
                 render_hold_epoch = (semantic_intake_hold.hold_epoch(ledger.db, ev['project_id']),
-                                     semantic_intake_hold.unstored_project_epoch(ledger.db, ev['project_id']))
+                                     semantic_intake_unstored.unstored_project_epoch(ledger.db, ev['project_id']))
                 # Keep marker-time work bounded. For larger notices use the
                 # conservative per-project epoch instead of a root scan.
                 if len(render_state) <= 64:
@@ -1110,10 +1111,11 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
                                                        in_progress=bool(start or i), cfg=marker_cfg)
             elif render_hold_epoch is not None:
                 import semantic_intake_hold
+                import semantic_intake_unstored
                 try:
                     if render_roots is None:
                         changed = (semantic_intake_hold.hold_epoch(ledger.db, ev['project_id']),
-                                   semantic_intake_hold.unstored_project_epoch(ledger.db, ev['project_id'])) != render_hold_epoch
+                                   semantic_intake_unstored.unstored_project_epoch(ledger.db, ev['project_id'])) != render_hold_epoch
                     else:
                         semantic_intake_hold.validate_indexes(ledger.db)
                         changed = ledger.db.execute(
@@ -1122,7 +1124,7 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
                             "(SELECT value FROM json_each(?)) LIMIT 1",
                             (ev['project_id'], json.dumps(render_roots))).fetchone() is not None
                         if not changed:
-                            changed = any(semantic_intake_hold.has_unstored_root(
+                            changed = any(semantic_intake_unstored.has_unstored_root(
                                 ledger.db, ev['project_id'], int(root)) for root in render_roots)
                 except sqlite3.Error:
                     changed = True

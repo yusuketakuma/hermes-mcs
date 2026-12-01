@@ -13,6 +13,7 @@ import ledger_schema
 import semantic
 import semantic_drain as drain
 import semantic_intake_hold as hold
+import semantic_intake_unstored
 import semantic_runtime as runtime
 from semantic_testkit import _cfg, _message, _seeded, _FakeJev, _llm
 from writer_lock import acquire_run_lock
@@ -212,7 +213,7 @@ def test_worker_lock_and_unstored_markers_block_release(store):
         with pytest.raises(ValueError, match='semantic_release_worker_active'):
             _release(store, plan)
         assert _state(store) == before
-    hold.record_unstored(store, 1, roots=[1])
+    semantic_intake_unstored.record_unstored(store, 1, roots=[1])
     before = _state(store)
     with pytest.raises(ValueError, match='semantic_release_unstored'):
         _release(store, plan)
@@ -550,9 +551,9 @@ def test_release_cli_requires_plan_before_opening_writer(monkeypatch, missing):
 
 def test_clock_reversal_keeps_unstored_observation_valid(store, monkeypatch):
     monkeypatch.setattr(hold.time, 'time', lambda: 2000.0)
-    hold.record_unstored(store, 1)
+    semantic_intake_unstored.record_unstored(store, 1)
     monkeypatch.setattr(hold.time, 'time', lambda: 1000.0)
-    hold.record_unstored(store, 1)
+    semantic_intake_unstored.record_unstored(store, 1)
     report = hold.preview_root(store.db, 1, 1)
     assert report['intake_unstored'] == 'present'
     assert report['intake_unstored_observation'] == {'failures': 2, 'first_at': 2000.0, 'last_at': 2000.0}
