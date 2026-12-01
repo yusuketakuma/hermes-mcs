@@ -185,7 +185,7 @@ def test_card_thread_shows_structured_lines(led, tmp_path):
     texts = [b.get("text") or "" for b in c["containers"]]
     # layout 2: the post line heads the summary, no 📋 label on the face
     struct = [t for t in texts if t.startswith("・")]
-    assert struct and "症状" in struct[0] and "疼痛" in struct[0]
+    assert struct and "状態変化" in struct[0] and "疼痛" in struct[0]
     # the header line remains alongside the structured block; the raw
     # body itself stays off the card (📄本文表示 serves it)
     assert any("職員" in t for t in texts) and not any(
