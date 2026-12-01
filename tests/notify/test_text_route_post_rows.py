@@ -1,7 +1,7 @@
 """完全合成の投稿で、テキスト通知とスレッド投稿の緊急度表記とスタンプ行を検証する。"""
 import json
 
-import notify_flush
+import notify_event_format
 import notify_render
 import structured_view
 from notify_testkit import NOW, _msg, _patient, led
@@ -19,8 +19,8 @@ def _reactions(led, mid, reactions, error=None):
 
 
 def _text_row(led, mid):
-    row = notify_flush._msg_rows(led, {"message_ids": [mid]}, 1)[0]
-    return notify_flush._fmt_row(led, {"project_id": 1}, {}, row, "", {})
+    row = notify_event_format._msg_rows(led, {"message_ids": [mid]}, 1)[0]
+    return notify_event_format._fmt_row(led, {"project_id": 1}, {}, row, "", {})
 
 
 def test_text_post_shows_urgency_once_and_omits_an_observed_zero(led, monkeypatch):

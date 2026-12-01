@@ -5,7 +5,7 @@ import json
 import pytest
 
 import drug_map
-import notify_flush
+import notify_event_format
 import notify_render
 import structured_view
 from medications_testkit import DOCUMENT, _dictionary, _seed, store as store
@@ -25,7 +25,7 @@ def _facts(store, names=('キラナ',), **fields):
 def _text_notice(store):
     row = store.db.execute('SELECT m.*,p.patient_name FROM messages m JOIN patients p '
                            'ON p.project_id=m.project_id WHERE m.message_id=1').fetchone()
-    return notify_flush._fmt_row(store, {'project_id': 1}, {}, row, '', {})
+    return notify_event_format._fmt_row(store, {'project_id': 1}, {}, row, '', {})
 
 
 def source_fingerprint(store):

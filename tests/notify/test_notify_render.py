@@ -8,7 +8,7 @@ import pytest
 import notify_cards
 import notify_action_context
 import notify_actions
-import notify_flush
+import notify_event_format
 import notify_render
 from notify_testkit import (
     CFG, NOW, ORIGIN, _begin, _card, _dispatch, _extract, _intent,
@@ -77,7 +77,7 @@ def test_signal_evidence_cannot_read_another_patient(led):
            "evidence": {"message_ids": [200]}}
     face = notify_render._signal_compact(led.db, 1, [sig])
     body = notify_render._signal_body(led.db, sig)
-    text = notify_flush._signal_text(
+    text = notify_event_format._signal_text(
         led, {"text": "候補\n場所", "project_id": 1}, sig)
     assert "SYNTHETIC-OTHER-PATIENT" not in json.dumps(face) + body + text
 

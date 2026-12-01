@@ -780,6 +780,7 @@ def test_stamp_actor_refresh_keeps_human_confirmation_and_source_identity(led, m
 @pytest.mark.parametrize("ready", [True, False])
 def test_legacy_text_notice_has_summary_stamps_then_one_body_section(led, monkeypatch, platform, ready):
     import notify_flush
+    import notify_event_format
     _patient(led)
     _self_known(led)
     _post(led, 100, OTHER, ts=NOW - 100)
@@ -788,7 +789,7 @@ def test_legacy_text_notice_has_summary_stamps_then_one_body_section(led, monkey
         led.db.execute("UPDATE messages SET body_html='<p>完全合成の本文です。</p>' WHERE message_id=100")
     cfg = {**CFG, "notify_target": platform + ":synthetic"}
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
-    monkeypatch.setattr(notify_flush.structured_view, "structured_lines", lambda db, mid, **_kw: ["合成の要約"] if ready else [])
+    monkeypatch.setattr(notify_event_format.structured_view, "structured_lines", lambda db, mid, **_kw: ["合成の要約"] if ready else [])
     event = {"kind": "new_messages", "project_id": 1, "payload": '{"message_ids":[100]}'}
     text, files = notify_flush._format_event(led, event)
     assert text.count(notify_render.SECTION_RULE) == 1 and files == []

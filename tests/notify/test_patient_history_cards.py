@@ -206,6 +206,7 @@ def test_live_reply_to_history_root_only_publishes_the_live_reply(led, cfg):
 def test_pending_legacy_undated_reply_stays_out_of_mixed_live_notification(led, cfg):
     from notify_testkit import _attach, _msg
     import notify_flush
+    import notify_event_format
 
     seed(led, 1)
     _msg(led, 10, body="合成の新着親")
@@ -220,10 +221,10 @@ def test_pending_legacy_undated_reply_stays_out_of_mixed_live_notification(led, 
     rendered = json.dumps(spec(led), ensure_ascii=False)
     assert "合成の新着親" in rendered
     assert "合成の日時不明返信" not in rendered and "synthetic-undated.txt" not in rendered
-    assert [row["message_id"] for row in notify_flush._msg_rows(led, {"message_ids": [10, 11]}, 1)] == [10]
+    assert [row["message_id"] for row in notify_event_format._msg_rows(led, {"message_ids": [10, 11]}, 1)] == [10]
     followup = {"message_id": 11, "attachment_id": aid}
     with pytest.raises(notify_flush.semantic_send_gate.StaleSend, match="initial_history"):
-        notify_flush._followup_files(led, followup, 1)
+        notify_event_format._followup_files(led, followup, 1)
     event = _intent(led, kind="attachment_followup", payload=followup)
     with led.db:
         led.db.execute("UPDATE notify_outbox SET route='interactive' WHERE event_id=?", (event["event_id"],))

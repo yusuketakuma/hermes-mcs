@@ -19,6 +19,7 @@ import notify_actions
 import notify_action_views
 import notify_cmds
 import notify_flush
+import notify_event_format
 import notify_sender
 import mcs_util
 import notify_render
@@ -164,7 +165,7 @@ def test_followup_aborts_while_a_card_part_owns_the_file(led, tmp_path, state):
     led.db.execute("UPDATE notification_render_parts SET state=? "
                    "WHERE kind='attachment_part'", (state,))
     with pytest.raises(semantic_send_gate.StaleSend):
-        notify_flush._followup_files(
+        notify_event_format._followup_files(
             led, {"attachment_id": aid, "message_id": 100}, 1)
 
 
@@ -199,7 +200,7 @@ def test_failed_thread_hands_held_files_to_the_text_followup(led, tmp_path):
         (aid,)).fetchone()["state"] == "held"
     assert _followups(led) == [aid]
     # the held part never blocks the followup it was handed to
-    text, files = notify_flush._followup_files(
+    text, files = notify_event_format._followup_files(
         led, {"attachment_id": aid, "message_id": 100}, 1)
     assert files and "添付ファイル（後送）" in text
 

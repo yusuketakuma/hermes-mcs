@@ -7,7 +7,7 @@ import pytest
 import notify_action_context
 import notify_cards
 import notify_digest
-import notify_flush
+import notify_event_format
 import notify_history
 import notify_render
 import notify_views
@@ -217,4 +217,4 @@ def test_bounded_identity_never_materializes_large_metadata(legacy, project_type
 def test_signal_text_preserves_signed_sqlite_id_lookup(led, pid):
     led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(?,?)", (pid, "合成患者"))
     payload = {"text": "合成シグナル\n所在行", "project_id": pid}
-    assert notify_flush._signal_text(led, payload, {}).split("\n")[1] == "合成患者（所在行）"
+    assert notify_event_format._signal_text(led, payload, {}).split("\n")[1] == "合成患者（所在行）"
