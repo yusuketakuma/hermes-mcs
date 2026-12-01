@@ -8,7 +8,7 @@
 
 ### 2026-10-04追記: #3と修復診断の現状
 
-[ledgerの理由コード](../../mcs/core/ledger.py)は取得・job失敗の分類を保持し、
+[ledger_jobsの理由コード](../../mcs/core/ledger/ledger_jobs.py)は取得・job失敗の分類を保持し、
 旧行の不明理由を推定補完しません。[repair plan](../../mcs/ops/mcs_repair.py)は
 `plan --snapshot`で静的snapshotの件数と阻害条件を読み、取得不能・欠落・
 履歴floorの不確実性を区別します。planの出力だけで実データを修復したり、
@@ -271,7 +271,7 @@
 | `rollup.rebuild_many`（`mcs/patients/rollup.py:810`） | `deadline`（tick の deadline − 30 秒）。確認は患者の間だけで、強制的な割込みはない | 超えうる。確認後の1患者分の `rebuild` は締切を確認せずに走る。残りは次の tick に回る | `run_check.py:230-231`、`rollup.py:810-818` |
 | `daily_backup` の再検証と `publish_snapshot` | なし（毎 tick） | DB サイズに比例。端末固有の容量・所要時間の記録は除去 | `maintenance.py:55`、`run_check.py:1089` |
 | SQLite の busy | `timeout=30`・`busy_timeout=30000` | 1 文あたり最大 +30 秒 | `ledger.py:110,123` |
-| `bounded_call` の kill 後の回収 | `worker_process.reap_worker`: `communicate(timeout=REAP_TIMEOUT_S=5 秒)`、超えたら pipe を同期で閉じて `wait(timeout=0.1)` | おおむね約 5.1 秒＋pipe close までに収まるが、合計時間を厳密に保証するものではない | `mcs/core/worker_process.py:5-22`、`mcs_worker.py:74,79` |
+| `bounded_call` の kill 後の回収 | `worker_process.reap_worker`: `communicate(timeout=REAP_TIMEOUT_S=5 秒)`、超えたら pipe を同期で閉じて `wait(timeout=0.1)` | おおむね約 5.1 秒＋pipe close までに収まるが、合計時間を厳密に保証するものではない | `mcs/core/runtime/worker_process.py:5-22`、`mcs_worker.py:74,79` |
 | プロセス全体 | 外側は hermes cron の script timeout 3600 秒（テスト定数） | 固着するとロックを最大 3600 秒保持 | `tests/meta/test_deployment_scripts.py:12-14` |
 
 - 実 tick の所要時間の分布は未確認。`runs` 表に `started_at` / `finished_at` が残るので、コードなしで測れる（下記）。途中で kill された run は次の `begin_run` が `crashed` に更新する（`ledger.py` の `begin_run`。理由は `mcs/ingest/run_interrupt.py` が証明できた場合だけ `runs.error` に残る）。`health_watch` の猶予は `health_policy.RUN_GRACE_S`（480 秒）。

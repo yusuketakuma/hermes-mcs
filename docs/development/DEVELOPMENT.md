@@ -995,10 +995,10 @@ $PY mcs/views/mcs_view.py signals --project 123
   投稿の送信者名と同様にローカル台帳にだけ保存される。失敗は
   run 結果の `station_staff: "failed: <型>"` として記録し（`errors` には
   入れないので health を degraded にしない）、既存の一覧を保つ。
-  通知カードの `📝 タスク作成` の担当者候補（`notify_cards.assignee_choices()`、
+  通知カードの `📝 タスク作成` の担当者候補（`notify_action_context.assignee_choices()`、
   最大25件）はこの一覧を使い、無ければ自局名で投稿した送信者で代替する。
 - カードの view 一覧（メニュー）: `自分のタスク` は
-  `notify_views.my_tasks_view()`（押した人の表示名と担当者欄を
+  `notify_task_views.my_tasks_view()`（押した人の表示名と担当者欄を
   `assignee_matches()` で空白無視照合。「氏名（事業所）」は氏名部分で
   照合。手入力の別表記は拾えない）、`未確認一覧` は `unacked_view()`
   （直近7日に更新された thread/signal カードで、最新 manifest の shown と

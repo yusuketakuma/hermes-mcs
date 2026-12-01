@@ -11,7 +11,7 @@
 
 | 処理 | 呼出し・入力の所有者 | 検証・保存の所有者 |
 |---|---|---|
-| 投稿の構造化抽出 | [extract_llm](../../mcs/extract/llm/extract_llm.py)が原文、ルールのヒント、必要な参考文脈を構成 | [extract_validation](../../mcs/extract/llm/extract_validation.py)がschemaと原文根拠を検証し、[extract_quality](../../mcs/extract/llm/extract_quality.py)が修復・置換の可否を判断。claim・carry・checkpoint・artifact保存はextract_llm |
+| 投稿の構造化抽出 | [extract_llm](../../mcs/extract/llm/extract_llm.py)の互換入口から[extract_llm_prepare](../../mcs/extract/llm/extract_llm_prepare.py)・[extract_llm_context](../../mcs/extract/llm/extract_llm_context.py)が原文、ルールのヒント、必要な参考文脈を構成 | [extract_validation](../../mcs/extract/llm/extract_validation.py)がschemaと原文根拠を検証し、[extract_quality](../../mcs/extract/llm/extract_quality.py)が修復・置換の可否を判断。claim・lease・失敗記録は[extract_llm_errors](../../mcs/extract/llm/extract_llm_errors.py)、carryは[extract_llm_carry](../../mcs/extract/llm/extract_llm_carry.py)、checkpoint・artifact保存は[extract_llm_store](../../mcs/extract/llm/extract_llm_store.py)で、[extract_llm_runner](../../mcs/extract/llm/extract_llm_runner.py)が1回の処理を統括 |
 | 意味解析・修復 | [semantic_extraction](../../mcs/semantic/semantic_extraction.py)等が入力を構成し、[semantic_transport](../../mcs/semantic/semantic_transport.py)が形式probeと通信状態を所有 | [semantic_drain](../../mcs/semantic/semantic_drain.py)がjobのclaim・予算・保存・公開を統括。QCと候補承認は別の契約 |
 | 患者コンテキスト作成 | [patient_context_refresh](../../mcs/patients/patient_context_refresh.py)が一患者の根拠と差分を選択 | 同moduleがsource/config/scanの現行性を保存直前に再確認し、患者単位のartifactを原子的に置換 |
 | 推論版と全件再処理 | [inference_version](../../mcs/core/inference_version.py)が推論版を定義し、既存workerが保存済み対象を有限件ずつ列挙 | [semantic_drain](../../mcs/semantic/semantic_drain.py)が既存の予約・進捗で各段階の現行性を確認。原文消失や保留を成功へ変換しない |
@@ -79,7 +79,7 @@ schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)で�
 最初の予約の前に上限等で止まった場合は記録が残らず、次の機会にはそのときの選択で始めます。
 採用・保留は抽出の書込みと同じtransactionで、送信後の既知の失敗（`cloud_validation_failed`等）は単独で`state:"closed"`を追記します（開いた記録がない2回目は閉じません）。
 上限・停止による送信前の拒否で止まった回は開いたまま残り、保存済みchunkを再利用して続きだけを送ります（送信済み・結果不明の要求は会計側の重複防止で再送しません）。
-契約は`cloud_policy.route_contract`（送信先と、`backlog`・`quality_repair`の各profileのmodel・effort・profile・max_tokens）で、再開・送信の可否は`cloud_policy.resolve_contract`だけが決めます。
+契約は`cloud_profile_contract.route_contract`（送信先と、`backlog`・`quality_repair`の各profileのmodel・effort・profile・max_tokens）で、再開・送信の可否は`cloud_profile_contract.resolve_contract`だけが決めます。
 設定自体の誤りは`cloud_config`だけで判定し、`auto`がいま選ぶ送信先（とそのmodelの適合）では判定しません。どちらもprofileを契約の送信先自身の設定から読みます（`_contract_config`: 分割したprovider設定では実行時の設定が自動選択した送信先のprofileしか持たないため、`load_config_checked(provider=...)`でその送信先の検証済み設定を組み立てます。読めない・代替の設定は`waiting`）。
 `usable`ならその送信先のsettings・key・selectionを返し、`CloudInferenceUnit(pin=...)`はclient作成・送信前guard・`request_send_block_reason`・予約のすべてでそれを使い、`provider_order`の順位や予算による切替をしません（修正要求のchildも同じ契約の`quality_repair`で送ります）。
 pinしたunitのscope（`scope_generation(cfg, pin)`）は送信先の選択の代わりに契約を含むので、優先順位を変えても保存済み応答の束縛は変わりません。
