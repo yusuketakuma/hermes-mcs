@@ -11,6 +11,7 @@ All synthetic: stub LLM/Jev, temp SQLite. Covers:
 """
 import semantic_due_selection
 import semantic_job_processor
+import semantic_job_run
 import semantic_scheduler_state
 import writer_lock
 import cloud_inference
@@ -171,7 +172,8 @@ def test_drain_cli_does_not_initialize_writer_before_lock(tmp_path, monkeypatch)
     monkeypatch.setattr(semantic_drain.time, 'sleep', lambda seconds: None)
     monkeypatch.setattr(semantic_drain, 'load_config', lambda _path: {})
     monkeypatch.setattr(semantic_due_selection, 'load_config', semantic_drain.load_config)
-    monkeypatch.setattr(semantic_job_processor, 'load_config', semantic_drain.load_config)
+    for _module in (semantic_job_processor, semantic_job_run):
+        monkeypatch.setattr(_module, 'load_config', semantic_drain.load_config)
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: {})
     monkeypatch.setattr(semantic_drain.sys, 'argv', ['semantic_drain', '--drain', '--stop-after', '1'])
     def no_lock():
@@ -194,7 +196,8 @@ def test_drain_cli_output_lines_carry_ts_and_pid(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(semantic_drain.time, 'sleep', lambda seconds: None)
     monkeypatch.setattr(semantic_drain, 'load_config', lambda _path: {})
     monkeypatch.setattr(semantic_due_selection, 'load_config', semantic_drain.load_config)
-    monkeypatch.setattr(semantic_job_processor, 'load_config', semantic_drain.load_config)
+    for _module in (semantic_job_processor, semantic_job_run):
+        monkeypatch.setattr(_module, 'load_config', semantic_drain.load_config)
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: {})
     monkeypatch.setattr(semantic_drain.sys, 'argv', ['semantic_drain', '--drain', '--stop-after', '60'])
     monkeypatch.setattr(writer_lock, 'acquire_run_lock',

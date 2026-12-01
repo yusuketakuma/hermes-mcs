@@ -1,5 +1,7 @@
 """Synthetic intake evidence and guards against publishing through active holds."""
 import semantic_job_processor
+import semantic_job_assessment
+import semantic_job_summary
 import json
 
 import pytest
@@ -546,10 +548,10 @@ def test_long_output_then_hold_at_real_partial_guard_keeps_reservation(tmp_path,
                 semantic_drain._sched_write(db, {
                     'long_defers': {str(token.job_id): {'g': token.generation, 'n': previous}}}, commit=False)
         monkeypatch.setattr(semantic_drain, '_assess_target', lambda *a, **kw: ({}, None))
-        monkeypatch.setattr(semantic_job_processor, '_assess_target', semantic_drain._assess_target)
+        monkeypatch.setattr(semantic_job_assessment, '_assess_target', semantic_drain._assess_target)
         monkeypatch.setattr(semantic_drain, '_fact_stage', lambda *a, **kw: {
             'outcome': None, 'facts': [], 'v2_doc': None})
-        monkeypatch.setattr(semantic_job_processor, '_fact_stage', semantic_drain._fact_stage)
+        monkeypatch.setattr(semantic_job_assessment, '_fact_stage', semantic_drain._fact_stage)
         monkeypatch.setattr(semantic_assessment, 'evaluate_medication_events', lambda *a, **kw: {
             'findings': [], 'complete': True, 'failure_reason': None})
         monkeypatch.setattr(semantic_audit, 'evaluate_source_fact_coverage', lambda *a, **kw: {
@@ -578,7 +580,7 @@ def test_long_output_then_hold_at_real_partial_guard_keeps_reservation(tmp_path,
             return (None, 'not_sent', {}, runtime.LLMNotSent('long_output_needs_budget'),
                     {'providers': [], 'complete': False})
         monkeypatch.setattr(semantic_drain, '_obtain_summary', reject_after_hold)
-        monkeypatch.setattr(semantic_job_processor, '_obtain_summary', semantic_drain._obtain_summary)
+        monkeypatch.setattr(semantic_job_summary, '_obtain_summary', semantic_drain._obtain_summary)
         result = {'errors': []}
         semantic_drain.run_due(db, cfg, result, time.monotonic() + 300,
                                jev_client=_FakeJev(), llm_fn=None, max_jobs=1)

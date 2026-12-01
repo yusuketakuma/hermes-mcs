@@ -10,6 +10,7 @@ import extract_llm_selection
 import extract_llm_store
 import semantic_due_selection
 import semantic_job_processor
+import semantic_job_run
 from contextlib import contextmanager
 import time
 import pytest
@@ -51,7 +52,8 @@ def blocked_prefix(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_inference, 'load_config', lambda *a: cfg)
     monkeypatch.setattr(semantic_drain, "load_config", lambda *a: cfg)
     monkeypatch.setattr(semantic_due_selection, 'load_config', semantic_drain.load_config)
-    monkeypatch.setattr(semantic_job_processor, 'load_config', semantic_drain.load_config)
+    for _module in (semantic_job_processor, semantic_job_run):
+        monkeypatch.setattr(_module, 'load_config', semantic_drain.load_config)
     monkeypatch.setattr(cloud_policy, "api_key", lambda *a: "synthetic-key")
     for pid in range(1, 514):
         _patient(led, pid)

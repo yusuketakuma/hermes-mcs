@@ -11,6 +11,7 @@ import extract_llm_source_contract
 import extract_llm_store
 import semantic_due_selection
 import semantic_job_processor
+import semantic_job_run
 
 import pytest
 import cloud_inference
@@ -433,7 +434,8 @@ def test_settled_cloud_prefix_survives_a_send_cutoff_and_is_reused(tmp_path, mon
         monkeypatch.setattr(cloud_inference, 'load_config', lambda *a: cfg)
         monkeypatch.setattr(semantic_drain, "load_config", lambda *a: cfg)
         monkeypatch.setattr(semantic_due_selection, 'load_config', semantic_drain.load_config)
-        monkeypatch.setattr(semantic_job_processor, 'load_config', semantic_drain.load_config)
+        for _module in (semantic_job_processor, semantic_job_run):
+            monkeypatch.setattr(_module, 'load_config', semantic_drain.load_config)
         monkeypatch.setattr(cloud_policy, "api_key", lambda *a: "synthetic-key")
         monkeypatch.setattr(writer_lock, "updater_state", lambda: (False, 1))
         monkeypatch.setattr(cloud_backlog, "request_slot", lambda *_: nullcontext(True))

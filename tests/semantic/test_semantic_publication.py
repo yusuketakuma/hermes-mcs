@@ -9,7 +9,10 @@ from semantic_testkit import stage_ledger
 import extract_llm_engine
 import extract_llm_runner
 import semantic_fact_stages
-import semantic_job_processor
+import semantic_job_assessment
+import semantic_job_promotion
+import semantic_job_run
+import semantic_job_summary
 import semantic_summary_stages
 import semantic_drain
 import semantic_store
@@ -412,7 +415,8 @@ def test_repaired_document_does_not_revive_spent_repair_for_a_new_profile(
     previous = {'content': document, 'meta': {'repaired': True}}
     monkeypatch.setattr(semantic_drain, 'current_artifact', lambda *_: previous)
     monkeypatch.setattr(semantic_fact_stages, 'current_artifact', semantic_drain.current_artifact)
-    monkeypatch.setattr(semantic_job_processor, 'current_artifact', semantic_drain.current_artifact)
+    for _module in (semantic_job_run, semantic_job_assessment, semantic_job_summary, semantic_job_promotion):
+        monkeypatch.setattr(_module, 'current_artifact', semantic_drain.current_artifact)
     monkeypatch.setattr(semantic_summary_stages, 'current_artifact', semantic_drain.current_artifact)
     monkeypatch.setattr(semantic_facts, 'cached_facts_plan', lambda *_: (previous, True, False))
     monkeypatch.setattr(semantic_transport, 'inference_contract', lambda: 'current')
