@@ -27,7 +27,13 @@ from anthropic_context_testkit import CFG, cloud, price_window, runtime, _REAL_S
 import patient_context_refresh_sources as context_sources
 from test_context_summary_sources import _ocr_local
 from test_patient_context_refresh import _raw_proof, _semantic_proof, document, seed, stamp, step
+import ledger_cloud_usage_guard
+import ledger_jobs
+import ledger_outbox
+import semantic_circuit
 import semantic_jev_window
+import semantic_job_assessment
+import semantic_job_summary
 
 # These tests follow one source through scan, audit and overview in that order.
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
@@ -71,7 +77,9 @@ def real_cloud(runtime, cloud, monkeypatch):
                                sleep=lambda seconds: setattr(clock, 'mono', clock.mono + seconds))
     for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard,
                    cloud_usage_tally, anthropic_client,
-                   ledger_module, semantic_jev, semantic_runtime, semantic_store, state):
+                   ledger_module, ledger_cloud_usage_guard, ledger_jobs, ledger_outbox,
+                   semantic_circuit, semantic_jev_window, semantic_job_assessment, semantic_job_summary,
+                   semantic_jev, semantic_runtime, semantic_store, state):
         monkeypatch.setattr(module, 'time', fake_time)
     posts = []
     # Every send must be preceded by exactly one fresh reserve. Bounded retries
