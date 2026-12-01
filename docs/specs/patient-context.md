@@ -213,6 +213,7 @@ canonical v3/v4の既存事実にもoptional patient_contextを同じ事実引�
 - 結果が無く、その時刻を過ぎていない要求は置き換えず、`patient_context_cloud_deferred:result_pending` で待機する。
 - すでに処分記録（`superseded_local`・`discarded_scope`・`discarded_workday`）のある要求は、新しい行を書かずに通す。破棄済みの回答は採用できないため、その単位はローカルで完了できる。
 - 入力の一致を確認できない旧形式の予約、整合しない会計、別の単位が持つ同じ入力の要求は置き換えず、従来どおり保留する。
+- 同じ仕組みを意味解析・再抽出にも使うが、そちらは二度と送らない要求だけを置き換え、処分記録に理由（`supersede_reason`）を残す（[Anthropic の手引き](../guides/ANTHROPIC.md)の表）。患者コンテキストの処分記録は理由を持たず、この節の規則は変わらない。
 
 保存の順序（`patient_context_refresh._run_due_unit` の保存用トランザクション）:
 
