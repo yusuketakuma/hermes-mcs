@@ -603,7 +603,7 @@ def test_generation_reason_is_rolled_back_with_the_skipped_patient(runtime, monk
 
 def test_a_full_rotation_with_nothing_due_backs_off(runtime, monkeypatch):
     """Every patient checked, none due: the pass says so with its own reason and the pacing waits a minute."""
-    import cloud_backlog
+    import cloud_backlog_codes
     led, _, _ = runtime
     for pid in range(1, 4):
         seed(led, mid=pid, pid=pid)
@@ -620,8 +620,8 @@ def test_a_full_rotation_with_nothing_due_backs_off(runtime, monkeypatch):
     result = step(runtime)
     assert (result['status'], result['reason']) == ('complete', refresh.NOTHING_DUE_REASON), result
     assert result['scanned'] == 3 and result['covered'] and not result['waiting']
-    assert cloud_backlog._context_retry_delay(result) == 60
-    assert cloud_backlog._context_pass_observation(result)['reason'] == refresh.NOTHING_DUE_REASON
+    assert cloud_backlog_codes._context_retry_delay(result) == 60
+    assert cloud_backlog_codes._context_pass_observation(result)['reason'] == refresh.NOTHING_DUE_REASON
 
 
 def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch):
@@ -629,7 +629,7 @@ def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch
 
     The fair turn re-yields already-checked patients within one pass, so 2 of the 8
     candidate slots are spent on repeats and 6 patients are scanned."""
-    import cloud_backlog
+    import cloud_backlog_codes
     led, _, _ = runtime
     posted_at = '2026-09-19T00:00:00+09:00'
     for pid in range(1, 10):
@@ -647,4 +647,4 @@ def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch
     result = step(runtime)
     assert (result['status'], result['reason']) == ('deferred', 'patient_context_scan_incomplete'), result
     assert result['scanned'] == 6 and not result['covered'] and not result['waiting']
-    assert cloud_backlog._context_retry_delay(result) == 5
+    assert cloud_backlog_codes._context_retry_delay(result) == 5

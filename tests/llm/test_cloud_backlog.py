@@ -22,7 +22,10 @@ from types import SimpleNamespace
 import pytest
 
 import cloud_backlog as backlog
+import cloud_backlog_codes
+import cloud_backlog_pool
 import cloud_policy
+import cloud_profile_contract
 import ledger as ledger_module
 import mcs_util
 import run_log_install
@@ -48,7 +51,7 @@ def installed_pool_log_helper(tmp_path, monkeypatch):
             run_log_install.prepare(tmp_path, Path(__file__).resolve().parents[2], recovery, promote=True)
             prepared.append(True)
         return run_log_install.helper_path(root, recovery, **kwargs)
-    monkeypatch.setattr(backlog, "helper_path", helper)
+    monkeypatch.setattr(cloud_backlog_pool, "helper_path", helper)
 
 
 @pytest.fixture(autouse=True)
@@ -125,12 +128,12 @@ def test_capacity_is_shared_with_a_separate_process_and_survives_exit(tmp_path):
 def test_unknown_and_low_memory_do_not_spawn(monkeypatch):
     monkeypatch.setattr(backlog.sys, "platform", "linux")
     monkeypatch.setattr(Path, "read_text", lambda self: "MemTotal: 16000000 kB\nMemAvailable: 1000000 kB\n")
-    assert backlog.memory_workers(32) == 0
+    assert cloud_backlog_pool.memory_workers(32) == 0
     monkeypatch.setattr(Path, "read_text", lambda self: "MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n")
-    assert backlog.memory_workers(4) == 4
-    assert 4 < backlog.memory_workers(32) <= 32
+    assert cloud_backlog_pool.memory_workers(4) == 4
+    assert 4 < cloud_backlog_pool.memory_workers(32) <= 32
     monkeypatch.setattr(Path, "read_text", lambda self: "malformed")
-    assert backlog.memory_workers(32) == 0
+    assert cloud_backlog_pool.memory_workers(32) == 0
 
 
 @pytest.mark.parametrize("level", ["1", "2", "4"])
@@ -149,7 +152,7 @@ def test_critical_kernel_pressure_closes_background_admission(monkeypatch, level
     critical = level == "4"
     # Free memory alone would admit both the shared gate and new pool workers.
     assert extract_llm_resident._context_memory_available() is not critical
-    assert (backlog.memory_workers(32) == 0) is critical
+    assert (cloud_backlog_pool.memory_workers(32) == 0) is critical
 
 
 @pytest.mark.parametrize("context_only", [False, True])
@@ -158,12 +161,12 @@ def test_pool_owns_one_group_and_only_stops_its_children(tmp_path, monkeypatch, 
     (tmp_path / "data").mkdir()
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 4}}
     monkeypatch.setattr(extract_llm.cloud_policy, "api_key", lambda *a: "synthetic-key")
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: min(2, limit))
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(2, limit))
     children = []
 
     class Child:
         def __init__(self, command, **kw):
-            helper = backlog.helper_path(tmp_path, require_installed=True)
+            helper = cloud_backlog_pool.helper_path(tmp_path, require_installed=True)
             assert command[:7] == [sys.executable, "-I", helper, "exec", "--data-dir", str(tmp_path / "data"), "--"]
             assert command[7:11] == [sys.executable, str(Path(backlog.__file__).resolve()), "--parent", str(os.getpid())]
             assert command[11:] == ["--index", str(len(children) % 2),
@@ -183,8 +186,8 @@ def test_pool_owns_one_group_and_only_stops_its_children(tmp_path, monkeypatch, 
             assert self.stopped
             return 0
 
-    monkeypatch.setattr(backlog.subprocess, "Popen", Child)
-    first, second = (backlog.CloudBacklogPool(tmp_path, context_only=context_only) for _ in range(2))
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
+    first, second = (cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=context_only) for _ in range(2))
     try:
         # Individual cloud routes are closed; spawn mechanics are dormant-path.
         with nullcontext() if context_only else legacy_cloud_routes():
@@ -212,12 +215,13 @@ def test_pool_owns_one_group_and_only_stops_its_children(tmp_path, monkeypatch, 
 @pytest.mark.parametrize("blocked", ["key", "profile", "accounting", "budget"])
 def test_context_pool_defers_cloud_decisions_to_engine(tmp_path, monkeypatch, blocked):
     import cloud_policy
+    import cloud_profile_contract
     (tmp_path / "data").mkdir()
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 1}}
-    monkeypatch.setattr(backlog, "memory_workers", lambda _: 1)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda _: 1)
     monkeypatch.setattr(cloud_policy, "api_key", lambda *_: None if blocked == "key" else "synthetic-key")
     if blocked == "profile":
-        monkeypatch.setattr(cloud_policy, "resolve_profile", lambda *a, **kw: (None, ["profile_invalid"]))
+        monkeypatch.setattr(cloud_profile_contract, "resolve_profile", lambda *a, **kw: (None, ["profile_invalid"]))
     monkeypatch.setattr(cloud_policy, "global_block_reason",
                         lambda *a, **kw: "pricing_unverified" if blocked == "accounting" else None)
     monkeypatch.setattr(cloud_policy, "budget_block_reason",
@@ -238,8 +242,8 @@ def test_context_pool_defers_cloud_decisions_to_engine(tmp_path, monkeypatch, bl
         def wait(self, **kwargs):
             return 0
 
-    monkeypatch.setattr(backlog.subprocess, "Popen", Child)
-    legacy, context = backlog.CloudBacklogPool(tmp_path), backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
+    legacy, context = cloud_backlog_pool.CloudBacklogPool(tmp_path), cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         with legacy_cloud_routes():
             legacy.sync(cfg, ledger=object())
@@ -256,9 +260,9 @@ def test_context_pool_keeps_enable_mode_and_memory_gates(tmp_path, monkeypatch, 
     (tmp_path / "data").mkdir()
     cfg = {"cloud_llm": {"mode": "off" if blocked == "off" else "on", "project_ids": [1]},
            "extract": {"patient_context": {"enabled": blocked != "disabled"}}}
-    monkeypatch.setattr(backlog, "memory_workers", lambda _: 0 if blocked == "memory" else 1)
-    monkeypatch.setattr(backlog.subprocess, "Popen", lambda *a, **kw: pytest.fail("context child started"))
-    pool = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda _: 0 if blocked == "memory" else 1)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", lambda *a, **kw: pytest.fail("context child started"))
+    pool = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         pool.sync(cfg)
         assert not pool.children
@@ -494,7 +498,7 @@ def carry_worker(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_llm, "_context_memory_available", lambda: state.memory)
     monkeypatch.setattr(extract_llm_resident, '_context_memory_available', extract_llm._context_memory_available)
     # The pool gate (key, profile, budget) admits unless a test closes it.
-    monkeypatch.setattr(backlog, "backlog_admits", lambda *a: True)
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", lambda *a: True)
     monkeypatch.setattr(extract_llm, "_writer_current", lambda **kw: True)
     monkeypatch.setattr(extract_llm_carry, '_writer_current', extract_llm._writer_current)
     monkeypatch.setattr(extract_llm_errors, '_writer_current', extract_llm._writer_current)
@@ -752,7 +756,7 @@ def test_worker_reports_each_wait_reason_once_per_change(carry_worker, monkeypat
     if gate == 'mode':
         state.block = 'mode'
     elif gate == 'profile':
-        monkeypatch.setattr(extract_llm.cloud_policy, 'resolve_profile',
+        monkeypatch.setattr(cloud_profile_contract, 'resolve_profile',
                             lambda *a, **kw: (None, ['config: synthetic-private-detail']))
     elif gate == 'global-paused':
         monkeypatch.setattr(extract_llm.cloud_policy, 'global_block_reason', lambda *a, **kw: 'paused')
@@ -873,7 +877,7 @@ def test_worker_limits_pinned_resume_to_admitted_rows(carry_worker, monkeypatch)
     state, _ = carry_worker
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1]}, "attachment_ocr": {"enabled": True}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
-    monkeypatch.setattr(backlog, "_backlog_admission", lambda *args: ({17, 18}, None))
+    monkeypatch.setattr(cloud_backlog_pool, "_backlog_admission", lambda *args: ({17, 18}, None))
     monkeypatch.setattr(extract_llm, "cloud_backlog_admissions", lambda *args: {17, 19})
     monkeypatch.setattr(attachment_inference, "run_pending", lambda *a, **kw: pytest.fail("OCR ran"))
 
@@ -1250,7 +1254,7 @@ def test_worker_retires_only_after_paid_carry_settles(carry_worker, monkeypatch,
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 4},
            "extract": {"patient_context": {"enabled": False}}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: 4)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 4)
     item = object()
 
     def extract(ledger, **kwargs):
@@ -1291,7 +1295,7 @@ def test_worker_gives_back_the_places_of_the_context_share(carry_worker, monkeyp
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 4},
            "extract": {"patient_context": {"enabled": context_on}}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: 4)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 4)
 
     def extract(ledger, **kwargs):
         state.events.append("extract")
@@ -1316,12 +1320,12 @@ def test_worker_settles_paid_carry_before_a_closed_pool_gate_retires_it(carry_wo
     state, _ = carry_worker
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 4}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: 4)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 4)
     clock = iter(range(0, 10 ** 6, 61))     # every gate check is due
     monkeypatch.setattr(backlog, "time", SimpleNamespace(
         monotonic=lambda: float(next(clock)), sleep=lambda _: None, time=time.time))
     gate = [True]
-    monkeypatch.setattr(backlog, "backlog_admits", lambda *a: gate[-1])
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", lambda *a: gate[-1])
     item = object()
 
     def extract(ledger, **kwargs):
@@ -1351,7 +1355,7 @@ def test_worker_settles_paid_carry_before_a_closed_pool_gate_retires_it(carry_wo
 def test_low_memory_target_retires_idle_worker_without_work(carry_worker, monkeypatch, capacity, index):
     import extract_llm
     state, _ = carry_worker
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: capacity)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: capacity)
     monkeypatch.setattr(extract_llm, "run_pending", lambda *a, **kw: pytest.fail("retired worker started work"))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
     with legacy_cloud_routes():
@@ -1366,7 +1370,7 @@ def test_memory_target_tolerates_one_resident_worker(carry_worker, monkeypatch):
     # Patient context off: the memory sample alone sets this worker's place.
     monkeypatch.setattr(mcs_util, "load_config", lambda: {
         "cloud_llm": {"mode": "on", "project_ids": [1]}, "extract": {"patient_context": {"enabled": False}}})
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: 1)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 1)
 
     def extract(*a, **kw):
         state.events.append("extract")
@@ -1445,7 +1449,7 @@ def test_indexed_worker_retires_when_routes_close(carry_worker, monkeypatch, cap
     """Live closed policy: an indexed worker retires instead of sending."""
     import extract_llm
     state, _ = carry_worker
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: 4)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 4)
     monkeypatch.setattr(extract_llm, "run_pending",
                         lambda *a, **kw: pytest.fail("closed route admitted extract"))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
@@ -1546,11 +1550,11 @@ def test_phase_progress_never_waits_indefinitely_for_blocked_log_output(monkeypa
 @pytest.mark.parametrize("value", [None, True, False, -1, float("nan"), float("inf"),
                                   float("-inf"), 10 ** 400, "synthetic-private-detail", [], {}])
 def test_timing_observation_does_not_fabricate_unmeasured_seconds(value):
-    record = backlog._pass_timing_observation({
-        "transport": {key: value for key in backlog._TRANSPORT_SECONDS},
+    record = cloud_backlog_codes._pass_timing_observation({
+        "transport": {key: value for key in cloud_backlog_codes._TRANSPORT_SECONDS},
         "run_lock_lost_detail": {"kind": "llm", "transport_s": value,
                                  "reacquire_s": value, "window_s": value}})
-    assert record["transport"] == dict.fromkeys(backlog._TRANSPORT_SECONDS)
+    assert record["transport"] == dict.fromkeys(cloud_backlog_codes._TRANSPORT_SECONDS)
     assert record["run_lock_lost_detail"] == {
         "kind": "llm", "transport_s": None, "reacquire_s": None, "window_s": None}
     assert record["request_slot_wait_s"] is record["worker_rss_bytes"] is None
@@ -1560,7 +1564,7 @@ def test_timing_observation_does_not_fabricate_unmeasured_seconds(value):
 def test_timing_observation_forwards_a_selection_lock_loss():
     detail = {"kind": "select", "transport_s": 41.0, "reacquire_s": 619.0,
               "window_s": 619.0, "job_id": "synthetic-private-detail"}
-    record = backlog._pass_timing_observation({"run_lock_lost_detail": detail})
+    record = cloud_backlog_codes._pass_timing_observation({"run_lock_lost_detail": detail})
     assert record["run_lock_lost_detail"] == {
         "kind": "select", "transport_s": 41.0, "reacquire_s": 619.0, "window_s": 619.0}
 
@@ -1568,13 +1572,13 @@ def test_timing_observation_forwards_a_selection_lock_loss():
 @pytest.mark.parametrize("detail", [None, [], True, {"kind": "synthetic-private-detail"},
                                    {"kind": ["llm"]}, {"kind": {"private": "detail"}}])
 def test_timing_observation_filters_unknown_lock_loss_kind(detail):
-    record = backlog._pass_timing_observation({"run_lock_lost_detail": detail})
+    record = cloud_backlog_codes._pass_timing_observation({"run_lock_lost_detail": detail})
     assert record["run_lock_lost_detail"] is None
-    assert record["transport"] == dict.fromkeys(backlog._TRANSPORT_SECONDS)
+    assert record["transport"] == dict.fromkeys(cloud_backlog_codes._TRANSPORT_SECONDS)
 
 
 def test_timing_observation_forwards_only_fixed_lock_hold_keys():
-    record = backlog._pass_timing_observation({
+    record = cloud_backlog_codes._pass_timing_observation({
         "lock_hold": {"hold_max_s": 12.5, "hold_sum_s": 30.0, "hold_count": 3,
                       "private": "synthetic-private-detail"}})
     assert record["lock_hold"] == {"hold_max_s": 12.5, "hold_sum_s": 30.0,
@@ -1585,7 +1589,7 @@ def test_timing_observation_forwards_only_fixed_lock_hold_keys():
 @pytest.mark.parametrize("value", [None, True, -1, float("nan"), float("inf"),
                                   "synthetic-private-detail", [], {}])
 def test_timing_observation_does_not_fabricate_lock_hold_seconds(value):
-    record = backlog._pass_timing_observation({
+    record = cloud_backlog_codes._pass_timing_observation({
         "lock_hold": {"hold_max_s": value, "hold_sum_s": value, "hold_count": value}})
     assert record["lock_hold"] == {"hold_max_s": None, "hold_sum_s": None,
                                    "hold_count": None}
@@ -1597,7 +1601,7 @@ def test_timing_observation_does_not_fabricate_lock_hold_seconds(value):
 def test_timing_observation_omits_lock_hold_for_passes_without_it(result):
     # extract-side per-write passes and fd-less semantic passes carry no
     # lock_hold — the record must not fabricate the key either
-    record = backlog._pass_timing_observation(result)
+    record = cloud_backlog_codes._pass_timing_observation(result)
     assert "lock_hold" not in record
     assert "synthetic-private-detail" not in json.dumps(record)
 
@@ -1606,7 +1610,7 @@ def test_worker_forwards_measured_semantic_timings_without_payload(carry_worker,
     import extract_llm
     import semantic_drain
     state, _ = carry_worker
-    measured = dict(zip(backlog._TRANSPORT_SECONDS, (12.125, 7.5, 4, 0, 1.5, 0)))
+    measured = dict(zip(cloud_backlog_codes._TRANSPORT_SECONDS, (12.125, 7.5, 4, 0, 1.5, 0)))
     detail = {"kind": "jev", "transport_s": 3.25, "reacquire_s": 5, "window_s": 6}
     monkeypatch.setattr(extract_llm, "run_pending", lambda *a, **kw: {"done": 1})
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
@@ -1627,12 +1631,12 @@ def test_worker_forwards_measured_semantic_timings_without_payload(carry_worker,
     assert [p["done_unit"] for p in passes] == ["messages", "jobs"]
     assert all(p["completion_basis"] ==
                "saved_work_units_not_patient_clinical_or_delivery_completion" for p in passes)
-    assert passes[0]["transport"] == dict.fromkeys(backlog._TRANSPORT_SECONDS)
+    assert passes[0]["transport"] == dict.fromkeys(cloud_backlog_codes._TRANSPORT_SECONDS)
     assert passes[0]["run_lock_lost_detail"] is None
     assert "lock_hold" not in passes[0]      # the extract pass emits none
     assert passes[1]["transport"] == measured
     assert passes[1]["run_lock_lost_detail"] == detail
-    assert passes[1]["lock_hold"] == {k: hold[k] for k in backlog._LOCK_HOLD_KEYS}
+    assert passes[1]["lock_hold"] == {k: hold[k] for k in cloud_backlog_codes._LOCK_HOLD_KEYS}
     assert passes[1]["transport_basis"] == "unlocked_call_wall_not_gpu_or_http_only"
     assert passes[1]["request_slot_wait_s"] is passes[1]["worker_rss_bytes"] is None
     assert "synthetic-private-detail" not in json.dumps(records, allow_nan=False)
@@ -1740,7 +1744,7 @@ def test_the_backlog_workers_spawn_only_while_the_stored_message_backlog_is_reop
     (tmp_path / "data").mkdir()
     monkeypatch.setattr(extract_llm.cloud_policy, "api_key", lambda *a: "synthetic-key")
     # Room for both pools: the context children and the stored-message workers share it.
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: min(4, limit))
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(4, limit))
     spawned = []
 
     class Child:
@@ -1763,13 +1767,13 @@ def test_the_backlog_workers_spawn_only_while_the_stored_message_backlog_is_reop
     def kinds():
         return [child.context_only for child in spawned]
 
-    monkeypatch.setattr(backlog.subprocess, "Popen", Child)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
     closed = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic", "max_concurrency": 4}}
     reopened = {"cloud_llm": {**closed["cloud_llm"], "window_start": "2026-11-01T00:00:00+09:00",
                               "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00"}}
     ended = {"cloud_llm": {**reopened["cloud_llm"], "reextract_backlog_until": "2026-11-02T00:00:00+09:00"}}
     # the resident owns one context pool; the stored-message workers hang off it
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         for cfg in (closed, ended):
             owner.sync(cfg)
@@ -1819,22 +1823,22 @@ def pool_children(tmp_path, monkeypatch):
     import extract_llm
     (tmp_path / "data").mkdir()
     monkeypatch.setattr(extract_llm.cloud_policy, "api_key", lambda *a: "synthetic-key")
-    monkeypatch.setattr(backlog, "helper_path", lambda *a, **kw: "/synthetic/helper")
+    monkeypatch.setattr(cloud_backlog_pool, "helper_path", lambda *a, **kw: "/synthetic/helper")
     spawned = []
     monkeypatch.setattr(_PoolChild, "spawned", spawned)
-    monkeypatch.setattr(backlog.subprocess, "Popen", _PoolChild)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", _PoolChild)
     return spawned
 
 
 def test_context_pool_keeps_at_most_two_children(tmp_path, monkeypatch, pool_children):
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: limit)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 8}}
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         for _ in range(4):
             owner.sync(cfg)
             _decide_again(owner)
-        assert len(owner.children) == backlog.CONTEXT_WORKERS_MAX == 2
+        assert len(owner.children) == cloud_backlog_pool.CONTEXT_WORKERS_MAX == 2
         assert all(child.context_only for child in pool_children)
     finally:
         owner.close()
@@ -1842,10 +1846,10 @@ def test_context_pool_keeps_at_most_two_children(tmp_path, monkeypatch, pool_chi
 
 def test_context_pool_refills_its_second_child_with_room_for_two(tmp_path, monkeypatch, pool_children):
     # One child of two with room for exactly two is not a borderline sample to hold.
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: min(2, limit))
-    monkeypatch.setattr(backlog, "_QUICK_EXIT_S", 0)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(2, limit))
+    monkeypatch.setattr(cloud_backlog_pool, "_QUICK_EXIT_S", 0)
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 8}}
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         owner.sync(cfg)
         assert len(owner.children) == 2
@@ -1858,8 +1862,8 @@ def test_context_pool_refills_its_second_child_with_room_for_two(tmp_path, monke
 
 
 def test_both_pools_share_one_start_budget_per_decision(tmp_path, monkeypatch, pool_children):
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: limit)
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         started = []
         for _ in range(4):
@@ -1876,8 +1880,8 @@ def test_both_pools_share_one_start_budget_per_decision(tmp_path, monkeypatch, p
 @pytest.mark.parametrize("limit,context,stored", [(1, 1, 0), (2, 1, 1), (3, 2, 1), (4, 2, 2)])
 def test_an_open_window_keeps_one_place_when_the_limit_is_small(tmp_path, monkeypatch, pool_children,
                                                                limit, context, stored):
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: limit)
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         for _ in range(4):
             owner.sync(_reopened_cfg(limit))
@@ -1888,12 +1892,12 @@ def test_an_open_window_keeps_one_place_when_the_limit_is_small(tmp_path, monkey
 
 
 def test_a_failing_window_check_leaves_the_context_children_starting(tmp_path, monkeypatch, pool_children):
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: limit)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
 
     def broken(*args):
         raise RuntimeError("synthetic")
-    monkeypatch.setattr(backlog, "backlog_admits", broken)
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", broken)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         with pytest.raises(RuntimeError):
             owner.sync(_reopened_cfg(4))     # the stored-message pool reports its own error
@@ -1903,8 +1907,8 @@ def test_a_failing_window_check_leaves_the_context_children_starting(tmp_path, m
 
 
 def test_pool_starts_at_most_two_children_per_decision(tmp_path, monkeypatch, pool_children):
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: limit)
-    pool = backlog.CloudBacklogPool(tmp_path)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: limit)
+    pool = cloud_backlog_pool.CloudBacklogPool(tmp_path)
     try:
         counts = []
         with legacy_cloud_routes():
@@ -1912,7 +1916,7 @@ def test_pool_starts_at_most_two_children_per_decision(tmp_path, monkeypatch, po
                 pool.sync(_reopened_cfg(6))
                 counts.append(len(pool.children))
                 _decide_again(pool)
-        assert backlog.SPAWN_PER_DECISION == 2
+        assert cloud_backlog_pool.SPAWN_PER_DECISION == 2
         assert counts == [2, 4, 6, 6]   # max_concurrency still bounds the pool
     finally:
         pool.close()
@@ -1920,8 +1924,8 @@ def test_pool_starts_at_most_two_children_per_decision(tmp_path, monkeypatch, po
 
 @pytest.mark.parametrize("memory", [1, 2, 3, 5, 8])
 def test_both_pools_of_one_owner_share_one_memory_target(tmp_path, monkeypatch, pool_children, memory):
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: min(memory, limit))
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(memory, limit))
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         for _ in range(6):
             owner.sync(_reopened_cfg(8))
@@ -1946,8 +1950,8 @@ def test_both_pools_of_one_owner_share_one_memory_target(tmp_path, monkeypatch, 
 def test_stored_message_workers_take_each_place_a_stopping_context_child_frees(
         tmp_path, monkeypatch, pool_children, memory, limit):
     # A share the context pool frees is exact, not a noisy sample to hold one worker short of.
-    monkeypatch.setattr(backlog, "memory_workers", lambda cap: min(memory, cap))
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda cap: min(memory, cap))
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         for _ in range(3):
             owner.sync(_reopened_cfg(limit))
@@ -1965,20 +1969,20 @@ def test_stored_message_workers_take_each_place_a_stopping_context_child_frees(
 
 
 def _live_backlog(owner):
-    return backlog._live_children(owner.backlog)
+    return cloud_backlog_pool._live_children(owner.backlog)
 
 
 def test_context_children_leave_the_places_of_lingering_stored_message_workers(
         tmp_path, monkeypatch, pool_children):
-    monkeypatch.setattr(backlog, "memory_workers", lambda cap: min(2, cap))
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda cap: min(2, cap))
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         for _ in range(3):
             owner.sync(_reopened_cfg(2))
             _decide_again(owner)
         assert (len(owner.children), len(owner.backlog.children)) == (1, 1)
         # The window closes (here a spend hold): its worker settles before it retires.
-        monkeypatch.setattr(backlog, "backlog_admits", lambda *a: False)
+        monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", lambda *a: False)
         for _ in range(3):
             owner.sync(_reopened_cfg(2))
             _decide_again(owner)
@@ -1992,9 +1996,9 @@ def test_context_children_leave_the_places_of_lingering_stored_message_workers(
 
 
 def test_stored_message_workers_use_the_whole_target_while_context_is_off(tmp_path, monkeypatch, pool_children):
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: min(4, limit))
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(4, limit))
     cfg = {**_reopened_cfg(8), "extract": {"patient_context": {"enabled": False}}}
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         for _ in range(3):
             owner.sync(cfg)
@@ -2007,13 +2011,13 @@ def test_stored_message_workers_use_the_whole_target_while_context_is_off(tmp_pa
 def test_pool_resolves_the_log_helper_only_when_it_starts_children(tmp_path, monkeypatch):
     (tmp_path / "data").mkdir()
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 1}}
-    monkeypatch.setattr(backlog, "memory_workers", lambda _: 0)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda _: 0)
 
     def unavailable(*args, **kwargs):
         raise run_log_install.LogInstallError("run_log_helper_missing")
-    monkeypatch.setattr(backlog, "helper_path", unavailable)
-    monkeypatch.setattr(backlog.subprocess, "Popen", lambda *a, **kw: pytest.fail("child started"))
-    pool = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool, "helper_path", unavailable)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", lambda *a, **kw: pytest.fail("child started"))
+    pool = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         pool.sync(cfg)   # nothing to start: an unusable helper is not consulted
         assert not pool.children
@@ -2025,8 +2029,10 @@ def test_pool_backs_off_restarting_a_child_that_exits_at_once(tmp_path, monkeypa
     (tmp_path / "data").mkdir()
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 1}}
     now = [1000.0]
-    monkeypatch.setattr(backlog, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None))
-    monkeypatch.setattr(backlog, "memory_workers", lambda _: 1)
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)
+    monkeypatch.setattr(backlog, "time", clock)
+    monkeypatch.setattr(cloud_backlog_pool, "time", clock)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda _: 1)
     started = []
 
     class Child:
@@ -2041,8 +2047,8 @@ def test_pool_backs_off_restarting_a_child_that_exits_at_once(tmp_path, monkeypa
 
         def wait(self, **kwargs):
             return 0
-    monkeypatch.setattr(backlog.subprocess, "Popen", Child)
-    pool = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
+    pool = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         pool.sync(cfg)
         for _ in range(3):
@@ -2065,9 +2071,11 @@ def test_pool_does_not_back_off_after_children_retire_by_policy(tmp_path, monkey
     on = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 2}}
     off = {"cloud_llm": {**on["cloud_llm"], "mode": "off"}}
     now = [1000.0]
-    monkeypatch.setattr(backlog, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None))
-    monkeypatch.setattr(backlog, "memory_workers", lambda _: 2)
-    monkeypatch.setattr(backlog, "helper_path", lambda *a, **kw: "/synthetic/helper")
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)
+    monkeypatch.setattr(backlog, "time", clock)
+    monkeypatch.setattr(cloud_backlog_pool, "time", clock)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda _: 2)
+    monkeypatch.setattr(cloud_backlog_pool, "helper_path", lambda *a, **kw: "/synthetic/helper")
     started, alive = [], []
 
     class Child:
@@ -2083,8 +2091,8 @@ def test_pool_does_not_back_off_after_children_retire_by_policy(tmp_path, monkey
 
         def wait(self, **kwargs):
             return 0
-    monkeypatch.setattr(backlog.subprocess, "Popen", Child)
-    pool = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
+    pool = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         pool.sync(on)
         assert len(started) == 2
@@ -2106,9 +2114,11 @@ def test_a_long_lived_exit_clears_an_earlier_restart_wait(tmp_path, monkeypatch)
     (tmp_path / "data").mkdir()
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "max_concurrency": 2}}
     now = [1000.0]
-    monkeypatch.setattr(backlog, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None))
-    monkeypatch.setattr(backlog, "memory_workers", lambda _: 2)
-    monkeypatch.setattr(backlog, "helper_path", lambda *a, **kw: "/synthetic/helper")
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda _: None)
+    monkeypatch.setattr(backlog, "time", clock)
+    monkeypatch.setattr(cloud_backlog_pool, "time", clock)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda _: 2)
+    monkeypatch.setattr(cloud_backlog_pool, "helper_path", lambda *a, **kw: "/synthetic/helper")
     started, alive = [], []
 
     class Child:
@@ -2124,8 +2134,8 @@ def test_a_long_lived_exit_clears_an_earlier_restart_wait(tmp_path, monkeypatch)
 
         def wait(self, **kwargs):
             return 0
-    monkeypatch.setattr(backlog.subprocess, "Popen", Child)
-    pool = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
+    pool = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         pool.sync(cfg)
         long_lived, quick = alive
@@ -2156,12 +2166,12 @@ def test_parent_never_starts_a_child_its_own_memory_check_refuses(monkeypatch, p
         if argv[0] == "/usr/sbin/sysctl":
             return SimpleNamespace(stdout=str(total_kb * 1024))
         return SimpleNamespace(stdout=f"System-wide memory free percentage: {available_kb * 100 // total_kb}%")
-    monkeypatch.setattr(backlog.subprocess, "run", probe)
-    if backlog.memory_workers(1):
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "run", probe)
+    if cloud_backlog_pool.memory_workers(1):
         assert extract_llm_resident._context_memory_available()
     # Small Linux hosts keep at least 1 GiB for foreground work in both checks.
-    if platform == "linux" and available_kb * 1024 < (1 << 30) + backlog._WORKER_BYTES:
-        assert backlog.memory_workers(4) == 0
+    if platform == "linux" and available_kb * 1024 < (1 << 30) + cloud_backlog_pool._WORKER_BYTES:
+        assert cloud_backlog_pool.memory_workers(4) == 0
 
 
 def test_note_provider_reports_only_a_change(capsys):
@@ -2178,7 +2188,7 @@ def test_pool_sync_reports_recovery_only_after_the_nested_pool_recovers(tmp_path
     # a nested pool that raised is throttled on the next call: the outer
     # pass alone must not read as recovery, or the owner logs the same
     # failure again every other cycle
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     outcomes = iter([RuntimeError("synthetic"), None])
 
     def decide(cfg, ledger, now, reserve, starts):
@@ -2217,7 +2227,7 @@ def test_indexed_worker_retires_when_the_window_is_open_but_the_route_is_not(car
     state, _ = carry_worker
     monkeypatch.setattr(mcs_util, "load_config", lambda: _CONTEXT_ONLY_WINDOW)
     monkeypatch.setenv(extract_llm.cloud_policy.BACKLOG_WORKER_ENV, "1")
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: 4)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 4)
     monkeypatch.setattr(extract_llm, "run_pending",
                         lambda *a, **kw: pytest.fail("closed route admitted extract"))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
@@ -2236,9 +2246,9 @@ def test_indexed_worker_gives_its_place_back_while_its_pool_would_not_start_it(c
     window = {"cloud_llm": {**_CONTEXT_ONLY_WINDOW["cloud_llm"], "routes": ["patient_context", "reextract"]}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: window)
     monkeypatch.setenv(extract_llm.cloud_policy.BACKLOG_WORKER_ENV, "1")
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: 4)
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: 4)
     gate = []
-    monkeypatch.setattr(backlog, "backlog_admits", lambda *a: gate.append(a[1] is window) or False)
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", lambda *a: gate.append(a[1] is window) or False)
     monkeypatch.setattr(extract_llm, "run_pending",
                         lambda *a, **kw: pytest.fail("a closed pool gate admitted extract"))
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
@@ -2252,7 +2262,7 @@ def test_no_backlog_worker_spawns_while_the_window_is_open_but_the_route_is_not(
     import extract_llm
     (tmp_path / "data").mkdir()
     monkeypatch.setattr(extract_llm.cloud_policy, "api_key", lambda *a: "synthetic-key")
-    monkeypatch.setattr(backlog, "memory_workers", lambda limit: min(2, limit))
+    monkeypatch.setattr(cloud_backlog_pool, "memory_workers", lambda limit: min(2, limit))
     spawned = []
 
     class Child:
@@ -2268,8 +2278,8 @@ def test_no_backlog_worker_spawns_while_the_window_is_open_but_the_route_is_not(
         def wait(self, timeout=None):
             return 0
 
-    monkeypatch.setattr(backlog.subprocess, "Popen", Child)
-    owner = backlog.CloudBacklogPool(tmp_path, context_only=True)
+    monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
+    owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
     try:
         owner.sync(_CONTEXT_ONLY_WINDOW)
         assert spawned == [True, True]            # patient-context children only

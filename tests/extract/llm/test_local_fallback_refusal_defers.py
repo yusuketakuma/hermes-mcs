@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-import cloud_backlog
+import cloud_backlog_codes
 import cloud_inference
 import extract_llm as worker
 import extract_llm_prepare
@@ -64,10 +64,10 @@ def test_refused_local_context_defers_the_row_and_the_pass_returns(routed, monke
 
 
 def test_cloud_fallback_code_is_observed_without_free_text():
-    assert cloud_backlog._exception_observation(
+    assert cloud_backlog_codes._exception_observation(
         cloud_inference.CloudFallback("cloud_local_context_unavailable")) == {
             "class": "CloudFallback", "error_code": "cloud_local_context_unavailable"}
-    assert cloud_backlog._exception_observation(
+    assert cloud_backlog_codes._exception_observation(
         cloud_inference.CloudFallback("synthetic provider text")) == {"class": "CloudFallback"}
 
 

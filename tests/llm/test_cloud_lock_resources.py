@@ -6,12 +6,16 @@ from types import SimpleNamespace
 import pytest
 
 import cloud_backlog as backlog
+import cloud_backlog_locks
 
 
 def capture_open(monkeypatch):
     real_open, real_fstat = os.open, os.fstat
-    monkeypatch.setattr(backlog, 'os', SimpleNamespace(**vars(os)))
-    monkeypatch.setattr(backlog, 'fcntl', SimpleNamespace(**vars(backlog.fcntl)))
+    # request_slot (cloud_backlog) and the lock helpers (cloud_backlog_locks) share one view.
+    fake_os, fake_fcntl = SimpleNamespace(**vars(os)), SimpleNamespace(**vars(backlog.fcntl))
+    for module in (backlog, cloud_backlog_locks):
+        monkeypatch.setattr(module, 'os', fake_os)
+        monkeypatch.setattr(module, 'fcntl', fake_fcntl)
     opened, captured_flags = [], []
     def opened_lock(path, flags, mode=0o777, **kwargs):
         assert flags & os.O_NOFOLLOW and flags & os.O_CLOEXEC
