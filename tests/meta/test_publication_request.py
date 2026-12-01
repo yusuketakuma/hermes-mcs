@@ -131,3 +131,15 @@ esac
             assert diagnostic in result.stdout
         if event == "workflow_dispatch":
             assert not list(work.iterdir())
+
+
+def test_identify_does_not_gate_or_bind_tag_to_unreliable_workflow_run_head_branch():
+    workflow = (ROOT / ".github/workflows/release-publish.yml").read_text()
+    identify = workflow.split("  identify:\n", 1)[1].split("\n  package:", 1)[0]
+    condition = identify.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+    assert "github.event.workflow_run.conclusion == 'success'" in condition
+    assert "github.event.workflow_run.event == 'push'" in condition
+    assert "workflow_run.head_branch" not in condition
+    resolve = identify.split("      - name: resolve build request (PUB10)\n", 1)[1]
+    assert "TAG:" not in resolve.split("        run: |\n", 1)[0]
+    assert "--hint hint/publication-request.json" in resolve
