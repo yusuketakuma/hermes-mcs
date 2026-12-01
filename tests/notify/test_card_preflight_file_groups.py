@@ -146,7 +146,7 @@ def test_gc_keeps_unknown_group_spec_for_human_resolution(led, monkeypatch, resu
 
 @pytest.mark.parametrize("state", ["pending", "unknown"])
 def test_group_only_wait_is_classified_in_pending_diagnostics(led, state):
-    import notify_scope
+    import notify_delivery_health
     from notify_testkit import NOW, _intent
 
     req, render, _ = group_unknown(led)
@@ -156,7 +156,7 @@ def test_group_only_wait_is_classified_in_pending_diagnostics(led, state):
                        (state, req["delivery_id"]))
         led.db.execute("INSERT INTO notification_intent_cards(event_id,card_id,coverage,state) VALUES (?,?,'[]','pending')",
                        (event["event_id"], render["card_id"]))
-    observed = notify_scope.pending_breakdown(led.db, NOW + 1)
+    observed = notify_delivery_health.pending_breakdown(led.db, NOW + 1)
     assert {key: row["count"] for key, row in observed["by_reason"].items()} == {"card_parts_" + state: 1}
     assert observed["attention"] == int(state == "unknown")
 

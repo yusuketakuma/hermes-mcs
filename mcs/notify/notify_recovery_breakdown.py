@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import Counter
 
 import notify_recovery
-import notify_scope
+import notify_delivery_health
 import notify_tracking_ack
 from notify_scope import SUPPORTED_TRANSPORTS, card_row, render_row
 
@@ -110,8 +110,8 @@ def recovery_breakdown(db, cfg, rows, *, checkpoint=lambda: None, limit=DEFAULT_
     """Count active unfinished parts and the recovery flow each could enter; reads only.
 
     ``rows`` are the active rows of one tracking-ack proof pass: the rows
-    ``notify_scope.incomplete_parts_health`` counted (health) or
-    ``notify_scope.active_incomplete_part_rows`` (operator view).
+    ``notify_delivery_health.incomplete_parts_health`` counted (health) or
+    ``notify_delivery_health.active_incomplete_part_rows`` (operator view).
     ``pending`` parts may still be sending and are only counted. Past ``limit``
     a row is ``unclassified`` (never ``none``) and ``status`` is ``partial``.
     ``detail`` adds delivery IDs for the local operator view; health omits them."""
@@ -235,7 +235,7 @@ def recovery_summary(db, cfg) -> dict:
         active_states = {}
 
         def rows():
-            for row in notify_scope.active_incomplete_part_rows(db, cfg):
+            for row in notify_delivery_health.active_incomplete_part_rows(db, cfg):
                 active_states[(row["delivery_id"], row["part_id"])] = row["state"]
                 yield row
 

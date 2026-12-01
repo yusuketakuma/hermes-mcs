@@ -6,6 +6,7 @@ import pytest
 import health_report
 import health_watch
 import notify_scope
+import notify_delivery_health
 from ingest_testkit import _ledger
 
 
@@ -67,8 +68,8 @@ def _exhaust(monkeypatch):
         clock[0] += health_report.NOTIFICATION_OBSERVATION_S + 0.1
         return {}
 
-    monkeypatch.setattr(notify_scope, 'health_cards', slow)
-    monkeypatch.setattr(notify_scope, 'incomplete_parts_health', slow)
+    monkeypatch.setattr(notify_delivery_health, 'health_cards', slow)
+    monkeypatch.setattr(notify_delivery_health, 'incomplete_parts_health', slow)
 
 
 def _build(db, cfg=None):
@@ -225,9 +226,9 @@ def test_cheaper_part_query_keeps_verdicts_on_old_history(stored):
     _seed_history(stored)
     assert stored.execute("SELECT COUNT(*) FROM notification_render_parts "
                           "WHERE state!='delivered'").fetchone()[0] > 900
-    actual, steps = _operations(stored, lambda: notify_scope.incomplete_parts_health(stored, NOW, SLACK))
+    actual, steps = _operations(stored, lambda: notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK))
     expected, original_steps = _operations(
-        stored, lambda: notify_scope.incomplete_parts_health(OriginalProof(stored), NOW, SLACK))
+        stored, lambda: notify_delivery_health.incomplete_parts_health(OriginalProof(stored), NOW, SLACK))
     assert actual == expected
     # cards 51, 102, 153, 204 and 255: live, divisible by 17, one unconfirmed latest part each
     assert actual['active_total'] == actual['total'] == 5 and actual['cards'] == 5
@@ -237,10 +238,10 @@ def test_cheaper_part_query_keeps_verdicts_on_old_history(stored):
 def test_card_counts_without_latency_match_the_full_card_read(stored):
     # the fixture pins time.time for every module, so both reads share one clock
     _seed_history(stored)
-    full = notify_scope.health_cards(stored, SLACK, latency=True)
+    full = notify_delivery_health.health_cards(stored, SLACK, latency=True)
     latency = full['completion'].pop('latency')
-    assert notify_scope.health_cards(stored, SLACK) == full
-    assert latency == notify_scope._delivery_latency(stored, notify_scope.retired_transports(SLACK), NOW)
+    assert notify_delivery_health.health_cards(stored, SLACK) == full
+    assert latency == notify_delivery_health._delivery_latency(stored, notify_scope.retired_transports(SLACK), NOW)
 
 
 @pytest.mark.parametrize('age,reason,carried', [

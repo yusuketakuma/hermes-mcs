@@ -10,6 +10,7 @@ import pytest
 import notify_cards
 import notify_recovery
 import notify_scope
+import notify_delivery_health
 import notify_tracking_ack as tracking
 import notify_transport
 import present_slack
@@ -112,21 +113,21 @@ def test_exact_original_negative_approval_allows_only_receipt_closure(history, m
     item = history.ack['targets'][0]
     assert item['resolution_command_id'] == history.resolution['command_id']
     before = originals(history.db)
-    raw = notify_scope.incomplete_parts_health(history.db, NOW + 4, SLACK)
+    raw = notify_delivery_health.incomplete_parts_health(history.db, NOW + 4, SLACK)
     assert raw['active_total'] >= 1
     monkeypatch.setattr(notify_cards, 'issue_render', lambda *args, **kwargs: pytest.fail('tracking attempted resend'))
     receipt = tracking.apply(history.ledger, history.ack, SLACK, NOW + 4)
     assert receipt['outcome'] == 'applied'
     assert receipt['delivery_outcome'] == 'not_sent' and receipt['residual'] == 'unrecovered'
     assert originals(history.db) == before
-    after = notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)
+    after = notify_delivery_health.incomplete_parts_health(history.db, NOW + 5, SLACK)
     assert after['total'] == raw['total']
     assert after['active_total'] == raw['active_total'] - 1
     assert after['acknowledged_unresolved_total'] == 1
     assert tracking.apply(history.ledger, history.ack, SLACK, NOW + 6) == receipt
     with history.db:
         history.db.execute('UPDATE notification_renders SET spec_json=NULL')
-    assert notify_scope.incomplete_parts_health(history.db, NOW + 7, SLACK)['acknowledged_unresolved_total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(history.db, NOW + 7, SLACK)['acknowledged_unresolved_total'] == 1
 
 
 def test_auto_ack_closes_only_file_history_with_original_negative_approval(history):
@@ -138,7 +139,7 @@ def test_auto_ack_closes_only_file_history_with_original_negative_approval(histo
     assert receipt['outcome'] == 'applied' and receipt['kind'] == tracking.AUTO_COMMAND
     assert receipt['actor'] == tracking.AUTO_ACTOR and receipt['human_confirmed'] is False
     assert originals(history.db) == before
-    health = notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(history.db, NOW + 5, SLACK)
     assert health['acknowledged_unresolved_total'] == 1
 
 
@@ -149,7 +150,7 @@ def test_auto_repair_pass_closes_file_history_once_without_operator_input(histor
     result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
     assert result['enabled'] is True and result['last_result']['applied'] == 1
     assert result['last_result']['errors'] == {}
-    assert notify_scope.incomplete_parts_health(history.db, NOW + 5, SLACK)['acknowledged_unresolved_total'] == 1
+    assert notify_delivery_health.incomplete_parts_health(history.db, NOW + 5, SLACK)['acknowledged_unresolved_total'] == 1
     second = notify_auto_repair.run(home, SLACK, NOW + 5, min_interval_s=0)
     assert second['last_result']['applied'] == 0
     assert history.db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "

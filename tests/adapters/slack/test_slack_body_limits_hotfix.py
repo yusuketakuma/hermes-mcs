@@ -10,6 +10,7 @@ import pytest
 import notify_cards
 import notify_parts
 import notify_scope
+import notify_delivery_health
 import notify_spool
 import present_slack
 from adapters.slack import delivery
@@ -231,9 +232,9 @@ def test_sweep_replans_known_length_rejection_once_and_preserves_prior(led, monk
                           (initial["delivery_id"],)).fetchone()[0] == "delivered"
     assert led.db.execute("SELECT state FROM notification_render_parts WHERE delivery_id=? AND name='m:100#1'",
                           (failed["delivery_id"],)).fetchone()[0] == "not_sent"
-    before_gc = notify_scope.incomplete_parts_health(led.db, NOW + 4, SLACK)
+    before_gc = notify_delivery_health.incomplete_parts_health(led.db, NOW + 4, SLACK)
     notify_cards.gc(led, SLACK, now=NOW + 5)
-    after_gc = notify_scope.incomplete_parts_health(led.db, NOW + 6, SLACK)
+    after_gc = notify_delivery_health.incomplete_parts_health(led.db, NOW + 6, SLACK)
     assert (before_gc["total"], after_gc["total"]) == (0, 0)
 
 

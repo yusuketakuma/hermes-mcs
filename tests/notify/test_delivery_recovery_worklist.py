@@ -2,7 +2,7 @@
 import json
 
 import notify_recovery
-import notify_scope
+import notify_delivery_health
 import notify_spool
 from notify_testkit import CFG, led as led
 from test_discord_file_group_settlement import _body_render, _groups
@@ -17,7 +17,7 @@ def _attempts(db, delivery):
 def test_unknown_part_with_attempt_is_plannable(stored):
     _card, delivery = _render(stored, [('body_part', 'unknown', 'timeouterror')])
     _attempts(stored, delivery)
-    report = notify_scope.health_cards(stored, SLACK)
+    report = notify_delivery_health.health_cards(stored, SLACK)
     item, = report['recovery_parts']['items']
     assert report['recovery_parts']['total'] == 1
     assert not report['recovery_parts']['truncated']
@@ -31,7 +31,7 @@ def test_unknown_part_with_attempt_is_plannable(stored):
 
 def test_unknown_part_without_attempt_is_blocked_with_fixed_reason(stored):
     _card, delivery = _render(stored, [('body_part', 'unknown', 'timeouterror')])
-    item, = notify_scope.health_cards(stored, SLACK)['recovery_parts']['items']
+    item, = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']['items']
     assert item['status'] == 'blocked' and item['blocker'] == 'part_not_resolvable'
     assert item['attempt_id'] is None
 
@@ -39,7 +39,7 @@ def test_unknown_part_without_attempt_is_blocked_with_fixed_reason(stored):
 def test_settled_not_sent_part_is_not_a_candidate(stored):
     _render(stored, [('body_part', 'not_sent', 'worker_crash')])
     _render(stored, [('file_group', 'not_sent', 'some_other_code')])
-    report = notify_scope.health_cards(stored, SLACK)['recovery_parts']
+    report = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']
     assert report['total'] == 0 and report['items'] == []
 
 
@@ -48,7 +48,7 @@ def test_dependency_rejected_group_is_plannable(stored):
     attempt = f"p:{delivery.replace('-', '')}:file_group"
     stored.execute("UPDATE notification_render_parts SET part_id='file_group',attempt_id=? "
                    "WHERE delivery_id=?", (attempt, delivery))
-    item, = notify_scope.health_cards(stored, SLACK)['recovery_parts']['items']
+    item, = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']['items']
     assert item['state'] == 'not_sent' and item['part_id'] == 'file_group'
     assert item['flow'] == 'card_part_resolve' and item['status'] == 'plannable'
     assert item['error_code'] == 'stage_receipt_missing'
@@ -90,7 +90,7 @@ def test_cancelled_and_retired_are_excluded(stored):
     _render(stored, [('body_part', 'unknown', 'timeouterror')], transport='discord')
     _card, delivery = _render(stored, [('body_part', 'unknown', 'timeouterror')])
     _attempts(stored, delivery)
-    report = notify_scope.health_cards(stored, SLACK)['recovery_parts']
+    report = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']
     assert report['total'] == 1
     assert [i['delivery_id'] for i in report['items']] == [delivery]
 
@@ -99,7 +99,7 @@ def test_worklist_is_bounded_with_total_and_truncation(stored):
     for _ in range(21):
         _card, delivery = _render(stored, [('body_part', 'unknown', 'timeouterror')])
         _attempts(stored, delivery)
-    report = notify_scope.health_cards(stored, SLACK)['recovery_parts']
+    report = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']
     assert report['total'] == 21 and len(report['items']) == 20
     assert report['truncated'] is True
 
@@ -107,7 +107,7 @@ def test_worklist_is_bounded_with_total_and_truncation(stored):
 def test_fixed_producer_codes_are_preserved(stored):
     _card, delivery = _render(stored, [('file_group', 'unknown', 'file_group_unverified')])
     _attempts(stored, delivery)
-    item, = notify_scope.health_cards(stored, SLACK)['recovery_parts']['items']
+    item, = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']['items']
     assert item['error_code'] == 'file_group_unverified'
     assert notify_recovery.recovery_guidance(
         'file_group', 'discord', 'file_group_unverified', 'a')['error_code'] == 'file_group_unverified'
@@ -117,7 +117,7 @@ def test_fixed_producer_codes_are_preserved(stored):
 def test_unrecognized_code_still_collapses_without_leaking(stored):
     _card, delivery = _render(stored, [('body_part', 'unknown', 'synthetic-private-text')])
     _attempts(stored, delivery)
-    report = notify_scope.health_cards(stored, SLACK)
+    report = notify_delivery_health.health_cards(stored, SLACK)
     item, = report['recovery_parts']['items']
     assert item['error_code'] == 'unknown'
     assert 'synthetic-private-text' not in json.dumps(report['recovery_parts'])
@@ -135,7 +135,7 @@ def test_offset_pages_cover_the_tail_without_overlap(stored):
     for _ in range(21):
         _card, delivery = _render(stored, [('body_part', 'unknown', 'timeouterror')])
         _attempts(stored, delivery)
-    first = notify_scope.health_cards(stored, SLACK)['recovery_parts']
+    first = notify_delivery_health.health_cards(stored, SLACK)['recovery_parts']
     second = notify_recovery.recovery_worklist(stored, SLACK, offset=20)
     assert first['total'] == second['total'] == 21
     assert first['truncated'] is True and second['truncated'] is False
@@ -335,6 +335,6 @@ def test_check_reads_without_writes(stored, tmp_path):
     _attempts(stored, delivery)
     before = [tuple(row) for row in stored.execute('SELECT * FROM notification_render_parts')]
     changes, in_transaction = stored.total_changes, stored.in_transaction
-    notify_scope.health_cards(stored, SLACK)
+    notify_delivery_health.health_cards(stored, SLACK)
     assert [tuple(row) for row in stored.execute('SELECT * FROM notification_render_parts')] == before
     assert stored.total_changes == changes and stored.in_transaction == in_transaction

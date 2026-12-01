@@ -6,7 +6,7 @@ import json
 import pytest
 
 import notify_cards
-import notify_scope
+import notify_body_coverage
 import notify_spool
 from mcs_util import canonical, payload_hash
 from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
@@ -90,7 +90,7 @@ def test_matching_body_coverage_witness_and_later_edit_allow_same_file_edit(
     witness = {"body_delivery_coverage": {"version": 1,
                "payload_hash": original["payload_hash"], "proofs": [proof]}}
     raw = canonical(witness).decode()
-    assert notify_scope._body_witness_proofs(raw, original) == {tuple(proof)}
+    assert notify_body_coverage._body_witness_proofs(raw, original) == {tuple(proof)}
     uploads, posts = len(world.client.upload_calls), len(world.client.thread_posts)
     with led.db:
         led.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?",

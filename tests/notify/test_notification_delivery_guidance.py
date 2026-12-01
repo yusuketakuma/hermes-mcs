@@ -4,7 +4,7 @@ import json
 import pytest
 
 import notify_recovery
-import notify_scope
+import notify_delivery_health
 from test_incomplete_part_health import NOW, SLACK, _render, stored as stored
 from notify_testkit import (CFG, NOW as EVENT_NOW, _dispatch, _intent, _latest_render,
                             _seed_thread, led as led)
@@ -24,7 +24,7 @@ def test_primary_delivery_is_distinct_from_complete_and_unknown_parts(stored):
     _render(stored, [('card', 'unknown', None)], render_state='unknown')
     _render(stored, [])
     before = stored.total_changes
-    report = notify_scope.health_cards(stored, SLACK)['completion']
+    report = notify_delivery_health.health_cards(stored, SLACK)['completion']
     assert report['total'] == 5
     assert report['primary_delivered'] == 4
     assert report['all_parts_delivered'] == 1
@@ -40,11 +40,11 @@ def test_completion_does_not_reuse_old_success_after_pending_update(stored):
     card, first = _render(stored, [('card', 'delivered', None), ('body_part', 'delivered', None)])
     _state(stored, first, 'complete')
     _, latest = _render(stored, [('card', 'pending', None)], card=card, revision=2, render_state='queued')
-    report = notify_scope.health_cards(stored, SLACK)['completion']
+    report = notify_delivery_health.health_cards(stored, SLACK)['completion']
     assert report['total'] == 1 and report['incomplete'] == 1
     assert report['primary_delivered'] == report['all_parts_delivered'] == 0
     _state(stored, latest, 'complete')  # cached completion alone cannot prove the part plan
-    assert notify_scope.health_cards(stored, SLACK)['completion']['all_parts_delivered'] == 0
+    assert notify_delivery_health.health_cards(stored, SLACK)['completion']['all_parts_delivered'] == 0
 
 
 def test_completion_excludes_retired_transports_and_unassigned_notices(stored):
@@ -55,7 +55,7 @@ def test_completion_excludes_retired_transports_and_unassigned_notices(stored):
     _, notice = _render(stored, [('card', 'delivered', None)])
     _state(stored, notice, 'complete')
     stored.execute("UPDATE notification_renders SET card_id=NULL,op='notice' WHERE delivery_id=?", (notice,))
-    report = notify_scope.health_cards(stored, SLACK)['completion']
+    report = notify_delivery_health.health_cards(stored, SLACK)['completion']
     assert report['total'] == report['all_parts_delivered'] == 1
 
 
@@ -68,7 +68,7 @@ def test_completion_excludes_retired_transports_and_unassigned_notices(stored):
 def test_unknown_worklist_routes_to_existing_recovery_with_required_evidence(stored, kind, command, preview):
     _card, delivery = _render(stored, [(kind, 'unknown', 'timeouterror')])
     stored.execute("UPDATE notification_render_parts SET attempt_id='synthetic-attempt' WHERE delivery_id=?", (delivery,))
-    item = notify_scope.health_cards(stored, SLACK)['unknown_parts'][0]
+    item = notify_delivery_health.health_cards(stored, SLACK)['unknown_parts'][0]
     assert item['kind'] == kind and item['state'] == 'unknown'
     assert item['attempt_id'] == 'synthetic-attempt' and item['age_s'] == 60
     assert item['error_code'] == 'timeouterror'
@@ -96,7 +96,7 @@ def test_unknown_worklist_keeps_fixed_reasons_without_settling_records(stored, k
     stored.execute("UPDATE notification_render_parts SET attempt_id='synthetic-attempt' WHERE delivery_id=?", (delivery,))
     before = [tuple(row) for row in stored.execute('SELECT * FROM notification_render_parts')]
     changes, in_transaction = stored.total_changes, stored.in_transaction
-    item, = notify_scope.health_cards(stored, SLACK)['unknown_parts']
+    item, = notify_delivery_health.health_cards(stored, SLACK)['unknown_parts']
     assert item['kind'] == kind and item['state'] == 'unknown' and item['error_code'] == code
     assert item['recovery']['requirements']['human_confirmation']
     assert item['recovery']['final_scope_and_journal_validation_required']
@@ -111,7 +111,7 @@ def test_unknown_worklist_keeps_fixed_reasons_without_settling_records(stored, k
 def test_unknown_worklist_is_bounded_and_never_exposes_unrecognized_error_text(stored, error):
     for _ in range(21):
         _render(stored, [('body_part', 'unknown', error)])
-    report = notify_scope.health_cards(stored, SLACK)
+    report = notify_delivery_health.health_cards(stored, SLACK)
     assert len(report['unknown_parts']) == 20
     assert all(item['error_code'] == 'unknown' for item in report['unknown_parts'])
     assert all(not item['recovery']['available'] for item in report['unknown_parts'])
@@ -142,9 +142,9 @@ def _complete_render(led):
 
 def test_latency_samples_bound_root_to_full_plan_receipt_confirmation(led, monkeypatch):
     _complete_render(led)
-    monkeypatch.setattr(notify_scope.time, 'time', lambda: EVENT_NOW + 30)
+    monkeypatch.setattr(notify_delivery_health.time, 'time', lambda: EVENT_NOW + 30)
     before = led.db.total_changes
-    latency = notify_scope.health_cards(led.db, CFG, latency=True)['completion']['latency']
+    latency = notify_delivery_health.health_cards(led.db, CFG, latency=True)['completion']['latency']
     assert latency['status'] == 'recorded'
     assert latency['examined'] == latency['count'] == 1
     assert latency['min_s'] == latency['max_s'] == latency['p50_s'] == latency['p95_s'] == 30
@@ -172,8 +172,8 @@ def test_latency_unknowns_are_not_zero_or_success(led, monkeypatch, damage, reas
         led.db.execute("UPDATE messages SET content_hash=? WHERE message_id=100", ('f' * 64,))
     else:
         led.db.execute("UPDATE notification_renders SET manifest_id=NULL WHERE delivery_id=?", (render['delivery_id'],))
-    monkeypatch.setattr(notify_scope.time, 'time', lambda: EVENT_NOW + 30)
-    report = notify_scope.health_cards(led.db, CFG, latency=True)['completion']
+    monkeypatch.setattr(notify_delivery_health.time, 'time', lambda: EVENT_NOW + 30)
+    report = notify_delivery_health.health_cards(led.db, CFG, latency=True)['completion']
     assert report['all_parts_delivered'] == 1  # recorded delivery is independent of current source validity
     latency = report['latency']
     assert latency['status'] == 'unavailable' and latency['count'] == 0
@@ -185,7 +185,7 @@ def test_latency_examines_at_most_twenty_current_complete_renders(stored):
     for _ in range(21):
         _, delivery = _render(stored, [('card', 'delivered', None)])
         _state(stored, delivery, 'complete')
-    latency = notify_scope.health_cards(stored, SLACK, latency=True)['completion']['latency']
+    latency = notify_delivery_health.health_cards(stored, SLACK, latency=True)['completion']['latency']
     assert latency['examined'] == latency['sample_limit'] == 20
     assert latency['count'] == 0 and latency['p50_s'] is None
     assert latency['unavailable_by_reason'] == {'source_binding_unverified': 20}

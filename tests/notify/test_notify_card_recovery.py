@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 import notify_cards
 import notify_scope
+import notify_delivery_health
 import notify_spool
 import notify_actions
 import notify_transport
@@ -840,7 +841,7 @@ def test_health_cards_lists_unsettled_attempts_for_resolve(led, tmp_path):
     _dispatch(led, _intent(led))
     r = _latest_render(led)
     _begin(led, r, n=1)
-    health = notify_scope.health_cards(led.db)
+    health = notify_delivery_health.health_cards(led.db)
     assert health["attempts_unsettled"] == 1
     assert health["oldest_unsettled_age_s"] == 0.0   # pinned NOW clock
     w = health["unsettled"][0]

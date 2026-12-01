@@ -482,10 +482,10 @@ def collection_diagnostics_health(db, errors, now, seconds=None):
 
 def pending_health(db, now, seconds=None):
     """Use the same streamed population for counts and reasons, or keep the old count."""
-    import notify_scope
+    import notify_delivery_health
     try:
         breakdown = bounded_health_read(
-            db, lambda check: notify_scope.pending_breakdown(db, now, checkpoint=check),
+            db, lambda check: notify_delivery_health.pending_breakdown(db, now, checkpoint=check),
             seconds=None if seconds is None else min(seconds, HEALTH_OBSERVATION_S))
     except Exception:
         # Optional diagnostics must not hide a real count failure: a real
@@ -495,7 +495,7 @@ def pending_health(db, now, seconds=None):
             row = bounded_health_read(
                 db, lambda _check: db.execute(
                     "SELECT COUNT(*) c,MIN(created_at) o FROM notify_outbox WHERE "
-                    + notify_scope.OUTBOX_PENDING_WHERE, (now,)).fetchone(),
+                    + notify_delivery_health.OUTBOX_PENDING_WHERE, (now,)).fetchone(),
                 seconds=seconds)
         except Exception as exc:
             if _observation_failure(exc) != "observation_limit":
@@ -572,13 +572,13 @@ def incomplete_parts_health(db, now, cfg=None, seconds=None, active_rows=None) -
     the active rows that read counted; a stopped read leaves it untouched.
     On failure ``observation["phase"]`` names the operation active when the
     stop was detected."""
-    import notify_scope
+    import notify_delivery_health
     collected = []
     sink = {} if active_rows is None else {"active_rows": collected}
     observation = {}
     try:
         report = bounded_health_read(
-            db, lambda check: notify_scope.incomplete_parts_health(
+            db, lambda check: notify_delivery_health.incomplete_parts_health(
                 db, now, cfg, observation=observation, checkpoint=check, **sink),
             seconds=NOTIFICATION_OBSERVATION_S if seconds is None
             else min(seconds, NOTIFICATION_OBSERVATION_S),
@@ -630,8 +630,9 @@ def incomplete_parts_breakdown_health(db, parts, active_rows, cfg, now, seconds=
 def delivery_latency_health(db, cfg, now, seconds) -> dict:
     """Sample delivery latency apart from the card verdict, so a slow sample hides no counts."""
     import notify_scope
+    import notify_delivery_health
     try:
-        return bounded_health_read(db, lambda _check: notify_scope._delivery_latency(
+        return bounded_health_read(db, lambda _check: notify_delivery_health._delivery_latency(
             db, notify_scope.retired_transports(cfg), now), seconds=seconds)
     except Exception as exc:
         return {"status": "unavailable", "observed_at": now, "reason": _observation_failure(exc)}
@@ -661,6 +662,7 @@ def carried_measurement(current: dict, previous, now: float, *, max_age_s=CARD_S
 def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
     """Cards, undelivered parts, the pending outbox and held sends, and the notify state they add up to."""
     import notify_scope
+    import notify_delivery_health
     from mcs_queries import json_or_null
     notify_res = result.get("notify") or {}
     notify_state = ("incomplete"
@@ -673,7 +675,7 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
     card_started = time.monotonic()
     try:
         cards_health = bounded_health_read(
-            db, lambda _check: notify_scope.health_cards(db, cfg, observation=card_observation),
+            db, lambda _check: notify_delivery_health.health_cards(db, cfg, observation=card_observation),
             seconds=min(NOTIFICATION_OBSERVATION_S, remaining()),
             observation=card_observation)
     except Exception as exc:

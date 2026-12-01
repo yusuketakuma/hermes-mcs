@@ -5,3 +5,15 @@ import math
 def valid_epoch(value) -> bool:
     """Whether value is a finite epoch second within 0 < value < 9999-12-31."""
     return type(value) in (int, float) and math.isfinite(value) and 0 < value < 253402214400
+
+
+def finite_time(value) -> float | None:
+    """A real, finite timestamp as float, else None (bool, NaN, inf and
+    integers too large for a double are not timestamps)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None

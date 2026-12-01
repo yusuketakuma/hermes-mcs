@@ -1213,7 +1213,7 @@ def _preflight_recovery_targets(db, render, card, plans):
         remote = _delivered_edit_target(db, card, part, render["render_rev"])
         if not remote or remote in used_remotes:
             return None
-        from notify_scope import _attachment_identity_witness_proofs
+        from notify_body_coverage import _attachment_identity_witness_proofs
         if (render["spec_json"] is not None
                 and _attachment_identity_witness_proofs(render["spec_json"], render) is None):
             try:

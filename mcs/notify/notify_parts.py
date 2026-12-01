@@ -13,10 +13,8 @@ from mcs_util import canonical, positive
 from mcs_util import payload_hash, strict_json, text_sha256, valid_hash
 from notify_render import (SECTION_RULE, card_body_text, notification_preview, own_post, presenter,
                            preview_header, preview_privacy)
-from notify_scope import (active_transport, interactive_enabled, notify_cfg,
-                          scope_fields, scope_keys_allowed, scope_matches,
-                          stored_scope,
-                          _body_witness_proofs, _attachment_identity_witness_proofs)
+from notify_scope import active_transport, interactive_enabled, notify_cfg, scope_fields, scope_keys_allowed, scope_matches, stored_scope
+from notify_body_coverage import _body_witness_proofs, _attachment_identity_witness_proofs
 
 THREAD_PART_LIMIT = 1900
 MAX_PARTS = 256

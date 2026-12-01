@@ -7,6 +7,7 @@ import pytest
 
 import notify_cards
 import notify_scope
+import notify_delivery_health
 import notify_spool
 from notify_testkit import led as led
 from test_incomplete_part_health import NOW, SLACK, _seal_body_plan, _split_repair
@@ -40,7 +41,7 @@ def test_unresolved_length_rejection_keeps_both_sealed_copies(led, difference):
     assert notify_scope.render_row(led.db, old)['spec_json'] == raw
     assert path.read_text() == raw
     assert notify_scope.render_row(led.db, old)['spec_published'] == 1
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] >= 2
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] >= 2
 
 
 def test_complete_matching_repair_releases_body_and_keeps_hash_witness(led):
@@ -49,7 +50,7 @@ def test_complete_matching_repair_releases_body_and_keeps_hash_witness(led):
     assert notify_scope.render_row(led.db, old)['spec_json'] is None
     assert not path.exists()
     assert set(json.loads(notify_scope.render_row(led.db, new)['spec_json'])) == {'body_delivery_coverage'}
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 2, SLACK)['total'] == 0
 
 
 def test_unrelated_terminal_failure_keeps_existing_gc_contract(led):
@@ -66,13 +67,13 @@ def test_retained_pages_are_bounded_and_resume_after_restart(led, monkeypatch):
     led.db.execute("UPDATE notification_render_parts SET error_code='synthetic_other_failure' WHERE delivery_id=?", (old,))
     led.db.execute('UPDATE notification_renders SET updated_at=? WHERE delivery_id=?', (NOW + 10, old))
     examined = []
-    check = notify_scope.unresolved_length_deliveries
+    check = notify_delivery_health.unresolved_length_deliveries
 
     def bounded(db, delivery_ids, **kwargs):
         examined.append(list(delivery_ids))
         return check(db, delivery_ids, **kwargs)
 
-    monkeypatch.setattr(notify_scope, 'unresolved_length_deliveries', bounded)
+    monkeypatch.setattr(notify_delivery_health, 'unresolved_length_deliveries', bounded)
     for tick in range(3):
         result = notify_cards.gc(led, SLACK, now=NOW + 11 + tick, limit=1)
         assert result['spec_json_cleared'] == result['spec_files'] == 0
@@ -96,7 +97,7 @@ def test_retained_rejection_is_released_after_verified_completion(led):
     notify_cards.gc(led, SLACK, now=NOW + 2)
     assert notify_scope.render_row(led.db, old)['spec_json'] is None
     assert not path.exists()
-    assert notify_scope.incomplete_parts_health(led.db, NOW + 3, SLACK)['total'] == 0
+    assert notify_delivery_health.incomplete_parts_health(led.db, NOW + 3, SLACK)['total'] == 0
 
 
 def _cursor_path(led):
@@ -145,7 +146,7 @@ def test_failed_page_does_not_publish_cursor_or_commit_clearing(led, monkeypatch
     old, _, raw, path = _sealed_rejection(led, 'pending')
     led.db.execute("UPDATE notification_render_parts SET error_code='synthetic_other_failure' WHERE delivery_id=?", (old,))
     led.db.commit()
-    check = notify_scope.unresolved_length_deliveries
+    check = notify_delivery_health.unresolved_length_deliveries
     calls = 0
 
     def fail_second_pass(db, delivery_ids, **kwargs):
@@ -155,7 +156,7 @@ def test_failed_page_does_not_publish_cursor_or_commit_clearing(led, monkeypatch
             raise RuntimeError('synthetic-page-failure')
         return check(db, delivery_ids, **kwargs)
 
-    monkeypatch.setattr(notify_scope, 'unresolved_length_deliveries', fail_second_pass)
+    monkeypatch.setattr(notify_delivery_health, 'unresolved_length_deliveries', fail_second_pass)
     with pytest.raises(RuntimeError, match='synthetic-page-failure'):
         notify_cards.gc(led, SLACK, now=NOW + 1, limit=1)
     assert not _cursor_path(led).exists()

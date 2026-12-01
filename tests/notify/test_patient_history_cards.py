@@ -10,6 +10,7 @@ import notify_cards
 import notify_history
 import notify_render
 import notify_scope
+import notify_delivery_health
 from notify_testkit import (CFG, NOW, _begin, _card, _dispatch, _latest_render,
                             _intent, _patient, _receipt, led, pinned_clock)
 from notify_lineworks_testkit import LINEWORKS, _apply, _claim
@@ -354,7 +355,6 @@ def test_initial_history_high_has_counts_but_no_individual_urgent_delivery_proof
 
 @pytest.mark.parametrize("wait", [None, "intent_cards_issued", "intent_cards_unsettled", "stale"])
 def test_delivered_history_analysis_wait_is_processing_but_unknown_is_attention(led, monkeypatch, wait):
-    import notify_scope
     event = seed(led, 1)
     captured(led)
     ready(monkeypatch, False)
@@ -370,11 +370,11 @@ def test_delivered_history_analysis_wait_is_processing_but_unknown_is_attention(
                    (NOW-30000, NOW, json.dumps(progress), eid))
     led.db.execute("INSERT INTO notification_intent_cards(event_id,card_id,coverage) VALUES(?,1,?)", (eid, json.dumps([initial_import_state.load(led.db,1)["cohort_id"]])))
     led.db.commit()
-    status = notify_scope.pending_breakdown(led.db, NOW)
+    status = notify_delivery_health.pending_breakdown(led.db, NOW)
     assert status["by_reason"]["initial_history_analysis"]["count"] == 1
     assert status["attention"] == 0 and status["oldest_age_s"] is None
     led.db.execute("UPDATE notification_cards SET delivery_state='delivery_unknown' WHERE card_id=1")
-    status = notify_scope.pending_breakdown(led.db, NOW)
+    status = notify_delivery_health.pending_breakdown(led.db, NOW)
     assert status["attention"] == 1
     assert "initial_history_analysis" not in status["by_reason"]
 

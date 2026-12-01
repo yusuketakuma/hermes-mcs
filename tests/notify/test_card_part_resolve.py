@@ -581,7 +581,7 @@ def test_manual_then_native_edit_remain_reusable_after_both_specs_are_collected(
                                      "duplicate_attachment"])
 def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypatch, invalid):
     import notify_cards
-    import notify_scope
+    import notify_body_coverage
     from slack_testkit import SLACK
 
     req, _, target, _, _ = preflight_recovery(led, monkeypatch, missing_spec=False)
@@ -607,10 +607,10 @@ def test_compound_gc_witness_requires_both_existing_proof_formats(led, monkeypat
     with led.db:
         led.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?", (raw, req["delivery_id"]))
     row = led.db.execute("SELECT * FROM notification_renders WHERE delivery_id=?", (req["delivery_id"],)).fetchone()
-    body = notify_scope._body_witness_proofs(raw, row)
-    attachment = notify_scope._attachment_identity_witness_proofs(raw, row)
-    sql = led.db.execute(f"SELECT {notify_scope.BODY_COVERAGE_WITNESS_SQL}, "
-                         f"{notify_scope.ATTACHMENT_IDENTITY_WITNESS_SQL} "
+    body = notify_body_coverage._body_witness_proofs(raw, row)
+    attachment = notify_body_coverage._attachment_identity_witness_proofs(raw, row)
+    sql = led.db.execute(f"SELECT {notify_body_coverage.BODY_COVERAGE_WITNESS_SQL}, "
+                         f"{notify_body_coverage.ATTACHMENT_IDENTITY_WITNESS_SQL} "
                          "FROM notification_renders r WHERE delivery_id=?", (req["delivery_id"],)).fetchone()
     assert (body is not None) == (invalid is None)
     assert (attachment is not None) == (invalid is None)
@@ -694,7 +694,7 @@ def test_local_preflight_recovery_uses_current_caption_and_only_exact_edits(led,
     assert old["payload_hash"] == req["manifest_sha256"]
     assert old["spec_json"] == old_spec_bytes
     if missing_spec:
-        from notify_scope import _attachment_identity_witness_proofs
+        from notify_body_coverage import _attachment_identity_witness_proofs
         assert "parts" not in json.loads(old["spec_json"])
         assert _attachment_identity_witness_proofs(old["spec_json"], old) is not None
 

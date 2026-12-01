@@ -11,7 +11,7 @@ import mcs_requests
 import notify_journal
 import notify_recovery
 import notify_recovery_breakdown as breakdown
-import notify_scope
+import notify_delivery_health
 import notify_tracking_ack
 from notify_testkit import CFG, led as led
 from slack_testkit import SLACK
@@ -23,7 +23,7 @@ __all__ = ["led", "stored"]
 
 
 def _read(db, cfg=SLACK, **kwargs):
-    return breakdown.recovery_breakdown(db, cfg, notify_scope.active_incomplete_part_rows(db, cfg), **kwargs)
+    return breakdown.recovery_breakdown(db, cfg, notify_delivery_health.active_incomplete_part_rows(db, cfg), **kwargs)
 
 
 def _attempts(db, delivery):
@@ -45,7 +45,7 @@ def test_population_matches_active_health_counts_and_excludes_pending(stored):
     _render(stored, [("body_part", "unknown", "timeouterror"), ("body_part", "not_sent", "worker_crash"),
                      ("attachment_part", "held", "card_revoked"), ("body_part", "pending", None)])
     stored.commit()
-    health = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    health = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     report = _read(stored)
     active = health["active_by_state"]
     assert report["total"] == active["unknown"] + active["not_sent"] + active["held"] == 3
@@ -70,11 +70,11 @@ def test_plannable_unknown_stays_unknown_and_reads_nothing_else(stored, monkeypa
 
     monkeypatch.setattr(notify_journal, "scan_journals", forbidden)
     monkeypatch.setattr(mcs_requests, "enqueue", forbidden)
-    before_health = notify_scope.incomplete_parts_health(stored, NOW, SLACK)
+    before_health = notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK)
     before = stored.total_changes
     report = _read(stored)
     assert stored.total_changes == before
-    assert notify_scope.incomplete_parts_health(stored, NOW, SLACK) == before_health
+    assert notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK) == before_health
     assert report["by_state"]["unknown"] == 1 and report["by_flow"]["card_part_plan"] == 1
     plan = report["card_part_plan"]
     assert plan["parts"] == plan["distinct_plans"] == 1
@@ -259,7 +259,7 @@ def test_unknown_or_empty_measurement_has_no_breakdown(stored, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("observation_limit")
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", fail)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", fail)
     report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg=SLACK)
     assert report["notify"]["incomplete_parts"]["status"] == "unknown"
     assert "recovery_breakdown" not in report["notify"]["incomplete_parts"]
@@ -280,7 +280,7 @@ def test_carried_measurement_marks_nested_breakdown_stale(stored, tmp_path, monk
     def fail(*args, **kwargs):
         raise RuntimeError("observation_limit")
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", fail)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", fail)
     report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg=SLACK)
     current = report["notify"]["incomplete_parts"]
     assert current["status"] == "stale_measurement"
@@ -294,14 +294,14 @@ def test_carried_measurement_marks_nested_breakdown_stale(stored, tmp_path, monk
 def test_population_mismatch_withholds_counts(stored, monkeypatch):
     _render(stored, [("body_part", "unknown", "timeouterror")])
     stored.commit()
-    read = notify_scope.incomplete_parts_health
+    read = notify_delivery_health.incomplete_parts_health
 
     def other_population(db, now, cfg=None, **kwargs):
         report = read(db, now, cfg, **kwargs)
         report["active_by_state"] = {**report["active_by_state"], "unknown": 5}
         return report
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", other_population)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", other_population)
     report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg=SLACK)
     assert report["notify"]["incomplete_parts"]["recovery_breakdown"] == {
         "status": "unknown", "reason": "population_mismatch", "observed_at": NOW}
@@ -341,7 +341,7 @@ def test_health_breakdown_reuses_the_verdict_rows_without_a_second_proof_pass(st
         pytest.fail("health breakdown must classify the rows the verdict already counted")
 
     monkeypatch.setattr(notify_tracking_ack, "acknowledged", counted)
-    monkeypatch.setattr(notify_scope, "active_incomplete_part_rows", second_pass)
+    monkeypatch.setattr(notify_delivery_health, "active_incomplete_part_rows", second_pass)
     report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg=SLACK)
     parts = report["notify"]["incomplete_parts"]
     assert len(proofs) == parts["total"] == 3
@@ -352,13 +352,13 @@ def test_health_breakdown_reuses_the_verdict_rows_without_a_second_proof_pass(st
 def test_stopped_verdict_read_hands_over_no_rows(stored, monkeypatch):
     _render(stored, [("body_part", "unknown", "timeouterror")])
     stored.commit()
-    read = notify_scope.incomplete_parts_health
+    read = notify_delivery_health.incomplete_parts_health
 
     def stopped(db, now, cfg=None, **kwargs):
         read(db, now, cfg, **kwargs)
         raise RuntimeError("observation_limit")
 
-    monkeypatch.setattr(notify_scope, "incomplete_parts_health", stopped)
+    monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", stopped)
     rows = []
     parts = health_report.incomplete_parts_health(stored, NOW, SLACK, active_rows=rows)
     assert parts["status"] == "unknown" and rows == []

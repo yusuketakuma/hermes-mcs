@@ -7,7 +7,7 @@ import os
 import pytest
 import notify_cards
 import notify_card_renders
-import notify_scope
+import notify_delivery_health
 import notify_spool
 import notify_action_tokens
 import notify_actions
@@ -1046,8 +1046,8 @@ def test_switched_away_transport_leaves_live_health(led, tmp_path,
                    (ev["event_id"], "{}", "h", 1, NOW, "discord", "{}"))
     led.db.commit()
     slack = {"notify": {**CFG["notify"], "interactive": "slack"}}
-    assert notify_scope.health_cards(led.db, CFG)["attempts_unsettled"] == 1
-    h = notify_scope.health_cards(led.db, slack)
+    assert notify_delivery_health.health_cards(led.db, CFG)["attempts_unsettled"] == 1
+    h = notify_delivery_health.health_cards(led.db, slack)
     assert (h["attempts_unsettled"], h["retired_unsettled"]) == (0, 1)
     assert h["unsettled"] == []
     assert [i["transport"] for i in h["retired_items"]] == ["discord"]
@@ -1068,7 +1068,7 @@ def test_switched_away_transport_leaves_live_health(led, tmp_path,
         assert fixed["missing_claimed"] == live
         assert bool(result["errors"]) == bool(live)
     os.remove(claim)
-    assert notify_scope.health_cards(led.db)["attempts_unsettled"] == 1
+    assert notify_delivery_health.health_cards(led.db)["attempts_unsettled"] == 1
     monkeypatch.setattr(health_report, "HEALTH_FILE", str(tmp_path / "h.json"))
     for cfg, held, retired in ((CFG, 1, 0), (slack, 0, 1)):
         health = health_report.build_health(led.db, {"errors": [], "notify": {}}, "ok", cfg=cfg)

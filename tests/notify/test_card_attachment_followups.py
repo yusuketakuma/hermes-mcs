@@ -759,6 +759,7 @@ def test_a_non_identity_held_update_waits_for_the_delivered_render_before_it(led
     import notify_card_renders
     import notify_flush
     import notify_scope
+    import notify_delivery_health
 
     world, _events, _blobs, _legacy = _two_late_files_recovered(led, tmp_path, monkeypatch)
     _cycle_card_then_thread(world, led)
@@ -791,7 +792,7 @@ def test_a_non_identity_held_update_waits_for_the_delivered_render_before_it(led
     assert not notify_card_renders._prior_parts_admit(led.db, card)
     # Health names the wait the admission applies: an unknown part, so it needs attention.
     now = NOW + 12 + notify_cards.RESEAT_S
-    breakdown = notify_scope.pending_breakdown(led.db, now)
+    breakdown = notify_delivery_health.pending_breakdown(led.db, now)
     assert breakdown["by_reason"].get("card_parts_unknown", {}).get("count", 0) >= 1, breakdown
     assert breakdown["attention"] >= 1, breakdown
     led.db.execute("SAVEPOINT revoked_card")
@@ -800,21 +801,21 @@ def test_a_non_identity_held_update_waits_for_the_delivered_render_before_it(led
         # for a revoked card; an unknown part on its latest render, when that one was delivered,
         # is still reported as before.
         led.db.execute("UPDATE notification_cards SET delivery_state='revoked' WHERE card_id=?", (card_id,))
-        assert "card_parts_unknown" not in notify_scope.pending_breakdown(led.db, now)["by_reason"]
+        assert "card_parts_unknown" not in notify_delivery_health.pending_breakdown(led.db, now)["by_reason"]
         led.db.execute("UPDATE notification_renders SET state='delivered' WHERE delivery_id=?", (held,))
         led.db.execute("UPDATE notification_render_parts SET state='unknown' WHERE delivery_id=? "
                        "AND part_id=(SELECT part_id FROM notification_render_parts WHERE delivery_id=? "
                        "AND kind IN ('body_part','attachment_part','file_group') ORDER BY idx LIMIT 1)",
                        (held, held))
         assert led.db.execute("SELECT changes()").fetchone()[0] == 1
-        assert "card_parts_unknown" in notify_scope.pending_breakdown(led.db, now)["by_reason"]
+        assert "card_parts_unknown" in notify_delivery_health.pending_breakdown(led.db, now)["by_reason"]
     finally:
         led.db.execute("ROLLBACK TO revoked_card")
         led.db.execute("RELEASE revoked_card")
     with led.db:
         led.db.execute("UPDATE notification_render_parts SET state='delivered' "
                        "WHERE delivery_id=? AND kind=?", (earlier, kind))
-    assert "card_parts_unknown" not in notify_scope.pending_breakdown(led.db, now)["by_reason"]
+    assert "card_parts_unknown" not in notify_delivery_health.pending_breakdown(led.db, now)["by_reason"]
     # Once that receipt is known, an unpublished queued latest render no longer waits either.
     assert notify_card_renders._prior_parts_admit(led.db, card)
     with led.db:

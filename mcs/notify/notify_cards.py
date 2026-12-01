@@ -102,8 +102,11 @@ from notify_card_renders import (
 )
 import initial_import_state
 import notify_scope
+import notify_body_coverage
+import notify_delivery_health
 import notify_spool
 import notify_history
+from notify_values import finite_time
 
 import hashlib
 import json
@@ -1399,7 +1402,7 @@ def gc(ledger, cfg=None, now=None, limit=500) -> dict:
             raise ValueError("invalid_gc_cursor")
         for after in saved["positions"].values():
             if after is not None and (not isinstance(after, list) or len(after) != 2
-                    or notify_scope._finite(after[0]) is None or not valid_text(after[1], 128)):
+                    or finite_time(after[0]) is None or not valid_text(after[1], 128)):
                 raise ValueError("invalid_gc_cursor")
         cursor = saved
     except (OSError, ValueError, TypeError, RecursionError):
@@ -1420,11 +1423,11 @@ def gc(ledger, cfg=None, now=None, limit=500) -> dict:
             rows = db.execute(query + bounds + " ORDER BY r.updated_at,r.delivery_id LIMIT ?",
                               (*after, limit) if after else (limit,)).fetchall()
             position = [rows[-1]["updated_at"], rows[-1]["delivery_id"]] if len(rows) == limit else None
-            if position is not None and (notify_scope._finite(position[0]) is None
+            if position is not None and (finite_time(position[0]) is None
                                         or not valid_text(position[1], 128)):
                 position = None
             cursor["positions"][phase] = position
-            retained = notify_scope.unresolved_length_deliveries(
+            retained = notify_delivery_health.unresolved_length_deliveries(
                 db, [row["delivery_id"] for row in rows], proof_state=proof_state)
             yield from (row for row in rows if row["delivery_id"] not in retained)
 
@@ -1436,8 +1439,8 @@ def gc(ledger, cfg=None, now=None, limit=500) -> dict:
                        json_type(r.spec_json,'$.signal_thread_route') IS NOT NULL
                        AND json_type(r.spec_json,'$.thread_id') IS NOT NULL
                        AND (SELECT COUNT(*) FROM json_each(r.spec_json))=2)
-                       AND NOT {notify_scope.BODY_COVERAGE_WITNESS_SQL}
-                       AND NOT {notify_scope.ATTACHMENT_IDENTITY_WITNESS_SQL} ELSE 1 END
+                       AND NOT {notify_body_coverage.BODY_COVERAGE_WITNESS_SQL}
+                       AND NOT {notify_body_coverage.ATTACHMENT_IDENTITY_WITNESS_SQL} ELSE 1 END
                      AND NOT EXISTS (
                        SELECT 1 FROM notification_delivery_attempts a
                        JOIN notification_renders active
@@ -1472,7 +1475,7 @@ def gc(ledger, cfg=None, now=None, limit=500) -> dict:
             witness = (_signal_route_witness(r["spec_json"]) if r["kind"] == "signal"
                        and r["op"] == "create" and r["state"] == "delivered" else None)
             if witness is None and r['op'] == 'update':
-                witness = notify_scope.body_coverage_witness(db, r['delivery_id'], coverage_cache)
+                witness = notify_body_coverage.body_coverage_witness(db, r['delivery_id'], coverage_cache)
             attachment = notify_parts.attachment_identity_witness(db, r['delivery_id'])
             if attachment is not None:
                 if witness is not None and 'signal_thread_route' in witness:

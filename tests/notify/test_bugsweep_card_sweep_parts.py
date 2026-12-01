@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import notify_cards
-import notify_scope
+import notify_delivery_health
 import present_lineworks
 from adapters.lineworks import cards as lineworks_cards
 from notify_lineworks_testkit import LINEWORKS
@@ -80,7 +80,7 @@ def test_signal_waits_unsealed_while_cards_are_off_and_seals_on_restored_transpo
     row = _row(led, ev["event_id"])
     assert row["state"] == "pending" and row["attempts"] == 0
     assert json.loads(row["progress"])["wait"]["reason"] == "signals_interactive_off"
-    assert "signals_interactive_off" in notify_scope.RESEAT_REASONS
+    assert "signals_interactive_off" in notify_delivery_health.RESEAT_REASONS
     assert led.db.execute("SELECT COUNT(*) FROM notification_intent_batches").fetchone()[0] == 0
     assert led.db.execute("SELECT COUNT(*) FROM notification_cards").fetchone()[0] == 0
     _dispatch(led, ev, LINEWORKS, now=NOW + notify_cards.RESEAT_S + 5)

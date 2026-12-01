@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 import notify_recovery
-import notify_scope
+import notify_delivery_health
 import pytest
 from common_testkit import make_ledger
 
@@ -50,9 +50,9 @@ def _rows(db):
 
 
 def _observe(db):
-    return (notify_scope.layout_migration_counts(db),
-            notify_scope.incomplete_parts_health(db, 100_000),
-            notify_recovery.part_hold_report(db), notify_scope.health_cards(db))
+    return (notify_delivery_health.layout_migration_counts(db),
+            notify_delivery_health.incomplete_parts_health(db, 100_000),
+            notify_recovery.part_hold_report(db), notify_delivery_health.health_cards(db))
 
 
 def _operations(db, query):
@@ -72,7 +72,7 @@ def _operations(db, query):
 
 
 def test_reopen_adds_indexes_without_changing_health_or_history(tmp_path, monkeypatch):
-    monkeypatch.setattr(notify_scope, 'time', SimpleNamespace(time=lambda: 100_000.0))
+    monkeypatch.setattr(notify_delivery_health, 'time', SimpleNamespace(time=lambda: 100_000.0))
     monkeypatch.setattr(notify_recovery, 'time', SimpleNamespace(time=lambda: 100_000.0))
     store = make_ledger(tmp_path)
     try:
@@ -83,7 +83,7 @@ def test_reopen_adds_indexes_without_changing_health_or_history(tmp_path, monkey
         version = store.db.execute('PRAGMA user_version').fetchone()[0]
         original_rows = _rows(store.db)
         original, old_ops = _operations(store.db, _observe)
-        original_layout, old_layout_ops = _operations(store.db, notify_scope.layout_migration_counts)
+        original_layout, old_layout_ops = _operations(store.db, notify_delivery_health.layout_migration_counts)
         store.close()
 
         store = make_ledger(tmp_path)
@@ -96,7 +96,7 @@ def test_reopen_adds_indexes_without_changing_health_or_history(tmp_path, monkey
         assert [row[2] for row in store.db.execute(f'PRAGMA index_info({INDEXES[1]})')] == [
             'created_at', 'delivery_id']
         updated, new_ops = _operations(store.db, _observe)
-        updated_layout, new_layout_ops = _operations(store.db, notify_scope.layout_migration_counts)
+        updated_layout, new_layout_ops = _operations(store.db, notify_delivery_health.layout_migration_counts)
         assert updated == original
         assert updated_layout == original_layout
         assert new_layout_ops < old_layout_ops
@@ -153,7 +153,7 @@ def test_delivered_scope_index_preserves_results_and_reduces_vm_work(tmp_path, m
         version = store.db.execute('PRAGMA user_version').fetchone()[0]
         original_rows = _rows(store.db)
         original, old_ops = _operations(
-            store.db, lambda db: notify_scope.incomplete_parts_health(db, 100_000))
+            store.db, lambda db: notify_delivery_health.incomplete_parts_health(db, 100_000))
         assert original['total'] == 93
         assert original['by_state']['unknown'] == 93
         store.close()
@@ -168,14 +168,14 @@ def test_delivered_scope_index_preserves_results_and_reduces_vm_work(tmp_path, m
             "SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (index,)).fetchone()[0]
         assert "WHERE state='delivered'" in sql
         updated, new_ops = _operations(
-            store.db, lambda db: notify_scope.incomplete_parts_health(db, 100_000))
+            store.db, lambda db: notify_delivery_health.incomplete_parts_health(db, 100_000))
         assert updated == original
         assert new_ops < old_ops
         store.close()
 
         store = make_ledger(tmp_path)
         assert _rows(store.db) == original_rows
-        assert notify_scope.incomplete_parts_health(store.db, 100_000) == original
+        assert notify_delivery_health.incomplete_parts_health(store.db, 100_000) == original
         assert store.db.execute('PRAGMA user_version').fetchone()[0] == version
         assert store.db.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?", (index,)).fetchone()[0] == 1
