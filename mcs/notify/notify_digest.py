@@ -144,10 +144,6 @@ def scope_projects(db, flt, name=None, allowed=None) -> set | None:
     return keep
 
 
-def _plain(text) -> str:
-    return plain_notice(text, 60)
-
-
 def _ids(pairs, fmt) -> str:
     shown = ", ".join(fmt(p) for p in pairs[:MAX_LIST])
     return shown + (f" 他{len(pairs) - MAX_LIST}件" if len(pairs) > MAX_LIST
@@ -375,7 +371,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
         return keep is None or pid in keep
 
     def room(pid) -> str:
-        name_ = _plain(project_display_name(db, pid)) if names else ""
+        name_ = plain_notice(project_display_name(db, pid), 60) if names else ""
         # staff read names; the internal id only identifies a room when
         # names are off or missing
         label = (name_ or f"project {pid}") \
@@ -493,7 +489,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     per: dict = {}
     for r in rows:
         prof = per.setdefault(r["project_id"], {})
-        key = _plain(r["profession"]) or "職種不明"
+        key = plain_notice(r["profession"], 60) or "職種不明"
         prof[key] = prof.get(key, 0) + 1
     ranked = sorted(per.items(), key=lambda kv: (kv[0] in archived,
                                                  -sum(kv[1].values()), kv[0]))
@@ -556,7 +552,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     scoped = "（全体）" if keep is not None else ""
     if gaps["jobs"]:
         cov.append(f"・処理待ち・失敗{scoped}: " + "・".join(
-            f"{_JOB_JA.get(k, _plain(k))} {n}" for k, n in gaps["jobs"].items()))
+            f"{_JOB_JA.get(k, plain_notice(k, 60))} {n}" for k, n in gaps["jobs"].items()))
     if gaps["partial_bodies"]:
         cov.append(f"・本文未取得の投稿{scoped}: {gaps['partial_bodies']}件")
     if gaps["reply_gaps"]:
@@ -626,7 +622,7 @@ _JOB_JA = {"extract_claim": "抽出準備", "extract_qc": "抽出監査",
 
 
 def _signal_ja(kind) -> str:
-    return SIGNAL_TYPE_LABEL.get(kind, _plain(kind))
+    return SIGNAL_TYPE_LABEL.get(kind, plain_notice(kind, 60))
 
 
 def _posted_hhmm(db, mid) -> str:

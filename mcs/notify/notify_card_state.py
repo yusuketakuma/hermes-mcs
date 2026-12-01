@@ -20,6 +20,12 @@ def connection(ledger):
     return getattr(ledger, "db", ledger)
 
 
+def latest_render(db, card_id):
+    """The card's newest render row (any state), or None."""
+    return db.execute("SELECT * FROM notification_renders WHERE card_id=? "
+                      "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
+
+
 def _restore_hold_active(db, *, card_id=None, delivery_id=None) -> bool:
     """An unreleased restore hold on this card/delivery freezes it."""
     if card_id is not None and db.execute(

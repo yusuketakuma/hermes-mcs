@@ -19,7 +19,7 @@ import notify_action_context as action_context
 import notify_action_tokens as action_tokens
 from notify_views import drug_search_available
 from notify_card_state import (
-    LIVE_RENDER, _cancel_open_renders, _cancel_render, _card_parts_in_flight, _parts_in_flight, _restore_hold_active, resend_exhausted, unsettled_attempt
+    LIVE_RENDER, _cancel_open_renders, latest_render, _cancel_render, _card_parts_in_flight, _parts_in_flight, _restore_hold_active, resend_exhausted, unsettled_attempt
 )
 from notify_card_threads import (
     _bind_reply_thread, _bind_signal_thread, _clear_thread_hold, reply_thread_matches, signal_thread_target
@@ -236,8 +236,7 @@ def _prior_parts_admit(db, card) -> bool:
     of the card; a create or revoke never waits here."""
     if _render_op(card) != "update":
         return True
-    latest = db.execute("SELECT * FROM notification_renders WHERE card_id=? "
-                        "ORDER BY render_rev DESC LIMIT 1", (card["card_id"],)).fetchone()
+    latest = latest_render(db, card["card_id"])
     if _identity_replan(db, card, latest):
         return not _replan_blocked(db, card, latest["delivery_id"])
     # A later render, settled or not, proves nothing about the delivered ones before it.
@@ -838,9 +837,7 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     op = _render_op(card)
     if op is None:
         return None      # revoked & never delivered: nothing to render
-    latest = db.execute(
-        "SELECT * FROM notification_renders WHERE card_id=? "
-        "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
+    latest = latest_render(db, card_id)
     if op == "revoke" and latest is not None and latest["op"] == "revoke" \
             and latest["state"] == "delivered":
         return None      # delete already landed — _render_needed would

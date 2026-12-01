@@ -1,15 +1,15 @@
 """再確認候補の対象・根拠・時点を短い通知に表示する。"""
 from datetime import datetime
-import math
 
 from mcs_contract import project_url
 from mcs_queries import JST
 from mcs_util import positive
 import notify_render
+from notify_values import valid_epoch
 
 
 def _when(value):
-    if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value < 253402214400:
+    if not valid_epoch(value):
         return "日時未取得"
     return datetime.fromtimestamp(value, JST).strftime("%m-%d %H:%M")
 

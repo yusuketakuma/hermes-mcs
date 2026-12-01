@@ -1155,8 +1155,8 @@ def task_reminders(ledger, cfg, now=None, limit=REMINDER_LIMIT) -> int:
                 text = f"{head} MCS: 依頼の期限"
             else:
                 header = preview_header(db, r["project_id"], r, privacy)
-                text = (plain_notice(preview_line(header, f"{_plain(r['title'])} — {head}"), 600)
-                        + f" — 担当 {_plain(r['assignee'] or '未設定')}")
+                text = (plain_notice(preview_line(header, f"{plain_notice(r['title'], 200)} — {head}"), 600)
+                        + f" — 担当 {plain_notice(r['assignee'] or '未設定', 200)}")
             eid = ledger.outbox_add_tx(
                 "task_reminder", r["project_id"],
                 {"text": text, "request_id": r["request_id"],
@@ -1206,10 +1206,6 @@ def task_reminder_stale(ledger, cfg, event_id, now=None) -> str | None:
     if not REMINDER_HOURS[0] <= local.hour < REMINDER_HOURS[1]:
         return "outside_hours"
     return None
-
-
-def _plain(text) -> str:
-    return plain_notice(text, 200)
 
 
 # ---------- sweep / GC / watchdog / health ----------

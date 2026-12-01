@@ -15,6 +15,7 @@ from mcs_util import canonical, payload_hash, positive, valid_uuid
 import notify_cards as cards
 import notify_spool
 import notify_journal
+from notify_card_state import latest_render
 import notify_transport
 from notify_scope import (card_projects, card_row, render_row, stored_scope,
                           scope_fields, scope_matches, retired_transports,
@@ -31,12 +32,6 @@ _DEPENDENCY_ERROR = "stage_receipt_missing"
 
 # receipt note for an operator-declared LINE WORKS remote absence
 _LINEWORKS_ABSENT_LIMIT = "操作者の申告。未送信の確定ではなく、重複送信のリスクが残ります。"
-
-
-def _latest_delivery_id(db, card_id):
-    """Row of the card's newest render (``delivery_id``), or None."""
-    return db.execute("SELECT delivery_id FROM notification_renders WHERE card_id=? "
-                      "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
 
 
 def validate_card_resolve(req) -> str | None:
@@ -478,7 +473,7 @@ def card_part_resolve_plan(ledger, delivery_id, part_id, *, include_related=Fals
     if include_related:
         if render["transport"] != "slack" or render["op"] != "update" or render["card_id"] is None:
             return {"error": "related_parts_unresolvable"}
-        latest = _latest_delivery_id(db, render["card_id"])
+        latest = latest_render(db, render["card_id"])
         if latest["delivery_id"] != delivery_id:
             return {"error": "related_parts_unresolvable"}
         related = []
@@ -1197,7 +1192,7 @@ def _preflight_recovery_targets(db, render, card, plans):
             or not scope_matches(render, stored_scope(card)) or not card["message_id"]
             or card["thread_state"] != "created" or not card["thread_id"]):
         return None
-    latest = _latest_delivery_id(db, card["card_id"])
+    latest = latest_render(db, card["card_id"])
     unsettled = _preflight_unsettled_parts(db, card["card_id"])
     expected = {(plan["delivery_id"], plan["part_id"]) for plan in plans}
     if (latest["delivery_id"] != render["delivery_id"] or len(expected) != len(plans)
