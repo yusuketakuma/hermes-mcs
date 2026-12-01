@@ -18,7 +18,7 @@ from adapters.sdc import restart_execution as execution
 from adapters.sdc import restart_state as consent
 from adapters.sdc import provision, restart_planning
 from adapters.sdc.storage import Store
-from mcs_standalone import restart_owner, runtime
+from mcs_standalone import restart_coordination, restart_owner, runtime
 
 FIXTURES = Path(__file__).resolve().parents[3] / 'adapters/sdc/contracts/support'
 V = json.loads((FIXTURES / 'restart-wire-vectors.json').read_text())
@@ -136,7 +136,7 @@ def world(tmp_path, monkeypatch):
             return json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
 
         result.verify = verify
-        monkeypatch.setattr(runtime, 'RestartCarrier', lambda: Carrier(result))
+        monkeypatch.setattr(restart_coordination, 'RestartCarrier', lambda: Carrier(result))
         monkeypatch.setattr(runtime.subprocess, 'Popen', lambda *_a, **_k: pytest.fail('real child forbidden'))
         yield result
         if host._restart_reservation is not None and host._restart_execution_owner is None:
