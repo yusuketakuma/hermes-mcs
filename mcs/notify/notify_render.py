@@ -418,7 +418,7 @@ def structured_block(db, mid, plain=False, request_first=False, grouped=False) -
     must never sink the card."""
     try:
         lines = structured_view.structured_lines(db, mid, drug_candidates=False,
-                                                 plain=plain, request_first=request_first)
+                                                 plain=plain, request_first=request_first, grouped=grouped)
     except Exception:
         return None
     if not lines:

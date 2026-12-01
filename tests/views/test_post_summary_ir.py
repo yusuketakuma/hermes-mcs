@@ -2,6 +2,7 @@
 import json
 
 import ledger
+import notify_render
 import post_summary
 import structured_view
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -145,6 +146,42 @@ def test_grouped_structured_summary_preserves_free_text_above_detail_rows(tmp_pa
                            meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
         assert structured_view.structured_lines(store.db, 1, grouped=True) == [
             '自由文概要', '要点: 自由文要点', 'バイタル・測定: 体温 37.1℃']
+    finally:
+        store.close()
+
+
+def test_grouped_summary_keeps_free_text_in_the_fixed_request_medication_slot(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','看護師へ連絡。アムロジピンを中止。体温は37.1℃。')")
+        content = {
+            'summary': '自由文概要', 'points': ['自由文要点'],
+            'requests': [{'to': '看護師', 'action': '連絡', 'evidence': '看護師へ連絡'}],
+            'meds': [{'name': 'アムロジピン', 'action': 'stop', 'evidence': 'アムロジピンを中止'}],
+            'vitals': {'bt': 37.1},
+        }
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        lines = structured_view.structured_lines(store.db, 1, plain=True, request_first=True, grouped=True)
+        assert lines.index('依頼・指示: 看護師へ連絡') < lines.index('自由文概要')
+        assert lines.index('薬剤: アムロジピン[中止]') < lines.index('自由文概要')
+        assert lines.index('自由文概要') + 1 == lines.index('要点: 自由文要点')
+    finally:
+        store.close()
+
+
+def test_notification_summary_block_passes_grouped_ir_through(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','体温は37.1℃')")
+        store.artifact_add('extract_llm', json.dumps({'vitals': {'bt': 37.1}}), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        block = notify_render.structured_block(store.db, 1, plain=True, request_first=True, grouped=True)
+        assert block['text'] == '📋 要約\n・バイタル・測定: 体温 37.1℃'
     finally:
         store.close()
 
