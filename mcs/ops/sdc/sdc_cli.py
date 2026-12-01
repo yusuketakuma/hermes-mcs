@@ -25,7 +25,7 @@ import service_management
 from cli_args import JapaneseArgumentParser
 from safe_io import atomic_write
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from adapters.sdc.connector import Connector  # noqa: E402

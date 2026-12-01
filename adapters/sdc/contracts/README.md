@@ -54,7 +54,7 @@ HTTP応答の `request_id` は要求の追跡値で、承認や実行証拠で�
 
 診断イベントは固定enumと件数・10分単位の時刻だけです。新規送信には独立した現地同意と中央同意を必要とし、患者情報・秘密・path・URL・例外文・生ログを収集しません。新規データの鮮度検証と、保存済み同ID・同bytesの履歴照合は別です。中央の `unknown` は未送信の証明ではなく、内容の期限切れも再実行の許可にはなりません。
 
-契約validatorだけでは、送信や適用の許可を作りません。monitor・support・restartのprofile取り込みは `../provision.py` と `mcs/ops/sdc_provision_cli.py` の開発候補に接続しています。診断の独立同意・私有spool・既存R1 tickでの条件付き送信も開発候補にあります。手順は[状態監視ガイド](../../../docs/guides/SDC_SELF_MONITORING.md)を正本とします。1.1.0の新規導入ではCSDCは無効で、接続して提供しません。実actor/channel/pin配布・外部の復元基線・実observer sink・実D1/Macの受入がない状態を、顧客有効化済みとは扱いません。R1・既存R4の経路、署名用途、中央grant CAS以後最大30秒のin-flight契約は変更しません。
+契約validatorだけでは、送信や適用の許可を作りません。monitor・support・restartのprofile取り込みは `../provision.py` と `mcs/ops/sdc/sdc_provision_cli.py` の開発候補に接続しています。診断の独立同意・私有spool・既存R1 tickでの条件付き送信も開発候補にあります。手順は[状態監視ガイド](../../../docs/guides/SDC_SELF_MONITORING.md)を正本とします。1.1.0の新規導入ではCSDCは無効で、接続して提供しません。実actor/channel/pin配布・外部の復元基線・実observer sink・実D1/Macの受入がない状態を、顧客有効化済みとは扱いません。R1・既存R4の経路、署名用途、中央grant CAS以後最大30秒のin-flight契約は変更しません。
 
 `sources.json` の該当する `status` と `product_runtime_connected` は、中央契約の受領と提供済み製品の接続状態を記録します。`development_candidate` は現在の開発候補を示し、中央・実機の受入や有効化を意味しません。
 

@@ -11,7 +11,7 @@ import mcs_util
 from cli_args import JapaneseArgumentParser
 import sdc_support_signatures
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from adapters.sdc import provision, restart_client, support_client  # noqa: E402
