@@ -1077,6 +1077,10 @@ def build_health(db, result: dict, status: str,
     `deadline` (monotonic, e.g. the watchdog's hard deadline) bounds every
     observation together with the shared pool — past it each section must
     report honest unknown, never keep reading while the process is killed."""
+    # load what the sections need before the shared window starts, so a first
+    # import never spends the SQL budget
+    import extract_llm  # noqa: F401
+    import notify_scope  # noqa: F401
     now = time.time()
     # Every SQL read this build owns shares one window; a slow table spends
     # the pool and later sections report honest 'unknown' instead of
