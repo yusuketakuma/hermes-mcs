@@ -9,7 +9,7 @@ import notify_parts
 from adapters.common import journal, worker
 from adapters.common import spec as spec_module
 from adapters.slack import cards as slack_cards
-from adapters.slack import delivery
+from adapters.slack import wire
 from notify_testkit import NOW, _dispatch, _intent, _latest_render, _seed_thread
 from slack_testkit import ROOT_TS, SLACK, _attach, _granted_card, _mkworld
 from slack_testkit import isolated_slack_ledger as led
@@ -102,17 +102,17 @@ def test_sdk_clone_checks_each_request_without_mutating_original():
         async def api_call(self, method):
             return method
     original = Client()
-    clone = delivery.single_attempt(original)
+    clone = wire.single_attempt(original)
     async def denied():
         return False
     async def run():
-        token = delivery.RETRY_ALLOWED.set(denied)
+        token = wire.RETRY_ALLOWED.set(denied)
         try:
             with pytest.raises(worker.SendNotAdmitted):
                 await clone.api_call("files.completeUploadExternal")
             assert await original.api_call("unchanged") == "unchanged"
         finally:
-            delivery.RETRY_ALLOWED.reset(token)
+            wire.RETRY_ALLOWED.reset(token)
     asyncio.run(run())
     assert original.retry_handlers == ["original"] and clone.retry_handlers == []
 
@@ -130,12 +130,12 @@ def test_sdk_upload_stops_between_requests_when_authority_changes():
     async def allowed():
         return not calls
     async def run():
-        token = delivery.RETRY_ALLOWED.set(allowed)
+        token = wire.RETRY_ALLOWED.set(allowed)
         try:
             with pytest.raises(worker.SendNotAdmitted):
-                await delivery.single_attempt(Client()).files_upload_v2()
+                await wire.single_attempt(Client()).files_upload_v2()
         finally:
-            delivery.RETRY_ALLOWED.reset(token)
+            wire.RETRY_ALLOWED.reset(token)
     asyncio.run(run())
     assert calls == ["files.getUploadURLExternal"]
 

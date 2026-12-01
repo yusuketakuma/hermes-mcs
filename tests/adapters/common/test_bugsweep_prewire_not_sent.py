@@ -12,7 +12,7 @@ import pytest
 import notify_cards
 from adapters.common import journal, worker
 from adapters.discord import standalone as discord_standalone
-from adapters.slack import delivery
+from adapters.slack import wire
 from adapters.slack import standalone as slack_standalone
 from discord_testkit import _fake_discord
 from notify_testkit import NOW, _dispatch, _intent, _seed_thread
@@ -141,7 +141,7 @@ def test_slack_standalone_settings_change_is_a_pre_wire_refusal():
         slack_standalone._GuardedSession(None, verify_current=changed)._verify()
     # The connector's reconnect classification still reads the original code.
     assert str(caught.value) == "slack_configuration_changed_restart_required"
-    assert delivery._failed(caught.value, "create", None) == {
+    assert wire._failed(caught.value, "create", None) == {
         "result": "not_sent", "error_code": "denied_current_authority"}
 
     def unreadable():

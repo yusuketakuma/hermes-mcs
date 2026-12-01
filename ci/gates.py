@@ -55,6 +55,7 @@ _ASYNC_FILES = {"common/commands.py", "mcs_discord/actions.py", "mcs_discord/del
                 "mcs_discord/tasks.py", "common/worker.py",
                 "common/worker_journal.py", "common/worker_parts.py",
                 "mcs_slack/actions.py", "mcs_slack/delivery.py",
+                "mcs_slack/wire.py", "mcs_slack/delivery_files.py",
                 "mcs_slack/tasks.py", "mcs_slack/provision.py"}
 _ASYNC_MEMBERS = {"sleep", "to_thread", "CancelledError"}
 _SDK_MEMBERS = {
