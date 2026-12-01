@@ -14,6 +14,7 @@
 
 hermes-mcs だけが持つのは、全投稿の台帳・抽出結果・操作の記録（receipt）です。MCS 本体が要約を載せても、
 「今日の流入は何件で、その全件がどうなったか」を数えて閉じることは、この台帳がなければできません。
+締めは未確認ゼロの証明ではありません。「締めを行ったこと」「取得できた投稿のうち未確認が0件だったこと」「未取得・取得失敗があったこと」は別々に記録し、混ぜて表示しません。
 
 ## 集めた悩み（公開資料）
 
@@ -56,18 +57,18 @@ hermes-mcs だけが持つのは、全投稿の台帳・抽出結果・操作の
 | 領域 | 今の作り（確認先） | 患者が多いと困る点 |
 | --- | --- | --- |
 | 通知先 | 設定の通知先は `notify_target` 1つ（`mcs/core/mcs_config.py`）。カードの配送先は `notify_scope.delivery_scope(cfg)` が返す1組で、`notification_cards`・`notification_renders` の行に profile・application_id・guild_id/team_id・channel_id・transport として保存される。アダプターは自分の1組と一致する行だけを配る（`adapters/common/worker.py` の `_ours`、`adapters/slack/delivery.py` の `_owns`） | 全患者・全投稿が1チャンネルに並ぶ。患者単位・投稿の重さ単位で静かにする手段がない |
-| 担当 | 在宅ケア台帳の `care_team`（`mcs/homecare/core/homecare_team.py`）。職員は Tailscale ログインと結ばれる（`homecare_records.py`） | 通知・シグナル・日次一覧はこの担当を読まない。日次一覧の `mine` は `requests.assignee` の文字列一致だけ |
+| 担当 | 在宅ケア台帳の `care_team`（`mcs/homecare/core/homecare_team.py`）。職員は Tailscale ログインと結ばれる（`homecare_records.py`） | 通知・シグナル・日次一覧はこの担当を読まない。日次一覧は施設名・患者ID・自分が担当の未完了タスク（`mine`）で絞れる（`notify_digest.scope_projects`）が、`mine` は `requests.assignee` と表示名の照合（空白と「氏名（施設）」の違いは吸収、`notify_task_views.assignee_matches`）で、台帳の受け持ちでは絞れない |
 | 職員の識別 | カードの操作者はチャットの利用者（`notification_acknowledgements.actor`）、ローカル画面の操作者は `homecare:<staff_id>`、MCS の投稿者・スタンプは MCS の利用者ID（`self_identity.own_sender_ids`・`message_reaction_actors`） | 3つの識別を結ぶ表がない。誰がどこで確認したかを1人の職員にまとめられない |
-| 確認の記録 | カードの確認 `notification_acknowledgements`（カードと表示内容の版に紐づく、`notify_actions._act_ack`）、カードの担当 `notification_triage`、MCS の既読は `thread_read_marks`・`messages.is_unread`（職員の閲覧記録ではない） | 投稿単位の「事業所として確認した」記録がない。ローカル画面での閲覧も残らない |
-| 依頼の宛先 | 抽出（`extract_llm`）の依頼欄は `to` を持つ。意味解析 v2 の `request_pending` は投影時に宛先を `不明` にし、宛先・依頼者・条件を持つ「依頼追従」の候補は段受領（PENDING）に留まる（`semantic_request_following.py` の `required_promotion_gates`）。Loop 候補の `assignee_text` は昇格前は入らない（`semantic_projection.project_v2_facts`） | 宛先が空なのは不具合ではなく、昇格ゲートを通っていないため。LLM に頼らない宛先の手がかりとして MCS のメンション（`message_metadata` の `mentions`、type は user・station・project）がある |
-| 自事業所宛ての判定 | 宛先文字列に「薬剤師」「薬局」「調剤」を含むか（`signal_detectors.PHARM_TARGET_SQL`）、設定 `signals.request_targets`、`self_organizations`、本人メンション（`views/message_metadata.mentions_self`）が別々にある | 判定が4か所に散り、職種を変えると全部直す必要がある |
-| 患者一覧 | ローカル画面の一覧は最終投稿の新しい順、60件ずつ。返信の確認は1回の表示で12人分（`mcs/views/local_chat_view.py` の `patients`・`LIST_REPLY_BUILDS`）。経路は `mcs/ops/mcs_local_chat.py` の `response` | 対応が必要な患者が上に来るわけではない |
+| 確認の記録 | カードの確認 `notification_acknowledgements`（カードと表示内容の版に紐づく、`notify_actions._act_ack`）、カードの担当 `notification_triage`、MCS の既読は `thread_read_marks`・`messages.is_unread`（職員の閲覧記録ではない） | 投稿単位の確認の判定は緊急の再確認にだけある（`notify_urgent._confirmed`。確認したカードの表示に投稿が含まれ、表示内容の版が今と一致するか）。受信箱・締め・統計が共通で使う読取りがなく、ローカル画面での閲覧も残らない |
+| 依頼の宛先 | 抽出（`extract_llm`）の依頼欄は `to` を持つ。意味解析 v2 の `request_pending` は投影時に宛先を `不明` にし、宛先・依頼者・条件を持つ「依頼追従」の候補は段受領（PENDING）に留まる（`semantic_request_following.py` の `required_promotion_gates`）。通常の Loop 候補は `assignee_text` を持たず、段受領の候補（`request_details=True`）だけが未検証の値として持つ（`semantic_projection.project_v2_facts`） | 宛先が空なのは不具合ではなく、昇格ゲートを通っていないため。LLM に頼らない宛先の手がかりとして MCS のメンション（`message_metadata` の `mentions`、type は user・station・project）がある |
+| 自事業所宛ての判定 | 宛先文字列に「薬剤師」「薬局」「調剤」を含むか（`signal_detectors.PHARM_TARGET_SQL`）、設定 `signals.request_targets`、本人メンション（`views/message_metadata.mentions_self`）が別々にある。`self_organizations`・`self_professions` は宛先ではなく、応答した投稿が自事業所のものかを見分ける設定 | 宛先の判定が3か所に散り、職種を変えると全部直す必要がある |
+| 患者一覧 | ローカル画面の一覧は最終投稿の新しい順、60件ずつ。返信の確認は、1回の取得で新しく計算するのが12人分まで（計算済みの患者は枠を使わず再利用、未計算は「未計算」と表示。`mcs/views/local_chat_view.py` の `patients`・`LIST_REPLY_BUILDS`・`_replies`）。経路は `mcs/ops/mcs_local_chat.py` の `response` | 対応が必要な患者が上に来るわけではない |
 | 日次一覧 | `notify_digest.build` が1関数（約230行）で、緊急・期限・アラート・自分宛て・処方期限・スタンプ・取得状況を組み立てる | 同じ集計を画面で使うと二重実装になる |
-| シグナル | 13種（`mcs_signals.DETECTORS`）。`comm_concentration` は72時間の投稿数が固定値（10件）以上かだけを見る（`signal_policy.py`）。シグナルは `artifacts(kind='signal_v1')` の行 | 患者ごとの平常との差、沈黙を見ない |
-| 運用通知 | 更新系は `_enqueue_notice` の `notice_code`（`update_lifecycle_context.py`）、稼働監視は `health_watch.py`。`SYSTEM_ALERT_KINDS` は `notify_system_target` へ向かう（`notify_sender.target`） | 同じ種類の通知が繰り返し並ぶ |
+| シグナル | 13種（`mcs_signals.DETECTORS`）。`comm_concentration` は72時間の投稿数が10件以上かだけを見る。72時間と10件は既定値で、承認済みの `signal_policy_v1` で 6〜336時間・2〜200件の範囲に変えられる（`signal_policy.THRESHOLDS`）が、全患者に同じ値がかかる。シグナルは `artifacts(kind='signal_v1')` の行 | 患者ごとの平常との差、沈黙を見ない |
+| 運用通知 | 更新系は `_enqueue_notice` の `notice_code`（`update_lifecycle_context.py`）、稼働監視は `health_watch.py`。`SYSTEM_ALERT_KINDS` は `notify_system_target` へ向かい、Slack では患者の通知先と別の送り先が必須（同じなら送らない、`notify_sender.target`）。Discord・LINE WORKS は未設定なら患者と同じ通知先 | 送り先の分離はあるので、足りないのは同じ種類の繰り返しをまとめること |
 | 統計 | `mcs_stats.REGISTRY` に名前・tier・needs・関数を登録し、`mcs_refstats.py capture --stat` で取る。曜日×時間帯（`st_workload`）、患者別件数（`st_patient_activity`）がある | 流入を「締め」の観点で数える統計がない |
 | 施設のグループ | 患者の単位は `patients.project_id`（主キー）。グループ部屋は対象者を `unknown` として扱う（`structured_view.py:163`・`clinical_urgency.py:232`）。台帳の紐づけは1患者:1部屋をアプリ側で強制（`homecare_links.link`） | 施設単位のグループでは、患者コンテキストもシグナルも部屋単位になる |
-| 患者コンテキスト | 1患者1日4回・3時間おき（`patient_context_quota.py`）。順番は最終投稿順と公平な一巡の交互（`patient_context_schedule.plan`） | 訪問予定を見ない |
+| 患者コンテキスト | 1患者1日4回・3時間おき（`patient_context_quota.py`）。3時間の間隔は追いつき生成（catch-up）のときだけ外れる。順番は活動順3回につき公平な一巡1回（`patient_context_schedule.plan`） | 訪問予定を見ない |
 
 ## 発想の中心と機能の一覧
 
@@ -176,12 +177,12 @@ work item の表には書き込まず、画面の入口だけを #446・#450 の
 
 通知を止める・分ける機能（第3段）は、締めの記録（第2段）で見落としがないことを確かめられるようになってから入れます。
 第3段は通知の配送・復旧・カード更新のすべてに触れるので、Hermes gateway と LINE WORKS アダプターの再起動が必要です。
-段ごとに実装グループ（`group/<名前>`）を1つ作り、main へは1本の PR で入れます。実行時の挙動が変わる作業は `changes/<識別子>.json` を同じ作業で作ります。
+段ごとに実装グループ（`group/<名前>`）を作ります。グループの PR は `docs/development/GITHUB_WORKFLOW.md`「実装グループ」の上限（開いてから1週間、おおむね2,000行・10作業）に達したら途中でも main に入れ、同じ段の残りは次のグループに分けます。未完成の機能は既定を無効にして入れます。実行時の挙動が変わる作業は `changes/<識別子>.json` を同じ作業で作ります。
 
 ### 効果の測り方
 
 第0段の統計で、段を入れる前後に同じ数字を取ります。未確認のまま24時間を超えた対応待ちの数、投稿から最初の確認までの時間の中央値、
-通知先（チャンネル）ごとの1日の通知数、締めが未確認ゼロで終わった日の割合の4つです。
+通知先（チャンネル）ごとの1日の通知数、締めが未確認ゼロで終わった日の割合の4つです。未確認ゼロの日は、未取得・取得失敗がなかった日とあった日を分けて数えます。
 職員1人あたりの通知数は、職員と受信者の記録を結ぶ表（MP-20）が揃う第3段以降に測り始め、それより前は比較値を求めません。
 
 ### 訪問看護・クリニックへ広げるとき
