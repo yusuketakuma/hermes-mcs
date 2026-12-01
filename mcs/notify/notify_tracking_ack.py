@@ -10,6 +10,9 @@ from mcs_util import strict_json, valid_hash, valid_text
 from stats_math import finite_number
 
 COMMAND = "ops.card_part_tracking_ack"
+AUTO_COMMAND = "ops.card_part_tracking_auto_ack"
+AUTO_ACTOR = "system:auto-recovery"
+AUTO_REASON = "machine-verified delivered successor"
 MAX_TARGETS = 20
 MAX_RECEIPTS = 4096
 _TARGET_KEYS = {"delivery_id", "part_id", "successor_id", "proof"}
@@ -73,6 +76,23 @@ def validate(req):
         return "human_confirmation_required"
     if not valid_text(req.get("actor"), 120) or not valid_text(req.get("reason"), 2000):
         return "tracking_ack_confirmation_invalid"
+    return _validate_targets(req)
+
+
+def validate_auto(req):
+    """Validate the internal machine-only closure envelope; it is not an operator command."""
+    if (type(req) is not dict or set(req) != {
+            "version", "cmd", "command_id", "actor", "reason", "human_confirmed", "targets"}
+            or type(req.get("version")) is not int or req["version"] != 1
+            or req.get("cmd") != AUTO_COMMAND or not valid_uuid(req.get("command_id"))):
+        return "tracking_ack_request_invalid"
+    if (req.get("human_confirmed") is not False or req.get("actor") != AUTO_ACTOR
+            or req.get("reason") != AUTO_REASON):
+        return "tracking_ack_auto_confirmation_invalid"
+    return _validate_targets(req)
+
+
+def _validate_targets(req):
     targets = req.get("targets")
     if (type(targets) is not list or not 1 <= len(targets) <= MAX_TARGETS
             or not all(_valid_target(item) for item in targets)
@@ -175,14 +195,15 @@ def _receipt_valid(receipt, digest, *, applied_only=True):
     keys = {"kind", "version", "command_id", "payload_hash", "outcome", "actor", "reason",
             "human_confirmed", "targets", "processed_at", "delivery_outcome", "residual", "followup"}
     if (type(receipt) is not dict or set(receipt) - (keys | {"error"}) or not keys <= set(receipt)
-            or receipt["kind"] != COMMAND or receipt["payload_hash"] != digest
+            or receipt["kind"] not in (COMMAND, AUTO_COMMAND) or receipt["payload_hash"] != digest
             or receipt["outcome"] not in (("applied",) if applied_only else ("applied", "rejected"))
             or not finite_number(receipt["processed_at"]) or receipt["followup"] != "none"):
         return False
     req = {key: receipt[key] for key in ("version", "command_id", "actor", "reason", "human_confirmed", "targets")}
-    req["cmd"] = COMMAND
+    req["cmd"] = receipt["kind"]
     if receipt["outcome"] == "applied":
-        return (validate(req) is None and payload_hash(req) == digest
+        valid = validate(req) if receipt["kind"] == COMMAND else validate_auto(req)
+        return (valid is None and payload_hash(req) == digest
                 and receipt["delivery_outcome"] == "not_sent" and receipt["residual"] == "unrecovered")
     return not applied_only
 
@@ -191,8 +212,8 @@ def receipt_targets(db):
     """Index bounded operator receipts once per borrowed health snapshot."""
     rows = db.execute("SELECT command_id,payload_hash,receipt_json FROM command_receipts "
                       "WHERE outcome='applied' AND CASE WHEN length(receipt_json)<=16384 "
-                      "AND json_valid(receipt_json) THEN json_extract(receipt_json,'$.kind') END=? "
-                      "ORDER BY processed_at DESC LIMIT ?", (COMMAND, MAX_RECEIPTS + 1)).fetchall()
+                      "AND json_valid(receipt_json) THEN json_extract(receipt_json,'$.kind') END IN (?,?) "
+                      "ORDER BY processed_at DESC LIMIT ?", (COMMAND, AUTO_COMMAND, MAX_RECEIPTS + 1)).fetchall()
     if len(rows) > MAX_RECEIPTS:
         raise ValueError("tracking_ack_observation_incomplete")
     index = {}
@@ -235,7 +256,7 @@ def apply(ledger, req, cfg=None, now=None):
             if not _receipt_valid(prior, digest, applied_only=False):
                 raise ValueError("tracking_ack_receipt_unverified")
             return prior
-        error = validate(req)
+        error = validate(req) if req.get("cmd") == COMMAND else validate_auto(req)
         if error is None and notify_spool.restore_pending(notify_spool.data_root(ledger)) is not None:
             error = "tracking_ack_restore_held"
         if error is None:
@@ -246,7 +267,7 @@ def apply(ledger, req, cfg=None, now=None):
                 if current != item:
                     error = "tracking_ack_stale_plan"
                     break
-        receipt = {"kind": COMMAND, "version": 1, "command_id": req["command_id"],
+        receipt = {"kind": req.get("cmd"), "version": 1, "command_id": req["command_id"],
                    "payload_hash": digest, "outcome": "rejected" if error else "applied",
                    "actor": req.get("actor"), "reason": req.get("reason"),
                    "human_confirmed": req.get("human_confirmed"), "targets": req.get("targets", []),
