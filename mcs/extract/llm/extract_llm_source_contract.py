@@ -209,6 +209,14 @@ _LOADED_SOURCE_PATHS.update({
     "extract_llm_selection": str(Path(__file__).with_name("extract_llm_selection.py")),
     "extract_llm_source_contract": str(Path(__file__).with_name("extract_llm_source_contract.py")),
     "extract_llm_store": str(Path(__file__).with_name("extract_llm_store.py")),
+    "extract_validation_vocab": str(Path(__file__).with_name("extract_validation_vocab.py")),
+    "extract_med_grounding": str(Path(__file__).with_name("extract_med_grounding.py")),
+    "extract_request_grounding": str(Path(__file__).with_name("extract_request_grounding.py")),
+    "extract_evidence_checks": str(Path(__file__).with_name("extract_evidence_checks.py")),
+    "extract_field_validator": str(Path(__file__).with_name("extract_field_validator.py")),
+    "extract_rx_actions": str(Path(__file__).with_name("extract_rx_actions.py")),
+    "extract_request_cues": str(Path(__file__).with_name("extract_request_cues.py")),
+    "extract_llm_pass_guards": str(Path(__file__).with_name("extract_llm_pass_guards.py")),
 })
 
 _LOADED_SOURCE_PATHS.update({
@@ -247,7 +255,8 @@ _HOLD_SOURCES = frozenset({
     "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions",
     "patient_state_context", "patient_context", "clinical_values", "clinical_urgency",
     "clinical_scope", "clinical_events", "clinical_allergies", "clinical_chunking", "intervention_schedule",
-    "semantic_quantities", "semantic_facts"})
+    "semantic_quantities", "semantic_facts",
+    "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"})
 
 
 _WRITER_STATE = writer_lock.updater_state()

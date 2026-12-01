@@ -58,6 +58,14 @@ _MODULES += (
     'patient_context_quality_controller',
     'patient_context_quality_identity',
     'rollup_builder',
+    'extract_validation_vocab',
+    'extract_med_grounding',
+    'extract_request_grounding',
+    'extract_evidence_checks',
+    'extract_field_validator',
+    'extract_rx_actions',
+    'extract_request_cues',
+    'extract_llm_pass_guards',
 )
 
 # Runtime paths and callable registries are bound by loaded source, not runtime values.

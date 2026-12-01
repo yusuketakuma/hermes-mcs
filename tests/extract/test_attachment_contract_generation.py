@@ -26,7 +26,7 @@ UNBOUND = frozenset({
     'extract_llm', 'extract_llm_admission', 'extract_llm_call_context', 'extract_llm_carry',
     'extract_llm_context', 'extract_llm_errors', 'extract_llm_prepare', 'extract_llm_progress',
     'extract_llm_proofs', 'extract_llm_provider', 'extract_llm_qc', 'extract_llm_resident',
-    'extract_llm_runner', 'extract_llm_selection', 'extract_llm_source_contract', 'extract_llm_store',
+    'extract_llm_runner', 'extract_llm_pass_guards', 'extract_llm_selection', 'extract_llm_source_contract', 'extract_llm_store',
     'extraction_provenance', 'extraction_refresh', 'drug_map',
     # OCR text and its identity (the page text is bound by its own source binding), paid-response
     # bookkeeping, resumable leaves and the readers of stored page results
@@ -86,6 +86,13 @@ REVIEWED = {
     'patient_state_context': '36f3dc62d290bcc91ae767a56188403a6900ee4e15afb208fec253d495d9cf8a',
     'semantic_facts': '1c7fde30f2c2f4e5025e600fa815e45d50cf98778ccdda7d2869823e51024d07',
     'semantic_quantities': 'bb67a814f3eafd36801c5756ab03b58d5726a417468c72af4280d4086cfb324e',
+    'extract_validation_vocab': '66bc8cf53fa3520559f524a0fdba1afb18df5a3d094cdb2b6d2238e007597c0d',
+    'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
+    'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
+    'extract_evidence_checks': '8272fb52a29dfa2ca25808e117c8e7025f6c94e0aa8d731d8a0a419be8ae5155',
+    'extract_field_validator': '1fc8021fc2208e95fa5a34f01bfed3130075903085a721825726f50a0570bd6d',
+    'extract_rx_actions': '6509b6ab61e6118bd451a0c30ccf3b4acd27637ac53173a9e14c69e6fcff520d',
+    'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
 }
 
 # Definitions that shape the stored result but live in unbound sources, because the rest of their
