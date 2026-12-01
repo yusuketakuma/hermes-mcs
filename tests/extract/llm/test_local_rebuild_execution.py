@@ -13,6 +13,7 @@ import extract_llm_engine
 import extract_llm_pass_guards
 import extract_llm_local_rebuild as local_rebuild
 import mcs_queries
+import extraction_predicates
 import mcs_requests
 from test_anthropic_runtime import old, real_record_result, real_usage_reserver, routed
 from test_cloud_response_recovery import legacy_cloud_routes
@@ -73,7 +74,7 @@ def _usage(ledger):
 def _current(ledger):
     return ledger.db.execute(
         "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id WHERE a.kind=? "
-        + mcs_queries.current_extract_pred() + " AND json_extract(a.meta,'$.extract_version')=?",
+        + extraction_predicates.current_extract_pred() + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
 
 

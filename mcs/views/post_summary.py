@@ -9,7 +9,8 @@ import clinical_values
 from clinical_display import item_scope, medication_display_name, scoped_vitals
 from clinical_scope import source_axes, source_polarity
 from patient_context import DETAIL_LABELS
-from mcs_queries import current_message_extract, current_message_facts, med_is_patient_current
+from mcs_queries import current_message_extract, current_message_facts
+from medication_queries import med_is_patient_current
 from mcs_util import locate_quote_span
 from structured_view import (
     RX_LABEL as _RX_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL, _ROUTE_JP as _ROUTE_LABEL,

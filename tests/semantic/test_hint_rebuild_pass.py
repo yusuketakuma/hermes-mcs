@@ -231,7 +231,7 @@ def _published_twin(db, mid):
 
 
 def _current_ids(db, mid):
-    from mcs_queries import current_projection_id, current_v4_id
+    from extraction_predicates import current_projection_id, current_v4_id
     return tuple(db.db.execute(
         f"SELECT {current_projection_id('m')},{current_v4_id('m')} "
         "FROM messages m WHERE project_id=1 AND message_id=?", (mid,)).fetchone())

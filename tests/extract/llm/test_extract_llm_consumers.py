@@ -267,10 +267,10 @@ def test_med_period_requires_med_context():
 def test_unverified_med_is_not_patient_current():
     """F08: an item missing its status/subject basis is a candidate —
     never adopted as the patient's confirmed current med."""
-    import mcs_queries
-    assert not mcs_queries.med_is_patient_current(
+    import medication_queries
+    assert not medication_queries.med_is_patient_current(
         {"name": "薬A", "unverified": True})
-    assert mcs_queries.med_is_patient_current(
+    assert medication_queries.med_is_patient_current(
         {"name": "薬A", "status": "current", "subject": "patient"})
 
 

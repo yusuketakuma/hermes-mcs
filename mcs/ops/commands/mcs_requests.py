@@ -502,7 +502,8 @@ def candidates(db, message):
         return []
     # Select the same artifact as stats/signals, including when a newer
     # malformed or expired projection follows a usable one.
-    from mcs_queries import EXTRACTION_KINDS_SQL, current_projection_id, current_v4_id
+    from mcs_queries import EXTRACTION_KINDS_SQL
+    from extraction_predicates import current_projection_id, current_v4_id
     current = db.execute(f"""
       SELECT {current_projection_id('m')}, {current_v4_id('m')}
       FROM messages m

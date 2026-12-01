@@ -10,7 +10,7 @@ import notify_card_identity
 import notify_task_views
 import notify_patient_summary
 from mcs_contract import project_url
-from mcs_queries import karte_summary_bound
+from karte_summary_queries import karte_summary_bound
 from message_metadata import FLAG_LABELS, flag_lines
 from notify_testkit import _msg, _patient, led as led  # noqa: F401
 

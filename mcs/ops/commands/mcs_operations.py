@@ -378,7 +378,7 @@ def _apply_extract_feedback_tx(db, req: dict, now: float, cfg=None) \
     if 'source_key' in req:
         from attachment_feedback import apply_tx
         return apply_tx(db, req, now, cfg=cfg)
-    from mcs_queries import EXTRACT_FEEDBACK_KIND, current_extract_pred
+    from extraction_predicates import EXTRACT_FEEDBACK_KIND, current_extract_pred
     row = db.execute(
         f"""SELECT a.artifact_id, m.content_hash FROM artifacts a
             JOIN messages m ON m.message_id=a.message_id

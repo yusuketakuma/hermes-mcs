@@ -8,8 +8,8 @@ import sqlite3
 
 import clinical_scope
 from clinical_values import patient_item_scope
-from mcs_queries import (CHANGE_ACTIONS, FACT_KINDS_SQL, current_fact_pred, json_or_null,
-                         med_capability_evidence, med_is_patient_current)
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
+from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 
 def _member_sql(col):
     """instr() test for one ? value being an element of a ", "-joined

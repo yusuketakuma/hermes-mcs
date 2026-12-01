@@ -13,7 +13,7 @@ import mcs_util
 import upgrade_scope
 from extract_testkit import _hash, _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import EXTRACT_FEEDBACK_KIND, V4_PROJECTION_KIND
+from extraction_predicates import EXTRACT_FEEDBACK_KIND, V4_PROJECTION_KIND
 from semantic_projection import PROJECTION_VERSION
 
 BASE = {"mcs_login_id": "synthetic", "notify_target": "slack:#synthetic", "mcs_account_user_id": 77}

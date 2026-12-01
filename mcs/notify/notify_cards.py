@@ -111,7 +111,7 @@ import notify_history
 import json
 import time
 
-from mcs_queries import HOLD_PROGRESS_SET
+from extraction_predicates import HOLD_PROGRESS_SET
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict, valid_hash
 from notify_render import card_content as card_content, content_fingerprint as content_fingerprint, live_notification_rows

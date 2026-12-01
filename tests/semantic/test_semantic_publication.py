@@ -26,7 +26,7 @@ import cloud_inference
 import semantic_publication as v4
 import semantic_conversion as cohort
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from mcs_queries import current_fact_pred
+from extraction_predicates import current_fact_pred
 from semantic_policy import KIND_FACT_REPAIR
 from semantic_projection import PROJECTION_VERSION
 import semantic_projection_provenance
@@ -474,7 +474,7 @@ def test_v4_outranks_legacy_and_projection(tmp_path):
         assert json.loads(picked[0]["content"])["canonical_facts"][0][
             "fact_id"] == "from-semantic_facts_v4"
         # bare qc_source_id with version=4 can never reach this kind
-        from mcs_queries import qc_source_id
+        from extraction_predicates import qc_source_id
         legacy = db.db.execute(
             f"SELECT {qc_source_id('m', version=4)} FROM messages m "
             "WHERE m.message_id=1").fetchone()[0]

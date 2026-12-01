@@ -1,7 +1,8 @@
 """MCS snapshot 閲覧の status・operations ビュー（取得状態・ジョブ・添付状態の集計）。"""
 import json
 
-from mcs_queries import incomplete_reply_roots, karte_summary_bound
+from mcs_queries import incomplete_reply_roots
+from karte_summary_queries import karte_summary_bound
 from mcs_util import loads_dict, payload_hash
 
 REASONS = frozenset({

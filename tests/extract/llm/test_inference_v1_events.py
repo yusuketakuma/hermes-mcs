@@ -288,7 +288,7 @@ def test_canonical_event_without_coordinates_does_not_invent_a_source_span():
 def test_medication_currentness_requires_source_use_not_reported_workflow(quote, workflow, action, event_time, expected):
     from semantic_projection import project_v2_doc_legacy
     from semantic_testkit import v2_doc, v2_fact
-    from mcs_queries import med_is_patient_current
+    from medication_queries import med_is_patient_current
     evidence = {'evidence_id': 'med-evidence', 'message_id': 'm1', 'revision': 'r1',
                 'start': 0, 'end': len(quote), 'quote': quote, 'atom_id': 'a1'}
     fact = v2_fact('med', statement='アムロジピン継続', workflow_status=workflow,
@@ -311,7 +311,7 @@ def test_medication_currentness_requires_source_use_not_reported_workflow(quote,
 def test_prior_start_does_not_borrow_an_unproven_present_continuation(quote):
     from semantic_projection import project_v2_doc_legacy
     from semantic_testkit import v2_doc, v2_fact
-    from mcs_queries import med_is_patient_current
+    from medication_queries import med_is_patient_current
 
     evidence = {'evidence_id': 'med-evidence', 'message_id': 'm1', 'revision': 'r1',
                 'start': 0, 'end': len(quote), 'quote': quote, 'atom_id': 'a1'}
@@ -331,7 +331,7 @@ def test_prior_start_does_not_borrow_an_unproven_present_continuation(quote):
 def test_quote_period_conflicting_with_valid_time_remains_unverified(kind, quote, valid_time):
     from semantic_projection import project_v2_doc_legacy
     from semantic_testkit import v2_doc, v2_fact
-    from mcs_queries import med_is_patient_current
+    from medication_queries import med_is_patient_current
     evidence = {'evidence_id': 'time-evidence', 'message_id': 'm1', 'revision': 'r1',
                 'start': 0, 'end': len(quote), 'quote': quote, 'atom_id': 'a1'}
     fact = v2_fact('conflict', kind=kind, statement=quote, workflow_status='done',

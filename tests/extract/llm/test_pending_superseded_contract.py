@@ -20,7 +20,7 @@ import extract_llm_pass_guards
 import extract_llm_provider
 import extract_llm_runner
 import extraction_context as frames
-import mcs_queries
+import extraction_predicates
 from anthropic_runtime_testkit import _use_real_cloud_accounting
 from inference_dependency_loss import source_binding
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -290,7 +290,7 @@ def test_owned_paid_history_still_migrates_to_local_final(routed, monkeypatch):
         assert after[artifact_id] == snapshot
     current = ledger.db.execute(
         "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     assert len(current) == 1
@@ -317,7 +317,7 @@ def test_same_fingerprint_history_holds_the_migration(routed, monkeypatch):
     assert second["done"] == 0 and len(prompts) == 1   # guard fired before dispatch
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
 
@@ -353,7 +353,7 @@ def test_retired_cohort_runs_local_and_is_adopted(routed, monkeypatch):
     # independent reader: exactly one current extract artifact, adopted content
     current = ledger.db.execute(
         "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     assert len(current) == 1
@@ -395,7 +395,7 @@ def test_adoption_boundary_reverifies_and_rejects_a_late_hold(
     assert report["done"] == 0 and len(prompts) == 1 and len(guard_calls) == 3
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     after = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context"))
@@ -460,7 +460,7 @@ def test_failed_local_attempt_preserves_every_old_row(routed, monkeypatch):
         assert after[artifact_id] == snapshot
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
 
@@ -486,7 +486,7 @@ def test_parallel_superseded_jobs_complete_through_owner_guard(
     assert calls == [] and reserved == [] and results == []
     current = ledger.db.execute(
         "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
     assert len(current) == 2

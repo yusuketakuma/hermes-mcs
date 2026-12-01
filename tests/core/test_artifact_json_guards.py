@@ -122,7 +122,7 @@ def test_rx_period_expiry_ignores_malformed_content(tmp_path, planner):
 
 @pytest.mark.parametrize("planner", PLANNERS)
 def test_rx_period_current_generation_excludes_legacy_and_invalid_meta(planner):
-    from mcs_queries import med_period_artifacts
+    from medication_queries import med_period_artifacts
     from views_testkit import SCHEMA, _msg
 
     conn = sqlite3.connect(":memory:")

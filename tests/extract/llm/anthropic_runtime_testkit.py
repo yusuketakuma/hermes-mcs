@@ -22,7 +22,7 @@ import extract_llm as worker
 import cloud_inference
 import inference_dependency_loss as dependency_loss
 import inference_version as inference
-import mcs_queries
+import extraction_predicates
 from extract_testkit import _hash, _ledger, _message
 
 
@@ -111,7 +111,7 @@ def old(led, mid=1, pid=1):
 
 def _current_artifacts(led):
     return led.db.execute("SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
-        "WHERE a.kind=? " + mcs_queries.current_extract_pred()
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=? ORDER BY a.artifact_id",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
 

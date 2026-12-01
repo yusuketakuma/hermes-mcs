@@ -353,7 +353,7 @@ def test_two_losses_in_same_thread_are_captured_before_projection_dedup(store):
     ('2026-09-20T09:00:00', False), ('not-a-time', False),
 ])
 def test_karte_time_anchor_requires_original_aware_timestamp(store, updated, known):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     with store.db:
         store.db.execute('UPDATE patients SET karte_id=17 WHERE project_id=1')
     store.karte_summary_store(1, 17, {'comment': '完全合成の原記録です。', 'updated_at': updated})
@@ -365,7 +365,7 @@ def test_karte_time_anchor_requires_original_aware_timestamp(store, updated, kno
 
 
 def test_karte_current_stop_to_empty_has_own_durable_source_identity(store):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     save(store, 1, '本人は本日、合成薬Aを服用しています。')
     _, original = publish(store, 1)
     with store.db:
@@ -435,7 +435,7 @@ def test_same_html_changed_parser_text_is_a_real_bound_source_change(store, monk
 
 
 def test_retained_karte_unanalysed_gap_can_be_resolved_only_by_exact_audited_source(store):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     with store.db:
         store.db.execute('UPDATE patients SET karte_id=17 WHERE project_id=1')
     store.karte_summary_store(1, 17, {'comment': '完全合成の原記録です。', 'updated_at': '2026-09-20T09:00:00+09:00'})
@@ -1040,7 +1040,7 @@ def test_new_original_rows_rejects_duplicate_metadata_without_legacy_fallback(st
 @pytest.mark.parametrize('kind', ['chat_revision2', 'chat_aba', 'karte'])
 def test_current_raw_binding_supports_adopted_context_but_stale_binding_is_a_gap(store, kind):
     if kind == 'karte':
-        from mcs_queries import karte_source_record
+        from karte_summary_queries import karte_source_record
         with store.db:
             store.db.execute('UPDATE patients SET karte_id=17 WHERE project_id=1')
         store.karte_summary_store(1, 17, {'comment': '本人は本日、合成薬Aを中止しました。',
@@ -1295,7 +1295,7 @@ def test_cloud_candidate_capture_requires_genuine_source_qa_evidence(store, kind
 
 
 def test_unverified_karte_snapshot_cannot_clear_retained_audit_gap(store):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
     store.karte_summary_store(1, 17, {'comment':'完全合成の住環境記録です。',
                                      'updated_at':'2026-09-20T09:00:00+09:00'})
     raw = store.db.execute("SELECT * FROM artifacts WHERE kind='karte_summary' ORDER BY artifact_id DESC LIMIT 1").fetchone()

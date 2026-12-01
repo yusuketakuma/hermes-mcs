@@ -18,7 +18,7 @@ from contextlib import suppress
 
 import mcs_util
 from mcs_util import load_config, strict_json
-from mcs_queries import current_qc_pred, qc_source_id
+from extraction_predicates import current_qc_pred, qc_source_id
 import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_jev_window

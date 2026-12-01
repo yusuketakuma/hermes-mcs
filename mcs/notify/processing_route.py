@@ -6,7 +6,7 @@ import sqlite3
 
 import mcs_util
 import provider_registry
-from mcs_queries import FACT_KINDS_SQL, current_fact_pred
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
 from mcs_util import payload_hash, strict_json
 
 PROVIDERS = (*provider_registry.CLOUD_PROVIDERS, "jev", "local")

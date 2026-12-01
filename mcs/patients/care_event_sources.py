@@ -5,7 +5,7 @@ import care_event_timeline
 import extract_llm
 import inference_dependency_loss
 import initial_import_state
-from mcs_queries import FACT_KINDS_SQL, current_fact_pred
+from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
 from mcs_util import html_to_text, loads_dict, valid_hash
 
 _BODY_LIMIT = 20000

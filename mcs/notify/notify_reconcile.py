@@ -51,7 +51,7 @@ import notify_cards as cards
 import notify_scope
 import notify_spool
 from notify_scope import card_row
-from mcs_queries import HOLD_PROGRESS_SET
+from extraction_predicates import HOLD_PROGRESS_SET
 from mcs_util import loads_dict
 from safe_io import fsync_dir, read_regular_nofollow
 import notify_transport

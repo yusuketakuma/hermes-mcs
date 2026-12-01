@@ -34,7 +34,7 @@ import mcs_queries
 from extract_llm_context import _context_contract
 from extract_llm_qc import _current, pending_pred
 from extract_llm_source_contract import KIND, UPGRADE_KIND, _INFERENCE_VERSION
-from mcs_queries import json_or_null
+from extraction_predicates import json_or_null
 from mcs_util import payload_hash, strict_json, valid_hash, valid_text
 
 # Proposed initial bundle size. Raise it only with dry-run evidence that a bundle of

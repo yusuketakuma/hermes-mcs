@@ -115,7 +115,7 @@ def test_unpublished_context_refresh_adds_nothing(ctx):
 
 
 def _historical_karte(ctx, *, updated="2026-09-01T09:00:00+09:00", pid=1):
-    from mcs_queries import karte_source_record
+    from karte_summary_queries import karte_source_record
 
     ctx.db.ensure_patient(pid)
     ctx.db.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=?", (pid,))

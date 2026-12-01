@@ -119,7 +119,7 @@ def _target(kind, version):
 def prior_generation_sql(kind: str, alias: str = "m", *, version: int | None = None) -> str:
     """SQL boolean: message ``alias`` has a result of another generation for its
     current body and no current result of the running (or ``version``) generation."""
-    from mcs_queries import current_extract_pred, json_or_null, source_extract_pred
+    from extraction_predicates import current_extract_pred, json_or_null, source_extract_pred
     artifact_kind, key, error_check, target = _target(kind, version)
     if type(target) is not int or target < 0:
         raise ValueError("upgrade_scope_version_invalid")
@@ -141,7 +141,7 @@ def _admitted_sql(scope: Scope) -> str:
 
 def _human_requested_sql(version) -> str:
     import extract_llm_qc as qc
-    from mcs_queries import EXTRACT_FEEDBACK_KIND
+    from extraction_predicates import EXTRACT_FEEDBACK_KIND
     return (f"({qc._has_kind(EXTRACT_FEEDBACK_KIND, 'h0')}"
             f" AND EXISTS ({qc._human_flagged_sql(val='1', version=version)}))")
 
@@ -204,7 +204,7 @@ class _Rows:
 
 def _llm_counts(db, scope):
     import extract_llm_qc as qc
-    from mcs_queries import ELIGIBLE_MESSAGE, V4_PROJECTION_KIND, current_v4_id
+    from extraction_predicates import ELIGIBLE_MESSAGE, V4_PROJECTION_KIND, current_v4_id
     counts = dict.fromkeys(("runnable", "sealed", "held", "failed", "outside"), 0)
     earlier = f"FROM messages m WHERE {ELIGIBLE_MESSAGE} AND {prior_generation_sql('llm')}"
     # The pending predicate is read in WHERE, as the selection reads it, never nested
@@ -234,7 +234,7 @@ def _llm_counts(db, scope):
 
 
 def _rule_counts(db, scope):
-    from mcs_queries import ELIGIBLE_MESSAGE
+    from extraction_predicates import ELIGIBLE_MESSAGE
     total, outside = db.execute(
         # A NULL project id is never admitted (NULL IN (...) is NULL): count it outside, as selected.
         f"SELECT COUNT(*), COALESCE(SUM(NOT COALESCE(({_admitted_sql(scope)}),0)),0) FROM messages m "
