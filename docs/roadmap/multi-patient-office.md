@@ -68,7 +68,7 @@ hermes-mcs だけが持つのは、全投稿の台帳・抽出結果・操作の
 | 運用通知 | 更新系は `_enqueue_notice` の `notice_code`（`update_lifecycle_context.py`）、稼働監視は `health_watch.py`。`SYSTEM_ALERT_KINDS` は `notify_system_target` へ向かい、Slack では患者の通知先と別の送り先が必須（同じなら送らない、`notify_sender.target`）。Discord・LINE WORKS は未設定なら患者と同じ通知先。LINE WORKS へ送る通知先は接続設定のトークルーム1つに限られ（`mcs_config` の検証）、LINE WORKS の中で運用通知だけを別のルームへは分けられない | 送り先の分離は Slack では済んでいる。LINE WORKS では別のサービスへ送る形でしか分けられない。どの接続先でも足りないのは、同じ種類の繰り返しをまとめること |
 | 統計 | `mcs_stats.REGISTRY` に名前・tier・needs・関数を登録し、`mcs_refstats.py capture --stat` で取る。曜日×時間帯（`st_workload`）、患者別件数（`st_patient_activity`）がある | 流入を「締め」の観点で数える統計がない |
 | 施設のグループ | 患者の単位は `patients.project_id`（主キー）。グループ部屋は対象者を `unknown` として扱う（`structured_view.py:163`・`clinical_urgency.py:232`）。台帳の紐づけは1患者:1部屋をアプリ側で強制（`homecare_links.link`） | 施設単位のグループでは、患者コンテキストもシグナルも部屋単位になる |
-| 患者コンテキスト | 1患者1日4回・3時間おき（`patient_context_quota.py`）。3時間の間隔は、追いつき生成（catch-up）のときと、同じ入力の生成を再開するとき（数え済みの枠を使う）には待たない。順番は4回のうち3回が活動順で、4回目に患者ID順の一巡を1人分だけ進める（`patient_context_schedule.plan`） | 訪問予定を見ない |
+| 患者コンテキスト | 1患者1日4回・3時間おき（`patient_context_quota.py`）。3時間の間隔は、追いつき生成（catch-up）のときと、同じ入力の生成を再開するとき（数え済みの枠を使う）には待たない。候補の患者を選ぶ順番は、走査4回のうち3回がアーカイブしていない患者を先にした活動順で、4回目に患者ID順の一巡を1人分だけ進める（`patient_context_schedule.plan`。数えているのは候補の走査で、生成の回数ではない） | 訪問予定を見ない |
 
 ## 発想の中心と機能の一覧
 
