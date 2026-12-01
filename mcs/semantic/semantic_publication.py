@@ -124,7 +124,7 @@ def publish(ledger, pid: int, mid: int, fp: str, policy: str,
     from semantic_projection import (PROJECTION_VERSION,
                                       project_v2_doc_legacy,
                                       projection_current)
-    from semantic_audit import published_quantity_findings
+    from semantic_audit_rules import published_quantity_findings
     if published_quantity_findings(v2_doc):
         return None
     doc_hash = semantic_facts.doc_hash(v2_doc)
@@ -185,7 +185,7 @@ def reproject_doc(db, mid: int, meta: dict):
     if not isinstance(doc.get("coverage"), dict) \
             or doc["coverage"].get("status") != "complete":
         return None, "coverage_incomplete"
-    from semantic_audit import published_quantity_findings
+    from semantic_audit_rules import published_quantity_findings
     if published_quantity_findings(doc):
         return None, "quantity_unverified"
     if fact_audit_verdict(current_artifact(db, KIND_FACT_AUDIT, mid, fp, policy),

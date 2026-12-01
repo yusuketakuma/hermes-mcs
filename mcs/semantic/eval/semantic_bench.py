@@ -40,7 +40,8 @@ from ledger import LedgerReader
 import mcs_util
 from safe_io import atomic_write
 import semantic_jev as jev
-from semantic_audit import audit_claims, audit_code
+from semantic_audit import audit_claims
+from semantic_audit_rules import audit_code
 from semantic_llm import summarize
 from semantic_runtime import LLMNotSent
 from semantic_store import bundle_fingerprint

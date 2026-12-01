@@ -4,7 +4,7 @@ import json
 import sqlite3
 import time
 from inference_version import CURRENT_VERSION, VERSION_KEY
-import semantic_audit
+import semantic_audit_rules
 import semantic_facts
 import semantic_jev as jev
 import semantic_publication as v4
@@ -263,7 +263,7 @@ def _primary_assessment(run, mid, rows):
             prev, run.deadline, diagnostics=run.diagnostics)
         if target_verdicts is None:
             error = getattr(run.jev_client, "last_error", None)
-            reason = semantic_audit.jev_skip_reason(error)
+            reason = semantic_audit_rules.jev_skip_reason(error)
             if reason == "daily_budget" and waits_for_jev_quota(scfg, run.lane, run.job["kind"]):
                 # _assess_target kept the answers obtained so far on its
                 # wait row; the next quota window asks only the rest.
@@ -338,7 +338,7 @@ def _medication_details(run, mid, facts):
         run.ledger, run.bundle, mid, facts, run.jev_client, run.scfg, run.deadline - 5,
         skip_unavailable=run.jev_skip is not None)
     if not event_details["complete"] and event_details["failure_reason"] == "technical" and run.jev_skip is None:
-        reason = semantic_audit.jev_skip_reason(getattr(run.jev_client, "last_error", None))
+        reason = semantic_audit_rules.jev_skip_reason(getattr(run.jev_client, "last_error", None))
         if reason is not None:
             run.skip_jev(reason, "medication_detail_skip")
             event_details = evaluate_medication_events(
@@ -380,7 +380,7 @@ def _source_fact_coverage(run, member, mid, facts):
             coverage = evaluate_source_fact_coverage(
                 run.jev_client, member["body_original"], facts, run.deadline,
                 target_id=f"m{mid}", match_threshold=scfg["match_threshold"])
-            reason = semantic_audit.jev_skip_reason(getattr(run.jev_client, "last_error", None))
+            reason = semantic_audit_rules.jev_skip_reason(getattr(run.jev_client, "last_error", None))
             if not coverage["evaluated"] and reason is not None:
                 run.skip_jev(reason, "coverage_skip")
                 coverage = {"status": "SKIPPED", "evaluated": False, "choice": None,

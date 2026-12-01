@@ -19,6 +19,7 @@ import semantic_policy
 import semantic_runtime as runtime
 import semantic_store
 from semantic_testkit import _cfg, _ledger, _message, _patient
+import semantic_audit_rules
 
 
 @pytest.fixture
@@ -612,7 +613,6 @@ def _waiting(store, cfg=None, *, limit=32):
 
 def _write_current_synthetic_pass(store, scfg, pid, mid):
     """Persist a source-bound synthetic fact and summary using the result writer."""
-    import semantic_audit
 
     bundle = semantic_store.thread_bundle(store.db, pid, mid, [mid])
     member = next(item for item in bundle['members'] if item['message_id'] == mid)
@@ -627,7 +627,7 @@ def _write_current_synthetic_pass(store, scfg, pid, mid):
                            'evidence_refs': facts[0]['evidence_refs'], 'status': 'not_stated',
                            'polarity': 'uncertain'}], 'limitations': [], 'code_limitations': [],
                'audit_status': 'PASS'}
-    assert semantic_audit.audit_code(bundle, facts, summary) == []
+    assert semantic_audit_rules.audit_code(bundle, facts, summary) == []
     fp = bundle['source_fingerprint']
     policy = semantic_policy.policy_fingerprint(scfg)
     store.artifact_add('semantic_facts', json.dumps(

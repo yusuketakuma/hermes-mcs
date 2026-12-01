@@ -12,7 +12,8 @@ import semantic_publication as v4
 import semantic_render
 import semantic_runtime as runtime
 import semantic_transport
-from semantic_audit import audit_code, audit_status_for
+from semantic_audit_rules import audit_code, audit_status_for
+import semantic_audit_rules
 from semantic_policy import (KIND_ASSESS, KIND_AUDIT, KIND_FACTS, KIND_FACTS_V2,
                              KIND_REPAIR, KIND_SUMMARY)
 from semantic_summary_stages import (
@@ -217,7 +218,7 @@ def _claim_audit(run, t, attempt):
         # records nothing to hold.
         record_empty_repair_audit(jev_f, verdict=evaluated)
     if not evaluated and run.jev_skip is None:
-        skip = semantic_audit.jev_skip_reason(getattr(run.jev_client, "last_error", None))
+        skip = semantic_audit_rules.jev_skip_reason(getattr(run.jev_client, "last_error", None))
         if skip is not None:
             run.skip_jev(skip, "claim_audit_skip")
     after_audit = getattr(t.audit_client, "requests_made", None)
@@ -265,7 +266,7 @@ def _claim_audit(run, t, attempt):
         if any(f.get("code") != "support_unevaluated" for f in jev_f):
             prior_blocked = True
     t.findings = code_f + jev_f
-    t.status = (semantic_audit.optional_audit_status(code_f, jev_f, run.jev_skip, t.repaired)
+    t.status = (semantic_audit_rules.optional_audit_status(code_f, jev_f, run.jev_skip, t.repaired)
                 if not evaluated and run.jev_skip is not None
                 else audit_status_for(code_f, jev_f, evaluated, t.repaired))
     if recorded is not None and t.status not in ("NEEDS_REVIEW", "PENDING"):
