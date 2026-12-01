@@ -224,7 +224,8 @@ def test_shadow_cli_live_entry_uses_shared_budget_context(tmp_path, monkeypatch)
     monkeypatch.setattr(jev, "api_key", lambda: "synthetic")
     monkeypatch.setattr(jev, "live_client", live)
     monkeypatch.setitem(sys.modules, "semantic_evaluation", SimpleNamespace(
-        run_shadow_e2e=run, bundled_synthetic_cases=semantic_evaluation.bundled_synthetic_cases))
+        bundled_synthetic_cases=semantic_evaluation.bundled_synthetic_cases))
+    monkeypatch.setitem(sys.modules, "semantic_evaluation_shadow", SimpleNamespace(run_shadow_e2e=run))
     monkeypatch.setattr(sys, "argv", ["shadow", "--cases", str(cases), "--out", str(output), "--jev"])
     assert module.main() == 0
     assert calls == ["semantic_shadow_e2e"]

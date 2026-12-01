@@ -244,7 +244,7 @@ def test_ocr_page_scope_rejects_blocked_parent(source_store, block):
     import time
     import patient_context_refresh_readiness as readiness
     import patient_context_refresh_sources as sources
-    import semantic_intake_hold
+    import semantic_intake_unstored
     led, key, result = source_store
     result['ready'] = True
     deadline = time.monotonic() + 600
@@ -256,7 +256,7 @@ def test_ocr_page_scope_rejects_blocked_parent(source_store, block):
     elif block == 'held':
         led.artifact_add('semantic_intake_hold_v1', '{}', project_id=1, model='10')
     else:
-        semantic_intake_hold.record_unstored(led, 1, roots=[10])
+        semantic_intake_unstored.record_unstored(led, 1, roots=[10])
     led.db.commit()
     snapshot = sources._snapshot(led.db, 1, OCR_CFG, hydrate=False)
     assert key not in readiness._eligible_source_keys(led, 1, OCR_CFG, snapshot, deadline=deadline)

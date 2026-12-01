@@ -32,7 +32,7 @@ from contextlib import closing
 from pathlib import Path
 
 from mcs_util import loads_dict
-from semantic_evaluation import LIFECYCLE_STAGES, EvaluationError, evaluation_object
+from semantic_evaluation_records import LIFECYCLE_STAGES, EvaluationError, evaluation_object
 from semantic_policy import KIND_FACT_AUDIT, KIND_FACTS_V2, KIND_SUMMARY
 
 

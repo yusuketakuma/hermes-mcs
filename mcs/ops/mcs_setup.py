@@ -546,8 +546,9 @@ def _shipped_g6_criteria() -> tuple[dict, str]:
     """The shipped G6 criteria, normalized and hashed exactly as
     semantic_evaluation embeds them in a report (criteria_sha256)."""
     import semantic_evaluation
+    import semantic_evaluation_records
     with open(G6_CRITERIA_PATH, encoding="utf-8") as f:
-        criteria = semantic_evaluation.validate_criteria(json.load(f))
+        criteria = semantic_evaluation_records.validate_criteria(json.load(f))
     return criteria, semantic_evaluation.criteria_sha256(criteria)
 
 

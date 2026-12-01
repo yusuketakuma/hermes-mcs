@@ -523,8 +523,9 @@ def _degraded_summaries_ready(db, project_id, bundle, targets, scfg):
 def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
     """Load a bounded origin event only inside the semantic notice's project."""
     import semantic_intake_hold
+    import semantic_intake_unstored
     try:
-        if not semantic_intake_hold._rowid_primary_key(db, 'notify_outbox', 'event_id'):
+        if not semantic_intake_unstored.rowid_primary_key(db, 'notify_outbox', 'event_id'):
             raise _SourceUnverified()
         row = db.execute(
             "SELECT state,attempts,typeof(payload) AS payload_type,typeof(progress) AS progress_type, "

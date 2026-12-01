@@ -285,8 +285,8 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
             p.fetch_state = "incomplete"
             p.fetch_reason = e.kind
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, p.project_id, exc, ack_exclusions,
                     messages=getattr(p, 'messages', None)) or ledger.db.in_transaction:
                 raise
@@ -313,8 +313,8 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
                 ack_exclusions.add(p.project_id)
             if p.project_id not in result['incomplete']:
                 result['incomplete'].append(p.project_id)
-            import semantic_intake_hold
-            hold_failed = semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            hold_failed = semantic_intake_unstored.report_write_failure(
                     ledger, result, p.project_id, e, ack_exclusions, messages=p.messages)
             if not hold_failed:
                 ledger.patient_fetch_failed(p.project_id, type(e).__name__)
@@ -329,8 +329,8 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
             len(p.messages)
         result["new_messages"] += len(new_ids)
         result.setdefault("realtime_ids", []).extend(new_ids)
-        import semantic_intake_hold
-        unstored = semantic_intake_hold.has_unstored(ledger.db, p.project_id)
+        import semantic_intake_unstored
+        unstored = semantic_intake_unstored.has_unstored(ledger.db, p.project_id)
         if unstored:
             if p.project_id not in result['incomplete']:
                 result['incomplete'].append(p.project_id)
@@ -540,8 +540,8 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
             merged = job_ops.merge_full_replies(
                 adapter, hist, 0, deadline, result, ledger=ledger)
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, pid, exc, ack_exclusions, messages=hist) or ledger.db.in_transaction:
                 raise
             continue
@@ -553,8 +553,8 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
                 notify_all_new=notify_all_new,
                 notify_new_after_ts=(notify_after or {}).get(pid))
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, pid, exc, ack_exclusions, messages=hist):
                 raise
             if merged.error:
@@ -687,8 +687,8 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
             merged = job_ops.merge_full_replies(
                 adapter, batch.messages, 0, deadline, result, ledger=ledger)
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, pid, exc, ack_exclusions, messages=batch.messages) or ledger.db.in_transaction:
                 raise
             result.setdefault('self_probe_after', {})[pid] = since
@@ -700,8 +700,8 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
                 notify={"run_id": run_id, "source": src},
                 notify_max_age_s=notify_max_age_s, notify_all_new=True)
         except Exception as exc:
-            import semantic_intake_hold
-            if not semantic_intake_hold.report_write_failure(
+            import semantic_intake_unstored
+            if not semantic_intake_unstored.report_write_failure(
                     ledger, result, pid, exc, ack_exclusions, messages=batch.messages):
                 raise
             # Preserve the probe's notification policy if backfill retries.

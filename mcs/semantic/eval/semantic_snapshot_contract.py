@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from mcs_util import payload_hash
-from semantic_evaluation import EvaluationError
+from semantic_evaluation_records import EvaluationError
 
 
 RUN_FIELDS = frozenset({'records', 'manifest', 'candidate_fingerprint', 'run', 'predictions_sha256'})

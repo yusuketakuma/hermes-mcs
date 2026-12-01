@@ -4,7 +4,7 @@ import copy
 import pytest
 
 from mcs_util import payload_hash
-from semantic_evaluation import EvaluationError
+from semantic_evaluation_records import EvaluationError
 from semantic_holdout import evidence_summary, holdout_payload
 from semantic_snapshot_blind import prepare, merge
 from semantic_snapshot import generated_run_hash

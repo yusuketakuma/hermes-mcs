@@ -55,7 +55,11 @@ ENROLL_PAGE = ("""<!doctype html><html lang=ja><head><meta charset=utf-8><title>
 <p id=m></p>
 """ + "<script>" + ENROLL_SCRIPT + "</script>" + """</body></html>""").encode()
 FILES = {"": ("index.html", "text/html; charset=utf-8"),
+         "ui_kit.js": ("ui_kit.js", "text/javascript; charset=utf-8"),
          "app.js": ("app.js", "text/javascript; charset=utf-8"),
+         "panels.js": ("panels.js", "text/javascript; charset=utf-8"),
+         "ops.js": ("ops.js", "text/javascript; charset=utf-8"),
+         "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
          "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
          "pharmacy.js": ("pharmacy.js", "text/javascript; charset=utf-8"),
          "style.css": ("style.css", "text/css; charset=utf-8"),
