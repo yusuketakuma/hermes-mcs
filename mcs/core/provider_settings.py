@@ -411,10 +411,7 @@ def probe(root):
     root_fd = root_handle.fd
     data_fd = settings_fd = None
     try:
-        root_info = os.fstat(root_fd)
-        if root_info.st_uid != os.getuid() or root_info.st_mode & 0o022:
-            raise ValueError("provider_directory_invalid")
-        root_identity = _directory_anchor(root_info)
+        root_identity = _owned_root_anchor(root_fd)
         config = _config_presence(root_fd)
         try:
             data_fd = _directory(root_fd, "data")
@@ -486,6 +483,192 @@ def read_with_verified_common(root, *, model_owners=None, jev_model=None,
                  allow_unavailable=True)
 
 
+def _owned_root_anchor(root_fd):
+    """The held root's stable identity after proving the current user owns it unshared."""
+    root_info = os.fstat(root_fd)
+    if root_info.st_uid != os.getuid() or root_info.st_mode & 0o022:
+        raise ValueError("provider_directory_invalid")
+    return _directory_anchor(root_info)
+
+
+def _read_common(root_fd, data_fd, config_limit):
+    """The common config document; a failure during a writer's publication reports it as pending."""
+    try:
+        common_raw, common_snapshot = _read_file(root_fd, "config.json", private=False, limit=config_limit)
+        common = _document(common_raw)
+    except (OSError, ValueError):
+        # A writer may have moved the common path after the first check.
+        if data_fd is not None and _read_file(data_fd, ".provider-settings-pending.json")[1] is not None:
+            raise ValueError("provider_settings_pending") from None
+        raise
+    return common, common_snapshot
+
+
+def _read_provider_values(settings_fd, snapshots, *, allow_unavailable):
+    """Each provider file's bytes; with ``allow_unavailable`` an invalid file keeps only its stable identity."""
+    values = {}
+    invalid_files = {}
+    for name in PROVIDERS:
+        observed = None
+        if allow_unavailable and settings_fd is not None:
+            try:
+                observed = _identity(os.stat(name + ".json", dir_fd=settings_fd, follow_symlinks=False))
+            except FileNotFoundError:
+                pass
+        try:
+            values[name], snapshots[name] = (_read_file(settings_fd, name + ".json")
+                                             if settings_fd is not None else (None, None))
+        except ValueError as exc:
+            if not allow_unavailable or str(exc) != "provider_file_invalid" or settings_fd is None:
+                raise
+            # Record a stable path identity without consuming an invalid file.
+            info = os.stat(name + ".json", dir_fd=settings_fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or _identity(info) != observed:
+                raise ValueError("provider_settings_changed") from None
+            invalid_files[name] = observed
+            values[name], snapshots[name] = None, None
+        else:
+            if allow_unavailable and settings_fd is not None and (
+                    snapshots[name]["identity"] if snapshots[name] is not None else None) != observed:
+                raise ValueError("provider_settings_changed")
+    return values, invalid_files
+
+
+def _checked_authority(authority_raw, common, values, snapshots, invalid_files):
+    """The committed authority record and the provider bytes it covers.
+
+    A single-file layout takes the provider documents out of ``common``.
+    """
+    authority = _document(authority_raw)
+    single = authority.get("version") == SINGLE_FILE_AUTHORITY_VERSION
+    if single:
+        if any(snapshots[name] is not None for name in PROVIDERS) or invalid_files:
+            raise ValueError("provider_config_ambiguous")
+        embedded = common.pop("provider_settings", None)
+        if not isinstance(embedded, dict) or embedded.keys() != set(PROVIDERS):
+            raise ValueError("provider_config_invalid")
+        values = {name: _json_bytes(embedded[name]) for name in PROVIDERS}
+    hashes = authority.get("files")
+    policy_hash = authority.get("common_policy_sha256")
+    required_authority = {"version", "state", "files", "common_policy_sha256"}
+    if (set(authority) not in (required_authority, required_authority | {"configuration_state"})
+            or "configuration_state" in authority and authority["configuration_state"] != "bootstrap"
+            or type(authority["version"]) is not int or authority["version"] not in (2, SINGLE_FILE_AUTHORITY_VERSION)
+            or authority["state"] != "committed" or not isinstance(policy_hash, str)
+            or re.fullmatch(r"[0-9a-f]{64}", policy_hash) is None
+            or policy_hash != common_policy_digest(common)
+            or not isinstance(hashes, dict) or set(hashes) != set(PROVIDERS)
+            or any(not isinstance(hashes[key], str)
+                   or re.fullmatch(r"[0-9a-f]{64}", hashes[key]) is None for key in PROVIDERS)):
+        raise ValueError("provider_authority_invalid")
+    return authority, single, values
+
+
+def _provider_documents(values, *, model_owners, jev_model, allow_unavailable):
+    """Validated provider documents, or None when ``allow_unavailable`` accepts an invalid one."""
+    try:
+        providers = {name: _document(values[name]) for name in PROVIDERS}
+        if any(providers[name].keys() - (_JEV_KEYS if name == "jev" else _CLOUD_KEYS)
+               for name in PROVIDERS):
+            raise ValueError("provider_config_invalid")
+        for name in CLOUD_PROVIDERS:
+            if "model" in providers[name] and model_owners is None and allow_unavailable:
+                raise ValueError("provider_validation_context_missing")
+            if "model" in providers[name] and _owner(providers[name]["model"], model_owners) != name:
+                raise ValueError("provider_model_invalid")
+            if "budget" in providers[name]:
+                _budget(providers[name]["budget"])
+            if "profiles" in providers[name]:
+                _profiles(providers[name]["profiles"], name)
+        if "model" in providers["jev"] and jev_model is None and allow_unavailable:
+            raise ValueError("provider_validation_context_missing")
+        _jev_values(providers["jev"], jev_model)
+    except ValueError as exc:
+        if not allow_unavailable or str(exc) == "provider_validation_context_missing":
+            raise
+        return None
+    return providers
+
+
+def _common_holds_provider_keys(cloud, semantic):
+    """Whether common still carries keys that the provider documents own."""
+    return (isinstance(cloud, dict) and ("model" in cloud or "profiles" in cloud or "provider_profiles" in cloud
+            or "provider_budgets" in cloud and cloud["provider_budgets"] != {})
+            or isinstance(semantic, dict) and bool(semantic.keys() & _JEV_KEYS))
+
+
+def _authority_mode(authority, common, values, invalid_files, *, separate_files, single,
+                    model_owners, jev_model, allow_unavailable):
+    """The read mode and provider documents under a committed authority record."""
+    hashes = authority["files"]
+    provider_error = bool(invalid_files) or any(
+        values[key] is None or hashes[key] != hashlib.sha256(values[key]).hexdigest()
+        for key in PROVIDERS)
+    if provider_error and not allow_unavailable:
+        raise ValueError("provider_authority_invalid")
+    providers = None
+    if not provider_error:
+        providers = _provider_documents(values, model_owners=model_owners, jev_model=jev_model,
+                                        allow_unavailable=allow_unavailable)
+        provider_error = providers is None
+    cloud, semantic = common.get("cloud_llm"), common.get("semantic")
+    if provider_error:
+        # Without trusted provider documents, reject every possible overlap.
+        if (not separate_files and not single or not isinstance(cloud, (dict, type(None)))
+                or not isinstance(semantic, (dict, type(None)))
+                or _common_holds_provider_keys(cloud, semantic)):
+            raise ValueError("provider_config_ambiguous")
+        return "provider_unavailable", None
+    if _common_holds_provider_keys(cloud, semantic):
+        raise ValueError("provider_config_ambiguous")
+    return "split", providers
+
+
+def _recheck_provider_files(data_fd, settings_fd, authority_snapshot, snapshots, invalid_files):
+    """Prove the authority, pending record and provider files did not change during the read."""
+    if (_read_file(data_fd, ".provider-settings-authority.json")[1] != authority_snapshot
+            or _read_file(data_fd, ".provider-settings-pending.json")[1] is not None):
+        raise ValueError("provider_settings_changed")
+    if settings_fd is not None:
+        for name in PROVIDERS:
+            if name in invalid_files:
+                if _identity(os.stat(name + ".json", dir_fd=settings_fd, follow_symlinks=False)) != invalid_files[name]:
+                    raise ValueError("provider_settings_changed")
+            elif _read_file(settings_fd, name + ".json")[1] != snapshots[name]:
+                raise ValueError("provider_settings_changed")
+
+
+def _recheck_directories(root_handle, data_fd, settings_fd, *, config_limit, common_snapshot, root_identity,
+                         data_identity, data_namespace, settings_identity):
+    """Prove the common config and every directory on the read path are unchanged."""
+    root_fd = root_handle.fd
+    root_handle.check()
+    if (_read_file(root_fd, "config.json", private=False, limit=config_limit)[1] != common_snapshot
+            or _directory_anchor(os.fstat(root_fd)) != root_identity):
+        raise ValueError("provider_settings_changed")
+    if data_fd is None:
+        _must_be_absent(root_fd, "data")
+    elif settings_fd is None:
+        _must_be_absent(data_fd, "provider_settings")
+    if data_fd is not None and (
+            data_identity != _directory_anchor(os.fstat(data_fd))
+            or data_identity != _directory_anchor(os.stat("data", dir_fd=root_fd, follow_symlinks=False))
+            or _provider_namespace(data_fd) != data_namespace):
+        raise ValueError("provider_settings_changed")
+    if settings_fd is not None and (settings_identity != _identity(os.fstat(settings_fd))
+            or settings_identity != _identity(os.stat("provider_settings", dir_fd=data_fd, follow_symlinks=False))):
+        raise ValueError("provider_settings_changed")
+
+
+def _warn_weak_config(root, common_snapshot):
+    """Warn once per path when config.json is writable by others or owned by another user."""
+    identity = common_snapshot["identity"]
+    path = str(root / "config.json")
+    if (identity[2] & 0o022 or identity[3] != os.getuid()) and path not in _weak_warned:
+        _weak_warned.add(path)
+        print("mcs: local_file_permissions_weak (config.json)", file=sys.stderr)
+
+
 def _read(root, *, model_owners, jev_model, config_limit, allow_unavailable):
     config_limit = _config_limit(config_limit)
     root = Path(root)
@@ -493,10 +676,7 @@ def _read(root, *, model_owners, jev_model, config_limit, allow_unavailable):
     root_fd = root_handle.fd
     data_fd = settings_fd = None
     try:
-        root_info = os.fstat(root_fd)
-        if root_info.st_uid != os.getuid() or root_info.st_mode & 0o022:
-            raise ValueError("provider_directory_invalid")
-        root_identity = _directory_anchor(root_info)
+        root_identity = _owned_root_anchor(root_fd)
         try:
             data_fd = _directory(root_fd, "data")
         except FileNotFoundError:
@@ -506,14 +686,7 @@ def _read(root, *, model_owners, jev_model, config_limit, allow_unavailable):
             _, pending_snapshot = _read_file(data_fd, ".provider-settings-pending.json")
             if pending_snapshot is not None:
                 raise ValueError("provider_settings_pending")
-        try:
-            common_raw, common_snapshot = _read_file(root_fd, "config.json", private=False, limit=config_limit)
-            common = _document(common_raw)
-        except (OSError, ValueError):
-            # A writer may have moved the common path after the first check.
-            if data_fd is not None and _read_file(data_fd, ".provider-settings-pending.json")[1] is not None:
-                raise ValueError("provider_settings_pending") from None
-            raise
+        common, common_snapshot = _read_common(root_fd, data_fd, config_limit)
         snapshots = {"config": common_snapshot, **{name: None for name in PROVIDERS}}
         providers = {name: {} for name in PROVIDERS}
         if data_fd is not None:
@@ -532,136 +705,25 @@ def _read(root, *, model_owners, jev_model, config_limit, allow_unavailable):
             if _read_file(data_fd, ".provider-settings-pending.json")[1] is not None:
                 raise ValueError("provider_settings_pending")
             authority_raw, authority_snapshot = _read_file(data_fd, ".provider-settings-authority.json")
-            values = {}
-            invalid_files = {}
-            for name in PROVIDERS:
-                observed = None
-                if allow_unavailable and settings_fd is not None:
-                    try:
-                        observed = _identity(os.stat(name + ".json", dir_fd=settings_fd, follow_symlinks=False))
-                    except FileNotFoundError:
-                        pass
-                try:
-                    values[name], snapshots[name] = (_read_file(settings_fd, name + ".json")
-                                                     if settings_fd is not None else (None, None))
-                except ValueError as exc:
-                    if not allow_unavailable or str(exc) != "provider_file_invalid" or settings_fd is None:
-                        raise
-                    # Record a stable path identity without consuming an invalid file.
-                    info = os.stat(name + ".json", dir_fd=settings_fd, follow_symlinks=False)
-                    if not stat.S_ISREG(info.st_mode) or _identity(info) != observed:
-                        raise ValueError("provider_settings_changed") from None
-                    invalid_files[name] = observed
-                    values[name], snapshots[name] = None, None
-                else:
-                    if allow_unavailable and settings_fd is not None and (
-                            snapshots[name]["identity"] if snapshots[name] is not None else None) != observed:
-                        raise ValueError("provider_settings_changed")
+            values, invalid_files = _read_provider_values(settings_fd, snapshots, allow_unavailable=allow_unavailable)
             if authority_raw is None:
                 if settings_fd is not None or invalid_files or any(value is not None for value in values.values()) \
                         or _provider_artifact_present(data_fd):
                     raise ValueError("provider_authority_missing")
             else:
-                authority = _document(authority_raw)
-                single = authority.get("version") == SINGLE_FILE_AUTHORITY_VERSION
-                if single:
-                    if any(snapshots[name] is not None for name in PROVIDERS) or invalid_files:
-                        raise ValueError("provider_config_ambiguous")
-                    embedded = common.pop("provider_settings", None)
-                    if not isinstance(embedded, dict) or embedded.keys() != set(PROVIDERS):
-                        raise ValueError("provider_config_invalid")
-                    values = {name: _json_bytes(embedded[name]) for name in PROVIDERS}
-                hashes = authority.get("files")
-                policy_hash = authority.get("common_policy_sha256")
-                required_authority = {"version", "state", "files", "common_policy_sha256"}
-                if (set(authority) not in (required_authority, required_authority | {"configuration_state"})
-                        or "configuration_state" in authority and authority["configuration_state"] != "bootstrap"
-                        or type(authority["version"]) is not int or authority["version"] not in (2, SINGLE_FILE_AUTHORITY_VERSION)
-                        or authority["state"] != "committed" or not isinstance(policy_hash, str)
-                        or re.fullmatch(r"[0-9a-f]{64}", policy_hash) is None
-                        or policy_hash != common_policy_digest(common)
-                        or not isinstance(hashes, dict) or set(hashes) != set(PROVIDERS)
-                        or any(not isinstance(hashes[key], str)
-                               or re.fullmatch(r"[0-9a-f]{64}", hashes[key]) is None for key in PROVIDERS)):
-                    raise ValueError("provider_authority_invalid")
+                authority, single, values = _checked_authority(authority_raw, common, values, snapshots, invalid_files)
                 configuration_state = authority.get("configuration_state")
-                provider_error = bool(invalid_files) or any(
-                    values[key] is None or hashes[key] != hashlib.sha256(values[key]).hexdigest()
-                    for key in PROVIDERS)
-                if provider_error and not allow_unavailable:
-                    raise ValueError("provider_authority_invalid")
-                if not provider_error:
-                    try:
-                        providers = {name: _document(values[name]) for name in PROVIDERS}
-                        if any(providers[name].keys() - (_JEV_KEYS if name == "jev" else _CLOUD_KEYS)
-                               for name in PROVIDERS):
-                            raise ValueError("provider_config_invalid")
-                        for name in CLOUD_PROVIDERS:
-                            if "model" in providers[name] and model_owners is None and allow_unavailable:
-                                raise ValueError("provider_validation_context_missing")
-                            if "model" in providers[name] and _owner(providers[name]["model"], model_owners) != name:
-                                raise ValueError("provider_model_invalid")
-                            if "budget" in providers[name]:
-                                _budget(providers[name]["budget"])
-                            if "profiles" in providers[name]:
-                                _profiles(providers[name]["profiles"], name)
-                        if "model" in providers["jev"] and jev_model is None and allow_unavailable:
-                            raise ValueError("provider_validation_context_missing")
-                        _jev_values(providers["jev"], jev_model)
-                    except ValueError as exc:
-                        if not allow_unavailable or str(exc) == "provider_validation_context_missing":
-                            raise
-                        provider_error = True
-                cloud, semantic = common.get("cloud_llm"), common.get("semantic")
-                if provider_error:
-                    # Without trusted provider documents, reject every possible overlap.
-                    if (settings_fd is None and not single or not isinstance(cloud, (dict, type(None)))
-                            or not isinstance(semantic, (dict, type(None)))
-                            or isinstance(cloud, dict) and ("model" in cloud or "profiles" in cloud or "provider_profiles" in cloud
-                                or "provider_budgets" in cloud and cloud["provider_budgets"] != {})
-                            or isinstance(semantic, dict) and bool(semantic.keys() & _JEV_KEYS)):
-                        raise ValueError("provider_config_ambiguous")
-                    providers = None
-                    mode = "provider_unavailable"
-                else:
-                    if (isinstance(cloud, dict) and ("model" in cloud or "profiles" in cloud or "provider_profiles" in cloud
-                            or "provider_budgets" in cloud and cloud["provider_budgets"] != {})
-                            or isinstance(semantic, dict) and bool(semantic.keys() & _JEV_KEYS)):
-                        raise ValueError("provider_config_ambiguous")
-                    mode = "split"
-            if (_read_file(data_fd, ".provider-settings-authority.json")[1] != authority_snapshot
-                    or _read_file(data_fd, ".provider-settings-pending.json")[1] is not None):
-                raise ValueError("provider_settings_changed")
-            if settings_fd is not None:
-                for name in PROVIDERS:
-                    if name in invalid_files:
-                        if _identity(os.stat(name + ".json", dir_fd=settings_fd, follow_symlinks=False)) != invalid_files[name]:
-                            raise ValueError("provider_settings_changed")
-                    elif _read_file(settings_fd, name + ".json")[1] != snapshots[name]:
-                        raise ValueError("provider_settings_changed")
-        root_handle.check()
-        if (_read_file(root_fd, "config.json", private=False, limit=config_limit)[1] != common_snapshot
-                or _directory_anchor(os.fstat(root_fd)) != root_identity):
-            raise ValueError("provider_settings_changed")
-        if data_fd is None:
-            _must_be_absent(root_fd, "data")
-        elif settings_fd is None:
-            _must_be_absent(data_fd, "provider_settings")
-        if data_fd is not None and (
-                data_identity != _directory_anchor(os.fstat(data_fd))
-                or data_identity != _directory_anchor(os.stat("data", dir_fd=root_fd, follow_symlinks=False))
-                or _provider_namespace(data_fd) != data_namespace):
-            raise ValueError("provider_settings_changed")
-        if settings_fd is not None and (settings_identity != _identity(os.fstat(settings_fd))
-                or settings_identity != _identity(os.stat("provider_settings", dir_fd=data_fd, follow_symlinks=False))):
-            raise ValueError("provider_settings_changed")
+                mode, providers = _authority_mode(
+                    authority, common, values, invalid_files, separate_files=settings_fd is not None, single=single,
+                    model_owners=model_owners, jev_model=jev_model, allow_unavailable=allow_unavailable)
+            _recheck_provider_files(data_fd, settings_fd, authority_snapshot, snapshots, invalid_files)
+        _recheck_directories(root_handle, data_fd, settings_fd, config_limit=config_limit,
+                             common_snapshot=common_snapshot, root_identity=root_identity,
+                             data_identity=data_identity, data_namespace=data_namespace,
+                             settings_identity=settings_identity)
         if not single and "provider_settings" in common:
             raise ValueError("provider_authority_missing" if authority_snapshot is None else "provider_config_ambiguous")
-        identity = common_snapshot["identity"]
-        path = str(root / "config.json")
-        if (identity[2] & 0o022 or identity[3] != os.getuid()) and path not in _weak_warned:
-            _weak_warned.add(path)
-            print("mcs: local_file_permissions_weak (config.json)", file=sys.stderr)
+        _warn_weak_config(root, common_snapshot)
         root_handle.check()
         return {"mode": mode, "common": common, "providers": providers,
                 **({"layout": "single"} if single else {}),
@@ -1230,6 +1292,310 @@ def bootstrap_runtime_locked(root, expected_snapshot, changes, *, model_owners, 
                    require_completed_bootstrap=True, origin="install_runtime")
 
 
+# Snapshot parts a save requires unchanged; the root is compared by its stable
+# directory anchor because the lock file can alter its link count on APFS.
+_PROTECTED_SNAPSHOT_KEYS = ("files", "authority", "pending", "data", "provider_settings", "root_link")
+
+
+def _protected_snapshot_changed(actual, expected):
+    """Whether a protected part of ``actual`` differs from the expected snapshot."""
+    return (any(actual.get(key) != expected.get(key) for key in _PROTECTED_SNAPSHOT_KEYS)
+            or actual["root"][:4] != expected.get("root", ())[:4])
+
+
+def _bootstrap_markers_absent(data_fd):
+    """A completed bootstrap leaves neither the fresh nor the complete marker."""
+    for name in (".provider-bootstrap-fresh.json", ".provider-bootstrap-complete.json"):
+        _must_be_absent(data_fd, name)
+
+
+class _SettingsPublication:
+    """One save under the held editor lock: capture, stage, publish, and roll back an interrupted save."""
+
+    def __init__(self, root, held_fd, actual, new_bytes, *, single, config_limit, require_completed_bootstrap):
+        self.root = root
+        self.held_fd = held_fd
+        self.actual = actual
+        self.new_bytes = new_bytes
+        self.single = single
+        self.config_limit = config_limit
+        self.require_completed_bootstrap = require_completed_bootstrap
+        self.data_fd = self.settings_fd = self.stage_fd = None
+        # Set while a rollback must restore the originals after an I/O failure or interrupt.
+        self.armed = False
+        self.root_handle = _RootHandle(root)
+        self.root_fd = self.root_handle.fd
+
+    def close(self):
+        if self.stage_fd is not None:
+            os.close(self.stage_fd)
+        if self.settings_fd is not None:
+            os.close(self.settings_fd)
+        if self.data_fd is not None:
+            os.close(self.data_fd)
+        self.root_handle.close()
+
+    def _limit(self, key):
+        return self.config_limit if key == "config" else CONFIG_MAX_BYTES
+
+    def capture(self):
+        """Read the verified original bytes, proving each matches the locked snapshot."""
+        actual, root_fd = self.actual, self.root_fd
+        self.root_handle.check()
+        if (self.root_handle.identity[:4] != actual["root"][:4]
+                or self.root_handle.link != actual.get("root_link")):
+            raise ValueError("provider_snapshot_changed")
+        _verify_lock(self.root, self.held_fd, root_fd=root_fd)
+        self.data_fd = _directory(root_fd, "data")
+        if actual["data"] is None or _directory_anchor(os.fstat(self.data_fd)) != actual["data"]:
+            raise ValueError("provider_snapshot_changed")
+        self.root_anchor = _directory_anchor(os.fstat(root_fd))
+        self.data_anchor = _directory_anchor(os.fstat(self.data_fd))
+        old = self.old = {}
+        old["config"], config_snapshot = _read_file(root_fd, "config.json", private=False, limit=self.config_limit)
+        if config_snapshot != actual["files"]["config"]:
+            raise ValueError("provider_snapshot_changed")
+        if actual["provider_settings"] is not None:
+            self.settings_fd = _directory(self.data_fd, "provider_settings", private=True)
+            if _identity(os.fstat(self.settings_fd)) != actual["provider_settings"]:
+                raise ValueError("provider_snapshot_changed")
+        for name in PROVIDERS:
+            old[name], found = (_read_file(self.settings_fd, name + ".json") if self.settings_fd is not None
+                                else (None, None))
+            if found != actual["files"][name]:
+                raise ValueError("provider_snapshot_changed")
+        self.old_authority, self.authority_snapshot = _read_file(self.data_fd, ".provider-settings-authority.json")
+        if self.authority_snapshot != actual["authority"]:
+            raise ValueError("provider_snapshot_changed")
+        if self.require_completed_bootstrap:
+            _bootstrap_markers_absent(self.data_fd)
+
+    def plan(self, common, providers, current, *, model_owners, jev_model, origin, command_id):
+        """Name the operation and build its pending record and CHANGE_RECORD before any write."""
+        actual = self.actual
+        self.operation = operation = uuid.uuid4().hex
+        self.pending = pending = {
+            "version": 1, "operation": operation,
+            "before": {name: actual["files"][name]["sha256"] if actual["files"][name] else None for name in _FILES},
+            "after": {name: hashlib.sha256(self.new_bytes[name]).hexdigest() for name in _FILES},
+            "authority_before": self.authority_snapshot["sha256"] if self.authority_snapshot else None}
+        # Built before anything is written, so only the write itself can fail late.
+        self.record_raw = _change_record(
+            operation, pending,
+            (_authority_state(_document(self.old_authority)) if self.old_authority is not None else None,
+             {"files": {name: pending["after"][name] for name in PROVIDERS},
+              "common_policy_sha256": common_policy_digest(common)}),
+            (_source_limits(current, model_owners, jev_model),
+             _split_limits(common, providers)), origin, command_id)
+        self.stage_name = ".provider-settings-stage-" + operation
+        self.pending_snapshot = self.authority_raw = None
+        self.created_settings = False
+        self.pruned = set()
+
+    def rollback(self, error):
+        """Restore the verified pre-commit files after an I/O failure or interrupt under the held lock.
+
+        Any doubt keeps pending for a person.
+        """
+        # Another party created a name proven absent: hold every artifact as evidence.
+        if isinstance(error, FileExistsError):
+            return
+        root_fd, data_fd, operation, stage_name = self.root_fd, self.data_fd, self.operation, self.stage_name
+        try:
+            # No receipt means nothing was published yet, or the commit already
+            # completed its unlink; never revert a committed state.
+            pending_now = _read_file(data_fd, ".provider-settings-pending.json")[1]
+            if pending_now is None:
+                return
+            if self.pending_snapshot is not None and pending_now != self.pending_snapshot:
+                raise ValueError("provider_snapshot_changed")
+            self.root_handle.check()
+            _verify_lock(self.root, self.held_fd, root_fd=root_fd)
+            settings_fd, stage_fd = self.settings_fd, self.stage_fd
+            if (_directory_anchor(os.stat("data", dir_fd=root_fd, follow_symlinks=False)) != self.data_anchor
+                    or any(fd is not None and _directory_anchor(os.stat(name, dir_fd=data_fd, follow_symlinks=False))
+                           != _directory_anchor(os.fstat(fd))
+                           for fd, name in ((settings_fd, "provider_settings"), (stage_fd, stage_name)))):
+                raise ValueError("provider_snapshot_changed")
+            single, old, config_limit = self.single, self.old, self.config_limit
+            targets = [(root_fd, "config.json", "config", old["config"], self.new_bytes["config"], False, config_limit),
+                       *((settings_fd, key + ".json", key, old[key], None if single else self.new_bytes[key], True,
+                          CONFIG_MAX_BYTES)
+                         for key in PROVIDERS),
+                       (data_fd, ".provider-settings-authority.json", "authority", self.old_authority,
+                        self.authority_raw, True, CONFIG_MAX_BYTES)]
+            if stage_fd is not None:
+                with os.scandir(stage_fd) as entries:
+                    temporaries = [entry.name for entry in entries if entry.name.startswith("new-")]
+                for name in temporaries:
+                    os.unlink(name, dir_fd=stage_fd)
+            for parent, name, moved_name, before, after, private, limit in reversed(targets):
+                if parent is None:
+                    continue
+                current = _read_file(parent, name, private=private, limit=limit)[0]
+                saved = (_read_file(stage_fd, moved_name, private=private, limit=limit)[0]
+                         if stage_fd is not None else None)
+                if saved is None and current == before:
+                    continue
+                if saved is None and moved_name in self.pruned:
+                    # The original was retired only after its independent backup was verified.
+                    saved, _ = _read_file(data_fd, ".provider-settings-backup-" + operation + "-"
+                                          + moved_name + ".bin", limit=limit)
+                    if saved != before or saved is None:
+                        raise ValueError("provider_backup_invalid")
+                    _write_new(stage_fd, moved_name, saved, limit=limit)
+                if (stage_fd is None or saved != before or after is None and not (single and moved_name in PROVIDERS)
+                        or current not in ((None, after) if saved is not None else (after,))):
+                    raise ValueError("provider_snapshot_changed")
+                if current is not None:
+                    discarded = "rollback-" + moved_name
+                    os.rename(name, discarded, src_dir_fd=parent, dst_dir_fd=stage_fd)
+                    if _read_file(stage_fd, discarded, private=private, limit=limit)[0] != after:
+                        raise ValueError("provider_snapshot_changed")
+                    os.unlink(discarded, dir_fd=stage_fd)
+                if saved is not None:
+                    # link never overwrites a late writer's file.
+                    os.link(moved_name, name, src_dir_fd=stage_fd, dst_dir_fd=parent, follow_symlinks=False)
+                    os.unlink(moved_name, dir_fd=stage_fd)
+                os.fsync(stage_fd)
+                os.fsync(parent)
+            for parent, name, _, before, _, private, limit in targets:
+                if parent is not None and _read_file(parent, name, private=private, limit=limit)[0] != before:
+                    raise ValueError("provider_snapshot_changed")
+            # Backups are this operation's duplicates of the originals verified in place above.
+            for name in (*_FILES, "authority"):
+                try:
+                    os.unlink(".provider-settings-backup-" + operation + "-" + name + ".bin", dir_fd=data_fd)
+                except FileNotFoundError:
+                    pass
+            if stage_fd is not None:
+                # This operation's own record; a rolled-back save leaves no trace.
+                try:
+                    os.unlink(CHANGE_RECORD, dir_fd=stage_fd)
+                except FileNotFoundError:
+                    pass
+            try:
+                os.rmdir(stage_name, dir_fd=data_fd)
+            except FileNotFoundError:
+                pass
+            if self.created_settings:
+                os.rmdir("provider_settings", dir_fd=data_fd)
+            os.fsync(data_fd)
+            if (self.pending_snapshot is not None
+                    and _read_file(data_fd, ".provider-settings-pending.json")[1] != self.pending_snapshot):
+                raise ValueError("provider_snapshot_changed")
+            os.unlink(".provider-settings-pending.json", dir_fd=data_fd)
+            os.fsync(data_fd)
+        except BaseException as failure:
+            # Keep pending and the remaining evidence; the caller re-raises the
+            # original failure, so leave a person the cause of the following hold.
+            print("mcs: 設定の保存に失敗した後、保存前の状態へ戻せませんでした。保存中の記録を残したため、"
+                  "以降の処理は保留されます。担当者に確認してください"
+                  f"（provider_settings_rollback_failed: {type(failure).__name__}）", file=sys.stderr)
+
+    def stage(self):
+        """Write the pending record and verified backups, then create the stage directory."""
+        data_fd, operation, actual = self.data_fd, self.operation, self.actual
+        self.pending_snapshot = _write_new(data_fd, ".provider-settings-pending.json", _json_bytes(self.pending))
+        for name, raw in {**self.old, "authority": self.old_authority}.items():
+            if raw is None:
+                continue
+            backup = _write_new(data_fd, ".provider-settings-backup-" + operation + "-" + name + ".bin", raw,
+                                limit=self._limit(name))
+            original = self.authority_snapshot if name == "authority" else actual["files"][name]
+            if backup["sha256"] != original["sha256"] or backup["identity"][:2] == original["identity"][:2]:
+                raise ValueError("provider_backup_invalid")
+        if self.settings_fd is None and not self.single:
+            os.mkdir("provider_settings", 0o700, dir_fd=data_fd)
+            self.created_settings = True
+            os.fsync(data_fd)
+            self.settings_fd = _directory(data_fd, "provider_settings", private=True)
+        os.mkdir(self.stage_name, 0o700, dir_fd=data_fd)
+        os.fsync(data_fd)
+        self.stage_fd = _directory(data_fd, self.stage_name, private=True)
+        self.settings_anchor = _directory_anchor(os.fstat(self.settings_fd)) if self.settings_fd is not None else None
+        self.stage_anchor = _directory_anchor(os.fstat(self.stage_fd))
+        self.expected = dict(actual["files"])
+        self.moved = []
+
+    def _published_keys(self):
+        return _FILES if self.settings_fd is not None else ("config",)
+
+    def _location(self, key):
+        return (self.root_fd, "config.json") if key == "config" else (self.settings_fd, key + ".json")
+
+    def check(self):
+        """Prove the lock, directories, records and every published or moved file are as this save left them."""
+        data_fd, settings_fd = self.data_fd, self.settings_fd
+        self.root_handle.check()
+        _verify_lock(self.root, self.held_fd, root_fd=self.root_fd)
+        if self.require_completed_bootstrap:
+            _bootstrap_markers_absent(data_fd)
+        if (_directory_anchor(os.fstat(self.root_fd)) != self.root_anchor
+                or _directory_anchor(os.stat("data", dir_fd=self.root_fd, follow_symlinks=False)) != self.data_anchor
+                or settings_fd is not None and _directory_anchor(os.stat(
+                    "provider_settings", dir_fd=data_fd, follow_symlinks=False)) != self.settings_anchor
+                or _directory_anchor(os.stat(self.stage_name, dir_fd=data_fd, follow_symlinks=False)) != self.stage_anchor
+                or _read_file(data_fd, ".provider-settings-pending.json")[1] != self.pending_snapshot
+                or _read_file(data_fd, ".provider-settings-authority.json")[1] != self.authority_snapshot):
+            raise ValueError("provider_snapshot_changed")
+        if settings_fd is None:
+            _must_be_absent(data_fd, "provider_settings")
+        for key in self._published_keys():
+            parent, name = self._location(key)
+            if _read_file(parent, name, private=key != "config", limit=self._limit(key))[1] != self.expected[key]:
+                raise ValueError("provider_snapshot_changed")
+        for moved_name, snapshot, private in self.moved:
+            if _read_file(self.stage_fd, moved_name, private=private, limit=self._limit(moved_name))[1] != snapshot:
+                raise ValueError("provider_snapshot_changed")
+
+    def publish(self, common, configuration_state):
+        """Replace each file and the authority, write the change record, then remove pending."""
+        data_fd, single, pending = self.data_fd, self.single, self.pending
+        for key in self._published_keys():
+            self.check()
+            parent, name = self._location(key)
+            content = None if single and key != "config" else self.new_bytes[key]
+            self.expected[key] = _replace(parent, name, content, self.stage_fd, self.expected[key], key, self.moved,
+                                          key != "config", self._limit(key))
+        self.check()
+        authority = {"version": SINGLE_FILE_AUTHORITY_VERSION if single else 2, "state": "committed",
+                     "common_policy_sha256": common_policy_digest(common),
+                     "files": {name: pending["after"][name] for name in PROVIDERS}}
+        if configuration_state is not None:
+            authority["configuration_state"] = configuration_state
+        self.authority_raw = _json_bytes(authority)
+        self.authority_snapshot = _replace(data_fd, ".provider-settings-authority.json", self.authority_raw,
+                                           self.stage_fd, self.authority_snapshot, "authority", self.moved, True,
+                                           CONFIG_MAX_BYTES)
+        self.check()
+        # Written while pending still holds readers; see _commit for its failures.
+        _write_new(self.stage_fd, CHANGE_RECORD, self.record_raw, limit=_CHANGE_RECORD_MAX_BYTES)
+        self.check()
+        if single:
+            _drop_staged_originals(data_fd, self.stage_fd, self.operation,
+                                   {**pending["before"], "authority": pending["authority_before"]}, self.pruned)
+            self.moved.clear()
+            self.check()
+        os.unlink(".provider-settings-pending.json", dir_fd=data_fd)
+        self.armed = False
+        os.fsync(data_fd)
+
+    def confirm(self, final, configuration_state):
+        """Accept the read-back only when it shows exactly this save."""
+        self.root_handle.check()
+        if self.require_completed_bootstrap:
+            _bootstrap_markers_absent(self.data_fd)
+        actual = self.actual
+        if (final["mode"] != "split" or final["snapshot"]["files"] != self.expected
+                or (final.get("layout") == "single") != self.single
+                or final.get("configuration_state") != configuration_state
+                or final["snapshot"].get("root_link") != actual.get("root_link")
+                or final["snapshot"]["root"][:4] != actual["root"][:4]):
+            raise ValueError("provider_readback_failed")
+        return final
+
+
 def _commit(root, expected_snapshot, common, providers, *, selected_provider, model_owners, jev_model, lock_fd,
             config_limit, validate, configuration_state=None, require_completed_bootstrap=False,
             origin="unattributed", command_id=None, single=False):
@@ -1268,265 +1634,34 @@ def _commit(root, expected_snapshot, common, providers, *, selected_provider, mo
     before_lock = read(root, model_owners=model_owners, jev_model=jev_model, config_limit=config_limit)["snapshot"]
     if (not isinstance(expected_snapshot, dict)
             or (before_lock != expected_snapshot if lock_fd is None else
-                any(before_lock.get(key) != expected_snapshot.get(key) for key in ("files", "authority", "pending", "data", "provider_settings", "root_link"))
-                or before_lock["root"][:4] != expected_snapshot.get("root", ())[:4])):
+                _protected_snapshot_changed(before_lock, expected_snapshot))):
         raise ValueError("provider_snapshot_changed")
     with _edit_lock_at(root, expected_snapshot) if lock_fd is None else nullcontext(lock_fd) as held_fd:
         current = read(root, model_owners=model_owners, jev_model=jev_model, config_limit=config_limit)
         actual = current["snapshot"]
         # The lock file can alter directory link counts on APFS; the stable
         # directory identity and the complete protected snapshots must match.
-        if (any(actual.get(key) != expected_snapshot.get(key) for key in ("files", "authority", "pending", "data", "provider_settings", "root_link"))
-                or actual["root"][:4] != expected_snapshot["root"][:4]):
+        if _protected_snapshot_changed(actual, expected_snapshot):
             raise ValueError("provider_snapshot_changed")
         single = single or current.get("layout") == "single"
         if single:
             if "provider_settings" in common:
                 raise ValueError("provider_config_ambiguous")
             new_bytes["config"] = _json_bytes({**common, "provider_settings": providers}, limit=config_limit)
-        root_handle = _RootHandle(root)
-        root_fd = root_handle.fd
-        data_fd = settings_fd = stage_fd = None
-        undo = None
+        publication = _SettingsPublication(root, held_fd, actual, new_bytes, single=single, config_limit=config_limit,
+                                           require_completed_bootstrap=require_completed_bootstrap)
         try:
-            root_handle.check()
-            if (root_handle.identity[:4] != actual["root"][:4]
-                    or root_handle.link != actual.get("root_link")):
-                raise ValueError("provider_snapshot_changed")
-            _verify_lock(root, held_fd, root_fd=root_fd)
-            data_fd = _directory(root_fd, "data")
-            if actual["data"] is None or _directory_anchor(os.fstat(data_fd)) != actual["data"]:
-                raise ValueError("provider_snapshot_changed")
-            root_anchor, data_anchor = _directory_anchor(os.fstat(root_fd)), _directory_anchor(os.fstat(data_fd))
-            old = {}
-            old["config"], config_snapshot = _read_file(root_fd, "config.json", private=False, limit=config_limit)
-            if config_snapshot != actual["files"]["config"]:
-                raise ValueError("provider_snapshot_changed")
-            if actual["provider_settings"] is not None:
-                settings_fd = _directory(data_fd, "provider_settings", private=True)
-                if _identity(os.fstat(settings_fd)) != actual["provider_settings"]:
-                    raise ValueError("provider_snapshot_changed")
-            for name in PROVIDERS:
-                old[name], found = (_read_file(settings_fd, name + ".json") if settings_fd is not None else (None, None))
-                if found != actual["files"][name]:
-                    raise ValueError("provider_snapshot_changed")
-            old_authority, authority_snapshot = _read_file(data_fd, ".provider-settings-authority.json")
-            if authority_snapshot != actual["authority"]:
-                raise ValueError("provider_snapshot_changed")
-            if require_completed_bootstrap:
-                for name in (".provider-bootstrap-fresh.json", ".provider-bootstrap-complete.json"):
-                    _must_be_absent(data_fd, name)
-            operation = uuid.uuid4().hex
-            pending = {"version": 1, "operation": operation,
-                       "before": {name: actual["files"][name]["sha256"] if actual["files"][name] else None for name in _FILES},
-                       "after": {name: hashlib.sha256(new_bytes[name]).hexdigest() for name in _FILES},
-                       "authority_before": authority_snapshot["sha256"] if authority_snapshot else None}
-            # Built before anything is written, so only the write itself can fail late.
-            record_raw = _change_record(
-                operation, pending,
-                (_authority_state(_document(old_authority)) if old_authority is not None else None,
-                 {"files": {name: pending["after"][name] for name in PROVIDERS},
-                  "common_policy_sha256": common_policy_digest(common)}),
-                (_source_limits(current, model_owners, jev_model),
-                 _split_limits(common, providers)), origin, command_id)
-            stage_name = ".provider-settings-stage-" + operation
-            pending_snapshot = authority_raw = None
-            created_settings = False
-            pruned = set()
-
-            def rollback(error):
-                # Restore the verified pre-commit files after an I/O failure or
-                # interrupt under the held lock; any doubt keeps pending for a person.
-                # Another party created a name proven absent: hold every artifact as evidence.
-                if isinstance(error, FileExistsError):
-                    return
-                try:
-                    # No receipt means nothing was published yet, or the commit already
-                    # completed its unlink; never revert a committed state.
-                    pending_now = _read_file(data_fd, ".provider-settings-pending.json")[1]
-                    if pending_now is None:
-                        return
-                    if pending_snapshot is not None and pending_now != pending_snapshot:
-                        raise ValueError("provider_snapshot_changed")
-                    root_handle.check()
-                    _verify_lock(root, held_fd, root_fd=root_fd)
-                    if (_directory_anchor(os.stat("data", dir_fd=root_fd, follow_symlinks=False)) != data_anchor
-                            or any(fd is not None and _directory_anchor(os.stat(name, dir_fd=data_fd, follow_symlinks=False))
-                                   != _directory_anchor(os.fstat(fd))
-                                   for fd, name in ((settings_fd, "provider_settings"), (stage_fd, stage_name)))):
-                        raise ValueError("provider_snapshot_changed")
-                    targets = [(root_fd, "config.json", "config", old["config"], new_bytes["config"], False, config_limit),
-                               *((settings_fd, key + ".json", key, old[key], None if single else new_bytes[key], True, CONFIG_MAX_BYTES)
-                                 for key in PROVIDERS),
-                               (data_fd, ".provider-settings-authority.json", "authority", old_authority,
-                                authority_raw, True, CONFIG_MAX_BYTES)]
-                    if stage_fd is not None:
-                        with os.scandir(stage_fd) as entries:
-                            temporaries = [entry.name for entry in entries if entry.name.startswith("new-")]
-                        for name in temporaries:
-                            os.unlink(name, dir_fd=stage_fd)
-                    for parent, name, moved_name, before, after, private, limit in reversed(targets):
-                        if parent is None:
-                            continue
-                        current = _read_file(parent, name, private=private, limit=limit)[0]
-                        saved = (_read_file(stage_fd, moved_name, private=private, limit=limit)[0]
-                                 if stage_fd is not None else None)
-                        if saved is None and current == before:
-                            continue
-                        if saved is None and moved_name in pruned:
-                            # The original was retired only after its independent backup was verified.
-                            saved, _ = _read_file(data_fd, ".provider-settings-backup-" + operation + "-"
-                                                  + moved_name + ".bin", limit=limit)
-                            if saved != before or saved is None:
-                                raise ValueError("provider_backup_invalid")
-                            _write_new(stage_fd, moved_name, saved, limit=limit)
-                        if (stage_fd is None or saved != before or after is None and not (single and moved_name in PROVIDERS)
-                                or current not in ((None, after) if saved is not None else (after,))):
-                            raise ValueError("provider_snapshot_changed")
-                        if current is not None:
-                            discarded = "rollback-" + moved_name
-                            os.rename(name, discarded, src_dir_fd=parent, dst_dir_fd=stage_fd)
-                            if _read_file(stage_fd, discarded, private=private, limit=limit)[0] != after:
-                                raise ValueError("provider_snapshot_changed")
-                            os.unlink(discarded, dir_fd=stage_fd)
-                        if saved is not None:
-                            # link never overwrites a late writer's file.
-                            os.link(moved_name, name, src_dir_fd=stage_fd, dst_dir_fd=parent, follow_symlinks=False)
-                            os.unlink(moved_name, dir_fd=stage_fd)
-                        os.fsync(stage_fd)
-                        os.fsync(parent)
-                    for parent, name, _, before, _, private, limit in targets:
-                        if parent is not None and _read_file(parent, name, private=private, limit=limit)[0] != before:
-                            raise ValueError("provider_snapshot_changed")
-                    # Backups are this operation's duplicates of the originals verified in place above.
-                    for name in (*_FILES, "authority"):
-                        try:
-                            os.unlink(".provider-settings-backup-" + operation + "-" + name + ".bin", dir_fd=data_fd)
-                        except FileNotFoundError:
-                            pass
-                    if stage_fd is not None:
-                        # This operation's own record; a rolled-back save leaves no trace.
-                        try:
-                            os.unlink(CHANGE_RECORD, dir_fd=stage_fd)
-                        except FileNotFoundError:
-                            pass
-                    try:
-                        os.rmdir(stage_name, dir_fd=data_fd)
-                    except FileNotFoundError:
-                        pass
-                    if created_settings:
-                        os.rmdir("provider_settings", dir_fd=data_fd)
-                    os.fsync(data_fd)
-                    if (pending_snapshot is not None
-                            and _read_file(data_fd, ".provider-settings-pending.json")[1] != pending_snapshot):
-                        raise ValueError("provider_snapshot_changed")
-                    os.unlink(".provider-settings-pending.json", dir_fd=data_fd)
-                    os.fsync(data_fd)
-                except BaseException as failure:
-                    # Keep pending and the remaining evidence; the caller re-raises the
-                    # original failure, so leave a person the cause of the following hold.
-                    print("mcs: 設定の保存に失敗した後、保存前の状態へ戻せませんでした。保存中の記録を残したため、"
-                          "以降の処理は保留されます。担当者に確認してください"
-                          f"（provider_settings_rollback_failed: {type(failure).__name__}）", file=sys.stderr)
-
-            undo = rollback
-
-            pending_snapshot = _write_new(data_fd, ".provider-settings-pending.json", _json_bytes(pending))
-            for name, raw in {**old, "authority": old_authority}.items():
-                if raw is None:
-                    continue
-                backup = _write_new(data_fd, ".provider-settings-backup-" + operation + "-" + name + ".bin", raw,
-                                    limit=config_limit if name == "config" else CONFIG_MAX_BYTES)
-                original = authority_snapshot if name == "authority" else actual["files"][name]
-                if backup["sha256"] != original["sha256"] or backup["identity"][:2] == original["identity"][:2]:
-                    raise ValueError("provider_backup_invalid")
-            if settings_fd is None and not single:
-                os.mkdir("provider_settings", 0o700, dir_fd=data_fd)
-                created_settings = True
-                os.fsync(data_fd)
-                settings_fd = _directory(data_fd, "provider_settings", private=True)
-            os.mkdir(stage_name, 0o700, dir_fd=data_fd)
-            os.fsync(data_fd)
-            stage_fd = _directory(data_fd, stage_name, private=True)
-            settings_anchor = _directory_anchor(os.fstat(settings_fd)) if settings_fd is not None else None
-            stage_anchor = _directory_anchor(os.fstat(stage_fd))
-            expected = dict(actual["files"])
-            moved = []
-
-            def check():
-                root_handle.check()
-                _verify_lock(root, held_fd, root_fd=root_fd)
-                if require_completed_bootstrap:
-                    for name in (".provider-bootstrap-fresh.json", ".provider-bootstrap-complete.json"):
-                        _must_be_absent(data_fd, name)
-                if (_directory_anchor(os.fstat(root_fd)) != root_anchor
-                        or _directory_anchor(os.stat("data", dir_fd=root_fd, follow_symlinks=False)) != data_anchor
-                        or settings_fd is not None and _directory_anchor(os.stat(
-                            "provider_settings", dir_fd=data_fd, follow_symlinks=False)) != settings_anchor
-                        or _directory_anchor(os.stat(stage_name, dir_fd=data_fd, follow_symlinks=False)) != stage_anchor
-                        or _read_file(data_fd, ".provider-settings-pending.json")[1] != pending_snapshot
-                        or _read_file(data_fd, ".provider-settings-authority.json")[1] != authority_snapshot):
-                    raise ValueError("provider_snapshot_changed")
-                if settings_fd is None:
-                    _must_be_absent(data_fd, "provider_settings")
-                for key in (_FILES if settings_fd is not None else ("config",)):
-                    parent, name = (root_fd, "config.json") if key == "config" else (settings_fd, key + ".json")
-                    if _read_file(parent, name, private=key != "config",
-                                  limit=config_limit if key == "config" else CONFIG_MAX_BYTES)[1] != expected[key]:
-                        raise ValueError("provider_snapshot_changed")
-                for moved_name, snapshot, private in moved:
-                    if _read_file(stage_fd, moved_name, private=private,
-                                  limit=config_limit if moved_name == "config" else CONFIG_MAX_BYTES)[1] != snapshot:
-                        raise ValueError("provider_snapshot_changed")
-
-            for key in (_FILES if settings_fd is not None else ("config",)):
-                check()
-                parent, name = (root_fd, "config.json") if key == "config" else (settings_fd, key + ".json")
-                content = None if single and key != "config" else new_bytes[key]
-                expected[key] = _replace(parent, name, content, stage_fd, expected[key], key, moved,
-                                         key != "config", config_limit if key == "config" else CONFIG_MAX_BYTES)
-            check()
-            authority = {"version": SINGLE_FILE_AUTHORITY_VERSION if single else 2, "state": "committed",
-                         "common_policy_sha256": common_policy_digest(common),
-                         "files": {name: pending["after"][name] for name in PROVIDERS}}
-            if configuration_state is not None:
-                authority["configuration_state"] = configuration_state
-            authority_raw = _json_bytes(authority)
-            authority_snapshot = _replace(data_fd, ".provider-settings-authority.json", authority_raw,
-                                          stage_fd, authority_snapshot, "authority", moved, True, CONFIG_MAX_BYTES)
-            check()
-            # Written while pending still holds readers; see the docstring for its failures.
-            _write_new(stage_fd, CHANGE_RECORD, record_raw, limit=_CHANGE_RECORD_MAX_BYTES)
-            check()
-            if single:
-                _drop_staged_originals(data_fd, stage_fd, operation,
-                                       {**pending["before"], "authority": pending["authority_before"]}, pruned)
-                moved.clear()
-                check()
-            os.unlink(".provider-settings-pending.json", dir_fd=data_fd)
-            undo = None
-            os.fsync(data_fd)
+            publication.capture()
+            publication.plan(common, providers, current, model_owners=model_owners, jev_model=jev_model,
+                             origin=origin, command_id=command_id)
+            publication.armed = True
+            publication.stage()
+            publication.publish(common, configuration_state)
             final = read(root, model_owners=model_owners, jev_model=jev_model, config_limit=config_limit)
-            root_handle.check()
-            if require_completed_bootstrap:
-                for name in (".provider-bootstrap-fresh.json", ".provider-bootstrap-complete.json"):
-                    _must_be_absent(data_fd, name)
-            if (final["mode"] != "split" or final["snapshot"]["files"] != expected
-                    or (final.get("layout") == "single") != single
-                    or final.get("configuration_state") != configuration_state
-                    or final["snapshot"].get("root_link") != actual.get("root_link")
-                    or final["snapshot"]["root"][:4] != actual["root"][:4]):
-                raise ValueError("provider_readback_failed")
-            return final
+            return publication.confirm(final, configuration_state)
         except (OSError, KeyboardInterrupt) as error:
-            if undo is not None:
-                undo(error)
+            if publication.armed:
+                publication.rollback(error)
             raise
         finally:
-            if stage_fd is not None:
-                os.close(stage_fd)
-            if settings_fd is not None:
-                os.close(settings_fd)
-            if data_fd is not None:
-                os.close(data_fd)
-            root_handle.close()
+            publication.close()
