@@ -638,9 +638,9 @@ def source_occurrence(db, pid, source):
             "scope":{key:scope.get(key) for key in ("project_id","project_type","karte_id","is_archived")}}
 
 
-# Bump when source_repair_inputs accepts different answers: it is part of the
+# Bump when repair evidence or resumption rules change: it is part of the
 # source quality hold key, so every held source is re-evaluated once.
-SOURCE_REPAIR_RULE = 2
+SOURCE_REPAIR_RULE = 3
 
 
 def source_repair_inputs(db, pid, captured, threshold):
