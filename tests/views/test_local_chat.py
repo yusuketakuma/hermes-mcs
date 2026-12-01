@@ -223,7 +223,7 @@ def test_assets_are_static_and_patient_text_is_not_html():
     obj.do_GET()
     assert result[0][0] == 200
     assert b"synthetic" not in result[0][1]
-    js = (chat.ASSETS / "app.js").read_text()
+    js = "".join((chat.ASSETS / name).read_text() for name, _ in chat.FILES.values() if name.endswith(".js"))
     assert "textContent" in js and "innerHTML" not in js
     assert "localStorage" not in js and "sessionStorage" not in js
 
@@ -323,7 +323,7 @@ def test_browser_dom_contracts():
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
     subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                    str(chat.ASSETS / "app.js"), str(chat.ASSETS / "homecare.js")],
+                    *(str(chat.ASSETS / name) for name in ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js"))],
                    check=True, capture_output=True, text=True)
 
 
