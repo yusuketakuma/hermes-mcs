@@ -124,19 +124,39 @@ jobs:
         run: |
           set -euo pipefail
           gh run download "$GITHUB_RUN_ID" -n build-request \
-            -D work --repo "$REPO"
+            -D "$RUNNER_TEMP/work" --repo "$REPO"
       - name: read target tag
         id: tag
         run: |
           set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
-          req = json.load(open('work/build-request.json'))
+          import os
+          req = json.load(open(os.environ['RUNNER_TEMP'] + '/work/build-request.json'))
           print('value=' + req['source']['tag'])
           PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ steps.tag.outputs.value }}
+          # bundleのcommit数照合とmain snapshot祖先照合には完全な履歴が必要。
+          fetch-depth: 0
+      - name: fetch fixed main snapshot history (PUB20)
+        run: |
+          set -euo pipefail
+          # 受入票に固定されたsnapshotはtagの子孫になり得るため、tag側の
+          # 履歴だけでは存在しない。candidate sourceを実行せず、candidate
+          # checkout外でrequestからSHAだけを読んでmain履歴をfetchする。
+          SNAPSHOT=$(cd "$RUNNER_TEMP" && BUILD_REQUEST="$RUNNER_TEMP/work/build-request.json" python3 -c 'import json,os;print(json.load(open(os.environ["BUILD_REQUEST"]))["source"]["main_snapshot_sha"])')
+          if ! printf '%s' "$SNAPSHOT" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::build request main_snapshot_sha is invalid"
+            exit 1
+          fi
+          git fetch --no-tags origin +refs/heads/main:refs/mcs-publish/main
+          git rev-parse --verify --quiet "$SNAPSHOT^{commit}" >/dev/null
+          if ! git merge-base --is-ancestor "$SNAPSHOT" refs/mcs-publish/main; then
+            echo "::error::accepted main snapshot is not reachable from main"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           # publisher helperはtrigger時sha(default branch)から取得し、
@@ -157,7 +177,7 @@ jobs:
           set -euo pipefail
           # checkoutしたtagと受入固定commitの一致を確認し、検査と梱包の
           # 対象を同じ候補へ固定する。
-          EXPECTED=$(cd "$RUNNER_TEMP" && BUILD_REQUEST="$GITHUB_WORKSPACE/work/build-request.json" python3 -c 'import json,os;print(json.load(open(os.environ["BUILD_REQUEST"]))["source"]["commit"])')
+          EXPECTED=$(cd "$RUNNER_TEMP" && BUILD_REQUEST="$RUNNER_TEMP/work/build-request.json" python3 -c 'import json,os;print(json.load(open(os.environ["BUILD_REQUEST"]))["source"]["commit"])')
           ACTUAL=$(git rev-parse HEAD)
           if [ "$ACTUAL" != "$EXPECTED" ]; then
             echo "::error::candidate checkout $ACTUAL does not match accepted commit $EXPECTED"
@@ -171,7 +191,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 publisher-src/scripts/development/release_publish.py \
-            create-bundle --request work/build-request.json \
+            create-bundle --request "$RUNNER_TEMP/work/build-request.json" \
             --repo "$GITHUB_WORKSPACE" --output-dir bundle-out \
             --output bundle-proof.json
       - name: collect release assets
@@ -184,7 +204,7 @@ jobs:
           # 中央finalizeが生成するためここでは作らない。
           # 画像はnotesが参照する許可済み説明図 — 慣例の
           # docs/releases/<tag>/ 配下のpng/svgを同梱する。
-          TAG=$(python3 -c "import json;print(json.load(open('work/build-request.json'))['source']['tag'])")
+          TAG=$(python3 -c "import json,os;print(json.load(open(os.environ['RUNNER_TEMP'] + '/work/build-request.json'))['source']['tag'])")
           if [ -d "docs/releases/$TAG" ]; then
             find "docs/releases/$TAG" -maxdepth 1 -type f \
               \( -name '*.png' -o -name '*.svg' \) -exec cp {} assets/ \;

@@ -106,17 +106,6 @@ def _verify_upstream_run(repo, run_id, run_attempt, token, *,
     return run
 
 
-def _main_snapshot(repo, token, *, opener=None):
-    status, doc = _api._github_call(
-        'GET', _api.GITHUB_API + '/repos/' + repo + '/git/ref/heads/main',
-        token, opener=opener, not_found_none=True)
-    obj = doc.get('object') if isinstance(doc, dict) else None
-    if not isinstance(obj, dict) or obj.get('type') != 'commit' \
-            or not isinstance(obj.get('sha'), str):
-        _fail('MAIN_SNAPSHOT_UNAVAILABLE')
-    return obj['sha']
-
-
 def resolve(event_path, policy_path, acceptance_path, output,
             *, gh_token=None, opener=None, hint_path=None,
             expect_request_id=None, expect_acceptance_id=None):
@@ -191,8 +180,15 @@ def _resolve_docs(event, policy, acceptance, output,
         _fail('TAG_REREAD_MISMATCH')
     if source_sha is not None and source_sha != commit:
         _fail('SOURCE_COMMIT_MISMATCH')
-    # 7. main snapshot固定(祖先照合はpackage/create-bundle側で実施)
-    main_snapshot = _main_snapshot(repo_env, gh_token, opener=opener)
+    # 7. main snapshotは受入票に固定された値を使う。identify実行時点へ
+    # mainが進んでも拒否しない。targetがその祖先であることの隔離照合は
+    # package/create-bundle側で実施する。
+    if not isinstance(acc_source, dict):
+        _fail('ACCEPTANCE_SOURCE_MISMATCH')
+    main_snapshot = acc_source.get('main_snapshot_sha')
+    if not (isinstance(main_snapshot, str)
+            and _COMMIT_RE.fullmatch(main_snapshot)):
+        _fail('ACCEPTANCE_SOURCE_MISMATCH')
     expected_source = {'repository_id': repository_id,
                        'repository_owner_id': owner_id, 'tag': tag,
                        'tag_oid': tag_oid, 'commit': commit,
