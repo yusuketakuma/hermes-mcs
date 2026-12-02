@@ -278,6 +278,14 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                         f"キーチェーンに'{KEYCHAIN_SERVICE}'はありますが、"
                         f"パスワードを読み取れません（終了コード={w.returncode}）。"
                         "`mcs_setup.py init`で再登録してください")
+        # The ledger, backups, attachments and the .env fallback are plaintext on this disk; disk
+        # encryption is what protects them when the Mac is stolen, repaired or disposed of.  Only a
+        # positive "Off" warns: an unreadable answer says nothing, and a warning never blocks an update.
+        if "FileVault is Off" in (run(["/usr/bin/fdesetup", "status"]).stdout or ""):
+            warnings.append(
+                "FileVault（ディスクの暗号化）がオフです。このMacの盗難・修理・廃棄のときに、"
+                "保存している患者の記録と認証情報をそのまま読み取られます。"
+                "システム設定の「プライバシーとセキュリティ」でFileVaultをオンにしてください")
     if not os.path.exists(chrome_bin):
         errors.append(f"Chromeが見つかりません。インストール先を確認してください: {chrome_bin}")
     llm_errors, llm_warnings = check_llm(cfg, **probe_args)

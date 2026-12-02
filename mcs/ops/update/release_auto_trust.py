@@ -70,6 +70,12 @@ def load_v3_pins(path):
         raise TrustError('TRUST_INVALID') from e
     try:
         with os.fdopen(fd, 'rb') as fh:
+            # 署名の信頼の起点なので、開いたfile自体を検査する: 自分かrootの所有、他者が書けない、
+            # 別名(hard link)を持たない。path検査の後で差し替えられたfileはここで拒否する。
+            opened = os.fstat(fh.fileno())
+            if (not stat_mod.S_ISREG(opened.st_mode) or opened.st_uid not in (os.getuid(), 0)
+                    or opened.st_mode & 0o022 or opened.st_nlink != 1):
+                raise TrustError('TRUST_INVALID')
             raw = fh.read(MAX_BYTES + 1)
     except OSError as e:
         raise TrustError('TRUST_UNAVAILABLE') from e

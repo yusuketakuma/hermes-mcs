@@ -1,0 +1,12 @@
+{
+  "category": "security",
+  "title": "ディスクの暗号化がオフのMacを診断で知らせる",
+  "summary": "mcs setup check が、FileVault（ディスクの暗号化）がオフのMacに警告を出すようになりました。台帳は暗号化せずに保存するため、盗難や紛失のときの保護はFileVaultに頼っています。",
+  "upgrade": "警告が出たら、システム設定の「プライバシーとセキュリティ」でFileVaultをオンにしてください。警告だけで、更新や収集は止まりません。状態を確かめられないMacでは何も表示しません。",
+  "details": [
+    "/usr/bin/fdesetup status が「FileVault is Off」と答えたときだけ警告する。"
+  ],
+  "refs": [
+    "mcs/ops/diagnostics/environment_diagnostics.py"
+  ]
+}
