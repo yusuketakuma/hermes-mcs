@@ -827,6 +827,15 @@ async function checkScreenRegistryAndHash() {
   sandbox.location.hash = "#screen=patients&view=mcs&project=205";
   assert.equal(run("rememberedId()"), 205);
 
+  run("state.lastProject = null");
+  run("selectPatient")({project_id: 222, heading: "合成 患者222", message_count: 1});
+  assert.equal(run("state.lastProject"), 222);
+  assert.equal(params().get("project"), "222");
+  await run('setScreen("visits", {date: "2026-12-03"})');
+  assert.equal(params().get("project"), null);
+  await run('setScreen("patients", {view: "mcs"})');
+  assert.equal(params().get("project"), "222");
+
   sandbox.api = async kind => kind === "session" ? {csrf: "", homecare: false, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}} : {items: [], next_cursor: null};
   byId("hc-modes").replaceChildren(); byId("hc-tools").hidden = true;
   await run("initHomecare()");

@@ -831,9 +831,10 @@ function setScreen(key, options = {}) {
   const view = key === "patients" ? hc.patientView : "";
   shell.setMode(key, view);
   const kind = definition ? screenListKind(definition) : "none";
+  const project = key === "patients" && hc.patientView === "mcs" ? options.project ?? state.lastProject : undefined;
   document.body.dataset.listKind = kind;
   document.body.dataset.patientSheet = definition?.usesPatientSheet ? "true" : "false";
-  renderScreenNav(); renderPatientViewSwitch(); writeScreenHash({project: hc.patientView === "mcs" ? options.project : undefined});
+  renderScreenNav(); renderPatientViewSwitch(); writeScreenHash({project});
   let listed = Promise.resolve();
   if (kind === "mcs") listed = loadPatients(false, options.listOptions);
   else if (kind === "hc") listed = loadHcPatients().catch(fail);
