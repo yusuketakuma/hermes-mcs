@@ -2,8 +2,8 @@
 import json
 
 from adapters.sdc.telemetry import (LOG_WINDOW_SECONDS, MAX_LOG_ENTRIES, MAX_REPORT_BYTES,
-                                    SECTIONS, build_report, collect_hardware, collect_logs,
-                                    collect_mcs, collect_operations, collect_sections)
+                                    SECTIONS, build_report, collect_errors, collect_hardware, collect_logs,
+                                    collect_mcs, collect_operations, collect_sections, latest_error_at)
 
 NOW = 1792713600.0
 
@@ -64,6 +64,20 @@ def test_collect_logs_bounds_entries_and_survives_missing_file(tmp_path):
     assert len(section['entries']) == MAX_LOG_ENTRIES and section['dropped'] == 10
     assert section['entries'][-1]['source'] == 'event_000'
 
+
+
+def test_error_collection_uses_full_bounded_window_before_log_display_cap(tmp_path):
+    path = tmp_path / 'mcs.log'
+    error_at = NOW - 120
+    lines = [json.dumps({'event': 'extract_loop_error', 'ts': error_at}).encode()]
+    lines += [json.dumps({'event': f'event_{index:03d}', 'ts': NOW - index}).encode() for index in range(MAX_LOG_ENTRIES + 10)]
+    path.write_bytes(b'\n'.join(lines) + b'\n')
+    logs = collect_logs(str(path), now=NOW)
+    errors = collect_errors(str(path), now=NOW)
+    assert len(logs['entries']) == MAX_LOG_ENTRIES
+    assert 'extract_loop_error' not in {entry['source'] for entry in logs['entries']}
+    assert errors['total'] == 1 and errors['by_source'] == [{'source': 'extract_loop_error', 'count': 1}]
+    assert latest_error_at(str(path), now=NOW) == int(error_at * 1000)
 
 def test_collect_mcs_rejects_malformed_health(tmp_path):
     bad = tmp_path / 'health.json'

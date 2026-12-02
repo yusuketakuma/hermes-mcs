@@ -1,11 +1,12 @@
 """Send bounded telemetry reports after separate consent, retaining them until accepted."""
 import json
+import os
 import time
 import uuid
 
 from .connector import Connector
 from .inventory_sender import endpoint_hash
-from .telemetry import MAX_REPORT_BYTES, SECTIONS, build_report, collect_sections
+from .telemetry import MAX_REPORT_BYTES, SECTIONS, build_report, collect_sections, latest_error_at
 from . import telemetry_outbox
 from .transport import TransportError
 
@@ -123,12 +124,7 @@ class TelemetrySender:
         if self.data_dir is None or not allowed & {'logs', 'errors'}:
             return 0
         try:
-            probed = self.collector(facts, state, data_dir=self.data_dir, clock=self.clock, only={'logs'})
-            logs = probed.get('logs') if isinstance(probed, dict) else None
-            entries = logs.get('entries') if isinstance(logs, dict) else []
-            return max((entry.get('at', 0) for entry in entries
-                        if isinstance(entry, dict) and entry.get('level') in ('error', 'critical')
-                        and type(entry.get('at')) is int), default=0)
+            return latest_error_at(os.path.join(self.data_dir, 'mcs.log'), now=self.clock())
         except TimeoutError:
             raise
         except Exception:

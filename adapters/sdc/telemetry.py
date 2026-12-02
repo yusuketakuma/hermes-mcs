@@ -109,18 +109,16 @@ def _log_level(event):
     return 'info'
 
 
-def collect_logs(path, *, now=None):
-    """Tail fixed-size window of the canonical run log; event names and timestamps only, never message bodies."""
+def _read_log_entries(path, *, now=None):
     now_ms = int((time.time() if now is None else now) * 1000)
-    entries, dropped = [], 0
+    entries = []
     try:
         size = os.path.getsize(path)
         with open(path, 'rb') as stream:
             stream.seek(max(0, size - MAX_LOG_BYTES))
             raw = stream.read(MAX_LOG_BYTES)
     except OSError:
-        return {'schema_version': 'sdc.telemetry.logs.v1', 'window_seconds': LOG_WINDOW_SECONDS,
-                'entries': [], 'dropped': 0}
+        return []
     for line in raw.split(b'\n'):
         line = line.strip()
         if not line.startswith(b'{') or len(line) > 4096:
@@ -141,12 +139,23 @@ def collect_logs(path, *, now=None):
             continue
         entries.append({'at': at, 'level': _log_level(event), 'source': event})
     entries.sort(key=lambda item: item['at'])
+    return entries
+
+
+def collect_logs(path, *, now=None):
+    """Tail fixed-size window of the canonical run log; event names and timestamps only, never message bodies."""
+    entries, dropped = _read_log_entries(path, now=now), 0
     if len(entries) > MAX_LOG_ENTRIES:
         dropped = len(entries) - MAX_LOG_ENTRIES
         entries = entries[-MAX_LOG_ENTRIES:]
-    section = {'schema_version': 'sdc.telemetry.logs.v1', 'window_seconds': LOG_WINDOW_SECONDS,
-               'entries': entries, 'dropped': dropped}
-    return section
+    return {'schema_version': 'sdc.telemetry.logs.v1', 'window_seconds': LOG_WINDOW_SECONDS,
+            'entries': entries, 'dropped': dropped}
+
+
+def latest_error_at(path, *, now=None):
+    """Return the newest error/critical timestamp in the full bounded log window."""
+    return max((entry['at'] for entry in _read_log_entries(path, now=now)
+                if entry['level'] in ('error', 'critical')), default=0)
 
 
 def collect_mcs(health_path, *, now=None):
@@ -188,13 +197,13 @@ def collect_mcs(health_path, *, now=None):
 
 def collect_errors(path, *, now=None):
     """Aggregate fixed error/critical event names from the same bounded run-log window."""
-    logs = collect_logs(path, now=now)
+    entries = _read_log_entries(path, now=now)
     counts = {}
-    for entry in logs['entries']:
+    for entry in entries:
         if entry['level'] in ('error', 'critical'):
             counts[entry['source']] = counts.get(entry['source'], 0) + 1
     by_source = [{'source': source, 'count': counts[source]} for source in sorted(counts)]
-    return {'schema_version': 'sdc.telemetry.errors.v1', 'window_seconds': logs['window_seconds'],
+    return {'schema_version': 'sdc.telemetry.errors.v1', 'window_seconds': LOG_WINDOW_SECONDS,
             'total': sum(counts.values()), 'by_source': by_source[:16],
             'truncated': max(0, len(by_source) - 16)}
 

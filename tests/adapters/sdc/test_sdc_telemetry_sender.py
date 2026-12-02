@@ -1,5 +1,7 @@
 """Use synthetic private state and a fake HTTPS peer for telemetry delivery."""
 
+import os
+
 import pytest
 
 from adapters.sdc.protocol import sign, strict_json
@@ -163,15 +165,11 @@ def test_new_error_event_prompts_priority_report_before_regular_interval(world):
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
     assert len(peer.calls) == 1
 
-    def priority_collector(facts, state, *, data_dir, clock, only=None):
-        if only == {'logs'}:
-            return {'logs': {'schema_version': 'sdc.telemetry.logs.v1', 'window_seconds': 3600,
-                             'entries': [{'at': int(globals()['NOW'] * 1000) + 301000,
-                                          'level': 'error', 'source': 'extract_loop_error'}],
-                             'dropped': 0}}
-        return sections_for(SECTIONS_ALL)
 
-    sender.collector = priority_collector
+    data_dir = collected[0][2]
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, 'mcs.log'), 'w') as stream:
+        stream.write('{"event":"extract_loop_error","ts":%s}\n' % (globals()['NOW'] + 301))
     advance(store, clock, 301)
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
     assert len(peer.calls) == 2
@@ -197,15 +195,11 @@ def test_priority_report_is_sent_before_older_regular_backlog(world):
     peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
 
-    def priority_collector(facts, state, *, data_dir, clock, only=None):
-        if only == {'logs'}:
-            return {'logs': {'schema_version': 'sdc.telemetry.logs.v1', 'window_seconds': 3600,
-                             'entries': [{'at': int(globals()['NOW'] * 1000) + 301000,
-                                          'level': 'error', 'source': 'extract_loop_error'}],
-                             'dropped': 0}}
-        return sections_for(SECTIONS_ALL)
 
-    sender.collector = priority_collector
+    data_dir = collected[0][2]
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, 'mcs.log'), 'w') as stream:
+        stream.write('{"event":"extract_loop_error","ts":%s}\n' % (globals()['NOW'] + 301))
     advance(store, clock, 301)
     peer.error = None
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
