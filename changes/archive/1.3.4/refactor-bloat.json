@@ -2,7 +2,7 @@
   "category": "changed",
   "title": "肥大化したモジュールを責務ごとに整理",
   "summary": "利用者から見える動作は変わりません。v1.2.0 以降に継ぎ足しで大きくなったモジュールを、役割ごとの小さなモジュールへ分けました。ローカルチャットのエラー応答は、JSON の書式（空白の有無）だけが揃います。更新の副作用として、保留中の抽出の再処理と、解析結果の候補の再評価が一度だけ必要になります。設定を分割保存している環境では、更新後に v1.3.3 へ巻き戻せなくなります（設定読取りの整理で、巻き戻し先を検証済みと認める条件が成り立たなくなるため）。",
-  "upgrade": "更新後に、Hermes の gateway と LINE WORKS アダプターを再起動してください（通知・アダプターのコードが変わります）。常駐ローカルチャットは `launchctl kickstart -k gui/$(id -u)/ai.mcs.local-chat` を実行し、画面を再読み込みしてください。`semantic.fact_source=canonical` を承認済みなら、更新後の候補で再評価し `mcs setup fact-source` で承認を取り直してください。保留中の抽出は一度だけローカルLLMで再処理されます。v1.3.3 へは巻き戻せません。",
+  "upgrade": "更新後に、Hermes の gateway と LINE WORKS アダプターを再起動してください（通知・アダプターのコードが変わります）。常駐ローカルチャットは `launchctl kickstart -k gui/$(id -u)/ai.mcs.local-chat` を実行し、画面を再読み込みしてください。`semantic.fact_source=canonical` 承認済みなら再評価し、`python3 mcs/ops/mcs_setup.py fact-source canonical --gate-evidence /path/to/report.json --confirm-human --reason reviewed_sealed_holdout` で承認を取り直してください（/path/to/report.json は実パス。手順は docs/specs/SEALED_CANDIDATE_EVALUATION.md）。保留中の抽出は一度だけローカルLLMで再処理されます。設定を分割保存している環境では v1.3.3 へは巻き戻せません。",
   "details": [
     "ローカルチャットの HTTP 処理を、通信・認証・振り分け（mcs_local_chat）と、在宅記録 API・依頼操作・スタンプ操作の各モジュールに分けました。",
     "状態監視（CSDC）の操作CLI・診断・在庫・テレメトリ・初期設定の取り込みを mcs/ops/sdc/ へ移しました。launchd などがパスで起動するファイルは元の場所のままです。使われていなかった診断スクリプト scripts/diagnostics/notify_remote_verify.py を削除しました。",

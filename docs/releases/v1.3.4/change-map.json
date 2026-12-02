@@ -1,0 +1,269 @@
+{
+  "records": {
+    "refactor-bloat": {
+      "path": "changes/archive/1.3.4/refactor-bloat.json",
+      "sha256": "8cb1831dab80e2b71e8f2f1d82f8000122ab89fc71f8800fdcc3a0f148ecfe94",
+      "title": "肥大化したモジュールを責務ごとに整理"
+    },
+    "signal-tier-config": {
+      "path": "changes/archive/1.3.4/signal-tier-config.json",
+      "sha256": "19e02075d70c4bb2bbc4c61749173f0f296ccec1785ed7d62d23265c60a3f88b",
+      "title": "アラート通知の「要確認」表示が signals.tiers の設定に従うよう修正"
+    },
+    "v134-account-conflict-stop": {
+      "path": "changes/archive/1.3.4/v134-account-conflict-stop.json",
+      "sha256": "d585536e2799d040d5d51e86ad6b691a55d696a810751658ccac939bc856ec66",
+      "title": "実行アカウント設定の矛盾時は患者情報取得を止める"
+    },
+    "v134-account-setup-branches": {
+      "path": "changes/archive/1.3.4/v134-account-setup-branches.json",
+      "sha256": "03dad0cc248f72c3ad1f24185889a9523a67b2312f53fffa0959b58d9d266538",
+      "title": "MCS・管理者・スタッフのアカウント初期設定を分岐"
+    },
+    "v134-attachment-page-generation": {
+      "path": "changes/archive/1.3.4/v134-attachment-page-generation.json",
+      "sha256": "125717c867d76acafe10dcbe76769fce8cc68445186e7e08bfeb10d8faf78987",
+      "title": "添付ページの解析が、更新のたびにやり直しになる動作を止める"
+    },
+    "v134-auto-notification-tracking-repair": {
+      "path": "changes/archive/1.3.4/v134-auto-notification-tracking-repair.json",
+      "sha256": "21addc6149bde08d17bd58c0d8af99037e0fd835f7b6e892c8cff26351a009ae",
+      "title": "人承認済みの過去の添付未配送を自動で運用追跡終了"
+    },
+    "v134-cloud-dead-unit-local-replacement": {
+      "path": "changes/archive/1.3.4/v134-cloud-dead-unit-local-replacement.json",
+      "sha256": "d38874ff75f9eec82870168b70be6f3397dc17704339fc003af7fa034e9efd5c",
+      "title": "二度と送れないクラウド要求で意味解析・再抽出が止まり続ける問題を修正"
+    },
+    "v134-cloud-prompt-cache": {
+      "path": "changes/archive/1.3.4/v134-cloud-prompt-cache.json",
+      "sha256": "c529c670507706f5487ee3c6588133c341d375317d763779f4a6be10abaf5db4",
+      "title": "クラウド解析で固定プロンプトのキャッシュ利用を拡大"
+    },
+    "v134-context-history-backoff": {
+      "path": "changes/archive/1.3.4/v134-context-history-backoff.json",
+      "sha256": "95e0160f338b0c49a5b8c18ad9d4d933bd51ba86ed846c02edaf36664152d443",
+      "title": "患者コンテキストの支払い履歴衝突を患者ごとに待機"
+    },
+    "v134-context-progress-icons": {
+      "path": "changes/archive/1.3.4/v134-context-progress-icons.json",
+      "sha256": "5e3fd54f71bb4b2ddcb8b652191b3de174f8bc17f14847b439ce95a0238e1706",
+      "title": "患者コンテキスト作成率を独立した再描画で更新"
+    },
+    "v134-context-unusable-paid-answer": {
+      "path": "changes/archive/1.3.4/v134-context-unusable-paid-answer.json",
+      "sha256": "47b38eed9e9e56b4c50079c3b0337a8cb3a35b09f1c2a798538cc651eb8f9f03",
+      "title": "検証に通らない支払い済みの走査の回答で、資料が毎周回止まり続ける問題を修正"
+    },
+    "v134-extract-revive-lock-wait": {
+      "path": "changes/archive/1.3.4/v134-extract-revive-lock-wait.json",
+      "sha256": "d32b6cfdc667abe0106a539068838fec6b52998ac1b46f1db670c5d89942d533",
+      "title": "抽出失敗の定期復帰がlock競合で繰り返し止まる問題を修正"
+    },
+    "v134-gateway-worker-descendant-recovery": {
+      "path": "changes/archive/1.3.4/v134-gateway-worker-descendant-recovery.json",
+      "sha256": "20bae049d459e418efab617e451eaf54057ce57555d06fa979774cf694238bc6",
+      "title": "Hermes gateway配送workerの自動復旧が親子プロセス差で止まる問題を修正"
+    },
+    "v134-homecare-access-log": {
+      "path": "changes/archive/1.3.4/v134-homecare-access-log.json",
+      "sha256": "6253cf456d02123154db8eb675035f5a9476bba835904db615b750d2b9a51eca",
+      "title": "常駐画面のMCS患者参照をアクセスログへ記録"
+    },
+    "v134-install-reused-ai-preflight": {
+      "path": "changes/archive/1.3.4/v134-install-reused-ai-preflight.json",
+      "sha256": "1c13411fc8d19b12b75c37d71fde273176169c333d035cb4d89e520564547893",
+      "title": "既存AIを使う導入を不必要な事前確認で止めない"
+    },
+    "v134-llm-status-icons": {
+      "path": "changes/archive/1.3.4/v134-llm-status-icons.json",
+      "sha256": "7dc9a7c4e6f3995651ed26455898167f2dfdd48f95b14fd70b2a979d3e1afc5b",
+      "title": "LLM処理状況の印を共通区分に統一"
+    },
+    "v134-local-no-signal-context-scan": {
+      "path": "changes/archive/1.3.4/v134-local-no-signal-context-scan.json",
+      "sha256": "a3e6d499452cded5b5022081c10dfea13c0ed5e5d05b5a9712b3fa8336a628d2",
+      "title": "無信号な投稿の患者背景スキャンでローカルLLM呼び出しを省略"
+    },
+    "v134-notify-auto-verification": {
+      "path": "changes/archive/1.3.4/v134-notify-auto-verification.json",
+      "sha256": "05caf0b92bc295d3681f0e209f31b380f2da7ce65be47805689b703026a95cc4",
+      "title": "Slack通知の保留を記録とSlackの照合で自動解消"
+    },
+    "v134-ocr-table-overlap-partial": {
+      "path": "changes/archive/1.3.4/v134-ocr-table-overlap-partial.json",
+      "sha256": "366f03dcca4a932c59144c42ddb23985c585159bcef89733cf0d7ef4c0fdb2d1",
+      "title": "表の行列対応を確定できない添付も、その表以外の文字を記録する"
+    },
+    "v134-patient-context-audit-after-publication": {
+      "path": "changes/archive/1.3.4/v134-patient-context-audit-after-publication.json",
+      "sha256": "552b4ff823b2868ae80dd5906b42ab6680fb1cf4fd1cf85ae4cb0326a7114888",
+      "title": "患者コンテキストが資料の品質確認を待たずに育つようにする"
+    },
+    "v134-patient-context-candidate-read": {
+      "path": "changes/archive/1.3.4/v134-patient-context-candidate-read.json",
+      "sha256": "4264e79620b3b6ec4cdc373fc179a079d944459554157777cd77bc6ca7b637f2",
+      "title": "患者コンテキストの候補の確認で、対象範囲ごとに資料を読み直さない"
+    },
+    "v134-patient-context-continue-patient": {
+      "path": "changes/archive/1.3.4/v134-patient-context-continue-patient.json",
+      "sha256": "d20559b53b2349e58ce394a84755533d1a5a9e4c1e3b7ad7f7cf33052851e008",
+      "title": "患者コンテキストは、進めた患者の続きを通常の巡回より先に処理する"
+    },
+    "v134-patient-context-contract-generation": {
+      "path": "changes/archive/1.3.4/v134-patient-context-contract-generation.json",
+      "sha256": "e00f9d0165a9f2de2576d8b55f75ac6b1df116388e0a8a77054b158fa38de7bc",
+      "title": "患者コンテキストがリリースのたびに作り直しになる動作を止める"
+    },
+    "v134-patient-context-health-scale": {
+      "path": "changes/archive/1.3.4/v134-patient-context-health-scale.json",
+      "sha256": "0054c787cdb596ed01dea8218578f2ead53c788818e60a6c126228d114162078",
+      "title": "本番規模でpatient context healthが欠測になる問題を修正"
+    },
+    "v134-patient-context-history-observation": {
+      "path": "changes/archive/1.3.4/v134-patient-context-history-observation.json",
+      "sha256": "ef39b1b9198699bd2daebf60b8436d3bebd056ad906cd821048e8622704c11cb",
+      "title": "患者コンテキストで支払い済みの履歴の照合が送信を止めた周回に、その前の止まった理由と比較の結果を残す"
+    },
+    "v134-patient-context-jev-minimal-fields": {
+      "path": "changes/archive/1.3.4/v134-patient-context-jev-minimal-fields.json",
+      "sha256": "b9db5fb5b855a55c0e98810fad71250cdf389a6f93fc0da0d9ac6e1836e0ffb3",
+      "title": "患者コンテキストの品質確認で、判定に使わない識別子と投稿者の氏名を Jev へ送らない"
+    },
+    "v134-patient-context-jev-unanswered-reask": {
+      "path": "changes/archive/1.3.4/v134-patient-context-jev-unanswered-reask.json",
+      "sha256": "3a17673f546bdc1e369c9fd776a8b87b139c716816f989716c77caecf0fb3264",
+      "title": "患者コンテキストの資料の照合で、返答が無かった依頼を6時間後に1回だけ聞き直す"
+    },
+    "v134-patient-context-keep-shown-overview": {
+      "path": "changes/archive/1.3.4/v134-patient-context-keep-shown-overview.json",
+      "sha256": "ef7b73a07f43c246e5e384bc5d5c74c93e7f1de7232f0e2c673585aa5f4445cf",
+      "title": "記録が増えたとき、新しい概況の品質確認が終わるまで患者コンテキストが消える問題を修正"
+    },
+    "v134-patient-context-lane-log-bounded": {
+      "path": "changes/archive/1.3.4/v134-patient-context-lane-log-bounded.json",
+      "sha256": "b477df26b9cf23fbd8da9e60849f2760da74840580604a2e13f2a59239f4c4ab",
+      "title": "ローカルのレーンの患者コンテキストの作業記録を、決まった項目だけにする"
+    },
+    "v134-patient-context-overview-qa-priority": {
+      "path": "changes/archive/1.3.4/v134-patient-context-overview-qa-priority.json",
+      "sha256": "f11ceceab43e299d0d79f35ca6b9e0342114cd815d8f36f38ed5d53cdf1e3dd1",
+      "title": "Jev の1日の上限の中で、概況の品質確認を先に通す"
+    },
+    "v134-patient-context-pass-timing": {
+      "path": "changes/archive/1.3.4/v134-patient-context-pass-timing.json",
+      "sha256": "8b5f07835b26ee06e74ffb873c3f1ba4c992d8e7d77c87304e3f22bcf7fb9f8a",
+      "title": "患者コンテキストの周回ごとに、時間を使った場所を記録する"
+    },
+    "v134-patient-context-run-lock-poll": {
+      "path": "changes/archive/1.3.4/v134-patient-context-run-lock-poll.json",
+      "sha256": "5a62aee8abd437dd09a94fb016cbe933284b32b7eac1578d0d798f0c5b5e0331",
+      "title": "患者コンテキストの保存待ちを、ほかの処理と同じ間隔で試す"
+    },
+    "v134-patient-context-selection-wait": {
+      "path": "changes/archive/1.3.4/v134-patient-context-selection-wait.json",
+      "sha256": "583fc6626aa975ae8619ee1fd2e6ff87cadb9ec98eb9dcceca205f0deab0e10e",
+      "title": "患者コンテキストの患者選択が重なったとき、短く待ってから進む"
+    },
+    "v134-post-release-ops-fixes": {
+      "path": "changes/archive/1.3.4/v134-post-release-ops-fixes.json",
+      "sha256": "4ba9146a6711a1250e15262b6ff934bfb998caee51658fb5ba773712fb015028",
+      "title": "更新計画の容量確認と更新失敗時の復旧案内を修正"
+    },
+    "v134-post-summary-grouped-notification-order": {
+      "path": "changes/archive/1.3.4/v134-post-summary-grouped-notification-order.json",
+      "sha256": "58c27bb7c0dc1ca711870686a08d177916ecb2799baabaecb61e9f307df88dd0",
+      "title": "通知の区分別投稿要約と概要・要点の表示位置を修正"
+    },
+    "v134-post-summary-ir": {
+      "path": "changes/archive/1.3.4/v134-post-summary-ir.json",
+      "sha256": "3102e23b3aacd07c7c00829998bcf83accb2d10ebbd1b2f1e7e7c7ee71e63ba7",
+      "title": "投稿要約を区分順に整理"
+    },
+    "v134-provider-recovery-hold": {
+      "path": "changes/archive/1.3.4/v134-provider-recovery-hold.json",
+      "sha256": "f28308cfd405d4bf3eafa1bce0e171215c47cdcf0a197a48295a3315c30bdf28",
+      "title": "更新復旧の再検証失敗時は移行を再開しない"
+    },
+    "v134-quality-claim-expiry-cleanup": {
+      "path": "changes/archive/1.3.4/v134-quality-claim-expiry-cleanup.json",
+      "sha256": "bd134d6a6899a7f2becef580f255462f4908a991962387dd30f37a1dfa0e7668",
+      "title": "期限切れの患者quality claimが滞留し続ける問題を修正"
+    },
+    "v134-release-main-snapshot-progress": {
+      "path": "changes/archive/1.3.4/v134-release-main-snapshot-progress.json",
+      "sha256": "99fcb3ee9a9961b8e0deae5541c5212df90006f0cc427c9ce921876035faea72",
+      "title": "受入後にmainが進んでもrelease-publishを進める"
+    },
+    "v134-release-owner-source-gate": {
+      "path": "changes/archive/1.3.4/v134-release-owner-source-gate.json",
+      "sha256": "5fe40564335d27835c249de943446f53c416e33a463699669dacab96c614a5e7",
+      "title": "公開候補の全source manifest不一致を公開前に停止"
+    },
+    "v134-release-publish-tag-chain": {
+      "path": "changes/archive/1.3.4/v134-release-publish-tag-chain.json",
+      "sha256": "592f31877e2204fe19c692a9341ea4cf37ef4ccedc3214069df92dc8c7d93c0c",
+      "title": "タグCI成功後のRelease自動公開が始まらない問題を修正"
+    },
+    "v134-remote-first-enroll-guidance": {
+      "path": "changes/archive/1.3.4/v134-remote-first-enroll-guidance.json",
+      "sha256": "6efab18bea9a90cc677387eda01165cb2aa8fc00e652534f7435839990525dd1",
+      "title": "遠隔接続の初回登録手順を案内"
+    },
+    "v134-remove-unused-auto-pins": {
+      "path": "changes/archive/1.3.4/v134-remove-unused-auto-pins.json",
+      "sha256": "81f47e966a83f6e96bb112e38a037baf0bc19c9013a541a6d099ecc3fe06604e",
+      "title": "未使用の自動更新pin検証経路を削除"
+    },
+    "v134-scan-correctness-fixes": {
+      "path": "changes/archive/1.3.4/v134-scan-correctness-fixes.json",
+      "sha256": "d15f3a9ccf0959652bdbb6c375d234517553207510d5f08d5c0aa40da06e29f8",
+      "title": "全コード監査で見つかった4件の停止・誤記録を修正"
+    },
+    "v134-semantic-fact-answer-recovery": {
+      "path": "changes/archive/1.3.4/v134-semantic-fact-answer-recovery.json",
+      "sha256": "cdeaf88db0ae81af6f3c520334fe7229d5d6ba6c6b25ee95dffc5ac8d47de8e0",
+      "title": "意味解析の事実抽出が同じ回答で失敗し続ける問題を修正"
+    },
+    "v134-semantic-observe-production-scale": {
+      "path": "changes/archive/1.3.4/v134-semantic-observe-production-scale.json",
+      "sha256": "e076c1edf6342a67064c917f16eedce44cc3c980b638c0adaeb7808b833d0ffe",
+      "title": "本番規模でsemantic観測が欠測になる問題を修正"
+    },
+    "v134-semantic-output-overlong": {
+      "path": "changes/archive/1.3.4/v134-semantic-output-overlong.json",
+      "sha256": "36e86bdc813542b16519ebd93979ec789e3049e0c99d4d11e8a4285fa9c23811",
+      "title": "長大なsemantic要約の出力切れで失敗が繰り返される問題を修正"
+    },
+    "v134-semantic-worker-wait": {
+      "path": "changes/archive/1.3.4/v134-semantic-worker-wait.json",
+      "sha256": "fa9d3c3bbb30188d939efe1bfbed8f76628c5aebb6e437155ca6b270725ebf45",
+      "title": "クラウド専用ワーカーを待つ意味解析ジョブの空回りを解消"
+    },
+    "v134-stamp-actor-visibility": {
+      "path": "changes/archive/1.3.4/v134-stamp-actor-visibility.json",
+      "sha256": "3331436f7282cd4830056fc65c124b207cac905f66f2cfa2e1676c97fe569db6",
+      "title": "スタンプを押した人の未取得を明示し、新しい反応を優先取得"
+    },
+    "v134-stamp-audit-before-queue": {
+      "path": "changes/archive/1.3.4/v134-stamp-audit-before-queue.json",
+      "sha256": "7c2b919a9df9b3dc20918db5e91a0fbb1ef54960b55451acdac66035b05b80d3",
+      "title": "スタンプ送信の監査を確実に残す"
+    },
+    "v134-stamp-config-unreadable": {
+      "path": "changes/archive/1.3.4/v134-stamp-config-unreadable.json",
+      "sha256": "71fc9b9ad3ed92e95429499128b72313150398b11de6fc11a7d1bc40ceacf03f",
+      "title": "設定読込中のスタンプ送信で応答が切れる問題を修正"
+    },
+    "v134-stamp-status-result": {
+      "path": "changes/archive/1.3.4/v134-stamp-status-result.json",
+      "sha256": "27a1a4c559b3ea91774ce7c3937885ad834e087382740361267de9d7928f8671",
+      "title": "常駐画面でスタンプの結果を正しく表示"
+    },
+    "v134-system-alert-retire-any-kind": {
+      "path": "changes/archive/1.3.4/v134-system-alert-retire-any-kind.json",
+      "sha256": "a4fdc97b02df3cb8c94f02334e4ad4031a2cda50a727873a177434e150512d1a",
+      "title": "送信結果不明で保留された運用警報をどの種類でも取り下げ可能に"
+    }
+  }
+}
