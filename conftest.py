@@ -279,5 +279,6 @@ def _isolate_cloud_diagnostic_coalescing():
     if module is not None:
         module._EVENT_LOG_STATE.clear()
     yield
+    module = sys.modules.get("cloud_inference")
     if module is not None:
         module._EVENT_LOG_STATE.clear()
