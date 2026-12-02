@@ -43,6 +43,15 @@ def test_grouped_render_puts_each_item_on_its_own_line_without_slash():
     assert '状態変化:\n　・痒み\n　・発疹' in text
 
 
+def test_multiline_group_budget_applies_to_visual_lines():
+    frame = post_summary.post_summary_from_documents({}, {
+        'requests': [{'to': '医師', 'action': 'あ' * 450}, {'to': '看護師', 'action': 'い' * 450}],
+    }, body='確認と連絡', legacy_lines=['legacy'])
+    rendered = post_summary.render_post_summary(frame, max_chars=1000)
+    assert rendered != ['legacy']
+    assert '\n　・' in rendered[0]
+
+
 def test_free_text_only_extraction_falls_back_to_legacy_summary():
     frame = post_summary.post_summary_from_documents({}, {'summary': '自由文', 'points': ['要点']},
                                                      body='合成', legacy_lines=['自由文', '要点: 要点'])

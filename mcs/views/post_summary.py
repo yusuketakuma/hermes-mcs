@@ -606,9 +606,10 @@ def _field_text(row):
 
 
 def _within_budget(lines, *, max_chars=None, max_bytes=None):
-    if max_chars is not None and any(len(line) > max_chars for line in lines):
+    visual_lines = [part for line in lines for part in line.splitlines()]
+    if max_chars is not None and any(len(line) > max_chars for line in visual_lines):
         return False
-    if max_bytes is not None and any(len(line.encode('utf-8')) > max_bytes for line in lines):
+    if max_bytes is not None and any(len(line.encode('utf-8')) > max_bytes for line in visual_lines):
         return False
     return True
 
