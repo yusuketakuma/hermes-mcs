@@ -15,6 +15,8 @@ import stat
 import struct
 from socketserver import TCPServer
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -42,6 +44,10 @@ UNREGISTERED = "このTailscaleのアカウントは職員として登録され�
 # Without a valid staff session only the enrollment exchange and its page answer at all:
 # the static assets, the APIs and every patient record stay closed.
 UNAUTHENTICATED_ROUTES = frozenset({"enroll", "api/hc/enroll", "api/session"})
+# One access-log line per login and reason in this window: every tailnet identity can cause refusals, and an
+# unbounded log would fill the disk that every staff read must append to before it is answered.
+DENIED_RECORD_WINDOW_S = 60
+DENIED_RECORD_KEYS = 256
 ENROLL_SCRIPT = '\nconst q=new URLSearchParams(location.search);if(q.get("t"))document.getElementById("t").value=q.get("t");\ndocument.getElementById("f").onsubmit=async e=>{e.preventDefault();\nconst r=await fetch("api/hc/enroll",{method:"POST",headers:{"Content-Type":"application/json"},\nbody:JSON.stringify({token:document.getElementById("t").value.trim(),name:document.getElementById("n").value.trim()})});\nif(r.ok){location.href="./"}else{const j=await r.json().catch(()=>({}));\ndocument.getElementById("m").textContent="登録できませんでした（"+(j.error||r.status)+"）。トークンの期限・利用回数と、Tailscaleのログイン名を確かめてください。"}};\n'
 ENROLL_CSP_HASH = "sha256-" + base64.b64encode(hashlib.sha256(ENROLL_SCRIPT.encode()).digest()).decode()
 ENROLL_PAGE = ("""<!doctype html><html lang=ja><head><meta charset=utf-8><title>職員の登録 - MCS</title>
@@ -182,6 +188,28 @@ def read_subject(route, query, result=None):
     return project, [] if project is None else [project], searched
 
 
+class DenialRecords:
+    """Which refusals of one launch still go to the access log: one per login and reason in each window."""
+
+    def __init__(self):
+        self._lock, self._recorded = threading.Lock(), {}
+
+    def due(self, login, reason, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            last = self._recorded.get((login, reason))
+            if last is not None and now - last < DENIED_RECORD_WINDOW_S:
+                return False
+            if len(self._recorded) >= DENIED_RECORD_KEYS:
+                self._recorded = {key: at for key, at in self._recorded.items()
+                                  if now - at < DENIED_RECORD_WINDOW_S}
+                if len(self._recorded) >= DENIED_RECORD_KEYS:
+                    # More distinct refused logins within one window than the table holds: stay bounded.
+                    return False
+            self._recorded[(login, reason)] = now
+            return True
+
+
 class ChatServer(ThreadingHTTPServer):
     """Serves one launch: on this computer behind a per-launch capability URL, or resident behind
     ``tailscale serve`` (``tailnet_host``), where each request is a registered staff member's Tailscale login
@@ -206,6 +234,7 @@ class ChatServer(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(32)
         # Writes carry this per-launch value in a header that a cross-site page cannot read or set.
         self.csrf = secrets.token_urlsafe(32)
+        self.denials = DenialRecords()
         self.homecare = None if homecare is None else Path(homecare)
         self.homecare_registry = homecare_catalog.registry(modules)
         self.route_settings = route_settings
@@ -264,10 +293,12 @@ class ChatHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def _send(self, status, data=b"", mime="text/plain; charset=utf-8"):
+    def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -309,7 +340,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _denied(self, login, reason):
         """A security audit of a refused resident request: no patient data, only the fixed reason."""
-        if getattr(self.server, "access_log_dir", None) is None:
+        if getattr(self.server, "access_log_dir", None) is None or not self.server.denials.due(login, reason):
             return
         try:
             access_log.record(self.server.access_log_dir, via="local_chat",
@@ -436,6 +467,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                 # A refused room is worth a record too; the refusal itself never depends on it.
                 self._recorded(route, query, outcome=code)
             self._error(400, code)
+        except OverflowError:
+            # An id beyond SQLite's integer range names no room.
+            self._error(400, "bad_request")
         except ProviderSettingsUnreadable:
             # The settings file exists but cannot be read: not the same as "not configured".
             self._error(503, "config_unreadable")

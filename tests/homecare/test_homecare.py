@@ -390,7 +390,7 @@ def server(tmp_path):
     homecare_store.connect(path, REGISTRY.modules).close()
     return SimpleNamespace(server_port=8765, token="synthetic-capability", csrf="synthetic-csrf", snapshot="unused",
                            allowed={1}, homecare=path, homecare_registry=REGISTRY, route_settings=None,
-                           tailnet_host=None, cmd_int=None)
+                           tailnet_host=None, cmd_int=None, denials=chat.DenialRecords())
 
 
 BODY = {"values": {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]}, "actor": None}
@@ -487,6 +487,41 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
     if results and len(results[0]) == 1:
         return results[0][0], obj.wfile.getvalue()
     return results[0][0], (results[0][1:] or (b"",))[0]
+
+
+def test_enrollment_sets_a_host_bound_session_cookie_and_older_cookies_still_sign_in(server):
+    server.tailnet_host = TAILNET
+    import homecare_sessions
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    token = homecare_sessions.issue_enrollment(db, first_admin=True)
+    db.close()
+    sent = []
+    handler = SimpleNamespace(server=server, login="nurse@example.invalid", _send=lambda *args: sent.append(args),
+                              _error=lambda *args: sent.append(args), _denied=lambda *args: None)
+    hc.enroll(handler, {"token": token, "name": "合成 薬剤師"})
+    (status, payload, mime, headers), = sent
+    assert status == 200 and mime == "application/json" and json.loads(payload)["ok"] is True
+    (name, cookie), = headers
+    session = cookie.split(";")[0].partition("=")[2]
+    # __Host- binds the cookie to this exact host over HTTPS: a sibling tailnet host cannot plant one.
+    assert name == "Set-Cookie" and cookie == f"__Host-mcs_staff_session={session}; HttpOnly; Secure; SameSite=Strict; Path=/"
+    assert json.loads(resident_request(server, "GET", "/api/session", cookie=session)[1])["user"]["name"] == "合成 薬剤師"
+    # A session issued under the earlier name keeps working, and a planted earlier name never wins over the bound one.
+    legacy = [("Host", TAILNET), ("Cookie", f"{hc.LEGACY_SESSION_COOKIE}={session}")]
+    assert json.loads(resident_request(server, "GET", "/api/session", headers=legacy)[1])["user"]["name"] == "合成 薬剤師"
+    assert hc.session_cookie(f"{hc.LEGACY_SESSION_COOKIE}=planted; {hc.SESSION_COOKIE}=bound") == "bound"
+    assert hc.session_cookie(f"{hc.SESSION_COOKIE}=first; {hc.SESSION_COOKIE}=second") == "first"
+    assert hc.session_cookie("") is None and hc.session_cookie("other=1") is None
+
+
+def test_the_sender_adds_answer_specific_headers_to_the_fixed_ones():
+    obj = chat.ChatHandler.__new__(chat.ChatHandler)
+    sent = []
+    obj.send_response, obj.send_header, obj.end_headers = sent.append, lambda *row: sent.append(row), lambda: None
+    obj.wfile = BytesIO()
+    chat.ChatHandler._send(obj, 200, b"{}", "application/json", (("Set-Cookie", "synthetic=1"),))
+    assert ("Set-Cookie", "synthetic=1") in sent and ("Cache-Control", "no-store") in sent
+    assert any(row[0] == "Content-Security-Policy" for row in sent[1:])
 
 
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
@@ -994,7 +1029,13 @@ def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(
                          "合成市4-4": [[139.73, 35.63]], "合成区": [[139.74, 35.64], [135.5, 34.7]]})
     with pytest.raises(ValueError, match="route_unavailable"):
         route.plan(db, None, "2026-11-24", actor=me["staff_id"], fetch=fake)
+    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='route.plan'").fetchone()[0] == 0
     result = route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=fake)
+    # Sending addresses out leaves a record of who asked, for which day and how many visits — and nothing else.
+    asked = db.execute("SELECT actor_staff_id, entity_id, before_json, after_json FROM audit_events "
+                       "WHERE kind='route.plan'").fetchall()
+    assert [tuple(row) for row in asked] == [
+        (me["staff_id"], me["staff_id"], None, json.dumps({"date": "2026-11-24", "visits": 5}, sort_keys=True))]
     assert [stop["visit_id"] for stop in result["stops"]] == [ids[1], ids[0]]
     assert [stop["arrival"] for stop in result["stops"]] == ["09:10", "09:45"]  # waits for the 10:00 window
     # No address, or an address matching places far apart, is never guessed; an 08:00 booking cannot be met.

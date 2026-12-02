@@ -456,6 +456,17 @@ def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, c
     assert "http://127.0.0.1" not in out
 
 
+def test_a_refused_publication_is_never_retried_as_root(monkeypatch):
+    # The tailscale command comes from PATH or a user-replaceable app bundle: retrying it under sudo
+    # would hand root to whatever this user's processes put there.
+    calls = []
+    monkeypatch.setattr(remote, "_run", lambda cli, *argv: calls.append((cli, *argv)) or SimpleNamespace(returncode=1))
+    assert remote._serve("/opt/homebrew/bin/tailscale", "unix:/private/local-chat.sock") is False
+    assert remote._serve("/opt/homebrew/bin/tailscale", "unix:/private/local-chat.sock", off=True) is False
+    assert calls == [("/opt/homebrew/bin/tailscale", "serve", "--bg", "unix:/private/local-chat.sock"),
+                     ("/opt/homebrew/bin/tailscale", "serve", "--bg", "unix:/private/local-chat.sock", "off")]
+
+
 def test_off_fails_closed_when_the_handler_survives_a_successful_cli_off(tailnet, monkeypatch):
     import remote_access_setup as remote_mod
     tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}

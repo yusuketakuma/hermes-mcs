@@ -151,17 +151,11 @@ def has_publication(cli, host, target):
 
 def _serve(cli, target, off=False):
     argv = ["serve", "--bg", target] + (["off"] if off else [])
+    # Never retried under sudo: the command is found through PATH or a user-replaceable app bundle, so
+    # running it as root would let any process of this user become root.  When tailscaled needs more
+    # privilege to open the socket, the caller prints the exact `sudo tailscale serve` line instead.
     done = _run(cli, *argv)
-    if done is not None and done.returncode == 0:
-        return True
-    # Serving a Unix socket needs enough privilege for tailscaled to open it.  A cached noninteractive
-    # sudo credential may be present; -n never prompts or waits.
-    sudo = shutil.which("sudo")
-    if sudo:
-        done = _run(sudo, "-n", cli, *argv)
-        if done is not None and done.returncode == 0:
-            return True
-    return False
+    return done is not None and done.returncode == 0
 
 
 def _save(config_edit, changes):
@@ -275,7 +269,8 @@ def command(args, *, services) -> int:
     # publish again when the exact handler is already in place.
     if has_publication(cli, host, target) is not True and not _serve(cli, target):
         print("tailnet への公開を設定できませんでした。Tailscale の管理画面で HTTPS 証明書を有効にし、"
-              f"Unix socket の公開に必要な権限で `sudo tailscale serve --bg {target}` を実行してください。")
+              f"Unix socket の公開に必要な権限で `sudo tailscale serve --bg {target}` を自分で実行してから、"
+              "`mcs setup remote` をもう一度実行してください。")
         return 1
     print(f"遠隔接続を設定しました。同じ tailnet の端末から https://{host}/ を開けます。")
     print("職員の登録にはリンクが必要です。最初の1人はこの Mac で `mcs setup remote-enroll --first-admin` を実行し、"
