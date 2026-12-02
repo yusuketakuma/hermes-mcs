@@ -767,7 +767,6 @@ def _preflight_recovery_targets(db, render, card, plans):
                 old = json.loads(render["spec_json"])
                 matches = [p for p in old["parts"]["manifest"] if p["part_id"] == part["part_id"]]
                 if (payload_hash(old) != render["payload_hash"] or len(matches) != 1
-                        or matches[0].get("edit_only") is not True
                         or matches[0].get("prior_remote_id") != remote
                         or matches[0].get("sha256") != part["sha256"]):
                     return None
