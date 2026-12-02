@@ -305,3 +305,22 @@ def test_semantic_retired_job_is_not_automatically_revived(world):
     import semantic_drain
     assert semantic_drain.revive_failed(ledger, now=time.time(), cfg=cfg)['revived'] == 0
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'failed'
+
+
+def test_cli_retirable_skips_rows_with_progress_before_the_display_limit(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # Fill the first page with rows that already have semantic output; the one
+    # untouched job after them must still be shown.
+    for n in range(3):
+        mid = 100 + n
+        ledger.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
+                          "VALUES('semantic',1,?,?,'pending',0,1,1)",
+                          (mid, json.dumps({**payload, 'targets': [mid]}, sort_keys=True)))
+        ledger.db.execute("INSERT INTO messages(message_id,project_id,body_text,body_state) VALUES(?,1,'synthetic-private','full')", (mid,))
+        ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                          "VALUES('semantic_summary',1,?,'{}','{}',1)", (mid,))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30', '--limit', '1']) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [item['job_id'] for item in out['jobs']] == [job]
+    assert out['truncated'] is False

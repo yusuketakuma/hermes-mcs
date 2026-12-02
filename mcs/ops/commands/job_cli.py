@@ -83,33 +83,43 @@ def main(argv=None):
                 if not 1 <= args.min_age_days <= 3650 or not 1 <= args.limit <= 200:
                     raise ValueError("retirable_bounds_invalid")
                 cutoff = time.time() - args.min_age_days * 86400
-                rows = db.execute(
+                kinds = ("semantic_assess", "semantic_facts", "semantic_facts_v2", "semantic_facts_audit",
+                         "semantic_facts_repair", "canonical_projection", "semantic_source_manifest",
+                         "semantic_summary", "semantic_audit", "semantic_candidate", "semantic_repair",
+                         "semantic_summary_format_repair")
+                marks = ",".join("?" for _ in kinds)
+                query = (
                     "SELECT job_id,project_id,payload,created_at FROM main.fetch_jobs WHERE kind='semantic' "
-                    "AND state='pending' AND attempts=0 AND created_at=updated_at AND created_at<=? ORDER BY created_at,job_id LIMIT ?",
-                    (cutoff, args.limit + 1)).fetchall()
+                    "AND state='pending' AND attempts=0 AND created_at=updated_at AND created_at<=? "
+                    f"AND NOT EXISTS (SELECT 1 FROM json_each(main.fetch_jobs.payload,'$.targets') target "
+                    f"JOIN main.artifacts artifact ON artifact.project_id=main.fetch_jobs.project_id "
+                    f"AND artifact.message_id=target.value WHERE artifact.kind IN ({marks})) "
+                    "ORDER BY created_at,job_id LIMIT ? OFFSET ?")
                 jobs = []
-                for row in rows[:args.limit]:
-                    try:
-                        payload = mcs_util.strict_json(row["payload"])
-                        if not isinstance(payload, dict):
-                            raise ValueError
-                        digest = mcs_util.payload_hash(payload)
-                    except (TypeError, ValueError, RecursionError, OverflowError):
-                        continue
-                    targets = payload.get("targets")
-                    if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
-                        continue
-                    kinds = ("semantic_assess", "semantic_facts", "semantic_facts_v2", "semantic_facts_audit",
-                             "semantic_facts_repair", "canonical_projection", "semantic_source_manifest",
-                             "semantic_summary", "semantic_audit", "semantic_candidate", "semantic_repair",
-                             "semantic_summary_format_repair")
-                    marks = ",".join("?" for _ in kinds)
-                    if any(db.execute(f"SELECT 1 FROM main.artifacts WHERE project_id=? AND message_id=? AND kind IN ({marks}) LIMIT 1",
-                                      (row["project_id"], mid, *kinds)).fetchone() is not None for mid in targets):
-                        continue
-                    jobs.append({"job_id": row["job_id"], "expected_payload_hash": digest,
-                                 "age_days": int((time.time() - row["created_at"]) // 86400)})
-                print(json.dumps({"jobs": jobs, "truncated": len(rows) > args.limit,
+                offset = 0
+                chunk = max(100, args.limit + 1)
+                while len(jobs) <= args.limit:
+                    rows = db.execute(query, (cutoff, *kinds, chunk, offset)).fetchall()
+                    if not rows:
+                        break
+                    offset += len(rows)
+                    for row in rows:
+                        try:
+                            payload = mcs_util.strict_json(row["payload"])
+                            if not isinstance(payload, dict):
+                                raise ValueError
+                            digest = mcs_util.payload_hash(payload)
+                        except (TypeError, ValueError, RecursionError, OverflowError):
+                            continue
+                        targets = payload.get("targets")
+                        if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
+                            continue
+                        jobs.append({"job_id": row["job_id"], "expected_payload_hash": digest,
+                                     "age_days": int((time.time() - row["created_at"]) // 86400)})
+                    if len(rows) < chunk:
+                        break
+                truncated = len(jobs) > args.limit
+                print(json.dumps({"jobs": jobs[:args.limit], "truncated": truncated,
                                   "min_age_days": args.min_age_days}, ensure_ascii=False, indent=2))
                 return 0
             row = db.execute("SELECT project_id FROM main.fetch_jobs WHERE job_id=?", (args.job_id,)).fetchone()
