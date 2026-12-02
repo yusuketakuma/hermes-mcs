@@ -1771,9 +1771,11 @@ def test_closed_route_phase_different_unit_keeps_prefix_current_hold(cloud):
                                          local_fallback=lambda p, timeout=None: local.append(p),
                                          fallback_current=lambda mid: False) as chat:
             transport.set_inference_target(3)
-            with pytest.raises(transport.runtime.LLMNotSent, match='cloud_fallback_unavailable'):
+            with pytest.raises(transport.runtime.LLMNotSent, match='cloud_fallback_unavailable') as refused:
                 chat('synthetic member prompt')
     assert not local and not calls
+    # nothing ran or left, and only the worker can continue the cloud prefix
+    assert refused.value.unsent is True and refused.value.worker_wait is True
 
 
 def test_closed_route_duplicate_member_key_smuggled_row_still_holds(cloud):
