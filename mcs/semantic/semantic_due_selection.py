@@ -784,18 +784,25 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
             progress['collecting'] = False
     check_deadline()
     selected, snapshots = [], {}
-    pending = progress['pending']
+    cached_pending = progress['pending']
+    pending = []
     pending_pos = 0
+
+    def retain_pending():
+        progress['pending'] = sorted(pending + cached_pending[pending_pos:])
+
     try:
         with cloud_policy.history_selection_check(db) as receipt_check:
-            while pending_pos < len(pending) or progress['rows']:
+            while pending_pos < len(cached_pending) or progress['rows']:
                 check_deadline()
-                from_pending = pending_pos < len(pending)
-                rank = pending[pending_pos] if from_pending else progress['rows'][0]
+                from_pending = (pending_pos < len(cached_pending)
+                                and (not progress['rows']
+                                     or cached_pending[pending_pos] <= progress['rows'][0]))
+                rank = cached_pending[pending_pos] if from_pending else progress['rows'][0]
                 job_id = rank[-1]
                 if job_id in excluded:
                     if from_pending:
-                        pending.pop(pending_pos)
+                        pending_pos += 1
                     else:
                         heapq.heappop(progress['rows'])
                     continue
@@ -825,15 +832,13 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                         snapshots[row['job_id']] = snapshot
                         selected.append(row)
                 if from_pending:
+                    pending_pos += 1
                     if eligible:
-                        pending_pos += 1
-                    else:
-                        pending.pop(pending_pos)
+                        pending.append(rank)
                 else:
                     heapq.heappop(progress['rows'])
                     if eligible:
                         pending.append(rank)
-                        pending_pos += 1
                 if progress['yield_early'] and len(selected) >= max(1, max_jobs):
                     break
                 if len(selected) >= min(512, max_jobs + max(8, settings['max_concurrency'] * 2)):
@@ -843,9 +848,11 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         # Retain only IDs/ranks, and do not rescan an already rejected suffix.
         # On the next tick revalidate accepted IDs and return promptly once
         # a useful batch is ready, even if the lookahead could not finish.
+        retain_pending()
         if pending:
             progress['yield_early'] = True
         raise
+    retain_pending()
     progress['yield_early'] = False
     if not progress['rows'] and progress['scanned'] is None:
         # the TTL starts once every collected row has been ranked for
