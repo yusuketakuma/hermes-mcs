@@ -1,6 +1,8 @@
 """Present non-stamp post flags and resolve their existing self-identity checks."""
 from __future__ import annotations
 
+from local_chat_vocabulary import ACQUISITION_STATES
+
 
 def mentions_self(metadata, self_id) -> bool | None:
     """本人の送信者ID宛のuserメンションがあるか。未取得・不正・本人ID不明は None。"""
@@ -15,7 +17,8 @@ _UNSET = object()      # an omitted preloaded self_sender_id; None means "self u
 
 # One wording for @self / pin / bookmark and their states, shared by the evidence lines and the workspace.
 FLAG_LABELS = (("mention_self", "@自分宛て"), ("pinned", "ピン留め"), ("bookmarked", "ブックマーク"))
-FLAG_STATE_WORDS = {"not_fetched": "未取得", "failed": "取得失敗", "invalid": "読み取れません",
+FLAG_STATE_WORDS = {"not_fetched": ACQUISITION_STATES["not_fetched"],
+                    "failed": ACQUISITION_STATES["fetch_failed"], "invalid": "読み取れません",
                     "self_unknown": "自分のアカウントを特定できません"}
 UNKNOWN_FLAG_STATE = "状態不明"
 

@@ -25,6 +25,7 @@ from patient_timeline_view import (care_events as care_events,
                                    timeline as timeline)
 from patient_observation_view import (_assertion_key, discrepancies as discrepancies,
                                       observations as observations)
+from local_chat_vocabulary import ACQUISITION_STATES, FOLLOWUP_KINDS
 
 # One source for every role surface (CLI --role, chat 表示順 buttons): labels and order only,
 # never authorization. "" is the default order.
@@ -479,7 +480,7 @@ def changes(db, ev, since_ts) -> dict:
 
 def replies(db, project_id) -> dict:
     """連絡・返答の確認: request candidates with the thread's later replies as recorded.
-    A missing reply reads 返答が見つからない, never 未対応; a 完了-like reply is not a formal completion."""
+    A missing reply reads 返信の記録なし, never 未対応; a 完了-like reply is not a formal completion."""
     from medication_queries import item_unverified
     from notify_views import REPLY_LABELS
     from rollup import build_rollup
@@ -512,8 +513,8 @@ def replies(db, project_id) -> dict:
          "reply": ("返信あり（完了と取消の記録あり）" if r.get("reply_conflict") is True else
                    f"返信あり（{REPLY_LABELS[r['reply_state']]}・記録上）"
                    if r.get("reply_state") in REPLY_LABELS else
-                   "返答の確認ができない（評価未取得）" if r.get("reply_evaluation") == "unavailable"
-                   else "返答が見つからない"),
+                   f"返信の記録を確認できない（評価{ACQUISITION_STATES['not_fetched']}）" if r.get("reply_evaluation") == "unavailable"
+                   else FOLLOWUP_KINDS["unanswered"]),
          "reply_conflict": r.get("reply_conflict") is True} for r in rows],
         "next_planned": roll.get("next_planned")}
 

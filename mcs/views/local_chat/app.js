@@ -124,7 +124,7 @@ function replyBadge(replies) {
   else badges = [chip(`${followupKindLabel("request")} 不明`, "muted")];
   const title = replies.state === "not_computed" ? "依頼の返信確認はまだ集計していません。患者を開くと集計します。"
     : replies.requests == null ? "依頼の返信確認を取得できません"
-      : `依頼 ${replies.requests} 件のうち、返答が見つからない ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析が終わっていない投稿があります）" : ""}`;
+      : `依頼 ${replies.requests} 件のうち、返信の記録なし ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析が終わっていない投稿があります）" : ""}`;
   for (const badge of badges) badge.title = title;
   return badges;
 }
