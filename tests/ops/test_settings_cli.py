@@ -25,6 +25,7 @@ def conf(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     monkeypatch.setattr(settings_cli, "sync_services", lambda: 0)
     monkeypatch.setattr(settings_cli, "restart_connections", lambda cfg: None)
+    monkeypatch.setattr(settings_cli, "sync_hermes_card_scope", lambda cfg: True)
     return path
 
 
@@ -134,3 +135,28 @@ def test_scope_channel_change_also_increments_route_epoch(conf):
     saved = json.loads(conf.read_text())["notify"]
     assert saved["slack"]["channel_id"] == "C33333333"
     assert saved["route_epoch"] == 5
+
+
+def test_card_switch_increments_route_epoch(conf):
+    args = _args(notify_card="off")
+    assert settings_cli.apply_settings(args) == 0
+    assert json.loads(conf.read_text())["notify"]["route_epoch"] == 5
+
+
+def test_same_scope_value_does_not_increment_route_epoch(conf):
+    args = _args(slack_channel="C11111111", slack_users="U1")
+    assert settings_cli.apply_settings(args) == 0
+    assert json.loads(conf.read_text())["notify"]["route_epoch"] == 4
+
+
+def test_runtime_mode_switch_is_refused_before_config_write(conf):
+    args = _args(runtime_mode="standalone")
+    assert settings_cli.apply_settings(args) == 2
+    assert "runtime_mode" not in json.loads(conf.read_text())
+
+
+def test_hermes_lineworks_requires_adapter_service(conf, monkeypatch):
+    monkeypatch.setattr(settings_cli.Path, "home", lambda: conf.parent)
+    args = _args(notify_card="lineworks")
+    assert settings_cli.apply_settings(args) == 1
+    assert json.loads(conf.read_text())["notify"]["interactive"] == "slack"

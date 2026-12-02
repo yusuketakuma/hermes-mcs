@@ -179,6 +179,11 @@ def _scope_changes(cfg, changes, effects, transport, args):
     values = {key: value for key, value in values.items() if value is not None}
     if not values:
         return
+    current_notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    current_scope = current_notify.get(transport) if isinstance(current_notify.get(transport), dict) else {}
+    values = {key: value for key, value in values.items() if current_scope.get(key) != value}
+    if not values:
+        return
     base = changes.get("notify") if isinstance(changes.get("notify"), dict) else cfg.get("notify")
     notify = base if isinstance(base, dict) else {}
     scope = notify.get(transport)
@@ -201,9 +206,9 @@ def _scope_changes(cfg, changes, effects, transport, args):
 def collect_changes(args, cfg):
     changes = {}
     effects = []
-    if args.notify_card is not None:
+    if args.notify_card is not None and args.notify_card != (cfg.get("notify") or {}).get("interactive", "off"):
         changes["notify.interactive"] = args.notify_card
-        effects.append("notification_worker")
+        effects.extend(["route_epoch", "notification_worker"])
     if args.notify_text is not None:
         new = _target(args.notify_text)
         if new != cfg.get("notify_target"):
@@ -254,8 +259,13 @@ def collect_changes(args, cfg):
             raise ValueError("--set は KEY=JSON の形式で指定してください")
         if key.count(".") > 1:
             raise ValueError("--set は SECTION.KEY までです。通知接続範囲は --slack-channel などの専用オプションを使ってください")
-        changes[key] = _json_value(raw)
+        value = _json_value(raw)
+        changes[key] = value
         effects.append("config")
+        if key == "notify.interactive" and value != (cfg.get("notify") or {}).get("interactive", "off"):
+            effects.extend(["route_epoch", "notification_worker", "notification_cards"])
+        elif key.startswith("notify.") or key == "notify":
+            effects.extend(["notification_worker", "notification_cards"])
     if "route_epoch" in effects:
         epoch = ((cfg.get("notify") or {}).get("route_epoch") or 1) + 1
         changes["notify.route_epoch"] = epoch
@@ -303,6 +313,45 @@ def plan(args):
     return 0 if report["route"] == "apply" or not notes else 1
 
 
+def sync_hermes_card_scope(cfg):
+    """Copy the saved card scope into the process-held Hermes plugin settings."""
+    if cfg.get("runtime_mode", "hermes") != "hermes":
+        return True
+    notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    transport = notify.get("interactive")
+    if transport not in ("slack", "discord"):
+        return True
+    scope = notify.get(transport)
+    if not isinstance(scope, dict):
+        return False
+    import mcs_util
+    import service_management
+    import setup_integration
+    exe = mcs_util.hermes_exe(cfg)
+    profile = scope.get("profile")
+    if not isinstance(profile, str) or not profile.strip():
+        return False
+    prefix = "slack_" if transport == "slack" else ""
+    values = {
+        prefix + "profile": scope.get("profile"),
+        prefix + "application_id": scope.get("application_id"),
+        prefix + ("team_id" if transport == "slack" else "guild_id"): scope.get("team_id" if transport == "slack" else "guild_id"),
+        prefix + "channel_id": scope.get("channel_id"),
+    }
+    users_key = "slack_allowed_user_ids" if transport == "slack" else "allowed_user_ids"
+    values[users_key] = json.dumps(scope.get("allowed_user_ids", []), ensure_ascii=False)
+    values["project_ids"] = json.dumps(scope.get("project_ids", []), ensure_ascii=False)
+    ok = True
+    for key, value in values.items():
+        if value is None:
+            continue
+        result = service_management.hermes_cli(
+            exe, profile, "config", "set",
+            setup_integration.PLUGIN_SETTINGS + "." + key, str(value))
+        ok = bool(result and result.returncode == 0) and ok
+    return ok
+
+
 def sync_services():
     """Converge the owned runtime services after a settings save."""
     import mcs_setup
@@ -339,6 +388,18 @@ def apply_settings(args):
         return 0
     if not _human_ok(args):
         return 2
+    if changes.get("runtime_mode") is not None:
+        print("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
+              "先に導入環境を切り替えてから設定してください。")
+        return 2
+    notify_after = changes.get("notify") if isinstance(changes.get("notify"), dict) else cfg.get("notify", {})
+    interactive_after = changes.get("notify.interactive", notify_after.get("interactive"))
+    if interactive_after == "lineworks" and cfg.get("runtime_mode", "hermes") != "standalone":
+        plist = Path.home() / "Library/LaunchAgents/ai.mcs.lineworks.plist"
+        if not plist.is_file():
+            print("LINE WORKSアダプターの常駐設定がないため切替を保存していません。"
+                  "lineworks_adapter service で常駐設定を登録してから再実行してください。")
+            return 1
     saved = cfg
     if changes:
         saved, errors = config_edit.apply(changes, origin="settings",
@@ -349,6 +410,10 @@ def apply_settings(args):
                 print("  - " + item)
             return 1
         print("設定を保存しました。")
+        if not sync_hermes_card_scope(saved):
+            print("設定は保存しましたが、Hermesのカード権限・接続範囲へ反映できませんでした。"
+                  "mcs setup init で接続設定を確認してください。")
+            return 1
     if local_screen is not None:
         import mcs_setup
         rc = mcs_setup.main(["remote"] + (["--off"] if not local_screen else []))
