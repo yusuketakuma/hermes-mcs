@@ -556,7 +556,7 @@ def test_inflow_stat_counts_volume_confirmation_and_delivery_without_names(db):
     _msg(db, 3, pid=2, sender=7, prof="看護師", org="自ステーション", ts=base + 86400)
     _msg(db, 4, pid=3, sender=10, prof="薬剤師", org="薬局", ts=base + 90000, state="partial")
     _msg(db, 5, pid=4, sender=7, prof="看護師", org="自ステーション", ts=base + 100000)
-    for mid, ts in ((1, base + 100), (2, base + 3700), (3, base + 86500), (5, base + 100100)):
+    for mid, ts in ((1, base + 100), (3, base + 86500), (5, base + 100100)):
         db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (?,?,?,?)",
                    (mid, 'capture', json.dumps({"reactions": {"value": [], "observed_at": ts}}), ts))
     db.execute("INSERT INTO artifacts(kind,message_id,content,meta) VALUES ('extract_llm',1,?,?)",
@@ -617,3 +617,14 @@ def test_inflow_empty_denominators_are_null_and_unknown_is_not_zero(db):
     assert st["requests"]["assignee_recorded"]["value"] is None
     assert st["confirmation"]["card_confirmed"]["value"] is None
     assert st["confirmation"]["posts_without_confirmation"] == 0
+
+
+def test_inflow_stamp_metadata_observed_after_period_end_is_uncounted(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, sender=7, ts=base)
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (1,'capture',?,?)",
+               (json.dumps({"reactions": {"value": [], "observed_at": SNAP_TS + 10}}), SNAP_TS + 10))
+    st = run(db, stat="inflow")["inflow"]
+    assert st["confirmation"]["posts_without_confirmation"] == 0
+    assert st["confirmation"]["uncountable_confirmation_posts"] == 1

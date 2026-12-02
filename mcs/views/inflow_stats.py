@@ -270,19 +270,21 @@ def _st_inflow_impl(db, scope):
             if meta is not None and not meta["last_error"]:
                 try:
                     field = (json.loads(meta["content"] or "{}").get("reactions") or {})
-                    if isinstance(field.get("value"), list) and field.get("observed_at") is not None:
+                    if (isinstance(field.get("value"), list)
+                            and field.get("observed_at") is not None
+                            and field["observed_at"] < end):
                         status = "observed"
                 except (TypeError, json.JSONDecodeError):
                     status = "invalid"
-            if status != "observed":
+            if status != "observed" and row["message_id"] not in confirmation_times:
                 metadata_unknown.add(row["message_id"])
     except sqlite3.Error:
-        metadata_unknown = {r["message_id"] for r in countable}
+        metadata_unknown = {r["message_id"] for r in countable if r["message_id"] not in confirmation_times}
     confirmable = [r for r in countable if r["project_id"] in complete_rooms and r["message_id"] not in metadata_unknown]
     uncounted_confirmation = len(countable) - len(confirmable)
-    all_times = list(confirmation_times.values())
-    confirmed_ids = set(confirmation_times)
-    confirmed_countable = sum(1 for row in confirmable if row["message_id"] in confirmed_ids)
+    confirmed_ids = {row["message_id"] for row in confirmable if row["message_id"] in confirmation_times}
+    all_times = [confirmation_times[mid] for mid in confirmed_ids]
+    confirmed_countable = len(confirmed_ids)
     none_count = len(confirmable) - confirmed_countable
     over_24 = sum(1 for row in confirmable
                   if row["message_id"] not in confirmed_ids and row["posted_at_ts"] <= end - DAY_S)
