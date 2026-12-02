@@ -126,6 +126,14 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .rx-choices { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
 .rx-choices:empty { display: none; }
 
+/* ---------- MCS 対応付けの一括確認 ---------- */
+.hc-link-choice { display: flex; flex-wrap: wrap; gap: 5px; }
+.hc-link-choice .chip { padding: 2px 10px; }
+.hc-link-result { margin: 5px 0 0; font-size: var(--fs-xs); }
+.hc-link-result:empty, .hc-link-result[hidden] { display: none; }
+.hc-link-confirm { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.hc-link-confirm input { flex: 1 1 240px; padding: 7px 10px; }
+
 /* ---------- 訪問予定 ---------- */
 .day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
 .day-nav input { width: 11em; padding: 5px 8px; font-size: var(--fs-sm); }

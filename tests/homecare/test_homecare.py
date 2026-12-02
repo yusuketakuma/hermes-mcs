@@ -330,6 +330,37 @@ def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
             db.execute(statement)
 
 
+def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(db):
+    me = first_staff(db)
+    one = patient(db, me["staff_id"])
+    two = patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
+    rows = [
+        {"project_id": 11, "patient_name": "合成 花子", "project_type": "patient"},
+        {"project_id": 12, "patient_name": "合成 花子", "project_type": "patient"},
+        {"project_id": 13, "patient_name": "施設 合成", "project_type": "group"},
+        {"project_id": 14, "patient_name": "ごうせい はなこ", "project_type": "patient"}]
+    scope = lambda: rows  # noqa: E731
+    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
+    assert [row["project_id"] for row in read["rooms"]] == [11, 12, 14]
+    first = next(row for row in read["patients"] if row["patient_id"] == one["patient_id"])
+    assert [row["project_id"] for row in first["candidates"]] == [11, 12, 14]
+    result = homecare_api.write(db, "link.bulk", {
+        "actor": me["staff_id"], "reason": "導入時の確認", "rows": [
+            {"patient": one["patient_id"], "project": 11},
+            {"patient": two["patient_id"], "project": 11},
+            {"patient": two["patient_id"], "project": 13}]},
+        registry=REGISTRY, allowed=None, mcs_patients=scope)
+    assert result["linked"] == 1
+    assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
+        (True, None), (False, "already_linked"), (False, "project_not_allowed")]
+    assert links.project_of(db, one["patient_id"]) == 11
+    assert links.project_of(db, two["patient_id"]) is None
+    assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
+    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
+    assert [row["project_id"] for row in read["rooms"]] == [12, 14]
+    assert all(row["patient_id"] != one["patient_id"] for row in read["patients"])
+
+
 def test_api_scopes_links_and_returns_browser_safe_errors(db):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
