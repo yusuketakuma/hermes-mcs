@@ -106,4 +106,5 @@ def test_stale_expected_config_is_rejected_without_writing(conf, tmp_path):
 
 
 def test_overlapping_block_and_member_changes_are_rejected():
-    assert settings_ops.validate_changes({"notify": {"card_thread": True}, "notify.card_thread": False}) == "settings_key_overlap"
+    assert settings_ops.validate_changes({"notify": {"card_thread": True}, "notify.card_thread": False}) is None
+    assert list(settings_ops.ordered_changes({"notify.card_thread": False, "notify": {"card_thread": True}})) == ["notify", "notify.card_thread"]

@@ -438,10 +438,10 @@ def apply_settings(args):
     try:
         receipt = record_settings_approval(req)
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
-        receipt = None
-        receipt_error = mcs_util.safe_error_code(exc)
-    else:
-        receipt_error = None
+        print("承認記録または設定保存を完了できなかったため変更を確定していません。"
+              f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
+        return 1
+    receipt_error = None
     if receipt is None and receipt_error is None:
         print("ほかの設定保存処理が終わってから再試行してください。")
         return 3
@@ -453,10 +453,12 @@ def apply_settings(args):
         kept = settings_ops.stored_receipt(command_id)
         if not changes and not current_error and settings_ops.completed_receipt(kept, current, local_screen):
             receipt = kept
+            effect_changes = (kept.get("settings_apply") or {}).get("changes") or {}
         else:
             print("承認記録または設定保存を完了できなかったため変更を確定していません。"
                   f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
             return 1
+    effect_changes = changes
     saved = cfg
     if changes:
         saved, read_error = _read_config()
@@ -475,13 +477,14 @@ def apply_settings(args):
         if rc:
             print("ローカル常駐画面の切替は完了していません。表示された対処を確認してください。")
             return rc
-    elif changes:
+    elif effect_changes:
         rc = sync_services()
         if rc:
             print("設定は保存しましたが、常駐サービスへの反映を完了できませんでした。"
                   "mcs setup services を再実行してください。")
             return rc
-    if changes and any(effect in effects for effect in ("notification_worker", "notification_cards", "runtime_mode")):
+    if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards", "runtime_mode"))
+                           or any(key == "notify" or key.startswith("notify.") for key in effect_changes)):
         restart_connections(saved)
     print("反映しました。mcs settings doctor で設定と稼働状態を確認してください。")
     return 0

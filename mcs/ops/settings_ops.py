@@ -32,10 +32,6 @@ def validate_changes(changes) -> str | None:
         return "bad_settings_changes"
     if len(raw) > MAX_CHANGES_BYTES:
         return "settings_changes_too_large"
-    keys = set(changes)
-    for key in keys:
-        if "." in key and key.split(".", 1)[0] in keys:
-            return "settings_key_overlap"
     for key, value in changes.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             return "bad_settings_key"
@@ -66,9 +62,14 @@ def validate_operation(req: dict, base: set) -> str | None:
     return None
 
 
+def ordered_changes(changes: dict) -> dict:
+    """Apply whole sections before their members so replay cannot depend on input order."""
+    return {key: changes[key] for key in sorted(changes, key=lambda item: ("." in item, item))}
+
+
 def edit_copy(cfg: dict, changes: dict) -> dict:
     trial = json.loads(json.dumps(cfg))
-    for dotted, value in changes.items():
+    for dotted, value in ordered_changes(changes).items():
         if "." not in dotted:
             if value is None:
                 trial.pop(dotted, None)
@@ -97,11 +98,11 @@ def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str) 
     import config_edit
     cfg = config_edit.read_strict()
     current_hash = config_hash(cfg)
-    if current_hash == after_hash:
+    if current_hash == after_hash and not ({"cloud_llm.profiles", "cloud_llm.provider_profiles"} & set(changes)):
         return
     if current_hash != config_hash(before_cfg):
         raise ValueError("settings_changed")
-    _, errors = config_edit.apply(changes, expected=cfg, origin="settings", command_id=command_id)
+    _, errors = config_edit.apply(ordered_changes(changes), expected=cfg, origin="settings", command_id=command_id)
     if errors:
         raise ValueError("settings_config_invalid")
 
