@@ -134,7 +134,7 @@ def _card_confirmation(db, scope, start, end):
             "rows": rows}
 
 
-def _own_response_times(db, rows, own_ids):
+def _own_response_times(db, rows, own_ids, end):
     if not own_ids:
         return {}, {"state": "unknown", "reason": "self_identity_unknown"}
     response_at = {}
@@ -147,15 +147,15 @@ def _own_response_times(db, rows, own_ids):
             for (at,) in db.execute(
                     "SELECT posted_at_ts FROM messages WHERE project_id=? AND parent_id=?"
                     " AND sender_id IN (SELECT value FROM json_each(?))"
-                    " AND posted_at_ts IS NOT NULL AND posted_at_ts>=?"
+                    " AND posted_at_ts IS NOT NULL AND posted_at_ts>? AND posted_at_ts<?"
                     " AND COALESCE(body_state,'')!='deleted'",
-                    (pid, root, json.dumps(sorted(own_ids)), posted)):
+                    (pid, root, json.dumps(sorted(own_ids)), posted, end)):
                 candidates.append(at)
             for (at,) in db.execute(
                     "SELECT MIN(observed_at) FROM message_reaction_actors"
                     " WHERE message_id=? AND actor_id IN (SELECT value FROM json_each(?))"
-                    " AND removed_at IS NULL",
-                    (mid, json.dumps(sorted(own_ids)))):
+                    " AND removed_at IS NULL AND observed_at<?",
+                    (mid, json.dumps(sorted(own_ids)), end)):
                 if at is not None:
                     candidates.append(at)
         except sqlite3.Error:
@@ -247,13 +247,13 @@ def _st_inflow_impl(db, scope):
         else:
             urgency["unextracted"] += 1
     cards = _card_confirmation(db, scope, start, end)
-    response_times, response_state = _own_response_times(db, countable, own_ids)
+    response_times, response_state = _own_response_times(db, countable, own_ids, end)
     confirmation_times = dict(response_times)
     posted_by_id = {r["message_id"]: r["posted_at_ts"] for r in countable}
     for card in cards.get("rows", []):
         root = card["root_message_id"]
         confirmed_at = min(x for x in (card["ack_at"], card["triage_at"]) if x is not None)             if card["ack_at"] is not None or card["triage_at"] is not None else None
-        if root in posted_by_id and confirmed_at is not None:
+        if root in posted_by_id and confirmed_at is not None and confirmed_at < end:
             lag = confirmed_at - posted_by_id[root]
             if lag >= 0 and (root not in confirmation_times or lag < confirmation_times[root]):
                 confirmation_times[root] = lag
@@ -262,7 +262,23 @@ def _st_inflow_impl(db, scope):
         complete_rooms = {pid for pid, state in state_rows if state == "complete"}
     except sqlite3.Error:
         complete_rooms = {r["project_id"] for r in countable}
-    confirmable = [r for r in countable if r["project_id"] in complete_rooms]
+    metadata_unknown = set()
+    try:
+        for row in countable:
+            meta = db.execute("SELECT content,last_error FROM message_metadata WHERE message_id=? AND source='capture'", (row["message_id"],)).fetchone()
+            status = "not_fetched"
+            if meta is not None and not meta["last_error"]:
+                try:
+                    field = (json.loads(meta["content"] or "{}").get("reactions") or {})
+                    if isinstance(field.get("value"), list) and field.get("observed_at") is not None:
+                        status = "observed"
+                except (TypeError, json.JSONDecodeError):
+                    status = "invalid"
+            if status != "observed":
+                metadata_unknown.add(row["message_id"])
+    except sqlite3.Error:
+        metadata_unknown = {r["message_id"] for r in countable}
+    confirmable = [r for r in countable if r["project_id"] in complete_rooms and r["message_id"] not in metadata_unknown]
     uncounted_confirmation = len(countable) - len(confirmable)
     all_times = list(confirmation_times.values())
     confirmed_ids = set(confirmation_times)
@@ -309,7 +325,7 @@ def _st_inflow_impl(db, scope):
         "notes": [
             "counts are volume/flow measurements, never proof of no care",
             "body-unavailable posts and incompletely fetched rooms are separate from zero",
-            "confirmation currently combines durable card operations with observed own-station replies/reactions"]}
+            "confirmation is bounded at the period end; missing or failed reaction acquisition is uncounted, never unconfirmed"]}
     return stats_contract.stat_result("ok", scope, result)
 
 

@@ -522,6 +522,7 @@ def test_change_mentions_is_documented_as_a_count_not_a_rate(tmp_path):
 def _inflow_schema(db):
     db.execute("ALTER TABLE patients ADD COLUMN project_type TEXT")
     db.executescript("""
+CREATE TABLE message_metadata(message_id INTEGER,source TEXT,content TEXT,checked_at REAL,last_error TEXT);
 CREATE TABLE message_reaction_actors(message_id INTEGER,actor_id INTEGER,reaction_type TEXT,
   profession TEXT,observed_at REAL,actor_name TEXT,organization TEXT,removed_at REAL);
 CREATE TABLE notification_view_manifests(manifest_id INTEGER PRIMARY KEY,card_id INTEGER,
@@ -555,6 +556,9 @@ def test_inflow_stat_counts_volume_confirmation_and_delivery_without_names(db):
     _msg(db, 3, pid=2, sender=7, prof="看護師", org="自ステーション", ts=base + 86400)
     _msg(db, 4, pid=3, sender=10, prof="薬剤師", org="薬局", ts=base + 90000, state="partial")
     _msg(db, 5, pid=4, sender=7, prof="看護師", org="自ステーション", ts=base + 100000)
+    for mid, ts in ((1, base + 100), (2, base + 3700), (3, base + 86500), (5, base + 100100)):
+        db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (?,?,?,?)",
+                   (mid, 'capture', json.dumps({"reactions": {"value": [], "observed_at": ts}}), ts))
     db.execute("INSERT INTO artifacts(kind,message_id,content,meta) VALUES ('extract_llm',1,?,?)",
                (json.dumps({"urgency": "routine", "requests": [{"action": "合成確認"}]}), json.dumps({"hash": "h1", VERSION_KEY: CURRENT_VERSION})))
     db.execute("INSERT INTO artifacts(kind,message_id,content,meta) VALUES ('loop_candidate',1,?,?)",
