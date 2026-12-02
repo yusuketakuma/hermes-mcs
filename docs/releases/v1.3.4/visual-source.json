@@ -2,11 +2,11 @@
   "artifacts": [
     {
       "path": "docs/releases/v1.3.4/patient-context-flow-v134.svg",
-      "sha256": "54c9d8bc24e3b57cc6c9ed085e0836c447a88ac441608ab67a26ee401eddda7f"
+      "sha256": "0de0d5c1953ff0e0a894b9b8863c188a1d8b5b49a0a198a6eb02c4368a119292"
     },
     {
       "path": "docs/releases/v1.3.4/patient-context-flow-v134.png",
-      "sha256": "a6afaa359224be4a054112ac22da8919b6d519536e2530a57b1c4690ced70f3a"
+      "sha256": "ca20b6a8380976ffb58423615bafe3a9e88b9884d86b20e5849c47d854f1fafc"
     }
   ],
   "kind": "synthetic explanatory diagram",

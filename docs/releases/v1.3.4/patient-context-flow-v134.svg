@@ -2,7 +2,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="430" viewBox="0 0 800 430">
   <rect width="800" height="430" fill="#f7fbff"/>
   <text x="400" y="34" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="24" font-weight="700" fill="#17324d">患者コンテキストは資料確認を待たずに育つ</text>
-  <text x="400" y="60" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#526476">走査済み資料から先に概況を作り、資料の確認失敗だけを外します。カードの進捗は確認前でも表示し、概況は必要な確認後に公開します（合成図）</text>
+  <text x="400" y="55" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#526476">走査済み資料から先に概況を作り、資料の確認失敗だけを外します。</text>
+  <text x="400" y="74" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#526476">カードの進捗は確認前でも表示し、概況は必要な確認後に公開します（合成図）</text>
 
   <defs>
     <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
