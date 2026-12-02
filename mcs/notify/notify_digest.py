@@ -31,11 +31,11 @@ from mcs_queries import JST, coverage_gaps  # noqa: E402
 from message_observations import get_message_metadata  # noqa: E402
 from message_metadata import mentions_self  # noqa: E402
 from stamp_format import others_reaction_count  # noqa: E402
-from stamp_contract import reaction_label, STAMP_EMOJI  # noqa: E402
 from notify_render import fit_parts, parts_text  # noqa: E402
 from notify_signal_text import SIGNAL_TYPE_LABEL  # noqa: E402
 from notify_card_identity import plain_notice, project_display_name  # noqa: E402
 from notify_task_views import assignee_matches  # noqa: E402
+from followup_queue import self_reaction_counts  # noqa: E402
 import clinical_urgency
 
 KIND = "daily_digest"
@@ -151,33 +151,7 @@ def _ids(pairs, fmt) -> str:
                     else "")
 
 
-def _self_reaction_count(db, since, until, keep=None) -> tuple:
-    """観測窓に入るcaptureの現在の本人反応を投稿単位で数える。"""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                      "AND name='message_metadata'").fetchone():
-        return 0, {}
-    rows = db.execute(
-        "SELECT x.message_id,m.project_id FROM message_metadata x "
-        "JOIN messages m ON m.message_id=x.message_id "
-        "JOIN patients p ON p.project_id=m.project_id "
-        "WHERE x.source='capture' AND json_valid(x.content) "
-        "AND json_extract(x.content,'$.reactions.observed_at')>=? "
-        "AND json_extract(x.content,'$.reactions.observed_at')<? "
-        "AND COALESCE(p.is_archived,0)=0 AND COALESCE(m.body_state,'')!='deleted'",
-        (since, until))
-    posts, counts = 0, {}
-    for row in rows:
-        if keep is not None and row["project_id"] not in keep:
-            continue
-        meta = get_message_metadata(db, row[0])
-        labels = {STAMP_EMOJI.get(r["type"], "❔") + reaction_label(r["type"])
-                  for r in meta["reactions"] or [] if r["self_reacted"]}
-        if not labels:
-            continue
-        posts += 1
-        for label in labels:
-            counts[label] = counts.get(label, 0) + 1
-    return posts, counts
+_self_reaction_count = self_reaction_counts
 
 
 OWN_POST_DAYS = 7
