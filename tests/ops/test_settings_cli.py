@@ -232,3 +232,37 @@ def test_hermes_sync_preserves_legacy_discord_chat_list_without_channel_move(mon
     assert settings_cli.sync_hermes_card_scope(cfg, cfg) is True
     keys = {call[4].rsplit(".", 1)[-1] for call in calls}
     assert "allowed_chat_ids" not in keys
+
+
+
+def test_discord_profile_change_moves_default_chat_allowlist(monkeypatch):
+    import service_management
+    calls = []
+    monkeypatch.setattr(service_management, "hermes_cli",
+                        lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0))
+    before = {"runtime_mode": "hermes", "notify": {"interactive": "discord", "discord": {
+        "profile": "old", "application_id": "1", "guild_id": "2", "channel_id": "3",
+        "allowed_user_ids": ["4"], "project_ids_auto": True}}}
+    after = json.loads(json.dumps(before))
+    after["notify"]["discord"]["profile"] = "new"
+    assert settings_cli.sync_hermes_card_scope(after, before) is True
+    written = {call[4].rsplit(".", 1)[-1]: call[5] for call in calls}
+    assert written["allowed_chat_ids"] == '["3"]'
+
+
+def test_same_command_id_can_finish_local_screen_after_config_was_saved(conf, monkeypatch):
+    cfg = json.loads(conf.read_text())
+    cfg["notify_target"] = "discord:123456789012345678"
+    cfg["notify"]["route_epoch"] = 5
+    conf.write_text(json.dumps(cfg))
+    import settings_ops
+    command_id = "11111111-1111-4111-8111-111111111111"
+    receipt = {"cmd": settings_ops.CMD, "outcome": "applied", "command_id": command_id,
+               "settings_apply": {"local_screen": True, "after": settings_ops.config_hash(cfg)}}
+    monkeypatch.setattr(settings_cli, "record_settings_approval",
+                        lambda req: {"outcome": "rejected", "error": "command_id_conflict"})
+    monkeypatch.setattr(settings_ops, "stored_receipt", lambda value: receipt if value == command_id else None)
+    import mcs_setup
+    monkeypatch.setattr(mcs_setup, "main", lambda argv: 0)
+    args = _args(notify_text="discord:123456789012345678", local_screen="on", command_id=command_id)
+    assert settings_cli.apply_settings(args) == 0

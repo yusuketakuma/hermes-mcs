@@ -353,7 +353,8 @@ def sync_hermes_card_scope(cfg, previous=None):
         previous_notify = previous.get("notify") if isinstance(previous, dict) and isinstance(previous.get("notify"), dict) else {}
         previous_scope = previous_notify.get("discord") if isinstance(previous_notify.get("discord"), dict) else {}
         channel_changed = scope.get("channel_id") != previous_scope.get("channel_id")
-        if not isinstance(chats, list) and channel_changed and isinstance(scope.get("channel_id"), str):
+        profile_changed = scope.get("profile") != previous_scope.get("profile")
+        if not isinstance(chats, list) and (channel_changed or profile_changed) and isinstance(scope.get("channel_id"), str):
             chats = [scope["channel_id"]]
         if isinstance(chats, list):
             values["allowed_chat_ids"] = json.dumps(chats, ensure_ascii=False)
@@ -405,7 +406,7 @@ def apply_settings(args):
         print(f"指定内容に誤りがあります: {exc}")
         return 2
     local_screen = None if args.local_screen is None else _on_off(args.local_screen, "--local-screen")
-    if not changes and local_screen is None:
+    if not changes and local_screen is None and not args.command_id:
         print("変更はありません。")
         return 0
     if not _human_ok(args):
@@ -437,16 +438,25 @@ def apply_settings(args):
     try:
         receipt = record_settings_approval(req)
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
-        print("承認記録または設定保存を完了できなかったため変更を確定していません。"
-              f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
-        return 1
-    if receipt is None:
+        receipt = None
+        receipt_error = mcs_util.safe_error_code(exc)
+    else:
+        receipt_error = None
+    if receipt is None and receipt_error is None:
         print("ほかの設定保存処理が終わってから再試行してください。")
         return 3
-    if receipt.get("outcome") != "applied":
-        print("承認記録が設定変更を拒否したため保存していません"
-              + (f"（{receipt.get('error')}）" if receipt.get("error") else ""))
-        return 1
+    if receipt is not None and receipt.get("outcome") != "applied":
+        receipt_error = receipt.get("error")
+        receipt = None
+    if receipt is None:
+        current, current_error = _read_config()
+        kept = settings_ops.stored_receipt(command_id)
+        if not changes and not current_error and settings_ops.completed_receipt(kept, current, local_screen):
+            receipt = kept
+        else:
+            print("承認記録または設定保存を完了できなかったため変更を確定していません。"
+                  f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
+            return 1
     saved = cfg
     if changes:
         saved, read_error = _read_config()

@@ -102,3 +102,8 @@ def test_stale_expected_config_is_rejected_without_writing(conf, tmp_path):
     assert receipt["error"] == "settings_changed"
     assert json.loads(conf.read_text())["notify"]["card_thread"] is True
     db.close()
+
+
+
+def test_overlapping_block_and_member_changes_are_rejected():
+    assert settings_ops.validate_changes({"notify": {"card_thread": True}, "notify.card_thread": False}) == "settings_key_overlap"

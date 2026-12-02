@@ -32,6 +32,10 @@ def validate_changes(changes) -> str | None:
         return "bad_settings_changes"
     if len(raw) > MAX_CHANGES_BYTES:
         return "settings_changes_too_large"
+    keys = set(changes)
+    for key in keys:
+        if "." in key and key.split(".", 1)[0] in keys:
+            return "settings_key_overlap"
     for key, value in changes.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             return "bad_settings_key"
@@ -109,6 +113,31 @@ def _published_after_commit(before_cfg: dict, after_hash: str, changes: dict, co
     _publish(before_cfg, after_hash, changes, command_id)
 
 
+def validated_view(cfg: dict, changes: dict) -> dict:
+    """Build the post-edit validation view, including split provider reselection."""
+    trial = edit_copy(cfg, changes)
+    if not mcs_util._provider_config_active(mcs_util.CONF_PATH):
+        return trial
+    import cloud_policy
+    import config_edit
+    import provider_settings
+    import semantic_jev
+    root, owners, state, selected, _current = config_edit._split_read()
+    common, providers = config_edit._split_changes(
+        state, trial, set(changes), selected, owners)
+    selection, selection_errors = cloud_policy.resolve_settings(common, str(root))
+    if cloud_policy.blocking_errors(selection_errors):
+        raise ValueError("settings_invalid")
+    selected_after = selection["provider"]
+    requested_model = trial.get("cloud_llm", {}).get("model")
+    if "cloud_llm.model" in changes and requested_model is not None \
+            and provider_settings._owner(requested_model, owners) != selected_after:
+        raise ValueError("settings_invalid")
+    return provider_settings.execution_view(
+        common, providers, selected_provider=selected_after,
+        model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+
+
 def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
     """Commit the approval receipt first; the validated config follows the COMMIT."""
     import config_edit
@@ -123,8 +152,8 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
         return "settings_changed", {}
     changes = req["changes"]
     try:
-        trial = edit_copy(cfg, changes)
-    except ValueError:
+        trial = validated_view(cfg, changes)
+    except (ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         return "settings_invalid", {}
     if changes and validate_config(trial)[0]:
         return "settings_invalid", {}
@@ -151,6 +180,34 @@ def _newest(db):
         "AND json_extract(receipt_json,'$.cmd')=? ORDER BY rowid DESC LIMIT 1",
         (CMD,)).fetchone()
     return json.loads(row[0]) if row is not None else None
+
+
+def stored_receipt(command_id: str):
+    """Read an already committed settings receipt without taking the writer lock."""
+    from contextlib import closing
+    import sqlite3
+    import locked_command
+    from ledger import LedgerReader
+    try:
+        path = locked_command.ledger_path()
+        if not path.is_file():
+            return None
+        with closing(LedgerReader(str(path))) as reader:
+            row = reader.db.execute(
+                "SELECT receipt_json FROM command_receipts WHERE command_id=?",
+                (command_id,)).fetchone()
+    except (OSError, ValueError, RecursionError, sqlite3.Error):
+        return None
+    return json.loads(row[0]) if row is not None else None
+
+
+def completed_receipt(receipt, cfg: dict, local_screen) -> bool:
+    """Whether ``receipt`` is the applied approval whose exact config result is already present."""
+    if not isinstance(receipt, dict) or receipt.get("cmd") != CMD or receipt.get("outcome") != "applied":
+        return False
+    info = receipt.get("settings_apply")
+    return isinstance(info, dict) and info.get("local_screen") == local_screen \
+        and valid_hash(info.get("after")) and config_hash(cfg) == info["after"]
 
 
 def replay_tx(db, receipt: dict, filesystem_changes) -> None:
