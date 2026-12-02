@@ -69,7 +69,7 @@ def mcs_subject(method, route, query, body, result):
             ids += _ids(row.get("candidates"))
         ids = list(dict.fromkeys(ids))
         return (None, ids) if ids else None
-    if method == "POST" and route in ("link", "unlink"):
+    if method == "POST" and route in ("link", "unlink", "link.bulk"):
         project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
         if project is not None:
             return project, [project]
@@ -168,7 +168,7 @@ def handle(handler, method, route, query=None, body=None):
     """Answer one api/hc/ request; answers that used MCS rooms are recorded before they are returned."""
     allowed = handler.server.allowed
     pre_recorded = False
-    if method == "POST" and route in ("link", "unlink"):
+    if method == "POST" and route in ("link", "unlink", "link.bulk"):
         # The write validates against MCS rooms before it mutates the ledger.  Record
         # that access before the mutation: if the log is unavailable nothing is written.
         subject = mcs_subject(method, route, query, body, None)

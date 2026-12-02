@@ -74,7 +74,7 @@ def _read(db, route, params, *, registry, mcs_patients):
         for row in records.patient_list(db):
             if row["patient_id"] in linked:
                 continue
-            patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"),
+            patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"), "birth_date": row.get("birth_date"),
                              "candidates": links.candidates(db, row["patient_id"], rooms)})
         patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
         return {"patients": patients, "rooms": rooms}
@@ -150,7 +150,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
     if op == "link.bulk":
         rows = body.get("rows")
         reason = body.get("reason", "")
-        if not isinstance(rows, list) or len(rows) > 200 or not isinstance(reason, str):
+        if not isinstance(rows, list) or not isinstance(reason, str):
             raise ValueError("bad_request")
         records.require_actor(db, actor)
         scope_rows = list(mcs_patients())

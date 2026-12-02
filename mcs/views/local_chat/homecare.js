@@ -807,7 +807,7 @@ function renderPatientViewSwitch() {
   }
 }
 async function showLinkReview() {
-  const current = hcScreen(); hc.patient = null; markPatient(null);
+  const current = hcScreen(); markPatient(null);
   shell.heading("MCS との対応付け", "患者台帳");
   hcMain(el("p", "読込中…", "empty"));
   let data;
@@ -853,7 +853,7 @@ async function showLinkReview() {
     note.hidden = true;
     rowNotes.set(`${row.patient_id}:${state.project}`, note);
     const patientCell = el("span"); patientCell.append(el("b", row.name));
-    if (row.kana) patientCell.append(el("small", row.kana));
+    patientCell.append(el("small", [`台帳ID ${row.patient_id}`, row.kana, row.birth_date && `${row.birth_date}生`].filter(Boolean).join(" · ")));
     // The table helper only accepts strings; build this row directly to keep the select and buttons interactive.
     const tr = el("tr"), nameTd = el("td", null, "hc-key"), candidateTd = el("td"), choiceTd = el("td");
     nameTd.append(patientCell); candidateTd.append(select); choiceTd.append(choice, note);
