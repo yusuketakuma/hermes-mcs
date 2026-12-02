@@ -26,7 +26,17 @@
   "$defs": {
     "hardware": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["schema_version"],
+      "anyOf": [
+        {"required": ["chip"]},
+        {"required": ["model"]},
+        {"required": ["memory_bytes"]},
+        {"required": ["os_name"]},
+        {"required": ["os_version"]},
+        {"required": ["disk_total_bytes"]},
+        {"required": ["disk_free_bytes"]}
+      ],
       "properties": {
         "schema_version": {"const": "sdc.telemetry.hardware.v1"},
         "chip": {"type": "string", "maxLength": 64},
@@ -40,7 +50,13 @@
     },
     "operations": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["schema_version"],
+      "anyOf": [
+        {"required": ["uptime_seconds"]},
+        {"required": ["boot_id"]},
+        {"required": ["services"]}
+      ],
       "properties": {
         "schema_version": {"const": "sdc.telemetry.operations.v1"},
         "uptime_seconds": {"type": "integer", "minimum": 0},
@@ -60,6 +76,7 @@
     },
     "logs": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["schema_version", "window_seconds", "entries"],
       "properties": {
         "schema_version": {"const": "sdc.telemetry.logs.v1"},
@@ -69,6 +86,7 @@
           "type": "array", "maxItems": 50,
           "items": {
             "type": "object",
+            "additionalProperties": false,
             "required": ["at", "level", "source"],
             "properties": {
               "at": {"type": "integer"},
@@ -82,7 +100,15 @@
     },
     "mcs": {
       "type": "object",
+      "additionalProperties": false,
       "required": ["schema_version"],
+      "anyOf": [
+        {"required": ["health_overall"]},
+        {"required": ["run_status"]},
+        {"required": ["state_reasons"]},
+        {"required": ["backup_state"]},
+        {"required": ["last_ok_age_seconds"]}
+      ],
       "properties": {
         "schema_version": {"const": "sdc.telemetry.mcs.v1"},
         "health_overall": {"enum": ["ok", "degraded", "failed", "unknown"]},
