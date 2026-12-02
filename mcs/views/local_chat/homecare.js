@@ -929,7 +929,8 @@ async function initHomecare() {
     $("hc-actor").onchange = () => {hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;};
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => (hc.mode === "patients" && hc.patientView === "mcs" ? loadPatients() : loadHcPatients().catch(fail));
-    if (!hc.staff.length && !hashParams().get("screen") && !hashParams().get("mode") && !hashParams().get("project")) setScreen("office", {section: "staff"});
+    const startupHash = startupHashParams();
+    if (!hc.staff.length && !startupHash.get("screen") && !startupHash.get("mode") && !startupHash.get("project")) setScreen("office", {section: "staff"});
     else restoreScreenFromHash().catch(fail);
   } catch (error) {fail(error);}
 }

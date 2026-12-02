@@ -856,13 +856,16 @@ async function checkScreenRegistryAndHash() {
     if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
     return {items: [], next_cursor: null};
   };
-  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.project = null; state.lastProject = null');
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.project = null; state.lastProject = null; state.startupHash = "#project=205"');
   sandbox.location.hash = "#project=205";
   await run("initHomecare()");
   assert.equal(run("hc.mode"), "patients");
   assert.equal(params().get("project"), "205");
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.startupHash = ""');
+  await run("initHomecare()");
+  assert.equal(run("hc.mode"), "office", "a project hash written after startup must not cancel first-run staff setup");
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.startupHash = ""');
   sandbox.location.hash = "";
-  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false');
   await run("initHomecare()");
   assert.equal(run("hc.mode"), "office");
   sandbox.location.hash = "";
