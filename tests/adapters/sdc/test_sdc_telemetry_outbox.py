@@ -39,3 +39,15 @@ def test_outbox_rejects_duplicate_report_id(tmp_path):
         enqueue(store, report(1), enqueued_at=1)
         enqueue(store, report(1), enqueued_at=2)
         assert len(read(store)['entries']) == 1
+
+
+def test_outbox_overflow_evicts_oldest_regular_before_priority(tmp_path):
+    with Store(tmp_path / 'private', create=True) as store:
+        enqueue(store, report(1), enqueued_at=1, priority=True)
+        for number in range(2, MAX_ENTRIES + 1):
+            enqueue(store, report(number), enqueued_at=number)
+        enqueue(store, report(MAX_ENTRIES + 1), enqueued_at=MAX_ENTRIES + 1)
+        outbox = read(store)
+        sequences = [entry['report']['sequence'] for entry in outbox['entries']]
+        assert 1 in sequences and len(sequences) == MAX_ENTRIES
+        assert 2 not in sequences

@@ -213,6 +213,6 @@ class TelemetrySender:
             return self._save(status, 'SDC_TELEMETRY_PROTOCOL_ERROR', stopped=True)
         telemetry_outbox.remove(self.store, report['report_id'])
         remaining = telemetry_outbox.read(self.store)['entries']
-        status.update(sequence=report['sequence'], next_due=now + 60 if remaining else 0, failures=0,
+        status.update(sequence=max(status.get('sequence', 0), report['sequence']), next_due=now + 60 if remaining else 0, failures=0,
                       device_id=current_state.get('device_id'), last_report_id=report['report_id'], sent_at=int(now * 1000))
         return self._save(status, 'SDC_TELEMETRY_ACCEPTED')

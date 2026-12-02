@@ -205,6 +205,10 @@ def test_priority_report_is_sent_before_older_regular_backlog(world):
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
     assert strict_json(peer.calls[-1][1])['sequence'] == 2
     assert strict_json(peer.calls[0][1])['sequence'] == 1
+    advance(store, clock, 60)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert strict_json(peer.calls[-1][1])['sequence'] == 1
+    assert store.read('telemetry-status.json')['sequence'] == 2
 
 def test_policy_revision_clears_prior_consent_generation_outbox(world):
     store, peer, clock, collected, sender = world

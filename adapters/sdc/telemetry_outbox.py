@@ -28,10 +28,11 @@ def validate(value):
         raise ValueError('SDC_TELEMETRY_OUTBOX_INVALID')
     seen = set()
     for entry in value['entries']:
-        if (not isinstance(entry, dict) or set(entry) != {'report', 'enqueued_at', 'attempts'}
+        if (not isinstance(entry, dict) or set(entry) != {'report', 'enqueued_at', 'attempts', 'priority'}
                 or not _report_valid(entry['report'])
                 or type(entry['enqueued_at']) is not int or entry['enqueued_at'] < 0
                 or type(entry['attempts']) is not int or entry['attempts'] < 0
+                or type(entry['priority']) is not bool
                 or entry['report']['report_id'] in seen):
             raise ValueError('SDC_TELEMETRY_OUTBOX_INVALID')
         seen.add(entry['report']['report_id'])
@@ -67,7 +68,9 @@ def prune(store, *, now_ms=None, allowed_sections=None):
         else:
             entries.append(entry)
     while len(entries) > MAX_ENTRIES:
-        entries.pop(0)
+        ordinary = [index for index, item in enumerate(entries) if not item['priority']]
+        index = min(ordinary or range(len(entries)), key=lambda item: entries[item]['enqueued_at'])
+        entries.pop(index)
         dropped += 1
     return write(store, {'schema_version': SCHEMA, 'entries': entries, 'dropped': dropped})
 
@@ -79,9 +82,11 @@ def enqueue(store, report, *, enqueued_at, priority=False):
     entries = list(outbox['entries'])
     dropped = outbox['dropped']
     while len(entries) >= MAX_ENTRIES:
-        entries.pop(0)
+        ordinary = [index for index, item in enumerate(entries) if not item['priority']]
+        index = min(ordinary or range(len(entries)), key=lambda item: entries[item]['enqueued_at'])
+        entries.pop(index)
         dropped += 1
-    entry = {'report': report, 'enqueued_at': enqueued_at, 'attempts': 0}
+    entry = {'report': report, 'enqueued_at': enqueued_at, 'attempts': 0, 'priority': priority}
     entries.insert(0 if priority else len(entries), entry)
     return write(store, {'schema_version': SCHEMA, 'entries': entries, 'dropped': dropped})
 
