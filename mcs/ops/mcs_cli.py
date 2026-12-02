@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             update = _JapaneseParser(prog="mcs update", description="更新内容の確認・更新の実行・元の版への復帰を行います。")
             update.add_argument("phase", nargs="?", default="guide", choices=("guide", "plan", "apply", "rollback"), help="guide: 対話形式の更新案内 / plan: 変更せず更新内容を確認（JSON出力） / apply: 更新を実行 / rollback: 元の版に戻す")
             update.add_argument("--to", help="更新する版（例: v1.0.23。省略時: 最新の正式版）")
-            update.add_argument("--no-fetch", action="store_true", help="通信せず、取得済みの版情報を使う（planでは常に有効）")
+            update.add_argument("--no-fetch", action="store_true", help="版情報の事前取得を省く（plan・applyの版の照合は通信する）")
             update.add_argument("--reinstall", action="store_true", help="更新時に必要なソフトと設定も再導入する")
             update.add_argument("--install-arg", action="append", default=[], help="再導入に渡すオプション（例: --install-arg=--no-llm。複数指定可）",
                                 choices=("--no-llm", "--no-brew", "--no-plugin",

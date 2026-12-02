@@ -135,8 +135,7 @@ def test_plan_uses_target_bootstrap_without_fetch_or_live_writes(
     _git(repo, "fetch", "-q", "--tags")
     (repo / "scripts").mkdir()
     shutil.copy(ROOT / "scripts/mcs_upgrade.py", repo / "scripts/mcs_upgrade.py")
-    # An unusable remote proves plan never fetches. Snapshot the live tree.
-    _git(repo, "remote", "set-url", "origin", str(tmp_path / "missing"))
+    # Snapshot the live tree; plan may verify the tag on origin but must not write it.
     before = {str(p.relative_to(repo)): p.read_bytes()
               for p in repo.rglob("*") if p.is_file()}
     monkeypatch.setattr(mcs_cli, "REPO", repo)
@@ -146,6 +145,20 @@ def test_plan_uses_target_bootstrap_without_fetch_or_live_writes(
     assert seen["repo"] == str(repo)
     assert before == {str(p.relative_to(repo)): p.read_bytes()
                       for p in repo.rglob("*") if p.is_file()}
+
+
+def test_plan_requires_origin_verification(pinned, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(mcs_cli, 'load_config', lambda: {'runtime_mode': 'hermes'})
+    repo, bare = _make_repo(tmp_path)
+    _release(tmp_path / "remote-work", bare, "v1.2.0",
+             {"mcs/ops/mcs_update.py": "print('{}')\n", "mcs/_mcs_path.py": ""})
+    _git(repo, "fetch", "-q", "--tags")
+    (repo / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts/mcs_upgrade.py", repo / "scripts/mcs_upgrade.py")
+    _git(repo, "remote", "set-url", "origin", str(tmp_path / "missing"))
+    monkeypatch.setattr(mcs_cli, "REPO", repo)
+    assert mcs_cli.main(["update", "plan", "--to", "v1.2.0"]) == 1
+    assert "origin で確認できません" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('phase', ['guide', 'plan', 'apply', 'rollback'])
