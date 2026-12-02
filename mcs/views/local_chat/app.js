@@ -101,19 +101,30 @@ function signalBadge(signals) {
   badge.title = `${unreadable ? "一部のシグナルの状態を読み取れません" : "判定は終わっていません"}。判定済みの範囲で未解消のシグナル ${count} 件`;
   return badge;
 }
+function replyBreakdown(replies, lowerBound = false) {
+  const suffix = lowerBound ? "+" : "";
+  return [replies.not_found && `${followupKindLabel("unanswered")} ${replies.not_found}${suffix}`,
+    replies.unknown && `確認できない ${replies.unknown}${suffix}`].filter(Boolean);
+}
 function replyBadge(replies) {
   // Reply checks on the list row: nothing open is no chip; partial is a lower bound; not built yet is 未集計, never 0.
   if (!replies) return null;
-  const open = (replies.not_found || 0) + (replies.unknown || 0);
+  const missing = replies.not_found || 0, unknown = replies.unknown || 0, open = missing + unknown;
   let badge;
   if (replies.state === "observed" && replies.requests != null) {
     if (!open) return null;
-    badge = chip(`${followupKindLabel("unanswered")} ${open}`, "warn");
-  } else if (replies.state === "partial" && replies.requests != null) badge = chip(open ? `${followupKindLabel("unanswered")} ${open}+` : `${followupKindLabel("unanswered")} ${acquisitionLabel("pending")}`, open ? "warn" : "muted");
-  else if (replies.state === "not_computed") badge = chip(`${followupKindLabel("unanswered")} 未集計`, "muted");
-  else badge = chip(`${followupKindLabel("unanswered")} 不明`, "muted");
-  badge.title = replies.state === "not_computed" ? `${followupKindLabel("unanswered")}はまだ集計していません。患者を開くと集計します。`
-    : replies.requests == null ? `${followupKindLabel("unanswered")}を取得できません`
+    const text = missing && unknown ? replyBreakdown(replies).join("・")
+      : missing ? `${followupKindLabel("unanswered")} ${missing}` : `返信の記録を確認できない ${unknown}`;
+    badge = chip(text, "warn");
+  } else if (replies.state === "partial" && replies.requests != null) {
+    const parts = replyBreakdown(replies, true);
+    const text = parts.length ? parts.join("・") : `${followupKindLabel("request")} ${acquisitionLabel("pending")}`;
+    badge = chip(text, open ? "warn" : "muted");
+  }
+  else if (replies.state === "not_computed") badge = chip(`${followupKindLabel("request")} 未集計`, "muted");
+  else badge = chip(`${followupKindLabel("request")} 不明`, "muted");
+  badge.title = replies.state === "not_computed" ? "依頼の返信確認はまだ集計していません。患者を開くと集計します。"
+    : replies.requests == null ? "依頼の返信確認を取得できません"
       : `依頼 ${replies.requests} 件のうち、返答が見つからない ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析が終わっていない投稿があります）" : ""}`;
   return badge;
 }
@@ -242,7 +253,7 @@ async function loadCounts() {
     const data = await api("counts", {project});
     if (current()) box.replaceChildren(...countChips(data));
   } catch {
-    if (current()) box.replaceChildren(countChip("未解消シグナル 取得できません", "muted", "signals"), countChip(`${followupKindLabel("unanswered")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies"));
+    if (current()) box.replaceChildren(countChip("未解消シグナル 取得できません", "muted", "signals"), countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies"));
   }
 }
 function countChip(text, tone, view) {
@@ -260,12 +271,12 @@ function countChips({open_signals: signals = {}, replies = {}}) {
     signal.title = `${unreadable ? "一部のシグナルの状態を読み取れません" : "判定が終わっていない投稿があります"}。判定済みの範囲で ${signals.count} 件`;
   } else signal = countChip("未解消シグナル 取得できません", "muted", "signals");
   let reply;
-  const open = [replies.not_found && `返答が見つからない ${replies.not_found}`, replies.unknown && `確認できない ${replies.unknown}`].filter(Boolean);
-  if (replies.state === "observed" && replies.requests != null) reply = countChip(`${followupKindLabel("unanswered")} 依頼 ${replies.requests}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
+  const open = replyBreakdown(replies);
+  if (replies.state === "observed" && replies.requests != null) reply = countChip(`${followupKindLabel("request")} ${replies.requests}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
   else if (replies.state === "partial" && replies.requests != null) {
-    reply = countChip(`${followupKindLabel("unanswered")} ${acquisitionLabel("pending")}（依頼 ${replies.requests}以上${open.length ? `・${open.join("・")}` : ""}）`, open.length ? "warn" : "muted", "replies");
+    reply = countChip(`${followupKindLabel("request")} ${replies.requests}以上・${acquisitionLabel("pending")}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
     reply.title = "解析が終わっていない投稿があります。数は解析済みの範囲です。";
-  } else reply = countChip(`${followupKindLabel("unanswered")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies");
+  } else reply = countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies");
   return [signal, reply];
 }
 async function loadPatientContext(project) {
