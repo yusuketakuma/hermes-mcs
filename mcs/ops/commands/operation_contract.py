@@ -69,7 +69,7 @@ def retry_job_row(db, project_id, job_id):
     indexed = '' if rowid_pk else f' INDEXED BY "{index}"'
     rows = db.execute(
         f'SELECT "{alias}" AS retry_rowid,\'{alias}\' AS retry_rowid_alias,'
-        'job_id,kind,project_id,state,attempts,'
+        'job_id,kind,project_id,state,attempts,created_at,'
         f"typeof(payload) AS payload_type FROM main.fetch_jobs{indexed} "
         "WHERE project_id=? AND job_id=? COLLATE BINARY AND kind='semantic' LIMIT 2",
         (project_id, job_id)).fetchall()
@@ -242,6 +242,21 @@ def _v_retry(req: dict, base: set) -> str | None:
         if not valid_text(req.get("reason"), 2000):
             return "bad_reason"
     elif "reason" in req and not valid_text(req["reason"], 2000):
+        return "bad_reason"
+    return None
+
+
+def _v_semantic_retire(req: dict, base: set) -> str | None:
+    allowed = base | {"job_id", "expected_payload_hash", "min_age_days", "reason"}
+    if req.keys() - allowed:
+        return "unknown_field"
+    if not positive(req.get("job_id")):
+        return "bad_job_id"
+    if not valid_hash(req.get("expected_payload_hash")):
+        return "bad_payload_hash"
+    if not bounded_integer(req.get("min_age_days"), 1, 3650):
+        return "bad_min_age_days"
+    if not valid_text(req.get("reason"), 2000):
         return "bad_reason"
     return None
 
@@ -522,6 +537,7 @@ _OPS_VALIDATORS = {
     "ops.settings_apply": _v_settings_apply,
     "ops.scan": _v_scan,
     "ops.retry": _v_retry,
+    "ops.semantic_retire": _v_semantic_retire,
     "ops.pause": _v_pause_resume,
     "ops.resume": _v_pause_resume,
     "ops.adopt_summary": _v_adopt_summary,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 import uuid
 
 from cli_args import JapaneseArgumentParser
@@ -39,19 +40,34 @@ def main(argv=None):
     retry.add_argument("--reason", help="調査結果と実施した対策（本文や秘密値を含めない）")
     retry.add_argument("--command-id", help="同じ操作の再確認時には同じUUIDを使用")
     retry.add_argument("--actor", default="local-operator")
+    retirable = commands.add_parser("retirable", help="退役できる古い未実行semanticジョブを表示（変更しない）")
+    retirable.add_argument("--min-age-days", type=int, default=30)
+    retirable.add_argument("--limit", type=int, default=50)
+    retire = commands.add_parser("retire", help="古い未実行semanticジョブの退役を予約")
+    retire.add_argument("--job-id", type=int, required=True)
+    retire.add_argument("--expected-payload-hash", required=True)
+    retire.add_argument("--min-age-days", type=int, default=30)
+    retire.add_argument("--confirm-human", action="store_true")
+    retire.add_argument("--reason", help="退役が必要と判断した理由（本文や秘密値を含めない）")
+    retire.add_argument("--command-id", help="同じ操作の再確認時には同じUUIDを使用")
+    retire.add_argument("--actor", default="local-operator")
     args = parser.parse_args(argv)
     try:
-        if args.action == "retry":
+        if args.action in ("retry", "retire"):
             # Reject unconfirmed or malformed input before opening even a reader.
-            req = {"version": 1, "cmd": "ops.retry", "command_id": args.command_id or str(uuid.uuid4()),
+            req = {"version": 1, "cmd": "ops.retry" if args.action == "retry" else "ops.semantic_retire",
+                   "command_id": args.command_id or str(uuid.uuid4()),
                    "actor": args.actor, "human_confirmed": args.confirm_human, "project_id": 1,
                    "job_id": args.job_id, "expected_payload_hash": args.expected_payload_hash,
-                   "diagnosis_hash": args.diagnosis_hash, "remediation": args.remediation,
                    "reason": args.reason}
-            if args.additional_attempts is not None:
-                req["additional_attempts"] = args.additional_attempts
+            if args.action == "retry":
+                req.update(diagnosis_hash=args.diagnosis_hash, remediation=args.remediation)
+                if args.additional_attempts is not None:
+                    req["additional_attempts"] = args.additional_attempts
+            else:
+                req["min_age_days"] = args.min_age_days
             if mcs_requests.validate(req):
-                print("再試行には有効な診断情報、--confirm-human、--reason が必要です。")
+                print("操作には有効な確認情報、--confirm-human、--reason が必要です。")
                 return 1
         cfg = _config()
         with cloud_cli._reader() as (db, _deadline):
@@ -63,6 +79,28 @@ def main(argv=None):
                     job.pop("project_id", None)
                 print(json.dumps(report, ensure_ascii=False, indent=2))
                 return 0
+            if args.action == "retirable":
+                if not 1 <= args.min_age_days <= 3650 or not 1 <= args.limit <= 200:
+                    raise ValueError("retirable_bounds_invalid")
+                cutoff = time.time() - args.min_age_days * 86400
+                rows = db.execute(
+                    "SELECT job_id,payload,created_at FROM main.fetch_jobs WHERE kind='semantic' "
+                    "AND state='pending' AND attempts=0 AND created_at<=? ORDER BY created_at,job_id LIMIT ?",
+                    (cutoff, args.limit + 1)).fetchall()
+                jobs = []
+                for row in rows[:args.limit]:
+                    try:
+                        payload = mcs_util.strict_json(row["payload"])
+                        if not isinstance(payload, dict):
+                            raise ValueError
+                        digest = mcs_util.payload_hash(payload)
+                    except (TypeError, ValueError, RecursionError, OverflowError):
+                        continue
+                    jobs.append({"job_id": row["job_id"], "expected_payload_hash": digest,
+                                 "age_days": int((time.time() - row["created_at"]) // 86400)})
+                print(json.dumps({"jobs": jobs, "truncated": len(rows) > args.limit,
+                                  "min_age_days": args.min_age_days}, ensure_ascii=False, indent=2))
+                return 0
             row = db.execute("SELECT project_id FROM main.fetch_jobs WHERE job_id=?", (args.job_id,)).fetchone()
             if row is None:
                 raise ValueError("job_not_found")
@@ -72,7 +110,7 @@ def main(argv=None):
         # Reload under the writer lock: a changed scope must invalidate the diagnosis.
         receipt = locked_command.apply_locked(req, under_lock=lambda: {"cfg": _config()})
         if receipt is None:
-            print("ほかの保存処理が終わってから再試行してください。")
+            print("ほかの保存処理が終わってから再実行してください。")
             return 3
         print(json.dumps({key: receipt.get(key) for key in ("command_id", "outcome", "error", "control")},
                          ensure_ascii=False))
