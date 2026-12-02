@@ -111,6 +111,9 @@ esac
 [ "$5" = "$EMPTY_DOWNLOAD" ] || echo '{}' > "$7/$file"
 """)
     gh.chmod(0o700)
+    sleep = tmp_path / "sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n")
+    sleep.chmod(0o700)
     cases = [
         ("workflow_run", "publication-request", "", "publication-request"),
         ("workflow_run", "release-acceptance", "", "release-acceptance"),
