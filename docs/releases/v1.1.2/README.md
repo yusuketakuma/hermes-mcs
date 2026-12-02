@@ -33,7 +33,7 @@ v1.1.2候補の変更記録124件を `changes/archive/1.1.2/` へ集約し、CHA
 
 </details>
 
-説明図は実画面や性能の測定結果ではありません。患者データ・実投稿は使用していません。画像・PDFのローカルOCR、患者情報と運用ログを分けるSlack通知先、Discord・LINE WORKSの原文表示も本版に含みます。個別投稿への新規クラウド送信は停止し、患者コンテキストの作成・更新と品質修復に限定します。旧予約・課金済み回答・結果不明の記録は保持します。[外部送信と費用の条件](../../guides/ANTHROPIC.md)を確認してください。
+説明図は実画面や性能の測定結果ではありません。患者データ・実投稿は使用していません。画像・PDFのローカルOCR、患者情報と運用ログを分けるSlack通知先、Discord・LINE WORKSの原文表示も本版に含みます。個別投稿への新規クラウド送信は停止し、患者コンテキストの作成・更新と品質修復に限定します。旧予約・課金済み回答・結果不明の記録は保持します。[外部送信と費用の条件](../../guides/CLOUD_LLM.md)を確認してください。
 
 全124件は[変更対応表](change-map.json)、既存の成功結果と今回の統合検証の状況は[受入準備票](ACCEPTANCE_1.1.2.md)に記載しています。図はHTML原稿（landscape-01〜05・cloud-continuity-v112-part1〜3・[旧統合版cloud-continuity-v112-detailed.html](cloud-continuity-v112-detailed.html)・data-processing-v112・patient-find-v112・setup-steps-v112）からSVGとPNGを生成しています。詳細図は横長の工程帯＋説明列形式の5枚（landscape-01〜05・各1600×900）へ全面的に作り替えました。元は縦長すぎた詳細図を章ごとに3枚へ分割したpart1〜3で、こちらも旧ファイルと同じく来歴として残しています。各図の来歴・ハッシュ・描画手順は[visual-source.json](visual-source.json)です。今回の文書集約だけで、候補全体の合格・本番適用・公開を完了とは扱いません。
 
