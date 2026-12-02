@@ -608,6 +608,41 @@ def test_inflow_stat_counts_volume_confirmation_and_delivery_without_names(db):
     assert "合成1" not in rendered and "channel_id" not in rendered and "sender_id" not in rendered and "sender_name" not in rendered
 
 
+def test_inflow_delivery_respects_project_scope_and_period(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    old = int(SNAP_TS) - 40 * 86400
+    for card_id, project in ((1, 1), (2, 2), (3, 1), (4, 1)):
+        db.execute("INSERT INTO notification_cards(card_id,card_key,kind,project_id,root_message_id,created_at,updated_at) "
+                   "VALUES (?,?,?,?,1,?,?)", (card_id, f"card-{card_id}", "thread", project, base, base))
+    rows = [
+        ("d1", 1, "delivered", "delivered", base, base + 100),
+        ("d2", 2, "delivered", "delivered", base, base + 100),
+        ("d3", 3, "unknown", "unknown", old, None),
+        ("d4", 4, "unknown", "unknown", base, None)]
+    for delivery, card, state, attempt_state, created, finished in rows:
+        db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,transport,team_id,channel_id,state,created_at,updated_at) "
+                   "VALUES (?,?,'create',1,1,'slack','T1',?,?,?,?)", (delivery, card, "C" + str(card), state, created, created))
+        db.execute("INSERT INTO notification_delivery_attempts(attempt_id,delivery_id,begin_command_id,state,created_at,finished_at) "
+                   "VALUES (?,?,?,?,?,?)", ("a-" + delivery, delivery, "b-" + delivery, attempt_state, created, finished))
+    st = run(db, stat="inflow", project=1)["inflow"]
+    dests = st["deliveries_by_destination"]["destinations"]
+    assert sum(row["create"] for row in dests) == 1
+    assert sum(row["unknown"] for row in dests) == 1
+
+
+def test_inflow_self_reaction_aggregate_counts_confirmation_without_actor_walk(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, sender=7, ts=base)
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (1,'capture',?,?)",
+               (json.dumps({"reactions": {"observed_at": base + 100, "value": [
+                   {"type": "accepted", "count": 1, "self_reacted": True}]}}), base + 100))
+    st = run(db, stat="inflow")["inflow"]
+    assert st["confirmation"]["posts_with_any_confirmation"] == 1
+    assert st["confirmation"]["posts_without_confirmation"] == 0
+
+
 def test_inflow_empty_denominators_are_null_and_unknown_is_not_zero(db):
     _inflow_schema(db)
     st = run(db, stat="inflow")["inflow"]

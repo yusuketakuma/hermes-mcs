@@ -168,16 +168,21 @@ def _own_response_times(db, rows, own_ids, end):
 
 
 def _delivery_destinations(db, scope, start, end):
+    where, params = "", []
+    if scope["project_id"] is not None:
+        where, params = " WHERE c.project_id=?", [scope["project_id"]]
     try:
         rows = db.execute(
             """SELECT r.delivery_id,r.op,r.transport,r.team_id,r.channel_id,r.state,
-                      a.state attempt_state,a.finished_at
+                      r.created_at render_created_at,a.state attempt_state,a.finished_at
                FROM notification_renders r
-               LEFT JOIN notification_delivery_attempts a ON a.delivery_id=r.delivery_id""").fetchall()
+               LEFT JOIN notification_cards c ON c.card_id=r.card_id
+               LEFT JOIN notification_delivery_attempts a ON a.delivery_id=r.delivery_id""" + where,
+            params).fetchall()
     except sqlite3.Error:
         return {"status": "unavailable", "reason": "notification_tables_missing"}
     rows = [dict(zip(("delivery_id", "op", "transport", "team_id", "channel_id", "state",
-                      "attempt_state", "finished_at"), r)) for r in rows]
+                      "render_created_at", "attempt_state", "finished_at"), r)) for r in rows]
     grouped = {}
     seen_success = set()
     for row in rows:
@@ -190,10 +195,9 @@ def _delivery_destinations(db, scope, start, end):
             if success_key not in seen_success:
                 seen_success.add(success_key)
                 item[row["op"]][datetime.fromtimestamp(row["finished_at"], JST).date().isoformat()] += 1
-        elif row["attempt_state"] == "not_sent":
-            item["not_sent"] += 1
-        elif row["attempt_state"] == "unknown":
-            item["unknown"] += 1
+        elif row["attempt_state"] in ("not_sent", "unknown") and row["render_created_at"] is not None \
+                and start <= row["render_created_at"] < end:
+            item[row["attempt_state"]] += 1
     out = []
     for key, item in sorted(grouped.items(), key=lambda pair: tuple(str(x or "") for x in pair[0])):
         create_total = sum(item["create"].values())
@@ -274,6 +278,12 @@ def _st_inflow_impl(db, scope):
                             and field.get("observed_at") is not None
                             and field["observed_at"] < end):
                         status = "observed"
+                        if any(isinstance(reaction, dict) and reaction.get("self_reacted")
+                               for reaction in field["value"]):
+                            lag = field["observed_at"] - row["posted_at_ts"]
+                            if lag >= 0 and (row["message_id"] not in confirmation_times
+                                             or lag < confirmation_times[row["message_id"]]):
+                                confirmation_times[row["message_id"]] = lag
                 except (TypeError, json.JSONDecodeError):
                     status = "invalid"
             if status != "observed" and row["message_id"] not in confirmation_times:
