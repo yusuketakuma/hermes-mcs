@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "依頼の状態表示を共通の語に統一",
+  "summary": "ローカル画面の依頼一覧で、まだ受け入れられていない依頼の表示が「受け入れ待ち」に変わります。画面・通知で使う対応待ちの種類、確認状態、取得状態の語を共通の定数から配信します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "対応待ちの種類・確認状態・取得状態の語を Python の共通定数に置く。",
+    "依頼操作画面はセッション応答の語表を使い、open の依頼を「受け入れ待ち」と表示する。"
+  ],
+  "refs": ["mcs/views/local_chat_vocabulary.py", "mcs/ops/mcs_local_chat.py", "mcs/views/local_chat/ops.js"]
+}

@@ -90,7 +90,9 @@ function pollStampStatus(commandId, status) {
   });
 }
 
-const requestStatuses = {open: "未対応", in_progress: "対応中", done: "完了", cancelled: "取り消し"};
+function requestStatusLabel(status) {
+  return hc.vocabulary?.request_statuses?.[status] || "状態不明";
+}
 const requestOutcomes = {
   applied: "適用されました",
   rejected: "拒否されました",
@@ -135,7 +137,7 @@ async function openRequestsPanel(project, status = "open") {
     return;
   }
   if (data.error) {shell.main(el("p", "依頼を読み込めませんでした。", "context-empty")); return;}
-  const strip = tabs([["open", "未対応"], ["in_progress", "対応中"], ["done", "完了"], ["cancelled", "取り消し"]], status,
+  const strip = tabs(Object.entries(hc.vocabulary?.request_statuses || {}), status,
     key => openRequestsPanel(project, key));
   const list = el("div", null, "requests-list");
   const items = data.items || [];
@@ -143,7 +145,7 @@ async function openRequestsPanel(project, status = "open") {
   for (const item of items) {
     const row = el("div", null, "request-row");
     const head = el("div", null, "request-head");
-    head.append(el("strong", item.title), chip(requestStatuses[item.status] || item.status, item.status === "open" ? "warn" : "muted"));
+    head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
     row.append(head);
     const meta = [];
     if (item.assignee) meta.push(`担当 ${item.assignee}`);
@@ -175,7 +177,7 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null}) 
   const reason = el("textarea");
   reason.required = true; reason.rows = 2;
   const status = el("select");
-  for (const [key, label] of Object.entries(requestStatuses)) status.append(new Option(label, key));
+  for (const [key, label] of Object.entries(hc.vocabulary?.request_statuses || {})) status.append(new Option(label, key));
   if (item) status.value = item.status;
   const labeled = (label, input) => {
     const box = el("label", null, "request-field");

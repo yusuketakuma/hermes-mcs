@@ -766,7 +766,7 @@ async function initHomecare() {
   try {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
-    hc.stamps = session.stamps;
+    hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {};
     if (!hc.enabled) return;
     // The toolbar appears only once the modules and staff it relies on have loaded.
     hc.meta = await api("hc/meta");

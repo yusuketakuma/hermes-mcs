@@ -322,6 +322,14 @@ def test_workspace_identifies_itself_and_explains_current_recommendation(capsys)
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js")
 
 
+def test_workspace_assets_avoid_forbidden_followup_terms():
+    for path in chat.ASSETS.glob("*.*"):
+        if path.suffix not in {".html", ".js"}:
+            continue
+        text = path.read_text()
+        assert "未対応" not in text and "見ていない" not in text and "放置" not in text
+
+
 def test_page_loads_scripts_in_dependency_order():
     """boot.js starts the page, so every file it calls must load before it."""
     html = (chat.ASSETS / "index.html").read_text()

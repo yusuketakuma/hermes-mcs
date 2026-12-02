@@ -91,6 +91,19 @@ def preview(env, body=CREATE, **kw):
     return call(env.server, "POST", "/api/ops/request.preview", body, **kw)
 
 
+def test_session_carries_the_canonical_vocabulary(env):
+    status, raw = call(env.server, "GET", "/api/session", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200
+    vocabulary = answer["vocabulary"]
+    assert vocabulary["followup_states"] == {
+        "unseen": "未確認", "acknowledged": "確認済み", "assigned": "担当あり",
+        "digest": "まとめへ", "external_done": "MCSの外で対応済み"}
+    assert vocabulary["acquisition_states"] == {
+        "not_fetched": "未取得", "fetch_failed": "取得失敗", "pending": "判定中"}
+    assert vocabulary["request_statuses"]["open"] == "受け入れ待ち"
+
+
 def test_preview_builds_only_server_side_payload(env):
     status, raw = preview(env)
     answer = json.loads(raw)
