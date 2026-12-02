@@ -284,10 +284,18 @@ def _capability_notes(cfg, changes):
     return notes
 
 
+def _settings_snapshot():
+    """Read persistent settings and their execution view as one approval base."""
+    import settings_ops
+    persistent, cfg, _meta = settings_ops.read_current()
+    return persistent, cfg, settings_ops.state_hash(persistent)
+
+
 def plan(args):
-    cfg, error = _read_config()
-    if error:
-        print(json.dumps({"error": error, "changed": False}, ensure_ascii=False))
+    try:
+        _persistent, cfg, expected_hash = _settings_snapshot()
+    except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
+        print(json.dumps({"error": mcs_util.safe_error_code(exc), "changed": False}, ensure_ascii=False))
         return 1
     try:
         changes, effects = collect_changes(args, cfg)
@@ -308,6 +316,8 @@ def plan(args):
         "notes": notes,
         "current": before,
         "requires_human_confirmation": bool(changes or args.local_screen is not None),
+        "expected_config_hash": expected_hash,
+        "apply_args": ["--expected-config-hash", expected_hash],
     }
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True, default=_json_default))
     return 0 if report["route"] == "apply" or not notes else 1
@@ -398,11 +408,24 @@ def record_settings_approval(req):
 def apply_settings(args):
     import settings_ops
     try:
-        persistent, cfg, _meta = settings_ops.read_current()
-        expected_hash = settings_ops.state_hash(persistent)
+        persistent, cfg, current_hash = _settings_snapshot()
+    except config_edit.ConfigConflict as exc:
+        print("ほかの設定保存処理と競合したため変更していません。"
+              f"少し待って再試行してください。理由={mcs_util.safe_error_code(exc)}")
+        return 3
     except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         print("設定ファイルを読み取れないため変更していません。mcs doctor で確認してください。")
         return 1
+    expected_hash = current_hash
+    if getattr(args, "expected_config_hash", None) is not None:
+        if not mcs_util.valid_hash(args.expected_config_hash):
+            print("--expected-config-hash は mcs settings plan が出した64桁の値を指定してください。")
+            return 2
+        if args.expected_config_hash != current_hash:
+            print("planを確認した後に設定が変わったため適用していません。"
+                  "mcs settings plan を実行し直して内容を確認してください。")
+            return 3
+        expected_hash = args.expected_config_hash
     try:
         changes, effects = collect_changes(args, cfg)
     except ValueError as exc:
@@ -439,6 +462,10 @@ def apply_settings(args):
         req["local_screen"] = local_screen
     try:
         receipt = record_settings_approval(req)
+    except config_edit.ConfigConflict as exc:
+        print("ほかの設定保存処理と競合したため変更を確定していません。"
+              f"少し待って同じ command_id={command_id} で再試行してください。理由={mcs_util.safe_error_code(exc)}")
+        return 3
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
         print("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
@@ -586,6 +613,8 @@ def main(argv=None):
         p.add_argument("--reason")
         p.add_argument("--command-id")
         p.add_argument("--actor", default="local-human")
+        if name == "apply":
+            p.add_argument("--expected-config-hash", help="mcs settings plan が出力した設定hash")
         p.set_defaults(fn=fn)
     p = sub.add_parser("edit", help="対話式の設定変更案内を表示します")
     p.set_defaults(fn=edit)

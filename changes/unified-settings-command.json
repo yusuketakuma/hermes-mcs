@@ -2,11 +2,11 @@
   "category": "added",
   "title": "運用設定を1つのターミナルコマンドで確認・切替",
   "summary": "mcs settings で通知サービス、通知先、ローカル常駐画面、OCR、ローカルAI、外部AIの主要設定をJSONで確認し、command receiptに承認理由を記録して稼働中の設定へ反映できます。通知先変更時のroute_epoch更新と接続サービス反映は自動で行い、秘密値は表示しません。",
-  "upgrade": "追加操作は不要です。設定変更時は先に mcs settings plan で内容を確認し、apply では --confirm-human と --reason を指定してください。Tailscale・Yomitokuなどのソフト導入は引き続きinstall.shが担当し、以前選んだ導入の引継ぎは --without-tailscale / --without-yomitoku でやめられます。",
+  "upgrade": "追加操作は不要です。設定変更時は先に mcs settings plan で内容を確認し、apply では plan の expected_config_hash、--confirm-human、--reason を指定してください。Tailscale・Yomitokuなどのソフト導入は引き続きinstall.shが担当し、以前選んだ導入の引継ぎは --without-tailscale / --without-yomitoku でやめられます。",
   "details": [
     "mcs settings list / doctor / plan / apply / edit を追加し、通知カードと文章通知先をSlack・Discord・LINE WORKS間で切り替えられます。",
     "ローカル常駐画面は通知サービスと独立しているため、Slack・Discord・LINE WORKSのいずれかと併用してon/offできます。",
-    "通知先が変わる場合だけroute_epochを増やし、承認理由をcommand receiptへ記録してから設定保存し、常駐サービスと接続プロセスへ反映します。ledger未作成時は記録なしの変更を止めます。",
+    "通知先が変わる場合だけroute_epochを増やし、承認理由をcommand receiptへ記録してから設定保存し、常駐サービスと接続プロセスへ反映します。ledger未作成時は記録なしの変更を止めます。planの設定hashをapplyへ渡すと確認後の設定変更を保存前に止め、設定保存の競合時は日本語で再試行を案内します。",
     "Slack・Discord・LINE WORKSのチャンネル、許可ユーザー、対象projectを専用オプションで変更できます。初回の認証情報作成は従来どおり mcs setup init です。",
     "installerは --without-tailscale と --without-yomitoku を解釈し、以前選んだ追加ソフトを省略した再導入でも自動再有効化しません。導入済みソフトの削除は行いません。"
   ],

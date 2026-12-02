@@ -45,7 +45,7 @@ def _args(**values):
                 local_llm_model=None, local_llm_admission=None,
                 runtime_mode=None, set=None, local_screen=None,
                 confirm_human=True, reason="synthetic approval", command_id=None,
-                actor="synthetic-human")
+                actor="synthetic-human", expected_config_hash=None)
     base.update(values)
     return SimpleNamespace(**base)
 
@@ -278,3 +278,36 @@ def test_apply_does_not_rehash_config_after_collecting_changes(conf, monkeypatch
     monkeypatch.setattr(settings_ops, "current_config_hash", forbidden)
     args = _args(notify_text="discord:123456789012345678")
     assert settings_cli.apply_settings(args) == 0
+
+
+def test_plan_hash_is_accepted_by_apply(conf, capsys):
+    plan_args = _args(notify_text="discord:123456789012345678")
+    assert settings_cli.plan(plan_args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["apply_args"] == ["--expected-config-hash", report["expected_config_hash"]]
+    args = _args(notify_text="discord:123456789012345678",
+                 expected_config_hash=report["expected_config_hash"])
+    assert settings_cli.apply_settings(args) == 0
+    assert json.loads(conf.read_text())["notify_target"] == "discord:123456789012345678"
+
+
+def test_apply_stops_when_plan_hash_is_stale(conf, monkeypatch, capsys):
+    called = []
+    monkeypatch.setattr(settings_cli, "record_settings_approval", lambda req: called.append(req))
+    args = _args(notify_text="discord:123456789012345678", expected_config_hash="0" * 64)
+    assert settings_cli.apply_settings(args) == 3
+    assert "planを確認した後に設定が変わった" in capsys.readouterr().out
+    assert not called
+    assert json.loads(conf.read_text())["notify_target"] == "slack:C11111111"
+
+
+def test_config_conflict_gets_japanese_retry_guidance(conf, monkeypatch, capsys):
+    import config_edit
+    def conflict(req):
+        raise config_edit.ConfigConflict("config_busy")
+    monkeypatch.setattr(settings_cli, "record_settings_approval", conflict)
+    args = _args(notify_text="discord:123456789012345678")
+    assert settings_cli.apply_settings(args) == 3
+    out = capsys.readouterr().out
+    assert "ほかの設定保存処理と競合" in out and "再試行" in out
+    assert "Traceback" not in out
