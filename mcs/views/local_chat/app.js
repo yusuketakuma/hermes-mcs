@@ -108,25 +108,25 @@ function replyBreakdown(replies, lowerBound = false) {
 }
 function replyBadge(replies) {
   // Reply checks on the list row: nothing open is no chip; partial is a lower bound; not built yet is 未集計, never 0.
-  if (!replies) return null;
+  if (!replies) return [];
   const missing = replies.not_found || 0, unknown = replies.unknown || 0, open = missing + unknown;
-  let badge;
+  let badges;
   if (replies.state === "observed" && replies.requests != null) {
-    if (!open) return null;
-    const text = missing && unknown ? replyBreakdown(replies).join("・")
-      : missing ? `${followupKindLabel("unanswered")} ${missing}` : `返信の記録を確認できない ${unknown}`;
-    badge = chip(text, "warn");
+    if (!open) return [];
+    badges = [];
+    if (missing) badges.push(chip(`${followupKindLabel("unanswered")} ${missing}`, "warn"));
+    if (unknown) badges.push(chip(`確認できない ${unknown}`, "muted"));
   } else if (replies.state === "partial" && replies.requests != null) {
-    const parts = replyBreakdown(replies, true);
-    const text = parts.length ? parts.join("・") : `${followupKindLabel("request")} ${acquisitionLabel("pending")}`;
-    badge = chip(text, open ? "warn" : "muted");
+    badges = replyBreakdown(replies, true).map((text, index) => chip(text, index === 0 && missing ? "warn" : "muted"));
+    if (!badges.length) badges = [chip(`${followupKindLabel("request")} ${acquisitionLabel("pending")}`, "muted")];
   }
-  else if (replies.state === "not_computed") badge = chip(`${followupKindLabel("request")} 未集計`, "muted");
-  else badge = chip(`${followupKindLabel("request")} 不明`, "muted");
-  badge.title = replies.state === "not_computed" ? "依頼の返信確認はまだ集計していません。患者を開くと集計します。"
+  else if (replies.state === "not_computed") badges = [chip(`${followupKindLabel("request")} 未集計`, "muted")];
+  else badges = [chip(`${followupKindLabel("request")} 不明`, "muted")];
+  const title = replies.state === "not_computed" ? "依頼の返信確認はまだ集計していません。患者を開くと集計します。"
     : replies.requests == null ? "依頼の返信確認を取得できません"
       : `依頼 ${replies.requests} 件のうち、返答が見つからない ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析が終わっていない投稿があります）" : ""}`;
-  return badge;
+  for (const badge of badges) badge.title = title;
+  return badges;
 }
 function patientList() {
   let selected = null;
@@ -139,7 +139,7 @@ function patientList() {
     const label = el("span", null, "patient-label"), top = el("span", null, "patient-top");
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
-    const badges = [signalBadge(patient.open_signals), replyBadge(patient.replies)].filter(Boolean);
+    const badges = [signalBadge(patient.open_signals), ...replyBadge(patient.replies)].filter(Boolean);
     label.append(top, el("small", [`ID ${patient.project_id}`, ...placeNames(patient), patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`].filter(Boolean).join(" · ")));
     // The disease and the signal/reply badges share a line, so the name keeps the full width.
     if (patient.disease || badges.length) {const sub = el("span", null, "patient-sub"); sub.append(...badges); if (patient.disease) sub.append(el("small", patient.disease, "patient-disease")); label.append(sub);}

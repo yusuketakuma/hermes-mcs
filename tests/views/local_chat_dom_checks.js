@@ -442,10 +442,10 @@ async function checkMcsData() {
   await run("loadCounts()");
   assert.equal(texts(box.children), "未解消シグナル 取得できません|依頼 取得失敗");
   // Reply checks on the list row: not_computed is 未集計, never 0; partial is 判定中.
-  const reply = replies => run("replyBadge")(replies)?.textContent ?? null;
+  const reply = replies => (run("replyBadge")(replies) || []).map(node => node.textContent).join("|") || null;
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 0}), null);
-  assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1・確認できない 1");
-  assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "返信の記録を確認できない 1");
+  assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1|確認できない 1");
+  assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "確認できない 1");
   assert.equal(reply({state: "partial", requests: 1, not_found: 0, unknown: 0}), "依頼 判定中");
   assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返信の記録なし 1+");
   assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 未集計");
