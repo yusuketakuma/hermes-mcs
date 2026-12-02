@@ -126,3 +126,11 @@ def test_top_level_cli_routes_settings_command(monkeypatch):
     monkeypatch.setattr(settings_cli, "main", lambda argv: calls.append(argv) or 0)
     assert mcs_cli.main(["settings", "list", "--json"]) == 0
     assert calls == [["list", "--json"]]
+
+
+def test_scope_channel_change_also_increments_route_epoch(conf):
+    args = _args(slack_channel="C33333333")
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())["notify"]
+    assert saved["slack"]["channel_id"] == "C33333333"
+    assert saved["route_epoch"] == 5

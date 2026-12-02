@@ -195,7 +195,7 @@ def _scope_changes(cfg, changes, effects, transport, args):
     if changes.get("notify.route_epoch") is not None:
         updated_notify["route_epoch"] = changes.pop("notify.route_epoch")
     changes["notify"] = updated_notify
-    effects.extend(["notification_cards", "notification_worker"])
+    effects.extend(["notification_cards", "notification_worker", "route_epoch"])
 
 
 def collect_changes(args, cfg):
