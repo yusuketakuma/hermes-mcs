@@ -533,7 +533,7 @@ REGISTRY = {
 
 PRESETS = {
     "extraction_audit": list(extraction_audit.STAT_NAMES),
-    "operational": ["data_quality", "patient_activity", "inflow",
+    "operational": ["data_quality", "patient_activity",
                     "med_change_burden", "open_loop_aging",
                     "med_change_followup", "rx_expiry",
                     "transition_reconciliation"],
