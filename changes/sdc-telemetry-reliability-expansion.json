@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "CSDC telemetryを再送可能な拡張セクションへ更新",
+  "summary": "CSDCへのtelemetry送信は、送信前に端末内のbounded durable outboxへ保存し、中央が受理するまで同一reportを再送します。通信断や中央側の一時障害でも直近の観測を失いにくくなります。あわせて、error集計・容量カウンタ・job滞留・版情報の固定セクションを送信対象へ追加しました。患者情報、job payload、自由文、pathは送信しません。",
+  "upgrade": "既存のtelemetry同意がある端末では、次回の同意確認で対象セクションを再確認してください。同意していない端末からは送信されません。",
+  "details": [
+    "telemetry reportを送信前に telemetry-outbox.json へ保存し、429/503/5xx後は同一report_id・sequence・bodyを再送する。",
+    "error/criticalイベントを5分間隔で点検し、新しいイベントがあれば通常の1時間周期を待たずに優先reportを送信する。",
+    "outboxは最大8件・7日で、上限超過・期限切れ・同意外になったreportは欠損として破棄する。",
+    "errors/performance/jobs/releaseセクションを追加し、固定event名・回数・容量カウンタ・queue滞留・版情報だけを送信する。",
+    "中央CSDCの契約コピーを同じbytesへ同期する。"
+  ],
+  "refs": [
+    "adapters/sdc/telemetry.py",
+    "adapters/sdc/telemetry_sender.py",
+    "adapters/sdc/telemetry_outbox.py",
+    "adapters/sdc/contracts/telemetry/"
+  ]
+}

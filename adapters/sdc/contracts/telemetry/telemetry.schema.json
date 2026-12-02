@@ -4,22 +4,59 @@
   "title": "Device telemetry report (POST /v2/device/telemetry)",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "report_id", "sequence", "observed_at", "sections"],
+  "required": [
+    "schema_version",
+    "report_id",
+    "sequence",
+    "observed_at",
+    "sections"
+  ],
   "properties": {
-    "schema_version": {"const": "sdc.device-telemetry.v1"},
-    "report_id": {"type": "string", "format": "uuid"},
-    "sequence": {"type": "integer", "minimum": 1},
-    "observed_at": {"type": "integer", "description": "epoch ms, producer clock"},
+    "schema_version": {
+      "const": "sdc.device-telemetry.v1"
+    },
+    "report_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "observed_at": {
+      "type": "integer",
+      "description": "epoch ms, producer clock"
+    },
     "sections": {
       "type": "object",
       "minProperties": 1,
       "maxProperties": 8,
       "additionalProperties": false,
       "properties": {
-        "hardware": {"$ref": "#/$defs/hardware"},
-        "operations": {"$ref": "#/$defs/operations"},
-        "logs": {"$ref": "#/$defs/logs"},
-        "mcs": {"$ref": "#/$defs/mcs"}
+        "hardware": {
+          "$ref": "#/$defs/hardware"
+        },
+        "operations": {
+          "$ref": "#/$defs/operations"
+        },
+        "logs": {
+          "$ref": "#/$defs/logs"
+        },
+        "mcs": {
+          "$ref": "#/$defs/mcs"
+        },
+        "errors": {
+          "$ref": "#/$defs/errors"
+        },
+        "performance": {
+          "$ref": "#/$defs/performance"
+        },
+        "jobs": {
+          "$ref": "#/$defs/jobs"
+        },
+        "release": {
+          "$ref": "#/$defs/release"
+        }
       }
     }
   },
@@ -27,48 +64,136 @@
     "hardware": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version"],
+      "required": [
+        "schema_version"
+      ],
       "anyOf": [
-        {"required": ["chip"]},
-        {"required": ["model"]},
-        {"required": ["memory_bytes"]},
-        {"required": ["os_name"]},
-        {"required": ["os_version"]},
-        {"required": ["disk_total_bytes"]},
-        {"required": ["disk_free_bytes"]}
+        {
+          "required": [
+            "chip"
+          ]
+        },
+        {
+          "required": [
+            "model"
+          ]
+        },
+        {
+          "required": [
+            "memory_bytes"
+          ]
+        },
+        {
+          "required": [
+            "os_name"
+          ]
+        },
+        {
+          "required": [
+            "os_version"
+          ]
+        },
+        {
+          "required": [
+            "disk_total_bytes"
+          ]
+        },
+        {
+          "required": [
+            "disk_free_bytes"
+          ]
+        }
       ],
       "properties": {
-        "schema_version": {"const": "sdc.telemetry.hardware.v1"},
-        "chip": {"type": "string", "maxLength": 64},
-        "model": {"type": "string", "maxLength": 32, "pattern": "^[A-Za-z0-9][A-Za-z0-9,(). -]{0,31}$"},
-        "memory_bytes": {"type": "integer", "minimum": 0},
-        "os_name": {"type": "string", "maxLength": 32},
-        "os_version": {"type": "string", "maxLength": 64},
-        "disk_total_bytes": {"type": "integer", "minimum": 0},
-        "disk_free_bytes": {"type": "integer", "minimum": 0}
+        "schema_version": {
+          "const": "sdc.telemetry.hardware.v1"
+        },
+        "chip": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9,(). -]{0,31}$"
+        },
+        "memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "os_name": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "os_version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "disk_total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disk_free_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "operations": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version"],
+      "required": [
+        "schema_version"
+      ],
       "anyOf": [
-        {"required": ["uptime_seconds"]},
-        {"required": ["boot_id"]},
-        {"required": ["services"]}
+        {
+          "required": [
+            "uptime_seconds"
+          ]
+        },
+        {
+          "required": [
+            "boot_id"
+          ]
+        },
+        {
+          "required": [
+            "services"
+          ]
+        }
       ],
       "properties": {
-        "schema_version": {"const": "sdc.telemetry.operations.v1"},
-        "uptime_seconds": {"type": "integer", "minimum": 0},
-        "boot_id": {"type": "string", "maxLength": 64, "pattern": "^[0-9a-zA-Z][0-9a-zA-Z-]{0,63}$"},
+        "schema_version": {
+          "const": "sdc.telemetry.operations.v1"
+        },
+        "uptime_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "boot_id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[0-9a-zA-Z][0-9a-zA-Z-]{0,63}$"
+        },
         "services": {
-          "type": "array", "maxItems": 16,
+          "type": "array",
+          "maxItems": 16,
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["name", "state"],
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "state"
+            ],
             "properties": {
-              "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
-              "state": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"}
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+              },
+              "state": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+              }
             }
           }
         }
@@ -77,22 +202,57 @@
     "logs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "window_seconds", "entries"],
+      "required": [
+        "schema_version",
+        "window_seconds",
+        "entries"
+      ],
       "properties": {
-        "schema_version": {"const": "sdc.telemetry.logs.v1"},
-        "window_seconds": {"type": "integer", "minimum": 1, "maximum": 86400},
-        "dropped": {"type": "integer", "minimum": 0},
+        "schema_version": {
+          "const": "sdc.telemetry.logs.v1"
+        },
+        "window_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "dropped": {
+          "type": "integer",
+          "minimum": 0
+        },
         "entries": {
-          "type": "array", "maxItems": 50,
+          "type": "array",
+          "maxItems": 50,
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["at", "level", "source"],
+            "required": [
+              "at",
+              "level",
+              "source"
+            ],
             "properties": {
-              "at": {"type": "integer"},
-              "level": {"enum": ["debug", "info", "notice", "warning", "error", "critical"]},
-              "source": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
-              "message": {"type": "string", "maxLength": 512}
+              "at": {
+                "type": "integer"
+              },
+              "level": {
+                "enum": [
+                  "debug",
+                  "info",
+                  "notice",
+                  "warning",
+                  "error",
+                  "critical"
+                ]
+              },
+              "source": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+              },
+              "message": {
+                "type": "string",
+                "maxLength": 512
+              }
             }
           }
         }
@@ -101,21 +261,348 @@
     "mcs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version"],
+      "required": [
+        "schema_version"
+      ],
       "anyOf": [
-        {"required": ["health_overall"]},
-        {"required": ["run_status"]},
-        {"required": ["state_reasons"]},
-        {"required": ["backup_state"]},
-        {"required": ["last_ok_age_seconds"]}
+        {
+          "required": [
+            "health_overall"
+          ]
+        },
+        {
+          "required": [
+            "run_status"
+          ]
+        },
+        {
+          "required": [
+            "state_reasons"
+          ]
+        },
+        {
+          "required": [
+            "backup_state"
+          ]
+        },
+        {
+          "required": [
+            "last_ok_age_seconds"
+          ]
+        }
       ],
       "properties": {
-        "schema_version": {"const": "sdc.telemetry.mcs.v1"},
-        "health_overall": {"enum": ["ok", "degraded", "failed", "unknown"]},
-        "run_status": {"enum": ["ok", "partial", "failed", "session_expired", "unknown"]},
-        "state_reasons": {"type": "array", "maxItems": 16, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"}},
-        "backup_state": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"},
-        "last_ok_age_seconds": {"type": "integer", "minimum": 0}
+        "schema_version": {
+          "const": "sdc.telemetry.mcs.v1"
+        },
+        "health_overall": {
+          "enum": [
+            "ok",
+            "degraded",
+            "failed",
+            "unknown"
+          ]
+        },
+        "run_status": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "session_expired",
+            "unknown"
+          ]
+        },
+        "state_reasons": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+          }
+        },
+        "backup_state": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        },
+        "last_ok_age_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "errors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "window_seconds",
+        "total",
+        "by_source",
+        "truncated"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "sdc.telemetry.errors.v1"
+        },
+        "window_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_source": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "count"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "truncated": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "performance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "disk_free_mb"
+          ]
+        },
+        {
+          "required": [
+            "ledger_bytes"
+          ]
+        },
+        {
+          "required": [
+            "ledger_free_bytes"
+          ]
+        },
+        {
+          "required": [
+            "ledger_wal_bytes"
+          ]
+        },
+        {
+          "required": [
+            "snapshot_age_s"
+          ]
+        },
+        {
+          "required": [
+            "manual_backup_bytes"
+          ]
+        }
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "sdc.telemetry.performance.v1"
+        },
+        "disk_free_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ledger_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ledger_free_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ledger_wal_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_age_s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "manual_backup_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "jobs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "semantic_pending"
+          ]
+        },
+        {
+          "required": [
+            "semantic_oldest_age_seconds"
+          ]
+        },
+        {
+          "required": [
+            "extract_qc_pending"
+          ]
+        },
+        {
+          "required": [
+            "extract_qc_oldest_age_seconds"
+          ]
+        },
+        {
+          "required": [
+            "notification_pending_cards"
+          ]
+        },
+        {
+          "required": [
+            "notification_oldest_pending_age_seconds"
+          ]
+        },
+        {
+          "required": [
+            "notification_queued_renders"
+          ]
+        },
+        {
+          "required": [
+            "notification_unknown_renders"
+          ]
+        },
+        {
+          "required": [
+            "notification_unsettled_attempts"
+          ]
+        }
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "sdc.telemetry.jobs.v1"
+        },
+        "semantic_pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "semantic_oldest_age_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "extract_qc_pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "extract_qc_oldest_age_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notification_pending_cards": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notification_oldest_pending_age_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notification_queued_renders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notification_unknown_renders": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notification_unsettled_attempts": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "installed_commit"
+          ]
+        },
+        {
+          "required": [
+            "loaded_commit"
+          ]
+        },
+        {
+          "required": [
+            "python_version"
+          ]
+        },
+        {
+          "required": [
+            "macos_version"
+          ]
+        },
+        {
+          "required": [
+            "runtime_mode"
+          ]
+        }
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "sdc.telemetry.release.v1"
+        },
+        "installed_commit": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        },
+        "loaded_commit": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        },
+        "python_version": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        },
+        "macos_version": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        },
+        "runtime_mode": {
+          "enum": [
+            "hermes",
+            "standalone"
+          ]
+        }
       }
     }
   }
