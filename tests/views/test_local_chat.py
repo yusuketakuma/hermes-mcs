@@ -142,6 +142,13 @@ def test_shared_summary_and_stamp_projection(snapshot, monkeypatch):
     assert result["profession"] == "看護師"
 
 
+def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
+    monkeypatch.setattr(local_chat_view, "structured_summary",
+                        lambda db, mid, **kwargs: (["依頼・指示:\n　・確認\n　・連絡"], None))
+    result = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
+    assert result["summary_lines"] == ["依頼・指示:", "　・確認", "　・連絡"]
+
+
 
 
 def test_local_chat_read_route_uses_grouped_summary_and_legacy_fallback(snapshot):
