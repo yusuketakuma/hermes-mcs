@@ -25,7 +25,16 @@ def conf(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     monkeypatch.setattr(settings_cli, "sync_services", lambda: 0)
     monkeypatch.setattr(settings_cli, "restart_connections", lambda cfg: None)
-    monkeypatch.setattr(settings_cli, "sync_hermes_card_scope", lambda cfg: True)
+    monkeypatch.setattr(settings_cli, "sync_hermes_card_scope", lambda cfg, previous=None: True)
+    def fake_receipt(req):
+        if req["changes"]:
+            saved, errors = settings_cli.config_edit.apply(
+                req["changes"], origin="settings", command_id=req["command_id"])
+        else:
+            errors = []
+        return {"command_id": req["command_id"], "outcome": "rejected" if errors else "applied",
+                "error": "settings_invalid" if errors else None}
+    monkeypatch.setattr(settings_cli, "record_settings_approval", fake_receipt)
     return path
 
 
@@ -35,7 +44,8 @@ def _args(**values):
                 ocr=None, ocr_executable=None, local_llm_url=None,
                 local_llm_model=None, local_llm_admission=None,
                 runtime_mode=None, set=None, local_screen=None,
-                confirm_human=True, reason="synthetic approval", command_id=None)
+                confirm_human=True, reason="synthetic approval", command_id=None,
+                actor="synthetic-human")
     base.update(values)
     return SimpleNamespace(**base)
 
@@ -209,3 +219,16 @@ def test_linux_lineworks_service_file_satisfies_switch_gate(conf, monkeypatch):
     args = _args(notify_card="lineworks")
     assert settings_cli.apply_settings(args) == 0
     assert seen["changes"]["notify.interactive"] == "lineworks"
+
+
+def test_hermes_sync_preserves_legacy_discord_chat_list_without_channel_move(monkeypatch):
+    import service_management
+    calls = []
+    monkeypatch.setattr(service_management, "hermes_cli",
+                        lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0))
+    cfg = {"runtime_mode": "hermes", "notify": {"interactive": "discord", "discord": {
+        "profile": "synthetic", "application_id": "1", "guild_id": "2", "channel_id": "3",
+        "allowed_user_ids": ["4"], "project_ids_auto": True}}}
+    assert settings_cli.sync_hermes_card_scope(cfg, cfg) is True
+    keys = {call[4].rsplit(".", 1)[-1] for call in calls}
+    assert "allowed_chat_ids" not in keys

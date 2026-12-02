@@ -313,7 +313,7 @@ def plan(args):
     return 0 if report["route"] == "apply" or not notes else 1
 
 
-def sync_hermes_card_scope(cfg):
+def sync_hermes_card_scope(cfg, previous=None):
     """Copy the saved card scope into the process-held Hermes plugin settings."""
     if cfg.get("runtime_mode", "hermes") != "hermes":
         return True
@@ -350,7 +350,10 @@ def sync_hermes_card_scope(cfg):
         values["project_ids_auto"] = json.dumps(scope["project_ids_auto"])
     if transport == "discord":
         chats = scope.get("allowed_chat_ids")
-        if not isinstance(chats, list) and isinstance(scope.get("channel_id"), str):
+        previous_notify = previous.get("notify") if isinstance(previous, dict) and isinstance(previous.get("notify"), dict) else {}
+        previous_scope = previous_notify.get("discord") if isinstance(previous_notify.get("discord"), dict) else {}
+        channel_changed = scope.get("channel_id") != previous_scope.get("channel_id")
+        if not isinstance(chats, list) and channel_changed and isinstance(scope.get("channel_id"), str):
             chats = [scope["channel_id"]]
         if isinstance(chats, list):
             values["allowed_chat_ids"] = json.dumps(chats, ensure_ascii=False)
@@ -385,6 +388,12 @@ def _human_ok(args):
     return False
 
 
+
+def record_settings_approval(req):
+    """Send one operational-settings approval through the command receipt ledger."""
+    import mcs_requests
+    return mcs_requests.apply_local_operation(req)
+
 def apply_settings(args):
     cfg, error = _read_config()
     if error:
@@ -417,17 +426,36 @@ def apply_settings(args):
             print("LINE WORKSアダプターの常駐設定がないため切替を保存していません。"
                   "lineworks_adapter service で常駐設定を登録してから再実行してください。")
             return 1
+    command_id = args.command_id or str(uuid.uuid4())
+    import settings_ops
+    req = {"version": 1, "cmd": settings_ops.CMD, "command_id": command_id,
+           "actor": args.actor, "human_confirmed": True, "project_id": None,
+           "reason": args.reason.strip(), "changes": changes,
+           "expected_config_hash": settings_ops.config_hash(cfg)}
+    if local_screen is not None:
+        req["local_screen"] = local_screen
+    try:
+        receipt = record_settings_approval(req)
+    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
+        print("承認記録または設定保存を完了できなかったため変更を確定していません。"
+              f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
+        return 1
+    if receipt is None:
+        print("ほかの設定保存処理が終わってから再試行してください。")
+        return 3
+    if receipt.get("outcome") != "applied":
+        print("承認記録が設定変更を拒否したため保存していません"
+              + (f"（{receipt.get('error')}）" if receipt.get("error") else ""))
+        return 1
     saved = cfg
     if changes:
-        saved, errors = config_edit.apply(changes, origin="settings",
-                                          command_id=args.command_id or str(uuid.uuid4()))
-        if errors:
-            print("設定に誤りがあるため保存していません:")
-            for item in errors:
-                print("  - " + item)
+        saved, read_error = _read_config()
+        if read_error:
+            print("承認記録は作成しましたが、保存後の設定を確認できません。"
+                  f"同じ command_id={command_id} で再試行する前に mcs doctor を実行してください。")
             return 1
         print("設定を保存しました。")
-        if not sync_hermes_card_scope(saved):
+        if not sync_hermes_card_scope(saved, cfg):
             print("設定は保存しましたが、Hermesのカード権限・接続範囲へ反映できませんでした。"
                   "mcs setup init で接続設定を確認してください。")
             return 1
@@ -534,6 +562,7 @@ def main(argv=None):
         p.add_argument("--confirm-human", action="store_true")
         p.add_argument("--reason")
         p.add_argument("--command-id")
+        p.add_argument("--actor", default="local-human")
         p.set_defaults(fn=fn)
     p = sub.add_parser("edit", help="対話式の設定変更案内を表示します")
     p.set_defaults(fn=edit)

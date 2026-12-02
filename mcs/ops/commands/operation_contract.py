@@ -503,6 +503,11 @@ def _v_external_transfer(req, base):
     return validate_operation(req, base)
 
 
+def _v_settings_apply(req, base):
+    from settings_ops import validate_operation
+    return validate_operation(req, base)
+
+
 _OPS_VALIDATORS = {
     "ops.drug_alias_apply": _v_drug_alias,
     "ops.drug_alias_rollback": _v_drug_alias,
@@ -514,6 +519,7 @@ _OPS_VALIDATORS = {
     "ops.slack_setup_discard": _v_slack_setup_discard,
     "ops.provider_pending_finalize": _v_provider_pending_finalize,
     "ops.jev_model_set": _v_jev_model,
+    "ops.settings_apply": _v_settings_apply,
     "ops.scan": _v_scan,
     "ops.retry": _v_retry,
     "ops.pause": _v_pause_resume,

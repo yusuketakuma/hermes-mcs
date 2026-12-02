@@ -26,7 +26,7 @@ mcs settings plan \
 
 ## 変更の適用
 
-`apply` は人が内容を承認した記録として `--confirm-human` と200字以内の `--reason` を必要とします。通知先が変わると `notify.route_epoch` を自動で増やし、保存後に常駐サービスと接続プロセスへ反映します。
+`apply` は人が内容を承認した記録として `--confirm-human` と200字以内の `--reason` を必要とします。承認理由・変更キー・ローカル画面公開の指定は command receipt に記録されてから設定が保存されます。初回収集前などで ledger をまだ使えない環境では、記録なしの変更を防ぐため `apply` は停止します。通知先が変わると `notify.route_epoch` を自動で増やし、保存後に常駐サービスと接続プロセスへ反映します。`--actor` は既定 `local-human` で、実際に承認した人・エージェントが分かる名前へ変えられます。
 
 ```bash
 mcs settings apply \

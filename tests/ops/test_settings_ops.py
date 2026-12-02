@@ -1,0 +1,104 @@
+"""Receipted operational settings changes: validation, deferred publication and replay."""
+import json
+import uuid
+
+import pytest
+
+from ledger import Ledger
+import mcs_requests
+import mcs_util
+import settings_ops
+
+
+@pytest.fixture
+def conf(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "mcs_login_id": "synthetic-login",
+        "notify_target": "slack:C11111111",
+        "notify": {"card_thread": True},
+    }))
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(path))
+    return path
+
+
+def _req(cfg, changes, **extra):
+    req = {
+        "version": 1,
+        "cmd": settings_ops.CMD,
+        "command_id": str(uuid.uuid4()),
+        "actor": "synthetic-human",
+        "human_confirmed": True,
+        "project_id": None,
+        "reason": "synthetic approval",
+        "changes": changes,
+        "expected_config_hash": settings_ops.config_hash(cfg),
+    }
+    req.update(extra)
+    return req
+
+
+def test_settings_apply_receipt_records_reason_and_is_idempotent(conf, tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    req = _req(cfg, {"notify.card_thread": False})
+
+    first = mcs_requests.apply_command(db, req)
+    second = mcs_requests.apply_command(db, req)
+    saved = json.loads(conf.read_text())
+    stored = json.loads(db.db.execute(
+        "SELECT receipt_json FROM command_receipts WHERE command_id=?",
+        (req["command_id"],)).fetchone()[0])
+
+    assert first == second
+    assert first["outcome"] == "applied"
+    assert first["reason"] == stored["reason"] == "synthetic approval"
+    assert saved["notify"]["card_thread"] is False
+    assert stored["settings_apply"]["keys"] == ["notify.card_thread"]
+    db.close()
+
+
+def test_interrupted_publication_is_finished_by_same_command_replay(conf, tmp_path, monkeypatch):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    req = _req(cfg, {"notify.card_thread": False})
+    real_publish = settings_ops._publish
+
+    def fail_once(before, after, changes, command_id):
+        raise RuntimeError("synthetic stop after commit")
+    monkeypatch.setattr(settings_ops, "_publish", fail_once)
+    with pytest.raises(RuntimeError, match="synthetic stop"):
+        mcs_requests.apply_command(db, req)
+    assert json.loads(conf.read_text())["notify"]["card_thread"] is True
+
+    monkeypatch.setattr(settings_ops, "_publish", real_publish)
+    replayed = mcs_requests.apply_command(db, req)
+    assert replayed["outcome"] == "applied"
+    assert json.loads(conf.read_text())["notify"]["card_thread"] is False
+    db.close()
+
+
+def test_secret_like_or_runtime_keys_are_not_accepted(conf, tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    for changes in ({"slack.token": "synthetic-secret"}, {"runtime_mode": "standalone"}):
+        req = _req(cfg, changes)
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "rejected"
+        assert receipt["error"] in {"settings_key_forbidden", "bad_request"}
+    assert "token" not in json.loads(conf.read_text()).get("slack", {})
+    db.close()
+
+
+def test_stale_expected_config_is_rejected_without_writing(conf, tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    req = _req(cfg, {"notify.card_thread": False})
+    cfg["notify"]["card_thread"] = True
+    cfg["notify_max_age_h"] = 48
+    conf.write_text(json.dumps(cfg))
+    receipt = mcs_requests.apply_command(db, req)
+    assert receipt["outcome"] == "rejected"
+    assert receipt["error"] == "settings_changed"
+    assert json.loads(conf.read_text())["notify"]["card_thread"] is True
+    db.close()
