@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from local_chat_vocabulary import ACQUISITION_STATES
 from clinical_display import vital_line
 from drug_map import candidate_note
 from rollup import current_cached_refs
@@ -244,7 +245,7 @@ REGISTERED_NAMES = {"medication_periods": "薬剤登録", "observation_items": "
 
 
 REGISTERED_STATES = {"complete": "取得済み", "empty": "登録行なし", "unknown": "未取得・未確認",
-                     "failed": "取得失敗", "stale": "古い・定義変更あり"}
+                     "failed": ACQUISITION_STATES["fetch_failed"], "stale": "古い・定義変更あり"}
 
 
 def _registered_clinical_lines(db, project_id) -> list[str]:

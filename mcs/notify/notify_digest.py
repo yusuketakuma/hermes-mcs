@@ -22,6 +22,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401,E402  CLI entry: registers every subdir
+from local_chat_vocabulary import ACQUISITION_STATES  # noqa: E402
 
 import signal_store  # noqa: E402
 import self_identity
@@ -192,7 +193,7 @@ def _observed(meta) -> str:
     return (f"観測 {datetime.fromtimestamp(meta['reactions_observed_at'], JST):%m-%d %H:%M}"
             if meta["reactions"] is not None else
             "スタンプ記録を読み取れません" if meta["reactions_status"] == "invalid"
-            else "スタンプ未取得")
+            else "スタンプ" + ACQUISITION_STATES["not_fetched"])
 
 
 def _listed(rows) -> list:
@@ -243,8 +244,8 @@ def _response_state(db, r, self_id, as_of) -> tuple:
     mine = (bool(observed["self_reaction"]["types"])
             if stamp_state == "observed" else None)
     stamp = ("本人スタンプ" + ("記録を読み取れません" if meta["reactions_status"] == "invalid"
-                              else "再取得失敗" if stamp_state == "failed"
-                              else "未取得") if mine is None
+                              else "再" + ACQUISITION_STATES["fetch_failed"] if stamp_state == "failed"
+                              else ACQUISITION_STATES["not_fetched"]) if mine is None
              else "本人スタンプあり" if mine else "本人スタンプ観測なし")
     reply = ("あり" if replied else "判定不可（本人ID・時刻不明）"
              if observed["reply"]["state"] == "unknown" or self_id is None else "観測なし")
@@ -615,7 +616,7 @@ def _nonzero(parts) -> str:
 
 
 def _stamp_gaps(unfetched, invalid) -> str:
-    return "・".join(t for t, n in ((f"スタンプ未取得 {unfetched}投稿", unfetched),
+    return "・".join(t for t, n in ((f"スタンプ{ACQUISITION_STATES['not_fetched']} {unfetched}投稿", unfetched),
                                     (f"スタンプ記録を読み取れない {invalid}投稿", invalid)) if n)
 
 
