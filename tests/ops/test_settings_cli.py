@@ -1,0 +1,128 @@
+"""Unified settings command: change collection, guarded apply and machine-readable plan."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import mcs_util
+import settings_cli
+
+
+@pytest.fixture
+def conf(tmp_path, monkeypatch):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "mcs_login_id": "synthetic-login",
+        "notify_target": "slack:C11111111",
+        "notify": {"interactive": "slack", "route_epoch": 4,
+                   "slack": {"profile": "synthetic", "application_id": "A1",
+                             "team_id": "T1", "channel_id": "C11111111",
+                             "allowed_user_ids": ["U1"], "project_ids_auto": True}},
+        "install_args": ["--with-tailscale"],
+        "remote_access": {},
+    }))
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(path))
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(settings_cli, "sync_services", lambda: 0)
+    monkeypatch.setattr(settings_cli, "restart_connections", lambda cfg: None)
+    return path
+
+
+def _args(**values):
+    base = dict(notify_card=None, notify_text=None, notify_system=None,
+                preview_privacy=None, card_thread=None, semantic_mode=None,
+                ocr=None, ocr_executable=None, local_llm_url=None,
+                local_llm_model=None, local_llm_admission=None,
+                runtime_mode=None, set=None, local_screen=None,
+                confirm_human=True, reason="synthetic approval", command_id=None)
+    base.update(values)
+    return SimpleNamespace(**base)
+
+
+def test_target_change_increments_route_epoch_atomically(conf):
+    args = _args(notify_text="discord:123456789012345678")
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())
+    assert saved["notify_target"] == "discord:123456789012345678"
+    assert saved["notify"]["route_epoch"] == 5
+
+
+def test_unchanged_target_does_not_create_route_noise(conf):
+    args = _args(notify_text="slack:C11111111")
+    assert settings_cli.apply_settings(args) == 0
+    assert json.loads(conf.read_text())["notify"]["route_epoch"] == 4
+
+
+def test_invalid_destination_is_rejected_before_write(conf):
+    args = _args(notify_text="teams:bad")
+    assert settings_cli.apply_settings(args) == 2
+    assert json.loads(conf.read_text())["notify_target"] == "slack:C11111111"
+
+
+def test_apply_requires_human_reason(conf):
+    args = _args(notify_card="off", confirm_human=False)
+    assert settings_cli.apply_settings(args) == 2
+    assert json.loads(conf.read_text())["notify"]["interactive"] == "slack"
+
+
+def test_ocr_enable_requires_executable(conf):
+    args = _args(ocr="on")
+    assert settings_cli.apply_settings(args) == 2
+    assert "attachment_ocr" not in json.loads(conf.read_text())
+
+
+def test_plan_is_machine_readable_and_notes_installer_capability(conf, capsys):
+    args = _args(ocr="on", ocr_executable="/opt/synthetic/bin/ocr")
+    assert settings_cli.plan(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["route"] == "apply"
+    assert report["changes"]["attachment_ocr.enabled"] is True
+    assert any("yomitoku" in note for note in report["notes"])
+
+
+def test_set_accepts_json_and_preserves_null_removal_semantics(conf):
+    args = _args(set=["notify.card_thread=false", "notify_max_age_h=24"])
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())
+    assert saved["notify"]["card_thread"] is False
+    assert saved["notify_max_age_h"] == 24
+
+
+def test_list_never_prints_secret_file_contents(conf, capsys):
+    data = conf.parent / "data"
+    data.mkdir()
+    (data / "slack-credentials.json").write_text('{"token":"SYNTHETIC_PRIVATE_MARKER"}')
+    assert settings_cli.main(["list", "--json"]) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out)["credentials_present"]["slack"] is True
+    assert "SYNTHETIC_PRIVATE_MARKER" not in out
+
+
+def test_scope_option_preserves_whole_notify_and_applies_card_switch(conf):
+    args = _args(notify_card="slack", slack_channel="C22222222", slack_users="U1,U2",
+                 slack_projects="101,102")
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())["notify"]
+    assert saved["interactive"] == "slack"
+    assert saved["slack"]["channel_id"] == "C22222222"
+    assert saved["slack"]["allowed_user_ids"] == ["U1", "U2"]
+    assert saved["slack"]["project_ids"] == [101, 102]
+    assert saved["slack"]["project_ids_auto"] is False
+    assert saved["team_id" if False else "slack"]["team_id"] == "T1"
+
+
+def test_deep_generic_set_is_rejected_instead_of_writing_dotted_key(conf):
+    args = _args(set=['notify.slack.channel_id="C99999999"'])
+    assert settings_cli.apply_settings(args) == 2
+    saved = json.loads(conf.read_text())["notify"]
+    assert saved["slack"]["channel_id"] == "C11111111"
+    assert "slack.channel_id" not in saved
+
+
+def test_top_level_cli_routes_settings_command(monkeypatch):
+    import mcs_cli
+    calls = []
+    monkeypatch.setenv("MCS_LIFECYCLE_PINNED", "1")
+    monkeypatch.setattr(settings_cli, "main", lambda argv: calls.append(argv) or 0)
+    assert mcs_cli.main(["settings", "list", "--json"]) == 0
+    assert calls == [["list", "--json"]]

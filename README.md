@@ -251,7 +251,7 @@ AIが緊急度を高と判定した投稿で元の本文を取得できていな
 | 規格・剤形・マスター更新の確認 | `mcs drug related/check-surface/master-impact`で名称候補、記載された規格・剤形・単位の差、公式マスターの名称・廃止・経過措置変更と採用辞書への影響を確認します。辞書の採用・有効化は別の人承認操作です。[薬剤ワークフロー仕様](docs/specs/DRUG_MASTER_WORKFLOWS.md) |
 | 状態監視・遠隔支援（CSDC） | コードのみ同梱しています。顧客への接続や遠隔での実行は行いません。`sdc.enabled` を省略すると専用ジョブを登録します（明示した `false` は維持）。接続（`mcs connect`）・別の送信同意・`state_root` の設定がない限り、状態は送信しません。`state_root` を設定済みで `enabled` を省略している環境では、保存済みの同意の範囲で送信が始まる場合があります。登録案内を表示するかどうかは `mcs setup features` で選べます（既定は表示しない） |
 | 薬局のMacで訪問・処方を記録 | [MCS 訪問薬剤管理](docs/guides/LOCAL_CHAT.md)（現時点では利用を推奨していません）。患者別の投稿・添付を閲覧でき、在宅ケア台帳を指定すると訪問記録・処方歴を管理できます。常駐モードでは登録済みの職員セッションから、理由つきのスタンプ送信とMCS依頼の作成・更新もできます。 |
-| 導入・更新・ローカル診断の統一入口 | `sh scripts/mcs install`、導入後の`mcs setup`・`mcs update`・`mcs doctor`。診断結果やSDK版の取得は接続・更新後プロセスの受入証明ではありません。[更新時の確認](docs/guides/UPGRADE_AGENT.md) |
+| 導入・更新・設定・ローカル診断の統一入口 | `sh scripts/mcs install`、導入後の`mcs setup`・`mcs settings`・`mcs update`・`mcs doctor`。設定切替は[運用設定ガイド](docs/guides/SETTINGS.md)、診断結果やSDK版の取得は接続・更新後プロセスの受入証明ではありません。[更新時の確認](docs/guides/UPGRADE_AGENT.md) |
 
 <a name="use-cases"></a>
 

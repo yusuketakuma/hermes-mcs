@@ -1,0 +1,83 @@
+# 運用設定の確認と切替
+
+`mcs settings` は、通知先・ローカル常駐画面・OCR・ローカルAIなどの運用設定を1つの入口で確認し、確認済みの変更だけを保存するコマンドです。AIエージェントに操作させる場合も、秘密値そのものではなく設定の意味状態を扱います。
+
+## 現在値と診断
+
+```bash
+mcs settings list
+mcs settings list --json
+mcs settings doctor
+```
+
+`list` は秘密値を表示しません。Slack・Discord・LINE WORKSの認証情報は、登録ファイルがあるかだけを示します。`doctor` は設定JSONの誤り、選択した通知サービスに必要な接続設定、ローカル常駐画面とTailscale導入設定の差分をJSONで示します。
+
+## 変更前の確認
+
+変更は必ず先に `plan` で確認します。`plan` は設定を変えず、保存予定のキー、通知先変更によるroute_epoch更新、必要なサービス反映、installer側の不足をJSONで返します。
+
+```bash
+mcs settings plan \
+  --notify-card slack \
+  --notify-text slack:C0123456789 \
+  --notify-system slack:C0987654321 \
+  --local-screen on
+```
+
+## 変更の適用
+
+`apply` は人が内容を承認した記録として `--confirm-human` と200字以内の `--reason` を必要とします。通知先が変わると `notify.route_epoch` を自動で増やし、保存後に常駐サービスと接続プロセスへ反映します。
+
+```bash
+mcs settings apply \
+  --notify-card slack \
+  --notify-text slack:C0123456789 \
+  --notify-system slack:C0987654321 \
+  --local-screen on \
+  --confirm-human --reason "利用者がSlackとローカル画面の併用を承認"
+```
+
+ローカル常駐画面は通知サービスではないため、Slack・Discord・LINE WORKSのいずれかと併用できます。`--local-screen on` は既存の `mcs setup remote` と同じ公開処理を使い、`--local-screen off` は公開停止を確認してから設定を消します。
+
+## 通知接続範囲
+
+既に接続設定があるサービスでは、次の項目を個別に変えられます。
+
+```bash
+mcs settings apply \
+  --notify-card slack \
+  --slack-channel C0123456789 \
+  --slack-users U0123456789,U0987654321 \
+  --slack-projects 101,102 \
+  --confirm-human --reason "Slackチャンネル移行を承認"
+```
+
+Discordは `--discord-channel`・`--discord-guild`・`--discord-users`・`--discord-projects`、LINE WORKSは `--lineworks-channel`・`--lineworks-team`・`--lineworks-users`・`--lineworks-projects` を使います。初回のBot・認証情報・project範囲の作成は `mcs setup init` で行います。
+
+## そのほかの設定
+
+よく使う項目は専用オプションで変更できます。
+
+```bash
+mcs settings apply --preview-privacy initial --confirm-human --reason "画面例の露出を減らす"
+mcs settings apply --ocr on --ocr-executable /path/to/ocr --confirm-human --reason "OCR利用を承認"
+mcs settings apply --local-llm-url http://127.0.0.1:8080 --local-llm-model qwen --confirm-human --reason "ローカルAI接続先を承認"
+mcs settings apply --semantic-mode shadow --confirm-human --reason "外部AIの比較運用を承認"
+```
+
+上記以外の設定は `SECTION.KEY=JSON` 形式で変更できます。通知接続範囲のような深い階層は専用オプションを使ってください。
+
+```bash
+mcs settings plan --set notify_max_age_h=24 --set notify.card_thread=false
+```
+
+## installerが担当するもの
+
+Tailscale・Yomitoku・llama-server・Hermes pluginの導入自体はinstallerが担当します。`mcs settings doctor` は不足を表示しますが、ソフト導入や削除は自動で行いません。
+
+- Tailscaleを今後も導入対象にする: `./install.sh --with-tailscale`
+- Tailscale導入の引継ぎをやめる: `./install.sh --without-tailscale`
+- Yomitokuを導入対象にする: `./install.sh --with-yomitoku`
+- Yomitoku導入の引継ぎをやめる: `./install.sh --without-yomitoku`
+
+`--without-*` は導入済みソフトを削除しません。ローカル常駐画面の公開を止めるだけなら `mcs settings apply --local-screen off` を使います。

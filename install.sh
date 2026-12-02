@@ -26,6 +26,9 @@
 #                             OCRの利用開始は attachment_ocr の別途設定が必要です。
 #   --with-tailscale          Mac mini 以外の端末（スマホなど）から患者画面を使う場合に
 #                             Tailscale を導入。サインイン後に mcs setup accounts --local-staff で公開と職員アカウントを設定します。
+#   --without-yomitoku        以前選んだOCR導入の引継ぎをやめます。導入済みのソフトは削除しません。
+#   --without-tailscale       以前選んだTailscale導入の引継ぎをやめます。公開停止は mcs setup remote --off、
+#                             導入済みのソフトは削除しません。
 #   --no-brew                 基本ソフトの導入を省略（導入済みの場合）。
 #   --no-llm                  段階4（ローカル AI のモデルと常駐サーバー）を省略。
 #                             llama.cpp 本体は段階1で導入されます。別途 OpenAI 互換
@@ -95,6 +98,8 @@ RECOVERY_PYTHON=""
 SKIP_BREW=0; SKIP_LLM=0; SKIP_PLUGIN=0; SKIP_SERVICES=0; SKIP_RECOVERY=0
 WITH_YOMITOKU=0
 WITH_TAILSCALE=0
+WITHOUT_YOMITOKU=0
+WITHOUT_TAILSCALE=0
 FORCE_REPO=0
 ARG_HOME=""
 while [ $# -gt 0 ]; do
@@ -104,6 +109,8 @@ while [ $# -gt 0 ]; do
                       case "$RUNTIME_MODE" in hermes|standalone) ;; *) printf '%s\n' '--mode は hermes または standalone を指定してください' >&2; exit 2 ;; esac ;;
         --with-yomitoku) WITH_YOMITOKU=1 ;;
         --with-tailscale) WITH_TAILSCALE=1 ;;
+        --without-yomitoku) WITHOUT_YOMITOKU=1 ;;
+        --without-tailscale) WITHOUT_TAILSCALE=1 ;;
         --no-brew)     SKIP_BREW=1 ;;
         --recovery-python) if [ $# -lt 2 ] || [ -z "$2" ]; then printf '%s\n' '--recovery-python の後に Python の絶対パスを指定してください' >&2; exit 2; fi
                       RECOVERY_OPTION="$2"; shift ;;
@@ -130,6 +137,9 @@ die()  { printf 'エラー: %s\n' "$*" >&2; exit 1; }
 SUMMARY=""
 sum()  { SUMMARY="$SUMMARY  $*
 "; }
+
+[ "$WITH_YOMITOKU" -eq 0 ] || [ "$WITHOUT_YOMITOKU" -eq 0 ] || { printf '%s\n' '--with-yomitoku と --without-yomitoku は同時に指定できません' >&2; exit 2; }
+[ "$WITH_TAILSCALE" -eq 0 ] || [ "$WITHOUT_TAILSCALE" -eq 0 ] || { printf '%s\n' '--with-tailscale と --without-tailscale は同時に指定できません' >&2; exit 2; }
 
 # lexical absolute path without trailing slash; an existing directory is
 # cleaned of ./.. via cd (logical — ~/.hermes may itself be a symlink)
@@ -1762,11 +1772,11 @@ PYADDED
     ) || die "以前の追加ソフトの導入設定を確認できません。変更は行っていません"
     _ocr_previous="${_added_previous%% *}"
     _tailscale_previous="${_added_previous##* }"
-    if [ "$_ocr_previous" = 1 ] && [ "$WITH_YOMITOKU" -eq 0 ]; then
+    if [ "$_ocr_previous" = 1 ] && [ "$WITH_YOMITOKU" -eq 0 ] && [ "$WITHOUT_YOMITOKU" -eq 0 ]; then
         WITH_YOMITOKU=1
         set -- "$@" --with-yomitoku
     fi
-    if [ "$_tailscale_previous" = 1 ] && [ "$WITH_TAILSCALE" -eq 0 ]; then
+    if [ "$_tailscale_previous" = 1 ] && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then
         WITH_TAILSCALE=1
         set -- "$@" --with-tailscale
     fi
