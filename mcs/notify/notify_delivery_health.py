@@ -245,7 +245,8 @@ def _tracked_incomplete_part_rows(db, cfg=None, observation=None,
         checkpoint()
     if observation is not None:
         observation["phase"] = "part_rows"
-    for row in _incomplete_part_rows(db, cfg):
+    proof_state = (set(), set(), {})
+    for row in _incomplete_part_rows(db, cfg, proof_state=proof_state):
         if observation is not None:
             observation["phase"] = "acknowledged"
         yield row, notify_tracking_ack.acknowledged(db, row, index, cfg=cfg)

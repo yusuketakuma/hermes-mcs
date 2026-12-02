@@ -647,27 +647,81 @@ def _withdrawn_before_grant(db, record, cancelled):
             and attempt["begin_command_id"] == first_begin["command_id"])
 
 
-def _delivered_edit_target(db, card, part, through_rev):
-    """Return one remote identity proven by same-scope, same-thread receipts."""
+def _delivered_edit_target(db, card, part, through_rev, expected_remote=None):
+    """Return the sealed remote identity proven by same-scope, same-thread receipts.
+
+    A resolution receipt keeps ``operator_part_resolve`` in ``error_code`` while
+    its delivered state is the proof. Other reposts of the same caption do not
+    make the sealed target ambiguous when ``expected_remote`` names it exactly.
+    """
     rows = db.execute("""SELECT p.*,r.transport,r.profile,r.application_id,r.guild_id,r.team_id,r.channel_id
         FROM notification_render_parts p JOIN notification_renders r ON r.delivery_id=p.delivery_id
         WHERE r.card_id=? AND r.render_rev<=? AND r.state='delivered'
-          AND p.kind=? AND p.state='delivered' AND p.remote_id IS NOT NULL AND p.error_code IS NULL
+          AND p.kind=? AND p.state='delivered' AND p.remote_id IS NOT NULL
+          AND (p.error_code IS NULL OR p.error_code='operator_part_resolve')
           AND EXISTS(SELECT 1 FROM notification_render_parts t WHERE t.delivery_id=r.delivery_id
                      AND t.kind='thread' AND t.state='delivered' AND t.remote_id=?)""",
         (card["card_id"], through_rev, part["kind"], card["thread_id"])).fetchall()
     remotes = set()
+    file_prior = (part.get("unavailable") is True and part.get("prior_kind") == "file")
+    if file_prior:
+        from mcs_util import valid_hash
     for row in rows:
         if not scope_matches(row, stored_scope(card)) or row["name"] != part.get("name"):
             continue
-        if part["kind"] == "attachment_part" and any(
-                row[key] != part.get(field) for key, field in (
-                    ("part_id", "part_id"), ("attachment_id", "attachment_id"),
-                    ("payload_sha256", "sha256"), ("bytes", "bytes"))):
-            continue
-        if isinstance(row["remote_id"], str) and row["remote_id"]:
+        if part["kind"] == "attachment_part":
+            if file_prior:
+                mismatched = (row["part_id"] != part.get("part_id")
+                              or row["attachment_id"] != part.get("attachment_id")
+                              or not valid_hash(row["payload_sha256"])
+                              or type(row["bytes"]) is not int or row["bytes"] < 0)
+            else:
+                mismatched = any(
+                    row[key] != part.get(field) for key, field in (
+                        ("part_id", "part_id"), ("attachment_id", "attachment_id"),
+                        ("payload_sha256", "sha256"), ("bytes", "bytes")))
+            if mismatched:
+                continue
+        if (isinstance(row["remote_id"], str) and row["remote_id"]
+                and (expected_remote is None or row["remote_id"] == expected_remote)):
             remotes.add(row["remote_id"])
     return next(iter(remotes)) if len(remotes) == 1 else None
+
+
+def _delivered_attachment_remote_kind(db, card, part, through_rev, remote):
+    """Classify one proven Slack remote as a file upload or an unavailable-caption post.
+
+    Later unavailable receipts may reuse a file remote without carrying the file
+    hash again. One exact file receipt therefore classifies the remote as a file;
+    caption-only receipts classify it as text. Anything mixed in identity is not
+    a safe recovery target.
+    """
+    if not isinstance(remote, str) or not remote or part.get("kind") != "attachment_part":
+        return None
+    from mcs_util import valid_hash
+    rows = db.execute("""SELECT p.*,r.transport,r.profile,r.application_id,r.guild_id,r.team_id,r.channel_id
+        FROM notification_render_parts p JOIN notification_renders r ON r.delivery_id=p.delivery_id
+        WHERE r.card_id=? AND r.render_rev<=? AND r.state='delivered'
+          AND p.kind='attachment_part' AND p.state='delivered' AND p.remote_id=?
+          AND (p.error_code IS NULL OR p.error_code='operator_part_resolve')
+          AND EXISTS(SELECT 1 FROM notification_render_parts t WHERE t.delivery_id=r.delivery_id
+                     AND t.kind='thread' AND t.state='delivered' AND t.remote_id=?)""",
+        (card["card_id"], through_rev, remote, card["thread_id"])).fetchall()
+    files, captions = set(), 0
+    for row in rows:
+        if (not scope_matches(row, stored_scope(card)) or row["name"] != part.get("name")
+                or row["part_id"] != part.get("part_id")
+                or row["attachment_id"] != part.get("attachment_id")):
+            continue
+        if valid_hash(row["payload_sha256"]) and type(row["bytes"]) is int and row["bytes"] >= 0:
+            files.add((row["payload_sha256"], row["bytes"]))
+        elif row["payload_sha256"] is None and row["bytes"] is None:
+            captions += 1
+    if len(files) == 1:
+        return "file"
+    if not files and captions:
+        return "caption"
+    return None
 
 
 def _preflight_recovery_targets(db, render, card, plans):
@@ -693,7 +747,17 @@ def _preflight_recovery_targets(db, render, card, plans):
         part = dict(db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
                                (plan["delivery_id"], plan["part_id"])).fetchone())
         part["sha256"] = part["payload_sha256"]
-        remote = _delivered_edit_target(db, card, part, render["render_rev"])
+        unavailable = part["payload_sha256"] is None and part["bytes"] is None
+        remote_kind = (_delivered_attachment_remote_kind(
+            db, card, part, render["render_rev"], plan.get("prior_remote_id"))
+            if part["kind"] == "attachment_part" and unavailable else None)
+        if remote_kind == "file":
+            part["prior_kind"] = "file"
+            part["unavailable"] = True
+        elif remote_kind == "caption":
+            part["unavailable"] = True
+        remote = _delivered_edit_target(db, card, part, render["render_rev"],
+                                        expected_remote=plan.get("prior_remote_id"))
         if not remote or remote in used_remotes:
             return None
         from notify_body_coverage import _attachment_identity_witness_proofs
@@ -804,12 +868,21 @@ def _seal_preflight_update(db, candidates, delivery_id, render, card, targets):
             return "preflight_replan_unsafe"
         if part["kind"] in ("card", "thread", "file_group"):
             continue
-        remote = _delivered_edit_target(db, card, part, render["render_rev"])
+        if part["kind"] == "attachment_part" and part.get("unavailable") is True:
+            target = targets.get(part["part_id"])
+            if target is not None and part.get("prior_remote_id") in (None, target.get("prior_remote_id")):
+                remote_kind = _delivered_attachment_remote_kind(
+                    db, card, part, render["render_rev"], target.get("prior_remote_id"))
+                if remote_kind is not None:
+                    part["prior_remote_id"] = target["prior_remote_id"]
+                    if remote_kind == "file":
+                        part["prior_kind"] = "file"
+        remote = _delivered_edit_target(db, card, part, render["render_rev"],
+                                        expected_remote=part.get("prior_remote_id"))
         if (not remote or remote in used_remotes or part.get("prior_remote_id") != remote or part.get("broadcast") is True
-                or part.get("unavailable") is True
                 or (part["kind"] == "attachment_part" and not part.get("caption"))):
             return "preflight_replan_unsafe"
-        if (grouped and part["kind"] == "attachment_part"
+        if (grouped and part["kind"] == "attachment_part" and part.get("unavailable") is not True
                 and not _preflight_shared_file(db, card, part, remote, identities)):
             return "preflight_replan_unsafe"
         if part["part_id"] in targets:
@@ -817,7 +890,10 @@ def _seal_preflight_update(db, candidates, delivery_id, render, card, targets):
             if any(part.get(key) != target[key] for key in ("kind", "attachment_id", "sha256", "prior_remote_id")):
                 return "preflight_replan_unsafe"
             found_targets.add(part["part_id"])
-        part["edit_only"] = True
+        file_prior = (part["kind"] == "attachment_part" and part.get("unavailable") is True
+                      and part.get("prior_kind") == "file")
+        if not file_prior:
+            part["edit_only"] = True
         used_remotes.add(remote)
     if found_targets != set(targets):
         return "preflight_replan_unsafe"

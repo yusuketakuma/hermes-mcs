@@ -121,6 +121,18 @@ def test_checkpoint_split_and_pending_candidate_stay_bound_and_pending(page_stor
     assert worker._local_checkpoints(ledger, source, cfg, generation)['splits_in'] == {}
 
 
+def test_rewriting_an_identical_checkpoint_does_not_append_or_wait(page_store):
+    ledger, cfg, key, *_ = page_store
+    assert _run(ledger, cfg)['done'] == 1
+    source = original_source_keys.source(ledger.db, 1, key)
+    generation = worker.writer_lock.updater_state()
+    checkpoint = worker._local_checkpoints(ledger, source, cfg, generation)
+    leaf = checkpoint['chunks_in'][0]
+    before = len(ledger.artifacts(worker._CHECKPOINT_KIND))
+    assert checkpoint['on_chunk'](0, leaf)
+    assert len(ledger.artifacts(worker._CHECKPOINT_KIND)) == before
+
+
 @pytest.mark.parametrize('field', ['piece_hash', 'value_hash', 'value', 'evidence', 'plan', 'chunk_size'])
 def test_corrupt_checkpoint_cannot_authorize_replay(page_store, field):
     ledger, cfg, key, *_ = page_store
