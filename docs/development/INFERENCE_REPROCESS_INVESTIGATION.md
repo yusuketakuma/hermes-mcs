@@ -27,6 +27,15 @@
 
 `extract_llm` は `LLM_EXTRACT_VERSION` と public inference version、本文 hash の組で現行判定します。`extract_llm_historical_contracts.json` は古い checkpoint を認識するための有限集合で、現行処理の generation を勝手に変えるものではありません。抽出の全件再処理は、明示的な `LLM_EXTRACT_VERSION` または public inference version の更新で起きます。こちらは semantic の実行世代と別に数える必要があります。
 
+抽出の再処理には世代不一致だけでなく、品質監査の NO_MATCH/urgency不一致、薄い抽出の再確認、人の失敗報告、protected loss の保留があります。`pending_pred` がこれらを合成しますが、選択理由は1つの永続化された reason code ではありません。件数は次の層に分けます。
+
+- 世代不一致: 現行 `extract_version` の artifact が無い message 数
+- 品質再確認: `extract_qc` が actionable で、まだ `qc_fix` marker の無い message 数
+- 人/保護保留: `extract_upgrade_v1` の `reason` 別件数（`human_failed`,`qc_failed`,`protected_loss`）
+- cloud再抽出 lane: `_selection_sql(..., cloud_followup=True)` と同じ条件を満たす 30日より前の message 数。`extract_claim` は実行 lease なので、これだけでは backlog 件数に使えません
+
+cloud backlog には semantic job と extraction の cloud lane が別々にあります。semantic cloud は同じ `fetch_jobs` の `semantic`/`semantic_qc` を選び、extraction cloud は `pending_pred` に cloud follow-up 条件を重ねて対象を選びます。したがって cloud の「再処理が多い」は、semantic payload の cohort 集計と extraction artifact の世代・理由集計を合わせて見る必要があります。
+
 ## 件数の取り方（読取り専用）
 
 実機では本文・患者名・職員名を出さず、件数と時刻だけを集計します。SQLite は読取り専用で開きます。
