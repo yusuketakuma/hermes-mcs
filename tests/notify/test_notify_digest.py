@@ -424,6 +424,25 @@ def test_self_reaction_count_includes_null_body_state():
     assert sum(counts.values()) == 2
 
 
+def test_self_reaction_count_merges_unknown_types_with_the_same_label():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(
+        "CREATE TABLE patients(project_id, is_archived);"
+        "CREATE TABLE messages(message_id, project_id, body_state);"
+        "CREATE TABLE message_metadata(message_id, source, content, checked_at, last_error);"
+        "INSERT INTO patients VALUES(1,0);"
+        "INSERT INTO messages VALUES(10,1,'full'),(11,1,'full');")
+    for mid, reaction_type in ((10, "synthetic-a"), (11, "synthetic-b")):
+        content = json.dumps({"reactions": {"value": [
+            {"type": reaction_type, "count": 1, "self_reacted": True}], "observed_at": 150}})
+        db.execute("INSERT INTO message_metadata VALUES(?,?,?,?,?)",
+                   (mid, "capture", content, 150, None))
+    posts, counts = notify_digest._self_reaction_count(db, 100, 200)
+    assert posts == 2
+    assert counts == {"❔未知": 2}
+
+
 # Digest keeps posts whose time is unknown (NULL posted_at_ts), matching
 # the notification age filter. Synthetic temp ledger only.
 def test_null_posted_at_counted_with_max_age(led):

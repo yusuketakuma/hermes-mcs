@@ -151,8 +151,11 @@ def _ids(pairs, fmt) -> str:
 
 def _self_reaction_count(db, since, until, keep=None) -> tuple:
     posts, by_type = followup_queue.self_reaction_counts(db, since, until, keep)
-    return posts, {STAMP_EMOJI.get(reaction_type, "❔") + reaction_label(reaction_type): count
-                   for reaction_type, count in by_type.items()}
+    counts = {}
+    for reaction_type, count in by_type.items():
+        label = STAMP_EMOJI.get(reaction_type, "❔") + reaction_label(reaction_type)
+        counts[label] = counts.get(label, 0) + count
+    return posts, counts
 
 
 OWN_POST_DAYS = 7
