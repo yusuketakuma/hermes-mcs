@@ -71,7 +71,7 @@ def test_previsit_marks_corrected_reports_and_does_not_repeat_the_heading(ctx, m
         "unanswered": [{"message_id": 7, "text": "合成依頼", "reply": "返答が見つからない", "posted_at_ts": T0}],
         "interventions": {"project_id":1,"records":[],"coverage":{"state":"unknown"}}})
     rows = _view(ctx, "previsit")["items"]
-    assert [r["group"] for r in rows] == ["訂正された報告", "返答が見つからない記録"]
+    assert [r["group"] for r in rows] == ["訂正された報告", "返信の記録なし"]
     assert "返答が見つからない" not in rows[1]["text"]
 
 
