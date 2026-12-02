@@ -16,7 +16,8 @@ _DATED_MEASUREMENT = re.compile(
 
 
 _VITAL_UNCERTAIN_TAIL = re.compile(
-    r"^\s*(?:(?:は|が|も)?(?:現在|本日)?\s*)?"
+    # the optional lead owns its trailing blanks, so a run of blanks is read once
+    r"^\s*(?:(?:(?:は|が|も)(?:現在|本日)?|現在|本日)\s*)?"
     r"(?:(?:では|じゃ|で)?(?:ありません|ない|なかった|なく|なし)|"
     r"(?:は|が)?(?:未確認|不明|未測定|未実施)|"
     r"(?:かもしれ|の可能性|と推測|と思われ|と推定)|"

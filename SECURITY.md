@@ -42,11 +42,11 @@
   そのため、ログイン可能な別のアカウントがあるMacでは、自動ログインはCDP付きChromeを起動せず、
   パスワードも入力せずに`manual_required:multi_user_host`で止まる。単一ユーザーのMacで運用する
 - ローカルLLM の推論経路は loopback 固定・proxy 無効
-- MCS 訪問薬剤管理の常駐モード（`mcs_local_chat.py --tailnet-host <名前>.ts.net`、在宅ケア台帳と固定ポートが必須。`mcs setup remote` が設定した Mac だけ常駐サービス `ai.mcs.local-chat` として動く）は 127.0.0.1 にだけ待ち受け、
-  `tailscale serve` が tailnet 内の端末へ HTTPS で公開する（Funnel で一般公開しない）。各要求の `Tailscale-User-Login`
-  （serve が付け、端末から送られた同名ヘッダーは取り除く）が在籍中の職員に登録されたログインと一致する場合だけ応答し、
-  書込みの操作者はこのログインの職員に置き換える。未登録のログインには MCS の記録も台帳も返さない（職員が1人もいない間の最初の登録だけを除く）。
-  同じ Mac の別プロセスはこのヘッダーを偽れるため、単一ユーザーの Mac で運用する
+- MCS 訪問薬剤管理の常駐モード（`mcs_local_chat.py --tailnet-host <名前>.ts.net --socket <path>`、在宅ケア台帳とアクセスログの置き場所が必須。`mcs setup remote` が設定した Mac だけ常駐サービス `ai.mcs.local-chat` として動く）は所有者だけが使える Unix socket にだけ待ち受け、
+  `tailscale serve` が tailnet 内の端末へ HTTPS で公開する（Funnel で一般公開しない。TCP の待ち受けと `--port` は使えない）。Tailscale のデーモン（root）からの接続だけを tailnet 経由と認め、
+  その要求の `Tailscale-User-Login` が、登録リンク（30分・1回だけ有効）で発行した職員セッションのログインと一致する在籍中の職員にだけ応答する。
+  書込みの操作者はこの職員に置き換える。セッションのない端末と未登録のログインには MCS の記録も台帳も返さない（最初の管理者も `mcs setup remote-enroll --first-admin` の登録リンクで登録する）。
+  同じ Mac の別プロセスが socket へ直接つないでログイン名を書いても職員として扱わない。`mcs setup remote` は `tailscale` を管理者権限で再実行しない。公開に管理者権限が必要なときは、表示されたコマンドを利用者が実行する
 - Hermes モード（`runtime_mode` 未指定/`hermes`）では、Slack/Discord の対話カード
   addon は Hermes が接続済みの client と interaction だけを使う。Discord SDK は必要な関数内で遅延 import し、独自 Bot・token 取得・
   REST 接続は行わない。`asyncio` の許可は待機・ローカル I/O の thread 移譲・

@@ -134,13 +134,27 @@ MCS 訪問薬剤管理は現時点では利用を推奨していません。利�
 
 1. 導入時に `install.sh --with-tailscale`（または `mcs install --with-tailscale`）を実行します。段階1で Tailscale アプリ（Homebrew の `tailscale-app`）を入れます。この選択は保存され、後の更新・再導入でも引き継ぎます。`--with-tailscale` を付けない Mac には入れません。
 2. Tailscale アプリを開き、事業所の Tailscale アカウントでサインインします。管理画面で MagicDNS と HTTPS 証明書を有効にします。
-3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、所有者だけが使える Unix socket（`data/local-chat.sock`）で待ち受ける患者画面を常駐サービス（`ai.mcs.local-chat`）として登録し、`tailscale serve --bg unix:<data>/local-chat.sock` で tailnet に公開します。公開するのは、その socket でこの常駐サーバーが応答することを確かめてからです。確かめられないときは公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。Unix socket の公開には Tailscale を root 権限のデーモンとして動かし、設定コマンドにも管理者権限が必要です。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。訪問ルートの設定ファイルは `--route-settings` で指定できます。v1.3.2までの `--port` と TCP 待ち受けは、同じ Mac の別プロセスが Tailscale のログイン名を偽って直接接続できるため使えません。公開スナップショットがまだ作られていない間も職員登録はできますが、MCSの閲覧APIはsnapshotができるまで503を返します。
+3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、所有者だけが使える Unix socket（`data/local-chat.sock`）で待ち受ける患者画面を常駐サービス（`ai.mcs.local-chat`）として登録し、`tailscale serve --bg unix:<data>/local-chat.sock` で tailnet に公開します。公開するのは、その socket でこの常駐サーバーが応答することを確かめてからです。確かめられないときは公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。Unix socket の公開には Tailscale を root 権限のデーモンとして動かし、公開のコマンドにも管理者権限が必要です。`mcs setup remote` は管理者権限でコマンドを実行しないので、公開が権限不足で止まったときは、表示された `sudo <tailscale の場所> serve --bg unix:<data>/local-chat.sock` を自分で実行してから `mcs setup remote` をもう一度実行します。このコマンドが表示されるのは、見つけた tailscale とその上のフォルダがすべて root の所有で、ほかの利用者が書き換えられない場合だけです。`/Applications` のアプリや Homebrew のコマンドのように管理者以外の操作でも置き換えられる場所にあるときは、コマンドの代わりに注意を表示します。そのときは Tailscale が公式の配布物であることを確かめてから、下の「手で起動する」の公開コマンドを使います。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。訪問ルートの設定ファイルは `--route-settings` で指定できます。v1.3.2までの `--port` と TCP 待ち受けは、同じ Mac の別プロセスが Tailscale のログイン名を偽って直接接続できるため使えません。公開スナップショットがまだ作られていない間も職員登録はできますが、MCSの閲覧APIはsnapshotができるまで503を返します。
 4. `mcs setup accounts --local-staff` でアカウント初期設定を進めます。MCSアカウントは薬局共有アカウントとして専用Chromeで確認し、最初の管理者は発行された登録リンクで登録します。2人目以降は管理者が職員を登録し、職員に Tailscale のログイン名を登録したあと `mcs setup remote-enroll --staff-id <職員ID>` でリンクを発行します。リンクは30分・1回だけ有効です。
 5. スマホにも Tailscale を入れて同じアカウントでサインインし、発行された `https://<名前>.<tailnet>.ts.net/enroll?t=<トークン>` を開きます。最初の1人は名前を入力して登録します。登録が済むとセッションが発行され、そのまま画面を使えます。
 
-常駐モードの認証は、Tailscale のログイン名だけでは成立しません。登録済みのセッション（HttpOnly・Secure・SameSite=Strict の Cookie、有効期限14日）を持ち、リクエストの Tailscale ログインがセッションに登録されたものと一致する場合だけ、患者情報・台帳・静的ファイルを返します。セッションは職員の無効化・ログイン名の変更で自動的に失効し、本人は「サインアウト」、管理者は職員の全セッションを失効できます。トークン・セッションの本体は台帳に保存せず、hash だけを保存します。なりすまし・無効なセッション・登録の失敗は患者情報を含まない監査として記録します。残る前提: 同じ OS ユーザーのプロセスは Unix socket へ直接接続できますが、serve 経由と証明できない接続は患者情報を返しません（#413 の脅威モデル）。通常起動（capability URL）は本人確認ではありません。常駐利用は enrollment 済みの端末だけにしてください。
+常駐モードの認証は、Tailscale のログイン名だけでは成立しません。登録済みのセッション（HttpOnly・Secure・SameSite=Strict の `__Host-` 付き Cookie。サーバー側の有効期限は14日で、Cookie 自体はブラウザを閉じるまで）を持ち、リクエストの Tailscale ログインがセッションに登録されたものと一致する場合だけ、患者情報・台帳・静的ファイルを返します。セッションは職員の無効化・ログイン名の変更で自動的に失効し、本人は「サインアウト」、管理者は職員の全セッションを失効できます。トークン・セッションの本体は台帳に保存せず、hash だけを保存します。なりすまし・無効なセッション・登録の失敗は患者情報を含まない監査として記録します。残る前提: 同じ OS ユーザーのプロセスは Unix socket へ直接接続できますが、serve 経由と証明できない接続は患者情報を返しません（#413 の脅威モデル）。通常起動（capability URL）は本人確認ではありません。常駐利用は enrollment 済みの端末だけにしてください。
 
 やめるときは `mcs setup remote --off` で常駐サービスを止め、この機能が公開した Unix socket と旧版の TCP 公開だけを個別に止めます。`tailscale serve reset` は無関係の公開も消えるため使わないでください。 Tailscale 自体を削除したあとでも、Mac 側の常駐サービスは `launchctl bootout gui/$(id -u) ai.mcs.local-chat` と `rm ~/Library/LaunchAgents/ai.mcs.local-chat.plist` で止めてから削除でき、設定は `mcs setup remote --off` が残っていればそのまま消えます（Tailscale コマンドが無い場合は公開の停止だけ省略されます）。
+
+### 公開を手で止める
+
+`mcs setup remote --off` が公開を止められず、止めるコマンドの代わりに注意を表示したときの手順です。Tailscale が公式の配布物であることを確かめてから行います。
+
+1. `tailscale serve status` で、`https://<名前>.<tailnet>.ts.net/` の転送先を確かめます。この機能の公開は `unix:<data>/local-chat.sock` です。v1.3.2 までは `http://127.0.0.1:8770`（ポートを変えていた場合はそのポート）でした。
+2. 転送先がそのどちらかのときだけ、同じ転送先を指定して止めます。ほかの転送先はこの機能の公開ではないので、止めません。
+
+   ```sh
+   sudo tailscale serve --bg unix:/path/to/mcs/data/local-chat.sock off
+   tailscale serve --bg http://127.0.0.1:8770 off   # v1.3.2 までの公開が残っているときだけ
+   ```
+
+3. `tailscale serve status` で公開が消えたことを確かめてから、`mcs setup remote --off` をもう一度実行します。設定を消し、常駐サービスを止めます。
 
 ### 手で起動する
 

@@ -108,6 +108,11 @@ def preview(handler, body):
     if error is not None:
         handler._error(400, error)
         return
+    # The preview is built from this patient's thread (source hash, loop candidate): like every other
+    # patient-scoped answer of a resident session it is shown only once the access log has it.
+    if not handler._audit("view", "request_preview", project_id=body["project_id"], outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
     answer = {"operation": "request", "phase": "preview", "payload": payload, "payload_hash": payload_hash(payload)}
     if payload.get("loop_ref") is not None and candidate is not None:
         answer["loop_candidate"] = candidate

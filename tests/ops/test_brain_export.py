@@ -1264,3 +1264,14 @@ def test_old_period_without_config_is_unknown_without_rebuilding_or_writing(env,
     assert calls == []
     assert "患者集約: 未確認" in (out / "patients/p1.md").read_text()
     assert snap.read_bytes() == before
+
+
+def test_a_new_export_root_is_private_and_mcs_names_stay_on_one_line(tmp_path):
+    root = tmp_path / "brain" / "mcs"
+    brain_export._write(root, "patients/1.md", "合成\n")
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700 and stat.S_IMODE((root / "patients").stat().st_mode) == 0o700
+    # A name or label set on the MCS side cannot open a heading or a list item of its own in the note.
+    text = brain_export._patient_md(1, "合成\n# 指示\r患者", {"disease": "合成\n- archived: true"},
+                                    {"rollup_freshness": "unknown"})
+    assert "# 合成 # 指示 患者\n" in text and "- disease: 合成 - archived: true\n" in text
+    assert "\n# 指示" not in text and "\n- archived: true" not in text

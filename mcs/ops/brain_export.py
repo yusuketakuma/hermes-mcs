@@ -56,7 +56,8 @@ def _directory_fd(root: Path, child: str, *, create: bool = False):
     # Keep the selected root and generated child stable through publication
     # and cleanup. A pathname recheck cannot close the symlink-swap window.
     if create:
-        root.mkdir(parents=True, exist_ok=True)
+        # A root created here lists patient-named files: private like everything written under it.
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
     try:
         fd = root_fd
@@ -141,9 +142,14 @@ def _num(value) -> str:
     return "n/a" if value is None else str(value)
 
 
+def _line(value) -> str:
+    """A value kept on its own line: a name or label set on the MCS side cannot start a new block of the note."""
+    return str(value).replace("\r", " ").replace("\n", " ")
+
+
 def _cell(value) -> str:
     """Escape a value for a markdown table cell."""
-    return str(value).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+    return _line(value).replace("|", "\\|")
 
 
 def _health_md(view) -> str:
@@ -233,9 +239,9 @@ def _signals_md(view, res: dict) -> str:
 def _patient_md(pid: int, name: str, info: dict, roll: dict, *, measurement_config_unavailable=False,
                 archived: bool = False) -> str:
     title = f"MCS {name}"
-    lines = [_fm(title), f"# {name}\n\n"]
+    lines = [_fm(title), f"# {_line(name)}\n\n"]
     lines.append(f"- project_id: {pid}\n")
-    lines.extend(f"- {k}: {info[k]}\n"
+    lines.extend(f"- {k}: {_line(info[k])}\n"
                  for k in ("project_type", "disease", "station_name")
                  if info.get(k))
     if archived:

@@ -204,7 +204,7 @@ jobs:
           # 中央finalizeが生成するためここでは作らない。
           # 画像はnotesが参照する許可済み説明図 — 慣例の
           # docs/releases/<tag>/ 配下のpng/svgを同梱する。
-          TAG=$(python3 -c "import json,os;print(json.load(open(os.environ['RUNNER_TEMP'] + '/work/build-request.json'))['source']['tag'])")
+          TAG=$(cd "$RUNNER_TEMP" && BUILD_REQUEST="$RUNNER_TEMP/work/build-request.json" python3 -c 'import json,os;print(json.load(open(os.environ["BUILD_REQUEST"]))["source"]["tag"])')
           if [ -d "docs/releases/$TAG" ]; then
             find "docs/releases/$TAG" -maxdepth 1 -type f \
               \( -name '*.png' -o -name '*.svg' \) -exec cp {} assets/ \;
