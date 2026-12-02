@@ -38,6 +38,10 @@ _RX_NOT_CURRENT = (_RX_VERB +
 
 # 開始予定, 開始を検討: not done, but no denial either (a planned item may state it)
 _RX_UNDECIDED = _RX_VERB + r"(?:予定|検討)"
+# 中止する予定はありません, 中止を検討していません: a denied plan is no plan.  Each optional part owns its
+# trailing blanks, so a run of blanks before the sentence mark is read once.
+_RX_PLAN_DENIED = re.compile(
+    r"\s*(?:(?:は|も|が)\s*)?(?:(?:あり|し|して|され)\s*)?(?:ない|ません|なし|無し|て?い(?:ない|ません|なかっ))")
 
 # A requested, consulted or not yet done change is checked as planned, never as done:
 # 開始してください, 追加を相談, 開始します
@@ -259,11 +263,8 @@ def _rx_bindings(hints, names, body, *, every=False, ground=False):
         # whose drug it is, is decided per drug below (本人のAと母のBを開始)
         clause_scope = clinical_scope.patient_source_scope(scoped, start, end)
         not_current = bool(re.match(_RX_NOT_CURRENT, body[end:close]))
-        # 中止する予定はありません, 中止を検討していません: a denied plan is no plan
         weighed = re.match(_RX_UNDECIDED, body[end:close])
-        undecided = bool(weighed) and not re.match(
-            r"\s*(?:は|も|が)?\s*(?:あり|し|して|され)?\s*(?:ない|ません|なし|無し|て?い(?:ない|ません|なかっ))",
-            body[end + weighed.end():close])
+        undecided = bool(weighed) and not _RX_PLAN_DENIED.match(body, end + weighed.end(), close)
         denied = not_current and not undecided
         if ground and (denied or clause_scope in ("conditional", "unknown")):
             continue            # history and 予定 may support an item; a denial or condition not

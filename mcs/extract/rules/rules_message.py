@@ -84,10 +84,12 @@ _REQUESTS = ((r"ご?確認(?:を|お願い|ください|をお願い)", "confirm
              (r"教えて(?:ください|いただけ|欲しい)", "ask"),
              (r"報告(?:いたします|します|をお願い)", "report"))
 
+# Each optional part owns the blanks after it, so a long run of blanks is read once: with adjacent blank
+# runs around optional parts, one post full of spaces after a vital held the collection tick for minutes.
 _VITAL_CHANGE_AFTER = re.compile(
-    r"[ \t　]*(?:[%％℃度]|mmHg)?[ \t　]*(?:(?:→|⇒|->|から)[ \t　]*\d"
+    r"[ \t　]*(?:(?:[%％℃度]|mmHg)[ \t　]*)?(?:(?:→|⇒|->|から)[ \t　]*\d"
     # その後/再検 change a vital only when a reading follows (その後90%), not a duration (その後30分)
-    r"|[、,]?[ \t　]*(?:その後|再検(?:で|にて|時)?)[ \t　]*\d+(?:[.．]\d+)?[ \t　]*(?:[%％℃度/／]|mmHg))")
+    r"|(?:[、,][ \t　]*)?(?:その後|再検(?:で|にて|時)?)[ \t　]*\d+(?:[.．]\d+)?[ \t　]*(?:[%％℃度/／]|mmHg))")
 _MED_CTX = re.compile(r"薬|処方|内服|外用|点眼|貼付|mg|錠|剤|坐薬|座薬|注射")
 # rx_actions keep at most RX_ACTIONS_CAP entries, each ctx starting RX_CTX_BACK chars before its word
 RX_ACTIONS_CAP = 10
@@ -100,9 +102,10 @@ _MED_PERIOD = re.compile(
 ENCOUNTER_CUE = clinical_events.ENCOUNTER_CUE
 
 
+# The weekday part, when present, owns the blanks after it (see _VITAL_CHANGE_AFTER): 120/80 reads as a date start.
 _VISIT_DATE = re.compile(
-    r"(?:(\d{4})[-/年])?(\d{1,2})[/月](\d{1,2})日?[　\s]*(?:\(|（)?[月火水木金土日]?"
-    r"(?:\)|）)?[　\s]*(?:訪問(?:診療)?|診察|往診)")
+    r"(?:(\d{4})[-/年])?(\d{1,2})[/月](\d{1,2})日?[　\s]*"
+    r"(?:(?:[(（][月火水木金土日]?[)）]?|[月火水木金土日][)）]?|[)）])[　\s]*)?(?:訪問(?:診療)?|診察|往診)")
 _NEXT_VISIT_HEAD = (
     r"(?:次回|次の)[ \t　]*(?:の[ \t　]*)?(?:(?:訪問診療|訪問|往診|診察)"
     r"[ \t　]*(?:の[ \t　]*)?(?:予定(?:日(?:時)?)?|日時|日程|日)?|予定(?:日(?:時)?)?|日時|日程)"
@@ -111,8 +114,9 @@ _NEXT_PLANNED = re.compile(
     rf"(?:(?P<scheduled>{_NEXT_VISIT_HEAD})(?P<newline>\r?\n[ \t　]*)?|次回[^。！？!?;；\r\n]{{0,8}}?)"
     r"(?<!\d)(?:(?P<year>\d{4})[-－/／年])?(?P<month>\d{1,2})[-－/／月](?P<day>\d{1,2})(?!\d)日?"
     r"(?:[ \t　]*[（(][月火水木金土日](?:曜(?:日)?)?[）)])?")
+# The leading blank runs are possessive: nothing after them starts with a blank or a comma that they could give back.
 _NEXT_CANCELLED = re.compile(
-    r"^[ \t　、,（(]*(?:\d{1,2}[:：時](?:\d{1,2}分?)?[ \t　]*)?"
+    r"^[ \t　、,（(]*+(?:\d{1,2}[:：時](?:\d{1,2}分?)?[ \t　]*+)?"
     r"(?:の|に)?(?:訪問(?:診療)?|往診|診察)?(?:予定(?:していました|していた)?)?(?:です|でした)?(?:が|は|を)?"
     r"[ \t　、,]*(?:中止|キャンセル|延期|未定)")
 _PLAN_DATE = re.compile(
@@ -126,7 +130,7 @@ _PLAN_DONE = re.compile(
 _PLANNED_BEFORE = re.compile(r"次回|予定(?!通り|どおり)|明日|明後日|今度|来週")
 # 予定通りなら (conditional) right before the date, beyond the 6-char window
 _PLANNED_IF = re.compile(r"予定(?:通り|どおり)なら[　\s、,，]*$")
-_PLANNED_AFTER = re.compile(r"[　\s]*(?:の|を)?[　\s]*(?:予定|します|いたします|致します)")
+_PLANNED_AFTER = re.compile(r"[　\s]*(?:(?:の|を)[　\s]*)?(?:予定|します|いたします|致します)")
 
 
 def _next_planned_matches(body):
@@ -156,7 +160,7 @@ def _next_planned_matches(body):
                 continue
             yield new
             continue
-        if re.match(r"[ \t　]*(?:を|が)?[ \t　]*変更", sentence):
+        if re.match(r"[ \t　]*(?:(?:を|が)[ \t　]*)?変更", sentence):
             continue  # 次回訪問11/20変更: changed without a new date
         yield match
 
