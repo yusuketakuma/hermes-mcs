@@ -525,7 +525,9 @@ def prune_history(con, now: float | None = None) -> dict:
     row per thread/message, not a log), message_revisions (the edit audit trail), done/failed
     fetch_jobs (dedupe and state markers: reply reconciliation, the
     semantic scheduler row, QC gating), every other outbox kind and every
-    other artifact kind (fingerprint caches, evaluation id references)."""
+    other artifact kind (fingerprint caches, evaluation id references), except
+    prior-generation patient_rollup rows that a current-generation rollup for
+    the same patient has superseded."""
     now = time.time() if now is None else now
     cutoff = now - RETENTION_S
     tables = _tables(con)
@@ -569,6 +571,9 @@ def prune_history(con, now: float | None = None) -> dict:
         out["usage_receipts"] = _prune_semantic_usage(con, now - USAGE_KEEP_S)
         out["cloud_usage_receipts"] = _prune_cloud_usage(con, now - CLOUD_USAGE_KEEP_S)
         out["patient_rollups"] = _delete_batched(
-            con, "artifacts", "kind='patient_rollup' AND created_at < ? AND NOT "
-            + current_meta_pred("meta"), (now - ROLLUP_HISTORY_KEEP_S,))
+            con, "artifacts", "kind='patient_rollup' AND created_at < ? AND artifacts.project_id IS NOT NULL AND NOT "
+            + current_meta_pred("meta")
+            + " AND EXISTS (SELECT 1 FROM artifacts cur WHERE cur.kind='patient_rollup' "
+            "AND cur.project_id=artifacts.project_id AND " + current_meta_pred("cur.meta") + ")",
+            (now - ROLLUP_HISTORY_KEEP_S,))
     return out
