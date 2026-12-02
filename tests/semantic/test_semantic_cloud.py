@@ -32,7 +32,7 @@ import inference_dependency_loss
 import semantic_drain
 import semantic_transport as transport
 import writer_lock
-from semantic_testkit import _message, _patient
+from semantic_testkit import _message, _patient, wire_prompt_text
 from semantic_cloud_testkit import cloud as cloud, direct as direct, rows as rows, snapshot as snapshot
 from test_cloud_response_recovery import legacy_cloud_routes
 import semantic_circuit
@@ -95,6 +95,20 @@ def test_history_without_false_eligible_uses_cloud_and_settles(cloud):
     reserve = json.loads(rows(led, "cloud_usage_reserve")[0]["meta"])
     assert reserve["route"] == "semantic_backlog"
     assert not cloud_usage_tally.usage_report(led)["pricing_unverified"]
+
+
+def test_semantic_fact_prompt_uses_cloud_cache_prefix(cloud):
+    import semantic_llm
+    led, cfg, job, calls = cloud
+    prompt = semantic_llm._FACT_V2_PROMPT % "完全合成の記録。"
+    with legacy_cloud_routes():
+        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120,
+                                         lambda: True, direct) as chat:
+            assert json.loads(chat(prompt)) == {"facts": []}
+    content = calls[0]["messages"][0]["content"]
+    assert content[0] == {"type": "text", "text": semantic_llm._printf_cache_head(semantic_llm._FACT_V2_PROMPT),
+                          "cache_control": {"type": "ephemeral"}}
+    assert wire_prompt_text(content) == prompt
 
 
 def test_recovered_earlier_answer_exposes_its_own_receipt(cloud):
@@ -209,7 +223,7 @@ def test_completed_cloud_summary_is_reused_from_receipt_without_new_send(cloud, 
     def request(self, method, body, timeout, **kw):
         nonlocal emitted_empty
         calls.append(body)
-        prompt = body["messages"][0]["content"]
+        prompt = wire_prompt_text(body["messages"][0]["content"])
         response = _llm_v2(prompt)
         if interrupted and not emitted_empty and "要約器" in prompt:
             response = '{"claims":[],"limitations":[]}'
@@ -302,7 +316,7 @@ def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud,
             assert error["code"] == "json_object_invalid" and transport.last_llm_failure() == "length_stop"
             assert not rows(led, semantic_drain.KIND_SUMMARY_FORMAT_REPAIR)
             assert len(calls) == 1
-            prompt = calls[0]["messages"][0]["content"]
+            prompt = wire_prompt_text(calls[0]["messages"][0]["content"])
             # The paid length-stop answer is annotated as a validation failure, so
             # the same logical request is not reused. Under the same output bound it
             # would stop the same way: it is never sent again, and the request is
@@ -350,7 +364,7 @@ def test_invalid_json_paid_answer_is_annotated_and_retried(cloud, monkeypatch):
             assert len(calls) == len(validation_failures) == 2
             assert [json.loads(row["meta"])["failure_reason"] for row in validation_failures] == [
                 "json_object_invalid", "json_object_invalid"]
-            prompt = calls[0]["messages"][0]["content"]
+            prompt = wire_prompt_text(calls[0]["messages"][0]["content"])
             assert chat(prompt) == "not json"
     assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 3
 

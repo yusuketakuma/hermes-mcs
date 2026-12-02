@@ -72,8 +72,7 @@ from extract_llm_prepare import (
     _settle_prefiltered,
 )
 from extract_llm_prompts import (
-    _BATCH_HEAD,
-    _PROMPT_HEAD,
+    _CLOUD_CACHE_HEADS,
     _batch_prompt,
     _hint_coverage,
     _response_has_required_fields,
@@ -640,7 +639,7 @@ class _ExtractPass:
                                  and _protected_prior_current(self.ledger.db, r)),
                 dispatch_current=lambda: not r.get("_checkpoint_conflict"),
                 dispatch=self._owner_call, owner={"lease": self.leases[index]}, selection=r["_cloud_selection"],
-                cache_heads=(_PROMPT_HEAD, _BATCH_HEAD), input_binding=_chunk_context(r, ctx, checkpoint=True),
+                cache_heads=_CLOUD_CACHE_HEADS, input_binding=_chunk_context(r, ctx, checkpoint=True),
                 changed=lambda: _source_provably_changed(self.ledger, r),
                 # The QC second attempt sends only under its pinned contract and
                 # records each paid request with that request's reservation.
@@ -1649,7 +1648,7 @@ class _ExtractPass:
                     message_id=r["message_id"], unit_key=str(r["message_id"]), deadline=self.deadline,
                     current=lambda r=r: _current(self.ledger, r["message_id"], r["content_hash"]),
                     dispatch=lambda fn, **kw: fn(), owner={"after_commit": True}, selection=r["_cloud_selection"],
-                    cache_heads=(_PROMPT_HEAD, _BATCH_HEAD), input_binding=_chunk_context(r, ctx, checkpoint=True),
+                    cache_heads=_CLOUD_CACHE_HEADS, input_binding=_chunk_context(r, ctx, checkpoint=True),
                     changed=lambda r=r: _source_provably_changed(self.ledger, r))
                 cloud_result = llm_extract(r["body_text"], context=ctx, hints=_rule_hints(r),
                     deadline=self.deadline, meta_out=comparison_meta, posted_at=r["posted_at"],

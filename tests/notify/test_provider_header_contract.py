@@ -73,6 +73,29 @@ def test_v4_header_rejects_inconsistent_metadata(fault):
         validate(spec)
 
 
+def test_display_v4_without_context_progress_uses_unified_pending_mark():
+    import copy
+    import processing_route
+
+    spec = _v4()
+    spec["parts"]["processing_display_version"] = 4
+    validate(spec)
+    header = copy.deepcopy(spec["parts"]["containers"][1])
+    header["provider_states"]["jev"] = "pending"
+    assert "Jev …" in processing_route.compact_header(header, display_version=2)
+    assert "Jev ⏳" in processing_route.compact_header(header, display_version=4)
+
+
+def test_legacy_display_v3_keeps_legacy_pending_mark():
+    import processing_route
+
+    spec = _v4()
+    header = spec["parts"]["containers"][1]
+    header["provider_states"]["jev"] = "pending"
+    compact = processing_route.compact_header(header, display_version=3)
+    assert "Jev …" in compact
+
+
 @pytest.mark.parametrize("sequence,visible,posts,expected", [
     (["jev", "openai"], ("openai", "jev", "local"), (100,), ["jev", "openai"]),
     (["local", "jev"], ("jev", "local"), (100,), ["local", "jev"]),
@@ -102,7 +125,7 @@ def test_writer_displays_only_proven_visible_single_post_sequence(led, monkeypat
     spec = written_spec(led)
     validate(spec)
     header = spec["parts"]["containers"][1]
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     assert header["provider_sequence"] is None
     assert header["visible_providers"] == ["jev", "local"]
     assert header["context_progress"]["stage"] == "inputs"

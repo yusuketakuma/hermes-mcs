@@ -90,3 +90,64 @@ def test_supplemental_summary_cannot_supply_an_original_quote(runtime):
             "evidence": derived, "subject": "unspecified", "details": []}]}
     with pytest.raises(ValueError, match="patient_context_unsupported_items"):
         scan.scan_source(source, {}, "synthetic", answer_for=answer, clock=lambda: clock.wall)
+
+
+def test_no_signal_scan_skips_model_call(runtime, monkeypatch):
+    import time
+    import mcs_queries
+    import patient_context_quality_controller as controller
+
+    ledger, clock, _ = runtime
+    seed(ledger, body="おはようございます。", proof=False)
+    source = next(mcs_queries.patient_context_sources(ledger.db, 1))
+
+    def answer(*_args, **_kwargs):
+        raise AssertionError("no-signal scan must not call the model")
+
+    guarded = []
+    monkeypatch.setattr(controller, "_ask", answer)
+    result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,
+                              lambda: True, replay=None, local_guard=guarded.append)
+    assert len(guarded) == 1 and "おはようございます。" in guarded[0]
+    assert result["complete"] and result["facts"] == [] and result["chunk_span"] == [0, len(source["body_text"])]
+
+
+def test_no_signal_scan_still_uses_cloud_provider(runtime, monkeypatch):
+    import time
+    import mcs_queries
+    import patient_context_quality_controller as controller
+
+    ledger, clock, _ = runtime
+    seed(ledger, body="おはようございます。", proof=False)
+    source = next(mcs_queries.patient_context_sources(ledger.db, 1))
+    calls = []
+
+    def answer(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"patient_context": []}
+
+    monkeypatch.setattr(controller, "_ask", answer)
+    result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,
+                              lambda: True, provider={"synthetic": True}, replay=None)
+    assert result["complete"] and result["facts"] == []
+    assert calls and calls[0][1]["provider"] == {"synthetic": True}
+
+
+def test_no_signal_shadow_comparison_still_uses_local_model(runtime, monkeypatch):
+    import time
+    import mcs_queries
+    import patient_context_quality_controller as controller
+
+    ledger, clock, _ = runtime
+    seed(ledger, body="おはようございます。", proof=False)
+    source = next(mcs_queries.patient_context_sources(ledger.db, 1))
+    calls = []
+
+    def answer(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"patient_context": []}
+
+    monkeypatch.setattr(controller, "_ask", answer)
+    result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,
+                              lambda: True, replay=None, comparison=True)
+    assert result["complete"] and result["facts"] == [] and calls

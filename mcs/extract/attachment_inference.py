@@ -16,6 +16,7 @@ import cloud_client
 import cloud_policy
 import cloud_request_guard
 import extract_llm
+from extract_llm_prompts import _CLOUD_CACHE_HEADS
 import local_llm
 import original_source_keys
 import attachment_feedback
@@ -332,6 +333,7 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                                 == source['_source_binding'],
                             dispatch_current=lambda: _history_snapshot(ledger.db, source, require_ready=True) == history,
                             dispatch=_dispatcher(ledger, source, cfg, generation, deadline=deadline),
+                            cache_heads=_CLOUD_CACHE_HEADS,
                             input_binding=_input_binding(source, local),
                             owner={'source_type': 'attachment_ocr', 'source_key': key,
                                    'local_artifact_id': local['artifact_id']})

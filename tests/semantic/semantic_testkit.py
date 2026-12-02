@@ -181,9 +181,20 @@ def _summary_from_facts(prompt):
     return json.dumps({"claims": claims, "limitations": []}, ensure_ascii=False)
 
 
+def wire_prompt_text(content):
+    """The logical prompt text of an Anthropic content field, whether plain or cache-split."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(block["text"] for block in content
+                       if isinstance(block, dict) and block.get("type") == "text")
+    raise TypeError("prompt_content_invalid")
+
+
 def _llm_v2(prompt):
     """Per-target v2 extraction + supported summary.  The prompt embeds the
     member body, so the response is keyed by which drug it mentions."""
+    prompt = wire_prompt_text(prompt)
     if "要約器" in prompt:
         return _summary_from_facts(prompt)
     if "アムロジピン" in prompt:

@@ -316,10 +316,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     def get_provider(purpose):
         if purpose not in providers:
+            import semantic_llm
             providers[purpose] = cloud_inference.CloudInferenceUnit(
                 ledger, cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
                 message_id=job["message_id"], unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}",
-                deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request)
+                deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
+                cache_heads=semantic_llm._CLOUD_CACHE_HEADS)
         return providers[purpose]
 
     try:

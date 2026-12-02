@@ -49,14 +49,16 @@ def _ordered_providers(visible, sequence):
     return visible
 
 
-def _provider_context(states, prefix=None, visible=None, sequence=None, *, compact=False):
+def _provider_context(states, prefix=None, visible=None, sequence=None, *, compact=False, display_version=None):
     visible = visible if visible is not None else [key for key, _ in _PROVIDER_NAMES]
     ordered = _ordered_providers(visible, sequence)
     if compact:
         # The prefix is already compacted by processing_route.compact_header_parts.
-        from processing_route import COMPACT_MARKS
-        ordered = [key for key in ordered if states[key] in COMPACT_MARKS]
-    marks = COMPACT_MARKS if compact else _STATE_MARKS
+        from processing_route import compact_marks
+        marks = compact_marks(display_version)
+        ordered = [key for key in ordered if states[key] in marks]
+    else:
+        marks = _STATE_MARKS
     elements = ([{"type": "plain_text", "text": prefix}] if prefix else [])
     providers = {key: (name, url) for key, name, url in _PROVIDERS}
     for index, key in enumerate(ordered):
@@ -75,18 +77,18 @@ def _provider_context(states, prefix=None, visible=None, sequence=None, *, compa
     return {"type": "context", "elements": elements}
 
 
-def _compact_header_context(header, quiet=False):
+def _compact_header_context(header, quiet=False, display_version=None):
     """The sealed compact header as context blocks: the Jev logo image
     plus the local 💻 mark. The frozen 👤 context stays inside the text
     prefix, split into plain context blocks when it overflows."""
     from processing_route import compact_header_parts
-    prefix, ordered = compact_header_parts(header, quiet)
+    prefix, ordered = compact_header_parts(header, quiet, display_version)
     blocks = []
     if len(prefix) > CONTEXT_MAX:
         blocks.extend(contexts(prefix[:-CONTEXT_MAX]))
         prefix = prefix[-CONTEXT_MAX:]
     context = _provider_context(header["provider_states"], prefix,
-                                visible=ordered, compact=True)
+                                visible=ordered, compact=True, display_version=display_version)
     if context["elements"]:
         blocks.append(context)
     return blocks
@@ -262,10 +264,10 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
         if (card_kind == "thread" and version in (2, 3, 4) and item.get("provider_scope") == "header"
                 and kind == "text"):
             display = parts.get('processing_display_version')
-            if display == 3 or (version == 4 and display in (1, 2)):
+            if display in (3, 4) or (version == 4 and display in (1, 2)):
                 # One compact path for every transport (processing_route).
                 from processing_route import quiet_header
-                blocks.extend(_compact_header_context(item, quiet_header(parts)))
+                blocks.extend(_compact_header_context(item, quiet_header(parts), display))
                 continue
             states = item["provider_states"]
             text = item["text"]

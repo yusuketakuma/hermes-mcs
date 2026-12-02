@@ -43,11 +43,11 @@ def _progress(percent=73, stage="sources", held=False):
     (_header("processing", progress=_progress(5, "local")), "09-24〜 · 2投稿 · ◐ 未完了"),
     (_header("preparing"), "09-24〜 · 2投稿 · ◐ 未完了"),
     # a problem keeps the whole compact header
-    (_header("attention"), "09-24〜 · 2投稿 · ! 要確認 · Jev ✓  💻 ✓"),
+    (_header("attention"), "09-24〜 · 2投稿 · ⚠ 要確認 · Jev ✓  💻 ✓"),
     (_header("unknown"), "09-24〜 · 2投稿 · ? 状況未取得 · Jev ✓  💻 ✓"),
-    (_header("complete", {**DONE, "jev": "attention"}), "09-24〜 · 2投稿 · ✓ 完了 · Jev !  💻 ✓"),
+    (_header("complete", {**DONE, "jev": "attention"}), "09-24〜 · 2投稿 · ✓ 完了 · Jev ⚠  💻 ✓"),
     (_header("complete", progress=_progress(45, held=True)),
-     "09-24〜 · 2投稿 · ✓ 完了 · 👤 45% 保留 · Jev ✓  💻 ✓"),
+     "09-24〜 · 2投稿 · ✓ 完了 · 👤 45% ⏸ · Jev ✓  💻 ✓"),
     (_header("complete", progress=_progress(None, "unknown")),
      "09-24〜 · 2投稿 · ✓ 完了 · 👤 — · Jev ✓  💻 ✓"),
 ])
@@ -131,3 +131,10 @@ def test_urgent_notice_and_history_previews_follow_preview_privacy(privacy, expe
     assert history == {"full": "合成 花子 — 初回履歴を取得中\n保存済み 1件",
                        "initial": "合○ 花○ — 初回履歴を取得中\n保存済み 1件",
                        "minimal": "MCS: 初回履歴"}[privacy]
+
+
+def test_context_wait_reason_keeps_quiet_header_visible():
+    progress = _progress(45)
+    progress['reason'] = 'cloud'
+    header = _header('complete', progress=progress)
+    assert '👤 45% ⏳' in processing_route.compact_header(header, quiet=True)

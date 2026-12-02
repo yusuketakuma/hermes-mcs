@@ -57,10 +57,10 @@ def test_native_jev_header_thumbnail_keeps_identical_body_plain():
               "visible_providers": ["jev", "local"],
               "context_progress": {"proof_version": 1, "percent": 45, "stage": "sources",
                                    "held": True, "source_sig": "a" * 64, "observed_at": 1.0},
-              "text": "解析中 · 👤 45% 保留 · " + processing_route.provider_text(states, ["jev", "local"])}
+              "text": "解析中 · 👤 45% ⏸ · " + processing_route.provider_text(states, ["jev", "local"])}
     plain = processing_route.compact_header(header)
     spec = {"kind": "thread", "parts": {"provider_states_version": 4,
-            "processing_display_version": 3, "containers": [header, {"type": "text", "text": plain}],
+            "processing_display_version": 4, "containers": [header, {"type": "text", "text": plain}],
             "action_rows": [], "footer": []}}
     before = copy.deepcopy(spec)
     view = cards.build_view(spec)
