@@ -206,6 +206,31 @@ def test_policy_revision_clears_prior_consent_generation_outbox(world):
     assert set(report['sections']) == {'hardware'}
     assert store.read('telemetry-outbox.json')['entries'] == []
 
+
+def test_disabled_policy_clears_unsent_outbox(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    assert len(store.read('telemetry-outbox.json')['entries']) == 1
+    policy = store.read('telemetry-policy.json')
+    policy['enabled'] = False
+    store.write('telemetry-policy.json', policy)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_DISABLED'
+    assert store.read('telemetry-outbox.json')['entries'] == []
+
+
+def test_registration_change_clears_prior_device_outbox(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    assert len(store.read('telemetry-outbox.json')['entries']) == 1
+    state = store.read('state.json')
+    state['device_id'] = '77777777-7777-4777-8777-777777777777'
+    store.write('state.json', state)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_WAITING'
+    assert store.read('telemetry-outbox.json')['entries'] == []
+    assert peer.calls and len(peer.calls) == 1
+
 def test_protocol_error_on_mismatched_response(world):
     store, peer, clock, collected, sender = world
     peer.reply = lambda reply: {**reply, 'report_id': '55555555-5555-4555-8555-555555555555'}

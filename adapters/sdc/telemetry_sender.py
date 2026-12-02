@@ -141,6 +141,7 @@ class TelemetrySender:
             return 'SDC_TELEMETRY_DISABLED'
         validate_policy(policy)
         if not policy['enabled']:
+            telemetry_outbox.clear(self.store)
             return 'SDC_TELEMETRY_DISABLED'
         state = self.store.read('state.json', {})
         now = self.clock()
@@ -153,11 +154,12 @@ class TelemetrySender:
             telemetry_outbox.clear(self.store)
         if status.get('stopped'):
             return status['last_result'] if status.get('last_result') in RESULTS else 'SDC_TELEMETRY_UNAVAILABLE'
-        if status.get('next_due', 0) > now and status.get('next_scan_due', 0) > now:
-            return 'SDC_TELEMETRY_BACKOFF'
         target_hash = endpoint_hash(self.store.read('endpoint.json'))
         if policy['device_id'] != state.get('device_id') or policy['endpoint_hash'] != target_hash:
+            telemetry_outbox.clear(self.store)
             return 'SDC_TELEMETRY_WAITING'
+        if status.get('next_due', 0) > now and status.get('next_scan_due', 0) > now:
+            return 'SDC_TELEMETRY_BACKOFF'
         allowed = set(policy['sections'])
         try:
             outbox = telemetry_outbox.prune(self.store, now_ms=int(now * 1000), allowed_sections=allowed)
