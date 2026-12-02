@@ -750,7 +750,6 @@ def test_source_digest_change_reuses_legacy_checkpoint_and_only_repairs_missing_
         monkeypatch.setattr(extract_llm, "_LOADED_SOURCE_DIGESTS", {
             **extract_llm._LOADED_SOURCE_DIGESTS, "clinical_values": "0" * 64})
         monkeypatch.setattr(extract_llm_context, '_LOADED_SOURCE_DIGESTS', extract_llm._LOADED_SOURCE_DIGESTS)
-        monkeypatch.setattr(extract_llm_qc, '_LOADED_SOURCE_DIGESTS', extract_llm._LOADED_SOURCE_DIGESTS)
         monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', extract_llm._LOADED_SOURCE_DIGESTS)
         assert extract_llm._chunk_context(source, None, checkpoint=True) == before_binding
         assert extract_llm._saved_chunk_state(db.db, source)[1] == {0: {}}
