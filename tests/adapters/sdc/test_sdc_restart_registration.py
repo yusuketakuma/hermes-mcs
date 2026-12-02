@@ -60,7 +60,7 @@ def test_central_copies_and_existing_shared_contracts_keep_their_frozen_bytes():
     original = {path: digest for path, digest in sources['files'].items() if path not in release_files and path not in registration_files}
     # Pin the original 21 entries as well as the six byte-identical central release contracts.
     assert len(original) == 21
-    assert hashlib.sha256(raw(original)).hexdigest() == '6eb720b28dec396b4e823e56687293b1898b76f9c51c0d529cd94c753b637d4e'
+    assert hashlib.sha256(raw(original)).hexdigest() == '4eee09a521a8716b8a2b1d2d381e53da95e3b8d3864987dce25d75ae2e1796dd'
     assert frozen.keys() <= sources['files'].keys()
     for path, expected in sources['files'].items():
         assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == expected

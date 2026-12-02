@@ -23,6 +23,10 @@ _SECTION_TEXT = {
     'operations': '稼働秒数・起動ID・固定サービス名と状態',
     'logs': '実行ログのイベント名・時刻・重大度（本文は送りません）',
     'mcs': 'ヘルス状態・実行状態・状態理由・バックアップ状態',
+    'errors': 'error/criticalイベント名と回数',
+    'performance': 'ディスク空き・ledger・snapshotの固定容量カウンタ',
+    'jobs': 'job queueの件数と最古滞留秒数（job ID・payloadは送りません）',
+    'release': '実行モード・配備commit・Python/macOS版',
 }
 
 
