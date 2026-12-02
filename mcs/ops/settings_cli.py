@@ -339,8 +339,21 @@ def sync_hermes_card_scope(cfg):
         prefix + "channel_id": scope.get("channel_id"),
     }
     users_key = "slack_allowed_user_ids" if transport == "slack" else "allowed_user_ids"
-    values[users_key] = json.dumps(scope.get("allowed_user_ids", []), ensure_ascii=False)
-    values["project_ids"] = json.dumps(scope.get("project_ids", []), ensure_ascii=False)
+    # Legacy Hermes settings can be the only copy of the operator lists.
+    # Never replace those with an empty/absent config value; write them only
+    # when the MCS config explicitly carries the new intended list.
+    if isinstance(scope.get("allowed_user_ids"), list):
+        values[users_key] = json.dumps(scope["allowed_user_ids"], ensure_ascii=False)
+    if isinstance(scope.get("project_ids"), list):
+        values["project_ids"] = json.dumps(scope["project_ids"], ensure_ascii=False)
+    if type(scope.get("project_ids_auto")) is bool:
+        values["project_ids_auto"] = json.dumps(scope["project_ids_auto"])
+    if transport == "discord":
+        chats = scope.get("allowed_chat_ids")
+        if not isinstance(chats, list) and isinstance(scope.get("channel_id"), str):
+            chats = [scope["channel_id"]]
+        if isinstance(chats, list):
+            values["allowed_chat_ids"] = json.dumps(chats, ensure_ascii=False)
     ok = True
     for key, value in values.items():
         if value is None:
@@ -388,15 +401,19 @@ def apply_settings(args):
         return 0
     if not _human_ok(args):
         return 2
-    if changes.get("runtime_mode") is not None:
+    if "runtime_mode" in changes:
         print("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
               "先に導入環境を切り替えてから設定してください。")
         return 2
     notify_after = changes.get("notify") if isinstance(changes.get("notify"), dict) else cfg.get("notify", {})
     interactive_after = changes.get("notify.interactive", notify_after.get("interactive"))
     if interactive_after == "lineworks" and cfg.get("runtime_mode", "hermes") != "standalone":
-        plist = Path.home() / "Library/LaunchAgents/ai.mcs.lineworks.plist"
-        if not plist.is_file():
+        home = Path.home()
+        service_files = (
+            home / "Library/LaunchAgents/ai.mcs.lineworks.plist",
+            home / ".config/systemd/user/hermes-mcs-lineworks.service",
+        )
+        if not any(path.is_file() for path in service_files):
             print("LINE WORKSアダプターの常駐設定がないため切替を保存していません。"
                   "lineworks_adapter service で常駐設定を登録してから再実行してください。")
             return 1

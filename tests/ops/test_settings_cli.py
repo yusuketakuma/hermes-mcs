@@ -160,3 +160,52 @@ def test_hermes_lineworks_requires_adapter_service(conf, monkeypatch):
     args = _args(notify_card="lineworks")
     assert settings_cli.apply_settings(args) == 1
     assert json.loads(conf.read_text())["notify"]["interactive"] == "slack"
+
+
+def test_hermes_sync_preserves_legacy_user_allowlist_when_absent(monkeypatch):
+    import service_management
+    calls = []
+    monkeypatch.setattr(service_management, "hermes_cli",
+                        lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0))
+    cfg = {"runtime_mode": "hermes", "notify": {"interactive": "slack", "slack": {
+        "profile": "synthetic", "application_id": "A1", "team_id": "T1", "channel_id": "C1"}}}
+    assert settings_cli.sync_hermes_card_scope(cfg) is True
+    keys = {call[4] for call in calls}
+    assert not any(key.endswith("slack_allowed_user_ids") for key in keys)
+    assert any(key.endswith("slack_channel_id") for key in keys)
+
+
+def test_hermes_sync_disables_project_auto_and_moves_discord_chat(monkeypatch):
+    import service_management
+    calls = []
+    monkeypatch.setattr(service_management, "hermes_cli",
+                        lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0))
+    cfg = {"runtime_mode": "hermes", "notify": {"interactive": "discord", "discord": {
+        "profile": "synthetic", "application_id": "1", "guild_id": "2", "channel_id": "3",
+        "allowed_user_ids": ["4"], "project_ids": [101], "project_ids_auto": False}}}
+    assert settings_cli.sync_hermes_card_scope(cfg) is True
+    written = {call[4].rsplit(".", 1)[-1]: call[5] for call in calls}
+    assert written["project_ids_auto"] == "false"
+    assert written["allowed_chat_ids"] == '["3"]'
+    assert written["allowed_user_ids"] == '["4"]'
+
+
+def test_runtime_mode_null_cannot_bypass_switch_guard(conf):
+    args = _args(set=["runtime_mode=null"])
+    assert settings_cli.apply_settings(args) == 2
+    assert "runtime_mode" not in json.loads(conf.read_text())
+
+
+def test_linux_lineworks_service_file_satisfies_switch_gate(conf, monkeypatch):
+    monkeypatch.setattr(settings_cli.Path, "home", lambda: conf.parent)
+    unit = conf.parent / ".config/systemd/user/hermes-mcs-lineworks.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\n")
+    seen = {}
+    def fake_apply(changes, **kwargs):
+        seen["changes"] = changes
+        return json.loads(conf.read_text()), []
+    monkeypatch.setattr(settings_cli.config_edit, "apply", fake_apply)
+    args = _args(notify_card="lineworks")
+    assert settings_cli.apply_settings(args) == 0
+    assert seen["changes"]["notify.interactive"] == "lineworks"
