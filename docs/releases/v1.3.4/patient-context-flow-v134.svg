@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="430" viewBox="0 0 800 430">
+  <rect width="800" height="430" fill="#f7fbff"/>
+  <text x="400" y="34" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="24" font-weight="700" fill="#17324d">患者コンテキストは品質確認を待たずに育つ</text>
+  <text x="400" y="60" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#526476">走査できた資料から先に表示し、確認失敗の資料だけを外して作り直します（合成の説明図）</text>
+
+  <defs>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M0,0 L9,4.5 L0,9 z" fill="#42677f"/>
+    </marker>
+    <filter id="shadow"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity="0.13"/></filter>
+  </defs>
+
+  <rect x="50" y="105" width="180" height="92" rx="12" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="140" y="132" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="17" font-weight="700" fill="#183b55">資料の走査</text>
+  <text x="140" y="155" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#526476">ローカル / クラウドLLM</text>
+  <text x="140" y="176" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#526476">引用・形式を検証</text>
+
+  <rect x="310" y="105" width="180" height="92" rx="12" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
+  <text x="400" y="132" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="17" font-weight="700" fill="#1e5e3f">患者コンテキスト</text>
+  <text x="400" y="155" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#3d6c55">走査済みの資料から先に反映</text>
+  <text x="400" y="176" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#3d6c55">既存の公開版は保つ</text>
+
+  <rect x="570" y="105" width="180" height="92" rx="12" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="660" y="132" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="17" font-weight="700" fill="#183b55">表示・通知</text>
+  <text x="660" y="155" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#526476">投稿カード / 訪問前ノート</text>
+  <text x="660" y="176" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#526476">状態は共通アイコン ✓ ◐ ⏳ ⏸ ⚠ ?</text>
+
+  <line x1="230" y1="151" x2="306" y2="151" stroke="#42677f" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="490" y1="151" x2="566" y2="151" stroke="#42677f" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <path d="M140 197 C140 245 235 245 305 245" fill="none" stroke="#8a6db8" stroke-width="3" marker-end="url(#arrow)"/>
+  <rect x="310" y="220" width="180" height="78" rx="12" fill="#f4efff" stroke="#8468b7" stroke-width="2" filter="url(#shadow)"/>
+  <text x="400" y="246" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="16" font-weight="700" fill="#5a3f8e">資料の品質確認（Jev）</text>
+  <text x="400" y="270" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#68528d">表示を止めずに並行して確認</text>
+  <path d="M490 259 C570 259 570 197 570 183" fill="none" stroke="#3c8d62" stroke-width="3" marker-end="url(#arrow)"/>
+  <text x="590" y="236" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#2f744f">合格: 表示を維持</text>
+
+  <rect x="75" y="318" width="295" height="70" rx="10" fill="#fff5f4" stroke="#c45d56" stroke-width="2"/>
+  <text x="222" y="344" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#8a3430">不合格・保留・結果不明</text>
+  <text x="222" y="367" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#8a4a45">その資料を外して作り直すまで表示しない</text>
+
+  <rect x="430" y="318" width="295" height="70" rx="10" fill="#eef7ff" stroke="#4d83aa" stroke-width="2"/>
+  <text x="577" y="344" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#275d7e">無駄な推論を削減</text>
+  <text x="577" y="367" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#4a6f88">固定プロンプトのcache / 無信号スキャンの省略</text>
+
+  <path d="M310 294 C245 318 230 318 222 318" fill="none" stroke="#c45d56" stroke-width="3" marker-end="url(#arrow)"/>
+</svg>

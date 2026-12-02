@@ -1,0 +1,22 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.3.4/patient-context-flow-v134.svg",
+      "sha256": "51b34ea08da18f788ae0419a64ad8ee317457ced6bdab2fa165a788292600733"
+    },
+    {
+      "path": "docs/releases/v1.3.4/patient-context-flow-v134.png",
+      "sha256": "86c0fcbe6a923e19dbf4217ef713fb6080d5af51cd9d41da6afb41aa48d7c231"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.3.4/patient-context-flow-v134.svg",
+  "code": [
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/notify/processing_route.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Generated at 800x430; full-size labels and 390px-equivalent legibility checked against the SVG layout before publication.",
+  "publication": "tag公開前のため releases/download/v1.3.4/ への到達・表示は未確認。公開後に確認する"
+}

@@ -1,62 +1,56 @@
 {
-  "version": "1.3.3",
+  "version": "1.3.4",
   "sections": {
+    "features": {
+      "notes": "v1.3.4の53件の変更記録を照合し、患者コンテキストが資料の品質確認を待たずに育つ変更と、品質確認で不合格・保留・結果不明の資料を外す条件をREADMEへ反映しました。患者コンテキスト進捗はカード作成または独立した理由で更新した時点の値と修正し、進捗だけでカードを更新しない条件は維持しました。アカウント初期設定の分岐、通知要約の区分順、LLM状態アイコンの統一、スタンプ結果表示はREADMEの利用者向け説明と矛盾しないことを確認しました。",
+      "sources": [
+        "CHANGELOG.md",
+        "README.md",
+        "changes/archive/1.3.4/v134-patient-context-audit-after-publication.json",
+        "changes/archive/1.3.4/v134-context-progress-icons.json",
+        "changes/archive/1.3.4/v134-llm-status-icons.json",
+        "changes/archive/1.3.4/v134-account-setup-branches.json"
+      ]
+    },
     "demos": {
-      "notes": "v1.3.3の21件の変更記録を照合し、Slack・Discord・LINE WORKSの通知カードの表示条件・source generationを変える変更がないことを確認しました。複数操作者スタンプは設定と送信権限の変更で、カードの描画は不変です。Slack画面9組を generate_slack_gallery.py --check で検証しました（rc=0・9 fictional Slack illustrations verified）。新機能は常駐ローカル画面側（依頼作成・スタンプ送信）で、説明用の合成画面ギャラリーは対象外のため再生成は不要と判断しました。",
+      "notes": "通知カードの描画条件に影響する変更として、LLM状態印の統一と患者コンテキスト進捗の更新条件を確認しました。既存のSlack画面9組は generate_slack_gallery.py --check で検証済みで、今回の変更は状態アイコンの意味を統一するもので画面構成や操作導線は変えません。患者コンテキストの流れを示す1.3.4の合成説明図を docs/releases/v1.3.4 に追加し、CHANGELOGから参照します。",
       "sources": [
         "docs/screenshots/slack-gallery/README.md",
         "scripts/development/generate_slack_gallery.py",
-        "changes/archive/1.3.3/v133-stamp-operators.json",
-        "changes/archive/1.3.3/v133-local-screen-stamps.json",
-        "changes/archive/1.3.3/v133-local-request-ops.json"
-      ]
-    },
-    "docs": {
-      "notes": "LOCAL_CHAT.md の外部チャット対応範囲表が「送信・既読化・スタンプ・承認操作 対象外」のまま残り、v1.3.3で追加した職員セッションのスタンプ送信・依頼作成と矛盾していたため、人操作に限る対応として書き換えました。README の薬局のMacの行にも常駐モードのスタンプ・依頼操作を追記しました。リモート接続の手順（Unix socket・serve 経路・職員登録リンク）はPR内で LOCAL_CHAT.md に反映済みであることを確認しました。 さらに公開前レビューで、手動起動の節に残っていた旧式の自己登録手順と単一ユーザー前提の記述を登録リンク方式とserve境界の現行仕様へ書き換え、READMEの送信経路表の単独操作者の条件を複数操作者へ修正しました。",
-      "sources": [
-        "docs/guides/LOCAL_CHAT.md",
-        "README.md",
-        "docs/guides/UPGRADE_AGENT.md",
-        "docs/guides/INSTALLATION.md",
-        "CHANGELOG.md"
-      ]
-    },
-    "features": {
-      "notes": "v1.3.3の21件の変更記録を照合しました。新機能は、OCR前に消えた添付原本の1日1件までの復元、ローカル画面からのMCS依頼作成・更新、常駐画面からのスタンプ送信、複数操作者のスタンプ設定です。セキュリティ境界の変更（MCSアカウント束縛・serve経路限定・職員セッション認証・OCR依存ハッシュ固定）とcloud課金保護の修正は README の安全の節と矛盾しません。「スタンプ操作の権限」の箇条は1人の操作者と書かれたままで複数操作者と矛盾したため、複数可と画面からの送信条件を反映して更新しました。取得範囲・通知条件・既読化の条件に変更はありません。",
-      "sources": [
-        "changes/archive/1.3.3/v133-stamp-operators.json",
-        "changes/archive/1.3.3/v133-local-screen-stamps.json",
-        "changes/archive/1.3.3/v133-local-request-ops.json",
-        "changes/archive/1.3.3/v133-attachment-refetch.json",
-        "changes/archive/1.3.3/v133-mcs-account-binding.json",
-        "changes/archive/1.3.3/v133-remote-access-serve-boundary.json",
-        "changes/archive/1.3.3/v133-resident-staff-sessions.json",
-        "README.md",
+        "docs/releases/v1.3.4/patient-context-flow-v134.svg",
         "CHANGELOG.md"
       ]
     },
     "quickstart": {
-      "notes": "導入処理の3段化・AIサーバー起動判定の統一・疎通確認のrange GET化は INSTALLATION.md と UPGRADE_AGENT.md の手順を変えず、事前確認の失敗時の案内は導入ガイドとコマンドを一致させました。OCR依存のハッシュ固定は requirements の pin を強める方向で、READMEの導入手順と矛盾しません。v1.2.x からの直接更新の検証強化と設定移行のrollback修正は UPGRADE_AGENT.md の移行元検証の記載どおりです。職員登録リンク（remote-enroll）の手順は LOCAL_CHAT.md に追加済みです。",
+      "notes": "導入・更新手順の主な変更は、既存AIを使う導入で同梱モデルの容量確認を必須にしないこと、アカウント初期設定を用途に応じて分岐すること、更新計画の容量確認と復旧案内の修正です。INSTALLATION.mdとUPGRADE_AGENT.mdの手順と矛盾しないことを確認しました。遠隔接続では最初の管理者用リンクの発行案内が加わります。",
       "sources": [
         "docs/guides/INSTALLATION.md",
         "docs/guides/UPGRADE_AGENT.md",
         "docs/guides/LOCAL_CHAT.md",
-        "changes/archive/1.3.3/v133-install-three-phase.json",
-        "changes/archive/1.3.3/v133-install-model-readiness.json",
-        "changes/archive/1.3.3/v133-ocr-lock-hashes.json",
-        "changes/archive/1.3.3/v133-update-v12x-direct.json",
-        "README.md"
+        "changes/archive/1.3.4/v134-install-reused-ai-preflight.json",
+        "changes/archive/1.3.4/v134-account-setup-branches.json",
+        "changes/archive/1.3.4/v134-post-release-ops-fixes.json"
       ]
     },
     "safety": {
-      "notes": "cloud の再送は証明済みの失敗送信だけを上限まで数え、結果不明の送信は再送しない（二重課金防止）ことを変更記録とテストで確認しました。上限到達時は新規単位をローカル処理へ切り替えます。遠隔接続は serve 経由と証明できる接続だけを職員として扱い、セッションは14日・職員無効化で失効します。結果照会を含む閲覧はアクセスログ fail-closed のままで、空のポーリングも記録されることをテストで固定しました。README の安全の節との矛盾は「スタンプ操作の権限」だけで、更新済みです。",
+      "notes": "患者コンテキストの品質確認でJevへ送る内容から判定に使わない識別子と投稿者の氏名を除く変更、常駐画面の患者参照のアクセスログ、スタンプ送信監査のfail-closed化、実行アカウント設定矛盾時の取得停止を確認しました。クラウドは結果不明の送信を自動再送せず、証明できる失敗送信だけを上限まで再送し、上限到達後はローカル処理へ切り替える説明と一致しています。",
       "sources": [
-        "changes/archive/1.3.3/v133-cloud-receipt-recovery.json",
-        "changes/archive/1.3.3/v133-cloud-retry-cap-local.json",
-        "changes/archive/1.3.3/v133-remote-access-serve-boundary.json",
-        "changes/archive/1.3.3/v133-resident-staff-sessions.json",
-        "tests/views/test_local_chat_ops.py",
-        "README.md"
+        "README.md",
+        "changes/archive/1.3.4/v134-patient-context-jev-minimal-fields.json",
+        "changes/archive/1.3.4/v134-homecare-access-log.json",
+        "changes/archive/1.3.4/v134-stamp-audit-before-queue.json",
+        "changes/archive/1.3.4/v134-account-conflict-stop.json",
+        "changes/archive/1.3.4/v134-cloud-dead-unit-local-replacement.json"
+      ]
+    },
+    "docs": {
+      "notes": "READMEの患者コンテキスト説明3か所を新しい品質確認の順序と進捗更新条件へ修正しました。LOCAL_CHAT.mdの職員セッション・スタンプ送信・初回登録リンクの説明は現行の分岐と一致しています。CHANGELOGの利用者向け説明、更新時の注意、技術詳細、説明図のリンクを確認しました。",
+      "sources": [
+        "README.md",
+        "docs/guides/LOCAL_CHAT.md",
+        "docs/guides/USER_GUIDE.md",
+        "CHANGELOG.md",
+        "docs/releases/v1.3.4/changelog-1.3.4.md"
       ]
     }
   }
