@@ -67,12 +67,13 @@ def retry_job_row(db, project_id, job_id):
         if index is None:
             raise sqlite3.DatabaseError("retry_job_unique_index_required")
     indexed = '' if rowid_pk else f' INDEXED BY "{index}"'
-    rows = db.execute(
-        f'SELECT "{alias}" AS retry_rowid,\'{alias}\' AS retry_rowid_alias,'
-        'job_id,kind,project_id,state,attempts,created_at,updated_at,'
-        f"typeof(payload) AS payload_type FROM main.fetch_jobs{indexed} "
-        "WHERE project_id=? AND job_id=? COLLATE BINARY AND kind='semantic' LIMIT 2",
-        (project_id, job_id)).fetchall()
+    select = (f'SELECT "{alias}" AS retry_rowid,\'{alias}\' AS retry_rowid_alias,'
+              'job_id,kind,project_id,state,attempts,'
+              + ('created_at,' if 'created_at' in columns else 'NULL AS created_at,')
+              + ('updated_at,' if 'updated_at' in columns else 'NULL AS updated_at,')
+              + f"typeof(payload) AS payload_type FROM main.fetch_jobs{indexed} "
+              "WHERE project_id=? AND job_id=? COLLATE BINARY AND kind='semantic' LIMIT 2")
+    rows = db.execute(select, (project_id, job_id)).fetchall()
     if len(rows) > 1:
         return None, "invalid_payload"
     if rows and type(rows[0]["retry_rowid"]) is not int:
