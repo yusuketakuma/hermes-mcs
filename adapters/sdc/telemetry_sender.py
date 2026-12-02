@@ -88,7 +88,7 @@ class TelemetrySender:
             return 'SDC_TELEMETRY_WAITING'
         return None
 
-    def _enqueue_new_report(self, status, outbox, facts, state, policy, allowed, now):
+    def _enqueue_new_report(self, status, outbox, facts, state, policy, allowed, now, *, priority=False):
         data_dir = self.data_dir
         if data_dir is None:
             status['next_due'] = now + INTERVAL
@@ -108,7 +108,7 @@ class TelemetrySender:
         report, raw = built
         if not set(report['sections']) <= allowed or len(raw) > MAX_REPORT_BYTES:
             return None, self._save(status, 'SDC_TELEMETRY_PROTOCOL_ERROR', stopped=True)
-        telemetry_outbox.enqueue(self.store, report, enqueued_at=int(now * 1000))
+        telemetry_outbox.enqueue(self.store, report, enqueued_at=int(now * 1000), priority=priority)
         status['next_report_due'] = now + INTERVAL
         logs = collected.get('logs') if isinstance(collected, dict) else None
         entries = logs.get('entries') if isinstance(logs, dict) else []
@@ -173,7 +173,7 @@ class TelemetrySender:
                 latest = self._latest_priority_event(facts, state, allowed)
                 if latest > status.get('last_priority_event_at', 0):
                     status['last_priority_event_at'] = latest
-                    report, result = self._enqueue_new_report(status, outbox, facts, state, policy, allowed, now)
+                    report, result = self._enqueue_new_report(status, outbox, facts, state, policy, allowed, now, priority=True)
                     if result is not None:
                         return result
                     outbox = telemetry_outbox.read(self.store)

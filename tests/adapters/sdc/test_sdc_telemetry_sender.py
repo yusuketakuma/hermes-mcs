@@ -191,6 +191,27 @@ def test_backlog_still_collects_new_hourly_reports_while_retrying_oldest(world):
     outbox = store.read('telemetry-outbox.json')
     assert [entry['report']['sequence'] for entry in outbox['entries']] == [1, 2]
 
+
+def test_priority_report_is_sent_before_older_regular_backlog(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+
+    def priority_collector(facts, state, *, data_dir, clock, only=None):
+        if only == {'logs'}:
+            return {'logs': {'schema_version': 'sdc.telemetry.logs.v1', 'window_seconds': 3600,
+                             'entries': [{'at': int(globals()['NOW'] * 1000) + 301000,
+                                          'level': 'error', 'source': 'extract_loop_error'}],
+                             'dropped': 0}}
+        return sections_for(SECTIONS_ALL)
+
+    sender.collector = priority_collector
+    advance(store, clock, 301)
+    peer.error = None
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert strict_json(peer.calls[-1][1])['sequence'] == 2
+    assert strict_json(peer.calls[0][1])['sequence'] == 1
+
 def test_policy_revision_clears_prior_consent_generation_outbox(world):
     store, peer, clock, collected, sender = world
     peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)

@@ -72,7 +72,7 @@ def prune(store, *, now_ms=None, allowed_sections=None):
     return write(store, {'schema_version': SCHEMA, 'entries': entries, 'dropped': dropped})
 
 
-def enqueue(store, report, *, enqueued_at):
+def enqueue(store, report, *, enqueued_at, priority=False):
     outbox = read(store)
     if any(entry['report']['report_id'] == report['report_id'] for entry in outbox['entries']):
         return outbox
@@ -81,7 +81,8 @@ def enqueue(store, report, *, enqueued_at):
     while len(entries) >= MAX_ENTRIES:
         entries.pop(0)
         dropped += 1
-    entries.append({'report': report, 'enqueued_at': enqueued_at, 'attempts': 0})
+    entry = {'report': report, 'enqueued_at': enqueued_at, 'attempts': 0}
+    entries.insert(0 if priority else len(entries), entry)
     return write(store, {'schema_version': SCHEMA, 'entries': entries, 'dropped': dropped})
 
 
