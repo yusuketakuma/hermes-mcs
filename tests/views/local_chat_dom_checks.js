@@ -871,6 +871,40 @@ async function checkScreenRegistryAndHash() {
   sandbox.location.hash = "";
 }
 
+
+async function checkBulkLinkReview() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.mode = "patients"; hc.patientView = "register"; hc.patientSection = "links"; hc.patients = []');
+  sandbox.api = async kind => {
+    if (kind === "hc/link-candidates") return {
+      patients: [{patient_id: 7, name: "合成 花子", kana: "ゴウセイ ハナコ", candidates: [
+        {project_id: 11, patient_name: "合成 花子"}, {project_id: 12, patient_name: "合成　花子"}]}],
+      rooms: [{project_id: 11, patient_name: "合成 花子"}, {project_id: 12, patient_name: "合成　花子"}, {project_id: 13, patient_name: "合成 太郎"}]};
+    if (kind === "hc/patients") return {items: []};
+    return {items: [], next_cursor: null};
+  };
+  await run("showLinkReview()");
+  const panel = byId("panel-view");
+  assert.match(content(panel), /氏名が一致する候補だけを並べています。自動では対応付けません/);
+  assert.match(content(panel), /結ぶ 0 件・結ばない 0 件・後で 1 件/);
+  const table = panel.querySelector("table");
+  const linkButton = find(table, node => node.textContent === "結ぶ");
+  const confirm = find(panel, node => node.textContent === "選んだ行を対応付ける");
+  assert.equal(confirm.disabled, true);
+  linkButton.onclick(); table.listeners.click();
+  assert.match(content(panel), /結ぶ 1 件・結ばない 0 件・後で 0 件/);
+  assert.equal(confirm.disabled, false);
+  let posted;
+  sandbox.fetch = async (_route, options) => {
+    posted = JSON.parse(options.body);
+    return {ok: true, json: async () => ({results: [{patient: 7, project: 11, ok: true}], linked: 1})};
+  };
+  await confirm.onclick();
+  assert.equal(posted.actor, 1);
+  assert.deepEqual(posted.rows, [{patient: 7, project: 11}]);
+  assert.match(content(panel), /対応付けました/);
+}
+
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
@@ -917,5 +951,5 @@ function checkPostSummaryFrame() {
   assert.match(content(footer), /スタンプ 👍1/);
 }
 
-async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
+async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

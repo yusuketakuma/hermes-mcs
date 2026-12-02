@@ -63,10 +63,20 @@ def mcs_subject(method, route, query, body, result):
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
         return (project, [project]) if project is not None else None
+    if method == "GET" and route == "link-candidates":
+        ids = _ids(result.get("rooms"))
+        for row in result.get("patients") or ():
+            ids += _ids(row.get("candidates"))
+        ids = list(dict.fromkeys(ids))
+        return (None, ids) if ids else None
     if method == "POST" and route in ("link", "unlink"):
         project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
         if project is not None:
             return project, [project]
+    if method == "POST" and route == "link.bulk":
+        rows = (body or {}).get("rows") if isinstance(body, dict) else None
+        ids = list(dict.fromkeys(_ids(rows if isinstance(rows, list) else ())))
+        return (None, ids) if ids else None
     return None
 
 

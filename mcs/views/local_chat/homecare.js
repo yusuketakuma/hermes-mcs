@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", request: 0, view: 0, linkRequest: 0,
+const hc = {enabled: false, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -325,7 +325,8 @@ async function loadHcPatients() {
     $("patients").append(button);
   }
   const add = el("button", "＋ 患者を登録", "sidebar-more"); add.onclick = () => openNewHcPatient();
-  $("patients").append(add);
+  const bulk = el("button", "MCS との対応付けをまとめて確認", "sidebar-more"); bulk.onclick = () => setScreen("patients", {view: "register", section: "links"});
+  $("patients").append(add, bulk);
   $("patient-count").textContent = String(hc.patients.length);
   $("more-patients").hidden = true;
 }
@@ -340,7 +341,7 @@ function openNewHcPatient() {
 }
 // A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
 function showHcPatient(patientId, tab = "sheet") {
-  const current = hcScreen(); hc.patient = patientId; closeDetail(); markPatient(patientId);
+  const current = hcScreen(); hc.patient = patientId; hc.patientSection = null; closeDetail(); markPatient(patientId);
   if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) writeScreenHash();
   if (patientId == null) return newPatient(current);
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
@@ -739,6 +740,7 @@ function currentScreenHash() {
   if (hc.mode === "patients") {
     params.set("view", hc.patientView);
     if (hc.patientView === "register" && hc.patient != null) params.set("patient", String(hc.patient));
+    if (hc.patientView === "register" && hc.patientSection === "links") params.set("section", "links");
     if (hc.patientView === "mcs" && state.project != null) params.set("project", String(state.project));
   } else if (hc.mode === "visits") {
     params.set("date", hc.day || siteToday());
@@ -804,6 +806,104 @@ function renderPatientViewSwitch() {
     box.append(button);
   }
 }
+async function showLinkReview() {
+  const current = hcScreen(); hc.patient = null; markPatient(null);
+  shell.heading("MCS との対応付け", "患者台帳");
+  hcMain(el("p", "読込中…", "empty"));
+  let data;
+  try {data = await api("hc/link-candidates");} catch (error) {
+    if (!current()) return;
+    hcMain(el("p", "対応付けの候補を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
+    return;
+  }
+  if (!current()) return;
+  const selections = new Map();
+  const rowNotes = new Map();
+  const matched = new Set();
+  for (const row of data.patients) for (const candidate of row.candidates) matched.add(candidate.project_id);
+  const unmatchedRooms = data.rooms.filter(room => !matched.has(room.project_id));
+  const {table, body} = rowTable(["台帳の患者", "MCS の候補", "確認"]);
+  let candidateRows = 0;
+  for (const row of data.patients) {
+    if (!row.candidates.length) continue;
+    candidateRows += 1;
+    const state = {action: "later", project: row.candidates[0].project_id};
+    selections.set(row.patient_id, state);
+    const select = el("select");
+    select.setAttribute("aria-label", `${row.name} と対応付ける MCS の患者`);
+    for (const candidate of row.candidates) {
+      const option = el("option", `${candidate.patient_name}（MCS ID ${candidate.project_id}）`);
+      option.value = String(candidate.project_id); select.append(option);
+    }
+    select.onchange = () => {
+      rowNotes.delete(`${row.patient_id}:${state.project}`);
+      state.project = Number(select.value);
+      rowNotes.set(`${row.patient_id}:${state.project}`, note);
+    };
+    const choice = el("div", null, "hc-link-choice");
+    for (const [action, label] of [["link", "結ぶ"], ["reject", "結ばない"], ["later", "後で"]]) {
+      const pick = el("button", label, "chip chip-filter"); pick.type = "button"; pick.setAttribute("aria-pressed", String(action === state.action));
+      pick.onclick = () => {
+        state.action = action;
+        for (const other of choice.children) other.setAttribute("aria-pressed", String(other === pick));
+      };
+      choice.append(pick);
+    }
+    const note = el("p", null, "state-note hc-link-result");
+    note.hidden = true;
+    rowNotes.set(`${row.patient_id}:${state.project}`, note);
+    const patientCell = el("span"); patientCell.append(el("b", row.name));
+    if (row.kana) patientCell.append(el("small", row.kana));
+    // The table helper only accepts strings; build this row directly to keep the select and buttons interactive.
+    const tr = el("tr"), nameTd = el("td", null, "hc-key"), candidateTd = el("td"), choiceTd = el("td");
+    nameTd.append(patientCell); candidateTd.append(select); choiceTd.append(choice, note);
+    tr.append(nameTd, candidateTd, choiceTd); body.append(tr);
+  }
+  if (!candidateRows) body.append(emptyRow("氏名が一致する対応付けしていない候補はありません。", 3));
+  const reason = el("input"); reason.placeholder = "確認の理由（例: 導入時の名簿確認）"; reason.maxLength = 200;
+  reason.setAttribute("aria-label", "対応付けの理由");
+  const summary = el("p", null, "hc-quiet"), message = el("p", null, "state-note");
+  const confirm = el("button", "選んだ行を対応付ける", "button button-primary"); confirm.type = "button";
+  const redrawSummary = () => {
+    const count = [...selections.values()].filter(row => row.action === "link").length;
+    const rejected = [...selections.values()].filter(row => row.action === "reject").length;
+    summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${selections.size - count - rejected} 件。結ばないはこの画面を離れると覚えていません。`;
+    confirm.disabled = !count || hc.actor == null;
+  };
+  table.addEventListener("click", redrawSummary);
+  redrawSummary();
+  confirm.onclick = async () => {
+    const rows = [...selections.entries()].filter(([, row]) => row.action === "link")
+      .map(([patient, row]) => ({patient, project: row.project}));
+    confirm.disabled = true; message.textContent = "";
+    try {
+      const result = await hcPost("link.bulk", {rows, reason: reason.value});
+      const failed = result.results.filter(row => !row.ok);
+      for (const row of result.results) {
+        const note = rowNotes.get(`${row.patient}:${row.project}`);
+        if (note) {note.hidden = false; note.textContent = row.ok ? "対応付けました。" : `対応付けできませんでした: ${HC_ERRORS[row.error] || "読み直して確認してください。"}`;}
+      }
+      for (const control of table.querySelectorAll("button,select")) control.disabled = true;
+      reason.disabled = true;
+      message.textContent = failed.length
+        ? `${result.linked} 件を対応付けました。${failed.length} 件は失敗しました。成功した行はそのまま残ります。`
+        : `${result.linked} 件を対応付けました。`;
+      try {await loadHcPatients();} catch {message.textContent += " 患者一覧は読み直せませんでした。";}
+    } catch (error) {
+      message.textContent = error.message; confirm.disabled = false;
+    }
+  };
+  const form = el("div", null, "hc-link-confirm");
+  form.append(reason, confirm);
+  const pieces = [
+    el("p", "氏名が一致する候補だけを並べています。自動では対応付けません。施設のグループはここに出ません。", "hc-quiet"),
+    table, form, summary, message];
+  if (unmatchedRooms.length) {
+    const names = unmatchedRooms.slice(0, 20).map(room => `${room.patient_name || "名前未取得"}（MCS ID ${room.project_id}）`).join("、");
+    pieces.push(el("p", `候補が見つからない MCS の患者: ${names}${unmatchedRooms.length > 20 ? ` ほか ${unmatchedRooms.length - 20} 件` : ""}`, "hc-quiet"));
+  }
+  hcMain(card("MCS との対応付け候補", pieces, {wide: true}));
+}
 function showPatientsScreen(options = {}) {
   if (hc.patientView === "mcs") {
     shell.heading("患者を選んでください");
@@ -814,12 +914,14 @@ function showPatientsScreen(options = {}) {
     return;
   }
   if (options.newPatient) return showHcPatient(null);
+  if (options.section === "links") return showLinkReview();
   const wanted = options.patient ?? hc.patient;
   if (wanted != null) return showHcPatient(wanted);
   shell.heading("患者台帳", "一覧から患者を選ぶか、登録してください");
   const add = el("button", "＋ 患者を登録", "button button-primary"); add.type = "button"; add.onclick = () => showHcPatient(null);
+  const bulk = el("button", "MCS との対応付けをまとめて確認", "button"); bulk.type = "button"; bulk.onclick = () => setScreen("patients", {view: "register", section: "links"});
   const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
-  const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open, add);
+  const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open, add, bulk);
   hcMain(hint);
 }
 function setScreen(key, options = {}) {
@@ -829,6 +931,7 @@ function setScreen(key, options = {}) {
   hc.mode = key;
   if (key === "patients") {
     hc.patientView = options.view === "register" ? "register" : options.view === "mcs" ? "mcs" : hc.patientView;
+    hc.patientSection = options.section === "links" && hc.patientView === "register" ? "links" : null;
     if (hc.patientView === "register" && options.patient != null) hc.patient = options.patient;
   }
   if (key.includes(".") && options.id != null) hc.patient = options.id;
