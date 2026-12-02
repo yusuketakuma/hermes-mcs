@@ -1177,3 +1177,27 @@ def test_cloud_budget_saves_times_in_a_form_python39_helpers_can_read(monkeypatc
     assert cloud_budget_cli.budget_command(SimpleNamespace(until=given)) == 0
     assert saved == [{"cloud_llm.until": stored}]
     assert mcs_util.until_epoch(stored) == mcs_util.until_epoch(given)
+
+
+def test_outstanding_lists_only_verified_next_actions(world, monkeypatch, capsys):
+    import cloud_observation
+    monkeypatch.setattr(cloud_observation, "observe", lambda db, full=False: {
+        "state": "complete", "missing_results": 2, "unsettled_results": 1,
+        "carried_unresolved_requests": 3})
+    args = SimpleNamespace(cloud_action="outstanding", full=False)
+    assert cli.command(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert [row["action"] for row in result["next_actions"]] == [
+        "local_rebuild_plan", "recheck_outstanding", "review_context_reset_carryover"]
+    assert "local-rebuild-plan" in result["next_actions"][0]["command"]
+
+
+def test_outstanding_omits_actions_for_unknown_counts(world, monkeypatch, capsys):
+    import cloud_observation
+    monkeypatch.setattr(cloud_observation, "observe", lambda db, full=False: {
+        "state": "unknown", "missing_results": None, "unsettled_results": None,
+        "carried_unresolved_requests": 0})
+    args = SimpleNamespace(cloud_action="outstanding", full=False)
+    assert cli.command(args) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert "next_actions" not in result

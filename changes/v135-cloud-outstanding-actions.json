@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "未精算のクラウド利用で次の確認コマンドを表示",
+  "summary": "cloud-llm outstanding で未精算の状態を確認できた場合、次に使う local-rebuild-plan や再確認コマンドを next_actions として表示します。",
+  "upgrade": "追加操作は不要です。表示だけで、送信・削除・精算は実行されません。",
+  "details": [
+    "支払い済みで回答が保存されていない送信がある場合だけ、ローカル再作成の確認コマンドを示します。",
+    "件数を検証できなかった場合は案内を出さず、未確定を0件として扱いません。"
+  ],
+  "refs": [
+    "mcs/ops/cloud_cli.py",
+    "docs/guides/ANTHROPIC.md",
+    "tests/ops/test_cloud_cli.py"
+  ]
+}

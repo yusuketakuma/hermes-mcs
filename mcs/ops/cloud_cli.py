@@ -830,6 +830,27 @@ def _incomplete_report(settings, *, key, error, interrupted, completed, accounti
     return report
 
 
+
+def _outstanding_next_actions(result):
+    """Operator-safe next steps for verified unresolved cloud accounting."""
+    actions = []
+    missing = result.get("missing_results")
+    unsettled = result.get("unsettled_results")
+    if type(missing) is int and missing:
+        actions.append({"action": "local_rebuild_plan",
+                        "command": "mcs cloud-llm local-rebuild-plan --out /tmp/mcs-local-rebuild-plan.json",
+                        "reason": "支払い済みで回答が保存されていない送信があります"})
+    if type(unsettled) is int and unsettled:
+        actions.append({"action": "recheck_outstanding",
+                        "command": "mcs cloud-llm outstanding",
+                        "reason": "回答はありますが精算検証が残っています"})
+    if result.get("carried_unresolved_requests"):
+        actions.append({"action": "review_context_reset_carryover",
+                        "command": "mcs cloud-llm outstanding --full",
+                        "reason": "患者コンテキスト消去時に引き継いだ未精算件数があります"})
+    return actions
+
+
 def apply_control_tx(db, req, now):
     """Write global control/circuit and its receipt in the caller's existing transaction."""
     try:
@@ -1019,6 +1040,9 @@ def command(args):
                     result = cloud_observation.observe(db, full=full)
             except (OSError, ValueError, sqlite3.Error):
                 result = cloud_observation.unknown("observation_unavailable")
+            actions = _outstanding_next_actions(result)
+            if actions:
+                result = {**result, "next_actions": actions}
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["state"] == "complete" else 1
         report = observe(cfg, days=getattr(args, "days", 14), since=getattr(args, "since", None), project=getattr(args, "project", None),
