@@ -9,6 +9,7 @@ from mcs_queries import JST
 from mcs_util import fold_map, search_fold
 from stamp_format import stamp_counts
 import notify_render
+from followup_queue import assignee_matches, norm_name
 from notify_render import render_source_generation, source_fingerprint
 from notify_card_footer import actor_label, card_reaction_lines, card_reactions, today_jst
 from notify_card_identity import posted_time_label, inline_text, patient_label, project_display_name, room_url
@@ -21,17 +22,6 @@ LIST_FETCH = 60            # items handed to the plugin; the rest -> more
 SEARCH_HITS = 10
 
 
-def _norm_name(text) -> str:
-    return "".join(str(text or "").split())
-
-
-def assignee_matches(assignee, name) -> bool:
-    """The clicker's display name against a stored assignee — the same
-    rule the 📝 modal uses to preselect the clicker: the name itself or
-    ``name（station）`` from the staff roster, whitespace-insensitive."""
-    who = _norm_name(name)
-    stored = _norm_name(assignee)
-    return bool(who) and (stored == who or stored.split("（", 1)[0] == who)
 
 
 def _limit(items) -> tuple:
@@ -69,7 +59,7 @@ def my_tasks_view(db, name, now=None, projects=None) -> dict:
     out = {"title": f"自分のタスク（担当: {inline_text(name, 40) or '不明'}）",
            "head": [], "items": [], "more": 0, "notes": notes,
            "empty": "該当するタスクはありません。"}
-    if not _norm_name(name):
+    if not norm_name(name):
         out["empty"] = "表示名を取得できないため、担当タスクを特定できません。"
         return out
     rows = [r for r in _in_scope(db.execute(
