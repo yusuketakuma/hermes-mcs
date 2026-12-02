@@ -91,6 +91,7 @@ def main(argv=None):
                 query = (
                     "SELECT job_id,project_id,payload,created_at FROM main.fetch_jobs WHERE kind='semantic' "
                     "AND state='pending' AND attempts=0 AND created_at=updated_at AND created_at<=? "
+                    "AND json_valid(main.fetch_jobs.payload) "
                     f"AND NOT EXISTS (SELECT 1 FROM json_each(main.fetch_jobs.payload,'$.targets') target "
                     f"JOIN main.artifacts artifact ON artifact.project_id=main.fetch_jobs.project_id "
                     f"AND artifact.message_id=target.value WHERE artifact.kind IN ({marks})) "

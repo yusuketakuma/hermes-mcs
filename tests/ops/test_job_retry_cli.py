@@ -330,7 +330,7 @@ def test_cli_retirable_skips_malformed_payload_json(world, capsys):
     ledger, job, payload, cfg = prepare_retirable(world)
     ledger.db.execute("INSERT INTO messages(message_id,project_id,body_text,body_state) VALUES(43,1,'synthetic-private','full')")
     ledger.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
-                      "VALUES('semantic',1,43,'{invalid','pending',0,1,1)")
+                      "VALUES('semantic',1,43,'{invalid','pending',0,0,0)")
     ledger.db.commit()
     assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
     out = json.loads(capsys.readouterr().out)
