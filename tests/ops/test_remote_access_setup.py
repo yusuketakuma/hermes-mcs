@@ -452,7 +452,7 @@ def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, c
     assert tailnet.saved[0] == {"remote_access.tailnet_host": HOST, "remote_access.port": None}
     assert tailnet.services == 1
     out = capsys.readouterr().out
-    assert "sudo tailscale serve --bg unix:/private/local-chat.sock" in out
+    assert "sudo /stub/tailscale serve --bg unix:/private/local-chat.sock" in out
     assert "http://127.0.0.1" not in out
 
 
@@ -465,6 +465,17 @@ def test_a_refused_publication_is_never_retried_as_root(monkeypatch):
     assert remote._serve("/opt/homebrew/bin/tailscale", "unix:/private/local-chat.sock", off=True) is False
     assert calls == [("/opt/homebrew/bin/tailscale", "serve", "--bg", "unix:/private/local-chat.sock"),
                      ("/opt/homebrew/bin/tailscale", "serve", "--bg", "unix:/private/local-chat.sock", "off")]
+
+
+def test_the_manual_command_names_the_found_cli_and_keeps_each_word_whole():
+    # The app-only install has no `tailscale` on PATH, and a workspace path may hold a blank.
+    app, target = remote.APP_CLI, remote.serve_target("/Users/x/My MCS/data/local-chat.sock")
+    assert remote.manual_serve_command(app, target) == (
+        "sudo /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg "
+        "'unix:/Users/x/My MCS/data/local-chat.sock'")
+    assert remote.manual_serve_command(app, "unix:/private/local-chat.sock", off=True).endswith(
+        " serve --bg unix:/private/local-chat.sock off")
+    assert remote.manual_serve_command(None, "unix:/private/local-chat.sock").startswith("sudo tailscale serve ")
 
 
 def test_off_fails_closed_when_the_handler_survives_a_successful_cli_off(tailnet, monkeypatch):
