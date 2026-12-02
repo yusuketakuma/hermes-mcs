@@ -225,7 +225,7 @@ function selectPatient(patient) {
 }
 function fetchChips(patient) {
   // Only an incomplete fetch is called out; a complete fetch with the history end on record shows nothing.
-  const labels = {pending: "未取得", incomplete: "一部未取得", partial: "一部取得", failed: "取得失敗", forbidden: "閲覧権限なし"};
+  const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
   const imports = {capturing: ["初回取込中", "info"], held: ["初回取込 保留", "warn"], unknown: ["初回取込 状態不明", "warn"]};
   const chips = [];
   if (patient.fetch_state !== "complete") {
@@ -267,7 +267,7 @@ function countChips({open_signals: signals = {}, replies = {}}) {
   else if (signals.state === "partial" && signals.count != null) {
     // Partial is never 0件: either still being judged, or partly unreadable.
     const unreadable = signals.reason === "unreadable";
-    signal = countChip(signals.count ? `未解消シグナル ${signals.count}以上（${unreadable ? "一部読み取れません" : "判定中"}）` : unreadable ? "未解消シグナル 一部読み取れません" : "未解消シグナル 判定中", signals.count ? "warn" : "muted", "signals");
+    signal = countChip(signals.count ? `未解消シグナル ${signals.count}以上（${unreadable ? "一部読み取れません" : acquisitionLabel("pending")}）` : unreadable ? "未解消シグナル 一部読み取れません" : `未解消シグナル ${acquisitionLabel("pending")}`, signals.count ? "warn" : "muted", "signals");
     signal.title = `${unreadable ? "一部のシグナルの状態を読み取れません" : "判定が終わっていない投稿があります"}。判定済みの範囲で ${signals.count} 件`;
   } else signal = countChip("未解消シグナル 取得できません", "muted", "signals");
   let reply;
@@ -327,11 +327,11 @@ async function loadPatientContext(project) {
     if (request === state.contextRequest && project === state.project) panel.replaceChildren(el("h2", "患者コンテキスト"), el("p", "背景情報を取得できませんでした。「更新」で読み直してください。", "context-empty"));
   }
 }
-const karteStates = {not_fetched: "未取得", unknown: "未確認", failed: "取得失敗", empty: "空（MCS に記載がありません）", present: "あり"};
+const karteStates = () => ({not_fetched: acquisitionLabel("not_fetched"), unknown: "未確認", failed: acquisitionLabel("fetch_failed"), empty: "空（MCS に記載がありません）", present: "あり"});
 function karteCard(karte) {
   // MCS 患者連携サマリー: the whole comment when present, otherwise exactly which of 未取得 / 取得失敗 / 空 it is.
   if (!karte) return card("連携サマリー（MCS）", [el("p", "連携サマリーの状態を取得できませんでした。", "state-note")]);
-  const box = card("連携サマリー（MCS）", [], {actions: [chip(karteStates[karte.state] || "状態不明", ["present", "empty"].includes(karte.state) ? "muted" : "warn")]});
+  const box = card("連携サマリー（MCS）", [], {actions: [chip(karteStates()[karte.state] || "状態不明", ["present", "empty"].includes(karte.state) ? "muted" : "warn")]});
   const absent = {not_fetched: "MCS の連携サマリーはまだ取得していません。", failed: "MCS の連携サマリーを取得できませんでした。", empty: "MCS の連携サマリーは空でした。",
     unknown: "保存済みの連携サマリーを確認できないため、表示できる内容はありません。"};
   if (karte.comment) box.append(el("p", karte.comment, "karte-comment"));
@@ -420,12 +420,12 @@ function flagChips(flags) {
   return [["mention_self", "@自分宛て", "info"], ["pinned", "ピン留め", "muted"], ["bookmarked", "ブックマーク", "muted"]]
     .filter(([key]) => flags[key]?.value === true).map(([, text, tone]) => chip(text, tone));
 }
-const flagStates = {not_fetched: "未取得", failed: "取得失敗", invalid: "読み取れません", self_unknown: "自分のアカウントを特定できません"};
+const flagStates = () => ({not_fetched: acquisitionLabel("not_fetched"), failed: acquisitionLabel("fetch_failed"), invalid: "読み取れません", self_unknown: "自分のアカウントを特定できません"});
 function flagLines(flags) {
   // 記録の状態: each of @自分宛て / ピン留め / ブックマーク, including the ones not fetched.
   return [["mention_self", "@自分宛て"], ["pinned", "ピン留め"], ["bookmarked", "ブックマーク"]].map(([key, label]) => {
     const flag = flags[key] || {};
-    const text = flag.state === "observed" && typeof flag.value === "boolean" ? (flag.value ? "あり" : "なし") : flagStates[flag.state] || "状態不明";
+    const text = flag.state === "observed" && typeof flag.value === "boolean" ? (flag.value ? "あり" : "なし") : flagStates()[flag.state] || "状態不明";
     return el("p", `${label}: ${text}`, flag.state === "observed" ? null : "state-note");
   });
 }
@@ -437,7 +437,7 @@ function observedChanges(row) {
   for (const item of chips) item.title = "MCS の投稿者が変更・削除した時刻ではなく、取得側がそれを見つけた時刻です。以前の本文は保存していません。";
   return chips;
 }
-const actorStates = {stale: "古い情報", failed: "取得失敗", not_fetched: "未取得"};
+const actorStates = () => ({stale: "古い情報", failed: acquisitionLabel("fetch_failed"), not_fetched: acquisitionLabel("not_fetched")});
 function stampDetail(stamps) {
   // Who pressed which stamp, and whether that list is complete, current, failed or not fetched.
   const lines = [];
@@ -446,7 +446,7 @@ function stampDetail(stamps) {
     if (actors.state === "complete" || actors.state === "stale") {
       const names = actors.items.map(actor => `${actor.emoji} ${actor.name || "氏名不明"}${actor.profession ? `（${actor.profession}）` : ""}${actor.self ? "（自分）" : ""}`);
       lines.push(el("p", `押した人${actors.state === "stale" ? "（古い情報）" : ""}: ${names.join(" / ") || "氏名の記録なし"}${actors.observed_at != null ? ` · ${postTime(actors.observed_at)} 時点` : ""}`, "post-note"));
-    } else lines.push(el("p", `押した人: ${actorStates[actors.state] || "状態不明"}`, "post-note state-note"));
+    } else lines.push(el("p", `押した人: ${actorStates()[actors.state] || "状態不明"}`, "post-note state-note"));
   }
   if (stamps.state === "invalid") lines.push(el("p", "スタンプの記録を読み取れませんでした。", "post-note state-note"));
   return lines;
@@ -590,7 +590,7 @@ async function showMessageInfo(row, request, withContext = true) {
     $("message-info").replaceChildren(files, ...replyMeds, ...(withContext ? [contextSection(source.message)] : []));
   } catch (error) {if (request === state.detailRequest) fail(error);}
 }
-const fileStates = {downloaded: "取得済み", pending: "未取得", failed: "取得失敗", pruned: "原本保持期間終了"};
+const fileStates = () => ({downloaded: "取得済み", pending: acquisitionLabel("not_fetched"), failed: acquisitionLabel("fetch_failed"), pruned: "原本保持期間終了"});
 const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れる文字がありませんでした）", unprocessed: "未作成", failed: "作成に失敗", unsupported: "対応していない形式のため作成していません", unavailable: "原本を取得できていないため作成できません", rejected_by_policy: "表の読み取りが不確かなため除外しました", original_pruned: "原本の保持期間が過ぎたため作成できません"};
 const fileErrors = {download_failed: "ダウンロードに失敗", download_too_large: "サイズの上限を超えています", download_empty: "空のファイルでした", disk_full: "保存領域が不足しています", url_not_allowed: "許可されていない取得先です", deadline_exceeded: "時間内に終わりませんでした", network_error: "通信エラー", http_error: "MCS サーバーのエラー", session_expired: "ログインの期限切れ", no_token: "ログインしていません", forbidden: "閲覧が許可されていません", response_too_large: "応答が大きすぎます", db_write_failed: "保存に失敗", rate_limited: "MCS サーバーから時間をおくよう求められました"};
 // Collector error codes in Japanese; an HTTP status keeps its number, anything else is never shown raw.
@@ -602,7 +602,7 @@ function attachmentEntry(file) {
   entry.append(el("summary", file.name || `添付 ${file.attachment_id}`));
   entry.open = !(ocr.pages || []).length;  // only long OCR text starts folded
   const states = el("div", null, "file-states");
-  states.append(chip(`ファイル: ${fileStates[file.state] || "状態を確認できません"}`, ["failed", "pending"].includes(file.state) ? "warn" : "muted"),
+  states.append(chip(`ファイル: ${fileStates()[file.state] || "状態を確認できません"}`, ["failed", "pending"].includes(file.state) ? "warn" : "muted"),
     ocr.state === "unknown" && ocr.reason === "config_unreadable" ? chip("OCR 状態不明（設定を読み取れません）", "muted")
       : chip(`文字記録: ${ocrStates[ocr.state] || "状態を確認できません"}`, ["failed", "rejected_by_policy", "unprocessed"].includes(ocr.state) ? "warn" : "muted"));
   if (stored && file.bytes > 0) states.append(chip(fileSize(file.bytes), "muted"));
