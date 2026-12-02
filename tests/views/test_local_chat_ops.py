@@ -297,6 +297,17 @@ def test_refusals_are_logged_once_per_login_and_reason_in_a_window(env):
     records = chat.DenialRecords()
     assert records.due("a", "session_required", now=0.0) and not records.due("a", "session_required", now=59.0)
     assert records.due("a", "enrollment_failed", now=59.0) and records.due("a", "session_required", now=60.0)
+    # a refusal whose record could not be written is not counted: the next one is recorded once the log is back
+    records.forget("a", "enrollment_failed")
+    assert records.due("a", "enrollment_failed", now=59.5)
+    log_dir, blocker = env.server.access_log_dir, env.server.access_log_dir / "blocked"
+    blocker.write_text("not a directory")
+    env.server.access_log_dir = blocker
+    assert preview(env, cookie=None, login="late@example.invalid")[0] == 403
+    env.server.access_log_dir = log_dir
+    assert preview(env, cookie=None, login="late@example.invalid")[0] == 403
+    assert ("tailscale:late@example.invalid", "session_required") in [
+        (entry["actor"], entry["kind"]) for entry in access_log.read(log_dir) if entry.get("op") == "denied"]
     # more refused logins in one window than the table holds: nothing grows, and the next window records again
     flood = chat.DenialRecords()
     assert all(flood.due(f"login-{index}", "session_required", now=0.0) for index in range(chat.DENIED_RECORD_KEYS))

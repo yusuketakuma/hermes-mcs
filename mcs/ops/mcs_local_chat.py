@@ -209,6 +209,11 @@ class DenialRecords:
             self._recorded[(login, reason)] = now
             return True
 
+    def forget(self, login, reason):
+        """The record was not written after all: the next refusal tries again."""
+        with self._lock:
+            self._recorded.pop((login, reason), None)
+
 
 class ChatServer(ThreadingHTTPServer):
     """Serves one launch: on this computer behind a per-launch capability URL, or resident behind
@@ -347,7 +352,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                               actor=f"tailscale:{login}" if login else "tailscale:unknown",
                               op="denied", kind=reason, outcome="denied")
         except (access_log.AccessLogError, OSError, ValueError):
-            pass
+            self.server.denials.forget(login, reason)
 
     def _route(self, *, write=False):
         """The route after the capability prefix, or None once a refusal was sent.
