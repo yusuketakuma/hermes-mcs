@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "通知復旧と更新計画の境界を修正",
+  "summary": "通常のSlack更新で止まった添付説明を復旧しやすくし、ファイル付きカードでは説明とファイルを区別します。外部の更新起動プログラムは、計画でも対象版のコードをorigin照合なしで実行しません。",
+  "upgrade": "追加操作は不要です。更新の適用時は従来どおりoriginとの照合が必要です。",
+  "details": [
+    "通知の復旧は配送証跡で確認できた投稿だけを対象にし、未取得ファイルの説明をファイルIDとして扱いません。",
+    "外部の更新起動プログラムは事前取得を省略できても、対象tagの真正性をoriginとローカルtagの一致で確認してから計画用コードを実行します。導入済みの単独実行updaterが行う計画確認は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/notify/notify_recovery.py",
+    "adapters/slack/delivery_files.py",
+    "scripts/mcs_upgrade.py",
+    "tests/ops/test_mcs_upgrade.py"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "繰り返しのクラウド履歴診断ログを集約",
+  "summary": "同じクラウド送信不能理由や履歴読取り結果が短時間に繰り返し出る場合、最初の記録は残したまま、以降はprocessごとに5分間で集約して記録します。再試行や送信可否の判定は変わりません。",
+  "upgrade": "追加操作は不要です。cloud_history_read_error と cloud_send_blocked に suppressed_count が出る場合は、その直前の5分間に同じ診断が繰り返された回数です。",
+  "details": [
+    "cloud_result_missing・cloud_unit_unresolved・cloud_send_blocked scope のような同じ診断がbacklog走査ごとに大量出力されるのを防ぎます。",
+    "集約は診断ログだけで、支払い済み送信の証跡、復旧判定、送信停止条件には影響しません。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_inference.py",
+    "tests/llm/test_cloud_diagnostic_coalesce.py"
+  ]
+}

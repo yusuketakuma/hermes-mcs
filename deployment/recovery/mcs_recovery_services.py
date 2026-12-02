@@ -437,6 +437,10 @@ def _notify(text):
             system = cfg.get("notify_system_target")
             patient = patient.strip() if isinstance(patient, str) else ''
             system = system.strip() if isinstance(system, str) else ''
+            if system == 'off':
+                return
+            if patient == 'off':
+                patient = ''
             patients = [patient]
             notify = cfg.get('notify')
             if isinstance(notify, dict) and notify.get('interactive') in ('slack', 'discord', 'lineworks'):

@@ -358,6 +358,17 @@ def _same_thread_delivered_parts(db, card):
                     identity = (row["part_id"], row["part_attachment_id"], row["payload_sha256"],
                                 row["part_bytes"], row["name"], "operator_verified",
                                 row["render_rev"], False, row["op"] == "create")
+                if (identity is None and operator and row["payload_sha256"] is None
+                        and row["part_bytes"] is None
+                        and type(row["part_attachment_id"]) is int and row["part_attachment_id"] > 0
+                        and isinstance(row["part_id"], str) and row["part_id"]
+                        and isinstance(row["name"], str) and 0 < len(row["name"]) <= 200
+                        and type(row["render_rev"]) is int and row["render_rev"] > 0):
+                    # A validated ops.card_part_resolve receipt binds this exact
+                    # unavailable caption to this exact remote. Its approval is
+                    # stronger than a GC witness: the human result is the proof.
+                    identity = (row["part_id"], row["part_attachment_id"], None, None,
+                                row["name"], "unavailable", row["render_rev"], False, False)
                 if (identity is not None and row["private_stage_render"]
                         and identity[5] in ("file", "collected")):
                     identity = None  # Private preparation never proves public delivery.

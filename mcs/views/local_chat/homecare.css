@@ -5,6 +5,9 @@
 .hc-quiet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
 .hc-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--ink-2); }
 .hc-page .empty.state-note { color: var(--warn-ink); }
+.hc-patient-view { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--side-bg-3); }
+.hc-patient-view button { flex: 1; padding: 4px 2px; border-radius: 6px; font-size: var(--fs-xs); color: var(--side-ink); white-space: nowrap; }
+.hc-patient-view button.selected { background: var(--side-pick); color: var(--side-pick-ink); font-weight: 650; }
 .hc-phone-only { display: none; }
 .hc-start { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 24px 4px; }
 .hc-start .hc-quiet { flex-basis: 100%; margin: 0; }
@@ -122,6 +125,14 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .rx-line > .hc-note { margin: 4px 0 0; font-size: var(--fs-xs); }
 .rx-choices { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
 .rx-choices:empty { display: none; }
+
+/* ---------- MCS 対応付けの一括確認 ---------- */
+.hc-link-choice { display: flex; flex-wrap: wrap; gap: 5px; }
+.hc-link-choice .chip { padding: 2px 10px; }
+.hc-link-result { margin: 5px 0 0; font-size: var(--fs-xs); }
+.hc-link-result:empty, .hc-link-result[hidden] { display: none; }
+.hc-link-confirm { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.hc-link-confirm input { flex: 1 1 240px; padding: 7px 10px; }
 
 /* ---------- 訪問予定 ---------- */
 .day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }

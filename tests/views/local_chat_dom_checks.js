@@ -416,21 +416,21 @@ async function checkMcsData() {
   assert.equal(run("mcsRoomLink")("file:///synthetic").length, 0); assert.equal(run("mcsRoomLink")("http://example.invalid").length, 0);
   // 5. Counts: partial is never 0件, failed is 取得できません; list badges likewise.
   const counts = data => texts(run("countChips")(data));
-  assert.equal(counts({open_signals: {state: "confirmed", count: 2}, replies: {state: "observed", requests: 3, not_found: 1, unknown: 1}}), "未解消シグナル 2|返答確認 依頼 3（返答が見つからない 1・確認できない 1）");
-  assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定中|返答確認 取得できません");
-  assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定中）|返答確認 依頼 0");
-  assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得できません|返答確認 取得できません");
+  assert.equal(counts({open_signals: {state: "confirmed", count: 2}, replies: {state: "observed", requests: 3, not_found: 1, unknown: 1}}), "未解消シグナル 2|依頼 3（返信の記録なし 1・確認できない 1）");
+  assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定中|依頼 取得失敗");
+  assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定中）|依頼 0");
+  assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   // Server values added in parallel: partial replies and the partial-signal reason; an unknown state is never read as confirmed.
-  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|返答確認 判定中（依頼 2以上・返答が見つからない 1）");
-  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|返答確認 判定中（依頼 0以上）");
+  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定中（返信の記録なし 1）");
+  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|依頼 0以上・判定中");
   assert.match(run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {}})[0].title, /一部のシグナルの状態を読み取れません/);
-  assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得できません|返答確認 取得できません");
-  assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得できません|返答確認 取得できません");
+  assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得失敗|依頼 取得失敗");
+  assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   const badge = signals => run("signalBadge")(signals)?.textContent ?? null;
   assert.equal(badge({state: "confirmed", count: 0}), null); assert.equal(badge({state: "confirmed", count: 3}), "シグナル 3");
-  assert.equal(badge({state: "synthetic_new", count: 0}), "シグナル 不明"); assert.equal(badge({state: "partial", count: 0, reason: "unreadable"}), "シグナル 一部不明");
+  assert.equal(badge({state: "synthetic_new", count: 0}), "シグナル 取得失敗"); assert.equal(badge({state: "partial", count: 0, reason: "unreadable"}), "シグナル 一部読み取れません");
   assert.equal(badge({state: "partial", count: 0}), "シグナル 判定中"); assert.equal(badge({state: "partial", count: 1}), "シグナル 1+");
-  assert.equal(badge({state: "failed", count: null}), "シグナル 不明");
+  assert.equal(badge({state: "failed", count: null}), "シグナル 取得失敗");
   run("state.project = 101; state.countBox = el('span'); state.countRequest = 0");
   let shown = null; run("showView = view => {globalThis.shownView = view;}"); // stubbed navigation
   sandbox.api = async kind => {assert.equal(kind, "counts"); return {open_signals: {state: "confirmed", count: 1}, replies: {state: "observed", requests: 1}};};
@@ -440,17 +440,18 @@ async function checkMcsData() {
   assert.equal(shown, "replies"); assert.equal(box.children[0].tagName, "button");
   sandbox.api = async () => {throw new Error("x");};
   await run("loadCounts()");
-  assert.equal(texts(box.children), "未解消シグナル 取得できません|返答確認 取得できません");
-  // Reply checks on the list row: not_computed is 未集計, never 0; partial is 判定中.
-  const reply = replies => run("replyBadge")(replies)?.textContent ?? null;
+  assert.equal(texts(box.children), "未解消シグナル 取得失敗|依頼 取得失敗");
+  // Reply checks on the list row: not_computed is pending, never 0; partial is 判定中.
+  const reply = replies => (run("replyBadge")(replies) || []).map(node => node.textContent).join("|") || null;
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 0}), null);
-  assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返答確認 2");
-  assert.equal(reply({state: "partial", requests: 1, not_found: 0, unknown: 0}), "返答確認 判定中");
-  assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返答確認 1+");
-  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "返答確認 未集計");
-  assert.equal(reply({state: "failed", requests: null}), "返答確認 不明"); assert.equal(reply({state: "synthetic_new", requests: 0}), "返答確認 不明");
+  assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1|確認できない 1");
+  assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "確認できない 1");
+  assert.equal(reply({state: "partial", requests: 1, not_found: 0, unknown: 0}), "依頼 判定中");
+  assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返信の記録なし 1+");
+  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 判定中");
+  assert.equal(reply({state: "failed", requests: null}), "依頼 取得失敗"); assert.equal(reply({state: "synthetic_new", requests: 0}), "依頼 取得失敗");
   run("state.patients = [{project_id: 3, heading: '合成 三', message_count: 1, replies: {state: 'not_computed', requests: null}, open_signals: {state: 'confirmed', count: 0}}]; state.openPatient = null; patientList()");
-  assert.match(content(byId("patients")), /返答確認 未集計/);
+  assert.match(content(byId("patients")), /依頼 判定中/);
   // Summary states: attention and unknown are warnings next to pending/failed, on the row and in the detail.
   const summary = (value, label, detailed) => {const node = find(run("post")({message_id: 20, body_state: "full", body_complete: true, body_text: "合成", summary_state: value, summary_state_label: label}, detailed), node => node.textContent === label); return node && node.className;};
   assert.equal(summary("attention", "要約 要確認"), "chip chip-warn"); assert.equal(summary("unknown", "要約 状況不明", true), "chip chip-warn");
@@ -774,6 +775,136 @@ async function checkPatientSearchSelection() {
 }
 
 
+
+async function checkScreenRegistryAndHash() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.day = null; hc.staff = []; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  sandbox.api = async kind => {
+    if (kind === "hc/patients") return {items: []};
+    if (kind === "hc/visits" || kind === "hc/days") throw new Error("合成 読込失敗");
+    if (kind === "hc/sheet") throw new Error("合成 台帳読込失敗");
+    return {items: [], next_cursor: null};
+  };
+  sandbox.location.hash = "";
+  await run('setScreen("visits", {date: "2026-12-01"})');
+  assert.equal(run("hc.mode"), "visits");
+  assert.equal(params().get("screen"), "visits");
+  assert.equal(params().get("date"), "2026-12-01");
+  assert.equal(document.body.dataset.view, "");
+  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["患者", "訪問", "訪問記録", "事業所"] : ["患者", "訪問", "事業所"]'));
+  assert.deepEqual(byId("hc-modes").children.map(node => node.textContent), expectedModes);
+  assert.equal(byId("hc-patient-view").hidden, true);
+
+  sandbox.location.hash = "#screen=missing";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(params().get("screen"), "patients");
+  assert.equal(params().get("view"), "mcs");
+  assert.deepEqual(byId("hc-patient-view").children.map(node => node.textContent), ["MCS", "患者台帳"]);
+
+  sandbox.location.hash = "#screen=visits&date=2026-12-02";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "visits");
+  assert.equal(run("hc.day"), "2026-12-02");
+
+  sandbox.location.hash = "#mode=staff";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "office");
+  assert.equal(params().get("section"), "staff");
+
+  sandbox.location.hash = "#screen=patients&view=register&patient=12";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(run("hc.patientView"), "register");
+  assert.equal(run("hc.patient"), 12);
+  assert.equal(params().get("patient"), "12");
+
+  sandbox.location.hash = "#project=205";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(params().get("project"), "205");
+  sandbox.location.hash = "#screen=patients&view=mcs&project=205";
+  assert.equal(run("rememberedId()"), 205);
+
+  run("state.lastProject = null");
+  run("selectPatient")({project_id: 222, heading: "合成 患者222", message_count: 1});
+  assert.equal(run("state.lastProject"), 222);
+  assert.equal(params().get("project"), "222");
+  await run('setScreen("visits", {date: "2026-12-03"})');
+  assert.equal(params().get("project"), null);
+  await run('setScreen("patients", {view: "mcs"})');
+  assert.equal(params().get("project"), "222");
+
+  await run('setScreen("visits", {date: "2026-12-04"})');
+  await run('setScreen("office", {section: "staff"})');
+  await run("loadHcPatients()");
+  await button(byId("patients"), "＋ 患者を登録").onclick();
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(run("hc.patientView"), "register");
+  assert.equal(params().get("screen"), "patients");
+  assert.equal(byId("patient-name").textContent, "新しい患者");
+
+  sandbox.api = async kind => kind === "session" ? {csrf: "", homecare: false, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}} : {items: [], next_cursor: null};
+  byId("hc-modes").replaceChildren(); byId("hc-tools").hidden = true;
+  await run("initHomecare()");
+  assert.equal(byId("hc-tools").hidden, true);
+  assert.equal(byId("hc-modes").children.length, 0);
+
+  sandbox.api = async kind => {
+    if (kind === "session") return {csrf: "", homecare: true, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}};
+    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    return {items: [], next_cursor: null};
+  };
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.project = null; state.lastProject = null; state.startupHash = "#project=205"');
+  sandbox.location.hash = "#project=205";
+  await run("initHomecare()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(params().get("project"), "205");
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.startupHash = ""');
+  await run("initHomecare()");
+  assert.equal(run("hc.mode"), "office", "a project hash written after startup must not cancel first-run staff setup");
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.startupHash = ""');
+  sandbox.location.hash = "";
+  await run("initHomecare()");
+  assert.equal(run("hc.mode"), "office");
+  sandbox.location.hash = "";
+}
+
+
+async function checkBulkLinkReview() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.mode = "patients"; hc.patientView = "register"; hc.patientSection = "links"; hc.patients = []');
+  sandbox.api = async kind => {
+    if (kind === "hc/link-candidates") return {
+      patients: [{patient_id: 7, name: "合成 花子", kana: "ゴウセイ ハナコ", candidates: [
+        {project_id: 11, patient_name: "合成 花子"}, {project_id: 12, patient_name: "合成　花子"}]}],
+      rooms: [{project_id: 11, patient_name: "合成 花子"}, {project_id: 12, patient_name: "合成　花子"}, {project_id: 13, patient_name: "合成 太郎"}]};
+    if (kind === "hc/patients") return {items: []};
+    return {items: [], next_cursor: null};
+  };
+  await run("showLinkReview()");
+  const panel = byId("panel-view");
+  assert.match(content(panel), /氏名が一致する候補だけを並べています。自動では対応付けません/);
+  assert.match(content(panel), /結ぶ 0 件・結ばない 0 件・後で 1 件/);
+  const table = panel.querySelector("table");
+  const linkButton = find(table, node => node.textContent === "結ぶ");
+  const confirm = find(panel, node => node.textContent === "選んだ行を対応付ける");
+  assert.equal(confirm.disabled, true);
+  linkButton.onclick(); table.listeners.click();
+  assert.match(content(panel), /結ぶ 1 件・結ばない 0 件・後で 0 件/);
+  assert.equal(confirm.disabled, false);
+  let posted;
+  sandbox.fetch = async (_route, options) => {
+    posted = JSON.parse(options.body);
+    return {ok: true, json: async () => ({results: [{patient: 7, project: 11, ok: true}], linked: 1})};
+  };
+  await confirm.onclick();
+  assert.equal(posted.actor, 1);
+  assert.deepEqual(posted.rows, [{patient: 7, project: 11}]);
+  assert.match(content(panel), /対応付けました/);
+}
+
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
@@ -820,5 +951,5 @@ function checkPostSummaryFrame() {
   assert.match(content(footer), /スタンプ 👍1/);
 }
 
-async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
+async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

@@ -515,3 +515,152 @@ def test_change_mentions_is_documented_as_a_count_not_a_rate(tmp_path):
     assert set(st["change_mentions_7d_plus"]) == {
         "numerator", "denominator", "unit", "value", "reason"}
     assert any("not a follow-up or missed-work rate" in n for n in st["notes"])
+
+
+# --- MP-01 inflow ---
+
+def _inflow_schema(db):
+    db.execute("ALTER TABLE patients ADD COLUMN project_type TEXT")
+    db.executescript("""
+CREATE TABLE message_metadata(message_id INTEGER,source TEXT,content TEXT,checked_at REAL,last_error TEXT);
+CREATE TABLE message_reaction_actors(message_id INTEGER,actor_id INTEGER,reaction_type TEXT,
+  profession TEXT,observed_at REAL,actor_name TEXT,organization TEXT,removed_at REAL);
+CREATE TABLE notification_view_manifests(manifest_id INTEGER PRIMARY KEY,card_id INTEGER,
+  render_rev INTEGER,source_generation INTEGER,presentation_generation INTEGER,digest INTEGER,
+  shown TEXT,invalidated INTEGER,created_at REAL);
+CREATE TABLE notification_cards(card_id INTEGER PRIMARY KEY,card_key TEXT UNIQUE,kind TEXT,
+  project_id INTEGER,root_message_id INTEGER,anchor_key TEXT,created_at REAL,updated_at REAL);
+CREATE TABLE notification_acknowledgements(ack_id INTEGER PRIMARY KEY,card_id INTEGER,
+  manifest_id INTEGER,actor TEXT,command_id TEXT,created_at REAL,withdrawn_at REAL);
+CREATE TABLE notification_triage(card_id INTEGER,owner TEXT,defer_until REAL,state TEXT,
+  revision INTEGER,last_actor TEXT,updated_at REAL);
+CREATE TABLE notification_renders(delivery_id TEXT PRIMARY KEY,card_id INTEGER,op TEXT,
+  render_rev INTEGER,manifest_id INTEGER,route_epoch INTEGER,transport TEXT,team_id TEXT,
+  channel_id TEXT,state TEXT,created_at REAL,updated_at REAL);
+CREATE TABLE notification_delivery_attempts(attempt_id TEXT PRIMARY KEY,delivery_id TEXT,
+  begin_command_id TEXT,state TEXT,created_at REAL,finished_at REAL);
+""")
+    for pid in range(1, 11):
+        state = "pending" if pid == 4 else "complete"
+        db.execute("INSERT INTO patients(project_id,is_archived,fetch_state,created_at,patient_name,project_type) "
+                   "VALUES (?,0,?,0,?, 'patient')", (pid, state, f"合成{pid}"))
+    db.execute("INSERT INTO artifacts(kind,project_id,content,meta) VALUES ('station_staff_v1',NULL,?,?)",
+               (json.dumps({"staff": [{"staff_id": 7, "is_self": True}, {"staff_id": 8}]}), "{}"))
+
+
+def test_inflow_stat_counts_volume_confirmation_and_delivery_without_names(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, sender=7, prof="看護師", org="自ステーション", ts=base)
+    _msg(db, 2, pid=1, sender=9, prof="医師", org="連携医療機関", ts=base + 3600)
+    _msg(db, 3, pid=2, sender=7, prof="看護師", org="自ステーション", ts=base + 86400)
+    _msg(db, 4, pid=3, sender=10, prof="薬剤師", org="薬局", ts=base + 90000, state="partial")
+    _msg(db, 5, pid=4, sender=7, prof="看護師", org="自ステーション", ts=base + 100000)
+    for mid, ts in ((1, base + 100), (3, base + 86500), (5, base + 100100)):
+        db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (?,?,?,?)",
+                   (mid, 'capture', json.dumps({"reactions": {"value": [], "observed_at": ts}}), ts))
+    db.execute("INSERT INTO artifacts(kind,message_id,content,meta) VALUES ('extract_llm',1,?,?)",
+               (json.dumps({"urgency": "routine", "requests": [{"action": "合成確認"}]}), json.dumps({"hash": "h1", VERSION_KEY: CURRENT_VERSION})))
+    db.execute("INSERT INTO artifacts(kind,message_id,content,meta) VALUES ('loop_candidate',1,?,?)",
+               (json.dumps({"loop_id": "loop_syn", "description": "合成", "assignee_text": "看護師",
+                            "origin": {"message_id": 1}}), "{}"))
+    db.execute("INSERT INTO message_reaction_actors(message_id,actor_id,reaction_type,observed_at) "
+               "VALUES (1,7,'accepted',?)", (base + 7200,))
+    db.execute("INSERT INTO notification_cards(card_id,card_key,kind,project_id,root_message_id,anchor_key,created_at,updated_at) "
+               "VALUES (1,'card-syn','thread',1,2,'anchor',?,?)", (base + 4000, base + 4000))
+    db.execute("INSERT INTO notification_view_manifests(manifest_id,card_id,render_rev,source_generation,presentation_generation,shown,created_at) "
+               "VALUES (1,1,1,1,1,'shown',?)", (base + 4000,))
+    db.execute("INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,created_at) "
+               "VALUES (1,1,'actor','cmd-syn',?)", (base + 10000,))
+    db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,transport,team_id,channel_id,state,created_at,updated_at) "
+               "VALUES ('d1',1,'create',1,1,'slack','T1','C1','delivered',?,?)", (base + 4000, base + 10000))
+    db.execute("INSERT INTO notification_delivery_attempts(attempt_id,delivery_id,begin_command_id,state,created_at,finished_at) "
+               "VALUES ('a1','d1','b1','delivered',?,?)", (base + 9000, base + 10000))
+    db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,transport,team_id,channel_id,state,created_at,updated_at) "
+               "VALUES ('d2',1,'update',2,1,'slack','T1','C2','unknown',?,?)", (base + 10000, base + 11000))
+    db.execute("INSERT INTO notification_delivery_attempts(attempt_id,delivery_id,begin_command_id,state,created_at,finished_at) "
+               "VALUES ('a2','d2','b2','unknown',?,?)", (base + 10000, base + 11000))
+
+    st = run(db, stat="inflow")["inflow"]
+    assert st["status"] == "ok", st
+    assert st["posts"]["total"] == 4
+    assert st["posts"]["uncountable_posts"] == 1
+    assert st["posts"]["per_day"]["max"] == 2
+    assert st["patients"]["rooms_with_posts"] == 3
+    assert st["patients"]["zero_post_rooms"] == 7
+    assert st["senders"]["by_profession"] == {"看護師": 3, "医師": 1}
+    assert st["senders"]["own_station_posts"]["numerator"] == 3
+    assert st["urgency"]["normal"] == 1 and st["urgency"]["unextracted"] == 3, st["urgency"]
+    assert st["requests"]["extracted_posts"] == 1
+    assert st["requests"]["loop_candidates"] == 1
+    assert st["requests"]["assignee_recorded"]["value"] == 1
+    assert st["confirmation"]["card_by_kind"] == {"thread": 1}
+    assert st["confirmation"]["posts_with_any_confirmation"] == 2
+    assert st["confirmation"]["posts_without_confirmation"] == 1
+    assert st["confirmation"]["uncountable_confirmation_posts"] == 1
+    assert st["confirmation"]["unconfirmed_over_24h"] == 1
+    assert st["confirmation"]["first_confirmation_seconds"]["observed"] == 2
+    dests = st["deliveries_by_destination"]["destinations"]
+    assert len(dests) == 2
+    assert sum(d["create"] for d in dests) == 1
+    assert sum(d["unknown"] for d in dests) == 1
+    rendered = json.dumps(st, ensure_ascii=False)
+    assert "合成1" not in rendered and "channel_id" not in rendered and "sender_id" not in rendered and "sender_name" not in rendered
+
+
+def test_inflow_delivery_respects_project_scope_and_period(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    old = int(SNAP_TS) - 40 * 86400
+    for card_id, project in ((1, 1), (2, 2), (3, 1), (4, 1)):
+        db.execute("INSERT INTO notification_cards(card_id,card_key,kind,project_id,root_message_id,created_at,updated_at) "
+                   "VALUES (?,?,?,?,1,?,?)", (card_id, f"card-{card_id}", "thread", project, base, base))
+    rows = [
+        ("d1", 1, "delivered", "delivered", base, base + 100),
+        ("d2", 2, "delivered", "delivered", base, base + 100),
+        ("d3", 3, "unknown", "unknown", old, base + 100),
+        ("d4", 4, "unknown", "unknown", base, old)]
+    for delivery, card, state, attempt_state, created, finished in rows:
+        db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,transport,team_id,channel_id,state,created_at,updated_at) "
+                   "VALUES (?,?,'create',1,1,'slack','T1',?,?,?,?)", (delivery, card, "C" + str(card), state, created, created))
+        db.execute("INSERT INTO notification_delivery_attempts(attempt_id,delivery_id,begin_command_id,state,created_at,finished_at) "
+                   "VALUES (?,?,?,?,?,?)", ("a-" + delivery, delivery, "b-" + delivery, attempt_state, created, finished))
+    st = run(db, stat="inflow", project=1)["inflow"]
+    dests = st["deliveries_by_destination"]["destinations"]
+    assert sum(row["create"] for row in dests) == 1
+    assert sum(row["unknown"] for row in dests) == 1
+
+
+def test_inflow_self_reaction_aggregate_counts_confirmation_without_actor_walk(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, sender=7, ts=base)
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (1,'capture',?,?)",
+               (json.dumps({"reactions": {"observed_at": base + 100, "value": [
+                   {"type": "accepted", "count": 1, "self_reacted": True}]}}), base + 100))
+    st = run(db, stat="inflow")["inflow"]
+    assert st["confirmation"]["posts_with_any_confirmation"] == 1
+    assert st["confirmation"]["posts_without_confirmation"] == 0
+    assert st["confirmation"]["first_confirmation_seconds"]["observed"] == 0
+
+
+def test_inflow_empty_denominators_are_null_and_unknown_is_not_zero(db):
+    _inflow_schema(db)
+    st = run(db, stat="inflow")["inflow"]
+    assert st["posts"]["total"] == 0
+    assert st["posts"]["outside_weekday_8_20"]["value"] is None
+    assert st["patients"]["top10_share"]["value"] is None
+    assert st["requests"]["assignee_recorded"]["value"] is None
+    assert st["confirmation"]["card_confirmed"]["value"] is None
+    assert st["confirmation"]["posts_without_confirmation"] == 0
+
+
+def test_inflow_stamp_metadata_observed_after_period_end_is_uncounted(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, sender=7, ts=base)
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (1,'capture',?,?)",
+               (json.dumps({"reactions": {"value": [], "observed_at": SNAP_TS + 10}}), SNAP_TS + 10))
+    st = run(db, stat="inflow")["inflow"]
+    assert st["confirmation"]["posts_without_confirmation"] == 0
+    assert st["confirmation"]["uncountable_confirmation_posts"] == 1

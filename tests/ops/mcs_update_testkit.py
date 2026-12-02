@@ -413,7 +413,7 @@ def _hang_git(monkeypatch):
     real_owned = owned_process.run_owned
 
     def run(argv, timeout, env, stdin=None):
-        if argv[0] == "git":
+        if os.path.basename(argv[0]) == "git":
             raise subprocess.TimeoutExpired(argv, timeout)
         return real_owned(argv, timeout, env, stdin)
     monkeypatch.setattr(owned_process, 'run_owned', run)

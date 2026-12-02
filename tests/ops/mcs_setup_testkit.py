@@ -263,7 +263,7 @@ def _runtime_darwin(monkeypatch, tmp_path, loaded=()):
         "python": "3.14.8", "sqlite": "3.51.3",
         "packages": {"discord.py": None, "slack-bolt": None, "slack-sdk": None}})
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
-                        lambda *a, **k: SimpleNamespace(returncode=0))
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
     loaded = set(loaded)
     monkeypatch.setattr(service_launchd, 'agent_loaded',
                         lambda label, **_service_kwargs: label in loaded)

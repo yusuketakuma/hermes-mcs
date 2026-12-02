@@ -198,7 +198,7 @@ def _dispatch_notice(ledger, ev, cfg, now) -> dict:
                 return {"suppressed": True}
         elif not notify_scope.interactive_enabled(cfg) and _notice_unsent(db, renders):
             target = cfg.get("notify_target")
-            if not (isinstance(target, str) and target.strip()):
+            if not (isinstance(target, str) and target.strip() and target.strip() != "off"):
                 # no text destination to fall back to — never send late
                 _close_notice(db, event_id, renders, now)
                 mark_snapshot_dirty(db)

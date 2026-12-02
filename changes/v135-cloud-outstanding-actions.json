@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "未精算のクラウド利用で次の確認コマンドを表示",
+  "summary": "cloud-llm outstanding で未精算の状態を確認できた場合、次の再確認コマンドを next_actions として表示します。mcs cloud-llm からも同じ照会を実行できます。",
+  "upgrade": "追加操作は不要です。表示だけで、送信・削除・精算は実行されません。",
+  "details": [
+    "結果記録がない予約は通信失敗と記録不整合を区別できないため、その件数だけではローカル再作成を案内しません。",
+    "件数を検証できなかった場合は案内を出さず、未確定を0件として扱いません。"
+  ],
+  "refs": [
+    "mcs/ops/cloud_cli.py",
+    "docs/guides/CLOUD_LLM.md",
+    "tests/ops/test_cloud_cli.py"
+  ]
+}

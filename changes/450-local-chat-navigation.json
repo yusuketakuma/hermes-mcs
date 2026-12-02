@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "ローカル画面の場所切替と再読み込み復帰を整理",
+  "summary": "在宅台帳がある起動では、左の切替が「患者」「訪問」「事業所」と職種モジュールの画面になります。今の「MCS」「患者台帳」「訪問予定」「職員」の切替は、「患者」の中の小さな切替と5つの場所へ整理されます。開いている場所・患者・訪問日がURLのハッシュに残り、再読み込みで戻ります。",
+  "upgrade": "常駐画面を更新後のコードへ再起動してください。",
+  "details": [
+    "coreの画面キーを today・patients・facilities・visits・office とし、利用できない today・facilities はナビゲーションへ出さない。",
+    "画面登録口 hcScreens を追加し、職種モジュールは module.name の画面キーで画面を登録できるようにする。",
+    "薬局モジュールは pharmacy.episode として訪問記録画面を登録する。pharmacy.js が無くても core 画面だけで起動する。",
+    "URLハッシュに screen・view・patient・date・section・id を保存し、replaceState で更新する。不正または非表示の画面キーは既定の患者画面へ落とす。",
+    "旧mode名 mcs・pharmacy・day・staff は patients(view=mcs/register)・visits・office へ読み替える。",
+    "#project=id はこれまでどおり patients のMCS閲覧の患者選択として復帰し、screen が別の場所を指すときは場所を優先する。",
+    "患者台帳で選んだ患者は画面をまたいで保持し、訪問記録などの患者画面へ引き継ぐ。",
+    "在宅台帳なしの起動ではこれまでどおりMCSの患者閲覧だけを出し、場所の切替は出さない。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/app.js"
+  ]
+}

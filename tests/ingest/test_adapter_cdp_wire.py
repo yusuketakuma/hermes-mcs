@@ -259,6 +259,15 @@ def _tab(ident, host="www.medical-care.net"):
             "webSocketDebuggerUrl": f"ws://127.0.0.1:9333/devtools/page/{ident}"}
 
 
+def test_only_an_https_page_on_the_mcs_host_is_an_mcs_page():
+    # The session token is read from this page: a plain-http tab on the same name is not it.
+    assert mcs_adapter._is_mcs_page(_tab("A" * 32))
+    for url in ("http://www.medical-care.net/home", "https://example.invalid/home",
+                "https://www.medical-care.net.example.invalid/home", "file:///www.medical-care.net/home", ""):
+        assert not mcs_adapter._is_mcs_page({"type": "page", "url": url}), url
+    assert not mcs_adapter._is_mcs_page({"type": "service_worker", "url": "https://www.medical-care.net/sw.js"})
+
+
 @pytest.mark.parametrize("kind,closed", [("network_error", True),
                                          ("deadline_exceeded", False)])
 def test_hung_mcs_tab_is_closed_and_verified(monkeypatch, kind, closed):

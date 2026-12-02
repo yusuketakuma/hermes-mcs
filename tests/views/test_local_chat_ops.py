@@ -48,7 +48,7 @@ def env(tmp_path):
     server = SimpleNamespace(server_port=8765, token="cap", csrf="synthetic-csrf", snapshot=snapshot,
                              allowed=None, homecare=homecare, homecare_registry=registry, route_settings=None,
                              tailnet_host=TAILNET, cmd_int=None, access_log_dir=root / "data",
-                             command_inbox=inbox, live_ledger=live)
+                             command_inbox=inbox, live_ledger=live, denials=chat.DenialRecords())
     import homecare_sessions
     db = homecare_store.connect(homecare, registry.modules)
     token = homecare_sessions.issue_enrollment(db, first_admin=True)
@@ -89,6 +89,19 @@ CREATE = {"action": "create", "project_id": 1, "source_message_id": 100,
 def preview(env, body=CREATE, **kw):
     kw.setdefault("cookie", env.cookie)
     return call(env.server, "POST", "/api/ops/request.preview", body, **kw)
+
+
+def test_session_carries_the_canonical_vocabulary(env):
+    status, raw = call(env.server, "GET", "/api/session", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200
+    vocabulary = answer["vocabulary"]
+    assert vocabulary["followup_states"] == {
+        "unseen": "未確認", "acknowledged": "確認済み", "assigned": "担当あり",
+        "digest": "まとめへ", "external_done": "MCSの外で対応済み"}
+    assert vocabulary["acquisition_states"] == {
+        "not_fetched": "未取得", "fetch_failed": "取得失敗", "pending": "判定中"}
+    assert vocabulary["request_statuses"]["open"] == "受け入れ待ち"
 
 
 def test_preview_builds_only_server_side_payload(env):
@@ -266,3 +279,57 @@ def test_receipt_query_is_audited_even_when_pending_and_fail_closed(env, tmp_pat
     env.server.access_log_dir = blocker
     status, _raw3 = call(env.server, "GET", f"/api/ops/receipt?{query}", cookie=env.cookie)
     assert status == 503
+
+
+def test_preview_is_a_logged_view_and_refused_when_the_log_cannot_be_written(env, tmp_path):
+    import access_log
+    assert preview(env)[0] == 200
+    entries = [entry for entry in access_log.read(env.server.access_log_dir)
+               if entry.get("op") == "view" and entry.get("kind") == "request_preview"]
+    assert len(entries) == 1 and entries[0]["project_id"] == 1 and entries[0]["outcome"] == "ok"
+    # a refused input reads nothing and leaves no view behind
+    assert preview(env, {**CREATE, "source_message_id": 999})[0] == 400
+    assert len([entry for entry in access_log.read(env.server.access_log_dir)
+                if entry.get("kind") == "request_preview"]) == 1
+    # the preview answers from the room's records, so it is refused like any other read once the log cannot be written
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory")
+    env.server.access_log_dir = blocker
+    assert preview(env)[0] == 503
+
+
+def test_refusals_are_logged_once_per_login_and_reason_in_a_window(env):
+    import access_log
+    for _attempt in range(5):
+        assert preview(env, cookie=None)[0] == 403
+    assert preview(env, cookie=None, login="other@example.invalid")[0] == 403
+    denied = [(entry["actor"], entry["kind"]) for entry in access_log.read(env.server.access_log_dir)
+              if entry.get("op") == "denied"]
+    assert denied == [("tailscale:nurse@example.invalid", "session_required"),
+                      ("tailscale:other@example.invalid", "session_required")]
+    records = chat.DenialRecords()
+    assert records.due("a", "session_required", now=0.0) and not records.due("a", "session_required", now=59.0)
+    assert records.due("a", "enrollment_failed", now=59.0) and records.due("a", "session_required", now=60.0)
+    # a refusal whose record could not be written is not counted: the next one is recorded once the log is back
+    records.forget("a", "enrollment_failed")
+    assert records.due("a", "enrollment_failed", now=59.5)
+    log_dir, blocker = env.server.access_log_dir, env.server.access_log_dir / "blocked"
+    blocker.write_text("not a directory")
+    env.server.access_log_dir = blocker
+    assert preview(env, cookie=None, login="late@example.invalid")[0] == 403
+    env.server.access_log_dir = log_dir
+    assert preview(env, cookie=None, login="late@example.invalid")[0] == 403
+    assert ("tailscale:late@example.invalid", "session_required") in [
+        (entry["actor"], entry["kind"]) for entry in access_log.read(log_dir) if entry.get("op") == "denied"]
+    # more refused logins in one window than the table holds: nothing grows, and the next window records again
+    flood = chat.DenialRecords()
+    assert all(flood.due(f"login-{index}", "session_required", now=0.0) for index in range(chat.DENIED_RECORD_KEYS))
+    assert not flood.due("one-more", "session_required", now=1.0)
+    assert flood.due("one-more", "session_required", now=61.0)
+
+
+def test_an_id_beyond_the_integer_range_is_a_bad_request(env):
+    huge = 10 ** 30
+    for path in (f"/api/messages?project={huge}", f"/api/hc/patient?patient_id={huge}"):
+        status, raw = call(env.server, "GET", path, cookie=env.cookie)
+        assert (status, json.loads(raw)) == (400, {"error": "bad_request"}), path

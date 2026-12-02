@@ -66,11 +66,16 @@ jobs:
             exit 1
           fi
           download_artifact() {
-            local name="$1" file="$2"
-            if ! gh run download "$UPSTREAM_RUN_ID" -n "$name" -D "${file%/*}" --repo "$REPO"; then
-              echo "::error::タグCIの $name を取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
-              exit 1
-            fi
+            local name="$1" file="$2" attempt=1
+            while ! gh run download "$UPSTREAM_RUN_ID" -n "$name" -D "${file%/*}" --repo "$REPO"; do
+              if [ "$attempt" -ge 6 ]; then
+                echo "::error::タグCIの $name を6回試行しても取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
+                exit 1
+              fi
+              echo "タグCIの $name をまだ取得できません。10秒待って再確認します（${attempt}/6）。"
+              sleep 10
+              attempt=$((attempt + 1))
+            done
             if [ ! -s "$file" ]; then
               echo "::error::$name に必要な $file がないか、空です。"
               exit 1
@@ -204,7 +209,7 @@ jobs:
           # 中央finalizeが生成するためここでは作らない。
           # 画像はnotesが参照する許可済み説明図 — 慣例の
           # docs/releases/<tag>/ 配下のpng/svgを同梱する。
-          TAG=$(python3 -c "import json,os;print(json.load(open(os.environ['RUNNER_TEMP'] + '/work/build-request.json'))['source']['tag'])")
+          TAG=$(cd "$RUNNER_TEMP" && BUILD_REQUEST="$RUNNER_TEMP/work/build-request.json" python3 -c 'import json,os;print(json.load(open(os.environ["BUILD_REQUEST"]))["source"]["tag"])')
           if [ -d "docs/releases/$TAG" ]; then
             find "docs/releases/$TAG" -maxdepth 1 -type f \
               \( -name '*.png' -o -name '*.svg' \) -exec cp {} assets/ \;

@@ -13,6 +13,7 @@ import pytest
 
 import ledger
 import local_chat_view
+import local_chat_vocabulary
 import mcs_local_chat as chat
 import mcs_view
 from patient_context import extract_context
@@ -322,6 +323,29 @@ def test_workspace_identifies_itself_and_explains_current_recommendation(capsys)
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js")
 
 
+def test_request_status_fallback_matches_the_python_vocabulary():
+    ops = (chat.ASSETS / "ops.js").read_text()
+    expected = "{" + ", ".join(f'{key}: "{label}"' for key, label in
+                              local_chat_vocabulary.REQUEST_STATUSES.items()) + "}"
+    assert f"const requestStatusFallback = {expected};" in ops
+
+
+def test_app_vocabulary_fallbacks_match_the_python_vocabulary():
+    app = (chat.ASSETS / "app.js").read_text()
+    for constant, table in (("followupKindFallback", local_chat_vocabulary.FOLLOWUP_KINDS),
+                            ("acquisitionFallback", local_chat_vocabulary.ACQUISITION_STATES)):
+        expected = "{" + ", ".join(f'{key}: "{label}"' for key, label in table.items()) + "}"
+        assert f"const {constant} = {expected};" in app
+
+
+def test_workspace_assets_avoid_forbidden_followup_terms():
+    for path in chat.ASSETS.glob("*.*"):
+        if path.suffix not in {".html", ".js"}:
+            continue
+        text = path.read_text()
+        assert "未対応" not in text and "見ていない" not in text and "放置" not in text
+
+
 def test_page_loads_scripts_in_dependency_order():
     """boot.js starts the page, so every file it calls must load before it."""
     html = (chat.ASSETS / "index.html").read_text()
@@ -329,13 +353,21 @@ def test_page_loads_scripts_in_dependency_order():
     assert all(name in {asset for asset, _ in chat.FILES.values()} for name in _SCRIPT_ORDER)
 
 
+def test_homecare_navigation_is_generated_by_the_screen_registry():
+    html = (chat.ASSETS / "index.html").read_text()
+    assert '<div id="hc-modes" class="hc-modes" role="group" aria-label="表示の切替"></div>' in html
+    for mode in ("mcs", "pharmacy", "day", "staff"):
+        assert f'data-mode="{mode}"' not in html
+
+
 def test_browser_dom_contracts():
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
-    subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                    *(str(chat.ASSETS / name) for name in _SCRIPT_ORDER if name != "pharmacy.js")],
-                   check=True, capture_output=True, text=True)
+    for names in (tuple(name for name in _SCRIPT_ORDER if name != "pharmacy.js"), _SCRIPT_ORDER):
+        subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
+                        *(str(chat.ASSETS / name) for name in names)],
+                       check=True, capture_output=True, text=True)
 
 
 def test_patient_header_context_is_scoped_grounded_and_readonly(snapshot):

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "添付OCRの同一checkpoint再保存を抑制",
+  "summary": "添付OCRのローカル解析で、品質確認待ちの同じchunkを再実行のたびに重複保存していた問題を修正しました。内容が変わらないcheckpointは新たに保存しないため、writer lockの占有と台帳の増加を抑え、期限までに残りのchunk処理へ進みやすくします。抽出内容や品質確認の条件は変えません。",
+  "upgrade": "追加操作は不要です。次回の添付OCR処理から適用されます。",
+  "details": [
+    "同じchunk・本文断片・抽出値・証跡のcheckpointが既にある場合は、その保存を成功済みとして再利用します。",
+    "内容が変わったcheckpointや分割位置の変更は従来どおり新しく保存します。"
+  ],
+  "refs": [
+    "mcs/extract/attachment_inference_checkpoints.py",
+    "tests/extract/test_attachment_inference_checkpoints.py"
+  ]
+}

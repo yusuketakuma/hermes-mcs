@@ -22,6 +22,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401,E402  CLI entry: registers every subdir
+from local_chat_vocabulary import ACQUISITION_STATES  # noqa: E402
 
 import signal_store  # noqa: E402
 import self_identity
@@ -29,14 +30,12 @@ import signal_policy  # noqa: E402
 import structured_view  # noqa: E402
 from mcs_queries import JST, coverage_gaps  # noqa: E402
 from message_observations import get_message_metadata  # noqa: E402
-from message_metadata import mentions_self  # noqa: E402
-from stamp_format import others_reaction_count  # noqa: E402
-from stamp_contract import reaction_label, STAMP_EMOJI  # noqa: E402
 from notify_render import fit_parts, parts_text  # noqa: E402
 from notify_signal_text import SIGNAL_TYPE_LABEL  # noqa: E402
 from notify_card_identity import plain_notice, project_display_name  # noqa: E402
 from notify_task_views import assignee_matches  # noqa: E402
-import clinical_urgency
+from stamp_contract import STAMP_EMOJI, reaction_label  # noqa: E402
+import followup_queue  # noqa: E402
 
 KIND = "daily_digest"
 MAX_LIST = 10
@@ -152,32 +151,12 @@ def _ids(pairs, fmt) -> str:
 
 
 def _self_reaction_count(db, since, until, keep=None) -> tuple:
-    """観測窓に入るcaptureの現在の本人反応を投稿単位で数える。"""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                      "AND name='message_metadata'").fetchone():
-        return 0, {}
-    rows = db.execute(
-        "SELECT x.message_id,m.project_id FROM message_metadata x "
-        "JOIN messages m ON m.message_id=x.message_id "
-        "JOIN patients p ON p.project_id=m.project_id "
-        "WHERE x.source='capture' AND json_valid(x.content) "
-        "AND json_extract(x.content,'$.reactions.observed_at')>=? "
-        "AND json_extract(x.content,'$.reactions.observed_at')<? "
-        "AND COALESCE(p.is_archived,0)=0 AND COALESCE(m.body_state,'')!='deleted'",
-        (since, until))
-    posts, counts = 0, {}
-    for row in rows:
-        if keep is not None and row["project_id"] not in keep:
-            continue
-        meta = get_message_metadata(db, row[0])
-        labels = {STAMP_EMOJI.get(r["type"], "❔") + reaction_label(r["type"])
-                  for r in meta["reactions"] or [] if r["self_reacted"]}
-        if not labels:
-            continue
-        posts += 1
-        for label in labels:
-            counts[label] = counts.get(label, 0) + 1
-    return posts, counts
+    posts, by_type = followup_queue.self_reaction_counts(db, since, until, keep)
+    by_label = {}
+    for reaction_type, message_ids in by_type.items():
+        label = STAMP_EMOJI.get(reaction_type, "❔") + reaction_label(reaction_type)
+        by_label.setdefault(label, set()).update(message_ids)
+    return posts, {label: len(message_ids) for label, message_ids in by_label.items()}
 
 
 OWN_POST_DAYS = 7
@@ -192,7 +171,7 @@ def _observed(meta) -> str:
     return (f"観測 {datetime.fromtimestamp(meta['reactions_observed_at'], JST):%m-%d %H:%M}"
             if meta["reactions"] is not None else
             "スタンプ記録を読み取れません" if meta["reactions_status"] == "invalid"
-            else "スタンプ未取得")
+            else "スタンプ" + ACQUISITION_STATES["not_fetched"])
 
 
 def _listed(rows) -> list:
@@ -202,152 +181,78 @@ def _listed(rows) -> list:
 
 def _recent_posts(db, until, ok, where, params=()) -> list:
     """直近OWN_POST_DAYS日（投稿時刻）の未削除・非アーカイブ投稿。"""
-    return [r for r in db.execute(
-        "SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.posted_at_ts "
-        "FROM messages m JOIN patients p ON p.project_id=m.project_id "
-        "WHERE m.posted_at_ts>=? AND m.posted_at_ts<? "
-        "AND COALESCE(p.is_archived,0)=0 AND COALESCE(m.body_state,'')!='deleted' "
-        + where + " ORDER BY m.posted_at_ts,m.message_id",
-        (until - OWN_POST_DAYS * DAY_S, until, *params)) if ok(r["project_id"])]
+    return followup_queue.recent_posts(db, until, ok, where, params)
 
 
 def _own_unreacted(db, until, ok, room, self_id) -> list:
     """本人のroot投稿で他者の反応が観測されていないもの。未取得・不正は別に数える。"""
-    if self_id is None:
+    found = followup_queue.own_unreacted_rows(db, until, ok, self_id)
+    if found["self_id_missing"]:
         return ["本人の送信者IDが不明のため判定していません。"]
-    rows, unfetched, invalid = [], 0, 0
-    for r in _recent_posts(db, until, ok, "AND m.parent_id IS NULL"):
-        if self_identity.normalize_sender_id(r["sender_id"]) != self_id:
-            continue
-        meta = get_message_metadata(db, r["message_id"])
-        others = others_reaction_count(meta)
-        if others is None:
-            invalid += meta["reactions_status"] == "invalid"
-            unfetched += meta["reactions_status"] != "invalid"
-        elif others == 0:
-            rows.append((f"・{room(r['project_id'])} "
-                         f"{_ago(until - r['posted_at_ts'])}・{_observed(meta)}",
-                         {r["project_id"]}))
+    rows = [(f"・{room(r['project_id'])} "
+             f"{_ago(until - r['posted_at_ts'])}・{_observed(r['metadata'])}",
+             {r["project_id"]}) for r in found["rows"]]
     head = [f"反応なし {len(rows)}投稿"]
-    if unfetched or invalid:
-        head.append(_stamp_gaps(unfetched, invalid))
+    if found["unfetched"] or found["invalid"]:
+        head.append(_stamp_gaps(found["unfetched"], found["invalid"]))
     return head + _listed(rows)
+
+
+def _response_state_text(state) -> str:
+    reply, stamp = state
+    reply_text = {"reply_present": "あり", "reply_unknown": "判定不可（本人ID・時刻不明）",
+                  "reply_absent": "観測なし"}[reply]
+    stamp_text = {"reaction_invalid": "記録を読み取れません", "reaction_failed": "再" + ACQUISITION_STATES["fetch_failed"],
+                  "reaction_missing": ACQUISITION_STATES["not_fetched"], "reaction_present": "あり",
+                  "reaction_absent": "観測なし"}[stamp]
+    stamp_text = "本人スタンプ" + stamp_text
+    return f"自分の返信{reply_text}・{stamp_text}"
 
 
 def _response_state(db, r, self_id, as_of) -> tuple:
     """(本人の後続返信あり, 本人スタンプ表示) — 同スレッド・投稿後のみ数える。"""
-    meta = get_message_metadata(db, r["message_id"], as_of=as_of)
-    observed = meta["response_observation"]
-    replied = observed["reply"]["state"] == "observed"
-    stamp_state = observed["self_reaction"]["state"]
-    mine = (bool(observed["self_reaction"]["types"])
-            if stamp_state == "observed" else None)
-    stamp = ("本人スタンプ" + ("記録を読み取れません" if meta["reactions_status"] == "invalid"
-                              else "再取得失敗" if stamp_state == "failed"
-                              else "未取得") if mine is None
-             else "本人スタンプあり" if mine else "本人スタンプ観測なし")
-    reply = ("あり" if replied else "判定不可（本人ID・時刻不明）"
-             if observed["reply"]["state"] == "unknown" or self_id is None else "観測なし")
-    return replied, mine, f"自分の返信{reply}・{stamp}"
+    replied, mine, state = followup_queue.response_state(db, r, self_id, as_of)
+    return replied, mine, _response_state_text(state)
 
 
-_UNREAD = object()      # an omitted latest-signal read; {} is a real (empty) read
+_UNREAD = followup_queue.UNREAD  # an omitted latest-signal read; {} is a real (empty) read
 
 
 def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
                           archived=frozenset(), *, latest=_UNREAD) -> list:
     """自分宛で応答未観測: 既存シグナルと、本人userメンション後の返信・本人反応なし。
     アーカイブ済み患者の行はアクティブ患者の後に並べる。"""
-    rows, signal_mids = [], set()
-    if signals_on:
-        if latest is _UNREAD:
-            latest = signal_store.latest_signal_states(db)
-        for c in latest.values():
-            mids = ((c.get("evidence") or {}).get("message_ids") or []) if c else []
-            if not (c and c["state"] == "open" and ok(c["project_id"])
-                    and c["type"] == "pharmacist_request_unanswered" and mids):
-                continue
-            msg = db.execute("SELECT message_id,project_id,parent_id,posted_at_ts "
-                             "FROM messages WHERE message_id=? AND project_id=?",
-                             (mids[0], c["project_id"])).fetchone()
-            # the detector looks back 30 days; this section is 直近N日, so a
-            # source post outside (or missing) is not listed here
-            if not (msg and type(msg["posted_at_ts"]) in (int, float)
-                    and until - OWN_POST_DAYS * DAY_S <= msg["posted_at_ts"] < until):
-                continue
-            signal_mids.add(msg["message_id"])
-            state = (_response_state(db, msg, self_id, until)[2]
-                     if self_id else "本人ID不明")
-            rows.append((c["project_id"], f"・{room(c['project_id'])} "
-                         f"薬剤師宛の依頼に返信の記録なし・{state}"))
-    unknown, station = 0, 0
-    if self_id is not None:
-        for r in _recent_posts(db, until, ok, ""):
-            if self_identity.normalize_sender_id(r["sender_id"]) == self_id:
-                continue
-            meta = get_message_metadata(db, r["message_id"])
-            hit = mentions_self(meta, self_id)
-            if hit is None:
-                unknown += 1
-                continue
-            station += any(m["type"] == "station" for m in meta["mentions"])
-            if not hit or r["message_id"] in signal_mids:
-                continue          # a signal row already lists this post
-            replied, mine, state = _response_state(db, r, self_id, until)
-            if not replied and not mine:
-                rows.append((r["project_id"], f"・{room(r['project_id'])} "
-                             f"自分宛・{_ago(until - r['posted_at_ts'])}・{state}"))
-    # stable: each class keeps its signal-then-mention order before MAX_LIST
-    rows = [(t, {pid}) for pid, t in sorted(rows, key=lambda r: r[0] in archived)]
+    found = followup_queue.addressed_unanswered_rows(
+        db, until, ok, self_id, signals_on, archived,
+        latest=latest)
+    rows = []
+    for r in found["rows"]:
+        state = "本人ID不明" if self_id is None else _response_state_text(r["state"])
+        if r["kind"] == "signal":
+            text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信の記録なし・{state}"
+        else:
+            text = (f"・{room(r['project_id'])} 自分宛・"
+                    f"{_ago(until - r['posted_at_ts'])}・{state}")
+        rows.append((r["project_id"], text))
+    rows = [(t, {pid}) for pid, t in rows]
     notes = [] if self_id is not None else [
         "本人の送信者IDが不明のためメンションは判定していません。"]
-    if station:
-        notes.append(f"施設宛: {station}投稿")
-    if unknown:
-        notes.append(f"宛先不明: {unknown}投稿")
-    # 観測済みの0件だけ省略する。未取得・本人ID不明（判定外の投稿あり）は残す
-    if not rows and not station and not unknown and not (
-            self_id is None and _recent_posts(db, until, ok, "")):
+    if found["station"]:
+        notes.append(f"施設宛: {found['station']}投稿")
+    if found["unknown"]:
+        notes.append(f"宛先不明: {found['unknown']}投稿")
+    if not rows and not found["station"] and not found["unknown"] and not (
+            self_id is None and found["scanned"]):
         return []
-    # 本人ID不明の件数はシグナル行だけ — 見出しで判定外を明示する
     undetermined = "（メンション未判定）" if self_id is None else ""
     return [f"{len(rows)}件{undetermined}",
             *notes, *_listed(rows)]
 
 
 def _stale_open_unacked(db, now: float, *, latest=_UNREAD) -> list:
-    """[(key, latest content)] — open alert keys first detected more
-    than STALE_ALERT_D days ago whose key no live card acknowledgement
-    has ever covered. The open-since clock starts at the key's first
-    signal_v1 row: a resolve+reopen keeps the original timestamp, which
-    reads as 'this condition persists' rather than 'new alert'."""
-    if latest is _UNREAD:
-        latest = signal_store.latest_signal_states(db)
-    open_by_key = {k: c for k, c in latest.items()
-                   if c and c["state"] == "open"}
-    if not open_by_key:
-        return []
-    stale = set()
-    for k, first_open in db.execute(
-            "SELECT json_extract(meta,'$.key'), MIN(created_at) "
-            "FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
-            "GROUP BY json_extract(meta,'$.key')"):
-        if k in open_by_key and type(first_open) in (int, float) \
-                and now - first_open >= STALE_ALERT_D * DAY_S:
-            stale.add(k)
-    acked = set()
-    for (shown,) in db.execute(
-            "SELECT m.shown FROM notification_acknowledgements a "
-            "JOIN notification_view_manifests m "
-            "ON m.manifest_id=a.manifest_id "
-            "WHERE a.withdrawn_at IS NULL"):
-        try:
-            shown_keys = json.loads(shown or "[]")
-        except (ValueError, TypeError, RecursionError):
-            continue
-        if isinstance(shown_keys, list):
-            acked.update(k for k in shown_keys if isinstance(k, str))
-    return [(k, open_by_key[k]) for k in stale - acked]
+    """[(key, latest content)] — open stale alert keys no live acknowledgement covers."""
+    return followup_queue.stale_unacked(
+        db, now, latest=latest)
 
 
 def build(db, cfg, since: float, until: float, flt=None, *,
@@ -392,27 +297,12 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     # time; measured from the window start so days:N keeps its N days
     floor = (min(until - float(max_age) * 3600, since)
              if type(max_age) in (int, float) and max_age > 0 else None)
-    rows = [r for r in db.execute(
-        """SELECT m.message_id, m.project_id, m.profession, m.posted_at_ts
-           FROM messages m JOIN patients p ON p.project_id=m.project_id
-           WHERE m.first_seen>=? AND m.first_seen<?
-             AND COALESCE(m.body_state,'')!='deleted'
-           ORDER BY COALESCE(p.is_archived,0), m.first_seen, m.message_id""",
-        (since, until))
-        # history imports land with first_seen now but an old post time
-        if ok(r["project_id"])
-        # an unknown post time cannot be proven old (Ledger._filter_notify_age)
-        and (floor is None or not r["posted_at_ts"] or r["posted_at_ts"] >= floor)]
-    urgent = [(r["project_id"], r["message_id"], u) for r in rows
-              if (u := clinical_urgency.message_urgency(db, r["message_id"]))]
+    rows = followup_queue.new_message_rows(db, since, until, ok, floor)
+    urgent = followup_queue.urgent_rows(db, since, until, ok, floor, rows=rows)
 
     today = end.date().isoformat()
-    tasks = [t for t in db.execute(
-        "SELECT project_id, assignee, due_date FROM requests "
-        "WHERE status IN ('open','in_progress') ORDER BY request_id")
-        if ok(t["project_id"])
-        # mine: the reader's own tasks, as the footer says — not the room's
-        and (not flt["mine"] or assignee_matches(t["assignee"], name))]
+    # mine: the reader's own tasks, as the footer says — not the room's
+    tasks = followup_queue.task_due_rows(db, today, ok, name if flt["mine"] else None)
     late = [t["project_id"] for t in tasks
             if t["due_date"] and t["due_date"] < today]
     due = [t["project_id"] for t in tasks if t["due_date"] == today]
@@ -426,11 +316,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     # one read of the signal history serves every digest section
     latest = signal_store.latest_signal_states(db) if signals_on else _UNREAD
     if signals_on:
-        for c in latest.values():
-            if c and c["state"] == "open" and ok(c["project_id"]) \
-                    and c["type"] not in EXCLUDED_SIGNALS:
-                part = by_type[c["project_id"] in archived]
-                part[c["type"]] = part.get(c["type"], 0) + 1
+        by_type = followup_queue.open_signal_counts(latest, ok, archived, EXCLUDED_SIGNALS)
         for _key, c in _stale_open_unacked(db, until, latest=latest):
             if ok(c["project_id"]):
                 part = stale_by[c["project_id"] in archived]
@@ -587,18 +473,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
 def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:
     """Open period-expression signals per patient, by end date — the
     week's dispensing plan at a glance; never a verified prescription."""
-    ends = []
-    for c in latest.values():
-        if not c or c["state"] != "open" or c["type"] not in ("rx_period_expiry", "rx_period_lapsed") \
-                or not ok(c["project_id"]):
-            continue
-        try:
-            end_d = datetime.strptime(str((c.get("evidence") or {}).get("end")), "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        if (end_d - today).days <= ahead:
-            ends.append((c["project_id"] in archived, end_d, c["project_id"]))
-    ends = sorted(set(ends))
+    ends = followup_queue.rx_period_rows(latest, ok, archived, today, ahead)
     lines = [(f"・{end_d:%m/%d} {room(pid)}（"
               + (f"あと{(end_d - today).days}日" if end_d >= today else f"{(today - end_d).days}日経過")
               + "）", {pid}) for _, end_d, pid in ends[:MAX_LIST]]
@@ -615,7 +490,7 @@ def _nonzero(parts) -> str:
 
 
 def _stamp_gaps(unfetched, invalid) -> str:
-    return "・".join(t for t, n in ((f"スタンプ未取得 {unfetched}投稿", unfetched),
+    return "・".join(t for t, n in ((f"スタンプ{ACQUISITION_STATES['not_fetched']} {unfetched}投稿", unfetched),
                                     (f"スタンプ記録を読み取れない {invalid}投稿", invalid)) if n)
 
 
@@ -681,7 +556,7 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
     cards_on = notify_scope.interactive_enabled(cfg or {}) \
         and notify_scope.delivery_scope(cfg or {}) is not None
     if s is None or not (cards_on or (isinstance(target, str)
-                                      and target.strip())):
+                                      and target.strip() != "off" and target.strip())):
         return 0
     now = time.time() if now is None else now
     local = datetime.fromtimestamp(now, JST)

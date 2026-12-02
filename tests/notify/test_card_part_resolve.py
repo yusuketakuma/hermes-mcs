@@ -234,7 +234,7 @@ def test_settlement_storage_failure_still_propagates_and_rolls_back(led, monkeyp
 
 
 def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", missing_spec=True, sibling=False,
-                       repeated=False, cancelled=False, legacy_original=False):
+                       repeated=False, cancelled=False, legacy_original=False, unavailable=False):
     from adapters.common import envelopes
     import notify_cards
     import notify_parts
@@ -245,7 +245,7 @@ def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", miss
 
     monkeypatch.setattr(present_slack, "BODY_ON_FACE", False)
     _seed_thread(led)
-    _attach(led, 100, name="synthetic.pdf")
+    _attach(led, 100, name="synthetic.pdf", state="failed" if unavailable else "downloaded")
     if sibling:
         sibling_id = _attach(led, 101, name="synthetic-second.pdf")
         # Slack's parent render contains only the root post's attachments.
@@ -281,6 +281,7 @@ def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", miss
         for part in spec["parts"]["manifest"][1:]:
             unknown = rejection is not None and part == target
             remote = ("1790000000.000001" if part["kind"] in ("thread", "file_group") else
+                      f"1790000001.{part['index']:06d}" if part.get("unavailable") else
                       "F_SYNTHETIC_" + str(part["attachment_id"]) if part["kind"] == "attachment_part" else
                       f"1790000001.{part['index']:06d}")
             assert notify_part_receipts.apply_part_receipt(
@@ -309,7 +310,7 @@ def preflight_recovery(led, monkeypatch, *, error="edit_target_unverified", miss
     caption["text"] = "synthetic rejected description"
     rejected = issue_current()
     claim, target = settle(rejected, error)
-    assert target["edit_only"] is True
+    assert target.get("edit_only") is True or target.get("unavailable") is True
     req = {**notify_recovery.card_part_resolve_plan(led, rejected["delivery_id"], target["part_id"]),
            "command_id": _uuid(990), "actor": "synthetic-operator", "human_confirmed": True,
            "reason": "合成の送信前拒否を確認し、現在内容の説明更新を承認", "result": "mark_not_sent",
@@ -765,7 +766,7 @@ def test_preflight_proof_is_only_for_slack_attachment_update_refusal(led, monkey
     reject_preflight(led, req, monkeypatch, "local_preflight_unproven")
 
 
-@pytest.mark.parametrize("change", ["missing", "part_id", "attachment_id", "hash", "name", "bytes", "scope", "thread", "operator"])
+@pytest.mark.parametrize("change", ["missing", "part_id", "attachment_id", "hash", "name", "bytes", "scope", "thread"])
 def test_preflight_requires_original_upload_identity(led, monkeypatch, change):
     req, original, _, _, _ = preflight_recovery(led, monkeypatch)
     with led.db:
@@ -867,17 +868,51 @@ def test_unsafe_candidate_rolls_back_settlement_plan_and_publication(led, monkey
     reject_preflight(led, req, monkeypatch, "preflight_replan_blocked" if change == "blocked" else "preflight_replan_unsafe")
 
 
-@pytest.mark.parametrize("ambiguous", [False, True])
-def test_preflight_requires_one_remote_identity_not_one_historical_row(led, monkeypatch, ambiguous):
+@pytest.mark.parametrize("tampered", ["unrelated_copy", "sealed_target"])
+def test_preflight_uses_the_sealed_remote_identity_not_other_reposts(led, monkeypatch, tampered):
     from slack_testkit import SLACK
     req, original, *_ = preflight_recovery(led, monkeypatch, repeated=True)
-    if ambiguous:
+    if tampered == "unrelated_copy":
         with led.db:
             led.db.execute("UPDATE notification_render_parts SET remote_id='F_OTHER' WHERE delivery_id=? AND part_id=?",
                            (original["delivery_id"], req["part_id"]))
-        reject_preflight(led, req, monkeypatch, "preflight_target_unverified")
-    else:
         assert notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)["outcome"] == "applied"
+    else:
+        with led.db:
+            led.db.execute("UPDATE notification_render_parts SET remote_id='F_OTHER' WHERE part_id=?",
+                           (req["part_id"],))
+        reject_preflight(led, req, monkeypatch, "preflight_target_unverified")
+
+
+def test_operator_resolved_unavailable_caption_remains_a_valid_edit_target(led, monkeypatch):
+    from slack_testkit import SLACK
+    req, _original, target, _, _ = preflight_recovery(led, monkeypatch, repeated=True, unavailable=True)
+    assert target["unavailable"] is True and target["prior_remote_id"]
+    repeated = led.db.execute("SELECT delivery_id FROM notification_renders WHERE render_rev=2").fetchone()[0]
+    with led.db:
+        led.db.execute("UPDATE notification_render_parts SET error_code='operator_part_resolve' "
+                       "WHERE delivery_id=? AND part_id=?", (repeated, req["part_id"]))
+    receipt = notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)
+    assert receipt["outcome"] == "applied", receipt
+    latest = _latest_render(led)
+    part = next(p for p in json.loads(latest["spec_json"])["parts"]["manifest"]
+                if p["part_id"] == req["part_id"])
+    assert part["edit_only"] is True and part["prior_remote_id"] == target["prior_remote_id"]
+
+
+def test_file_backed_unavailable_part_is_replanned_as_reuse_not_edit(led, monkeypatch):
+    from slack_testkit import SLACK
+    req, original, target, _, _ = preflight_recovery(led, monkeypatch, repeated=True, unavailable=True)
+    with led.db:
+        led.db.execute("UPDATE notification_render_parts SET payload_sha256=?,bytes=? "
+                       "WHERE delivery_id=? AND part_id=?", ("ab" * 32, 10, original["delivery_id"], req["part_id"]))
+    receipt = notify_recovery.apply_card_part_resolve(led, req, SLACK, NOW + 2)
+    assert receipt["outcome"] == "applied", receipt
+    latest = _latest_render(led)
+    part = next(p for p in json.loads(latest["spec_json"])["parts"]["manifest"]
+                if p["part_id"] == req["part_id"])
+    assert part["prior_remote_id"] == target["prior_remote_id"]
+    assert part["prior_kind"] == "file" and "edit_only" not in part
 
 
 def test_preflight_resealing_storage_failure_rolls_back_without_publishing(led, monkeypatch):

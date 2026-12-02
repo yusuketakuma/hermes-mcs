@@ -276,7 +276,7 @@ function unfetchedValues(datasets) {
   box.append(el("p", "観測項目の一覧にありますが、値をまだ取得していません。", "panel-head"));
   const table = el("table", null, "rows"), thead = el("thead"), head = el("tr"), body = el("tbody");
   head.append(...["項目", "単位", "基準", "値"].map(title => el("th", title))); thead.append(head);
-  for (const {item} of datasets) {const tr = el("tr"); tr.append(el("td", item.name || "項目名未記録"), el("td", item.unit || ""), el("td", referenceText(item.reference)), el("td", "未取得")); body.append(tr);}
+  for (const {item} of datasets) {const tr = el("tr"); tr.append(el("td", item.name || "項目名未記録"), el("td", item.unit || ""), el("td", referenceText(item.reference)), el("td", acquisitionLabel("not_fetched"))); body.append(tr);}
   table.append(thead, body);
   const wrap = el("div", null, "table-wrap"); wrap.append(table); box.append(wrap);
   return box;

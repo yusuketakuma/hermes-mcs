@@ -233,7 +233,7 @@ def validate_standalone(cfg: dict) -> list[str]:
         target = cfg.get(key)
         if not isinstance(target, str):
             continue
-        if target == "local":  # Existing placeholder for an installation without notifications.
+        if target in ("local", "off"):  # Existing placeholders for an installation without external notifications.
             continue
         transport, _, channel = target.strip().partition(":")
         if transport not in ("discord", "slack", "lineworks"):

@@ -109,6 +109,11 @@ class _Objects:
         elif command == "rev-parse":
             out = str(self.root) if args[1] == "--show-toplevel" else (
                 self.head if args[1] == "HEAD" else self.after)
+        elif command == "ls-remote":
+            tag = args[2].removeprefix("refs/tags/").removesuffix("^{}")
+            if tag != self.target:
+                raise AssertionError(f"unexpected synthetic remote tag: {args}")
+            out = f"{self.after}\trefs/tags/{tag}^{{}}\n"
         elif command == "tag":
             out = f"{self.source_tag}\n{self.target}\n"
         elif command == "merge-base":
@@ -609,9 +614,11 @@ def test_bootstrap_executes_only_target_and_cleans_private_tree(
         tmp_path, monkeypatch, updater, path, command, capfd):
     objects, source, config, _, _ = _world(tmp_path, monkeypatch, updater, path)
     launcher = _launcher()
-    def git(repo, *args, binary=False):
+    def git(repo, *args, binary=False, check=True):
         result = objects.run(list(args))
-        assert result.returncode == 0
+        if result.returncode != 0:
+            assert not check
+            return None
         return result.stdout
     monkeypatch.setattr(launcher, "_git", git)
     before = (_sha(source), _sha(Path(updater.LEDGER)), config.read_bytes())

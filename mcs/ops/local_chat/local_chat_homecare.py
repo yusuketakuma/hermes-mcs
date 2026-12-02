@@ -9,7 +9,11 @@ import homecare_sessions
 import homecare_store
 import local_chat_view
 
-SESSION_COOKIE = "mcs_staff_session"
+# The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
+# same-site), so a sibling device cannot plant a value that shadows the real session.
+SESSION_COOKIE = "__Host-mcs_staff_session"
+# Sessions issued before the prefix stay valid until they expire; the prefixed name always wins.
+LEGACY_SESSION_COOKIE = "mcs_staff_session"
 
 
 def one_param(params, name, default=None):
@@ -38,7 +42,15 @@ def _homecare_id(value):
 
 
 def _ids(rows):
-    return [project for project in (_homecare_id(row.get("project_id")) for row in rows or ()) if project is not None]
+    projects = []
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        value = row.get("project_id")
+        project = _homecare_id(value if value is not None else row.get("project"))
+        if project is not None:
+            projects.append(project)
+    return projects
 
 
 def mcs_subject(method, route, query, body, result):
@@ -63,10 +75,20 @@ def mcs_subject(method, route, query, body, result):
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
         return (project, [project]) if project is not None else None
-    if method == "POST" and route in ("link", "unlink"):
+    if method == "GET" and route == "link-candidates":
+        ids = _ids(result.get("rooms"))
+        for row in result.get("patients") or ():
+            ids += _ids(row.get("candidates"))
+        ids = list(dict.fromkeys(ids))
+        return (None, ids) if ids else None
+    if method == "POST" and route in ("link", "unlink", "link.bulk"):
         project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
         if project is not None:
             return project, [project]
+    if method == "POST" and route == "link.bulk":
+        rows = (body or {}).get("rows") if isinstance(body, dict) else None
+        ids = list(dict.fromkeys(_ids(rows if isinstance(rows, list) else ())))
+        return (None, ids) if ids else None
     return None
 
 
@@ -107,11 +129,12 @@ def session_cookie(header):
     """The session token of the Cookie header, never logged or echoed."""
     if not header:
         return None
+    found = {}
     for part in header.split(";"):
         name, _, value = part.strip().partition("=")
-        if name == SESSION_COOKIE and value:
-            return value
-    return None
+        if value:
+            found.setdefault(name, value)
+    return found.get(SESSION_COOKIE) or found.get(LEGACY_SESSION_COOKIE)
 
 
 def enroll(handler, body):
@@ -135,14 +158,10 @@ def enroll(handler, body):
     finally:
         db.close()
     cookie = f"{SESSION_COOKIE}={session}; HttpOnly; Secure; SameSite=Strict; Path=/"
+    # Through the shared sender: the one answer that sets the session carries no-store and the page policy too.
     payload = json.dumps({"ok": True, "user": {"staff_id": staff["staff_id"], "name": staff["name"]}},
                          ensure_ascii=False).encode()
-    handler.send_response(200)
-    handler.send_header("Content-Type", "application/json")
-    handler.send_header("Set-Cookie", cookie)
-    handler.send_header("Content-Length", str(len(payload)))
-    handler.end_headers()
-    handler.wfile.write(payload)
+    handler._send(200, payload, "application/json", (("Set-Cookie", cookie),))
 
 
 def _record(handler, method, route, subject, outcome):
@@ -158,7 +177,7 @@ def handle(handler, method, route, query=None, body=None):
     """Answer one api/hc/ request; answers that used MCS rooms are recorded before they are returned."""
     allowed = handler.server.allowed
     pre_recorded = False
-    if method == "POST" and route in ("link", "unlink"):
+    if method == "POST" and route in ("link", "unlink", "link.bulk"):
         # The write validates against MCS rooms before it mutates the ledger.  Record
         # that access before the mutation: if the log is unavailable nothing is written.
         subject = mcs_subject(method, route, query, body, None)
@@ -174,6 +193,9 @@ def handle(handler, method, route, query=None, body=None):
         handler._json(409, homecare_api.error_body(exc))
     except ValueError as exc:
         handler._json(400, homecare_api.error_body(exc))
+    except OverflowError:
+        # An id beyond SQLite's integer range names no record.
+        handler._error(400, "bad_request")
     except (OSError, sqlite3.Error):
         handler._error(503, "storage_unavailable")
     else:
