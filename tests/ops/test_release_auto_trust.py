@@ -131,3 +131,21 @@ def test_permission_denied_is_unavailable(tmp_path):
         assert e.value.code == 'TRUST_UNAVAILABLE'
     finally:
         os.chmod(path, 0o600)
+
+
+def test_a_pins_file_others_can_write_or_that_has_another_name_is_rejected(tmp_path):
+    # 署名の信頼の起点: 他者が書けるfile・別名(hard link)を持つfileは読まない。
+    path = tmp_path / 'auto-v3-pins.json'
+    _write(path, {'schema_version': trust.SCHEMA_VERSION, 'pins': [PIN]})
+    for mode in (0o664, 0o646, 0o666):
+        path.chmod(mode)
+        with pytest.raises(trust.TrustError) as e:
+            trust.load_v3_pins(path)
+        assert e.value.code == 'TRUST_INVALID'
+    for mode in (0o600, 0o644):
+        path.chmod(mode)
+        assert trust.load_v3_pins(path) == [PIN]
+    os.link(path, tmp_path / 'alias.json')
+    with pytest.raises(trust.TrustError) as e:
+        trust.load_v3_pins(path)
+    assert e.value.code == 'TRUST_INVALID'

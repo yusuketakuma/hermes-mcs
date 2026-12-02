@@ -33,7 +33,7 @@ def test_discovery_uses_copied_environment_and_bounded_owned_session(monkeypatch
     assert update_discovery.remote_tag_sha(
         "v1.2.3", checkout="/synthetic/checkout", environment=source) == "a" * 40
     argv, timeout, env = seen[0]
-    assert argv == ["git", "-C", "/synthetic/checkout", "ls-remote", "origin",
+    assert argv == ["/usr/bin/git", "-C", "/synthetic/checkout", "ls-remote", "origin",
                     "refs/tags/v1.2.3", "refs/tags/v1.2.3^{}"]
     assert timeout == 15 and env["GIT_TERMINAL_PROMPT"] == "0"
     assert env["SYNTHETIC"] == "keep" and source["GIT_TERMINAL_PROMPT"] == "1"

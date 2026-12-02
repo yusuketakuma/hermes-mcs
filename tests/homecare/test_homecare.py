@@ -330,6 +330,43 @@ def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
             db.execute(statement)
 
 
+def test_bulk_link_audit_subject_reads_the_ui_project_key():
+    import local_chat_homecare as hc
+    body = {"rows": [{"patient": 1, "project": 11}, {"patient": 2, "project": "12"}]}
+    assert hc.mcs_subject("POST", "link.bulk", None, body, None) == (None, [11, 12])
+
+
+def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(db):
+    me = first_staff(db)
+    one = patient(db, me["staff_id"])
+    two = patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
+    rows = [
+        {"project_id": 11, "patient_name": "合成 花子", "project_type": "patient"},
+        {"project_id": 12, "patient_name": "合成 花子", "project_type": "patient"},
+        {"project_id": 13, "patient_name": "施設 合成", "project_type": "group"},
+        {"project_id": 14, "patient_name": "ごうせい はなこ", "project_type": "patient"}]
+    scope = lambda: rows  # noqa: E731
+    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
+    assert [row["project_id"] for row in read["rooms"]] == [11, 12, 14]
+    first = next(row for row in read["patients"] if row["patient_id"] == one["patient_id"])
+    assert [row["project_id"] for row in first["candidates"]] == [11, 12, 14]
+    result = homecare_api.write(db, "link.bulk", {
+        "actor": me["staff_id"], "reason": "導入時の確認", "rows": [
+            {"patient": one["patient_id"], "project": 11},
+            {"patient": two["patient_id"], "project": 11},
+            {"patient": two["patient_id"], "project": 13}]},
+        registry=REGISTRY, allowed=None, mcs_patients=scope)
+    assert result["linked"] == 1
+    assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
+        (True, None), (False, "already_linked"), (False, "project_not_allowed")]
+    assert links.project_of(db, one["patient_id"]) == 11
+    assert links.project_of(db, two["patient_id"]) is None
+    assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
+    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
+    assert [row["project_id"] for row in read["rooms"]] == [12, 14]
+    assert all(row["patient_id"] != one["patient_id"] for row in read["patients"])
+
+
 def test_api_scopes_links_and_returns_browser_safe_errors(db):
     me = first_staff(db)
     row = patient(db, me["staff_id"])
@@ -390,7 +427,7 @@ def server(tmp_path):
     homecare_store.connect(path, REGISTRY.modules).close()
     return SimpleNamespace(server_port=8765, token="synthetic-capability", csrf="synthetic-csrf", snapshot="unused",
                            allowed={1}, homecare=path, homecare_registry=REGISTRY, route_settings=None,
-                           tailnet_host=None, cmd_int=None)
+                           tailnet_host=None, cmd_int=None, denials=chat.DenialRecords())
 
 
 BODY = {"values": {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]}, "actor": None}
@@ -487,6 +524,41 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
     if results and len(results[0]) == 1:
         return results[0][0], obj.wfile.getvalue()
     return results[0][0], (results[0][1:] or (b"",))[0]
+
+
+def test_enrollment_sets_a_host_bound_session_cookie_and_older_cookies_still_sign_in(server):
+    server.tailnet_host = TAILNET
+    import homecare_sessions
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    token = homecare_sessions.issue_enrollment(db, first_admin=True)
+    db.close()
+    sent = []
+    handler = SimpleNamespace(server=server, login="nurse@example.invalid", _send=lambda *args: sent.append(args),
+                              _error=lambda *args: sent.append(args), _denied=lambda *args: None)
+    hc.enroll(handler, {"token": token, "name": "合成 薬剤師"})
+    (status, payload, mime, headers), = sent
+    assert status == 200 and mime == "application/json" and json.loads(payload)["ok"] is True
+    (name, cookie), = headers
+    session = cookie.split(";")[0].partition("=")[2]
+    # __Host- binds the cookie to this exact host over HTTPS: a sibling tailnet host cannot plant one.
+    assert name == "Set-Cookie" and cookie == f"__Host-mcs_staff_session={session}; HttpOnly; Secure; SameSite=Strict; Path=/"
+    assert json.loads(resident_request(server, "GET", "/api/session", cookie=session)[1])["user"]["name"] == "合成 薬剤師"
+    # A session issued under the earlier name keeps working, and a planted earlier name never wins over the bound one.
+    legacy = [("Host", TAILNET), ("Cookie", f"{hc.LEGACY_SESSION_COOKIE}={session}")]
+    assert json.loads(resident_request(server, "GET", "/api/session", headers=legacy)[1])["user"]["name"] == "合成 薬剤師"
+    assert hc.session_cookie(f"{hc.LEGACY_SESSION_COOKIE}=planted; {hc.SESSION_COOKIE}=bound") == "bound"
+    assert hc.session_cookie(f"{hc.SESSION_COOKIE}=first; {hc.SESSION_COOKIE}=second") == "first"
+    assert hc.session_cookie("") is None and hc.session_cookie("other=1") is None
+
+
+def test_the_sender_adds_answer_specific_headers_to_the_fixed_ones():
+    obj = chat.ChatHandler.__new__(chat.ChatHandler)
+    sent = []
+    obj.send_response, obj.send_header, obj.end_headers = sent.append, lambda *row: sent.append(row), lambda: None
+    obj.wfile = BytesIO()
+    chat.ChatHandler._send(obj, 200, b"{}", "application/json", (("Set-Cookie", "synthetic=1"),))
+    assert ("Set-Cookie", "synthetic=1") in sent and ("Cache-Control", "no-store") in sent
+    assert any(row[0] == "Content-Security-Policy" for row in sent[1:])
 
 
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
@@ -994,7 +1066,13 @@ def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(
                          "合成市4-4": [[139.73, 35.63]], "合成区": [[139.74, 35.64], [135.5, 34.7]]})
     with pytest.raises(ValueError, match="route_unavailable"):
         route.plan(db, None, "2026-11-24", actor=me["staff_id"], fetch=fake)
+    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='route.plan'").fetchone()[0] == 0
     result = route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=fake)
+    # Sending addresses out leaves a record of who asked, for which day and how many visits — and nothing else.
+    asked = db.execute("SELECT actor_staff_id, entity_id, before_json, after_json FROM audit_events "
+                       "WHERE kind='route.plan'").fetchall()
+    assert [tuple(row) for row in asked] == [
+        (me["staff_id"], me["staff_id"], None, json.dumps({"date": "2026-11-24", "visits": 5}, sort_keys=True))]
     assert [stop["visit_id"] for stop in result["stops"]] == [ids[1], ids[0]]
     assert [stop["arrival"] for stop in result["stops"]] == ["09:10", "09:45"]  # waits for the 10:00 window
     # No address, or an address matching places far apart, is never guessed; an 08:00 booking cannot be met.

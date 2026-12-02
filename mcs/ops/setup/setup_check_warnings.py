@@ -122,6 +122,10 @@ def _queue_warnings(cfg: dict | None = None, *, home) -> list[str]:
     if not os.path.exists(db_path):
         return out
     try:
+        size = os.path.getsize(db_path)
+        if size >= 1024 ** 3:
+            out.append("保存台帳が1GBを超えています。バックアップ容量と処理時間が増えているため、"
+                       "artifact retentionの適用状況と data/backups の容量を確認してください")
         with closing(sqlite3.connect(
                 Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
             now = time.time()

@@ -100,6 +100,20 @@ function rxSummary(rx) {
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
   return box;
 }
+
+hcScreens.register("pharmacy.episode", {
+  label: "訪問記録", order: 45, nav: true, available: () => hc.enabled,
+  listKind: "hc", usesPatientSheet: true,
+  show(options) {
+    const patientId = options.patient ?? options.id ?? hc.patient;
+    if (patientId != null) return showHcPatient(patientId, "sheet");
+    shell.heading("訪問記録", "患者を選んでください");
+    const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
+    const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open);
+    hcMain(hint);
+  }
+});
+
 hc.modules.pharmacy = {
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {

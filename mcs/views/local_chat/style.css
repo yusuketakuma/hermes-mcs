@@ -163,8 +163,8 @@ button.chip:hover { filter: brightness(.96); }
 
 /* The home-care tools sit in the sidebar flow: the mode switch near the top, the operator at the bottom. */
 .hc-tools { display: contents; }
-.hc-modes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 2px; border-radius: 8px; background: var(--side-bg-3); }
-.hc-modes button { padding: 4px 2px; border-radius: 6px; font-size: var(--fs-xs); color: var(--side-ink); white-space: nowrap; }
+.hc-modes { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--side-bg-3); }
+.hc-modes button { flex: 1; padding: 4px 2px; border-radius: 6px; font-size: var(--fs-xs); color: var(--side-ink); white-space: nowrap; }
 .hc-modes button:hover { background: var(--side-bg-2); }
 .hc-modes button.selected { background: var(--side-pick); color: var(--side-pick-ink); font-weight: 650; }
 .hc-actor { order: 1; display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--side-line); font-size: var(--fs-xs); color: var(--side-muted); }
@@ -202,7 +202,9 @@ button.chip:hover { filter: brightness(.96); }
 .snapshot-time { flex-shrink: 0; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 
 /* MCS-only parts of the frame disappear on the home-care screens. */
-body:not([data-mode="mcs"]) .mcs-only { display: none !important; }
+body:not([data-view="mcs"]) .mcs-only { display: none !important; }
+
+body[data-patient-sheet="false"] .patients-toggle { display: none !important; }
 
 /* ---------- Content columns ---------- */
 .content { flex: 1; min-height: 0; display: flex; }

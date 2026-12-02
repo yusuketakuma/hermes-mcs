@@ -51,14 +51,21 @@ def history(db, patient_id):
         "WHERE patient_id=? ORDER BY link_id DESC", (patient_id,))]
 
 
+def _name_key(text):
+    # Hiragana and katakana are the same reading for a person to confirm; this broader key still never links by itself.
+    folded = search_fold(text)
+    return None if folded is None else folded.translate({code: code + 0x60 for code in range(0x3041, 0x3097)})
+
+
 def candidates(db, patient_id, mcs_patients):
     """MCS rooms whose patient name matches after folding; suggestions for a person to confirm."""
-    name = search_fold("".join(get(db, "patient", patient_id)["name"].split()))
+    patient = get(db, "patient", patient_id)
+    names = {key for key in (_name_key(patient["name"]), _name_key(patient["kana"])) if key}
     taken = set(current(db).values())
     return [{"project_id": row["project_id"], "patient_name": row["patient_name"]}
             for row in mcs_patients
             if row["project_id"] not in taken and row.get("patient_name")
-            and search_fold("".join(row["patient_name"].split())) == name]
+            and _name_key(row["patient_name"]) in names]
 
 
 def _check(project_id, reason):

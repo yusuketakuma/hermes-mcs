@@ -157,7 +157,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 
 各施設の設定は、その施設の `~/.mcs/config.json`（0600）に保存します。初回導入時に自動で作成し、共通設定と Anthropic・OpenAI・Jev の設定を一緒に管理します。提供元を切り替えても、選んでいない提供元の値を保持します。設定の変更は設定画面またはCLIから行います。APIキーは引き続きMCS専用の `.env` で管理します。
 提供元設定の全ファイルを保存した直後に中断し、保留記録が残った場合は、担当者が `mcs_setup.py provider-pending-finalize --operation <記録のoperation> --confirm-human --reason <理由>` を実行できます。保存済みファイルと記録のハッシュが一致すると、承認を記録して保留記録を退避します。
-Jev・Anthropic・OpenAIには患者名を含み得る本文・文脈を匿名化せず送ります。キー登録前に[対象・予算・保持条件](ANTHROPIC.md)を確認してください。明示したOFFと低い予算は維持します。
+Jev・Anthropic・OpenAIには患者名を含み得る本文・文脈を匿名化せず送ります。キー登録前に[対象・予算・保持条件](CLOUD_LLM.md)を確認してください。明示したOFFと低い予算は維持します。
 
 導入時の取得物と運用中の通信は別です。基本ツールはHomebrew、Python依存はPyPI、Hermes連携本体はGitHub、モデルはHugging Faceから必要に応じて取得します。モデル・Chrome・通知SDKはこのリポジトリへ同梱していません。`--no-llm`はモデル取得とAI常駐の設定を省略しますが、AIの処理が利用可能になったことを意味しません。
 

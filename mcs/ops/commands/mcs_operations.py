@@ -691,6 +691,9 @@ def replay_tx(db, req: dict, receipt: dict, filesystem_changes) -> None:
     elif req.get("cmd") == "ops.jev_model_set":
         from jev_model_setup import replay_tx as jev_model_replay_tx
         jev_model_replay_tx(db, receipt, filesystem_changes)
+    elif req.get("cmd") == "ops.settings_apply":
+        from settings_ops import replay_tx as settings_replay_tx
+        settings_replay_tx(db, receipt, filesystem_changes)
 
 
 def apply_tx(db, req: dict, now: float | None = None, *,
@@ -728,6 +731,9 @@ def apply_tx(db, req: dict, now: float | None = None, *,
     if req["cmd"] == "ops.jev_model_set":
         from jev_model_setup import apply_tx as jev_model_tx
         return jev_model_tx(db, req, filesystem_changes)
+    if req["cmd"] == "ops.settings_apply":
+        from settings_ops import apply_tx as settings_apply_tx
+        return settings_apply_tx(db, req, filesystem_changes)
     if req["cmd"] == "ops.scan":
         return _apply_scan_tx(db, req, current)
     if req["cmd"] == "ops.retry":

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from notify_render_layout import MENTION_TOKEN_PATTERN
+from local_chat_vocabulary import ACQUISITION_STATES
 import json
 import re
 import time
@@ -155,7 +156,7 @@ def card_reaction_lines(reactions) -> list:
     if unfetched:
         parts.append(f"未取得 {unfetched}投稿")
     if any(meta["last_error"] for _mid, meta in reactions):
-        parts.append("再取得失敗")
+        parts.append("再" + ACQUISITION_STATES["fetch_failed"])
     shown = [p for p in parts if p]
     return ["スタンプ " + " · ".join(shown)] if shown else []
 

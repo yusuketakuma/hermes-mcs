@@ -6,6 +6,7 @@ import json
 import sqlite3
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -149,19 +150,51 @@ def has_publication(cli, host, target):
     return handler.get("Proxy") == target
 
 
+def _serve_argv(target, off=False):
+    return ["serve", "--bg", target] + (["off"] if off else [])
+
+
 def _serve(cli, target, off=False):
-    argv = ["serve", "--bg", target] + (["off"] if off else [])
-    done = _run(cli, *argv)
-    if done is not None and done.returncode == 0:
-        return True
-    # Serving a Unix socket needs enough privilege for tailscaled to open it.  A cached noninteractive
-    # sudo credential may be present; -n never prompts or waits.
-    sudo = shutil.which("sudo")
-    if sudo:
-        done = _run(sudo, "-n", cli, *argv)
-        if done is not None and done.returncode == 0:
-            return True
-    return False
+    # Never retried under sudo: the command is found through PATH or a user-replaceable app bundle, so
+    # running it as root would let any process of this user become root.  When tailscaled needs more
+    # privilege to open the socket, the caller prints `manual_serve_command` instead, when there is one.
+    done = _run(cli, *_serve_argv(target, off))
+    return done is not None and done.returncode == 0
+
+
+def root_controlled(path):
+    """Where ``path`` really is, when only root can replace it: the resolved file and every directory above
+    it belong to root and are closed to group and other writers.  None otherwise, and when unknown."""
+    try:
+        real = node = os.path.realpath(path, strict=True)
+        while True:
+            found = os.stat(node)
+            if found.st_uid != 0 or found.st_mode & 0o022:
+                return None
+            parent = os.path.dirname(node)
+            if parent == node:
+                return real
+            node = parent
+    except OSError:
+        return None
+
+
+def manual_serve_command(cli, target, off=False):
+    """The line a person runs as root when publishing needs more privilege, every word quoted for the shell.
+    The command is named by its resolved location, so the path that was checked is the path that runs.
+    None when someone other than root could replace that command, or none was found: no line to run as
+    root is offered then, and the caller prints `manual_serve_caution` in its place."""
+    real = cli and root_controlled(cli)
+    return shlex.join(["sudo", real, *_serve_argv(target, off)]) if real else None
+
+
+def manual_serve_caution(cli, off=False):
+    """Why no line to run as root is printed for ``cli``, and which section of the guide has the manual steps."""
+    steps = f"docs/guides/LOCAL_CHAT.md の「{'公開を手で止める' if off else '手で起動する'}」の手順を参照してください。"
+    if cli is None:
+        return f"tailscale コマンドが見つからないため、実行するコマンドは表示しません。Tailscale を入れ直して再実行するか、{steps}"
+    return (f"この tailscale（{cli}）は管理者以外の操作でも置き換えられる場所にあるため、管理者権限で実行するコマンドは表示しません。"
+            f"Tailscale が公式の配布物であることを確かめたうえで、{steps}")
 
 
 def _save(config_edit, changes):
@@ -213,9 +246,11 @@ def command(args, *, services) -> int:
         else:
             unpublished = False
         if not unpublished:
+            line = manual_serve_command(cli, serve_target(socket_path), off=True)
             print("tailnet への公開を自動で止められませんでした。設定は保持しました。`tailscale serve status` で公開先を確かめ、"
-                  f"`sudo tailscale serve --bg {serve_target(socket_path)} off` と旧版の TCP 公開を個別に off にしてから再実行してください。"
-                  "`tailscale serve reset` は無関係の公開も消えるため使わないでください。")
+                  + (f"`{line}` と旧版の TCP 公開" if line else "この機能の Unix socket の公開と旧版の TCP 公開")
+                  + "を個別に off にしてから再実行してください。`tailscale serve reset` は無関係の公開も消えるため使わないでください。"
+                  + ("" if line else manual_serve_caution(cli, off=True)))
             return 1
         changes = {f"remote_access.{key}": None for key in current}
         if changes:
@@ -274,8 +309,11 @@ def command(args, *, services) -> int:
     # Re-running setup for account enrollment must not need the privilege to
     # publish again when the exact handler is already in place.
     if has_publication(cli, host, target) is not True and not _serve(cli, target):
+        line = manual_serve_command(cli, target)
         print("tailnet への公開を設定できませんでした。Tailscale の管理画面で HTTPS 証明書を有効にし、"
-              f"Unix socket の公開に必要な権限で `sudo tailscale serve --bg {target}` を実行してください。")
+              + (f"Unix socket の公開に必要な権限で `{line}` を自分で実行してから、" if line
+                 else "Unix socket を管理者権限で公開してから、")
+              + "`mcs setup remote` をもう一度実行してください。" + ("" if line else manual_serve_caution(cli)))
         return 1
     print(f"遠隔接続を設定しました。同じ tailnet の端末から https://{host}/ を開けます。")
     print("職員の登録にはリンクが必要です。最初の1人はこの Mac で `mcs setup remote-enroll --first-admin` を実行し、"

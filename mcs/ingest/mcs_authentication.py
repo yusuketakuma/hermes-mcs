@@ -28,8 +28,9 @@ _MCS_HOST = urllib.parse.urlparse(BASE).hostname
 
 
 def _is_mcs_page(t) -> bool:
-    """A CDP target that is a page on the MCS host."""
-    return t.get("type") == "page" and urllib.parse.urlparse(t.get("url", "")).hostname == _MCS_HOST
+    """A CDP target that is an https page on the MCS host."""
+    url = urllib.parse.urlparse(t.get("url", ""))
+    return t.get("type") == "page" and url.scheme == "https" and url.hostname == _MCS_HOST
 
 
 class KeychainLocked(Exception):

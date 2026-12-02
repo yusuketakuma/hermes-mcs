@@ -270,3 +270,15 @@ def recursion_limited_json(monkeypatch):
 
     monkeypatch.setattr(json.JSONDecoder, "raw_decode", raw_decode)
     return hits
+
+
+@pytest.fixture(autouse=True)
+def _isolate_cloud_diagnostic_coalescing():
+    import sys
+    module = sys.modules.get("cloud_inference")
+    if module is not None:
+        module._EVENT_LOG_STATE.clear()
+    yield
+    module = sys.modules.get("cloud_inference")
+    if module is not None:
+        module._EVENT_LOG_STATE.clear()

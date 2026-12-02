@@ -195,4 +195,5 @@ jobs:
           claude_args: >-
             --max-turns 30
             --allowedTools "Read,Glob,Grep,Edit(//tmp/pr-review/**),Bash(gh pr view ${{ matrix.pr }}:*),Bash(gh issue view:*),Bash(gh api -X POST repos/${{ github.repository }}/pulls/${{ matrix.pr }}/reviews -f commit_id=${{ matrix.sha }} -f event=COMMENT -F body=@/tmp/pr-review/review.md),Bash(gh api -X POST repos/${{ github.repository }}/pulls/${{ matrix.pr }}/reviews -f commit_id=${{ matrix.sha }} -f event=REQUEST_CHANGES -F body=@/tmp/pr-review/review.md)"
+            --disallowedTools "Read(//proc/**)"
             --append-system-prompt "このリポジトリの AGENTS.md と docs/development/AUTOMATION.md に従う。ファイルを変更しない（/tmp/pr-review/review.md を除く）。コードやテストを実行しない。push・ブランチ・ラベル・マージをしない。公開リポジトリなので患者データ・実ログ・秘密値を書かない。"

@@ -52,7 +52,7 @@ def load(root):
         raise ConfigError("standalone_configuration_invalid")
     for key in ("notify_target", "notify_system_target"):
         target = cfg.get(key)
-        if target and target != "local" and not str(target).startswith("lineworks:"):
+        if target and target not in ("local", "off") and not str(target).startswith("lineworks:"):
             channel(cfg, target)
     return cfg
 
@@ -84,7 +84,7 @@ def transports(root):
         found.add(active)
     for key in ("notify_target", "notify_system_target"):
         target = cfg.get(key)
-        if isinstance(target, str) and target and target != "local":
+        if isinstance(target, str) and target and target not in ("local", "off"):
             transport, separator, _ = target.partition(":")
             if not separator or transport not in {"slack", "discord", "lineworks"}:
                 raise ValueError("standalone_destination_invalid")

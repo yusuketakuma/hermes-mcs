@@ -133,11 +133,31 @@ def _run_updater(command, **kwargs):
         raise
 
 
+_GIT_ENV_DENIED = {
+    "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS",
+    "GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER",
+    "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+}
+
+
+def _git_environment():
+    env = {key: value for key, value in os.environ.items()
+           if key not in _GIT_ENV_DENIED and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    env.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_COUNT": "0",
+    })
+    return env
+
+
 def _git(repo: str, *args: str, binary: bool = False, check: bool = True):
     try:
-        r = subprocess.run(["git", "-C", repo, *args], capture_output=True,
+        r = subprocess.run(["/usr/bin/git", "-C", repo, *args], capture_output=True,
                            text=not binary, timeout=120,
-                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **_lifetime_fds())
+                           env=_git_environment(), **_lifetime_fds())
     except subprocess.TimeoutExpired:
         raise SystemExit(f"git {args[0]} が時間内に完了しませんでした。接続状況を確認してください") from None
     except OSError as exc:
@@ -167,7 +187,7 @@ def latest_tag(repo: str, published=None) -> str:
 
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
     """Exact updater/runtime blobs, including its independent recovery helper."""
-    ref = tag if local_candidate else "refs/tags/" + tag
+    ref = tag if local_candidate or COMMIT_SHA_RE.fullmatch(tag) else "refs/tags/" + tag
     for rec in _git(repo, "ls-tree", "-rz", ref, "--", "mcs",
                     "deployment/recovery", *CANDIDATE_RUNTIME_ASSETS).split("\0"):
         if not rec:
@@ -188,6 +208,27 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
             f.write(_git(repo, "cat-file", "blob", sha, binary=True))
         if mode == "100755":
             os.chmod(out, 0o755)
+
+
+def _verified_release_commit(repo: str, tag: str) -> str:
+    """Return the tag commit only when origin and the local ref prove the same commit."""
+    remote = _git(repo, "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}", check=False)
+    if remote is None:
+        raise SystemExit(f"更新する版 {tag} を origin で確認できませんでした。接続とアクセス権を確認してください")
+    direct = peeled = None
+    for line in remote.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref == f"refs/tags/{tag}^{{}}":
+            peeled = sha.strip()
+        elif ref == f"refs/tags/{tag}":
+            direct = sha.strip()
+    remote_sha = peeled or direct
+    if not remote_sha or not COMMIT_SHA_RE.fullmatch(remote_sha):
+        raise SystemExit(f"更新する版 {tag} は origin にありません。公開状態を確認してください")
+    local_sha = _git(repo, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}", check=False)
+    if local_sha is None or local_sha.strip() != remote_sha:
+        raise SystemExit(f"ローカルの版情報 {tag} が origin と異なります。更新は開始していません。")
+    return remote_sha
 
 
 class _JapaneseParser(argparse.ArgumentParser):
@@ -540,7 +581,7 @@ def _main(argv=None) -> int:
     ap.add_argument('--target-standalone', action='store_true',
                     help='移行先の更新プログラムで独立動作を更新する（提供元設定の保存形式移行でのみ使用）')
     ap.add_argument("--no-fetch", action="store_true",
-                    help="版情報の事前取得を省き、取得済みの版情報を使う（apply の版の照合は通信する）")
+                    help="版情報の事前取得を省く（plan・applyの版の照合は通信する）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     recovery = sub.add_parser('reconcile-settings', help='導入設定の移行保留を確認・再開する')
     recovery.add_argument('--to', required=True, help='確認済みの移行先の版')
@@ -615,7 +656,7 @@ def _main(argv=None) -> int:
             # fetches the rest; the updater verifies the chosen tag on origin.
             print("git fetch で一部の版情報を取得できませんでした。ローカルのタグが origin と"
                   "異なる可能性があります（git fetch --tags origin の表示を確認してください）。"
-                  "取得済みの版情報で確認を続けます。")
+                  "取得済みの版情報で確認を続けます。", file=sys.stderr)
         if getattr(args, 'keep_hermes_checkout', None) and not COMMIT_SHA_RE.fullmatch(args.keep_hermes_checkout):
             raise SystemExit("--keep-hermes-checkout には省略しない40桁の16進数のコミット識別子が必要です")
         tag = candidate_sha or args.to or latest_tag(repo, _origin_tags(repo) if fetched else None)
@@ -633,7 +674,8 @@ def _main(argv=None) -> int:
             return _installed_update(args, repo, tag)
         tmp = tempfile.mkdtemp(prefix="mcs_upgrade_")
         try:
-            extract(repo, tag, tmp, local_candidate=candidate_sha is not None)
+            trusted_ref = candidate_sha if candidate_sha is not None else _verified_release_commit(repo, tag)
+            extract(repo, trusted_ref, tmp, local_candidate=candidate_sha is not None)
             updater = os.path.join(tmp, "mcs", "ops", "settings_migration_reconcile.py"
                                    if args.cmd == 'reconcile-settings' else "mcs_update.py")
             if not os.path.exists(updater):

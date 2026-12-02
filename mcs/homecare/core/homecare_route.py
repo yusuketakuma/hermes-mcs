@@ -19,6 +19,7 @@ import urllib.request
 
 from mcs_util import NoRedirect, no_proxy_opener
 from homecare_records import require_actor
+from homecare_store import audit, transaction
 import homecare_visits as visits
 
 GEOCODE_URL = "https://msearch.gsi.go.jp/address-search/AddressSearch"
@@ -130,6 +131,10 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)]
     if len(day) > MAX_STOPS:
         raise ValueError("too_many_stops")
+    # The request is recorded before the first address leaves this Mac: who asked, for which day and how
+    # many visits.  No address, name or patient ID.
+    with transaction(db):
+        audit(db, actor, "route.plan", actor, None, {"date": visit_date, "visits": len(day)})
     origin = geocode(settings.origin, fetch=fetch)
     if origin is None:
         raise ValueError("route_failed")

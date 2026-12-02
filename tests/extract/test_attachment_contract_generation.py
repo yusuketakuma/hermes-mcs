@@ -96,7 +96,7 @@ REVIEWED = {
     'extract_quality': 'b0c67353cc29d76f51c5a819807aa5f338cd6795dbf056ee7c3cd789a188becd',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
-    'extract_rx_actions': 'd81395201afce14bc693a4745d6c4e425df41cf1fafa534cdd17dc6ab159ea00',
+    'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     'extract_schema': '0aca914f3778978094542aaebbf8d7c943f70aaab1fc5eb0d6bd10ea04c2a8bd',
     'extract_validation': '30643f0c3376675362387810d074672bfc64d745e1ead36c6d9f253406c4a2b3',
     'extract_validation_vocab': 'a2da0480305966dce3d2487942948f978bbab1288f49f073e006d8c4f272448a',
@@ -105,7 +105,7 @@ REVIEWED = {
     'intervention_schedule': '76501f6393b5d6406078a66c82a74270c18e3cded5d5904b01b2e7c1fc844c4a',
     'patient_context': '2ff22d1d40a2e108750816461bf3b1e444084f73f21c8a792c444396ace54ff1',
     'patient_state_context': '36f3dc62d290bcc91ae767a56188403a6900ee4e15afb208fec253d495d9cf8a',
-    'rules_message': '9240488459ad5961dacaa146e4533346191d09dda3e1e96c87af39d8488a30a8',
+    'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',
 }

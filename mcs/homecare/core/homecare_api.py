@@ -65,6 +65,19 @@ def _read(db, route, params, *, registry, mcs_patients):
             raise ValueError("project_not_allowed")
         patient = links.patient_of(db, project)
         return {"patient": None if patient is None else records.get(db, "patient", patient)}
+    if route == "link-candidates":
+        rows = list(mcs_patients())
+        linked = links.current(db)
+        rooms = [row for row in rows
+                 if row["project_id"] not in linked.values() and row.get("project_type") != "group"]
+        patients = []
+        for row in records.patient_list(db):
+            if row["patient_id"] in linked:
+                continue
+            patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"), "birth_date": row.get("birth_date"),
+                             "candidates": links.candidates(db, row["patient_id"], rooms)})
+        patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
+        return {"patients": patients, "rooms": rooms}
     raise ValueError("bad_request")
 
 
@@ -134,6 +147,32 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
             raise ValueError("project_not_allowed")
         getattr(links, op)(db, _id(body.get("patient")), project, actor=actor, reason=body.get("reason", ""))
         return {"ok": True}
+    if op == "link.bulk":
+        rows = body.get("rows")
+        reason = body.get("reason", "")
+        if not isinstance(rows, list) or len(rows) > 200 or not isinstance(reason, str):
+            raise ValueError("bad_request")
+        records.require_actor(db, actor)
+        scope_rows = list(mcs_patients())
+        scope = {row["project_id"]: row for row in scope_rows}
+        results = []
+        for item in rows:
+            patient = project = None
+            try:
+                if not isinstance(item, dict):
+                    raise ValueError("bad_request")
+                patient, project = _id(item.get("patient")), _id(item.get("project"))
+                if allowed is not None and project not in allowed \
+                        or project not in scope or scope[project].get("project_type") == "group":
+                    raise ValueError("project_not_allowed")
+                links.link(db, patient, project, actor=actor, reason=reason)
+                results.append({"patient": patient, "project": project, "ok": True})
+            except homecare_store.Conflict as error:
+                results.append({"patient": patient, "project": project, "ok": False, "error": str(error)})
+            except (TypeError, ValueError) as error:
+                code = str(error) if str(error) in ERRORS else "bad_request"
+                results.append({"patient": patient, "project": project, "ok": False, "error": code})
+        return {"results": results, "linked": sum(1 for row in results if row["ok"])}
     raise ValueError("bad_request")
 
 

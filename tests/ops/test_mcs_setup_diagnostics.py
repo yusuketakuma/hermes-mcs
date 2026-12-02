@@ -176,7 +176,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
                         lambda *a, **k: SimpleNamespace(
                             returncode=0, stdout="", stderr=""))
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
-                        lambda *a, **k: SimpleNamespace(returncode=0))
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
 
     loaded = {"ai.mcs.extract-drainer"}
     monkeypatch.setattr(service_launchd, 'agent_loaded',
@@ -189,7 +189,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
 
     # GUI domain unreachable -> warn once, no per-agent errors
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
-                        lambda *a, **k: SimpleNamespace(returncode=1))
+                        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=""))
     monkeypatch.setattr(service_launchd, 'agent_loaded', lambda label, **_service_kwargs: False)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack"})
@@ -315,6 +315,36 @@ def test_process_start_is_parsed_in_the_c_locale(monkeypatch):
     monkeypatch.setattr(lifecycle_io.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout=""))
     gateway = environment_diagnostics.source_status({}, probe=True, paths=mcs_setup._service_paths())["gateway"]
     assert gateway["started_at"] == started and gateway["restart_required"] is True
+
+
+def test_check_environment_warns_only_when_disk_encryption_is_known_off(monkeypatch):
+    """The stores are plaintext on disk: FileVault off is named, as a warning that never blocks an update."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(environment_diagnostics.sys, "platform", "darwin")
+    monkeypatch.setattr(environment_diagnostics.os.path, "exists", lambda p: True)
+    monkeypatch.setattr(environment_diagnostics.os.path, "isfile", lambda p: True)
+    monkeypatch.setattr(environment_diagnostics.os, "access", lambda p, m: True)
+    monkeypatch.setattr(mcs_util.shutil, "which", lambda *a: "/x/hermes")
+    monkeypatch.setattr(local_llm, "bounded_request", lambda *a, **k: (200, {}, b"{}"))
+    probes = []
+
+    def answering(text, returncode=0):
+        def fake_run(argv, **kw):
+            probes.append(argv)
+            disk = argv[0] == "/usr/bin/fdesetup"
+            return SimpleNamespace(returncode=returncode if disk else 0, stdout=text if disk else "", stderr="")
+        return fake_run
+
+    monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is Off.\n"))
+    errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
+    assert ["/usr/bin/fdesetup", "status"] in probes
+    assert [w for w in warnings if "FileVault" in w] and not any("FileVault" in e for e in errors)
+    # On, or an answer that cannot be read, says nothing.
+    for text, returncode in (("FileVault is On.\n", 0), ("", 1), ("", 127)):
+        monkeypatch.setattr(lifecycle_io.subprocess, "run", answering(text, returncode))
+        errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
+        assert not any("FileVault" in line for line in errors + warnings), (text, returncode)
 
 
 def test_check_environment_locked_keychain_with_env_fallback(monkeypatch):
@@ -739,3 +769,18 @@ def test_check_reports_a_root_writable_by_others(monkeypatch, tmp_path):
     (root / "data").chmod(0o770)
     errors = mcs_setup._root_permission_errors()
     assert len(errors) == 1 and f"`chmod go-w {(root / 'data').resolve()}`" in errors[0]
+
+
+def test_queue_warning_names_oversized_ledger(tmp_path, monkeypatch):
+    import sqlite3
+    import setup_check_warnings
+
+    data = tmp_path / "data"
+    data.mkdir()
+    path = data / "ledger.db"
+    sqlite3.connect(path).close()
+    real_getsize = setup_check_warnings.os.path.getsize
+    monkeypatch.setattr(setup_check_warnings.os.path, "getsize",
+                        lambda value: 1024 ** 3 if value == str(path) else real_getsize(value))
+    warnings = setup_check_warnings._queue_warnings({}, home=str(tmp_path))
+    assert any("保存台帳が1GBを超えています" in warning for warning in warnings)

@@ -10,6 +10,7 @@ from functools import partial
 
 from mcs_util import canonical, positive
 from mcs_util import text_sha256, valid_hash
+from local_chat_vocabulary import ACQUISITION_STATES
 from notify_render import SECTION_RULE, card_body_text, presenter
 from notify_preview import notification_preview, preview_header, preview_privacy
 from notify_card_identity import own_post
@@ -339,10 +340,10 @@ def _attachment_captions(db, card, attachments, cfg=None) -> dict:
             # the caption rides the push preview; minimal names neither the
             # patient, the sender nor the file, but still says a fetch failed
             out[a["attachment_id"]] = "📎 MCS: 添付ファイル" + (
-                " — 取得失敗" if a.get("unavailable") else "")
+                " — " + ACQUISITION_STATES["fetch_failed"] if a.get("unavailable") else "")
             continue
         if a.get("unavailable"):
-            tail = "取得失敗"
+            tail = ACQUISITION_STATES["fetch_failed"]
         elif r is not None and presenter(card["transport"]).CAPTION == "header":
             tail = preview_header(db, r["project_id"], r, privacy)
         elif r is not None:
@@ -739,12 +740,19 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
                     and a["attachment_id"] not in prior_file_attachment_ids
                     and not any(part_id == entry["part_id"] and valid_hash(previous_hash)
                                 for part_id, previous_hash in prior_remotes))
-                file_only = (proofs and len(proofs) == receipt_counts.get(rid)
-                    and all(proof is not None and proof[:2] == (entry["part_id"], a["attachment_id"])
+                def file_proof(proof):
+                    return (proof is not None and proof[:2] == (entry["part_id"], a["attachment_id"])
                             and proof[5] in ("file", "private_stage", "collected",
-                                             "operator_edit", "private_operator_edit", "operator_verified")
-                            for proof in proofs)
-                    and len({proof[4] for proof in proofs}) == 1)
+                                             "operator_edit", "private_operator_edit", "operator_verified"))
+
+                def unavailable_reuse(proof):
+                    return (proof is not None
+                            and proof[:4] == (entry["part_id"], a["attachment_id"], None, None)
+                            and proof[5] == "unavailable")
+                file_only = (proofs and len(proofs) == receipt_counts.get(rid)
+                    and all((file_proof(proof) or unavailable_reuse(proof)) for proof in proofs)
+                    and len({proof[4] for proof in proofs}) == 1
+                    and len({(proof[2], proof[3]) for proof in proofs if file_proof(proof)}) == 1)
                 if unavailable_only:
                     # its 取得失敗 line is already in the thread — never repeat it
                     entry["prior_remote_id"] = rid
