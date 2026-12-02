@@ -258,7 +258,7 @@ def test_same_command_id_can_finish_local_screen_after_config_was_saved(conf, mo
     import settings_ops
     command_id = "11111111-1111-4111-8111-111111111111"
     receipt = {"cmd": settings_ops.CMD, "outcome": "applied", "command_id": command_id,
-               "settings_apply": {"local_screen": True, "after": settings_ops.config_hash(cfg)}}
+               "settings_apply": {"local_screen": True, "after": settings_ops.state_hash({"mode": "legacy", "config": cfg})}}
     monkeypatch.setattr(settings_cli, "record_settings_approval",
                         lambda req: {"outcome": "rejected", "error": "command_id_conflict"})
     monkeypatch.setattr(settings_ops, "stored_receipt", lambda value: receipt if value == command_id else None)

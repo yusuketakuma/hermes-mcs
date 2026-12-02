@@ -32,7 +32,7 @@ def _req(cfg, changes, **extra):
         "project_id": None,
         "reason": "synthetic approval",
         "changes": changes,
-        "expected_config_hash": settings_ops.config_hash(cfg),
+        "expected_config_hash": settings_ops.state_hash({"mode": "legacy", "config": cfg}),
     }
     req.update(extra)
     return req

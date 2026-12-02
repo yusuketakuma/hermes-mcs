@@ -432,7 +432,7 @@ def apply_settings(args):
     req = {"version": 1, "cmd": settings_ops.CMD, "command_id": command_id,
            "actor": args.actor, "human_confirmed": True, "project_id": None,
            "reason": args.reason.strip(), "changes": changes,
-           "expected_config_hash": settings_ops.config_hash(cfg)}
+           "expected_config_hash": settings_ops.current_config_hash()}
     if local_screen is not None:
         req["local_screen"] = local_screen
     try:

@@ -98,14 +98,34 @@ def config_hash(cfg: dict) -> str:
     return payload_hash(cfg)
 
 
+def read_current() -> tuple[dict, dict, tuple | None]:
+    """Read one consistent persistent settings state and its execution view."""
+    import config_edit
+    if mcs_util._provider_config_active(mcs_util.CONF_PATH):
+        root, owners, state, selected, view = config_edit._split_read()
+        persistent = {"mode": "split", "common": state["common"], "providers": state["providers"]}
+        return persistent, view, (root, owners, state, selected)
+    view = config_edit.read_strict()
+    return {"mode": "legacy", "config": view}, view, None
+
+
+def state_hash(state: dict) -> str:
+    return payload_hash(state)
+
+
+def current_config_hash() -> str:
+    state, _view, _meta = read_current()
+    return state_hash(state)
+
+
 def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str) -> None:
     """Save ``changes`` only over the approved base; an already published result is done."""
     import config_edit
-    cfg = config_edit.read_strict()
-    current_hash = config_hash(cfg)
-    if current_hash == after_hash and not ({"cloud_llm.profiles", "cloud_llm.provider_profiles"} & set(changes)):
+    persistent, cfg, _meta = read_current()
+    current_hash = state_hash(persistent)
+    if current_hash == after_hash:
         return
-    if current_hash != config_hash(before_cfg):
+    if current_hash != state_hash(before_cfg):
         raise ValueError("settings_changed")
     _, errors = config_edit.apply(ordered_changes(changes), expected=cfg, origin="settings", command_id=command_id)
     if errors:
@@ -119,16 +139,16 @@ def _published_after_commit(before_cfg: dict, after_hash: str, changes: dict, co
     _publish(before_cfg, after_hash, changes, command_id)
 
 
-def validated_view(cfg: dict, changes: dict) -> dict:
-    """Build the post-edit validation view, including split provider reselection."""
+def validated_state_and_view(cfg: dict, changes: dict, meta) -> tuple[dict, dict]:
+    """Build the post-edit persistent state and validation view."""
     trial = edit_copy(cfg, changes)
-    if not mcs_util._provider_config_active(mcs_util.CONF_PATH):
-        return trial
+    if meta is None:
+        return {"mode": "legacy", "config": trial}, trial
     import cloud_policy
     import config_edit
     import provider_settings
     import semantic_jev
-    root, owners, state, selected, _current = config_edit._split_read()
+    root, owners, state, selected = meta
     common, providers = config_edit._split_changes(
         state, trial, set(changes), selected, owners)
     selection, selection_errors = cloud_policy.resolve_settings(common, str(root))
@@ -139,34 +159,33 @@ def validated_view(cfg: dict, changes: dict) -> dict:
     if "cloud_llm.model" in changes and requested_model is not None \
             and provider_settings._owner(requested_model, owners) != selected_after:
         raise ValueError("settings_invalid")
-    return provider_settings.execution_view(
+    view = provider_settings.execution_view(
         common, providers, selected_provider=selected_after,
         model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
-
+    return {"mode": "split", "common": common, "providers": providers}, view
 
 def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
     """Commit the approval receipt first; the validated config follows the COMMIT."""
-    import config_edit
     from mcs_config import validate_config
     if filesystem_changes is None:
         raise RuntimeError("settings_transaction_required")
     try:
-        cfg = config_edit.read_strict()
+        persistent, cfg, meta = read_current()
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         return "config_unreadable", {}
-    if config_hash(cfg) != req["expected_config_hash"]:
+    if state_hash(persistent) != req["expected_config_hash"]:
         return "settings_changed", {}
     changes = req["changes"]
     try:
-        trial = validated_view(cfg, changes)
+        after_state, trial = validated_state_and_view(cfg, changes, meta)
     except (ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         return "settings_invalid", {}
     if changes and validate_config(trial)[0]:
         return "settings_invalid", {}
-    after_hash = config_hash(trial)
+    after_hash = state_hash(after_state)
     if changes:
         filesystem_changes.enter_context(
-            _published_after_commit(cfg, after_hash, changes, req["command_id"]))
+            _published_after_commit(persistent, after_hash, changes, req["command_id"]))
     return None, {
         "cmd": CMD,
         "reason": req["reason"],
@@ -174,7 +193,7 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
             "changes": changes,
             "keys": sorted(changes),
             "local_screen": req.get("local_screen"),
-            "before": config_hash(cfg),
+            "before": state_hash(persistent),
             "after": after_hash,
         },
     }
@@ -212,13 +231,16 @@ def completed_receipt(receipt, cfg: dict, local_screen) -> bool:
     if not isinstance(receipt, dict) or receipt.get("cmd") != CMD or receipt.get("outcome") != "applied":
         return False
     info = receipt.get("settings_apply")
-    return isinstance(info, dict) and info.get("local_screen") == local_screen \
-        and valid_hash(info.get("after")) and config_hash(cfg) == info["after"]
+    if not (isinstance(info, dict) and info.get("local_screen") == local_screen and valid_hash(info.get("after"))):
+        return False
+    try:
+        return current_config_hash() == info["after"]
+    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
+        return False
 
 
 def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     """Finish the newest approved config write that did not reach config.json."""
-    import config_edit
     if receipt.get("outcome") != "applied" or receipt.get("cmd") != CMD:
         return
     newest = _newest(getattr(db, "db", db))
@@ -230,13 +252,13 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     if not (valid_hash(info.get("before")) and valid_hash(info.get("after"))):
         return
     try:
-        cfg = config_edit.read_strict()
+        persistent, cfg, _meta = read_current()
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         raise ValueError("config_unreadable") from None
-    current = config_hash(cfg)
+    current = state_hash(persistent)
     if current == info["after"]:
         return
     if current != info["before"]:
         raise ValueError("settings_changed")
     filesystem_changes.enter_context(
-        _published_after_commit(cfg, info["after"], info["changes"], receipt["command_id"]))
+        _published_after_commit(persistent, info["after"], info["changes"], receipt["command_id"]))
