@@ -64,7 +64,7 @@ def test_interrupted_publication_is_finished_by_same_command_replay(conf, tmp_pa
     req = _req(cfg, {"notify.card_thread": False})
     real_publish = settings_ops._publish
 
-    def fail_once(before, after, changes, command_id):
+    def fail_once(before, after, changes, command_id, model_provider=None):
         raise RuntimeError("synthetic stop after commit")
     monkeypatch.setattr(settings_ops, "_publish", fail_once)
     with pytest.raises(RuntimeError, match="synthetic stop"):
@@ -112,3 +112,13 @@ def test_overlapping_block_and_member_changes_are_rejected():
 
 def test_provider_owned_overlap_is_rejected():
     assert settings_ops.validate_changes({"semantic": {}, "semantic.daily_request_budget": 1}) == "settings_key_overlap"
+
+
+
+def test_model_unset_replay_refuses_changed_auto_provider(monkeypatch):
+    persistent = {"mode": "split", "common": {}, "providers": {}}
+    meta = ("root", {}, {"common": {}, "providers": {}}, "openai")
+    monkeypatch.setattr(settings_ops, "read_current", lambda: (persistent, {}, meta))
+    with pytest.raises(ValueError, match="settings_changed"):
+        settings_ops._publish(persistent, "0" * 64, {"cloud_llm.model": None},
+                              "11111111-1111-4111-8111-111111111111", "anthropic")

@@ -396,8 +396,11 @@ def record_settings_approval(req):
     return mcs_requests.apply_local_operation(req)
 
 def apply_settings(args):
-    cfg, error = _read_config()
-    if error:
+    import settings_ops
+    try:
+        persistent, cfg, _meta = settings_ops.read_current()
+        expected_hash = settings_ops.state_hash(persistent)
+    except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         print("設定ファイルを読み取れないため変更していません。mcs doctor で確認してください。")
         return 1
     try:
@@ -428,11 +431,10 @@ def apply_settings(args):
                   "lineworks_adapter service で常駐設定を登録してから再実行してください。")
             return 1
     command_id = args.command_id or str(uuid.uuid4())
-    import settings_ops
     req = {"version": 1, "cmd": settings_ops.CMD, "command_id": command_id,
            "actor": args.actor, "human_confirmed": True, "project_id": None,
            "reason": args.reason.strip(), "changes": changes,
-           "expected_config_hash": settings_ops.current_config_hash()}
+           "expected_config_hash": expected_hash}
     if local_screen is not None:
         req["local_screen"] = local_screen
     try:
@@ -448,17 +450,23 @@ def apply_settings(args):
     if receipt is not None and receipt.get("outcome") != "applied":
         receipt_error = receipt.get("error")
         receipt = None
+    effect_changes = changes
+    retry_previous = None
     if receipt is None:
         current, current_error = _read_config()
         kept = settings_ops.stored_receipt(command_id)
         if not changes and not current_error and settings_ops.completed_receipt(kept, current, local_screen):
             receipt = kept
-            effect_changes = (kept.get("settings_apply") or {}).get("changes") or {}
+            receipt_info = kept.get("settings_apply") or {}
+            effect_changes = receipt_info.get("changes") or {}
+            scope = receipt_info.get("before_card_scope")
+            if isinstance(scope, dict) and scope.get("transport") in ("slack", "discord"):
+                retry_previous = {"notify": {scope["transport"]: {
+                    "profile": scope.get("profile"), "channel_id": scope.get("channel_id")}}}
         else:
             print("承認記録または設定保存を完了できなかったため変更を確定していません。"
                   f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
             return 1
-    effect_changes = changes
     saved = cfg
     if changes:
         saved, read_error = _read_config()
@@ -467,7 +475,9 @@ def apply_settings(args):
                   f"同じ command_id={command_id} で再試行する前に mcs doctor を実行してください。")
             return 1
         print("設定を保存しました。")
-        if not sync_hermes_card_scope(saved, cfg):
+    if any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.")
+           for key in effect_changes):
+        if not sync_hermes_card_scope(saved, retry_previous or cfg):
             print("設定は保存しましたが、Hermesのカード権限・接続範囲へ反映できませんでした。"
                   "mcs setup init で接続設定を確認してください。")
             return 1
@@ -477,14 +487,14 @@ def apply_settings(args):
         if rc:
             print("ローカル常駐画面の切替は完了していません。表示された対処を確認してください。")
             return rc
-    elif effect_changes:
+    if effect_changes:
         rc = sync_services()
         if rc:
             print("設定は保存しましたが、常駐サービスへの反映を完了できませんでした。"
                   "mcs setup services を再実行してください。")
             return rc
     if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards", "runtime_mode"))
-                           or any(key == "notify" or key.startswith("notify.") for key in effect_changes)):
+                           or any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.") for key in effect_changes)):
         restart_connections(saved)
     print("反映しました。mcs settings doctor で設定と稼働状態を確認してください。")
     return 0

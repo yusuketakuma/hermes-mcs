@@ -118,10 +118,13 @@ def current_config_hash() -> str:
     return state_hash(state)
 
 
-def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str) -> None:
+def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
+             model_provider=None) -> None:
     """Save ``changes`` only over the approved base; an already published result is done."""
     import config_edit
-    persistent, cfg, _meta = read_current()
+    persistent, cfg, meta = read_current()
+    if model_provider is not None and (meta is None or meta[3] != model_provider):
+        raise ValueError("settings_changed")
     current_hash = state_hash(persistent)
     if current_hash == after_hash:
         return
@@ -130,13 +133,17 @@ def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str) 
     _, errors = config_edit.apply(ordered_changes(changes), expected=cfg, origin="settings", command_id=command_id)
     if errors:
         raise ValueError("settings_config_invalid")
+    published, _view, _meta = read_current()
+    if state_hash(published) != after_hash:
+        raise ValueError("config_save_unverified")
 
 
 @contextmanager
-def _published_after_commit(before_cfg: dict, after_hash: str, changes: dict, command_id: str):
+def _published_after_commit(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
+                            model_provider=None):
     """Publish only once the receipt has committed; replay can finish an interrupted publish."""
     yield
-    _publish(before_cfg, after_hash, changes, command_id)
+    _publish(before_cfg, after_hash, changes, command_id, model_provider)
 
 
 def validated_state_and_view(cfg: dict, changes: dict, meta) -> tuple[dict, dict]:
@@ -183,9 +190,22 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
     if changes and validate_config(trial)[0]:
         return "settings_invalid", {}
     after_hash = state_hash(after_state)
+    model_provider = None
+    if meta is not None and changes.get("cloud_llm.model", object()) is None \
+            and "cloud_llm.model" in changes and not ({"cloud_llm.provider", "cloud_llm.provider_order"} & set(changes)):
+        model_provider = meta[3]
+    before_card_scope = None
+    if meta is None or changes:
+        before_notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+        after_notify = trial.get("notify") if isinstance(trial.get("notify"), dict) else {}
+        transport = after_notify.get("interactive")
+        scope = before_notify.get(transport) if isinstance(before_notify.get(transport), dict) else {}
+        before_card_scope = {"transport": transport,
+                             "profile": scope.get("profile"),
+                             "channel_id": scope.get("channel_id")}
     if changes:
         filesystem_changes.enter_context(
-            _published_after_commit(persistent, after_hash, changes, req["command_id"]))
+            _published_after_commit(persistent, after_hash, changes, req["command_id"], model_provider))
     return None, {
         "cmd": CMD,
         "reason": req["reason"],
@@ -195,6 +215,8 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
             "local_screen": req.get("local_screen"),
             "before": state_hash(persistent),
             "after": after_hash,
+            "model_unset_provider": model_provider,
+            "before_card_scope": before_card_scope,
         },
     }
 
@@ -261,4 +283,5 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     if current != info["before"]:
         raise ValueError("settings_changed")
     filesystem_changes.enter_context(
-        _published_after_commit(persistent, info["after"], info["changes"], receipt["command_id"]))
+        _published_after_commit(persistent, info["after"], info["changes"], receipt["command_id"],
+                                   info.get("model_unset_provider")))

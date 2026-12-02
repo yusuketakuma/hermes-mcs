@@ -258,11 +258,23 @@ def test_same_command_id_can_finish_local_screen_after_config_was_saved(conf, mo
     import settings_ops
     command_id = "11111111-1111-4111-8111-111111111111"
     receipt = {"cmd": settings_ops.CMD, "outcome": "applied", "command_id": command_id,
-               "settings_apply": {"local_screen": True, "after": settings_ops.state_hash({"mode": "legacy", "config": cfg})}}
+               "settings_apply": {"local_screen": True, "changes": {"notify_target": "discord:123456789012345678"}, "after": settings_ops.state_hash({"mode": "legacy", "config": cfg})}}
     monkeypatch.setattr(settings_cli, "record_settings_approval",
                         lambda req: {"outcome": "rejected", "error": "command_id_conflict"})
     monkeypatch.setattr(settings_ops, "stored_receipt", lambda value: receipt if value == command_id else None)
     import mcs_setup
     monkeypatch.setattr(mcs_setup, "main", lambda argv: 0)
+    restarted = []
+    monkeypatch.setattr(settings_cli, "restart_connections", lambda cfg: restarted.append(cfg))
     args = _args(notify_text="discord:123456789012345678", local_screen="on", command_id=command_id)
+    assert settings_cli.apply_settings(args) == 0
+    assert restarted
+
+
+def test_apply_does_not_rehash_config_after_collecting_changes(conf, monkeypatch):
+    import settings_ops
+    def forbidden():
+        raise AssertionError("settings were hashed after change collection")
+    monkeypatch.setattr(settings_ops, "current_config_hash", forbidden)
+    args = _args(notify_text="discord:123456789012345678")
     assert settings_cli.apply_settings(args) == 0
