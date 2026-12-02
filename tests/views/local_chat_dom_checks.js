@@ -850,6 +850,21 @@ async function checkScreenRegistryAndHash() {
   await run("initHomecare()");
   assert.equal(byId("hc-tools").hidden, true);
   assert.equal(byId("hc-modes").children.length, 0);
+
+  sandbox.api = async kind => {
+    if (kind === "session") return {csrf: "", homecare: true, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}};
+    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    return {items: [], next_cursor: null};
+  };
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.project = null; state.lastProject = null');
+  sandbox.location.hash = "#project=205";
+  await run("initHomecare()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(params().get("project"), "205");
+  sandbox.location.hash = "";
+  run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false');
+  await run("initHomecare()");
+  assert.equal(run("hc.mode"), "office");
   sandbox.location.hash = "";
 }
 
