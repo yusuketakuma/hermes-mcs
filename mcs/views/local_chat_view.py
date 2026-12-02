@@ -304,8 +304,9 @@ def _message(view, row, reads):
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
     result["body_text"] = None if deleted else row.get("body_text")
-    result["summary_lines"], urgency = structured_summary(db, mid, drug_candidates=False,
-                                                          plain=True, request_first=True, grouped=True)
+    summary_lines, urgency = structured_summary(db, mid, drug_candidates=False,
+                                                plain=True, request_first=True, grouped=True)
+    result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
     sender = reads.senders[mid]
     result.update(profession=sender[0], organization=sender[1],
                   sender_self=row["is_self_sender"], sender_own_station=row["is_own_station_sender"])
