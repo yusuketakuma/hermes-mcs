@@ -271,8 +271,8 @@ def test_manual_installer_reads_saved_added_software_selection(tmp_path):
         result = subprocess.run([sys.executable, '-I', '-', str(REPO / 'mcs'), str(config), str(legacy)],
                                 input=code, text=True, capture_output=True, check=True)
         assert result.stdout.strip() == printed
-    assert 'if [ "$_ocr_previous" = 1 ] && [ "$WITH_YOMITOKU" -eq 0 ]; then' in shell
-    assert 'if [ "$_tailscale_previous" = 1 ] && [ "$WITH_TAILSCALE" -eq 0 ]; then' in shell
+    assert 'if [ "$_ocr_previous" = 1 ] && [ "$WITH_YOMITOKU" -eq 0 ] && [ "$WITHOUT_YOMITOKU" -eq 0 ]; then' in shell
+    assert 'if [ "$_tailscale_previous" = 1 ] && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then' in shell
 
 
 def test_model_fetch_uses_exact_revision_and_rechecks_weight(monkeypatch, tmp_path):
