@@ -9,7 +9,7 @@ import time
 import uuid
 
 SCHEMA = 'sdc.device-telemetry.v1'
-SECTIONS = ('hardware', 'operations', 'logs', 'mcs')
+SECTIONS = ('hardware', 'operations', 'logs', 'mcs', 'errors', 'performance', 'jobs', 'release')
 MAX_REPORT_BYTES = 16384
 MAX_LOG_BYTES = 131072
 LOG_WINDOW_SECONDS = 3600
@@ -186,11 +186,95 @@ def collect_mcs(health_path, *, now=None):
     return section if len(section) > 1 else None
 
 
+def collect_errors(path, *, now=None):
+    """Aggregate fixed error/critical event names from the same bounded run-log window."""
+    logs = collect_logs(path, now=now)
+    counts = {}
+    for entry in logs['entries']:
+        if entry['level'] in ('error', 'critical'):
+            counts[entry['source']] = counts.get(entry['source'], 0) + 1
+    by_source = [{'source': source, 'count': counts[source]} for source in sorted(counts)]
+    return {'schema_version': 'sdc.telemetry.errors.v1', 'window_seconds': logs['window_seconds'],
+            'total': sum(counts.values()), 'by_source': by_source[:16],
+            'truncated': max(0, len(by_source) - 16)}
+
+
+def _read_health(health_path):
+    try:
+        with open(health_path, 'rb') as stream:
+            raw = stream.read(262144)
+        health = json.loads(raw.decode('utf-8'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    return health if isinstance(health, dict) else None
+
+
+def _finite_int(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return int(value)
+
+
+def collect_performance(health_path):
+    """Copy fixed capacity counters from health.json; no paths, names, or patient/business data."""
+    health = _read_health(health_path)
+    if health is None:
+        return None
+    section = {'schema_version': 'sdc.telemetry.performance.v1'}
+    for key in ('disk_free_mb', 'ledger_bytes', 'ledger_free_bytes', 'ledger_wal_bytes',
+                'snapshot_age_s', 'manual_backup_bytes'):
+        value = _finite_int(health.get(key))
+        if value is not None:
+            section[key] = value
+    return section if len(section) > 1 else None
+
+
+def collect_jobs(health_path):
+    """Copy fixed queue depth/age counters from health.json; identifiers and payloads stay local."""
+    health = _read_health(health_path)
+    if health is None:
+        return None
+    section = {'schema_version': 'sdc.telemetry.jobs.v1'}
+    mappings = [
+        (health.get('semantic_jobs'), 'pending', 'semantic_pending'),
+        (health.get('semantic_jobs'), 'oldest_age_s', 'semantic_oldest_age_seconds'),
+        (health.get('extract_qc_jobs'), 'pending', 'extract_qc_pending'),
+        (health.get('extract_qc_jobs'), 'oldest_age_s', 'extract_qc_oldest_age_seconds'),
+        (health.get('cards'), 'pending', 'notification_pending_cards'),
+        (health.get('cards'), 'oldest_pending_age_s', 'notification_oldest_pending_age_seconds'),
+        (health.get('cards'), 'renders_queued', 'notification_queued_renders'),
+        (health.get('cards'), 'renders_unknown', 'notification_unknown_renders'),
+        (health.get('cards'), 'attempts_unsettled', 'notification_unsettled_attempts'),
+    ]
+    for parent, source, target in mappings:
+        if not isinstance(parent, dict):
+            continue
+        value = _finite_int(parent.get(source))
+        if value is not None:
+            section[target] = value
+    return section if len(section) > 1 else None
+
+
+def collect_release(facts):
+    """Copy fixed runtime/version facts already exposed by the SDC probe."""
+    if not isinstance(facts, dict):
+        return None
+    section = {'schema_version': 'sdc.telemetry.release.v1'}
+    for source, target in (('mcs_commit', 'installed_commit'), ('loaded_commit', 'loaded_commit'),
+                           ('python_version', 'python_version'), ('macos_version', 'macos_version')):
+        value = facts.get(source)
+        if isinstance(value, str) and _TOKEN.fullmatch(value):
+            section[target] = value
+    mode = facts.get('mode')
+    if mode in ('hermes', 'standalone'):
+        section['runtime_mode'] = mode
+    return section if len(section) > 1 else None
+
+
 def _validate_section(name, section):
     if not isinstance(section, dict) or len(json.dumps(section, ensure_ascii=True).encode('ascii')) > MAX_REPORT_BYTES:
         return False
-    expected = {'hardware': 'sdc.telemetry.hardware.v1', 'operations': 'sdc.telemetry.operations.v1',
-                'logs': 'sdc.telemetry.logs.v1', 'mcs': 'sdc.telemetry.mcs.v1'}[name]
+    expected = {name: f'sdc.telemetry.{name}.v1' for name in SECTIONS}[name]
     return section.get('schema_version') == expected
 
 
@@ -221,9 +305,15 @@ def collect_sections(facts, sdc_state, *, data_dir, clock=time.time, only=None):
     match = re.search(r'sec = (\d+)', raw_boot or '')
     if match:
         boot_time = int(match.group(1))
+    log_path = os.path.join(data_dir, 'mcs.log')
+    health_path = os.path.join(data_dir, 'health.json')
     return {
         'hardware': collect_hardware() if 'hardware' in allowed else None,
         'operations': collect_operations(facts, sdc_state, boot_time=boot_time) if 'operations' in allowed else None,
-        'logs': collect_logs(os.path.join(data_dir, 'mcs.log'), now=clock()) if 'logs' in allowed else None,
-        'mcs': collect_mcs(os.path.join(data_dir, 'health.json'), now=clock()) if 'mcs' in allowed else None,
+        'logs': collect_logs(log_path, now=clock()) if 'logs' in allowed else None,
+        'mcs': collect_mcs(health_path, now=clock()) if 'mcs' in allowed else None,
+        'errors': collect_errors(log_path, now=clock()) if 'errors' in allowed else None,
+        'performance': collect_performance(health_path) if 'performance' in allowed else None,
+        'jobs': collect_jobs(health_path) if 'jobs' in allowed else None,
+        'release': collect_release(facts) if 'release' in allowed else None,
     }
