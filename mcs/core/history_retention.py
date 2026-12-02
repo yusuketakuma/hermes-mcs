@@ -9,11 +9,13 @@ import math
 import re
 import time
 
+from inference_version import current_meta_pred
 from maintenance_errors import MaintenanceError
 
 PRUNE_BATCH = 100
 RETENTION_S = 90 * 86400     # runs / read_marks / finished system alerts
 DRAIN_RUN_KEEP_S = 16 * 86400   # semantic_observe aggregates 14 days; keep a 2-day repair margin
+ROLLUP_HISTORY_KEEP_S = 30 * 86400  # prior inference generations are comparison history, not current state
 CLOUD_USAGE_KEEP_S = 62 * 86400
 USAGE_KEEP_S = 7 * 86400        # jev_usage_today reads the JST day only
 RETENTION_BATCH = 5000
@@ -566,4 +568,7 @@ def prune_history(con, now: float | None = None) -> dict:
             (now - DRAIN_RUN_KEEP_S,))
         out["usage_receipts"] = _prune_semantic_usage(con, now - USAGE_KEEP_S)
         out["cloud_usage_receipts"] = _prune_cloud_usage(con, now - CLOUD_USAGE_KEEP_S)
+        out["patient_rollups"] = _delete_batched(
+            con, "artifacts", "kind='patient_rollup' AND created_at < ? AND NOT "
+            + current_meta_pred("meta"), (now - ROLLUP_HISTORY_KEEP_S,))
     return out
