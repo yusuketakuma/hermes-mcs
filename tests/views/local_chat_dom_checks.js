@@ -836,6 +836,15 @@ async function checkScreenRegistryAndHash() {
   await run('setScreen("patients", {view: "mcs"})');
   assert.equal(params().get("project"), "222");
 
+  await run('setScreen("visits", {date: "2026-12-04"})');
+  await run('setScreen("office", {section: "staff"})');
+  await run("loadHcPatients()");
+  await button(byId("patients"), "＋ 患者を登録").onclick();
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(run("hc.patientView"), "register");
+  assert.equal(params().get("screen"), "patients");
+  assert.equal(byId("patient-name").textContent, "新しい患者");
+
   sandbox.api = async kind => kind === "session" ? {csrf: "", homecare: false, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}} : {items: [], next_cursor: null};
   byId("hc-modes").replaceChildren(); byId("hc-tools").hidden = true;
   await run("initHomecare()");

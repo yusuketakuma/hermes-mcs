@@ -324,7 +324,7 @@ async function loadHcPatients() {
     button.onclick = () => selectHcPatient(patient.patient_id);
     $("patients").append(button);
   }
-  const add = el("button", "＋ 患者を登録", "sidebar-more"); add.onclick = () => showHcPatient(null);
+  const add = el("button", "＋ 患者を登録", "sidebar-more"); add.onclick = () => openNewHcPatient();
   $("patients").append(add);
   $("patient-count").textContent = String(hc.patients.length);
   $("more-patients").hidden = true;
@@ -332,6 +332,11 @@ async function loadHcPatients() {
 function selectHcPatient(patientId) {
   if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) return showHcPatient(patientId);
   return openPatient(patientId);
+}
+function openNewHcPatient() {
+  if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) return showHcPatient(null);
+  hc.patient = null;
+  return setScreen("patients", {view: "register", newPatient: true});
 }
 // A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
 function showHcPatient(patientId, tab = "sheet") {
@@ -808,6 +813,7 @@ function showPatientsScreen(options = {}) {
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     return;
   }
+  if (options.newPatient) return showHcPatient(null);
   const wanted = options.patient ?? hc.patient;
   if (wanted != null) return showHcPatient(wanted);
   shell.heading("患者台帳", "一覧から患者を選ぶか、登録してください");
