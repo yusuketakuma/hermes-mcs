@@ -168,6 +168,31 @@ def manual_serve_command(cli, target, off=False):
     return shlex.join(["sudo", cli or "tailscale", *_serve_argv(target, off)])
 
 
+def root_controlled(path):
+    """Whether only root can replace what ``path`` names: the file and every directory above it belong to
+    root and are closed to group and other writers.  Unknown is not controlled."""
+    try:
+        node = os.path.realpath(path, strict=True)
+        while True:
+            found = os.stat(node)
+            if found.st_uid != 0 or found.st_mode & 0o022:
+                return False
+            parent = os.path.dirname(node)
+            if parent == node:
+                return True
+            node = parent
+    except OSError:
+        return False
+
+
+def manual_serve_caution(cli):
+    """What to check before running the printed line as root, or nothing when root alone controls the command."""
+    if cli is None or root_controlled(cli):
+        return ""
+    return (f"この tailscale（{cli}）は管理者以外の操作でも置き換えられる場所にあります。"
+            "Tailscale の公式の配布物であることを確かめてから実行してください。")
+
+
 def _save(config_edit, changes):
     try:
         _, errors = config_edit.apply(changes, origin="remote_access")
@@ -219,7 +244,7 @@ def command(args, *, services) -> int:
         if not unpublished:
             print("tailnet への公開を自動で止められませんでした。設定は保持しました。`tailscale serve status` で公開先を確かめ、"
                   f"`{manual_serve_command(cli, serve_target(socket_path), off=True)}` と旧版の TCP 公開を個別に off にしてから再実行してください。"
-                  "`tailscale serve reset` は無関係の公開も消えるため使わないでください。")
+                  "`tailscale serve reset` は無関係の公開も消えるため使わないでください。" + manual_serve_caution(cli))
             return 1
         changes = {f"remote_access.{key}": None for key in current}
         if changes:
@@ -280,7 +305,7 @@ def command(args, *, services) -> int:
     if has_publication(cli, host, target) is not True and not _serve(cli, target):
         print("tailnet への公開を設定できませんでした。Tailscale の管理画面で HTTPS 証明書を有効にし、"
               f"Unix socket の公開に必要な権限で `{manual_serve_command(cli, target)}` を自分で実行してから、"
-              "`mcs setup remote` をもう一度実行してください。")
+              "`mcs setup remote` をもう一度実行してください。" + manual_serve_caution(cli))
         return 1
     print(f"遠隔接続を設定しました。同じ tailnet の端末から https://{host}/ を開けます。")
     print("職員の登録にはリンクが必要です。最初の1人はこの Mac で `mcs setup remote-enroll --first-admin` を実行し、"

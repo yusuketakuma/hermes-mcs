@@ -4,7 +4,9 @@
   "summary": "遠隔接続の設定で公開が拒否されたとき、tailscale コマンドを sudo で自動的に再実行しなくなりました。利用者が置き換えられる場所のコマンドが管理者権限で動く経路がなくなります。",
   "upgrade": "公開に管理者権限が必要なMacでは、mcs setup remote が表示する sudo tailscale serve のコマンドを自分で実行してから、mcs setup remote をもう一度実行してください。すでに公開済みの環境は追加操作は不要です。",
   "details": [
-    "公開の停止（mcs setup remote --off）も同じで、止められなかったときは表示されたコマンドを自分で実行する。"
+    "公開の停止（mcs setup remote --off）も同じで、止められなかったときは表示されたコマンドを自分で実行する。",
+    "表示するコマンドは、セットアップが見つけた tailscale の絶対パスを使い、空白を含むパスも1つの引数として引用する。",
+    "見つけた tailscale が root 以外でも置き換えられる場所にあるときは、公式の配布物であることを確かめるよう注意を添える。"
   ],
   "refs": [
     "mcs/ops/setup/remote_access_setup.py"

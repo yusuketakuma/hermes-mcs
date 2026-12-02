@@ -478,6 +478,28 @@ def test_the_manual_command_names_the_found_cli_and_keeps_each_word_whole():
     assert remote.manual_serve_command(None, "unix:/private/local-chat.sock").startswith("sudo tailscale serve ")
 
 
+def test_only_a_command_in_roots_own_tree_is_root_controlled(tmp_path, monkeypatch):
+    planted = tmp_path / "tailscale"
+    planted.write_text("#!/bin/sh\n")
+    # Not root's own tree: the file or a directory above it can be swapped without root.
+    monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=501, st_mode=0o100755))
+    assert not remote.root_controlled(str(planted))
+    assert str(planted) in remote.manual_serve_caution(str(planted))
+    monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=0, st_mode=0o40775))
+    assert not remote.root_controlled(str(planted))  # a group-writable directory, like /Applications
+    monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=0, st_mode=0o40755))
+    assert remote.root_controlled(str(planted)) and remote.manual_serve_caution(str(planted)) == ""
+    assert not remote.root_controlled(str(tmp_path / "absent")) and remote.manual_serve_caution(None) == ""
+
+
+def test_a_refused_publication_names_a_command_others_can_replace(tailnet, monkeypatch, capsys):
+    # The refusal that prints the sudo line carries the caution for the command it found.
+    monkeypatch.setattr(remote, "root_controlled", lambda path: False)
+    tailnet.serve_rc = 1
+    assert tailnet.run() == 1
+    assert "公式の配布物であることを確かめてから" in capsys.readouterr().out
+
+
 def test_off_fails_closed_when_the_handler_survives_a_successful_cli_off(tailnet, monkeypatch):
     import remote_access_setup as remote_mod
     tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
