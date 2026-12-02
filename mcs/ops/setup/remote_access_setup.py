@@ -162,27 +162,29 @@ def _serve(cli, target, off=False):
     return done is not None and done.returncode == 0
 
 
-def manual_serve_command(cli, target, off=False):
-    """The line a person runs when publishing needs more privilege: the command this setup found, by its
-    full path so they see what will run as root, and every word quoted for the shell."""
-    return shlex.join(["sudo", cli or "tailscale", *_serve_argv(target, off)])
-
-
 def root_controlled(path):
-    """Whether only root can replace what ``path`` names: the file and every directory above it belong to
-    root and are closed to group and other writers.  Unknown is not controlled."""
+    """Where ``path`` really is, when only root can replace it: the resolved file and every directory above
+    it belong to root and are closed to group and other writers.  None otherwise, and when unknown."""
     try:
-        node = os.path.realpath(path, strict=True)
+        real = node = os.path.realpath(path, strict=True)
         while True:
             found = os.stat(node)
             if found.st_uid != 0 or found.st_mode & 0o022:
-                return False
+                return None
             parent = os.path.dirname(node)
             if parent == node:
-                return True
+                return real
             node = parent
     except OSError:
-        return False
+        return None
+
+
+def manual_serve_command(cli, target, off=False):
+    """The line a person runs when publishing needs more privilege, every word quoted for the shell.  A
+    command only root can replace is named by its resolved location, so the path that was checked is the
+    path that runs; any other is named as found, so they see what would run as root."""
+    found = cli and (root_controlled(cli) or cli)
+    return shlex.join(["sudo", found or "tailscale", *_serve_argv(target, off)])
 
 
 def manual_serve_caution(cli):

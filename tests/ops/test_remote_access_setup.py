@@ -479,22 +479,29 @@ def test_the_manual_command_names_the_found_cli_and_keeps_each_word_whole():
 
 
 def test_only_a_command_in_roots_own_tree_is_root_controlled(tmp_path, monkeypatch):
-    planted = tmp_path / "tailscale"
-    planted.write_text("#!/bin/sh\n")
+    real = tmp_path / "root-tree" / "tailscale"
+    real.parent.mkdir()
+    real.write_text("#!/bin/sh\n")
+    link = tmp_path / "bin-tailscale"
+    link.symlink_to(real)
+    resolved = remote.os.path.realpath(real)
     # Not root's own tree: the file or a directory above it can be swapped without root.
     monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=501, st_mode=0o100755))
-    assert not remote.root_controlled(str(planted))
-    assert str(planted) in remote.manual_serve_caution(str(planted))
+    assert remote.root_controlled(str(real)) is None
+    assert str(real) in remote.manual_serve_caution(str(real))
+    assert remote.manual_serve_command(str(real), "unix:/private/local-chat.sock").startswith(f"sudo {real} serve ")
     monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=0, st_mode=0o40775))
-    assert not remote.root_controlled(str(planted))  # a group-writable directory, like /Applications
+    assert remote.root_controlled(str(real)) is None  # a group-writable directory, like /Applications
     monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=0, st_mode=0o40755))
-    assert remote.root_controlled(str(planted)) and remote.manual_serve_caution(str(planted)) == ""
-    assert not remote.root_controlled(str(tmp_path / "absent")) and remote.manual_serve_caution(None) == ""
+    assert remote.root_controlled(str(real)) == resolved and remote.manual_serve_caution(str(real)) == ""
+    # A link that someone else could re-point is never the path that runs: the line names what was checked.
+    assert remote.manual_serve_command(str(link), "unix:/private/local-chat.sock").startswith(f"sudo {resolved} serve ")
+    assert remote.root_controlled(str(tmp_path / "absent")) is None and remote.manual_serve_caution(None) == ""
 
 
 def test_a_refused_publication_names_a_command_others_can_replace(tailnet, monkeypatch, capsys):
     # The refusal that prints the sudo line carries the caution for the command it found.
-    monkeypatch.setattr(remote, "root_controlled", lambda path: False)
+    monkeypatch.setattr(remote, "root_controlled", lambda path: None)
     tailnet.serve_rc = 1
     assert tailnet.run() == 1
     assert "公式の配布物であることを確かめてから" in capsys.readouterr().out
