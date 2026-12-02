@@ -9,7 +9,7 @@
   ],
   "refs": [
     "mcs/ops/cloud_cli.py",
-    "docs/guides/ANTHROPIC.md",
+    "docs/guides/CLOUD_LLM.md",
     "tests/ops/test_cloud_cli.py"
   ]
 }

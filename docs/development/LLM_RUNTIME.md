@@ -100,7 +100,7 @@ pinしないunitの送信先の選択は従来どおりです。
 
 評価CLIには、通常のmodeとは別に実LLM/Jevを呼ぶ入口もあります。
 Jevの実通信は手動評価・モデル一覧の取得・再試行も同じ日次上限へ数えます。
-キーによる自動有効化と上限の設定は[Jev・Anthropicの設定](../guides/ANTHROPIC.md)を参照してください。
+キーによる自動有効化と上限の設定は[Jev・Anthropic・OpenAIの設定](../guides/CLOUD_LLM.md)を参照してください。
 `eval/`や`local_only`という名前だけでofflineとは判断せず、引数と呼出先を確認してください。
 `extract_bench --mock-ok`はfixtureとvalidatorの整合検査であり、実生成の精度や速度の証明ではありません。
 通常テストは[隔離runner](DEVELOPMENT.md#検証)で合成DB・通信スタブを使います。

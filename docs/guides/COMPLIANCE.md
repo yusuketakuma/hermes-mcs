@@ -69,7 +69,7 @@ Slack・Discord・米国の AI 事業者は「外国にある第三者」に当�
 `provider_order` の順に選ぶため、OpenAI だけを許可した場合は Anthropic のキーが残っていても OpenAI が使われます。
 
 1. 送信先との契約で、入力が学習に使われず、保存期間と削除が定められていること
-   （Anthropic の Zero Data Retention や OpenAI の保持条件は、組織ごとの契約が必要です。[ANTHROPIC.md](ANTHROPIC.md)）。
+   （Anthropic の Zero Data Retention や OpenAI の保持条件は、組織ごとの契約が必要です。[CLOUD_LLM.md](CLOUD_LLM.md)）。
 2. 外国にある第三者への提供の根拠（同意、または契約による体制整備）。
 3. 患者・利用者への周知（[掲示文例](compliance/PATIENT_NOTICE_TEMPLATE.md)）。
 
