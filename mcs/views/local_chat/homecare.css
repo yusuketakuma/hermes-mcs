@@ -5,6 +5,9 @@
 .hc-quiet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
 .hc-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--ink-2); }
 .hc-page .empty.state-note { color: var(--warn-ink); }
+.hc-patient-view { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--side-bg-3); }
+.hc-patient-view button { flex: 1; padding: 4px 2px; border-radius: 6px; font-size: var(--fs-xs); color: var(--side-ink); white-space: nowrap; }
+.hc-patient-view button.selected { background: var(--side-pick); color: var(--side-pick-ink); font-weight: 650; }
 .hc-phone-only { display: none; }
 .hc-start { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 24px 4px; }
 .hc-start .hc-quiet { flex-basis: 100%; margin: 0; }

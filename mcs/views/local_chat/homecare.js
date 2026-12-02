@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "mcs", request: 0, view: 0, linkRequest: 0,
+const hc = {enabled: false, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", request: 0, view: 0, linkRequest: 0,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -261,7 +261,7 @@ async function loadStaff() {
   }
 }
 function showStaff() {
-  const current = hcScreen(); hc.patient = null; closeDetail(); markPatient(null);
+  const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("職員", "操作者と担当薬剤師の名簿");
   const refresh = async () => {await loadStaff(); if (current()) showStaff();};
   const firstRun = !hc.staff.length;
@@ -321,7 +321,7 @@ async function loadHcPatients() {
     label.append(notes);
     button.append(label);
     button.dataset.patient = String(patient.patient_id);
-    button.onclick = () => showHcPatient(patient.patient_id);
+    button.onclick = () => selectHcPatient(patient.patient_id);
     $("patients").append(button);
   }
   const add = el("button", "＋ 患者を登録", "sidebar-more"); add.onclick = () => showHcPatient(null);
@@ -329,9 +329,14 @@ async function loadHcPatients() {
   $("patient-count").textContent = String(hc.patients.length);
   $("more-patients").hidden = true;
 }
+function selectHcPatient(patientId) {
+  if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) return showHcPatient(patientId);
+  return openPatient(patientId);
+}
 // A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
 function showHcPatient(patientId, tab = "sheet") {
   const current = hcScreen(); hc.patient = patientId; closeDetail(); markPatient(patientId);
+  if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) writeScreenHash();
   if (patientId == null) return newPatient(current);
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
   const name = hc.patients.find(row => row.patient_id === patientId)?.name || "患者";
@@ -360,7 +365,7 @@ function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
   hcMain(card("患者の登録", [recordForm("patient", PATIENT_FORM, null, async saved => {
     if (!current()) return;
-    hc.patient = saved.patient_id; await loadHcPatients();
+    hc.patient = saved.patient_id; writeScreenHash(); await loadHcPatients();
     if (current()) await drawPatient(saved.patient_id, "edit", current);
   }, {groups: PATIENT_GROUPS})], {wide: true}));
 }
@@ -553,7 +558,8 @@ function careTeam(box, patientId, members, reload, current) {
 
 // ---------- 訪問予定 ----------
 async function showDay(date) {
-  const current = hcScreen(); hc.patient = null; hc.day = date; closeDetail(); markPatient(null);
+  const current = hcScreen(); hc.day = date; closeDetail(); markPatient(null);
+  if (hc.mode === "visits") writeScreenHash();
   shell.heading("訪問予定", longDay(date), date === siteToday() ? [chip("今日", "info")] : []);
   hcMain(dayNav(date), el("p", "読込中…", "empty"));
   const [data, week] = await Promise.all([api("hc/visits", {date}).catch(() => null), api("hc/days", {from: date}).catch(() => null)]);
@@ -676,7 +682,173 @@ function routeCard(date) {
   }};
 }
 
-// ---------- Modes ----------
+// ---------- Screen registry and hash navigation ----------
+const hcScreens = {
+  items: {},
+  register(key, definition) {
+    if (this.items[key]) throw new Error(`duplicate screen: ${key}`);
+    this.items[key] = {nav: true, available: () => true, listKind: "none", usesPatientSheet: false, ...definition, key};
+  },
+  definition(key) {
+    const definition = this.items[key];
+    if (!definition) return null;
+    try {return definition.available() ? definition : null;} catch {return null;}
+  },
+  visible() {
+    return Object.values(this.items).filter(definition => definition.nav && this.definition(definition.key))
+      .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  }
+};
+function showMissingScreen(place) {
+  shell.heading(place);
+  hcMain(el("p", "この場所はまだ使えません。機能が入った版で表示されます。", "empty"));
+}
+hcScreens.register("today", {label: "今日", order: 10, show: () => showMissingScreen("今日"), available: () => false, listKind: "none"});
+hcScreens.register("patients", {label: "患者", order: 20, show: options => showPatientsScreen(options), available: () => true,
+  listKind: () => hc.patientView === "register" ? "hc" : "mcs", usesPatientSheet: true});
+hcScreens.register("facilities", {label: "施設", order: 30, show: () => showMissingScreen("施設"), available: () => false, listKind: "none"});
+hcScreens.register("visits", {label: "訪問", order: 40, show: options => showDay(options.date || hc.day || siteToday()),
+  available: () => hc.enabled, listKind: "hc", usesPatientSheet: true});
+hcScreens.register("office", {label: "事業所", order: 50, show: () => showStaff(), available: () => hc.enabled,
+  listKind: "hc", usesPatientSheet: true});
+
+const LEGACY_MODE_MAP = {
+  mcs: {screen: "patients", view: "mcs"}, pharmacy: {screen: "patients", view: "register"},
+  day: {screen: "visits"}, staff: {screen: "office", section: "staff"}
+};
+function defaultScreenKey() {return hcScreens.definition("today") ? "today" : "patients";}
+function screenListKind(definition) {
+  return typeof definition.listKind === "function" ? definition.listKind() : definition.listKind;
+}
+function screenRequest(key, options = {}) {
+  const legacy = LEGACY_MODE_MAP[key];
+  if (legacy) options = {...legacy, ...options, screen: legacy.screen};
+  const requested = options.screen || key;
+  const definition = hcScreens.definition(requested);
+  const screen = definition ? requested : defaultScreenKey();
+  return {screen, options: {...options, screen}, definition: hcScreens.definition(screen)};
+}
+function currentScreenHash() {
+  const params = new URLSearchParams();
+  params.set("screen", hc.mode);
+  if (hc.mode === "patients") {
+    params.set("view", hc.patientView);
+    if (hc.patientView === "register" && hc.patient != null) params.set("patient", String(hc.patient));
+    if (hc.patientView === "mcs" && state.project != null) params.set("project", String(state.project));
+  } else if (hc.mode === "visits") {
+    params.set("date", hc.day || siteToday());
+  } else if (hc.mode === "office") {
+    params.set("section", "staff");
+  } else if (hc.mode.includes(".") && hc.patient != null) {
+    params.set("id", String(hc.patient));
+  }
+  return params;
+}
+function writeScreenHash(extra = {}) {
+  const params = currentScreenHash();
+  for (const [key, value] of Object.entries(extra)) {
+    if (value == null) params.delete(key); else params.set(key, String(value));
+  }
+  writeHashParams(params);
+}
+function hashScreenRequest() {
+  const params = hashParams(), raw = params.get("screen") || params.get("mode");
+  const legacy = raw && LEGACY_MODE_MAP[raw] ? LEGACY_MODE_MAP[raw] : null;
+  const options = legacy ? {...legacy} : {};
+  if (legacy) options.screen = legacy.screen;
+  else if (raw) options.screen = raw;
+  const view = params.get("view");
+  if (view === "mcs" || view === "register") options.view = view;
+  const patient = params.get("patient");
+  if (/^\d+$/.test(patient || "")) options.patient = Number(patient);
+  const id = params.get("id");
+  if (/^\d+$/.test(id || "")) options.id = Number(id);
+  const project = params.get("project");
+  if (/^\d+$/.test(project || "")) {
+    options.project = Number(project);
+    if (!options.view) options.view = "mcs";
+  }
+  const date = params.get("date");
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
+  const section = params.get("section");
+  if (section) options.section = section;
+  if (!options.screen) options.screen = params.get("project") ? "patients" : defaultScreenKey();
+  return screenRequest(options.screen, options);
+}
+function renderScreenNav() {
+  const box = $("hc-modes");
+  box.replaceChildren();
+  for (const definition of hcScreens.visible()) {
+    const button = el("button", definition.label); button.type = "button"; button.screenKey = definition.key;
+    button.onclick = () => setScreen(definition.key);
+    box.append(button);
+  }
+  markMode(hc.mode);
+}
+function renderPatientViewSwitch() {
+  const box = $("hc-patient-view");
+  if (!box) return;
+  box.replaceChildren();
+  if (!hc.enabled || hc.mode !== "patients") {box.hidden = true; return;}
+  box.hidden = false;
+  for (const [view, label] of [["mcs", "MCS"], ["register", "患者台帳"]]) {
+    const button = el("button", label); button.type = "button";
+    const picked = hc.patientView === view;
+    button.classList.toggle("selected", picked); button.setAttribute("aria-pressed", String(picked));
+    button.onclick = () => {if (!picked) setScreen("patients", {view});};
+    box.append(button);
+  }
+}
+function showPatientsScreen(options = {}) {
+  if (hc.patientView === "mcs") {
+    shell.heading("患者を選んでください");
+    ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("older").hidden = true;
+    $("timeline").replaceChildren(); $("panel-view").replaceChildren();
+    $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
+    $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
+    return;
+  }
+  const wanted = options.patient ?? hc.patient;
+  if (wanted != null) return showHcPatient(wanted);
+  shell.heading("患者台帳", "一覧から患者を選ぶか、登録してください");
+  const add = el("button", "＋ 患者を登録", "button button-primary"); add.type = "button"; add.onclick = () => showHcPatient(null);
+  const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
+  const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open, add);
+  hcMain(hint);
+}
+function setScreen(key, options = {}) {
+  const resolved = screenRequest(key, options);
+  key = resolved.screen; options = resolved.options;
+  const definition = resolved.definition || hcScreens.definition(key);
+  hc.mode = key;
+  if (key === "patients") {
+    hc.patientView = options.view === "register" ? "register" : options.view === "mcs" ? "mcs" : hc.patientView;
+    if (hc.patientView === "register" && options.patient != null) hc.patient = options.patient;
+  }
+  if (key.includes(".") && options.id != null) hc.patient = options.id;
+  if (key === "visits") hc.day = options.date || hc.day || siteToday();
+  ++state.patientRequest; ++hc.request; hcScreen(); state.project = null; closeDetail();
+  const view = key === "patients" ? hc.patientView : "";
+  shell.setMode(key, view);
+  const kind = definition ? screenListKind(definition) : "none";
+  document.body.dataset.listKind = kind;
+  document.body.dataset.patientSheet = definition?.usesPatientSheet ? "true" : "false";
+  renderScreenNav(); renderPatientViewSwitch(); writeScreenHash({project: hc.patientView === "mcs" ? options.project : undefined});
+  let listed = Promise.resolve();
+  if (kind === "mcs") listed = loadPatients(false, options.listOptions);
+  else if (kind === "hc") listed = loadHcPatients().catch(fail);
+  const shown = definition.show(options);
+  return Promise.all([listed, shown]);
+}
+// Compatibility for the one-release-old mode names used inside existing cards and tests.
+function setMode(mode, listOptions) {
+  const legacy = LEGACY_MODE_MAP[mode] || {screen: mode};
+  return setScreen(legacy.screen, {...legacy, listOptions});
+}
+async function restoreScreenFromHash() {
+  const request = hashScreenRequest();
+  return setScreen(request.screen, request.options);
+}
 async function openMcs(projectId) {
   // The way back from a visit sheet always opens the timeline, not whichever view was last chosen.
   $("patient-search").value = ""; state.panel = "";
@@ -684,7 +856,7 @@ async function openMcs(projectId) {
   $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
   $("patient-count").textContent = "";
   // Refresh the unfiltered sidebar without opening the first or remembered patient.
-  const loading = setMode("mcs", {deferSelection: true});
+  const loading = setScreen("patients", {view: "mcs", listOptions: {deferSelection: true}});
   const request = state.patientRequest;
   const current = () => request === state.patientRequest && state.project === null;
   await loading;
@@ -715,39 +887,14 @@ async function openMcs(projectId) {
 }
 // Opening a patient from elsewhere (the day board, the MCS heading) moves to the register with that patient selected.
 function openPatient(patientId) {
-  setMode("pharmacy");
-  return showHcPatient(patientId);
+  return setScreen("patients", {view: "register", patient: patientId});
 }
-// The selected mode is shown by style and exposed to assistive technology.
+// The selected screen is shown by style and exposed to assistive technology.
 function markMode(mode) {
-  for (const button of document.querySelectorAll("#hc-modes button")) {
-    const picked = button.dataset.mode === mode;
+  for (const button of ($("hc-modes")?.children || [])) {
+    const picked = button.screenKey === mode;
     button.classList.toggle("selected", picked); button.setAttribute("aria-pressed", String(picked));
   }
-}
-function setMode(mode, listOptions) {
-  hc.mode = mode; hc.patient = null; ++state.patientRequest; ++hc.request; hcScreen(); state.project = null; closeDetail();
-  markMode(mode);
-  shell.setMode(mode);
-  if (mode === "mcs") {
-    shell.heading("患者を選んでください");
-    ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("older").hidden = true;
-    $("timeline").replaceChildren(); $("panel-view").replaceChildren();
-    $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
-    $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
-    return loadPatients(false, listOptions);
-  }
-  const listed = loadHcPatients().catch(fail);
-  if (mode === "day") showDay(hc.day || siteToday());
-  else if (mode === "staff") showStaff();
-  else {
-    shell.heading("患者台帳", "一覧から患者を選ぶか、登録してください");
-    const add = el("button", "＋ 患者を登録", "button button-primary"); add.type = "button"; add.onclick = () => showHcPatient(null);
-    const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
-    const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open, add);
-    hcMain(hint);
-  }
-  return listed;
 }
 async function showLinkedPharmacyPatient(projectId) {
   if (!hc.enabled) return;
@@ -771,12 +918,12 @@ async function initHomecare() {
     // The toolbar appears only once the modules and staff it relies on have loaded.
     hc.meta = await api("hc/meta");
     await loadStaff();
-    $("hc-tools").hidden = false; markMode(hc.mode);
+    $("hc-tools").hidden = false; renderScreenNav(); renderPatientViewSwitch();
     $("hc-actor").onchange = () => {hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;};
-    for (const button of document.querySelectorAll("#hc-modes button")) button.onclick = () => setMode(button.dataset.mode);
     state.onSelect = showLinkedPharmacyPatient;
-    state.onSearch = () => (hc.mode === "mcs" ? loadPatients() : loadHcPatients().catch(fail));
-    if (!hc.staff.length) setMode("staff");
+    state.onSearch = () => (hc.mode === "patients" && hc.patientView === "mcs" ? loadPatients() : loadHcPatients().catch(fail));
+    if (!hc.staff.length && !hashParams().get("screen") && !hashParams().get("mode")) setScreen("office", {section: "staff"});
+    else restoreScreenFromHash().catch(fail);
   } catch (error) {fail(error);}
 }
 initHomecare();

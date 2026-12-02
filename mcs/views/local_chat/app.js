@@ -11,7 +11,7 @@ function acquisitionLabel(state) {
   return (typeof hc === "undefined" ? null : hc.vocabulary)?.acquisition_states?.[state] || acquisitionFallback[state] || state;
 }
 const shell = {
-  setMode(mode) {document.body.dataset.mode = mode;},
+  setMode(mode, view = "") {document.body.dataset.mode = mode; document.body.dataset.view = view;},
   heading(title, meta = "", chips = [], actions = []) {
     $("patient-name").textContent = title; $("patient-meta").textContent = meta;
     $("patient-chips").replaceChildren(...chips); $("heading-actions").replaceChildren(...actions);
@@ -158,8 +158,16 @@ function patientList() {
   $("patient-count").textContent = state.patientListError ? "" : `${state.patients.length}${state.patientPage.cursor ? "+" : ""}`;
   $("more-patients").hidden = !state.patientPage.cursor;
 }
-// The open patient survives 「更新」 (a page reload) through the address's #project=N, not browser storage.
-function rememberedId() {const match = /^#project=(\d+)$/.exec(globalThis.location?.hash || ""); return match ? Number(match[1]) : null;}
+// The open patient survives 「更新」 (a page reload) through the address hash, not browser storage.
+function hashParams() {return new URLSearchParams((globalThis.location?.hash || "").replace(/^#/, ""));}
+function writeHashParams(params) {
+  const text = params.toString(), hash = text ? `#${text}` : "";
+  if (globalThis.history?.replaceState) {
+    const base = `${globalThis.location?.pathname || ""}${globalThis.location?.search || ""}`;
+    globalThis.history.replaceState(null, "", hash || base || "./");
+  } else if (globalThis.location) globalThis.location.hash = hash;
+}
+function rememberedId() {const value = hashParams().get("project"); return /^\d+$/.test(value || "") ? Number(value) : null;}
 async function rememberedPatient() {
   const id = rememberedId();
   if (id == null) return null;
@@ -219,7 +227,9 @@ function selectPatient(patient) {
     actions.push(requestsButton);
   }
   shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions);
-  globalThis.history?.replaceState?.(null, "", `#project=${patient.project_id}`);
+  const hash = hashParams();
+  hash.set("project", String(patient.project_id));
+  writeHashParams(hash);
   state.panelPage = 0; closeDetail(); patientList(); loadPatientContext(patient.project_id); loadSideStatus(); loadCounts(); loadMain();
   state.onSelect?.(patient.project_id);
 }

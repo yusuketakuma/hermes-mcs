@@ -353,13 +353,21 @@ def test_page_loads_scripts_in_dependency_order():
     assert all(name in {asset for asset, _ in chat.FILES.values()} for name in _SCRIPT_ORDER)
 
 
+def test_homecare_navigation_is_generated_by_the_screen_registry():
+    html = (chat.ASSETS / "index.html").read_text()
+    assert '<div id="hc-modes" class="hc-modes" role="group" aria-label="表示の切替"></div>' in html
+    for mode in ("mcs", "pharmacy", "day", "staff"):
+        assert f'data-mode="{mode}"' not in html
+
+
 def test_browser_dom_contracts():
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
-    subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                    *(str(chat.ASSETS / name) for name in _SCRIPT_ORDER if name != "pharmacy.js")],
-                   check=True, capture_output=True, text=True)
+    for names in (tuple(name for name in _SCRIPT_ORDER if name != "pharmacy.js"), _SCRIPT_ORDER):
+        subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
+                        *(str(chat.ASSETS / name) for name in names)],
+                       check=True, capture_output=True, text=True)
 
 
 def test_patient_header_context_is_scoped_grounded_and_readonly(snapshot):

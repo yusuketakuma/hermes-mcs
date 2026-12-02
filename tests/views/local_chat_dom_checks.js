@@ -775,6 +775,66 @@ async function checkPatientSearchSelection() {
 }
 
 
+
+async function checkScreenRegistryAndHash() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const params = () => new URLSearchParams((sandbox.location.hash || "").replace(/^#/, ""));
+  run('hc.enabled = true; hc.routes = false; hc.mode = "patients"; hc.patientView = "mcs"; hc.patient = null; hc.day = null; hc.staff = []; state.project = null; state.patients = []; state.patientPage = {q: "", cursor: null}');
+  sandbox.api = async kind => {
+    if (kind === "hc/patients") return {items: []};
+    if (kind === "hc/visits" || kind === "hc/days") throw new Error("合成 読込失敗");
+    if (kind === "hc/sheet") throw new Error("合成 台帳読込失敗");
+    return {items: [], next_cursor: null};
+  };
+  sandbox.location.hash = "";
+  await run('setScreen("visits", {date: "2026-12-01"})');
+  assert.equal(run("hc.mode"), "visits");
+  assert.equal(params().get("screen"), "visits");
+  assert.equal(params().get("date"), "2026-12-01");
+  assert.equal(document.body.dataset.view, "");
+  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["患者", "訪問", "訪問記録", "事業所"] : ["患者", "訪問", "事業所"]'));
+  assert.deepEqual(byId("hc-modes").children.map(node => node.textContent), expectedModes);
+  assert.equal(byId("hc-patient-view").hidden, true);
+
+  sandbox.location.hash = "#screen=missing";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(params().get("screen"), "patients");
+  assert.equal(params().get("view"), "mcs");
+  assert.deepEqual(byId("hc-patient-view").children.map(node => node.textContent), ["MCS", "患者台帳"]);
+
+  sandbox.location.hash = "#screen=visits&date=2026-12-02";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "visits");
+  assert.equal(run("hc.day"), "2026-12-02");
+
+  sandbox.location.hash = "#mode=staff";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "office");
+  assert.equal(params().get("section"), "staff");
+
+  sandbox.location.hash = "#screen=patients&view=register&patient=12";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(run("hc.patientView"), "register");
+  assert.equal(run("hc.patient"), 12);
+  assert.equal(params().get("patient"), "12");
+
+  sandbox.location.hash = "#project=205";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "patients");
+  assert.equal(params().get("project"), "205");
+  sandbox.location.hash = "#screen=patients&view=mcs&project=205";
+  assert.equal(run("rememberedId()"), 205);
+
+  sandbox.api = async kind => kind === "session" ? {csrf: "", homecare: false, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}} : {items: [], next_cursor: null};
+  byId("hc-modes").replaceChildren(); byId("hc-tools").hidden = true;
+  await run("initHomecare()");
+  assert.equal(byId("hc-tools").hidden, true);
+  assert.equal(byId("hc-modes").children.length, 0);
+  sandbox.location.hash = "";
+}
+
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
@@ -821,5 +881,5 @@ function checkPostSummaryFrame() {
   assert.match(content(footer), /スタンプ 👍1/);
 }
 
-async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
+async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
