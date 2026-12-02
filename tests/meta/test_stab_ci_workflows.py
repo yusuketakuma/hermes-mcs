@@ -207,7 +207,7 @@ def test_perf_budgets_run_serially_after_the_shards_on_slice_one_only():
     assert "id: perf" in perf
     # a perf failure (or an empty collection, pytest exit 5) fails the job
     assert "continue-on-error" not in perf
-    assert "run_tests.sh tests/notify/test_perf_cards.py -m perf" in perf
+    assert "run_tests.sh tests/notify/test_perf_cards.py tests/views/test_perf_cross_patient.py -m perf" in perf
     # the perf junit/log ride the slice's own diagnostics artifact glob
     assert "mcs-pytest-perf-linux" in perf
     # when the earlier steps failed, the skipped perf run is recorded
