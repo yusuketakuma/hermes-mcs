@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "流入量と最初の確認までの統計を追加",
+  "summary": "mcs_statsにinflow統計が増え、投稿量、患者への偏り、投稿者構成、緊急度、依頼候補、確認までの時間、通知先別の配送状況を確認できます。未取得・取得失敗は0件と混ぜずに分けて表示します。",
+  "upgrade": "追加操作は不要です。必要なときに mcs_refstats.py capture --stat inflow または operational preset で利用できます。",
+  "details": ["投稿本文、患者名、スタッフ名、送信者ID、通知先の生IDは出力しません。", "既定ではas_ofまでの30日間をJSTで集計します。"],
+  "refs": ["#516", "mcs/views/inflow_stats.py", "mcs/views/mcs_stats.py"]
+}

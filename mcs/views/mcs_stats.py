@@ -27,6 +27,7 @@ from extraction_predicates import EXTRACT_FEEDBACK_KIND, FACT_KINDS_SQL, current
 import extraction_audit
 import stats_contract
 import clinical_urgency
+from inflow_stats import st_inflow
 import mcs_queries
 from stats_interaction import _validate_interaction_options, st_interaction_latency
 from stats_medications import (
@@ -495,6 +496,7 @@ REGISTRY = {
                     "fn": st_professions},
     "poster_gaps": {"tier": "T1", "needs": ["metadata"], "fn": st_poster_gaps},
     "workload": {"tier": "T1", "needs": ["metadata"], "fn": st_workload},
+    "inflow": {"tier": "T1", "needs": ["metadata", "notifications"], "fn": st_inflow},
     "doc_burden": {"tier": "T1", "needs": ["metadata"], "fn": st_doc_burden},
     "meds": {"tier": "T1", "needs": ["med_events", "drug_map"],
              "fn": st_meds},
@@ -531,7 +533,7 @@ REGISTRY = {
 
 PRESETS = {
     "extraction_audit": list(extraction_audit.STAT_NAMES),
-    "operational": ["data_quality", "patient_activity",
+    "operational": ["data_quality", "patient_activity", "inflow",
                     "med_change_burden", "open_loop_aging",
                     "med_change_followup", "rx_expiry",
                     "transition_reconciliation"],
