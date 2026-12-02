@@ -330,6 +330,14 @@ def test_request_status_fallback_matches_the_python_vocabulary():
     assert f"const requestStatusFallback = {expected};" in ops
 
 
+def test_app_vocabulary_fallbacks_match_the_python_vocabulary():
+    app = (chat.ASSETS / "app.js").read_text()
+    for constant, table in (("followupKindFallback", local_chat_vocabulary.FOLLOWUP_KINDS),
+                            ("acquisitionFallback", local_chat_vocabulary.ACQUISITION_STATES)):
+        expected = "{" + ", ".join(f'{key}: "{label}"' for key, label in table.items()) + "}"
+        assert f"const {constant} = {expected};" in app
+
+
 def test_workspace_assets_avoid_forbidden_followup_terms():
     for path in chat.ASSETS.glob("*.*"):
         if path.suffix not in {".html", ".js"}:
