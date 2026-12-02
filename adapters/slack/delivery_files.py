@@ -70,7 +70,7 @@ class SlackFileParts:
         never a faked completion."""
         if part.get("edit_only") is True:
             group_fid = (spec["parts"].get("slack") or {}).get("file_group") \
-                and isinstance(part.get("prior_remote_id"), str)
+                and isinstance(part.get("prior_remote_id"), str) and part.get("unavailable") is not True
             if group_fid:
                 # receipt-bound private FID — verify it still exists and
                 # matches the sealed identity before the group attaches it.
