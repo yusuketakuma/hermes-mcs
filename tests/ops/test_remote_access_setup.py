@@ -511,11 +511,14 @@ def test_a_command_others_can_replace_is_never_offered_for_root(tailnet, monkeyp
     assert tailnet.run() == 1
     out = capsys.readouterr().out
     assert "sudo" not in out and "/stub/tailscale" in out and "管理者権限で実行するコマンドは表示しません" in out
+    assert "「手で起動する」" in out
     tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
     tailnet.present = {"unix:/private/local-chat.sock"}
     assert tailnet.run(off=True) == 1
     out = capsys.readouterr().out
     assert "sudo" not in out and "管理者権限で実行するコマンドは表示しません" in out
+    # The stop is sent to the stop steps, never to the section that publishes.
+    assert "「公開を手で止める」" in out and "「手で起動する」" not in out
     monkeypatch.setattr(remote, "root_controlled", lambda path: path)
     assert tailnet.run(off=True) == 1
     out = capsys.readouterr().out

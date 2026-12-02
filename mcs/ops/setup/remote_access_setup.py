@@ -188,13 +188,13 @@ def manual_serve_command(cli, target, off=False):
     return shlex.join(["sudo", real, *_serve_argv(target, off)]) if real else None
 
 
-def manual_serve_caution(cli):
-    """Why no line to run as root is printed for ``cli``, and where the manual steps are."""
+def manual_serve_caution(cli, off=False):
+    """Why no line to run as root is printed for ``cli``, and which section of the guide has the manual steps."""
+    steps = f"docs/guides/LOCAL_CHAT.md の「{'公開を手で止める' if off else '手で起動する'}」の手順を参照してください。"
     if cli is None:
-        return ("tailscale コマンドが見つからないため、実行するコマンドは表示しません。"
-                "Tailscale を入れ直して再実行するか、docs/guides/LOCAL_CHAT.md の手順を参照してください。")
+        return f"tailscale コマンドが見つからないため、実行するコマンドは表示しません。Tailscale を入れ直して再実行するか、{steps}"
     return (f"この tailscale（{cli}）は管理者以外の操作でも置き換えられる場所にあるため、管理者権限で実行するコマンドは表示しません。"
-            "Tailscale が公式の配布物であることを確かめたうえで、docs/guides/LOCAL_CHAT.md の手順を参照してください。")
+            f"Tailscale が公式の配布物であることを確かめたうえで、{steps}")
 
 
 def _save(config_edit, changes):
@@ -250,7 +250,7 @@ def command(args, *, services) -> int:
             print("tailnet への公開を自動で止められませんでした。設定は保持しました。`tailscale serve status` で公開先を確かめ、"
                   + (f"`{line}` と旧版の TCP 公開" if line else "この機能の Unix socket の公開と旧版の TCP 公開")
                   + "を個別に off にしてから再実行してください。`tailscale serve reset` は無関係の公開も消えるため使わないでください。"
-                  + ("" if line else manual_serve_caution(cli)))
+                  + ("" if line else manual_serve_caution(cli, off=True)))
             return 1
         changes = {f"remote_access.{key}": None for key in current}
         if changes:

@@ -142,6 +142,20 @@ MCS 訪問薬剤管理は現時点では利用を推奨していません。利�
 
 やめるときは `mcs setup remote --off` で常駐サービスを止め、この機能が公開した Unix socket と旧版の TCP 公開だけを個別に止めます。`tailscale serve reset` は無関係の公開も消えるため使わないでください。 Tailscale 自体を削除したあとでも、Mac 側の常駐サービスは `launchctl bootout gui/$(id -u) ai.mcs.local-chat` と `rm ~/Library/LaunchAgents/ai.mcs.local-chat.plist` で止めてから削除でき、設定は `mcs setup remote --off` が残っていればそのまま消えます（Tailscale コマンドが無い場合は公開の停止だけ省略されます）。
 
+### 公開を手で止める
+
+`mcs setup remote --off` が公開を止められず、止めるコマンドの代わりに注意を表示したときの手順です。Tailscale が公式の配布物であることを確かめてから行います。
+
+1. `tailscale serve status` で、`https://<名前>.<tailnet>.ts.net/` の転送先を確かめます。この機能の公開は `unix:<data>/local-chat.sock` です。v1.3.2 までは `http://127.0.0.1:8770`（ポートを変えていた場合はそのポート）でした。
+2. 転送先がそのどちらかのときだけ、同じ転送先を指定して止めます。ほかの転送先はこの機能の公開ではないので、止めません。
+
+   ```sh
+   sudo tailscale serve --bg unix:/path/to/mcs/data/local-chat.sock off
+   tailscale serve --bg http://127.0.0.1:8770 off   # v1.3.2 までの公開が残っているときだけ
+   ```
+
+3. `tailscale serve status` で公開が消えたことを確かめてから、`mcs setup remote --off` をもう一度実行します。設定を消し、常駐サービスを止めます。
+
 ### 手で起動する
 
 Mac の名前（`<名前>.<tailnet>.ts.net`）を確かめてから、所有者だけの Unix socket で起動します。例の `example-mac.example-tailnet.ts.net` は、この Mac の Tailscale の名前に置き換えてください。
