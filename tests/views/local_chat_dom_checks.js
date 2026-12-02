@@ -419,18 +419,18 @@ async function checkMcsData() {
   assert.equal(counts({open_signals: {state: "confirmed", count: 2}, replies: {state: "observed", requests: 3, not_found: 1, unknown: 1}}), "未解消シグナル 2|依頼 3（返信の記録なし 1・確認できない 1）");
   assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定中|依頼 取得失敗");
   assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定中）|依頼 0");
-  assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得できません|依頼 取得失敗");
+  assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   // Server values added in parallel: partial replies and the partial-signal reason; an unknown state is never read as confirmed.
   assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定中（返信の記録なし 1）");
   assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|依頼 0以上・判定中");
   assert.match(run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {}})[0].title, /一部のシグナルの状態を読み取れません/);
-  assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得できません|依頼 取得失敗");
-  assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得できません|依頼 取得失敗");
+  assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得失敗|依頼 取得失敗");
+  assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   const badge = signals => run("signalBadge")(signals)?.textContent ?? null;
   assert.equal(badge({state: "confirmed", count: 0}), null); assert.equal(badge({state: "confirmed", count: 3}), "シグナル 3");
-  assert.equal(badge({state: "synthetic_new", count: 0}), "シグナル 不明"); assert.equal(badge({state: "partial", count: 0, reason: "unreadable"}), "シグナル 一部不明");
+  assert.equal(badge({state: "synthetic_new", count: 0}), "シグナル 取得失敗"); assert.equal(badge({state: "partial", count: 0, reason: "unreadable"}), "シグナル 一部読み取れません");
   assert.equal(badge({state: "partial", count: 0}), "シグナル 判定中"); assert.equal(badge({state: "partial", count: 1}), "シグナル 1+");
-  assert.equal(badge({state: "failed", count: null}), "シグナル 不明");
+  assert.equal(badge({state: "failed", count: null}), "シグナル 取得失敗");
   run("state.project = 101; state.countBox = el('span'); state.countRequest = 0");
   let shown = null; run("showView = view => {globalThis.shownView = view;}"); // stubbed navigation
   sandbox.api = async kind => {assert.equal(kind, "counts"); return {open_signals: {state: "confirmed", count: 1}, replies: {state: "observed", requests: 1}};};
@@ -440,18 +440,18 @@ async function checkMcsData() {
   assert.equal(shown, "replies"); assert.equal(box.children[0].tagName, "button");
   sandbox.api = async () => {throw new Error("x");};
   await run("loadCounts()");
-  assert.equal(texts(box.children), "未解消シグナル 取得できません|依頼 取得失敗");
-  // Reply checks on the list row: not_computed is 未集計, never 0; partial is 判定中.
+  assert.equal(texts(box.children), "未解消シグナル 取得失敗|依頼 取得失敗");
+  // Reply checks on the list row: not_computed is pending, never 0; partial is 判定中.
   const reply = replies => (run("replyBadge")(replies) || []).map(node => node.textContent).join("|") || null;
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 0}), null);
   assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1|確認できない 1");
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "確認できない 1");
   assert.equal(reply({state: "partial", requests: 1, not_found: 0, unknown: 0}), "依頼 判定中");
   assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返信の記録なし 1+");
-  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 未集計");
-  assert.equal(reply({state: "failed", requests: null}), "依頼 不明"); assert.equal(reply({state: "synthetic_new", requests: 0}), "依頼 不明");
+  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 判定中");
+  assert.equal(reply({state: "failed", requests: null}), "依頼 取得失敗"); assert.equal(reply({state: "synthetic_new", requests: 0}), "依頼 取得失敗");
   run("state.patients = [{project_id: 3, heading: '合成 三', message_count: 1, replies: {state: 'not_computed', requests: null}, open_signals: {state: 'confirmed', count: 0}}]; state.openPatient = null; patientList()");
-  assert.match(content(byId("patients")), /依頼 未集計/);
+  assert.match(content(byId("patients")), /依頼 判定中/);
   // Summary states: attention and unknown are warnings next to pending/failed, on the row and in the detail.
   const summary = (value, label, detailed) => {const node = find(run("post")({message_id: 20, body_state: "full", body_complete: true, body_text: "合成", summary_state: value, summary_state_label: label}, detailed), node => node.textContent === label); return node && node.className;};
   assert.equal(summary("attention", "要約 要確認"), "chip chip-warn"); assert.equal(summary("unknown", "要約 状況不明", true), "chip chip-warn");
