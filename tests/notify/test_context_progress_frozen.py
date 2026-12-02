@@ -142,7 +142,7 @@ def test_old_queued_ocr_plan_is_unchanged_until_an_independent_render_reason(led
     monkeypatch.setattr(renders, '_context_progress_header', lambda db, card, containers, cfg, now, **kwargs: containers)
     _dispatch(led, _intent(led, payload={'message_ids': [100]}))
     old = dict(_latest_render(led))
-    assert json.loads(old['spec_json'])['parts']['processing_display_version'] == 2
+    assert json.loads(old['spec_json'])['parts']['processing_display_version'] == 4
     monkeypatch.setattr(renders, '_context_progress_header', original)
     monkeypatch.setattr(progress, 'read', lambda *args: pytest.fail('queued old plan must not capture'))
     notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
