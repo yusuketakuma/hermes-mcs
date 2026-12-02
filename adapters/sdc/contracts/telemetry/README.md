@@ -31,6 +31,10 @@ Mac側MCSが収集を許可した固定項目を、既存のdevice認証済み�
 | `operations` | `sdc.telemetry.operations.v1` | `uptime_seconds` `boot_id` `services[]`(name/state、最大16) |
 | `logs` | `sdc.telemetry.logs.v1` | `window_seconds`(必須,≤86400) `entries[]`(at/level/source/message、最大50) `dropped` |
 | `mcs` | `sdc.telemetry.mcs.v1` | `health_overall` `run_status` `state_reasons[]`(最大16) `backup_state` `last_ok_age_seconds`(全て任意・1項目以上必須。health.jsonの固定値だけを写す) |
+| `errors` | `sdc.telemetry.errors.v1` | `window_seconds` `total` `by_source[]`(source/count、最大16) `truncated`。error/criticalの固定event名と回数だけで、本文・患者情報を含めない |
+| `performance` | `sdc.telemetry.performance.v1` | `disk_free_mb` `ledger_bytes` `ledger_free_bytes` `ledger_wal_bytes` `snapshot_age_s` `manual_backup_bytes`(全て任意・1項目以上必須。health.jsonの容量カウンタだけを写す) |
+| `jobs` | `sdc.telemetry.jobs.v1` | semantic/extract_qc/notification queueのpending数・最長待機秒数(全て任意・1項目以上必須。job ID・payload・患者情報を含めない) |
+| `release` | `sdc.telemetry.release.v1` | `installed_commit` `loaded_commit` `python_version` `macos_version` `runtime_mode`(全て任意・1項目以上必須。固定の版・実行モードだけ) |
 
 ## 拡張規則(送信対象が変化しても対応できる構造)
 
@@ -46,6 +50,7 @@ Mac側MCSが収集を許可した固定項目を、既存のdevice認証済み�
 ## 上限・保持
 
 - sectionsのJSONは16KiB以内、entries 50件・services 16件、各文字列は契約の上限内。
+- 送信側はreportを送信前に端末内のbounded durable outboxへ保存し、受理されるまで同一`report_id`/`sequence`/bodyを再送する。outboxは最大8件・7日で、上限超過・期限切れ・同意取り下げ分は欠損として破棄する。
 - 同一`report_id`+同一bodyの再送は`duplicate`、同一`report_id`+異なるbodyは`409 TELEMETRY_CONFLICT`。
 - 端末ごと1日288件まで。本文は受信から7日または端末ごと最新200件の早い方で削除。
 - 表示はConsole(管理 `/devices/<id>/telemetry`、テナント `/tenants/<t>/<i>/devices/<id>/telemetry`)で最新1件の内容と受信履歴20件。全値をescapeして表示する。
