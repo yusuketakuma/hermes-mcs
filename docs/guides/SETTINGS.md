@@ -26,7 +26,7 @@ mcs settings plan \
 
 ## 変更の適用
 
-`apply` は人が内容を承認した記録として `--confirm-human` と200字以内の `--reason` を必要とします。`plan` の出力を使う場合は、そこに出た `expected_config_hash` を `--expected-config-hash` へ渡してください。plan確認後に設定が変わっていた場合は保存せず、planの取り直しを案内します。承認理由・変更キー・ローカル画面公開の指定は command receipt に記録されてから設定が保存されます。初回収集前などで ledger をまだ使えない環境では、記録なしの変更を防ぐため `apply` は停止します。通知先が変わると `notify.route_epoch` を自動で増やし、保存後に常駐サービスと接続プロセスへ反映します。ほかの設定保存と競合した場合はPythonのエラー表示で止めず、同じ `command_id` での再試行を案内します。`--actor` は既定 `local-human` で、実際に承認した人・エージェントが分かる名前へ変えられます。
+`apply` は人が内容を承認した記録として `--confirm-human` と200字以内の `--reason` を必要とします。`plan` の出力を使う場合は、そこに出た `expected_config_hash` を `--expected-config-hash` へ渡してください。plan確認後に設定が変わっていた場合は保存せず、planの取り直しを案内します。承認理由・変更キー・ローカル画面公開の指定は command receipt に記録されてから設定が保存されます。初回収集前などで ledger をまだ使えない環境では、記録なしの変更を防ぐため `apply` は停止します。通知先が変わると `notify.route_epoch` を自動で増やし、保存後に常駐サービスと接続プロセスへ反映します。ほかの設定保存が進行中の場合はPythonのエラー表示で止めず、同じ `command_id` での再試行を案内します。plan確認後に別の変更が保存されていた場合は、planと新しい `command_id` を取り直すよう案内します。`--actor` は既定 `local-human` で、実際に承認した人・エージェントが分かる名前へ変えられます。
 
 ```bash
 mcs settings apply \
