@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "投稿要約の項目を1行ずつ表示",
+  "summary": "複数ある依頼・状態変化・予定などの項目をスラッシュで横につながず、グループ名の下に1項目1行で表示します。Slack・Discord・LINE WORKSの通知と、同じ要約を使う画面で表示をそろえます。",
+  "upgrade": "通知を送る常駐処理を更新後のコードへ再起動してください。",
+  "details": ["項目そのものの文言や抽出結果は変わりません。", "1件だけのグループはこれまでどおりグループ名と同じ行に表示します。"],
+  "refs": ["mcs/views/post_summary.py", "mcs/views/structured_view.py"]
+}

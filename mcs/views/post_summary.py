@@ -606,9 +606,10 @@ def _field_text(row):
 
 
 def _within_budget(lines, *, max_chars=None, max_bytes=None):
-    if max_chars is not None and any(len(line) > max_chars for line in lines):
+    visual_lines = [part for line in lines for part in line.splitlines()]
+    if max_chars is not None and any(len(line) > max_chars for line in visual_lines):
         return False
-    if max_bytes is not None and any(len(line.encode('utf-8')) > max_bytes for line in lines):
+    if max_bytes is not None and any(len(line.encode('utf-8')) > max_bytes for line in visual_lines):
         return False
     return True
 
@@ -631,8 +632,10 @@ def render_post_summary(frame, *, max_chars=None, max_bytes=None):
             if row.state.get('condition') and row.domain != 'request_instruction_progress':
                 text += f"(条件:{row.state['condition']})"
             rows.append(text)
-        if rows:
-            lines.append(f'{group.label}: ' + ' / '.join(rows))
+        if len(rows) == 1:
+            lines.append(f'{group.label}: {rows[0]}')
+        elif rows:
+            lines.append(f'{group.label}:\n' + '\n'.join('　・' + row for row in rows))
     if not lines or not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
         return list(frame.legacy_lines)
     return lines
