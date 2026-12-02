@@ -88,8 +88,9 @@ def test_hermes_mode_config_is_refused(tmp_path):
         config.load(tmp_path)
 
 
-def test_collection_without_notifications_can_pass_startup_check(tmp_path, monkeypatch):
-    write_root(tmp_path, interactive="off", target="local")
+@pytest.mark.parametrize("target", ["local", "off"])
+def test_collection_without_notifications_can_pass_startup_check(tmp_path, monkeypatch, target):
+    write_root(tmp_path, interactive="off", target=target)
     monkeypatch.setattr(cli, "_sdk_problem", lambda: pytest.fail("no connector required"))
     assert cli.check(tmp_path) == 0
     assert config.transports(tmp_path) == ()

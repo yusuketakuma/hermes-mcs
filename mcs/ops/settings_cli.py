@@ -139,8 +139,10 @@ def _json_value(text):
 
 
 def _target(value):
-    if value in ("", "none", "off"):
+    if value in ("", "none"):
         return None
+    if value == "off":
+        return value
     if value == "local":
         return value
     transport, sep, channel = value.partition(":")

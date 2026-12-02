@@ -41,6 +41,12 @@ def test_patient_information_never_uses_system_target(kind):
     assert notify_sender.target(cfg, kind) is None
 
 
+def test_off_is_an_explicit_disabled_destination_not_a_delivery_target():
+    cfg = {'notify_target': 'off', 'notify_system_target': 'off'}
+    assert notify_sender.target(cfg, 'new_messages') is None
+    assert notify_sender.target(cfg, 'run_failed') is None
+
+
 @pytest.mark.parametrize('patient', ['discord:123', 'lineworks:synthetic', 'local'])
 def test_other_transports_keep_existing_system_fallback(patient):
     assert notify_sender.target({'notify_target': patient}, 'run_failed') == patient

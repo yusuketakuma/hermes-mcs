@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "統合レビューで見つかった通知・統計・監査の誤りを修正",
+  "summary": "流入統計で本人スタンプを確認済みに数え、配送集計を患者範囲と期間に限定し、mcs settings の通知先offを保存して通知を止め、在宅台帳の一括対応付けがMCSアクセス監査へ確実に記録されるように修正しました。",
+  "upgrade": "追加操作は不要です。mcs settings で通知を止める場合は notify-text または notify-system に off を指定できます。",
+  "details": [
+    "本人スタンプは押下者一覧が未取得でも、通常収集のreactions集計にあるself_reactedを確認済みとして数えます。",
+    "通知先別配送は患者指定と集計期間を配送成功・未送信・結果不明のいずれにも適用します。",
+    "通知先offは設定削除ではなく明示的な停止値として保存し、送信先解決では配送を行いません。",
+    "一括対応付けの監査は画面が送るprojectキーを読み、アクセスログへ記録できない場合は保存前に止まります。"
+  ],
+  "refs": [
+    "mcs/views/inflow_stats.py",
+    "mcs/notify/notify_sender.py",
+    "mcs/ops/settings_cli.py",
+    "mcs/ops/local_chat/local_chat_homecare.py"
+  ]
+}

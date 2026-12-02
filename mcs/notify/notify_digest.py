@@ -556,7 +556,7 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
     cards_on = notify_scope.interactive_enabled(cfg or {}) \
         and notify_scope.delivery_scope(cfg or {}) is not None
     if s is None or not (cards_on or (isinstance(target, str)
-                                      and target.strip())):
+                                      and target.strip() != "off" and target.strip())):
         return 0
     now = time.time() if now is None else now
     local = datetime.fromtimestamp(now, JST)

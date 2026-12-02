@@ -75,7 +75,9 @@ def target(cfg: dict, kind: str) -> str | None:
                 return None
         if st:
             t = st
-    return t.strip() if isinstance(t, str) and t.strip() else None
+    if not isinstance(t, str) or not t.strip() or t.strip() == "off":
+        return None
+    return t.strip()
 
 
 def hermes_free(cfg: dict, target: str | None) -> bool:

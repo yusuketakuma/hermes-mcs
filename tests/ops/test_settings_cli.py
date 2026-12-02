@@ -58,6 +58,14 @@ def test_target_change_increments_route_epoch_atomically(conf):
     assert saved["notify"]["route_epoch"] == 5
 
 
+def test_notify_off_is_saved_instead_of_removing_required_target(conf):
+    args = _args(notify_text="off", notify_system="off")
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())
+    assert saved["notify_target"] == "off"
+    assert saved["notify_system_target"] == "off"
+
+
 def test_unchanged_target_does_not_create_route_noise(conf):
     args = _args(notify_text="slack:C11111111")
     assert settings_cli.apply_settings(args) == 0
