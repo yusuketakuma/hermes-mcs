@@ -238,5 +238,5 @@ def self_reaction_counts(db, since, until, keep=None) -> tuple:
             continue
         posts += 1
         for reaction_type in types:
-            counts[reaction_type] = counts.get(reaction_type, 0) + 1
+            counts.setdefault(reaction_type, set()).add(row["message_id"])
     return posts, counts

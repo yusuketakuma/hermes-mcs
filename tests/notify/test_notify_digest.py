@@ -443,6 +443,25 @@ def test_self_reaction_count_merges_unknown_types_with_the_same_label():
     assert counts == {"❔未知": 2}
 
 
+def test_self_reaction_count_deduplicates_unknown_types_on_one_post():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(
+        "CREATE TABLE patients(project_id, is_archived);"
+        "CREATE TABLE messages(message_id, project_id, body_state);"
+        "CREATE TABLE message_metadata(message_id, source, content, checked_at, last_error);"
+        "INSERT INTO patients VALUES(1,0);"
+        "INSERT INTO messages VALUES(10,1,'full');")
+    content = json.dumps({"reactions": {"value": [
+        {"type": "synthetic-a", "count": 1, "self_reacted": True},
+        {"type": "synthetic-b", "count": 1, "self_reacted": True}], "observed_at": 150}})
+    db.execute("INSERT INTO message_metadata VALUES(?,?,?,?,?)",
+               (10, "capture", content, 150, None))
+    posts, counts = notify_digest._self_reaction_count(db, 100, 200)
+    assert posts == 1
+    assert counts == {"❔未知": 1}
+
+
 # Digest keeps posts whose time is unknown (NULL posted_at_ts), matching
 # the notification age filter. Synthetic temp ledger only.
 def test_null_posted_at_counted_with_max_age(led):
