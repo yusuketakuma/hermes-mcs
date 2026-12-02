@@ -147,7 +147,7 @@
 .detail .text-button { padding: 2px 4px; }
 
 /* ---------- Section panels (記録のまとめ ほか、訪問時の情報の MCS 欄でも使う) ---------- */
-body[data-mode="mcs"] .panel-view { max-width: 920px; }
+body[data-view="mcs"] .panel-view { max-width: 920px; }
 .panel h2 { margin: 0 0 6px; font-size: var(--fs-lg); }
 .panel h3 { margin: 14px 0 4px; padding-bottom: 2px; font-size: var(--fs-sm); color: var(--ink-2); border-bottom: 1px solid var(--line-strong); }
 .panel-head { margin: 2px 0; font-size: var(--fs-xs); color: var(--muted); }
@@ -183,14 +183,14 @@ body[data-mode="mcs"] .panel-view { max-width: 920px; }
 @media (max-width: 699px) {
   /* The name stays on the 48px bar; the state and count chips get a full-width row under it instead of
      being cut off, and the ID/place/disease line wraps below them. */
-  body[data-mode="mcs"] .page-title, body[data-mode="mcs"] .page-sub { display: contents; }
-  body[data-mode="mcs"] .page-title h1 { flex: 1; min-width: 0; line-height: var(--head-h); }
-  body[data-mode="mcs"] .page-meta { display: block; order: 5; flex-basis: 100%; margin: -4px 0 4px; white-space: normal; }
-  body[data-mode="mcs"] .page-meta:empty { display: none; }
+  body[data-view="mcs"] .page-title, body[data-view="mcs"] .page-sub { display: contents; }
+  body[data-view="mcs"] .page-title h1 { flex: 1; min-width: 0; line-height: var(--head-h); }
+  body[data-view="mcs"] .page-meta { display: block; order: 5; flex-basis: 100%; margin: -4px 0 4px; white-space: normal; }
+  body[data-view="mcs"] .page-meta:empty { display: none; }
   /* A zero-height break ends the bar's first line; chips and the snapshot time (how old the data is) follow. */
-  body[data-mode="mcs"] .page-head::after { content: ""; order: 3; flex-basis: 100%; }
-  body[data-mode="mcs"] #patient-chips { order: 4; flex-wrap: wrap; margin: -4px 0 6px; }
-  body[data-mode="mcs"] .snapshot-time { display: block; order: 6; max-width: none; margin: -4px 0 6px; white-space: normal; text-align: left; line-height: 1.7; }
+  body[data-view="mcs"] .page-head::after { content: ""; order: 3; flex-basis: 100%; }
+  body[data-view="mcs"] #patient-chips { order: 4; flex-wrap: wrap; margin: -4px 0 6px; }
+  body[data-view="mcs"] .snapshot-time { display: block; order: 6; max-width: none; margin: -4px 0 6px; white-space: normal; text-align: left; line-height: 1.7; }
 
   .patient-context { grid-template-columns: minmax(0, 1fr); padding: 4px 12px 6px; }
   .context-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }

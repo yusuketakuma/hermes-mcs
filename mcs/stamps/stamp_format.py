@@ -5,6 +5,7 @@ import unicodedata
 from datetime import datetime
 
 from mcs_queries import JST
+from local_chat_vocabulary import ACQUISITION_STATES
 from message_observations import observation_timestamp
 from stamp_contract import STAMP_EMOJI
 
@@ -50,7 +51,7 @@ def actor_line(summary) -> str:
     observed_at = observation_timestamp(summary.get("complete_at"))
     state = summary.get("state") or ""
     if observed_at is None:
-        return "押した人: 未取得" + ("（取得失敗）" if state == "failed" else "")
+        return "押した人: " + ACQUISITION_STATES["not_fetched"] + ("（" + ACQUISITION_STATES["fetch_failed"] + "）" if state == "failed" else "")
     groups: dict = {}
     for a in summary["actors"]:
         label = _actor_text(a["name"], 40) or "氏名不明"
@@ -71,7 +72,7 @@ def actor_line(summary) -> str:
         elif names:
             parts.append(f"{e} {len(names)}名")
     status = "" if state == "complete" else "（" + {
-        "stale": "古い情報", "failed": "再取得失敗"}.get(state, "取得状態不明") + "）"
+        "stale": "古い情報", "failed": "再" + ACQUISITION_STATES["fetch_failed"]}.get(state, "取得状態不明") + "）"
     when = datetime.fromtimestamp(observed_at, JST)
     return (f"押した人{status}: " + (" / ".join(parts) or "なし")
             + f" · 観測 {when:%m-%d %H:%M}")
@@ -80,9 +81,9 @@ def actor_line(summary) -> str:
 def thread_stamp_line(metadata, summary=None, *, observed_time=True) -> str:
     """スレッド投稿の1行: 絵文字ごとの件数と（取得済みなら）押した人、観測日時。"""
     counts = stamp_counts(metadata)
-    failed = "・再取得失敗" if metadata["last_error"] else ""
+    failed = "・再" + ACQUISITION_STATES["fetch_failed"] if metadata["last_error"] else ""
     if counts is None:
-        return "スタンプ 未取得" + failed
+        return "スタンプ " + ACQUISITION_STATES["not_fetched"] + failed
     summary = summary or {}
     names: dict = {}
     if observation_timestamp(summary.get("complete_at")) is not None:
@@ -105,9 +106,9 @@ def thread_stamp_line(metadata, summary=None, *, observed_time=True) -> str:
     text = "スタンプ " + ((" / " if shown else " ").join(parts) or "なし")
     state = summary.get("state")
     if counts and (state == "failed" or (state == "stale" and observed_time)):
-        text += " · 押した人 " + ("取得失敗" if state == "failed" else "古い情報")
+        text += " · 押した人 " + (ACQUISITION_STATES["fetch_failed"] if state == "failed" else "古い情報")
     elif counts and state == "not_fetched":
-        text += " · 押した人 未取得"
+        text += " · 押した人 " + ACQUISITION_STATES["not_fetched"]
     if observed_time:
         when = datetime.fromtimestamp(metadata["reactions_observed_at"], JST)
         text += f" · {when:%m-%d %H:%M}時点"

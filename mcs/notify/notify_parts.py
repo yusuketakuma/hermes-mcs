@@ -10,6 +10,7 @@ from functools import partial
 
 from mcs_util import canonical, positive
 from mcs_util import text_sha256, valid_hash
+from local_chat_vocabulary import ACQUISITION_STATES
 from notify_render import SECTION_RULE, card_body_text, presenter
 from notify_preview import notification_preview, preview_header, preview_privacy
 from notify_card_identity import own_post
@@ -339,10 +340,10 @@ def _attachment_captions(db, card, attachments, cfg=None) -> dict:
             # the caption rides the push preview; minimal names neither the
             # patient, the sender nor the file, but still says a fetch failed
             out[a["attachment_id"]] = "📎 MCS: 添付ファイル" + (
-                " — 取得失敗" if a.get("unavailable") else "")
+                " — " + ACQUISITION_STATES["fetch_failed"] if a.get("unavailable") else "")
             continue
         if a.get("unavailable"):
-            tail = "取得失敗"
+            tail = ACQUISITION_STATES["fetch_failed"]
         elif r is not None and presenter(card["transport"]).CAPTION == "header":
             tail = preview_header(db, r["project_id"], r, privacy)
         elif r is not None:

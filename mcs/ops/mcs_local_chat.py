@@ -30,6 +30,7 @@ import local_chat_homecare as hc
 import local_chat_requests
 import local_chat_stamps
 import local_chat_view
+import local_chat_vocabulary
 import homecare_catalog
 import homecare_route
 import homecare_store
@@ -413,6 +414,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             # pre-authentication the answer carries neither the CSRF token nor any record
             return {"authenticated": False, "resident": True}
         return {"csrf": self.server.csrf, "homecare": self.server.homecare is not None,
+                "vocabulary": local_chat_vocabulary.payload(),
                 "stamps": local_chat_stamps.available(self),
                 "routes": self.server.route_settings is not None,
                 "resident": bool(self.server.tailnet_host), "login": self.login,
