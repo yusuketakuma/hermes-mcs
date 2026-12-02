@@ -280,3 +280,28 @@ def test_cli_retirable_lists_content_free_hash_for_old_unstarted_jobs(world, cap
     report = json.loads(text)
     assert report['jobs'] == [{'job_id': job, 'expected_payload_hash': payload_hash(payload), 'age_days': report['jobs'][0]['age_days']}]
     assert report['jobs'][0]['age_days'] > 30
+
+
+def test_semantic_retire_rejects_reseeded_or_partially_started_job(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    req = retire_request(world)
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at+1 WHERE job_id=?', (job,))
+    ledger.db.commit()
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at WHERE job_id=?', (job,))
+    ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES('semantic_summary',1,42,'{}','{}',1)")
+    ledger.db.commit()
+    req = retire_request(world)
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_progress_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_semantic_retired_job_is_not_automatically_revived(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    req = retire_request(world)
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['outcome'] == 'applied'
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=1 WHERE job_id=?', (job,))
+    ledger.db.commit()
+    import semantic_drain
+    assert semantic_drain.revive_failed(ledger, now=time.time(), cfg=cfg)['revived'] == 0
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'failed'

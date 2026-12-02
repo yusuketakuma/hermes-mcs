@@ -1233,7 +1233,7 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
               "json_type(payload,'$.auto_retry')='integer' "
               "THEN json_extract(payload,'$.auto_retry') ELSE 0 END)")
     where = ("WHERE kind=? AND state='failed' AND updated_at<=? "
-             "AND reason_code IS NOT 'semantic_payload_invalid' AND ")
+             "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' AND ")
     rows = ledger.db.execute(
         "SELECT job_id,attempts,payload,updated_at FROM fetch_jobs " + where
         + capped + "<? ORDER BY updated_at LIMIT ?",

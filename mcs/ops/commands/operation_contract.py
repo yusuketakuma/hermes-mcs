@@ -69,7 +69,7 @@ def retry_job_row(db, project_id, job_id):
     indexed = '' if rowid_pk else f' INDEXED BY "{index}"'
     rows = db.execute(
         f'SELECT "{alias}" AS retry_rowid,\'{alias}\' AS retry_rowid_alias,'
-        'job_id,kind,project_id,state,attempts,created_at,'
+        'job_id,kind,project_id,state,attempts,created_at,updated_at,'
         f"typeof(payload) AS payload_type FROM main.fetch_jobs{indexed} "
         "WHERE project_id=? AND job_id=? COLLATE BINARY AND kind='semantic' LIMIT 2",
         (project_id, job_id)).fetchall()

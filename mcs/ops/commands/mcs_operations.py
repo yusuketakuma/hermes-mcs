@@ -210,9 +210,23 @@ def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, di
         return "retire_not_pending", {"job_id": row["job_id"]}
     if row["attempts"] != 0:
         return "retire_attempted", {"job_id": row["job_id"]}
-    if (type(row["created_at"]) not in (int, float)
-            or now - row["created_at"] < req["min_age_days"] * 86400):
+    if (type(row["created_at"]) not in (int, float) or type(row["updated_at"]) not in (int, float)
+            or row["updated_at"] != row["created_at"]
+            or now - row["updated_at"] < req["min_age_days"] * 86400):
         return "retire_age_unverified", {"job_id": row["job_id"]}
+    targets = payload.get("targets")
+    if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
+        return "invalid_payload", {"job_id": row["job_id"]}
+    semantic_kinds = ("semantic_assess", "semantic_facts", "semantic_facts_v2", "semantic_facts_audit",
+                      "semantic_facts_repair", "canonical_projection", "semantic_source_manifest",
+                      "semantic_summary", "semantic_audit", "semantic_candidate", "semantic_repair",
+                      "semantic_summary_format_repair")
+    marks = ",".join("?" for _ in semantic_kinds)
+    for message_id in targets:
+        if db.execute(
+                f"SELECT 1 FROM main.artifacts WHERE project_id=? AND message_id=? AND kind IN ({marks}) LIMIT 1",
+                (req["project_id"], message_id, *semantic_kinds)).fetchone() is not None:
+            return "retire_progress_unverified", {"job_id": row["job_id"]}
     rowid_alias = row['retry_rowid_alias']
     changes_before = db.total_changes
     cur = db.execute(

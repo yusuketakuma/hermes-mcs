@@ -84,8 +84,8 @@ def main(argv=None):
                     raise ValueError("retirable_bounds_invalid")
                 cutoff = time.time() - args.min_age_days * 86400
                 rows = db.execute(
-                    "SELECT job_id,payload,created_at FROM main.fetch_jobs WHERE kind='semantic' "
-                    "AND state='pending' AND attempts=0 AND created_at<=? ORDER BY created_at,job_id LIMIT ?",
+                    "SELECT job_id,project_id,payload,created_at FROM main.fetch_jobs WHERE kind='semantic' "
+                    "AND state='pending' AND attempts=0 AND created_at=updated_at AND created_at<=? ORDER BY created_at,job_id LIMIT ?",
                     (cutoff, args.limit + 1)).fetchall()
                 jobs = []
                 for row in rows[:args.limit]:
@@ -95,6 +95,17 @@ def main(argv=None):
                             raise ValueError
                         digest = mcs_util.payload_hash(payload)
                     except (TypeError, ValueError, RecursionError, OverflowError):
+                        continue
+                    targets = payload.get("targets")
+                    if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
+                        continue
+                    kinds = ("semantic_assess", "semantic_facts", "semantic_facts_v2", "semantic_facts_audit",
+                             "semantic_facts_repair", "canonical_projection", "semantic_source_manifest",
+                             "semantic_summary", "semantic_audit", "semantic_candidate", "semantic_repair",
+                             "semantic_summary_format_repair")
+                    marks = ",".join("?" for _ in kinds)
+                    if any(db.execute(f"SELECT 1 FROM main.artifacts WHERE project_id=? AND message_id=? AND kind IN ({marks}) LIMIT 1",
+                                      (row["project_id"], mid, *kinds)).fetchone() is not None for mid in targets):
                         continue
                     jobs.append({"job_id": row["job_id"], "expected_payload_hash": digest,
                                  "age_days": int((time.time() - row["created_at"]) // 86400)})
