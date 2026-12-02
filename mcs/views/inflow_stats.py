@@ -174,7 +174,7 @@ def _delivery_destinations(db, scope, start, end):
     try:
         rows = db.execute(
             """SELECT r.delivery_id,r.op,r.transport,r.team_id,r.channel_id,r.state,
-                      r.created_at render_created_at,a.state attempt_state,a.finished_at
+                      a.state attempt_state,a.finished_at
                FROM notification_renders r
                LEFT JOIN notification_cards c ON c.card_id=r.card_id
                LEFT JOIN notification_delivery_attempts a ON a.delivery_id=r.delivery_id""" + where,
@@ -182,7 +182,7 @@ def _delivery_destinations(db, scope, start, end):
     except sqlite3.Error:
         return {"status": "unavailable", "reason": "notification_tables_missing"}
     rows = [dict(zip(("delivery_id", "op", "transport", "team_id", "channel_id", "state",
-                      "render_created_at", "attempt_state", "finished_at"), r)) for r in rows]
+                      "attempt_state", "finished_at"), r)) for r in rows]
     grouped = {}
     seen_success = set()
     for row in rows:
@@ -195,8 +195,8 @@ def _delivery_destinations(db, scope, start, end):
             if success_key not in seen_success:
                 seen_success.add(success_key)
                 item[row["op"]][datetime.fromtimestamp(row["finished_at"], JST).date().isoformat()] += 1
-        elif row["attempt_state"] in ("not_sent", "unknown") and row["render_created_at"] is not None \
-                and start <= row["render_created_at"] < end:
+        elif row["attempt_state"] in ("not_sent", "unknown") and row["finished_at"] is not None \
+                and start <= row["finished_at"] < end:
             item[row["attempt_state"]] += 1
     out = []
     for key, item in sorted(grouped.items(), key=lambda pair: tuple(str(x or "") for x in pair[0])):
@@ -209,7 +209,7 @@ def _delivery_destinations(db, scope, start, end):
                     "not_sent": item["not_sent"], "unknown": item["unknown"]})
     return {"status": "ok", "destinations": out,
             "notes": ["successful deliveries counted once per render, by finished_at in JST",
-                      "not_sent and unknown renders are separate, never zero successes"]}
+                      "not_sent and unknown renders are counted by the attempt finished_at that recorded the outcome"]}
 
 
 def _st_inflow_impl(db, scope):
@@ -267,6 +267,7 @@ def _st_inflow_impl(db, scope):
     except sqlite3.Error:
         complete_rooms = {r["project_id"] for r in countable}
     metadata_unknown = set()
+    metadata_confirmed = set()
     try:
         for row in countable:
             meta = db.execute("SELECT content,last_error FROM message_metadata WHERE message_id=? AND source='capture'", (row["message_id"],)).fetchone()
@@ -280,10 +281,7 @@ def _st_inflow_impl(db, scope):
                         status = "observed"
                         if any(isinstance(reaction, dict) and reaction.get("self_reacted")
                                for reaction in field["value"]):
-                            lag = field["observed_at"] - row["posted_at_ts"]
-                            if lag >= 0 and (row["message_id"] not in confirmation_times
-                                             or lag < confirmation_times[row["message_id"]]):
-                                confirmation_times[row["message_id"]] = lag
+                            metadata_confirmed.add(row["message_id"])
                 except (TypeError, json.JSONDecodeError):
                     status = "invalid"
             if status != "observed" and row["message_id"] not in confirmation_times:
@@ -292,8 +290,10 @@ def _st_inflow_impl(db, scope):
         metadata_unknown = {r["message_id"] for r in countable if r["message_id"] not in confirmation_times}
     confirmable = [r for r in countable if r["project_id"] in complete_rooms and r["message_id"] not in metadata_unknown]
     uncounted_confirmation = len(countable) - len(confirmable)
-    confirmed_ids = {row["message_id"] for row in confirmable if row["message_id"] in confirmation_times}
-    all_times = [confirmation_times[mid] for mid in confirmed_ids]
+    confirmable_ids = {row["message_id"] for row in confirmable}
+    confirmed_ids = ({mid for mid in confirmable_ids if mid in confirmation_times}
+                     | (metadata_confirmed & confirmable_ids))
+    all_times = [confirmation_times[mid] for mid in confirmable_ids if mid in confirmation_times]
     confirmed_countable = len(confirmed_ids)
     none_count = len(confirmable) - confirmed_countable
     over_24 = sum(1 for row in confirmable
@@ -337,7 +337,8 @@ def _st_inflow_impl(db, scope):
         "notes": [
             "counts are volume/flow measurements, never proof of no care",
             "body-unavailable posts and incompletely fetched rooms are separate from zero",
-            "confirmation is bounded at the period end; missing or failed reaction acquisition is uncounted, never unconfirmed"]}
+            "confirmation is bounded at the period end; missing or failed reaction acquisition is uncounted, never unconfirmed",
+            "reaction aggregate self_reacted proves confirmation but not its first time; aggregate-only confirmations are excluded from timing percentiles"]}
     return stats_contract.stat_result("ok", scope, result)
 
 

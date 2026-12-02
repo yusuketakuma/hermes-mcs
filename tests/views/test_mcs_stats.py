@@ -579,7 +579,7 @@ def test_inflow_stat_counts_volume_confirmation_and_delivery_without_names(db):
     db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,transport,team_id,channel_id,state,created_at,updated_at) "
                "VALUES ('d2',1,'update',2,1,'slack','T1','C2','unknown',?,?)", (base + 10000, base + 11000))
     db.execute("INSERT INTO notification_delivery_attempts(attempt_id,delivery_id,begin_command_id,state,created_at,finished_at) "
-               "VALUES ('a2','d2','b2','unknown',?,NULL)", (base + 10000,))
+               "VALUES ('a2','d2','b2','unknown',?,?)", (base + 10000, base + 11000))
 
     st = run(db, stat="inflow")["inflow"]
     assert st["status"] == "ok", st
@@ -618,8 +618,8 @@ def test_inflow_delivery_respects_project_scope_and_period(db):
     rows = [
         ("d1", 1, "delivered", "delivered", base, base + 100),
         ("d2", 2, "delivered", "delivered", base, base + 100),
-        ("d3", 3, "unknown", "unknown", old, None),
-        ("d4", 4, "unknown", "unknown", base, None)]
+        ("d3", 3, "unknown", "unknown", old, base + 100),
+        ("d4", 4, "unknown", "unknown", base, old)]
     for delivery, card, state, attempt_state, created, finished in rows:
         db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,transport,team_id,channel_id,state,created_at,updated_at) "
                    "VALUES (?,?,'create',1,1,'slack','T1',?,?,?,?)", (delivery, card, "C" + str(card), state, created, created))
@@ -641,6 +641,7 @@ def test_inflow_self_reaction_aggregate_counts_confirmation_without_actor_walk(d
     st = run(db, stat="inflow")["inflow"]
     assert st["confirmation"]["posts_with_any_confirmation"] == 1
     assert st["confirmation"]["posts_without_confirmation"] == 0
+    assert st["confirmation"]["first_confirmation_seconds"]["observed"] == 0
 
 
 def test_inflow_empty_denominators_are_null_and_unknown_is_not_zero(db):
