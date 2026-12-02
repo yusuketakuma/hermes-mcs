@@ -589,6 +589,12 @@ def _seed_history(db, now):
                            "reserved": True}) if kind == "semantic_usage" else None
         db.db.execute("INSERT INTO artifacts(kind,content,meta,created_at) "
                       "VALUES(?,'{}',?,?)", (kind, meta, now - age))
+    for project_id, meta, age in (
+            (1, '{}', 50 * DAY), (1, '{}', 40 * DAY),
+            (1, json.dumps({"inference_engine_version": "1.0"}), 40 * DAY),
+            (2, '{}', 40 * DAY), (3, '{}', DAY)):
+        db.db.execute("INSERT INTO artifacts(kind,project_id,content,meta,created_at) "
+                      "VALUES('patient_rollup',?,'{}',?,?)", (project_id, meta, now - age))
     db.db.commit()
 
 
@@ -612,7 +618,8 @@ def test_prune_history_keeps_references_and_audit_rows(tmp_path):
         out = history_retention.prune_history(con, now)
     assert out == {"runs": 2, "read_marks": 1, "alerts": 1,
                    "unsent_renders": 0, "view_manifests": 0,
-                   "drain_runs": 1, "usage_receipts": 1, "cloud_usage_receipts": 1}
+                   "drain_runs": 1, "usage_receipts": 1, "cloud_usage_receipts": 1,
+                   "patient_rollups": 1}
     assert sorted(r[0] for r in db.db.execute("SELECT status FROM runs")) \
         == ["failed", "ok"]           # newest per status survives
     left = {(r[0], r[1]) for r in db.db.execute(
@@ -622,6 +629,12 @@ def test_prune_history_keeps_references_and_audit_rows(tmp_path):
     assert ("new_messages", "accepted") in left    # dedupe evidence
     assert ("semantic_notice", "accepted") in left
     assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='semantic_bundle'"
+                         ).fetchone()[0] == 1
+    assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='patient_rollup'"
+                         ).fetchone()[0] == 4
+    assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='patient_rollup' AND project_id=1"
+                         ).fetchone()[0] == 2
+    assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='patient_rollup' AND project_id=2"
                          ).fetchone()[0] == 1
     assert [r[0] for r in db.db.execute(
         "SELECT created_at FROM artifacts WHERE kind='cloud_usage_result'"

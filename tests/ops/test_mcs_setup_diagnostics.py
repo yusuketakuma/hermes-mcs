@@ -769,3 +769,18 @@ def test_check_reports_a_root_writable_by_others(monkeypatch, tmp_path):
     (root / "data").chmod(0o770)
     errors = mcs_setup._root_permission_errors()
     assert len(errors) == 1 and f"`chmod go-w {(root / 'data').resolve()}`" in errors[0]
+
+
+def test_queue_warning_names_oversized_ledger(tmp_path, monkeypatch):
+    import sqlite3
+    import setup_check_warnings
+
+    data = tmp_path / "data"
+    data.mkdir()
+    path = data / "ledger.db"
+    sqlite3.connect(path).close()
+    real_getsize = setup_check_warnings.os.path.getsize
+    monkeypatch.setattr(setup_check_warnings.os.path, "getsize",
+                        lambda value: 1024 ** 3 if value == str(path) else real_getsize(value))
+    warnings = setup_check_warnings._queue_warnings({}, home=str(tmp_path))
+    assert any("保存台帳が1GBを超えています" in warning for warning in warnings)

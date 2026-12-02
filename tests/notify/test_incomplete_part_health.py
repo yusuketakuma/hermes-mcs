@@ -722,3 +722,17 @@ def test_discord_group_coverage_requires_all_bound_member_proofs(stored, differe
     remaining = {(r['delivery_id'], r['part_id']) for r in notify_delivery_health._incomplete_part_rows(stored)}
     assert (old, group) in remaining
     assert stored.total_changes == before
+
+
+def test_tracked_rows_reuse_one_body_coverage_proof_state(stored, monkeypatch):
+    seen = []
+
+    def spy(db, cfg, proof_state=None):
+        seen.append(proof_state)
+        return iter(())
+
+    monkeypatch.setattr(notify_delivery_health, "_incomplete_part_rows", spy)
+    import notify_tracking_ack
+    monkeypatch.setattr(notify_tracking_ack, "receipt_targets", lambda db: {})
+    assert list(notify_delivery_health._tracked_incomplete_part_rows(stored, SLACK)) == []
+    assert len(seen) == 1 and seen[0] is not None

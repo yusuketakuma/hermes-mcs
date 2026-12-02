@@ -119,8 +119,10 @@ def local_checkpoints(ledger, source, cfg, *, write):
                     model=identity['model'],
                     meta={'source_key': source['source_key'], 'binding': payload_hash(identity)})
             return True
-        if not write(save):
-            return False
+        if records.get(key) != raw:
+            if not write(save):
+                return False
+            records[key] = copy.deepcopy(raw)
         if smaller is not None:
             splits[key] = smaller
             chunks.pop(key, None)

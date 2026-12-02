@@ -991,6 +991,37 @@ def test_unavailable_after_file_delivery_seals_file_prior_kind(led, tmp_path, mo
     assert current["prior_remote_id"] == remote and current["prior_kind"] == "file"
 
 
+def test_unavailable_file_reuse_receipt_does_not_poison_later_file_prior(led, tmp_path, monkeypatch):
+    from slack_testkit import legacy_attachment_parts
+    legacy_attachment_parts(monkeypatch)
+    world, prior, _spec, part, attachment_id = _uploaded(led, tmp_path, monkeypatch)
+    remote = _part_remote(led, prior["delivery_id"], part["part_id"])
+    with led.db:
+        led.db.execute("UPDATE attachments SET name='synthetic-original.bin' WHERE attachment_id=?",
+                       (attachment_id,))
+    _fail_attachment(led, attachment_id)
+    emitted = []
+    with led.db:
+        notify_cards.issue_render(led.db, 1, SLACK, NOW + 1, emitted, force=True)
+    reuse = _attachment_entry(led, emitted, part["part_id"])
+    assert reuse["prior_remote_id"] == remote and reuse["prior_kind"] == "file"
+    notify_spool.publish_specs(led.db, notify_spool.notify_dirs(str(world.root)), emitted, NOW + 1)
+    asyncio.run(_granted_card(world.worker, led, world.root))
+    row = led.db.execute("SELECT state,remote_id,payload_sha256,bytes FROM notification_render_parts "
+                         "WHERE delivery_id=? AND part_id=?",
+                         (emitted[0]["delivery_id"], part["part_id"])).fetchone()
+    assert row["state"] == "delivered" and row["remote_id"] == remote
+    assert row["payload_sha256"] is None and row["bytes"] is None
+    emitted = []
+    with led.db:
+        led.db.execute("UPDATE attachments SET name='synthetic-third.bin' WHERE attachment_id=?",
+                       (attachment_id,))
+        notify_cards.issue_render(led.db, 1, SLACK, NOW + 2, emitted, force=True)
+    assert len(emitted) == 1
+    current = _attachment_entry(led, emitted, part["part_id"])
+    assert current["prior_remote_id"] == remote and current["prior_kind"] == "file"
+
+
 def test_unavailable_text_prior_still_inherits_message_ts(led, tmp_path, monkeypatch):
     from slack_testkit import legacy_attachment_parts
     legacy_attachment_parts(monkeypatch)

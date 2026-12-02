@@ -21,7 +21,7 @@ from mcs_util import HOME, load_config  # noqa: E402
 def main(argv: list[str] | None = None) -> int:
     """Route arguments without shells, retaining downstream contracts."""
     ap = _JapaneseParser(description=__doc__)
-    ap.add_argument("command", choices=("install", "update", "setup", "doctor", "drug", "recover", "connect", "connection", "disconnect", "rotate-key", "inventory", "support", "diagnostics", "telemetry", "jobs"), help="install: 導入 / update: 更新 / setup: 初期設定 / doctor: 診断 / drug: 医薬品マスター確認 / recover: 中断した更新の復旧 / connect: 状態監視登録 / connection: 接続状態 / disconnect: 送信停止 / rotate-key: 鍵交換 / inventory: 公開構成の許可と停止 / support: 遠隔支援の同意と停止 / diagnostics: 固定診断コードの送信許可と停止 / telemetry: 固定テレメトリ項目の許可と停止 / jobs: 失敗ジョブの調査と再試行")
+    ap.add_argument("command", choices=("install", "update", "setup", "doctor", "drug", "recover", "connect", "connection", "disconnect", "rotate-key", "inventory", "support", "diagnostics", "telemetry", "jobs", "cloud-llm"), help="install: 導入 / update: 更新 / setup: 初期設定 / doctor: 診断 / drug: 医薬品マスター確認 / recover: 中断した更新の復旧 / connect: 状態監視登録 / connection: 接続状態 / disconnect: 送信停止 / rotate-key: 鍵交換 / inventory: 公開構成の許可と停止 / support: 遠隔支援の同意と停止 / diagnostics: 固定診断コードの送信許可と停止 / telemetry: 固定テレメトリ項目の許可と停止 / jobs: 失敗ジョブの調査と再試行 / cloud-llm: 外部AIの予算と未精算の確認")
     forwarded = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(forwarded[:1])
     rest = forwarded[1:]
@@ -85,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
         case "jobs":
             import job_cli
             return job_cli.main(rest)
+        case "cloud-llm":
+            import mcs_setup
+            return mcs_setup.main(["cloud-llm", *rest])
         case "diagnostics":
             import sdc_diagnostic_cli
             return sdc_diagnostic_cli.main(rest)
@@ -117,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             update = _JapaneseParser(prog="mcs update", description="更新内容の確認・更新の実行・元の版への復帰を行います。")
             update.add_argument("phase", nargs="?", default="guide", choices=("guide", "plan", "apply", "rollback"), help="guide: 対話形式の更新案内 / plan: 変更せず更新内容を確認（JSON出力） / apply: 更新を実行 / rollback: 元の版に戻す")
             update.add_argument("--to", help="更新する版（例: v1.0.23。省略時: 最新の正式版）")
-            update.add_argument("--no-fetch", action="store_true", help="通信せず、取得済みの版情報を使う（planでは常に有効）")
+            update.add_argument("--no-fetch", action="store_true", help="版情報の事前取得を省く（Hermesではplan/guide/applyの版照合に通信。単独実行は導入済みupdaterに従う）")
             update.add_argument("--reinstall", action="store_true", help="更新時に必要なソフトと設定も再導入する")
             update.add_argument("--install-arg", action="append", default=[], help="再導入に渡すオプション（例: --install-arg=--no-llm。複数指定可）",
                                 choices=("--no-llm", "--no-brew", "--no-plugin",

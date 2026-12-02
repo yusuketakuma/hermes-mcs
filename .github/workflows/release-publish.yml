@@ -66,11 +66,16 @@ jobs:
             exit 1
           fi
           download_artifact() {
-            local name="$1" file="$2"
-            if ! gh run download "$UPSTREAM_RUN_ID" -n "$name" -D "${file%/*}" --repo "$REPO"; then
-              echo "::error::タグCIの $name を取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
-              exit 1
-            fi
+            local name="$1" file="$2" attempt=1
+            while ! gh run download "$UPSTREAM_RUN_ID" -n "$name" -D "${file%/*}" --repo "$REPO"; do
+              if [ "$attempt" -ge 6 ]; then
+                echo "::error::タグCIの $name を6回試行しても取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
+                exit 1
+              fi
+              echo "タグCIの $name をまだ取得できません。10秒待って再確認します（${attempt}/6）。"
+              sleep 10
+              attempt=$((attempt + 1))
+            done
             if [ ! -s "$file" ]; then
               echo "::error::$name に必要な $file がないか、空です。"
               exit 1

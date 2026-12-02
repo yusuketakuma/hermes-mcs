@@ -110,6 +110,7 @@ _RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_LON
                   'semantic_drain': frozenset({'_BACKLOG_TURN'}),
                   'writer_lock': frozenset({'_MCS_ROOT', 'RUN_LOCK'}),
                   'cloud_policy': frozenset({'_CURRENT_PRICE'}),
+                  'cloud_inference': frozenset({'_EVENT_LOG_LOCK', '_EVENT_LOG_STATE'}),
                   'cloud_usage_accounting': frozenset({'_CURRENT_PRICE'}),
                   'mcs_config': frozenset({'REPO', 'CONFIG_RULES'}),
                   'rollup': frozenset({'HOME', 'DB'}),

@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 
 import anthropic_client
@@ -46,6 +47,26 @@ _HISTORY_OBSERVATIONS = {
                                 'settled_failure_only', 'unknown'}),
 }
 
+# Repeated backlog scans can hit the same fail-closed history state thousands of
+# times a day. Keep the first observation exact, then aggregate duplicates per
+# worker process instead of hiding the stop or changing retry semantics.
+_EVENT_COALESCE_S = 300.0
+_EVENT_LOG_STATE = {}
+_EVENT_LOG_LOCK = threading.Lock()
+
+
+def _coalesced_event(event, key, values):
+    now = time.monotonic()
+    with _EVENT_LOG_LOCK:
+        count, last = _EVENT_LOG_STATE.get((event, key), (0, None))
+        if last is not None and now - last < _EVENT_COALESCE_S:
+            _EVENT_LOG_STATE[(event, key)] = (count + 1, last)
+            return None
+        _EVENT_LOG_STATE[(event, key)] = (0, now)
+    if count:
+        values = {**values, "suppressed_count": count, "coalesced_seconds": int(_EVENT_COALESCE_S)}
+    return values
+
 
 def _history_read_error(phase, error, *, observation=None):
     try:
@@ -79,6 +100,10 @@ def _history_read_error(phase, error, *, observation=None):
         if isinstance(error, sqlite3.Error):
             code = cloud_backlog._exception_observation(error).get("sqlite_errorcode")
             values["sqlite_primary_code"] = code & 0xff if type(code) is int else "unknown"
+        key = tuple(sorted((name, str(value)) for name, value in values.items()))
+        values = _coalesced_event("cloud_history_read_error", key, values)
+        if values is None:
+            return
         print(json.dumps({"event": "cloud_history_read_error", "pid": os.getpid(),
                           "ts": time.time(), **values}), file=sys.stderr, flush=True)
     except Exception:
@@ -91,8 +116,11 @@ def _send_blocked(reason):
         # 許可集合の正規値だけを書く（env由来の生の理由文字列をそのまま出さない）
         verdict = next((code for code in cloud_send_admission.PRE_SEND_VERDICTS
                         if type(reason) is str and code == reason), "unknown")
+        values = _coalesced_event("cloud_send_blocked", verdict, {"reason": verdict})
+        if values is None:
+            return
         print(json.dumps({"event": "cloud_send_blocked", "pid": os.getpid(), "ts": time.time(),
-                          "reason": verdict}),
+                          **values}),
               file=sys.stderr, flush=True)
     except Exception:
         pass
