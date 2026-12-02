@@ -1778,6 +1778,35 @@ def test_closed_route_phase_different_unit_keeps_prefix_current_hold(cloud):
     assert refused.value.unsent is True and refused.value.worker_wait is True
 
 
+def test_a_refused_local_path_this_process_may_send_is_no_worker_wait(cloud, monkeypatch):
+    """With the summary send route open here, a summary whose local path is
+    refused (the cloud was busy and its cloud prefix forbids local) can be
+    retried by this process once a slot frees: it must not wait for the
+    worker."""
+    led, cfg, job, calls = cloud
+    _mixed_targets(led, job, [3, 2])
+
+    import cloud_inference
+    import cloud_policy
+
+    def busy(*args, **kwargs):
+        raise cloud_inference.CloudBusy('synthetic')
+
+    monkeypatch.setattr(cloud_policy, 'semantic_summary_route_open', lambda cfg: True)
+    monkeypatch.setattr(cloud_inference.CloudInferenceUnit, '__call__', busy)
+    local = []
+    with transport.inference_targets('synthetic-gen'):
+        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120,
+                                         lambda: True, direct,
+                                         local_fallback=lambda p, timeout=None: local.append(p),
+                                         fallback_current=lambda mid: False) as chat:
+            transport.set_inference_target(3, 'summary')
+            with pytest.raises(transport.runtime.LLMNotSent, match='cloud_fallback_unavailable') as refused:
+                chat('synthetic member prompt')
+    assert not local and not calls
+    assert refused.value.unsent is True and refused.value.worker_wait is False
+
+
 def test_closed_route_duplicate_member_key_smuggled_row_still_holds(cloud):
     """A row hiding member fields behind a duplicate owner key stays a
     candidate via json_extract (first key) — the strict receipt parse must

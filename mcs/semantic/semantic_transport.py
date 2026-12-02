@@ -229,8 +229,9 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 
 # Stage of a member whose local path is refused. The name alone proves no
 # unsent call: the refusal carries ``unsent`` when this pass cannot have sent
-# the member's request, and ``worker_wait`` when only the backlog worker can
-# lift it (the member's own paid unit, or its persisted cloud chunks).
+# the member's request, and ``worker_wait`` when this process may not send
+# the phase and only the backlog worker can lift it (the member's own paid
+# unit, or its persisted cloud chunks).
 LOCAL_REFUSED_STAGE = "cloud_fallback_unavailable"
 
 # LLMNotSent stages bound to the member target being inferred — the member's
@@ -420,7 +421,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def local_refused(mid):
         error = runtime.LLMNotSent(LOCAL_REFUSED_STAGE)
         error.unsent = mid not in possibly_sent_targets
-        error.worker_wait = (error.unsent and local_fallback is not None
+        error.worker_wait = (error.unsent and local_fallback is not None and not send_capable()
                              and (target_owned(mid)
                                   or fallback_current is not None and not fallback_current(mid)))
         return error
