@@ -526,8 +526,8 @@ def prune_history(con, now: float | None = None) -> dict:
     fetch_jobs (dedupe and state markers: reply reconciliation, the
     semantic scheduler row, QC gating), every other outbox kind and every
     other artifact kind (fingerprint caches, evaluation id references), except
-    prior-generation patient_rollup rows that a current-generation rollup for
-    the same patient has superseded."""
+    prior-generation patient_rollup rows beyond the newest fallback kept
+    for each patient."""
     now = time.time() if now is None else now
     cutoff = now - RETENTION_S
     tables = _tables(con)
@@ -573,7 +573,8 @@ def prune_history(con, now: float | None = None) -> dict:
         out["patient_rollups"] = _delete_batched(
             con, "artifacts", "kind='patient_rollup' AND created_at < ? AND artifacts.project_id IS NOT NULL AND NOT "
             + current_meta_pred("meta")
-            + " AND EXISTS (SELECT 1 FROM artifacts cur WHERE cur.kind='patient_rollup' "
-            "AND cur.project_id=artifacts.project_id AND " + current_meta_pred("cur.meta") + ")",
+            + " AND artifacts.artifact_id < (SELECT MAX(prev.artifact_id) FROM artifacts prev "
+            "WHERE prev.kind='patient_rollup' AND prev.project_id=artifacts.project_id AND NOT "
+            + current_meta_pred("prev.meta") + ")",
             (now - ROLLUP_HISTORY_KEEP_S,))
     return out

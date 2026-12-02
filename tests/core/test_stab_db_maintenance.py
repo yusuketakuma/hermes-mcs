@@ -590,7 +590,8 @@ def _seed_history(db, now):
         db.db.execute("INSERT INTO artifacts(kind,content,meta,created_at) "
                       "VALUES(?,'{}',?,?)", (kind, meta, now - age))
     for project_id, meta, age in (
-            (1, '{}', 40 * DAY), (1, json.dumps({"inference_engine_version": "1.0"}), 40 * DAY),
+            (1, '{}', 50 * DAY), (1, '{}', 40 * DAY),
+            (1, json.dumps({"inference_engine_version": "1.0"}), 40 * DAY),
             (2, '{}', 40 * DAY), (3, '{}', DAY)):
         db.db.execute("INSERT INTO artifacts(kind,project_id,content,meta,created_at) "
                       "VALUES('patient_rollup',?,'{}',?,?)", (project_id, meta, now - age))
@@ -630,7 +631,9 @@ def test_prune_history_keeps_references_and_audit_rows(tmp_path):
     assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='semantic_bundle'"
                          ).fetchone()[0] == 1
     assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='patient_rollup'"
-                         ).fetchone()[0] == 3
+                         ).fetchone()[0] == 4
+    assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='patient_rollup' AND project_id=1"
+                         ).fetchone()[0] == 2
     assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='patient_rollup' AND project_id=2"
                          ).fetchone()[0] == 1
     assert [r[0] for r in db.db.execute(
