@@ -13,6 +13,7 @@ import pytest
 
 import ledger
 import local_chat_view
+import local_chat_vocabulary
 import mcs_local_chat as chat
 import mcs_view
 from patient_context import extract_context
@@ -320,6 +321,13 @@ def test_workspace_identifies_itself_and_explains_current_recommendation(capsys)
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js")
+
+
+def test_request_status_fallback_matches_the_python_vocabulary():
+    ops = (chat.ASSETS / "ops.js").read_text()
+    expected = "{" + ", ".join(f'{key}: "{label}"' for key, label in
+                              local_chat_vocabulary.REQUEST_STATUSES.items()) + "}"
+    assert f"const requestStatusFallback = {expected};" in ops
 
 
 def test_workspace_assets_avoid_forbidden_followup_terms():
