@@ -62,3 +62,4 @@ v1.3.3 のタグのコードで空の台帳を初期化し、schema-onlyのSQLit
 - 公開文書PRの最終SHAでGitHub CIが成功すること。
 - merge後のmainへタグを付け、タグのfull CIが成功すること。
 - タグ対象SHAとRelease本文・画像asset・公開状態を公開後に読み直して確認すること。
+- Release下書きへ `patient-context-flow-v134.png` を[画像配置手順](../VISUAL_PREPARATION.md)に従って添付し、形式・サイズ・SHA-256と取得bytesを原本へ照合してから公開すること。

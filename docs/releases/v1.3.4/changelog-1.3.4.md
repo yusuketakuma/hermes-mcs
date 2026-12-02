@@ -173,7 +173,7 @@
 
 ### 更新時の注意
 
-- 更新後に、Hermes の gateway と LINE WORKS アダプターを再起動してください（通知・アダプターのコードが変わります）。常駐ローカルチャットは `launchctl kickstart -k gui/$(id -u)/ai.mcs.local-chat` を実行し、画面を再読み込みしてください。`semantic.fact_source=canonical` を承認済みなら、更新後の候補で再評価し `mcs setup fact-source` で承認を取り直してください。保留中の抽出は一度だけローカルLLMで再処理されます。v1.3.3 へは巻き戻せません。
+- 更新後に、Hermes の gateway と LINE WORKS アダプターを再起動してください（通知・アダプターのコードが変わります）。常駐ローカルチャットは `launchctl kickstart -k gui/$(id -u)/ai.mcs.local-chat` を実行し、画面を再読み込みしてください。`semantic.fact_source=canonical` を承認済みなら、更新後の候補で再評価し、合格した評価レポートを使って `python3 mcs/ops/mcs_setup.py fact-source canonical --gate-evidence "$PRIVATE/report.json" --confirm-human --reason reviewed_sealed_holdout` で承認を取り直してください。保留中の抽出は一度だけローカルLLMで再処理されます。設定を分割保存している環境では v1.3.3 へは巻き戻せません。
 
 - 設定値の変更は不要です。signals.tiers を設定している環境では、更新後に Hermes の gateway と LINE WORKS アダプターを再起動してください（通知カードの表示処理が変わるため）。再起動までは旧表示のままです。設定済みの環境では、既存のアラートカードの見出しが次回の更新時に設定どおりへ変わることがあります。
 
@@ -330,7 +330,7 @@
 
 - 修復再問は修復専用の固定冒頭をcache対象にします。
 - 意味解析は事実抽出と要約の固定冒頭をcache対象にします。
-- cacheに乗らない初回や有効期限切れの送信は従来どおり通常入力として計上されます。
+- cacheに乗らない初回や有効期限切れの送信でも、Anthropicがcacheを作成した分はcache作成単価で計上されます。cacheが作成されない場合だけ通常入力として計上されます。
 - 根拠: mcs/extract/llm/extract_llm_prompts.py、mcs/extract/attachment_inference.py、mcs/semantic/semantic_llm.py、mcs/semantic/semantic_transport.py
 
 #### 患者コンテキストの支払い履歴衝突を患者ごとに待機

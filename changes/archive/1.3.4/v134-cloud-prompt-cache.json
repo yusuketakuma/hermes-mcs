@@ -6,7 +6,7 @@
   "details": [
     "修復再問は修復専用の固定冒頭をcache対象にします。",
     "意味解析は事実抽出と要約の固定冒頭をcache対象にします。",
-    "cacheに乗らない初回や有効期限切れの送信は従来どおり通常入力として計上されます。"
+    "cacheに乗らない初回や有効期限切れの送信でも、Anthropicがcacheを作成した分はcache作成単価で計上されます。cacheが作成されない場合だけ通常入力として計上されます。"
   ],
   "refs": [
     "mcs/extract/llm/extract_llm_prompts.py",

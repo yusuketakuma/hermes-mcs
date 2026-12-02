@@ -8,6 +8,7 @@
 
 | 版 | 記録 |
 |---|---|
+| 1.3.4（候補） | [受入記録](v1.3.4/ACCEPTANCE_1.3.4.md) · [変更一覧](v1.3.4/changelog-1.3.4.md) · [変更記録の対応表](v1.3.4/change-map.json) · [説明図](v1.3.4/patient-context-flow-v134.png) |
 | 1.3.3（候補） | [受入記録](v1.3.3/ACCEPTANCE_1.3.3.md) · [変更一覧](v1.3.3/changelog-1.3.3.md) · [変更記録の対応表](v1.3.3/change-map.json) · [説明図](v1.3.3/request-ops-flow-v133.png) |
 | 1.3.1（候補） | [受入記録](v1.3.1/ACCEPTANCE_1.3.1.md) · [変更の要点](v1.3.1/release-summary-1.3.1.md) · [変更記録の対応表](v1.3.1/change-map.json) · [説明図](v1.3.1/notification-observation.png) |
 | 1.3.0（候補） | [受入・残条件](v1.3.0/ACCEPTANCE_1.3.0.md) · [変更の要点](v1.3.0/README.md) · [変更記録の対応表](v1.3.0/change-map.json) · [説明図](v1.3.0/homecare-drug-search-v130.png) |
