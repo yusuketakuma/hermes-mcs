@@ -73,7 +73,6 @@ def test_reconciliation_launcher_runs_verified_target_helper_without_fetch(
     _release(tmp_path / 'remote-work', bare, 'v1.2.0',
              {'mcs/ops/settings_migration_reconcile.py': stub, 'mcs/_mcs_path.py': ''})
     _git(repo, 'fetch', '-q', '--tags')
-    _git(repo, 'remote', 'set-url', 'origin', str(tmp_path / 'missing-remote'))
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.setenv('MCS_ROOT', str(tmp_path / 'synthetic-mcs'))
     args = ['--repo', str(repo), '--no-fetch', 'reconcile-settings', '--to', 'v1.2.0']
@@ -96,7 +95,6 @@ def test_reconciliation_launcher_extracts_the_real_helper_and_dependencies(tmp_p
              'mcs/ops/release_apply_owner.py', 'mcs/ops/update/release_apply_checks.py')
     _release(tmp_path / 'remote-work', bare, 'v1.2.0', {name: (ROOT / name).read_text() for name in files})
     _git(repo, 'fetch', '-q', '--tags')
-    _git(repo, 'remote', 'set-url', 'origin', str(tmp_path / 'missing-remote'))
     root = tmp_path / 'synthetic-mcs'
     data = root / 'data'
     data.mkdir(parents=True, mode=0o700)
@@ -552,6 +550,46 @@ def test_launcher_preserves_a_dash_leading_reason_at_the_child_parser(tmp_path, 
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == base
 
 
+def test_launcher_never_extracts_a_local_tag_that_origin_disproves(tmp_path, monkeypatch):
+    repo, bare = _make_repo(tmp_path)
+    _release(tmp_path / 'remote-work', bare, 'v1.2.0',
+             {'mcs/ops/mcs_update.py': 'print(1)\n', 'mcs/_mcs_path.py': ''})
+    _git(repo, 'fetch', '-q', '--tags')
+    _git(repo, 'tag', '-f', 'v1.2.0', 'v1.1.0')
+    launcher = _launcher()
+    monkeypatch.setattr(launcher, 'extract', lambda *_a, **_k: pytest.fail('unverified target extraction'))
+    monkeypatch.setenv('MCS_ROOT', str(tmp_path / 'synthetic-mcs'))
+    with pytest.raises(SystemExit, match='origin と異なります'):
+        launcher.main(['--repo', str(repo), '--no-fetch', 'plan', '--to', 'v1.2.0'])
+
+
+def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, monkeypatch):
+    launcher = _launcher()
+    monkeypatch.setenv('GIT_CONFIG_COUNT', '1')
+    monkeypatch.setenv('GIT_CONFIG_KEY_0', 'core.hooksPath')
+    monkeypatch.setenv('GIT_CONFIG_VALUE_0', '/tmp/synthetic-hooks')
+    monkeypatch.setenv('GIT_SSH_COMMAND', 'synthetic-ssh')
+    monkeypatch.setenv('https_proxy', 'http://127.0.0.1:9')
+    env = launcher._git_environment()
+    assert env['GIT_CONFIG_COUNT'] == '0'
+    assert 'GIT_CONFIG_KEY_0' not in env and 'GIT_SSH_COMMAND' not in env and 'https_proxy' not in env
+
+    captured = {}
+
+    def run(argv, timeout, environment):
+        captured['argv'] = argv
+        captured['env'] = environment
+        return subprocess.CompletedProcess(argv, 0, '', '')
+
+    monkeypatch.setenv('GIT_CONFIG_COUNT', '1')
+    monkeypatch.setenv('GIT_CONFIG_KEY_0', 'core.hooksPath')
+    monkeypatch.setattr(update_discovery.owned_process, 'run_owned', run)
+    update_discovery.git(['status'], checkout=str(tmp_path), environment=dict(os.environ))
+    assert captured['argv'][0] == '/usr/bin/git'
+    assert captured['env']['GIT_CONFIG_COUNT'] == '0'
+    assert 'GIT_CONFIG_KEY_0' not in captured['env']
+
+
 def test_launcher_refuses_target_without_updater(tmp_path):
     repo, _ = _make_repo(tmp_path)
     with pytest.raises(SystemExit, match="v1.1.0 に必要な更新プログラムがありません"):
@@ -568,7 +606,7 @@ def test_launcher_requires_a_fetched_release_tag_not_a_same_named_branch(tmp_pat
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "synthetic non-release branch")
     before = _git(repo, "rev-parse", "HEAD").stdout
-    with pytest.raises(SystemExit, match="git ls-tree に失敗しました"):
+    with pytest.raises(SystemExit, match="origin にありません"):
         _launcher().main(["--repo", str(repo), "--no-fetch", "plan", "--to", "v1.2.0"])
     assert _git(repo, "rev-parse", "HEAD").stdout == before
     assert _git(repo, "status", "--porcelain").stdout == ""
@@ -626,6 +664,7 @@ def test_launcher_cleans_staging_on_launch_error_or_cancellation(tmp_path, monke
     staged.mkdir(mode=0o700)
     monkeypatch.setattr(launcher.tempfile, "mkdtemp", lambda **_kw: str(staged))
     monkeypatch.setattr(launcher, "_git", lambda *_args, **_kw: str(tmp_path))
+    monkeypatch.setattr(launcher, "_verified_release_commit", lambda *_a: "a" * 40)
 
     def extract(*_args, local_candidate=False):
         target = staged / "mcs/ops/mcs_update.py"

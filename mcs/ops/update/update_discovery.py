@@ -5,9 +5,19 @@ import subprocess
 import owned_process
 import update_policy
 
+_GIT_ENV_DENIED = {
+    "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS",
+    "GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER",
+    "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+}
+
 GIT_ENV = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000",
            "GIT_HTTP_LOW_SPEED_TIME": "30",
-           "GIT_TERMINAL_PROMPT": "0"}
+           "GIT_TERMINAL_PROMPT": "0",
+           "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_SYSTEM": "/dev/null",
+           "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_COUNT": "0"}
 REMOTE_TIMEOUT_S = 15
 LOCAL_TIMEOUT_S = 30
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -19,10 +29,11 @@ class DiscoveryError(Exception):
 
 def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
         checkout, environment) -> subprocess.CompletedProcess:
-    env = dict(environment)
+    env = {key: value for key, value in environment.items()
+           if key not in _GIT_ENV_DENIED and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
     env.update(GIT_ENV)
     try:
-        result = owned_process.run_owned(["git", "-C", checkout, *args], timeout, env)
+        result = owned_process.run_owned(["/usr/bin/git", "-C", checkout, *args], timeout, env)
         if result.returncode != 0:
             result.stderr = f"exit={result.returncode}"
         return result
