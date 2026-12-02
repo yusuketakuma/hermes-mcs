@@ -1778,18 +1778,21 @@ def test_closed_route_phase_different_unit_keeps_prefix_current_hold(cloud):
     assert refused.value.unsent is True and refused.value.worker_wait is True
 
 
-def test_a_refused_local_path_this_process_may_send_is_no_worker_wait(cloud, monkeypatch):
+@pytest.mark.parametrize('possibly_sent', [False, True])
+def test_a_refused_local_path_this_process_may_send_is_no_worker_wait(cloud, monkeypatch, possibly_sent):
     """With the summary send route open here, a summary whose local path is
     refused (the cloud was busy and its cloud prefix forbids local) can be
     retried by this process once a slot frees: it must not wait for the
-    worker."""
+    worker. A refusal after a request that may have left proves no unsent
+    call."""
     led, cfg, job, calls = cloud
     _mixed_targets(led, job, [3, 2])
 
     import cloud_inference
     import cloud_policy
 
-    def busy(*args, **kwargs):
+    def busy(self, *args, **kwargs):
+        self.possibly_sent = possibly_sent
         raise cloud_inference.CloudBusy('synthetic')
 
     monkeypatch.setattr(cloud_policy, 'semantic_summary_route_open', lambda cfg: True)
@@ -1804,7 +1807,7 @@ def test_a_refused_local_path_this_process_may_send_is_no_worker_wait(cloud, mon
             with pytest.raises(transport.runtime.LLMNotSent, match='cloud_fallback_unavailable') as refused:
                 chat('synthetic member prompt')
     assert not local and not calls
-    assert refused.value.unsent is True and refused.value.worker_wait is False
+    assert refused.value.unsent is (not possibly_sent) and refused.value.worker_wait is False
 
 
 def test_closed_route_duplicate_member_key_smuggled_row_still_holds(cloud):
