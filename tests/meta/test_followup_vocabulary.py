@@ -38,3 +38,12 @@ def test_view_layer_acquisition_terms_have_no_parallel_literals():
         text = path.read_text()
         for word in ('"未取得"', '"取得失敗"', '"判定中"'):
             assert word not in text, f"{path.name} still carries parallel acquisition label {word}"
+
+
+def test_python_acquisition_terms_have_no_parallel_literals():
+    for path in (REPO / "mcs").rglob("*.py"):
+        if path.name == "local_chat_vocabulary.py":
+            continue
+        text = path.read_text()
+        for word in ('"未取得"', '"取得失敗"', '"判定中"'):
+            assert word not in text, f"{path} still carries parallel acquisition label {word}"

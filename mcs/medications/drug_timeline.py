@@ -6,6 +6,7 @@ import drug_map
 import extract_quality
 from mcs_queries import incomplete_reply_roots
 from mcs_util import loads_dict
+from local_chat_vocabulary import ACQUISITION_STATES
 
 
 def mentions(reader, mid, *, cfg=None):
@@ -326,13 +327,13 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
     if withdrawn_time_unknown:
         states.append("削除された投稿の時刻不明")
     if incomplete or replies or patient[1] != -1:
-        states.append("未取得")
+        states.append(ACQUISITION_STATES["not_fetched"])
     if missing:
         states.append("未抽出")
     if ocr_enabled and not coverage['attachment_processing']['complete']:
         states.append("添付解析中")
     if failed or patient[0] == "failed":
-        states.append("取得失敗")
+        states.append(ACQUISITION_STATES["fetch_failed"])
     if dictionary == "pending" or matching_pending:
         states.append("照合中")
     return {"kind": "drug_timeline", "items": items, "drug_groups": _groups(items),
