@@ -210,10 +210,13 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
             os.chmod(out, 0o755)
 
 
-def _verified_release_commit(repo: str, tag: str) -> str:
+def _verified_release_commit(repo: str, tag: str, allow_offline: bool = False) -> str:
     """Return the tag commit only when origin and the local ref prove the same commit."""
     remote = _git(repo, "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}", check=False)
     if remote is None:
+        local_sha = _git(repo, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}", check=False)
+        if allow_offline and local_sha is not None and COMMIT_SHA_RE.fullmatch(local_sha.strip()):
+            return local_sha.strip()
         raise SystemExit(f"更新する版 {tag} を origin で確認できませんでした。接続とアクセス権を確認してください")
     direct = peeled = None
     for line in remote.splitlines():
@@ -674,7 +677,7 @@ def _main(argv=None) -> int:
             return _installed_update(args, repo, tag)
         tmp = tempfile.mkdtemp(prefix="mcs_upgrade_")
         try:
-            trusted_ref = candidate_sha if candidate_sha is not None else _verified_release_commit(repo, tag)
+            trusted_ref = candidate_sha if candidate_sha is not None else _verified_release_commit(repo, tag, args.cmd in ("plan", "guide"))
             extract(repo, trusted_ref, tmp, local_candidate=candidate_sha is not None)
             updater = os.path.join(tmp, "mcs", "ops", "settings_migration_reconcile.py"
                                    if args.cmd == 'reconcile-settings' else "mcs_update.py")
