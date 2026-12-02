@@ -311,3 +311,27 @@ def test_config_conflict_gets_japanese_retry_guidance(conf, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "ほかの設定保存処理と競合" in out and "再試行" in out
     assert "Traceback" not in out
+
+
+def test_explicit_command_retry_bypasses_stale_plan_precheck(conf, monkeypatch):
+    called = []
+    def approved(req):
+        called.append(req)
+        return {"command_id": req["command_id"], "outcome": "applied"}
+    monkeypatch.setattr(settings_cli, "record_settings_approval", approved)
+    args = _args(notify_text="discord:123456789012345678", expected_config_hash="0" * 64,
+                 command_id="11111111-1111-4111-8111-111111111111")
+    assert settings_cli.apply_settings(args) == 0
+    assert called and called[0]["expected_config_hash"] == "0" * 64
+
+
+def test_config_changed_conflict_requires_new_command_id(conf, monkeypatch, capsys):
+    import config_edit
+    def conflict(req):
+        raise config_edit.ConfigConflict("config_changed")
+    monkeypatch.setattr(settings_cli, "record_settings_approval", conflict)
+    args = _args(notify_text="discord:123456789012345678")
+    assert settings_cli.apply_settings(args) == 3
+    out = capsys.readouterr().out
+    assert "新しい command_id" in out
+    assert "同じ command_id" not in out

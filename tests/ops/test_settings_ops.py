@@ -32,7 +32,7 @@ def _req(cfg, changes, **extra):
         "project_id": None,
         "reason": "synthetic approval",
         "changes": changes,
-        "expected_config_hash": settings_ops.state_hash({"mode": "legacy", "config": cfg}),
+        "expected_config_hash": settings_ops.approval_hash({"mode": "legacy", "config": cfg}, cfg, None),
     }
     req.update(extra)
     return req
@@ -122,3 +122,16 @@ def test_model_unset_replay_refuses_changed_auto_provider(monkeypatch):
     with pytest.raises(ValueError, match="settings_changed"):
         settings_ops._publish(persistent, "0" * 64, {"cloud_llm.model": None},
                               "11111111-1111-4111-8111-111111111111", "anthropic")
+
+
+def test_approval_hash_tracks_external_provider_selection(monkeypatch):
+    import cloud_policy
+    cfg = {"mcs_login_id": "synthetic-login", "notify_target": "slack:C11111111"}
+    state = {"mode": "legacy", "config": cfg}
+    selected = {"provider": "anthropic", "mode": "on", "model": "claude"}
+    monkeypatch.setattr(cloud_policy, "resolve_selection",
+                        lambda cfg, root: (selected, [], None))
+    first = settings_ops.approval_hash(state, cfg, None)
+    selected["provider"] = "openai"
+    second = settings_ops.approval_hash(state, cfg, None)
+    assert first != second

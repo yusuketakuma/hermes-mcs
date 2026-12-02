@@ -288,7 +288,7 @@ def _settings_snapshot():
     """Read persistent settings and their execution view as one approval base."""
     import settings_ops
     persistent, cfg, _meta = settings_ops.read_current()
-    return persistent, cfg, settings_ops.state_hash(persistent)
+    return persistent, cfg, settings_ops.approval_hash(persistent, cfg, _meta)
 
 
 def plan(args):
@@ -421,7 +421,7 @@ def apply_settings(args):
         if not mcs_util.valid_hash(args.expected_config_hash):
             print("--expected-config-hash は mcs settings plan が出した64桁の値を指定してください。")
             return 2
-        if args.expected_config_hash != current_hash:
+        if args.expected_config_hash != current_hash and not args.command_id:
             print("planを確認した後に設定が変わったため適用していません。"
                   "mcs settings plan を実行し直して内容を確認してください。")
             return 3
@@ -463,10 +463,24 @@ def apply_settings(args):
     try:
         receipt = record_settings_approval(req)
     except config_edit.ConfigConflict as exc:
-        print("ほかの設定保存処理と競合したため変更を確定していません。"
-              f"少し待って同じ command_id={command_id} で再試行してください。理由={mcs_util.safe_error_code(exc)}")
+        reason = exc.args[0] if len(exc.args) == 1 else ""
+        if reason in ("config_busy", "config_lock_changed"):
+            print("ほかの設定保存処理と競合したため変更を確定していません。"
+                  f"少し待って同じ command_id={command_id} で再試行してください。理由={mcs_util.safe_error_code(exc)}")
+        else:
+            print("ほかの設定保存で設定が変わったため変更を確定していません。"
+                  "mcs settings plan からやり直し、新しい command_id で適用してください。"
+                  f"理由={mcs_util.safe_error_code(exc)}")
         return 3
-    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
+    except ValueError as exc:
+        if str(exc) == "settings_changed":
+            print("承認後に別の設定変更が入ったため、この承認内容は再開できません。"
+                  "mcs settings plan からやり直してください。")
+            return 3
+        print("承認記録または設定保存を完了できなかったため変更を確定していません。"
+              f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
+        return 1
+    except (OSError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
         print("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
@@ -491,6 +505,10 @@ def apply_settings(args):
                 retry_previous = {"notify": {scope["transport"]: {
                     "profile": scope.get("profile"), "channel_id": scope.get("channel_id")}}}
         else:
+            if receipt_error == "settings_changed":
+                print("planを確認した後に設定が変わったため適用していません。"
+                      "mcs settings plan を実行し直して内容を確認してください。")
+                return 3
             print("承認記録または設定保存を完了できなかったため変更を確定していません。"
                   f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
             return 1

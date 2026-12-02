@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+from pathlib import Path
 import re
 
 import mcs_util
@@ -118,6 +119,33 @@ def current_config_hash() -> str:
     return state_hash(state)
 
 
+def selection_fingerprint(cfg: dict, meta) -> dict:
+    """Non-secret provider selection facts that can change outside config.json."""
+    import cloud_policy
+    root = meta[0] if meta is not None else Path(mcs_util.CONF_PATH).absolute().parent
+    try:
+        selection, errors, held = cloud_policy.resolve_selection(cfg, str(root))
+    except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable):
+        return {"selection_unverified": True}
+    return {
+        "provider": selection.get("provider"),
+        "mode": selection.get("mode"),
+        "model": selection.get("model"),
+        "held": held,
+        "errors": sorted(str(error) for error in errors),
+    }
+
+
+def approval_hash(state: dict, cfg: dict, meta) -> str:
+    """Hash the approval base, including external facts that choose the cloud provider."""
+    return payload_hash({"settings": state, "selection": selection_fingerprint(cfg, meta)})
+
+
+def current_approval_hash() -> str:
+    state, view, meta = read_current()
+    return approval_hash(state, view, meta)
+
+
 def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
              model_provider=None) -> None:
     """Save ``changes`` only over the approved base; an already published result is done."""
@@ -180,7 +208,7 @@ def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:
         persistent, cfg, meta = read_current()
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
         return "config_unreadable", {}
-    if state_hash(persistent) != req["expected_config_hash"]:
+    if approval_hash(persistent, cfg, meta) != req["expected_config_hash"]:
         return "settings_changed", {}
     changes = req["changes"]
     try:
