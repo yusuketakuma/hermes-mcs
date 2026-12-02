@@ -32,6 +32,11 @@ def validate_changes(changes) -> str | None:
         return "bad_settings_changes"
     if len(raw) > MAX_CHANGES_BYTES:
         return "settings_changes_too_large"
+    keys = set(changes)
+    for key in keys:
+        section = key.split(".", 1)[0]
+        if "." in key and section in keys and section in {"semantic", "cloud_llm"}:
+            return "settings_key_overlap"
     for key, value in changes.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             return "bad_settings_key"
