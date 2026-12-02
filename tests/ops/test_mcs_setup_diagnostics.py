@@ -176,7 +176,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
                         lambda *a, **k: SimpleNamespace(
                             returncode=0, stdout="", stderr=""))
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
-                        lambda *a, **k: SimpleNamespace(returncode=0))
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
 
     loaded = {"ai.mcs.extract-drainer"}
     monkeypatch.setattr(service_launchd, 'agent_loaded',
@@ -189,7 +189,7 @@ def test_check_environment_flags_installed_but_unloaded_agent(
 
     # GUI domain unreachable -> warn once, no per-agent errors
     monkeypatch.setattr(lifecycle_io, 'run_bounded',
-                        lambda *a, **k: SimpleNamespace(returncode=1))
+                        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=""))
     monkeypatch.setattr(service_launchd, 'agent_loaded', lambda label, **_service_kwargs: False)
     errors, warnings = mcs_setup.check_environment(
         {"notify_target": "slack"})
