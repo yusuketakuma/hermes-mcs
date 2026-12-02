@@ -659,7 +659,7 @@ def _main(argv=None) -> int:
             # fetches the rest; the updater verifies the chosen tag on origin.
             print("git fetch で一部の版情報を取得できませんでした。ローカルのタグが origin と"
                   "異なる可能性があります（git fetch --tags origin の表示を確認してください）。"
-                  "取得済みの版情報で確認を続けます。")
+                  "取得済みの版情報で確認を続けます。", file=sys.stderr)
         if getattr(args, 'keep_hermes_checkout', None) and not COMMIT_SHA_RE.fullmatch(args.keep_hermes_checkout):
             raise SystemExit("--keep-hermes-checkout には省略しない40桁の16進数のコミット識別子が必要です")
         tag = candidate_sha or args.to or latest_tag(repo, _origin_tags(repo) if fetched else None)
@@ -677,7 +677,7 @@ def _main(argv=None) -> int:
             return _installed_update(args, repo, tag)
         tmp = tempfile.mkdtemp(prefix="mcs_upgrade_")
         try:
-            trusted_ref = candidate_sha if candidate_sha is not None else _verified_release_commit(repo, tag, args.cmd in ("plan", "guide"))
+            trusted_ref = candidate_sha if candidate_sha is not None else _verified_release_commit(repo, tag, args.no_fetch and args.cmd in ("plan", "guide"))
             extract(repo, trusted_ref, tmp, local_candidate=candidate_sha is not None)
             updater = os.path.join(tmp, "mcs", "ops", "settings_migration_reconcile.py"
                                    if args.cmd == 'reconcile-settings' else "mcs_update.py")
