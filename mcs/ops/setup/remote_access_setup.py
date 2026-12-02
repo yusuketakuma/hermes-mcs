@@ -157,7 +157,7 @@ def _serve_argv(target, off=False):
 def _serve(cli, target, off=False):
     # Never retried under sudo: the command is found through PATH or a user-replaceable app bundle, so
     # running it as root would let any process of this user become root.  When tailscaled needs more
-    # privilege to open the socket, the caller prints `manual_serve_command` instead.
+    # privilege to open the socket, the caller prints `manual_serve_command` instead, when there is one.
     done = _run(cli, *_serve_argv(target, off))
     return done is not None and done.returncode == 0
 
@@ -180,19 +180,21 @@ def root_controlled(path):
 
 
 def manual_serve_command(cli, target, off=False):
-    """The line a person runs when publishing needs more privilege, every word quoted for the shell.  A
-    command only root can replace is named by its resolved location, so the path that was checked is the
-    path that runs; any other is named as found, so they see what would run as root."""
-    found = cli and (root_controlled(cli) or cli)
-    return shlex.join(["sudo", found or "tailscale", *_serve_argv(target, off)])
+    """The line a person runs as root when publishing needs more privilege, every word quoted for the shell.
+    The command is named by its resolved location, so the path that was checked is the path that runs.
+    None when someone other than root could replace that command, or none was found: no line to run as
+    root is offered then, and the caller prints `manual_serve_caution` in its place."""
+    real = cli and root_controlled(cli)
+    return shlex.join(["sudo", real, *_serve_argv(target, off)]) if real else None
 
 
 def manual_serve_caution(cli):
-    """What to check before running the printed line as root, or nothing when root alone controls the command."""
-    if cli is None or root_controlled(cli):
-        return ""
-    return (f"この tailscale（{cli}）は管理者以外の操作でも置き換えられる場所にあります。"
-            "Tailscale の公式の配布物であることを確かめてから実行してください。")
+    """Why no line to run as root is printed for ``cli``, and where the manual steps are."""
+    if cli is None:
+        return ("tailscale コマンドが見つからないため、実行するコマンドは表示しません。"
+                "Tailscale を入れ直して再実行するか、docs/guides/LOCAL_CHAT.md の手順を参照してください。")
+    return (f"この tailscale（{cli}）は管理者以外の操作でも置き換えられる場所にあるため、管理者権限で実行するコマンドは表示しません。"
+            "Tailscale が公式の配布物であることを確かめたうえで、docs/guides/LOCAL_CHAT.md の手順を参照してください。")
 
 
 def _save(config_edit, changes):
@@ -244,9 +246,11 @@ def command(args, *, services) -> int:
         else:
             unpublished = False
         if not unpublished:
+            line = manual_serve_command(cli, serve_target(socket_path), off=True)
             print("tailnet への公開を自動で止められませんでした。設定は保持しました。`tailscale serve status` で公開先を確かめ、"
-                  f"`{manual_serve_command(cli, serve_target(socket_path), off=True)}` と旧版の TCP 公開を個別に off にしてから再実行してください。"
-                  "`tailscale serve reset` は無関係の公開も消えるため使わないでください。" + manual_serve_caution(cli))
+                  + (f"`{line}` と旧版の TCP 公開" if line else "この機能の Unix socket の公開と旧版の TCP 公開")
+                  + "を個別に off にしてから再実行してください。`tailscale serve reset` は無関係の公開も消えるため使わないでください。"
+                  + ("" if line else manual_serve_caution(cli)))
             return 1
         changes = {f"remote_access.{key}": None for key in current}
         if changes:
@@ -305,9 +309,11 @@ def command(args, *, services) -> int:
     # Re-running setup for account enrollment must not need the privilege to
     # publish again when the exact handler is already in place.
     if has_publication(cli, host, target) is not True and not _serve(cli, target):
+        line = manual_serve_command(cli, target)
         print("tailnet への公開を設定できませんでした。Tailscale の管理画面で HTTPS 証明書を有効にし、"
-              f"Unix socket の公開に必要な権限で `{manual_serve_command(cli, target)}` を自分で実行してから、"
-              "`mcs setup remote` をもう一度実行してください。" + manual_serve_caution(cli))
+              + (f"Unix socket の公開に必要な権限で `{line}` を自分で実行してから、" if line
+                 else "Unix socket を管理者権限で公開してから、")
+              + "`mcs setup remote` をもう一度実行してください。" + ("" if line else manual_serve_caution(cli)))
         return 1
     print(f"遠隔接続を設定しました。同じ tailnet の端末から https://{host}/ を開けます。")
     print("職員の登録にはリンクが必要です。最初の1人はこの Mac で `mcs setup remote-enroll --first-admin` を実行し、"

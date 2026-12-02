@@ -2,11 +2,11 @@
   "category": "security",
   "title": "mcs setup remote が tailscale を管理者権限で再実行しないようにした",
   "summary": "遠隔接続の設定で公開が拒否されたとき、tailscale コマンドを sudo で自動的に再実行しなくなりました。利用者が置き換えられる場所のコマンドが管理者権限で動く経路がなくなります。",
-  "upgrade": "公開に管理者権限が必要なMacでは、mcs setup remote が表示する sudo tailscale serve のコマンドを自分で実行してから、mcs setup remote をもう一度実行してください。すでに公開済みの環境は追加操作は不要です。",
+  "upgrade": "公開に管理者権限が必要なMacでは、mcs setup remote が表示する sudo のコマンドを自分で実行してから、mcs setup remote をもう一度実行してください。コマンドの代わりに注意が表示されたときは、Tailscale が公式の配布物であることを確かめ、docs/guides/LOCAL_CHAT.md の「手で起動する」の公開コマンドを使ってください。すでに公開済みの環境は追加操作は不要です。",
   "details": [
     "公開の停止（mcs setup remote --off）も同じで、止められなかったときは表示されたコマンドを自分で実行する。",
-    "表示するコマンドは、セットアップが見つけた tailscale の絶対パスを使い、空白を含むパスも1つの引数として引用する。",
-    "見つけた tailscale が root 以外でも置き換えられる場所にあるときは、公式の配布物であることを確かめるよう注意を添える。"
+    "sudo のコマンドを表示するのは、見つけた tailscale とその上のフォルダがすべて root の所有で、ほかの利用者が書き換えられない場合だけ。解決先の絶対パスを使い、空白を含むパスも1つの引数として引用する。",
+    "/Applications のアプリや Homebrew のコマンドのように root 以外でも置き換えられる場所にあるとき、または tailscale が見つからないときは、sudo のコマンドを表示せず、注意と手順書の場所だけを表示する（所有者の決定 2026-12-02）。"
   ],
   "refs": [
     "mcs/ops/setup/remote_access_setup.py"

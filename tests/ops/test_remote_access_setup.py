@@ -446,7 +446,8 @@ def test_a_kept_route_file_is_checked_before_the_workspace_restarts(tailnet, tmp
     assert tailnet.run() == 1 and tailnet.saved == [] and tailnet.services == 0
 
 
-def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, capsys):
+def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, monkeypatch, capsys):
+    monkeypatch.setattr(remote, "root_controlled", lambda path: path)
     tailnet.serve_rc = 1
     assert tailnet.run() == 1
     assert tailnet.saved[0] == {"remote_access.tailnet_host": HOST, "remote_access.port": None}
@@ -467,15 +468,18 @@ def test_a_refused_publication_is_never_retried_as_root(monkeypatch):
                      ("/opt/homebrew/bin/tailscale", "serve", "--bg", "unix:/private/local-chat.sock", "off")]
 
 
-def test_the_manual_command_names_the_found_cli_and_keeps_each_word_whole():
+def test_the_manual_command_names_the_found_cli_and_keeps_each_word_whole(monkeypatch):
     # The app-only install has no `tailscale` on PATH, and a workspace path may hold a blank.
+    monkeypatch.setattr(remote, "root_controlled", lambda path: path)
     app, target = remote.APP_CLI, remote.serve_target("/Users/x/My MCS/data/local-chat.sock")
     assert remote.manual_serve_command(app, target) == (
         "sudo /Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg "
         "'unix:/Users/x/My MCS/data/local-chat.sock'")
     assert remote.manual_serve_command(app, "unix:/private/local-chat.sock", off=True).endswith(
         " serve --bg unix:/private/local-chat.sock off")
-    assert remote.manual_serve_command(None, "unix:/private/local-chat.sock").startswith("sudo tailscale serve ")
+    # Nothing found is nothing checked: no bare name for sudo to look up.
+    assert remote.manual_serve_command(None, "unix:/private/local-chat.sock") is None
+    assert "見つからない" in remote.manual_serve_caution(None)
 
 
 def test_only_a_command_in_roots_own_tree_is_root_controlled(tmp_path, monkeypatch):
@@ -489,22 +493,34 @@ def test_only_a_command_in_roots_own_tree_is_root_controlled(tmp_path, monkeypat
     monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=501, st_mode=0o100755))
     assert remote.root_controlled(str(real)) is None
     assert str(real) in remote.manual_serve_caution(str(real))
-    assert remote.manual_serve_command(str(real), "unix:/private/local-chat.sock").startswith(f"sudo {real} serve ")
+    assert remote.manual_serve_command(str(real), "unix:/private/local-chat.sock") is None
     monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=0, st_mode=0o40775))
     assert remote.root_controlled(str(real)) is None  # a group-writable directory, like /Applications
     monkeypatch.setattr(remote.os, "stat", lambda node: SimpleNamespace(st_uid=0, st_mode=0o40755))
-    assert remote.root_controlled(str(real)) == resolved and remote.manual_serve_caution(str(real)) == ""
+    assert remote.root_controlled(str(real)) == resolved
     # A link that someone else could re-point is never the path that runs: the line names what was checked.
     assert remote.manual_serve_command(str(link), "unix:/private/local-chat.sock").startswith(f"sudo {resolved} serve ")
-    assert remote.root_controlled(str(tmp_path / "absent")) is None and remote.manual_serve_caution(None) == ""
+    assert remote.root_controlled(str(tmp_path / "absent")) is None
 
 
-def test_a_refused_publication_names_a_command_others_can_replace(tailnet, monkeypatch, capsys):
-    # The refusal that prints the sudo line carries the caution for the command it found.
+def test_a_command_others_can_replace_is_never_offered_for_root(tailnet, monkeypatch, capsys):
+    # Owner decision 2026-12-02: the steps stay, but a command someone other than root could swap gets
+    # the caution alone, on a refused publication and on a stop that did not take.
     monkeypatch.setattr(remote, "root_controlled", lambda path: None)
     tailnet.serve_rc = 1
     assert tailnet.run() == 1
-    assert "公式の配布物であることを確かめてから" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "sudo" not in out and "/stub/tailscale" in out and "管理者権限で実行するコマンドは表示しません" in out
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770}}
+    tailnet.present = {"unix:/private/local-chat.sock"}
+    assert tailnet.run(off=True) == 1
+    out = capsys.readouterr().out
+    assert "sudo" not in out and "管理者権限で実行するコマンドは表示しません" in out
+    monkeypatch.setattr(remote, "root_controlled", lambda path: path)
+    assert tailnet.run(off=True) == 1
+    out = capsys.readouterr().out
+    assert "`sudo /stub/tailscale serve --bg unix:/private/local-chat.sock off`" in out
+    assert "表示しません" not in out
 
 
 def test_off_fails_closed_when_the_handler_survives_a_successful_cli_off(tailnet, monkeypatch):
