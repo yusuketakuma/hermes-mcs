@@ -42,7 +42,15 @@ def _homecare_id(value):
 
 
 def _ids(rows):
-    return [project for project in (_homecare_id(row.get("project_id")) for row in rows or ()) if project is not None]
+    projects = []
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        value = row.get("project_id")
+        project = _homecare_id(value if value is not None else row.get("project"))
+        if project is not None:
+            projects.append(project)
+    return projects
 
 
 def mcs_subject(method, route, query, body, result):

@@ -330,6 +330,12 @@ def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
             db.execute(statement)
 
 
+def test_bulk_link_audit_subject_reads_the_ui_project_key():
+    import local_chat_homecare as hc
+    body = {"rows": [{"patient": 1, "project": 11}, {"patient": 2, "project": "12"}]}
+    assert hc.mcs_subject("POST", "link.bulk", None, body, None) == (None, [11, 12])
+
+
 def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(db):
     me = first_staff(db)
     one = patient(db, me["staff_id"])
