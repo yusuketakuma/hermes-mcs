@@ -22,6 +22,30 @@ from semantic_cloud_testkit import cloud as cloud, continuous_snapshot as contin
 from test_cloud_response_recovery import legacy_cloud_routes
 
 
+def test_cloud_selection_orders_reprocess_after_other_semantic_work(cloud):
+    led, _, _, _ = cloud
+    led.save_messages([_message(2, body="完全合成の新しい記録。")])
+    led.semantic_seed(1, [2], {"source": "history_import"})
+    snapshot(led)
+    reprocess, arrival = led.db.execute(
+        "SELECT * FROM fetch_jobs WHERE kind='semantic' ORDER BY job_id").fetchall()
+
+    def rewrite(job, updates, remove=()):
+        payload = json.loads(job["payload"])
+        for key in remove:
+            payload.pop(key, None)
+        payload.update(updates)
+        with led.db:
+            led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                           (json.dumps(payload), job["job_id"]))
+
+    rewrite(reprocess, {"reprocess_only": True, "notification_free": True}, remove=("eligible",))
+    rewrite(arrival, {"eligible": True, "notification_free": False})
+    with legacy_cloud_routes():
+        selected = semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 2)[0]
+    assert [row["job_id"] for row in selected] == [arrival["job_id"], reprocess["job_id"]]
+
+
 @pytest.mark.parametrize("lane", ["semantic", "extract"])
 @pytest.mark.parametrize("change", ["reply", "edit", "aba"])
 def test_cloud_selection_requires_current_thread_receipt(cloud, lane, change):

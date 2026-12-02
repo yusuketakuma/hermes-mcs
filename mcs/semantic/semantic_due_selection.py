@@ -767,14 +767,17 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
             bound = progress['upper']
         rows = db.execute(
             'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
-            + patient_priority.latest_activity_sql('j.project_id') + ' '
+            + patient_priority.latest_activity_sql('j.project_id') + ', '
+            + _REPROCESS_LAST_SQL + ' '
             'FROM fetch_jobs j NOT INDEXED LEFT JOIN patients p ON p.project_id=j.project_id '
             f"WHERE j.job_id>? AND j.job_id<=? AND j.state='pending' AND j.kind IN ({marks})",
             (progress['cursor'], bound, *kinds)).fetchall()
-        for job_id, project_id, archived, latest in rows:
+        for job_id, project_id, archived, latest, reprocess_last in rows:
             # SQLite orders NULL timestamps last for DESC and NULL
-            # project IDs first for ASC.
+            # project IDs first for ASC. Reprocess-only work is behind every
+            # other due semantic job, as in the local backlog lane.
             heapq.heappush(progress['rows'], (
+                reprocess_last,
                 *patient_priority.priority_key(project_id, latest, archived=bool(archived)), job_id))
         progress['cursor'] = bound
         if bound >= progress['upper']:
