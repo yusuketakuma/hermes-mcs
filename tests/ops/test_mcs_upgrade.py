@@ -622,7 +622,7 @@ def test_launcher_uses_the_release_tag_despite_an_ambiguous_ref(tmp_path, capfd)
     assert capfd.readouterr().out.strip() == "synthetic release updater"
 
 
-def test_launcher_plan_uses_a_fetched_tag_when_origin_is_unreachable(tmp_path, monkeypatch, capfd):
+def test_launcher_plan_requires_origin_when_unreachable(tmp_path, monkeypatch):
     repo, bare = _make_repo(tmp_path)
     stub = "print('synthetic release updater')\n"
     _release(tmp_path / "remote-work", bare, "v1.2.0", {"mcs/ops/mcs_update.py": stub})
@@ -636,8 +636,8 @@ def test_launcher_plan_uses_a_fetched_tag_when_origin_is_unreachable(tmp_path, m
         return original(repository, *args, **kwargs)
 
     monkeypatch.setattr(launcher, "_git", offline_git)
-    assert launcher.main(["--repo", str(repo), "--no-fetch", "plan", "--to", "v1.2.0"]) == 0
-    assert capfd.readouterr().out.strip() == "synthetic release updater"
+    with pytest.raises(SystemExit, match="origin で確認できません"):
+        launcher.main(["--repo", str(repo), "--no-fetch", "plan", "--to", "v1.2.0"])
     with pytest.raises(SystemExit, match="origin で確認できません"):
         launcher.main(["--repo", str(repo), "--no-fetch", "apply", "--to", "v1.2.0"])
 
