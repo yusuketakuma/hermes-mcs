@@ -875,7 +875,12 @@ async function showLinkReview() {
   confirm.onclick = async () => {
     const rows = [...selections.entries()].filter(([, row]) => row.action === "link")
       .map(([patient, row]) => ({patient, project: row.project}));
-    confirm.disabled = true; message.textContent = "";
+    message.textContent = "";
+    if (rows.length > 200) {
+      message.textContent = "一度に確定できるのは200件までです。200件以内に分けて確定してください。";
+      return;
+    }
+    confirm.disabled = true;
     try {
       const result = await hcPost("link.bulk", {rows, reason: reason.value});
       const failed = result.results.filter(row => !row.ok);

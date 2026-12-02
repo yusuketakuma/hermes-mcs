@@ -150,7 +150,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
     if op == "link.bulk":
         rows = body.get("rows")
         reason = body.get("reason", "")
-        if not isinstance(rows, list) or not isinstance(reason, str):
+        if not isinstance(rows, list) or len(rows) > 200 or not isinstance(reason, str):
             raise ValueError("bad_request")
         records.require_actor(db, actor)
         scope_rows = list(mcs_patients())
