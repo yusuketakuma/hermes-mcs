@@ -2,8 +2,8 @@
 import json
 
 from adapters.sdc.telemetry import (LOG_WINDOW_SECONDS, MAX_LOG_ENTRIES, MAX_REPORT_BYTES,
-                                    SECTIONS, build_report, collect_hardware, collect_logs,
-                                    collect_mcs, collect_operations, collect_sections)
+                                    SECTIONS, build_report, collect_errors, collect_hardware, collect_logs,
+                                    collect_mcs, collect_operations, collect_sections, latest_error_at)
 
 NOW = 1792713600.0
 
@@ -14,7 +14,13 @@ def test_collect_sections_emit_only_contract_shaped_sections(tmp_path):
     (data / 'health.json').write_text(json.dumps({
         'overall': 'degraded', 'run_status': 'partial',
         'state_reasons': ['semantic_backlog_stalled', 'Bad Reason!', 'x' * 100],
-        'backup': {'local': {'state': 'verified'}}, 'last_ok_at': NOW - 60}), encoding='utf-8')
+        'backup': {'local': {'state': 'verified'}}, 'last_ok_at': NOW - 60,
+        'disk_free_mb': 8192, 'ledger_bytes': 1048576, 'ledger_free_bytes': 4096,
+        'ledger_wal_bytes': 2048, 'snapshot_age_s': 300, 'manual_backup_bytes': 999,
+        'semantic_jobs': {'pending': 3, 'oldest_age_s': 90},
+        'extract_qc_jobs': {'pending': 2, 'oldest_age_s': 80},
+        'cards': {'pending': 4, 'oldest_pending_age_s': 70, 'renders_queued': 5,
+                  'renders_unknown': 1, 'attempts_unsettled': 2}}), encoding='utf-8')
     (data / 'mcs.log').write_bytes(b'\n'.join([
         json.dumps({'event': 'extract_loop_error', 'ts': NOW - 30, 'detail': 'must not leak'}).encode(),
         json.dumps({'event': 'nightly', 'ts': NOW - 20}).encode(),
@@ -37,6 +43,13 @@ def test_collect_sections_emit_only_contract_shaped_sections(tmp_path):
     operations = sections['operations']
     assert {'name': 'mcs', 'state': 'running'} in operations['services']
     assert {'name': 'sdc', 'state': 'running'} in operations['services']
+    errors = sections['errors']
+    assert errors['total'] == 1 and errors['by_source'] == [{'source': 'extract_loop_error', 'count': 1}]
+    performance = sections['performance']
+    assert performance['disk_free_mb'] == 8192 and performance['ledger_wal_bytes'] == 2048
+    jobs = sections['jobs']
+    assert jobs['semantic_pending'] == 3 and jobs['notification_unsettled_attempts'] == 2
+    assert sections['release'] is None or sections['release']['schema_version'] == 'sdc.telemetry.release.v1'
     assert 'message' not in json.dumps(logs)
 
 
@@ -51,6 +64,20 @@ def test_collect_logs_bounds_entries_and_survives_missing_file(tmp_path):
     assert len(section['entries']) == MAX_LOG_ENTRIES and section['dropped'] == 10
     assert section['entries'][-1]['source'] == 'event_000'
 
+
+
+def test_error_collection_uses_full_bounded_window_before_log_display_cap(tmp_path):
+    path = tmp_path / 'mcs.log'
+    error_at = NOW - 120
+    lines = [json.dumps({'event': 'extract_loop_error', 'ts': error_at}).encode()]
+    lines += [json.dumps({'event': f'event_{index:03d}', 'ts': NOW - index}).encode() for index in range(MAX_LOG_ENTRIES + 10)]
+    path.write_bytes(b'\n'.join(lines) + b'\n')
+    logs = collect_logs(str(path), now=NOW)
+    errors = collect_errors(str(path), now=NOW)
+    assert len(logs['entries']) == MAX_LOG_ENTRIES
+    assert 'extract_loop_error' not in {entry['source'] for entry in logs['entries']}
+    assert errors['total'] == 1 and errors['by_source'] == [{'source': 'extract_loop_error', 'count': 1}]
+    assert latest_error_at(str(path), now=NOW) == int(error_at * 1000)
 
 def test_collect_mcs_rejects_malformed_health(tmp_path):
     bad = tmp_path / 'health.json'
@@ -120,3 +147,12 @@ def test_collect_hardware_macos_release_missing_or_overlong(monkeypatch):
     _stub_hardware_inputs(monkeypatch, (('not', 'a', 'str'), ('', '', ''), 'arm64'))
     hardware = collect_hardware()
     assert 'os_name' not in hardware and 'os_version' not in hardware
+
+def test_collect_release_uses_fixed_version_facts():
+    from adapters.sdc.telemetry import collect_release
+    section = collect_release({'mode': 'standalone', 'mcs_commit': 'a1b2c3', 'loaded_commit': 'd4e5f6',
+                               'python_version': '3.13.7', 'macos_version': '15.3'})
+    assert section == {'schema_version': 'sdc.telemetry.release.v1', 'runtime_mode': 'standalone',
+                       'installed_commit': 'a1b2c3', 'loaded_commit': 'd4e5f6',
+                       'python_version': '3.13.7', 'macos_version': '15.3'}
+    assert collect_release({'mode': 'unknown'}) is None
