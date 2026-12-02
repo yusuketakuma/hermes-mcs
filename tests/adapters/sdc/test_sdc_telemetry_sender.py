@@ -1,5 +1,7 @@
 """Use synthetic private state and a fake HTTPS peer for telemetry delivery."""
 
+import os
+
 import pytest
 
 from adapters.sdc.protocol import sign, strict_json
@@ -91,7 +93,7 @@ def test_sends_one_report_and_backs_off(world):
     assert set(report['sections']) == set(SECTIONS_ALL)
     status = store.read('telemetry-status.json')
     assert status['sequence'] == 1 and status['last_result'] == 'SDC_TELEMETRY_ACCEPTED'
-    assert status['next_due'] == NOW + INTERVAL
+    assert status['next_report_due'] == NOW + INTERVAL
     # Heartbeat sequence/state is untouched by the telemetry sender.
     assert store.read('state.json')['sequence'] == 7
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_BACKOFF'
@@ -138,6 +140,115 @@ def test_retryable_error_backs_off_and_terminal_error_stops(world):
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_REQUEST_DENIED'
     assert len(peer.calls) == 2
 
+
+
+def test_retryable_error_retransmits_same_durable_report(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    first_raw = peer.calls[0][1]
+    outbox = store.read('telemetry-outbox.json')
+    assert len(outbox['entries']) == 1 and outbox['entries'][0]['attempts'] == 1
+    advance(store, clock, 301)
+    peer.error = None
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert len(peer.calls) == 2
+    assert peer.calls[1][1] == first_raw
+    assert store.read('telemetry-outbox.json')['entries'] == []
+    assert store.read('telemetry-status.json')['sequence'] == 1
+
+
+
+
+def test_new_error_event_prompts_priority_report_before_regular_interval(world):
+    store, peer, clock, collected, sender = world
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert len(peer.calls) == 1
+
+
+    data_dir = collected[0][2]
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, 'mcs.log'), 'w') as stream:
+        stream.write('{"event":"extract_loop_error","ts":%s}\n' % (globals()['NOW'] + 301))
+    advance(store, clock, 301)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert len(peer.calls) == 2
+    report = strict_json(peer.calls[-1][1])
+    assert report['sequence'] == 2
+    assert store.read('telemetry-status.json')['last_priority_event_at'] > 0
+
+def test_backlog_still_collects_new_hourly_reports_while_retrying_oldest(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    first_raw = peer.calls[0][1]
+    advance(store, clock, INTERVAL + 1)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    assert len(peer.calls) == 2 and len(collected) == 2
+    assert peer.calls[1][1] == first_raw
+    outbox = store.read('telemetry-outbox.json')
+    assert [entry['report']['sequence'] for entry in outbox['entries']] == [1, 2]
+
+
+def test_priority_report_is_sent_before_older_regular_backlog(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+
+
+    data_dir = collected[0][2]
+    os.makedirs(data_dir, exist_ok=True)
+    with open(os.path.join(data_dir, 'mcs.log'), 'w') as stream:
+        stream.write('{"event":"extract_loop_error","ts":%s}\n' % (globals()['NOW'] + 301))
+    advance(store, clock, 301)
+    peer.error = None
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert strict_json(peer.calls[-1][1])['sequence'] == 2
+    assert strict_json(peer.calls[0][1])['sequence'] == 1
+    advance(store, clock, 60)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert strict_json(peer.calls[-1][1])['sequence'] == 1
+    assert store.read('telemetry-status.json')['sequence'] == 2
+
+def test_policy_revision_clears_prior_consent_generation_outbox(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    assert len(store.read('telemetry-outbox.json')['entries']) == 1
+    policy = store.read('telemetry-policy.json')
+    policy['revision'] = '66666666-6666-4666-8666-666666666666'
+    policy['sections'] = ['hardware']
+    store.write('telemetry-policy.json', policy)
+    peer.error = None
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    report = strict_json(peer.calls[-1][1])
+    assert set(report['sections']) == {'hardware'}
+    assert store.read('telemetry-outbox.json')['entries'] == []
+
+
+def test_disabled_policy_clears_unsent_outbox(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    assert len(store.read('telemetry-outbox.json')['entries']) == 1
+    policy = store.read('telemetry-policy.json')
+    policy['enabled'] = False
+    store.write('telemetry-policy.json', policy)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_DISABLED'
+    assert store.read('telemetry-outbox.json')['entries'] == []
+
+
+def test_registration_change_clears_prior_device_outbox(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    assert len(store.read('telemetry-outbox.json')['entries']) == 1
+    state = store.read('state.json')
+    state['device_id'] = '77777777-7777-4777-8777-777777777777'
+    store.write('state.json', state)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_WAITING'
+    assert store.read('telemetry-outbox.json')['entries'] == []
+    assert peer.calls and len(peer.calls) == 1
 
 def test_protocol_error_on_mismatched_response(world):
     store, peer, clock, collected, sender = world
