@@ -70,7 +70,7 @@ def compact_label(progress):
     if state == "complete":
         return "✓ 完了"
     if state == "attention":
-        return "! 要確認"
+        return "⚠ 要確認"
     if 0 < done < total:
         return f"◐ 一部 {done}/{total}"
     return "◐ 未完了"

@@ -67,6 +67,34 @@ def test_cloud_unit_pins_profile_through_body_and_reservation(routed, monkeypatc
     assert provider.contract == cloud_inference.cloud_provider_contract(selection=provider.selection)
 
 
+def test_extraction_cache_heads_cover_first_batch_and_repair_prompts(routed, monkeypatch):
+    led, cfg, _calls, _reserved, _results = routed
+    seen = []
+
+    def complete(self, prompt, *, deadline, max_tokens, before_attempt, reserve_fn, after_result,
+                 cache_prefix=None):
+        before_attempt()
+        reservation = reserve_fn(self.body(prompt, max_tokens, cache_prefix), 1)
+        before_attempt()
+        seen.append(cache_prefix)
+        after_result(reservation, dict(SETTLED_200))
+        return {"status": 200, "finish_reason": "stop", "text": '{"symptoms":[]}'}
+
+    monkeypatch.setattr(worker.anthropic_client.AnthropicClient, "complete", complete)
+    provider = cloud_inference.CloudInferenceUnit(led, cfg, route="reextract", project_id=1,
+        unit_key="synthetic-cache", deadline=time.monotonic() + 120,
+        current=lambda: True, dispatch=lambda fn, **_kwargs: fn(), cache_heads=worker._CLOUD_CACHE_HEADS)
+    prompts = [
+        worker._PROMPT_HEAD + "対象本文:\n<<<\n完全合成。\n>>>\nJSON:",
+        worker._batch_prompt([("完全合成。", None, {})]),
+        worker._repair_prompt(None, ["synthetic issue"], {"symptoms": []}) + "完全合成。" + worker._PROMPT_TAIL,
+    ]
+    with legacy_cloud_routes():
+        for prompt in prompts:
+            assert provider(prompt, deadline=time.monotonic() + 120, max_tokens=100)["status"] == 200
+    assert seen == [worker._PROMPT_HEAD, worker._BATCH_HEAD, worker._REPAIR_HEAD]
+
+
 @pytest.mark.parametrize("local_circuit", [0, 60])
 @pytest.mark.parametrize("background", [False, True])
 def test_parallel_http_hooks_stay_on_ledger_owner(routed, monkeypatch, local_circuit, background):

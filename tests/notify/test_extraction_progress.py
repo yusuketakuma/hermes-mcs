@@ -187,7 +187,7 @@ def test_generation_upgrade_and_retry_status_reaches_summary_and_shared_render(l
     progress = extraction_progress.patient_progress(led.db, 1, cfg=cfg)
     assert progress[state] == 1 and progress["complete"] == 0
     text = notify_render._summary_block(led.db, 1, cfg=cfg)["text"]
-    assert ("! 要確認" in text) == (state == "attention")
+    assert ("⚠ 要確認" in text) == (state == "attention")
     assert ("◐ 未完了" in text) == (state == "processing")
     assert "SOURCE_CANARY" not in text
     content = notify_render.card_content(led.db, card, cfg=cfg)
@@ -230,5 +230,5 @@ def test_signal_and_digest_body_preserve_legacy_progress(led, monkeypatch, kind,
     body = notify_render.card_body_text(
         led.db, card, {"shown": json.dumps(["synthetic-signal"])}, stamps=False, cfg={})[1]
     assert "合成症状" in body and "合成原文" in body
-    assert (("◐ 一部 1/3" if state == "processing" else "! 要確認") in body) == (layout == 1)
+    assert (("◐ 一部 1/3" if state == "processing" else "⚠ 要確認") in body) == (layout == 1)
     assert label not in body

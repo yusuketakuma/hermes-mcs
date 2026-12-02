@@ -11,7 +11,7 @@ from extraction_progress import compact_label
     ({"state": "processing", "completed": 2, "total": 3}, "◐ 一部 2/3"),
     ({"state": "processing", "completed": 0, "total": 3}, "◐ 未完了"),
     ({"state": "processing", "completed": 3, "total": 3}, "◐ 未完了"),
-    ({"state": "attention", "completed": 3, "total": 3}, "! 要確認"),
+    ({"state": "attention", "completed": 3, "total": 3}, "⚠ 要確認"),
 ])
 def test_evidence_driven_label(progress, expected):
     assert compact_label(progress) == expected

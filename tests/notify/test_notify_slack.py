@@ -239,7 +239,7 @@ def test_slack_flush_grant_receipt_action_and_recovery(led, tmp_path, monkeypatc
         assert header[key] == raw_header[key]
     assert header["text"].startswith("09-24〜 · 1投稿 · ")
     assert header["processing_status"] == "processing"
-    assert spec["parts"]["processing_display_version"] == 3
+    assert spec["parts"]["processing_display_version"] == 4
     assert header["visible_providers"] == ["jev", "local"]
     assert header["context_progress"]["stage"] == "inputs"
     assert header["context_progress"]["percent"] == 0

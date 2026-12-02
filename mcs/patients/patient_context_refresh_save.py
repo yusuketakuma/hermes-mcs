@@ -396,6 +396,7 @@ def _save_records(u):
         progress["next_try"] = ((u.generation_wait.get('next_at') or now + wait) if u.generation_wait is not None
             else now if quality == "pending" else now + wait)
         progress["quality_state"] = quality
+        progress["wait_reason"] = deferred_reason.partition(":")[0]
         if (patient_context_refresh_state.quality_refused(quality)
                 and patient_context_refresh_state._drop_kept_tx(ledger.db, pid)):
             # The quality check refused the newer overview: the published one kept beside it is no
@@ -403,6 +404,7 @@ def _save_records(u):
             ledger.bump_inference_analysis_epoch_tx()
     elif lane == "A":
         progress.pop("quality_state", None)
+        progress.pop("wait_reason", None)
     if failure and chosen:
         # A scan's retry is bound to the occurrence it ran for, like its checkpoint: a cloud
         # attempt that started from the original keeps no cursor, and its attempts still count.

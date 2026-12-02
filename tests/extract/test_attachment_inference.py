@@ -69,6 +69,18 @@ def test_ocr_local_then_cloud_real_accounting_is_separate_from_chat(page_store):
         assert run(ledger, cfg, 'cloud')['done'] == 0 and len(cloud_calls) == 1
 
 
+def test_cloud_page_uses_extraction_prompt_cache(page_store):
+    ledger, cfg, _key, _local_calls, cloud_calls, _ = page_store
+    assert run(ledger, cfg, 'local')['done'] == 1
+    cfg['cloud_llm']['mode'] = 'on'
+    with legacy_cloud_routes():
+        assert run(ledger, cfg, 'cloud')['done'] == 1
+    content = cloud_calls[0]['messages'][0]['content']
+    assert content[0] == {'type': 'text', 'text': worker.extract_llm._PROMPT_HEAD,
+                          'cache_control': {'type': 'ephemeral'}}
+    assert content[1]['type'] == 'text' and content[1]['text']
+
+
 def test_stale_and_forged_results_never_complete(page_store):
     ledger, cfg, key, *_ = page_store
     assert run(ledger, cfg, 'local')['done'] == 1

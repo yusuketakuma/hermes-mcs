@@ -12,10 +12,33 @@ from mcs_util import payload_hash, strict_json
 PROVIDERS = (*provider_registry.CLOUD_PROVIDERS, "jev", "local")
 PROVIDER_NAMES = {**{name: provider_registry.display_name(name) for name in provider_registry.CLOUD_PROVIDERS},
                   "jev": "Jev", "local": "💻"}
-COMPACT_MARKS = {"done": "✓", "partial": "◐", "used": "●", "pending": "…", "failed": "!",
-                 "incomplete": "…", "attention": "!", "unverified": "?"}
-COMPACT_STATUS_LABELS = {"解析未完了・要確認": "! 要確認", "状況不明": "? 状況未取得",
+# Shared display categories across provider, post and patient-context indicators:
+# completed, partially/incompletely processed, waiting, paused, attention and unknown.
+STATUS_ICONS = {"complete": "✓", "partial": "◐", "waiting": "⏳", "paused": "⏸",
+                "attention": "⚠", "unknown": "?"}
+COMPACT_MARKS = {"done": STATUS_ICONS["complete"], "partial": STATUS_ICONS["partial"],
+                 "used": STATUS_ICONS["partial"], "pending": STATUS_ICONS["waiting"],
+                 "failed": STATUS_ICONS["attention"], "incomplete": STATUS_ICONS["partial"],
+                 "attention": STATUS_ICONS["attention"], "unverified": STATUS_ICONS["unknown"]}
+LEGACY_COMPACT_MARKS = {"done": "✓", "partial": "◐", "used": "●", "pending": "…",
+                        "failed": "!", "incomplete": "…", "attention": "!", "unverified": "?"}
+CONTEXT_REASON_ICONS = {"paused": STATUS_ICONS["paused"], "cloud": STATUS_ICONS["waiting"],
+                        "quality": STATUS_ICONS["attention"], "failure": STATUS_ICONS["attention"],
+                        "wait": STATUS_ICONS["waiting"]}
+COMPACT_STATUS_LABELS = {"解析未完了・要確認": "⚠ 要確認", "状況不明": "? 状況未取得",
                          "解析中": "◐ 未完了", "結果を準備中": "◐ 未完了", "解析完了": "✓ 完了"}
+LEGACY_COMPACT_STATUS_LABELS = {**COMPACT_STATUS_LABELS, "解析未完了・要確認": "! 要確認"}
+PROCESSING_DISPLAY_VERSION = 4
+
+
+def compact_marks(display_version=PROCESSING_DISPLAY_VERSION):
+    return COMPACT_MARKS if display_version in (None, PROCESSING_DISPLAY_VERSION) else LEGACY_COMPACT_MARKS
+
+
+def compact_status_labels(display_version=PROCESSING_DISPLAY_VERSION):
+    return COMPACT_STATUS_LABELS if display_version in (None, PROCESSING_DISPLAY_VERSION) else LEGACY_COMPACT_STATUS_LABELS
+
+
 STATE_LABELS = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
                 "pending": "処理待ち", "failed": "失敗", "unknown": "不明", "used": "使用あり",
                 "incomplete": "未完了", "attention": "要確認", "unverified": "状況未確認"}
@@ -333,10 +356,11 @@ def header_problem(header):
     progress = header.get("context_progress")
     return (header.get("processing_status") not in ("complete", "processing", "preparing")
             or any(header["provider_states"][key] in PROBLEM_STATES for key in header["visible_providers"])
-            or (progress is not None and (progress["held"] or progress["stage"] == "unknown")))
+            or (progress is not None and (progress["held"] or progress["stage"] == "unknown"
+            or progress.get("reason") in ("paused", "cloud", "quality", "failure", "wait"))))
 
 
-def compact_header_parts(header, quiet=False):
+def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
     """Sealed compact header -> (display prefix, ordered provider keys).
 
     Owner decision 2026-11-16 (``quiet``, a spec's processing_header_quiet):
@@ -354,7 +378,7 @@ def compact_header_parts(header, quiet=False):
     else:
         text = text.partition(" · 採用結果の処理順: ")[0]
         ordered = list(sequence or []) + [key for key in visible if key not in (sequence or [])]
-    for label, short in COMPACT_STATUS_LABELS.items():
+    for label, short in compact_status_labels(display_version).items():
         base, found, rest = text.rpartition(label)
         if found and (not base or base.endswith(" · ")) and (not rest or rest.startswith(" · ")):
             break
@@ -366,20 +390,22 @@ def compact_header_parts(header, quiet=False):
     return " · ".join(part for part in (base.removesuffix(" · "), quiet) if part), []
 
 
-def compact_header(header, quiet=False):
+def compact_header(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
     """Render a validated processing header without claiming live execution."""
     states = header["provider_states"]
-    prefix, ordered = compact_header_parts(header, quiet)
-    providers = "  ".join(f"{PROVIDER_NAMES[key]} {COMPACT_MARKS[states[key]]}"
-                          for key in ordered if states[key] in COMPACT_MARKS)
+    prefix, ordered = compact_header_parts(header, quiet, display_version)
+    marks = compact_marks(display_version)
+    providers = "  ".join(f"{PROVIDER_NAMES[key]} {marks[states[key]]}"
+                          for key in ordered if states[key] in marks)
     return prefix + (" · " + providers if providers else "")
 
 
 def valid_context_progress(value):
     """Validate only the sealed display evidence, never grant inference or send permission."""
     from mcs_util import valid_hash
-    if (not isinstance(value, dict) or set(value) != {
-            'proof_version', 'percent', 'stage', 'held', 'source_sig', 'observed_at'}
+    if (not isinstance(value, dict) or not {'proof_version', 'percent', 'stage', 'held', 'source_sig', 'observed_at'} <= set(value)
+            or not set(value) <= {'proof_version', 'percent', 'stage', 'held', 'source_sig', 'observed_at', 'reason'}
+            or ('reason' in value and value['reason'] not in ('paused', 'cloud', 'quality', 'failure', 'wait'))
             or type(value['proof_version']) is not int or value['proof_version'] != 1
             or type(value['held']) is not bool
             or type(value['observed_at']) not in (int, float)
@@ -401,4 +427,7 @@ def context_progress_text(value):
     if value['stage'] == 'inactive':
         return ''
     percent = '—' if value['percent'] is None else str(value['percent']) + '%'
-    return '👤 ' + percent + (' 保留' if value['held'] else '')
+    reason = CONTEXT_REASON_ICONS.get(value.get('reason'))
+    if reason is None and value['held']:
+        reason = STATUS_ICONS['paused']
+    return '👤 ' + percent + (' ' + reason if reason else '')

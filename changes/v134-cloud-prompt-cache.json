@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "クラウド解析で固定プロンプトのキャッシュ利用を拡大",
+  "summary": "クラウドLLMへ送る抽出・添付・意味解析の固定プロンプト冒頭を、従来の一部経路だけでなく修復再問・添付OCR解析・意味解析でもproviderのprefix cacheへ載せるようにしました。同じ定型指示を通常入力として繰り返し送る割合が減り、クラウド費用と応答待ち時間を抑えます。抽出内容や送信条件、課金の照合条件は変えません。",
+  "upgrade": "追加操作は不要です。実行中のworkerは次回再起動後に新しい送信形式を使います。",
+  "details": [
+    "修復再問は修復専用の固定冒頭をcache対象にします。",
+    "意味解析は事実抽出と要約の固定冒頭をcache対象にします。",
+    "cacheに乗らない初回や有効期限切れの送信は従来どおり通常入力として計上されます。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_prompts.py",
+    "mcs/extract/attachment_inference.py",
+    "mcs/semantic/semantic_llm.py",
+    "mcs/semantic/semantic_transport.py"
+  ]
+}
