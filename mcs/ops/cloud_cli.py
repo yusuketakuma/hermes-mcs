@@ -834,16 +834,11 @@ def _incomplete_report(settings, *, key, error, interrupted, completed, accounti
 def _outstanding_next_actions(result):
     """Operator-safe next steps for verified unresolved cloud accounting."""
     actions = []
-    missing = result.get("missing_results")
     unsettled = result.get("unsettled_results")
-    if type(missing) is int and missing:
-        actions.append({"action": "local_rebuild_plan",
-                        "command": "mcs cloud-llm local-rebuild-plan --out /tmp/mcs-local-rebuild-plan.json",
-                        "reason": "支払い済みで回答が保存されていない送信があります"})
     if type(unsettled) is int and unsettled:
         actions.append({"action": "recheck_outstanding",
                         "command": "mcs cloud-llm outstanding",
-                        "reason": "回答はありますが精算検証が残っています"})
+                        "reason": "結果記録を精算できない送信があります"})
     if result.get("carried_unresolved_requests"):
         actions.append({"action": "review_context_reset_carryover",
                         "command": "mcs cloud-llm outstanding --full",

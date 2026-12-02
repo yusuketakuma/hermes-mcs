@@ -1188,8 +1188,9 @@ def test_outstanding_lists_only_verified_next_actions(world, monkeypatch, capsys
     assert cli.command(args) == 0
     result = json.loads(capsys.readouterr().out)
     assert [row["action"] for row in result["next_actions"]] == [
-        "local_rebuild_plan", "recheck_outstanding", "review_context_reset_carryover"]
-    assert "local-rebuild-plan" in result["next_actions"][0]["command"]
+        "recheck_outstanding", "review_context_reset_carryover"]
+    assert all("local-rebuild-plan" not in row["command"] for row in result["next_actions"])
+    assert all("回答はあります" not in row["reason"] for row in result["next_actions"])
 
 
 def test_outstanding_omits_actions_for_unknown_counts(world, monkeypatch, capsys):

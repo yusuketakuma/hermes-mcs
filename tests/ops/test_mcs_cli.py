@@ -66,6 +66,13 @@ def test_setup_services_is_explicit(pinned, monkeypatch):
     assert calls == [True]
 
 
+def test_cloud_llm_routes_to_existing_cloud_cli(pinned, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mcs_setup, "main", lambda argv: calls.append(argv) or 0)
+    assert mcs_cli.main(["cloud-llm", "outstanding"]) == 0
+    assert calls == [["cloud-llm", "outstanding"]]
+
+
 def test_setup_check_routes_to_check(pinned, monkeypatch):
     calls = []
     monkeypatch.setattr(mcs_setup, "main", lambda argv: calls.append(argv) or 0)
