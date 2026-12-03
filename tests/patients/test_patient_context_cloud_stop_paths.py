@@ -1731,12 +1731,13 @@ def test_request_that_never_left_does_not_hide_the_sent_one_beside_it(runtime, r
     results = [json.loads(row['meta'])['http_class'] for row in ledger.artifacts('cloud_usage_result')]
     assert results == ['http_200', 'not_sent'] and len(sent) == 1, (outcome, results)
     monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: 'auth_error')
-    for _ in range(3):
-        outcome = step(runtime, cfg=cfg)
-        # The answered request is still cloud work of this input: it waits for a person.
-        assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
-            'deferred', 'patient_context_cloud_deferred:auth_error', 'auth_error'), outcome
-    assert not local_calls and not _dispositions(ledger) and not _scan_rows(ledger)
+    outcome = step(runtime, cfg=cfg)
+    # The answered request is still cloud work of this input. An account stop holds the cloud
+    # until a person resumes it (owner decision of 2026-12-03): the source is rebuilt locally,
+    # and the answered request is recorded as replaced, never adopted or sent again.
+    assert (outcome['status'], outcome['cloud_refusal']) == ('progressed', 'auth_error'), outcome
+    assert _local_sources(local_calls) and _local_fallback_scans(ledger)
+    assert ('%s' % answered, 'superseded_local') in _dispositions(ledger)
     assert _reservations(ledger, 'scan:1')[0] == answered and len(sent) == 1
 
 

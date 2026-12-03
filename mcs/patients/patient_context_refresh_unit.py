@@ -632,7 +632,7 @@ class _Unit:
             except (cloud_inference.CloudFallback, ValueError) as error:
                 changed = isinstance(error, cloud_inference.CloudFallback) and str(error) == "cloud_unit_changed"
                 # A rejection the provider confirmed unbilled left no paid work to pin the unit.
-                paid = provider.possibly_billed
+                paid = getattr(provider, "possibly_billed", provider.possibly_sent)
                 self.generation_contacted = self.generation_contacted or paid
                 unresolved = getattr(provider, 'unresolved', paid)
                 self.generation_uncertain = self.generation_uncertain or bool(unresolved)
