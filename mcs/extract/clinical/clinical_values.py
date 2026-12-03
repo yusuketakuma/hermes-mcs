@@ -249,8 +249,11 @@ def _fold_chars(text: str) -> str:
 def _non_measure_hit(body: str, s: int, e: int) -> bool:
     """Whether the number is a clinical finding's count rather than the reading of a vital label."""
     folded = _fold_chars(body[:e + 2 * _VITAL_WIN_FWD])
+    # A label names the number only where _nearest_vital_label sees it from the number itself; a label
+    # beyond that would leave the number unlabelled, kept under whatever key the model gave it.
+    label_start = max(0, s - _VITAL_WIN_BACK)
     # A pair (120/80) is judged as one reading, from where it starts to where it ends.
-    first = _PAIR_FIRST.search(folded, max(0, s - _VITAL_WIN_BACK), s)
+    first = _PAIR_FIRST.search(folded, label_start, s)
     second = None if first else _PAIR_SECOND.match(folded, e)
     if first is not None:
         s = first.start()
@@ -272,9 +275,7 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
     absent = _FINDING_ABSENT.fullmatch(folded, finding.end(), s) is not None
     if (not absent or not _PULSE_RATE_AFTER.match(folded, e)) and _FINDING_COUNT_AFTER.match(folded, e):
         return True
-    # A label is looked for before the first finding too (脈拍 PVCなし、PACなし、72/分).
-    labels = [(cls, m) for cls, rx in _VITAL_LABELS.items()
-              for m in rx.finditer(body, max(0, findings[0].start() - _VITAL_WIN_BACK), s)
+    labels = [(cls, m) for cls, rx in _VITAL_LABELS.items() for m in rx.finditer(body, label_start, s)
               if not any(f.start() <= m.start() < f.end() for f in findings)]
     # A label written after the finding names the number (不整脈あり、HR 88).
     if any(m.end() > finding.end() for _, m in labels):
