@@ -254,6 +254,17 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     return judged("usable", None, selection)
 
 
+def selection_settings(cfg, settings, selection, *, route, purpose, root=None):
+    """The settings ``selection`` is judged and sent under: ``settings`` for the configured
+    provider, else the stand-in provider's own (:func:`resolve_contract`), or None."""
+    if selection is None or selection["provider"] == settings["provider"]:
+        return settings
+    pin = route_contract(cfg, selection, route=route, purpose=purpose, root=root)
+    if pin is None:
+        return None
+    return resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, wait=False).settings
+
+
 def serving_provider(cfg, ledger, root=None):
     """The provider new work goes to while the configured one is stopped (:func:`resolve_profile`), or None."""
     settings, errors = cloud_policy.resolve_settings(cfg, root)

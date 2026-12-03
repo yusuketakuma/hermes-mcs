@@ -205,3 +205,34 @@ def test_status_names_the_provider_serving_while_the_configured_one_is_stopped(w
     assert cloud_profile_contract.serving_provider(cfg, db, str(root)) == "openai"
     _stop(db, "openai")
     assert cloud_profile_contract.serving_provider(cfg, db, str(root)) is None
+
+
+def test_a_stand_in_send_reaches_the_alternate_and_is_reserved_at_its_price(world, monkeypatch):
+    from contextlib import nullcontext
+    import cloud_backlog
+    import openai_client
+    root, db = world
+    cfg = _cfg(root)
+    monkeypatch.setattr(cloud_policy, "send_route", lambda route: True)
+    monkeypatch.setattr(cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
+    monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: True)
+    import cloud_inference
+    monkeypatch.setattr(cloud_inference, "load_config", lambda: cfg)
+    received = []
+
+    def request(self, method, body, timeout, **kwargs):
+        received.append(body)
+        return 200, {}, json.dumps({"status": "completed", "model": body["model"], "service_tier": "default",
+            "output": [{"type": "message", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "{}"}]}],
+            "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3,
+                      "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}}).encode()
+    monkeypatch.setattr(openai_client.OpenAIClient, "request", request)
+    _stop(db, "anthropic")
+    unit = _unit(db, cfg)
+    response = unit("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert response["status"] == 200 and len(received) == 1
+    assert received[0]["model"] == openai_client.MODEL
+    reserve, = db.artifacts("cloud_usage_reserve")
+    assert json.loads(reserve["meta"])["model"] == openai_client.MODEL
+    assert db.artifacts("cloud_usage_result")

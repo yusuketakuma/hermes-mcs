@@ -186,9 +186,12 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     distinct = (selection['profile'] is not None
                 or cloud_inference.cloud_provider_contract(selection=selection) != patient_context_refresh_state._route(cfg, pid)["provider"])
     selected_tokens = cloud_policy.selection_max_tokens(selection)
-    if not spent and cloud_policy.budget_block_reason(
-            ledger, cloud_inference.resolve_cloud_settings(cfg), max_tokens=selected_tokens,
-            input_bound=cloud_policy.input_bound(request_texts), selection=selection):
+    selected_settings = cloud_profile_contract.selection_settings(
+        cfg, cloud_inference.resolve_cloud_settings(cfg), selection, route="patient_context",
+        purpose="quality_repair", root=extract_llm.HOME)
+    if not spent and (selected_settings is None or cloud_policy.budget_block_reason(
+            ledger, selected_settings, max_tokens=selected_tokens,
+            input_bound=cloud_policy.input_bound(request_texts), selection=selection)):
         _note("repair_budget")
         return "deferred", None
     owner = {"workday_id": workday_id, "source_sig": identity["input_key"]}
