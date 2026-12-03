@@ -98,7 +98,6 @@ from setup_config_snapshot import (
     _publish_split_config as _publish_split_config,
     _locked_current_state as _locked_current_state,
     _init_reselect_provider as _init_reselect_provider,
-    _init_pin_cloud_mode as _init_pin_cloud_mode,
     _init_save_config as _init_save_config,
 )
 import service_management
@@ -209,7 +208,6 @@ def cmd_init(args) -> int:
             return 130
 
     _init_reselect_provider(cfg, initial_config, args.set)
-    _init_pin_cloud_mode(cfg, initial_config, HOME)
 
     # The wizard can change the selected recovery interpreter.
     why = None if cfg.get("recovery_python") == checked_recovery else runtime_inspection.configured_recovery_problem(cfg, checkout=REPO_ROOT)

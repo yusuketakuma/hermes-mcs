@@ -200,9 +200,6 @@ def _print_cloud(cloud, runtime):
             if not (cloud["config_errors"] or cloud["held_provider"]):
                 print("  キーを登録すると on になります。止めたままにするには mcs settings plan / apply の"
                       " --set 'cloud_llm.mode=\"off\"' で off を明示してください。")
-        else:
-            print("  次の更新の適用時に、mode の on（対象患者の指定がなければ全患者も）を設定へ書き足します"
-                  "（費用上限の解除・設定の誤り・Slackの準備中などの場合を除きます）。")
 
 
 def _print_list(cfg, as_json):
