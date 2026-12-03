@@ -141,9 +141,14 @@ _GIT_ENV_DENIED = {
 }
 
 
+def _without_git_variables():
+    """The caller's environment minus GIT_*, for git and for every updater child."""
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
 def _git_environment():
-    env = {key: value for key, value in os.environ.items()
-           if key not in _GIT_ENV_DENIED and not key.startswith("GIT_")}
+    env = {key: value for key, value in _without_git_variables().items()
+           if key not in _GIT_ENV_DENIED}
     env.update({
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -535,7 +540,7 @@ def _installed_update(args, repo, tag):
         print('導入済みの更新プログラムを確認できません。更新を開始せず、担当者に導入状態の確認を依頼してください。')
         return 2
     command = [sys.executable, str(updater), 'plan', '--tag', tag]
-    env = dict(os.environ)
+    env = _without_git_variables()
     env.pop('MCS_UPDATE_KEEP_HERMES_CHECKOUT', None)
     env.pop('MCS_UPDATE_OPTIONS_EXPECTED', None)
     env.pop('MCS_UPDATE_RUNTIME_EXPECTED', None)
@@ -694,7 +699,7 @@ def _main(argv=None) -> int:
                 cmd += [f"--install-arg={a}" for a in args.install_arg]
                 if candidate_sha is not None:
                     cmd += ["--confirm-human", f"--reason={args.reason}"]
-            env = {**os.environ, "MCS_UPDATE_REPO": repo}
+            env = {**_without_git_variables(), "MCS_UPDATE_REPO": repo}
             env.pop("MCS_UPDATE_KEEP_HERMES_CHECKOUT", None)
             env.pop("MCS_UPDATE_OPTIONS_EXPECTED", None)
             env.pop('MCS_UPDATE_RUNTIME_EXPECTED', None)

@@ -723,6 +723,31 @@ def test_launcher_cleans_staging_on_launch_error_or_cancellation(tmp_path, monke
     assert not staged.exists()
 
 
+def test_launcher_starts_the_updater_without_inherited_git_variables(tmp_path, monkeypatch):
+    launcher = _launcher()
+    staged = tmp_path / "staging"
+    staged.mkdir(mode=0o700)
+    monkeypatch.setattr(launcher.tempfile, "mkdtemp", lambda **_kw: str(staged))
+    monkeypatch.setattr(launcher, "_git", lambda *_args, **_kw: str(tmp_path))
+    monkeypatch.setattr(launcher, "_verified_release_commit", lambda *_a: "a" * 40)
+
+    def extract(*_args, local_candidate=False):
+        target = staged / "mcs/ops/mcs_update.py"
+        target.parent.mkdir(parents=True)
+        target.write_text("# synthetic updater\n")
+
+    seen = []
+    monkeypatch.setattr(launcher, "extract", extract)
+    monkeypatch.setattr(launcher, "_run_updater",
+                        lambda command, env, **_kw: seen.append(env) or subprocess.CompletedProcess(command, 0))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign.git"))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(tmp_path / "foreign.git" / "objects"))
+    launcher.main(["--repo", str(tmp_path), "--no-fetch", "plan", "--to", "v1.2.0"])
+    assert len(seen) == 1
+    assert not [key for key in seen[0] if key.startswith("GIT_")]
+    assert seen[0]["MCS_UPDATE_REPO"] == str(tmp_path)
+
+
 def test_git_unavailable_reports_launch_failure(tmp_path, monkeypatch):
     launcher = _launcher()
 

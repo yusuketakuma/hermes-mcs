@@ -1,11 +1,15 @@
 {
   "category": "fixed",
   "title": "更新時のGitが環境変数で別のリポジトリを読む問題を修正",
-  "summary": "端末で GIT_DIR などの Git 環境変数を設定したまま mcs update を実行すると、更新支援と更新プログラムが MCS の保存先ではなく別のリポジトリの版情報や更新プログラムを読む場合がありました。更新時の Git は、引き継いだ GIT_ で始まる環境変数をすべて外し、指定した保存先だけを読みます。",
+  "summary": "端末で GIT_DIR などの Git 環境変数を設定したまま mcs update を実行すると、更新支援と更新プログラムが MCS の保存先ではなく別のリポジトリの版情報や更新プログラムを読む場合がありました。更新支援は、自身の Git 実行と、起動する更新プログラムの両方から、引き継いだ GIT_ で始まる環境変数をすべて外します。",
   "upgrade": "追加操作は不要です。",
   "details": [
-    "scripts/mcs_upgrade.py と mcs/ops/update/update_discovery.py の Git 実行で、GIT_DIR・GIT_WORK_TREE・GIT_OBJECT_DIRECTORY などを含む GIT_ で始まる環境変数を引き継がない。",
+    "scripts/mcs_upgrade.py の Git 実行と、mcs_update.py を起動するときの環境から、GIT_DIR・GIT_WORK_TREE・GIT_OBJECT_DIRECTORY などを含む GIT_ で始まる環境変数を外す。更新プログラム内の事前確認・リポジトリ操作・実行方法の移行で使う Git もこの環境を引き継ぐ。",
+    "mcs/ops/update/update_discovery.py の Git 実行でも、渡された環境から GIT_ で始まる変数を外す。",
     "設定の上書きを止める GIT_CONFIG_NOSYSTEM などの固定値と、プロキシ・パスワード入力補助の除外はこれまでどおり。"
   ],
-  "refs": ["scripts/mcs_upgrade.py", "mcs/ops/update/update_discovery.py"]
+  "refs": [
+    "scripts/mcs_upgrade.py",
+    "mcs/ops/update/update_discovery.py"
+  ]
 }
