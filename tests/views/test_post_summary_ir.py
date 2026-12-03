@@ -489,4 +489,4 @@ def test_grouped_card_keeps_contacts_demographics_and_noncurrent_storage_private
     text = '\n'.join(lines)
     assert 'バイタル・測定:' in text
     assert '連絡先' not in text and '合成歳' not in text
-    assert '保管場所:冷蔵庫' not in text
+    assert '冷蔵庫' not in text

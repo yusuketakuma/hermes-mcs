@@ -383,17 +383,23 @@ def _patient_context_rows(llm, context):
             continue
         details = []
         detail_quotes = []
+        noncurrent = False
         for detail in item.get('details') if isinstance(item.get('details'), list) else []:
-            # owner 2026-10-14: only the pharmacy details approved for shared cards,
-            # and never a past or negated one (the legacy card's noncurrent check)
+            # owner 2026-10-14: only the pharmacy details approved for shared cards
             if not isinstance(detail, dict) or detail.get('key') not in _CARD_DETAIL_LABEL \
-                    or not isinstance(detail.get('value'), str) or not detail['value'].strip() \
-                    or noncurrent_detail(body, detail.get('evidence'), detail['value'],
-                                         key=detail['key'], subject=item.get('subject')):
+                    or not isinstance(detail.get('value'), str) or not detail['value'].strip():
+                continue
+            # a past or negated one (the legacy card's noncurrent check) withholds the
+            # whole statement, which quotes the same source
+            if noncurrent_detail(body, detail.get('evidence'), detail['value'],
+                                 key=detail['key'], subject=item.get('subject')):
+                noncurrent = True
                 continue
             labels = DETAIL_LABELS[detail['key']]
             details.append(f"{labels[0]}:{detail['value'].strip()}")
             detail_quotes.append(detail.get('evidence'))
+        if noncurrent:
+            continue
         subject = item.get('subject') if item.get('subject') in ('patient', 'family', 'other') else 'patient'
         if subject == 'patient' and context[2] != 'patient' \
                 and (scope := item_scope(item, context, text)) in ('family', 'other', 'unknown'):
