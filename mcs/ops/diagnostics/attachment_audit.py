@@ -16,6 +16,7 @@ import _mcs_path  # noqa: F401
 from ledger import LedgerReader
 from mcs_util import payload_hash
 from snapshot_evidence import hash_file, snapshot_binding
+import sql_deadline
 
 FORMAT = "mcs-attachment-audit/1"
 # Only a confirmed absent, short/long or unreadable payload is a refetch
@@ -115,7 +116,7 @@ def audit(snapshot, attachment_root, *, limit=1000, max_seconds=30.0, after_id=0
             if not COLUMNS <= {r[1] for r in db.execute("PRAGMA table_info(attachments)")}:
                 raise ValueError("attachment_schema_unsupported")
             binding = snapshot_binding(db)
-            db.set_progress_handler(lambda: int(clock() >= scan_deadline), 100)
+            sql_deadline.stop_at(db, scan_deadline, steps=100, clock=clock)
             try:
                 pending = db.execute(
                     "SELECT COUNT(*) FROM attachments WHERE state='downloaded' "
