@@ -112,13 +112,19 @@ _VITAL_LABELS = {
 # Forward window: only units that sit right after the number. A label
 # word after it (P72 SpO2…) names the NEXT reading, not this one.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
-# Explicit clinical findings whose counts are not measurements. A negated finding
-# (不整脈なし, 不整脈(-), 不整脈は認めず) names no count.
-_NON_MEASURE_LABEL = re.compile(
-    r"不整脈(?![ \t　]*(?:[はも:：][ \t　]*)?(?:な[しく]|無[しく]|ない|認め(?:ず|ない|ません)|ありません"
-    r"|[み見]られ(?:ず|ない|ません)|[(（][ \t　]*[-−－ー][ \t　]*[)）]))")
-# A count, a range or a duration after the number keeps it the finding's (20回, 60～70回, 20秒).
-_FINDING_COUNT_AFTER = re.compile(r"[ \t　]*(?:回(?![ \t　]*[/／][ \t　]*分)|[～〜~]|秒|分間)")
+# Explicit clinical findings whose counts are not measurements. A finding written as
+# absent (不整脈なし, 不整脈(-), 不整脈は認めず) names no count of its own, unless the
+# absence is itself denied (不整脈ないとは言えず).
+_FINDING_WORD = r"不整脈|期外収縮|PVC|PAC|VPC|APC|[Ss]hort ?run|ショートラン"
+_FINDING_ABSENT = (r"(?![ \t　]*(?:[はも:：][ \t　]*)?(?:(?:な[しく]|無[しく]|ない|認め(?:ず|ない|ません)|ありません"
+                   r"|[み見]られ(?:ず|ない|ません))(?![ \t　]*(?:とは|とも|わけ|か(?:どうか|も|[、。?？]|$)))"
+                   r"|[(（][ \t　]*[-−－ー][ \t　]*[)）]))")
+_ANY_FINDING = re.compile(_FINDING_WORD)
+_NON_MEASURE_LABEL = re.compile(rf"(?:{_FINDING_WORD}){_FINDING_ABSENT}")
+# A count, a run, a rate per minute without 回, a range or a duration after the number is a
+# finding's (20回, 3連発, 50発/分, PVC 12/分, 60～70回, 20秒); 72回/分 stays a pulse unit.
+_FINDING_COUNT_AFTER = re.compile(
+    r"[ \t　]*(?:回(?![ \t　]*[/／][ \t　]*分)|連発|発|[/／][ \t　]*分|[～〜~]|秒|分間)")
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
                 "sbp": "bp", "dbp": "bp", "spo2": "spo2", "bs": "bs"}
 _VITAL_WIN_BACK = 14
@@ -232,12 +238,10 @@ def _vital_current(body: str, pos: int) -> bool:
 def _non_measure_hit(body: str, s: int, e: int) -> bool:
     """Whether a clinical finding count label is nearer than any vital label."""
     start = max(0, s - _VITAL_WIN_BACK)
-    finding = None
-    finding_start = finding_end = None
-    for m in _NON_MEASURE_LABEL.finditer(body, start, s):
-        finding = s - m.end()
-        finding_start, finding_end = m.span()
-    if finding is None:
+    word_end = None
+    for m in _ANY_FINDING.finditer(body, start, s):
+        word_end = m.end()
+    if word_end is None:
         return False
     # An explicit measurement unit after the number is stronger evidence than
     # the finding word before it (不整脈あり、120/80mmHg).
@@ -245,7 +249,18 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
         return False
     # Sentence-final punctuation ends the finding's noun phrase. A newline does
     # not: clinical notes often write 「不整脈:」 and its count on the next line.
-    if re.search(r"[。！？!?]", body[finding_end:s]):
+    if re.search(r"[。！？!?]", body[word_end:s]):
+        return False
+    # A count after the number is a finding's, whether or not the nearer finding is
+    # written as absent (不整脈なし、PVC 20回).
+    if _FINDING_COUNT_AFTER.match(body, e):
+        return True
+    finding = None
+    finding_start = None
+    for m in _NON_MEASURE_LABEL.finditer(body, start, s):
+        finding = s - m.end()
+        finding_start = m.start()
+    if finding is None:
         return False
     vital = None
     label_before = None
@@ -258,8 +273,7 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
                 label_before = max(label_before or 0, m.end())
     # A vital label still waiting for its value names the number across the finding
     # (脈拍 不整脈あり 88); a label with its own value (脈拍72、不整脈20回) does not.
-    if (label_before is not None and not re.search(r"[0-9０-９]", body[label_before:s])
-            and not _FINDING_COUNT_AFTER.match(body, e)):
+    if label_before is not None and not re.search(r"[0-9０-９]", body[label_before:s]):
         return False
     return vital is None or finding < vital
 

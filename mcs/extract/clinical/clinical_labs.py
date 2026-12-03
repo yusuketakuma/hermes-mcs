@@ -485,7 +485,9 @@ _LAB_RESULT = re.compile(f"({fold_surface(_LAB_SPELLINGS)})" + _RESULT_NUMBER)
 # stem (アスパラギン酸カリウム, 塩化カリウム), a dosage form (ラシックス錠, 徐放錠) or a strength after it, and
 # then its dose (アスパラK 分3, ラシックス錠20mg 1錠, KCL 分3). A dose direction or dosage form alone
 # has no such name (カリウム 4、分2).
-_NAMED_PRESCRIPTION = (rf"(?:(?:[ァ-ヺー]*+|[一-龥]*){_SALT_ENDING}[ァ-ヺー]++|[ァ-ヺー]++|[一-龥]+薬|[a-z]{{2,}}+)"
+# Latin dose directions and units are no drug name (po 分3, bid 2錠, tab 1錠, mg 2錠, mL 分2).
+_DOSE_LATIN = r"(?:po|bid|tid|qid|qd|qod|qhs|hs|prn|tabs?|caps?|mg|mcg|ug|ml|iu|sc|iv|im|od|ac|pc)(?![a-z])"
+_NAMED_PRESCRIPTION = (rf"(?:(?:[ァ-ヺー]*+|[一-龥]*){_SALT_ENDING}[ァ-ヺー]++|[ァ-ヺー]++|[一-龥]+薬|(?!{_DOSE_LATIN})[a-z]{{2,}}+)"
                        rf"[a-z]*(?:(?:徐放)?(?:{MED_FORMS}))?(?:{_MED_STRENGTH})?"
                        rf"(?:分[0-9]|[0-9]+(?:{MED_FORMS}|包))")
 _AFTER_COMMA = rf"[、,](?!(?:ドライシロップ|{MED_FORMS}))"
@@ -503,12 +505,14 @@ _LAB_TAIL = re.compile(fold_surface(
 _LAB_TAIL_END = re.compile(fold_surface(
     rf"[。;]|の?ため|により|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
 _LAYOUT_REACH = 256   # characters read on each side of a reading; longer lines are no layout
-# What can make the rest of a panel its predicate, so that every listed value may be a threshold or
-# a dose: a condition, a comparator after a number, a request (補正カルシウム 8.5未満なら連絡, 130以下で
-# 連絡, 5.5で連絡ください), or a dose direction (カリウム 4.0、クレアチニン 0.9、分2). Any other rest
+# What can make the rest of a panel its predicate, so that every listed value may be a threshold, a
+# target or a dose: a condition (なら, 際, とき), a comparison anywhere in the rest (未満, 以上, を超え,
+# を上回る, ≧, 程度, ように), a request (5.5で連絡ください), or a dose direction (、分2). Any other rest
 # reports the readings (主治医に連絡済み, 前回と著変なし, とのこと).
 _PANEL_PREDICATE = re.compile(fold_surface(
-    rf"なら|たら|れば|場合|[0-9][a-zμ%/.0-9]*(?:未満|以上|以下|超|を下回|を切)|{clinical_scope.URGENT_REQUEST.pattern}"
+    r"なら|たら|れば|場合|とき|時[はにも]|際|ように|よう[にな]|危険|目標|目安|維持|管理|調整|コントロール"
+    r"|未満|以上|以下|超|越|上回|下回|を切|程度|前後|[≧≦≥≤><＞＜]"
+    rf"|{clinical_scope.URGENT_REQUEST.pattern}"
     rf"|分[0-9]|日[0-9]回|[0-9]回/日|[0-9]+(?:{MED_FORMS}|包)|ドライシロップ|頓用|頓服|必要時|食[前後間]|就寝前"))
 
 
