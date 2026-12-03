@@ -5,8 +5,11 @@
   "upgrade": "追加操作は不要です。更新後の mcs コマンドからそのまま使えます。",
   "details": [
     "mcs setup の振り分けを手書きの一覧ではなく、設定ツールが登録しているコマンド名から決める。",
-    "accounts・remote-enroll のほか、設定ツールに登録済みのコマンドも mcs setup <名前> で実行できる。",
+    "accounts・remote-enroll のほか、設定ツールに登録済みのコマンドも mcs setup に続けてコマンド名を指定すれば実行できる。",
     "コマンド名を付けない mcs setup はこれまでどおり初期設定（init）として扱う。"
   ],
-  "refs": ["mcs/ops/mcs_cli.py", "mcs/ops/mcs_setup.py"]
+  "refs": [
+    "mcs/ops/mcs_cli.py",
+    "mcs/ops/mcs_setup.py"
+  ]
 }
