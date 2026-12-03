@@ -93,6 +93,31 @@ def test_setup_features_routes_to_features(pinned, monkeypatch):
     assert calls == [["features"]]
 
 
+def test_setup_accounts_reaches_account_guide(pinned, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mcs_setup, "cmd_accounts",
+                        lambda args: calls.append(args.account_mode) or 0)
+    assert mcs_cli.main(["setup", "accounts", "--local-staff"]) == 0
+    assert calls == ["local-staff"]
+
+
+def test_setup_remote_enroll_reaches_enrollment(pinned, monkeypatch):
+    import remote_access_setup
+    calls = []
+    monkeypatch.setattr(remote_access_setup, "enroll_command",
+                        lambda args: calls.append(args.first_admin) or 0)
+    assert mcs_cli.main(["setup", "remote-enroll", "--first-admin"]) == 0
+    assert calls == [True]
+
+
+@pytest.mark.parametrize("name", sorted(mcs_setup.subcommands()))
+def test_every_setup_subcommand_is_routable(pinned, monkeypatch, name):
+    calls = []
+    monkeypatch.setattr(mcs_setup, "main", lambda argv: calls.append(argv) or 0)
+    assert mcs_cli.main(["setup", name, "--synthetic-flag"]) == 0
+    assert calls == [[name, "--synthetic-flag"]]
+
+
 @pytest.mark.parametrize("argv", [
     ["doctor", "--probe", "all"], ["doctor", "--fix"],
     ["setup", "--password", "synthetic"],

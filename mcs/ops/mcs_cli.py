@@ -111,9 +111,8 @@ def main(argv: list[str] | None = None) -> int:
             return mcs_drug.main(rest)
         case "setup":
             import mcs_setup
-            # services/check/features are explicit; init owns its final check and secrets.
-            command = (rest[0] if rest and rest[0] in ("init", "services", "check", "postinstall", "features", "api-keys", "slack-channels", "browser", "remote")
-                       else "init")
+            # A named setup subcommand runs as given; anything else is init's options.
+            command = rest[0] if rest and rest[0] in mcs_setup.subcommands() else "init"
             forwarded = rest[1:] if rest and rest[0] == command else rest
             return mcs_setup.main([command, *forwarded])
         case "doctor":
