@@ -760,8 +760,8 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
           and not progress['rows'] and not progress['pending']):
         # A finished traversal that left nothing eligible is kept until its
         # TTL too, instead of walking every job again on each idle pass: one
-        # query on the pending-due index returns the rows below the cursor
-        # that are due now or left for the worker, as a rebuild would.
+        # query over the pending rows of these kinds returns those below the
+        # cursor that are due now or left for the worker, as a rebuild would.
         due = db.execute(
             'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
             + patient_priority.latest_activity_sql('j.project_id') + ', '

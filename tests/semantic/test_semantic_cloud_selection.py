@@ -439,9 +439,10 @@ def test_cloud_selection_invalidates_progress_when_config_changes(cloud, monkeyp
     clock[0] = 0.0
     with legacy_cloud_routes():
         selected = semantic_drain._select_cloud_due(led, 'backlog', ('semantic',), False, 1, deadline=10.0)[0]
-    # the old progress is dropped; an empty traversal under the new binding may be kept
+    # the old progress is dropped; the new binding's empty traversal is kept
     progress = semantic_due_selection._cloud_selection_progress
-    assert selected == [] and (progress is None or progress['binding'] != old)
+    assert selected == [] and progress['binding'] != old
+    assert progress['scanned'] is not None and not progress['rows'] and not progress['pending']
     assert old is not None and not calls
 
 

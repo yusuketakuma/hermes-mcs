@@ -214,9 +214,10 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
         return status
     except runtime.RuntimeOff as error:
         _why(diagnostics, 'permission_refused' if error.stage.endswith(':permission') else 'off_or_scope')
-        # The row itself is unchanged: the drain holds it like its own
-        # pause, off and scope checks instead of re-selecting it at once.
-        diagnostics["runtime_off"] = True
+        # The row itself is unchanged: a lasting refusal waits like the
+        # drain's own pause, off, scope and Jev-skip checks. A review
+        # withdrawn mid-job is not one: the next pass runs it with Jev skipped.
+        diagnostics["runtime_off"] = not error.stage.endswith(':jev_review')
         return "stale"
     except runtime.RuntimeStale as error:
         _why(diagnostics, 'source_changed' if error.stage.endswith(':source') else 'generation_changed')

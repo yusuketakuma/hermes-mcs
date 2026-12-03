@@ -1134,6 +1134,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                  and _hold_waits_for_input(job, diagnostics),
                                  worker_wait=diagnostics.get("unsent_worker_wait") is True,
                                  parked=diagnostics.get("unsent_parked") is True,
+                                 arrival=bool(runtime.parse_payload(job).get("eligible")),
                                  runtime_off=diagnostics.get("runtime_off") is True,
                                  reason_code=runtime.failure_reason_code(diagnostics["code"])):
                 break

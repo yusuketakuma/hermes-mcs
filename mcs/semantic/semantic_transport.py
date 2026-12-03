@@ -230,8 +230,8 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 # Stage of a member whose local path is refused. The name alone proves no
 # unsent call: the refusal carries ``unsent`` when this pass cannot have sent
 # the member's request, ``parked`` when this pass proved that request ended
-# for good while the member's persisted cloud chunks still refuse its local
-# path (no lane can lift that until the source changes), and otherwise
+# for good while the local-path check (local_fallback_allowed: a cloud chunk
+# or an unproven chunk of the local model) still refuses it, and otherwise
 # ``worker_wait`` when this process may not send the phase and the backlog
 # worker may still lift it (the member's own paid unit, or its cloud prefix).
 LOCAL_REFUSED_STAGE = "cloud_fallback_unavailable"
@@ -254,9 +254,9 @@ _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
 # backlog worker: the worker selects it without waiting for next_try.
 WORKER_WAIT_REASON = "cloud_worker_wait"
 
-# fetch_jobs.reason_code of a job parked for the hour because a member's cloud
-# request was proven ended and its local path is refused too (``parked``):
-# only a source change (a re-seed) or an owner decision can lift it.
+# fetch_jobs.reason_code of a job parked for the hour (``parked``): a member's
+# cloud request was proven ended and the member still may not take the local
+# path (refused chunk rows, or another request still owns it).
 HANDOVER_REFUSED_REASON = "cloud_handover_refused"
 
 

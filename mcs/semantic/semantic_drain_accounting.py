@@ -76,7 +76,8 @@ def _defer_note(out: dict, reason: str) -> None:
 _UNSENT_CODES = (*sorted(UNSENT_HOLD_STAGES), semantic_transport.LOCAL_REFUSED_STAGE,
                  'cloud_superseded_local')
 # Empty-summary repair verdicts over the target's own stored marker and
-# candidate rows: no retry changes them until a re-seed resets next_try.
+# candidate rows: a retry alone never changes them; a re-seed, or a policy,
+# summary-mode or local-model change, may (the wait is at most an hour).
 # Left out: verdicts that also read rows other writers change (the prior
 # summary/audit pair, the producer's provenance evidence, the audit state)
 # and validation_unavailable, which also covers a failed read.
@@ -136,28 +137,32 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
 def _apply_job_status(ledger, token, limit: int, status: str,
                       budget_short: bool, out: dict,
                       free_hold: bool = False, worker_wait: bool = False, *,
-                      parked: bool = False, runtime_off: bool = False,
-                      reason_code: str | None = None) -> bool:
+                      parked: bool = False, arrival: bool = False,
+                      runtime_off: bool = False, reason_code: str | None = None) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
-    ``free_hold`` marks a deterministic hold that spent nothing: its
-    answer cannot change until a re-seed (which resets next_try), so it
-    waits NOT_SENT_BACKOFF_S instead of being re-selected every minute.
+    ``free_hold`` marks a hold that spent nothing and that no retry alone
+    can change (a re-seed resets next_try; a config or local-model change
+    waits at most this hour), so it waits NOT_SENT_BACKOFF_S instead of
+    being re-selected every minute.
     ``worker_wait`` names the free hold whose unit only the backlog worker
     may send: the wait keeps this process away while the recorded reason
     lets the worker select the job at once. ``parked`` names one whose
-    member's cloud request ended while its local path stays refused, so no
-    lane can lift it before a re-seed.
-    ``runtime_off`` marks a ``stale`` outcome of a pause, off, scope or
-    permission refusal: the row is unchanged, so it waits like the drain's
-    own checks for those causes.
+    member's cloud request ended while its local path stays refused; a new
+    arrival (``arrival``) is never parked: the realtime lane, which no
+    member hold binds, keeps retrying it every minute.
+    ``runtime_off`` marks a ``stale`` outcome of a pause, off, scope,
+    permission or unverifiable Jev-skip refusal: the row is unchanged, so it
+    waits like the drain's own checks for those causes.
     ``reason_code`` (a ``failure_reason_code`` label) is written by a
     charged retry or a failure, so a job that ends failed names its cause."""
     if status == "done":
         out["done"] += 1
     elif status in ("deferred", "deferred_short"):
         out["deferred"] += 1
+        if parked and arrival and not worker_wait:
+            free_hold = parked = False
         runtime.transition(ledger, token, "defer",
                            retry_in=NOT_SENT_BACKOFF_S if free_hold else 60,
                            reason_code=(semantic_transport.WORKER_WAIT_REASON if worker_wait

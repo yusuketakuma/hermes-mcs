@@ -284,3 +284,78 @@ def test_idle_cloud_selection_is_kept_and_reads_only_due_rows(cloud, monkeypatch
     assert semantic_due_selection._cloud_selection_progress['binding'] == progress['binding']
     assert not [sql for sql in statements if _walks(sql)]
     assert not calls
+
+
+@pytest.mark.parametrize('arrival', [True, False])
+def test_a_new_arrival_is_never_parked(jobs_db, monkeypatch, arrival):
+    """The realtime lane, which no member hold binds, still serves a new
+    arrival every minute, so only other jobs take the parked hour. The slot is
+    handed on either way."""
+    held = _job(jobs_db, 100, eligible=arrival)
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch, code='cloud_unit_unresolved',
+                        extra={'unsent_settled': True, 'unsent_parked': True})
+    _run(jobs_db)
+    assert served == [100, 999]
+    row = _row(jobs_db, held)
+    assert row['state'] == 'pending' and row['attempts'] == 0
+    if arrival:
+        assert row['next_try'] == row['updated_at'] + 60 and row['reason_code'] is None
+    else:
+        assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
+        assert row['reason_code'] == transport.HANDOVER_REFUSED_REASON
+
+
+@pytest.mark.parametrize('suffix, held', [(':jev_review', False), (':jev_unverified', True),
+                                          (':scope', True), ('', True)])
+def test_only_lasting_off_refusals_wait(jobs_db, monkeypatch, suffix, held):
+    """A review withdrawn mid-job is run with Jev skipped on the next pass, so
+    it keeps the row due; an unverifiable Jev skip waits like the drain's own
+    jev_skip_unverified check, and scope or off like its own checks."""
+    job_id = _job(jobs_db, 100)
+    before = _row(jobs_db, job_id)
+
+    def inner(*args, **kwargs):
+        raise runtime.RuntimeOff('admission' + suffix)
+
+    monkeypatch.setattr(semantic_job_processor, '_process_job_inner', inner)
+    out = _run(jobs_db)
+    assert out['job_metrics'][0]['status'] == 'stale'
+    row = _row(jobs_db, job_id)
+    assert row['attempts'] == 0 and row['state'] == 'pending'
+    if held:
+        assert row['next_try'] == row['updated_at'] + semantic_drain_accounting._OFF_HOLD_S
+    else:
+        assert tuple(row) == tuple(before)
+
+
+def test_idle_re_read_keeps_reprocess_rows_after_other_work(cloud, monkeypatch):
+    """The idle re-read ranks rows like the full walk: a notification-free
+    reprocess row comes after an ordinary one even with the lower job id."""
+    import json
+    led, _, job, calls = cloud
+    _seed(led, [2])
+    ordinary = _job_id(led, 2)
+    payload = json.loads(job['payload'])
+    payload.pop('eligible', None)
+    payload.update(reprocess_only=True, notification_free=True)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                       (json.dumps(payload), job['job_id']))
+    snapshot(led)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET next_try=? WHERE kind='semantic'", (time.time() + 3600,))
+    _clock(monkeypatch)
+    assert _select(led, 10.0) == []
+    assert job['job_id'] < ordinary
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+    statements = []
+    led.db.set_trace_callback(statements.append)
+    try:
+        selected = [row['job_id'] for row in _select(led, 10.0, max_jobs=2)]
+    finally:
+        led.db.set_trace_callback(None)
+    assert not [sql for sql in statements if _walks(sql)]    # the idle re-read served it
+    assert selected == [ordinary, job['job_id']]
+    assert not calls
