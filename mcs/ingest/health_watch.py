@@ -777,6 +777,35 @@ def _alert_reasons(obs: dict) -> list:
     return [r for r in obs.get("state_reasons") or [] if r.split(":")[0] != "code_changed"]
 
 
+def _first_write_wait(state: dict, obs: dict, now: float, deadline: int, *,
+                      unreadable: bool) -> str | None:
+    """Whether a never-written health.json is held ("hold"), now due ("due"), or neither (None).
+
+    A new install has no producer output until its first run ends, so its
+    absence waits one freshness deadline from the first observation, as
+    health_report's watcher_health does for this watcher's own status. A file
+    once seen (health_seen, or a pre-marker state with a recorded verdict), an
+    unreadable state, or a current cause other than the unverified delivery
+    probe (itself only missing evidence) alerts at once."""
+    if obs["status"] != "missing":
+        state["health_seen"] = True
+        state.pop("health_absent_since", None)
+        return None
+    since = state.pop("health_absent_since", None)
+    started = finite_number(since) and 0 <= since <= now
+    last = state.get("last")
+    if (unreadable or state.get("health_seen") is True
+            or any(r != _DELIVERY_UNVERIFIED for r in obs.get("state_reasons") or [])
+            or not started and isinstance(last, dict) and last):
+        return None
+    if not started:
+        since = now
+    if now - since >= deadline:
+        return "due"            # the wait ends once: later ticks follow the normal dedup
+    state["health_absent_since"] = since
+    return "hold"
+
+
 def _streak(state: dict, obs: dict, *, fresh=()) -> tuple[dict | None, bool]:
     """(streak block to persist, whether it can be trusted for holding an alert back).
 
@@ -993,13 +1022,18 @@ def _episode_news(obs: dict, state: dict, now: float, cfg: dict, home: str, *,
 
 
 def _hold_decision(state: dict, obs: dict, reasons: list, alert: bool, *, state_path: str,
-                   scope_changed: bool) -> tuple[bool, bool, dict | None, set, bool]:
+                   scope_changed: bool, now: float,
+                   deadline: int) -> tuple[bool, bool, dict | None, set, bool]:
     """Hold a degraded verdict made only of transient reasons until its streak is trusted and long enough.
+
+    A health.json never yet written is also held for one freshness deadline
+    (_first_write_wait).
 
     Returns (alert, held, streak, reason bases, transient_only)."""
     streak, trusted = _streak(state, obs,
                                fresh=_DELIVERY_UNRESOLVED if scope_changed else ())
-    trusted = trusted and not _state_unreadable(state_path)
+    unreadable = _state_unreadable(state_path)
+    trusted = trusted and not unreadable
     bases = {r.split(":")[0] for r in reasons}
     transient_only = (obs["status"] == "degraded" and bool(bases)
                       and bases <= TRANSIENT_REASONS
@@ -1012,6 +1046,11 @@ def _hold_decision(state: dict, obs: dict, reasons: list, alert: bool, *, state_
         elif state.get("held_episode") is True:
             alert = True                    # the held episode reaches the threshold
     state["held_episode"] = held
+    first_write = _first_write_wait(state, obs, now, deadline, unreadable=unreadable)
+    if first_write == "hold":
+        held, alert = True, False
+    elif first_write == "due":
+        alert = True                        # the held absence reaches its deadline
     if streak is not None:
         state["streak"] = streak
     else:
@@ -1109,7 +1148,9 @@ def evaluate(home: str = HOME, now: float | None = None,
     on: first non-ok observation, every transition INTO a non-ok
     status, and an unchanged non-ok state
     re-alerted after REALERT_S, plus a fresh non-ok verdict that gains
-    a state reason not yet alerted in the current episode. 'ok' is only produced by a fresh
+    a state reason not yet alerted in the current episode. A health.json
+    never yet written is held for one freshness deadline first
+    (_first_write_wait). 'ok' is only produced by a fresh
     in-deadline file — recovery can never be assumed. State files
     that predate evidence_at are read via health_at.
 
@@ -1137,7 +1178,8 @@ def evaluate(home: str = HOME, now: float | None = None,
     ep = _episode_news(obs, state, now, cfg, home, scope_changed=scope_changed,
                        previous_delivery=previous_delivery)
     alert, held, streak, bases, transient_only = _hold_decision(
-        state, obs, ep.reasons, ep.alert, state_path=state_path, scope_changed=scope_changed)
+        state, obs, ep.reasons, ep.alert, state_path=state_path, scope_changed=scope_changed,
+        now=now, deadline=deadline)
     disk_low, disk_alert = _disk_decision(state, obs)
     report = _build_report(obs, home, now, deadline, alert=alert, held=held, disk_low=disk_low,
                            disk_alert=disk_alert, recovered_from=ep.recovered_from, streak=streak,

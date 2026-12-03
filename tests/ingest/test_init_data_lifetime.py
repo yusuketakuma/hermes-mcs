@@ -57,7 +57,7 @@ def test_owned_resources_close_in_reverse_order_across_repeated_failures(
             if phase == 'ledger':
                 raise failure
 
-        def ensure_patient(self, _pid):
+        def upsert_patient_info(self, _patient, **_kwargs):
             raise failure
 
         def close(self):

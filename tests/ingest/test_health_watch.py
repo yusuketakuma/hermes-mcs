@@ -668,6 +668,77 @@ def test_corrupt_bytes_do_not_stop_health_watch(tmp_path, raw):
     assert report["status"] == "missing" and report["alert"]
 
 
+def test_health_file_never_written_waits_one_deadline_then_alerts(tmp_path):
+    # A new install: no producer output and no watcher state yet (deadline 900 s).
+    first = _eval(tmp_path, 1000.0)
+    assert first["status"] == "missing"
+    assert first["alert"] is False and first["alert_held"] is True
+    assert "delivery" not in first          # nothing is queued for sending while held
+    held = _eval(tmp_path, 1899.0)
+    assert held["alert"] is False and "delivery" not in held
+    late = _eval(tmp_path, 1900.0)
+    assert late["status"] == "missing" and late["alert"] is True
+    assert late["delivery"]["outcome"] == "pending" and late["delivery"]["alert"] is True
+    status = json.loads((tmp_path / health_watch.STATUS_REL).read_text())
+    assert status["alert"] is True
+    # The wait ends once: the same absence then follows the normal dedup.
+    assert _eval(tmp_path, 1910.0)["alert"] is False
+
+
+def test_first_write_wait_alerts_at_deadline_after_another_delivered_alert(tmp_path):
+    assert _eval(tmp_path, 1000.0)["alert_held"] is True
+    # A low-disk alert delivered during the wait stamps alerted_at (as _watch does).
+    state_path = tmp_path / health_watch.STATE_REL
+    state = json.loads(state_path.read_text())
+    state["alerted_at"] = 1500.0
+    state_path.write_text(json.dumps(state))
+    late = _eval(tmp_path, 1900.0)
+    assert late["status"] == "missing" and late["alert"] is True
+
+
+def test_first_write_wait_holds_an_unverified_delivery_probe_on_a_slack_install(tmp_path, monkeypatch):
+    # Before the first run there is no ledger to read: the probe is missing evidence, not a cause.
+    cfg = {"health": {"tick_interval_s": 300, "max_missed_runs": 2},
+           "notify": {"interactive": "slack", "slack": {
+               "profile": "synthetic", "application_id": "A_SYNTHETIC", "team_id": "T_SYNTHETIC",
+               "channel_id": "C_SYNTHETIC"}}}
+
+    def unverified(home, cfg, now):
+        return {"observed_at": now,
+                "worker": {"state": "unknown", "reason": "worker_start_unverified", "started_at": None},
+                "delivery": {"state": "unknown", "reason": "database_identity", "issues": [],
+                             "queued": None, "sending": None, "unknown": None,
+                             "oldest_created_at": None, "last_progress_at": None},
+                "restart_request": {"state": "unverified", "at": None}}
+    monkeypatch.setattr(health_watch, "_observe_delivery", unverified)
+    first = health_watch.evaluate(str(tmp_path), now=1000.0, cfg=cfg)
+    assert first["status"] == "missing" and first["state_reasons"] == ["notification_delivery_unverified"]
+    assert first["alert"] is False and first["alert_held"] is True
+    late = health_watch.evaluate(str(tmp_path), now=1900.0, cfg=cfg)
+    assert late["alert"] is True and late["state_reasons"] == ["notification_delivery_unverified"]
+
+
+def test_health_file_removed_after_first_write_alerts_at_once(tmp_path):
+    p = _health_file(tmp_path, {"overall": "ok", "at": 990, "state_reasons": []})
+    assert _eval(tmp_path, 1000.0)["alert"] is False
+    p.unlink()
+    report = _eval(tmp_path, 1010.0)
+    assert report["status"] == "missing" and report["alert"] is True
+
+
+def test_missing_health_file_with_prior_verdict_or_current_reason_alerts_at_once(tmp_path):
+    # A watcher state from before the first-write marker already saw the file.
+    upgraded = tmp_path / "upgraded"
+    state = upgraded / health_watch.STATE_REL
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"last": {"status": "ok", "health_at": 900, "evidence_at": 900}}))
+    assert _eval(upgraded, 1000.0)["alert"] is True
+    # Another current reason is evidence of its own, not a first-run wait.
+    blocked = health_watch.evaluate(str(tmp_path / "blocked"), now=1000.0, cfg={},
+                                    config_blocked=True)
+    assert blocked["status"] == "missing" and blocked["alert"] is True
+
+
 def test_new_degraded_reason_alerts_but_flapping_reason_does_not(tmp_path):
     def tick(at, reasons):
         _health_file(tmp_path, {"overall": "degraded", "at": at,

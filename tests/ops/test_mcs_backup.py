@@ -911,6 +911,42 @@ def test_scheduled_offsite_uses_latest_static_daily_snapshot_with_explicit_polic
                          lambda: KEY)["plain_sha256"] == backup.file_sha256(latest)
 
 
+@pytest.mark.parametrize("layout", ["absent", "empty"])
+def test_scheduled_offsite_before_the_first_daily_snapshot_waits_without_failure(
+        world, tmp_path, capsys, layout):
+    args = _cli_args(world, tmp_path, scheduled=True)
+    daily = tmp_path / "first-daily"
+    if layout == "empty":
+        daily.mkdir(mode=0o700)
+    assert backup.main(["offsite", *args, "--scheduled", "--keychain", "--snapshot-dir", str(daily)],
+                       keychain_reader=lambda: pytest.fail("nothing to send read the key")) == 0
+    assert json.loads(capsys.readouterr().out) == {"status": "waiting_first_snapshot"}
+    status = backup_evidence.status(str(tmp_path / "records"), world[3])
+    assert status["last_attempt_failed"] is False and status["last_failure_code"] is None
+    assert not (tmp_path / "records" / "backup_state.json").exists()
+    assert list(Path(world[3].destination).iterdir()) == []
+
+
+def test_scheduled_offsite_still_fails_for_an_invalid_snapshot_or_one_lost_after_success(
+        world, tmp_path, capsys):
+    args = _cli_args(world, tmp_path, scheduled=True)
+    daily = tmp_path / "daily"
+    daily.mkdir(mode=0o700)
+    (daily / "ledger-20261004.db").write_bytes(b"synthetic invalid snapshot")
+    command = ["offsite", *args, "--scheduled", "--keychain", "--snapshot-dir", str(daily)]
+    assert backup.main(command, keychain_reader=lambda: KEY) == 1
+    assert "backup_no_valid_daily_snapshot" in capsys.readouterr().out
+    assert backup_evidence.status(str(tmp_path / "records"), world[3])["last_attempt_failed"] is True
+    # After a first success, a snapshot directory that empties is a real failure.
+    assert backup.main(["offsite", *args, "--scheduled", "--keychain",
+                        "--snapshot-dir", str(world[0].parent)], keychain_reader=lambda: KEY) == 0
+    capsys.readouterr()
+    (daily / "ledger-20261004.db").unlink()
+    assert backup.main(command, keychain_reader=lambda: KEY) == 1
+    assert "backup_no_valid_daily_snapshot" in capsys.readouterr().out
+    assert backup_evidence.status(str(tmp_path / "records"), world[3])["last_attempt_failed"] is True
+
+
 def test_later_verify_success_does_not_hide_offsite_failure(world, tmp_path, capsys):
     args = _cli_args(world, tmp_path)
     assert backup.main(["offsite", *args, "--keychain", "--snapshot", str(world[0])],

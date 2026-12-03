@@ -179,6 +179,17 @@ def _host_idle(live: dict) -> bool:
             and "update_marker" in live and live["update_marker"] is None)
 
 
+def _host_succeeded(report: dict, live: dict) -> bool:
+    """Whether the host has ever worked, so a restart could restore it.
+
+    A new install whose check never succeeded has a setup problem a restart
+    cannot fix. Evidence is this process's own check success or, since that
+    is lost on every restart, a fully healthy observation health.json kept."""
+    check = live["exits"].get("mcs_check")
+    return _stamp(report.get("last_ok_at")) or (
+        type(check) is dict and _stamp(check.get("last_ok_at")))
+
+
 def _read_gateway_witness(path):
     try:
         return _read(path, 2048)
@@ -490,6 +501,8 @@ def run(report: dict, home: str, cfg: dict, now: float) -> dict:
                 or not _stamp(report.get("health_at"))
                 or not 0 <= now - report["health_at"] <= freshness_deadline(cfg)):
             return {**result, "reason": "observation_unverified"}
+        if target == TARGET and not _host_succeeded(report, live):
+            return {**result, "reason": "no_success_observed"}
         if target == TARGET and service.automatic_restart_blocked(home, live["generation"]):
             return {**result, "reason": "restart_request_present"}
         if target == GATEWAY and not _gateway_previous_clear(home, now):

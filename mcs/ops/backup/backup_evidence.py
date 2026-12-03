@@ -687,6 +687,23 @@ def inventory_matches(path: Path, expected: Inventory, *, max_steps: int | None 
 
 
 
+def first_snapshot_pending(directory: str, state) -> bool:
+    """Whether scheduled offsite runs before the first daily snapshot exists.
+
+    Until the first daily copy the directory is absent or holds no snapshot
+    name; that is no offsite failure while no offsite has ever succeeded. A
+    non-private directory, an invalid candidate, or a snapshot that
+    disappears after a success still fails."""
+    if state.get("last_offsite_at") is not None:
+        return False
+    root = Path(directory)
+    try:
+        require_private_directory(root)
+    except FileNotFoundError:
+        return root.is_absolute()
+    return not any(re.fullmatch(r"ledger-[0-9]{8}\.db", path.name) for path in root.iterdir())
+
+
 def latest_snapshot(directory: str) -> str:
     root = Path(directory)
     require_private_directory(root)

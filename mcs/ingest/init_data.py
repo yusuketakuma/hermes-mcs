@@ -8,8 +8,10 @@ replies. Attachment metadata is queued for the scheduled --download-files
 drain; binaries are not fetched here.
 
 Safety: read-only (all GETs), no mark-as-read, NO Discord notifications —
-historical imports never enter the notify_outbox. Progress prints ids/counts
-only, never patient names or bodies.
+historical imports never enter the notify_outbox. Each listed project is
+registered exactly as discovery registers it, so a new patient's imported
+posts belong to its initial-history cohort and collection never announces
+them one by one. Progress prints ids/counts only, never patient names or bodies.
 
 Resumable: patients.history_floor records the deepest completed cutoff;
 re-running skips patients already floored at/below --since.
@@ -232,6 +234,8 @@ def main() -> int:
                 print(json.dumps({"ok": False, "error": "notify_max_age_h_invalid"}))
                 return 2
 
+        # The listing's observation time bounds each patient's initial history.
+        observed_at = int(time.time())
         try:
             projects = adapter.list_projects()
         except SessionExpired:
@@ -269,7 +273,10 @@ def main() -> int:
                 break
             if stats["deadline"]:
                 break  # expired session (re-login failed) ends the run
-            ledger.ensure_patient(p.project_id)
+            # Register like discovery: a new row starts its initial-history
+            # cohort, so collection never announces the posts imported here.
+            ledger.upsert_patient_info(p, is_archived=False, notify_new=True,
+                                       observation_ts=observed_at, observation_source="local")
             floor = ledger.history_floor(p.project_id)
             if floor and floor <= since:
                 result["skipped_floored"] += 1
