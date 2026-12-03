@@ -1,11 +1,11 @@
 {
   "category": "fixed",
   "title": "更新時のGitが環境変数で別のリポジトリを読む問題を修正",
-  "summary": "端末で GIT_DIR などの Git 環境変数を設定したまま mcs update を実行すると、更新支援と更新プログラムが MCS の保存先ではなく別のリポジトリの版情報や更新プログラムを読む場合がありました。更新支援は、自身の Git 実行と、起動する更新プログラムの両方から、引き継いだ GIT_ で始まる環境変数をすべて外します。",
-  "upgrade": "追加操作は不要です。",
+  "summary": "端末で GIT_DIR などの Git 環境変数を設定したまま mcs update を実行すると、更新支援と更新プログラムが MCS の保存先ではなく別のリポジトリの版情報や更新プログラムを読む場合がありました。更新支援と更新プログラムは、引き継いだ GIT_ で始まる環境変数をすべて外してから Git を使います。",
+  "upgrade": "この版への更新そのものは導入済みの古い更新支援が行うため、この修正が効くのは、この版を導入した後の mcs update（rollback を含む）からです。この版へ更新するときは、GIT_ で始まる環境変数を設定していない端末で mcs update を実行してください。それ以外の追加操作は不要です。",
   "details": [
-    "scripts/mcs_upgrade.py の Git 実行と、mcs_update.py を起動するときの環境から、GIT_DIR・GIT_WORK_TREE・GIT_OBJECT_DIRECTORY などを含む GIT_ で始まる環境変数を外す。更新プログラム内の事前確認・リポジトリ操作・実行方法の移行で使う Git もこの環境を引き継ぐ。",
-    "mcs/ops/update/update_discovery.py の Git 実行でも、渡された環境から GIT_ で始まる変数を外す。",
+    "更新プログラム（mcs_update.py）は起動直後に GIT_ で始まる環境変数を外す。mcs update rollback のように更新支援を通らない起動でも、事前確認・リポジトリ操作・実行方法の移行で使う Git に GIT_DIR・GIT_WORK_TREE・GIT_OBJECT_DIRECTORY などが届かない。",
+    "scripts/mcs_upgrade.py の Git 実行と、更新プログラムを起動するときの環境からも同じ変数を外す。",
     "設定の上書きを止める GIT_CONFIG_NOSYSTEM などの固定値と、プロキシ・パスワード入力補助の除外はこれまでどおり。"
   ],
   "refs": [

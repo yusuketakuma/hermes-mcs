@@ -142,7 +142,10 @@ _GIT_ENV_DENIED = {
 
 
 def _without_git_variables():
-    """The caller's environment minus GIT_*, for git and for every updater child."""
+    """The caller's environment minus GIT_*, for git and for every updater child.
+
+    Stdlib-only copy of update_discovery.drop_git_variables, which the updater
+    applies to itself at its entry."""
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 

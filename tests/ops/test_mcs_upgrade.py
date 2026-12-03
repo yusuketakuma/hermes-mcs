@@ -748,6 +748,31 @@ def test_launcher_starts_the_updater_without_inherited_git_variables(tmp_path, m
     assert seen[0]["MCS_UPDATE_REPO"] == str(tmp_path)
 
 
+def test_installed_update_plans_without_git_variables_but_keeps_the_runtime(tmp_path, monkeypatch):
+    launcher = _launcher()
+    updater = tmp_path / "mcs/ops/mcs_update.py"
+    updater.parent.mkdir(parents=True)
+    updater.write_text("# synthetic updater\n")
+    seen = []
+    monkeypatch.setattr(launcher, "_update_plan", lambda command, env, repo, installed: seen.append(env))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign.git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "foreign.index"))
+    monkeypatch.setenv("MCS_ROOT", str(tmp_path / "synthetic-mcs"))
+    assert launcher._installed_update(SimpleNamespace(cmd="plan"), str(tmp_path.resolve()), "v1.2.0") == 1
+    assert not [key for key in seen[0] if key.startswith("GIT_")]
+    assert {key: seen[0][key] for key in ("PATH", "HOME", "MCS_ROOT")} == {
+        key: os.environ[key] for key in ("PATH", "HOME", "MCS_ROOT")}
+
+
+def test_updater_entry_drops_inherited_git_variables(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(update_cli, "cmd_status", lambda: seen.append(dict(os.environ)) or 0)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "foreign"))
+    assert update_cli.main(["status"]) == 0
+    assert not [key for key in seen[0] if key.startswith("GIT_")]
+
+
 def test_git_unavailable_reports_launch_failure(tmp_path, monkeypatch):
     launcher = _launcher()
 

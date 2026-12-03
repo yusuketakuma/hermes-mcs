@@ -28,10 +28,16 @@ class DiscoveryError(Exception):
     """Git discovery failure with the existing sanitized diagnostic token."""
 
 
+def drop_git_variables(environment) -> None:
+    """Remove inherited GIT_* variables; scripts/mcs_upgrade.py keeps its own stdlib copy."""
+    for key in [key for key in environment if key.startswith("GIT_")]:
+        del environment[key]
+
+
 def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
         checkout, environment) -> subprocess.CompletedProcess:
-    env = {key: value for key, value in environment.items()
-           if key not in _GIT_ENV_DENIED and not key.startswith("GIT_")}
+    env = {key: value for key, value in environment.items() if key not in _GIT_ENV_DENIED}
+    drop_git_variables(env)
     env.update(GIT_ENV)
     try:
         result = owned_process.run_owned(["/usr/bin/git", "-C", checkout, *args], timeout, env)
