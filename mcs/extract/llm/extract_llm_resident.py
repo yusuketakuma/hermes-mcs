@@ -617,9 +617,13 @@ def _main() -> int:
                 ran = any(m.get("status") in _SEMANTIC_WORK for m in jobs)
                 # Only a finished job or a saved stage (``progressed``) opens or extends the
                 # semantic-first window; a short, failed or erroring job and a busy lock did
-                # no semantic work, and narrowing extraction for them only idles it.
-                if jobs and (sem.get("progressed") or any(m.get("status") == "done" for m in jobs)):
+                # no semantic work, and narrowing extraction for them only idles it. Any job
+                # that ran still starts the oldest-first turn, as does a window it opened.
+                progressed = bool(jobs) and bool(
+                    sem.get("progressed") or any(m.get("status") == "done" for m in jobs))
+                if ran or progressed:
                     semantic_has_worked = True
+                if progressed:
                     semantic_first_until = time.monotonic() + SEMANTIC_FIRST_S
                 return sem, ran
 
@@ -640,7 +644,7 @@ def _main() -> int:
                     elif not context_lane and local_role[0] is not None:
                         os.close(local_role[0])
                         local_role[0] = None
-                    sem, ran_semantic = None, False
+                    sem, ran_semantic, context_done = None, False, 0
                     jev_drain = args.semantic and _jev_only_semantic(load_config())
                     if jev_drain:
                         # A Jev pass can outlive a carried claim. Settle within this run's budget first.
@@ -735,7 +739,8 @@ def _main() -> int:
                         if context_refresh.get("run_lock_lost") == "updated":
                             _settle_carry(led, carry, write=False)
                             return 0
-                        if context_refresh.get("done"):
+                        context_done = context_refresh.get("done") or 0
+                        if context_done:
                             context_turns += 1
                             if context_turns < _CONTEXT_FIRST_TURNS:
                                 pause(1)
@@ -822,10 +827,11 @@ def _main() -> int:
                     carry = r.pop("carry", None) or []  # internal; never logged
                     if args.semantic and not jev_drain and not carry:
                         # Work with a local-model stage keeps one job per extraction.
-                        # A pass that committed rows with more left goes straight
-                        # back to extraction: no long lock wait for semantic work.
+                        # A pass that committed rows with more left, or finished
+                        # patient context, goes straight back to that work: no
+                        # long lock wait for semantic work.
                         sem, ran_semantic = semantic_pass(
-                            _RESIDENT_WRITE_WAIT_S if r["done"] and r["left"]
+                            _RESIDENT_WRITE_WAIT_S if context_done or (r["done"] and r["left"])
                             else _SEMANTIC_LOCK_WAIT_S)
                         if sem.get("run_lock_lost") in ("held", "updated"):
                             # an updater ran mid-transport: exit so launchd /
@@ -852,9 +858,10 @@ def _main() -> int:
                                   "elapsed_s": round(elapsed, 1), "turn": turn,
                                   "ts": time.time()}, ensure_ascii=False),
                       flush=True)
-                # a semantic-first pass extracts little: do not idle on it
-                if sem and (sem.get("done") or sem.get("progressed")
-                            or ran_semantic):
+                # A pass that finished patient context or semantic work extracts
+                # little: do not idle or back off on what its extraction turn found.
+                if context_done or (sem and (sem.get("done") or sem.get("progressed")
+                                             or ran_semantic)):
                     pause(1)
                     continue
                 if r["left"] == 0 or (
