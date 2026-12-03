@@ -766,10 +766,14 @@ def _settled(m, maximum, matching):
         raise ValueError
     reported = _decimal(r.get("cost_usd"))
     if r.get("usage") is None:
-        free = _unbilled(r.get("http_class")) or _unbilled_refusal(r, m["model"])
-        if reported != (Decimal(0) if free else maximum):
+        if _unbilled(r.get("http_class")):
+            if reported != Decimal(0):
+                raise ValueError
+            return reported, True
+        # A named account refusal settles at zero; one recorded before that rule keeps its maximum.
+        if reported != maximum and not (reported == Decimal(0) and _unbilled_refusal(r, m["model"])):
             raise ValueError
-        return reported, free
+        return reported, reported != maximum
     if (reported != usage_cost(r["usage"], model=m["model"], price_version=m["price_version"]) or reported > maximum
             or r["usage"].get("output_tokens", 0) > m["max_tokens"]):
         raise ValueError

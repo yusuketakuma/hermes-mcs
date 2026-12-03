@@ -21,6 +21,8 @@ SCOPES = frozenset({"unit", "account", "provider", "transport", "unknown"})
 UNREADABLE = "_unreadable"
 _IDENTIFIER = re.compile(r"[a-z0-9_]{1,64}")
 ANY = object()
+# Matches any identifier-shaped value: a field the provider sent and that could be read.
+NAMED = object()
 
 # Provider-neutral result-row keys of one HTTP failure.
 RECORD_KEYS = ("failure_status", "failure_type", "failure_code", "failure_scope", "failure_cause")
@@ -63,7 +65,7 @@ _RULES = (
 # Account refusals a provider names by its status, type or code before doing any work:
 # a failed attempt with one of them and no usage settles at zero. Keyed on the stored facts,
 # not on the rules above, and append-only: a row settled at zero must stay provable.
-# (provider, status, type, code); ANY matches every value, None only an absent field.
+# (provider, status, type, code); ANY matches every value, NAMED any readable value, None only an absent field.
 # A refusal known only from message text (a hint) is not here and keeps its reserved maximum.
 UNBILLED_REFUSALS = (
     ("anthropic", 429, "rate_limit_error", "enforced_spend_limit_reached"),
@@ -73,8 +75,9 @@ UNBILLED_REFUSALS = (
     ("openai", 429, None, OPENAI_QUOTA_CODES),
     ("openai", 429, "insufficient_quota", OPENAI_QUOTA_CODES),
     ("openai", 429, "insufficient_quota", None),
-    ("openai", 401, ANY, ANY),
-    ("openai", 403, ANY, ANY),
+    # A bare 401 or 403 (from a proxy, say) names nothing and keeps its maximum.
+    ("openai", 401, NAMED, ANY),
+    ("openai", 403, NAMED, ANY),
 )
 
 
@@ -121,6 +124,8 @@ def _status_matches(rule, status):
 
 
 def _field_matches(rule, value):
+    if rule is NAMED:
+        return value is not None and value != UNREADABLE
     return rule is ANY or (value in rule if isinstance(rule, frozenset) else rule == value)
 
 

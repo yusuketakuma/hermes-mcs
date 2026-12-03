@@ -15,6 +15,7 @@ import cloud_usage_record
 import cloud_usage_tally
 import openai_client
 import cloud_circuit
+import failure_scope
 from anthropic_client import AnthropicError, MODEL
 from ledger import Ledger
 from test_cloud_policy import _reserve, now
@@ -349,3 +350,27 @@ def test_an_older_failure_row_without_fields_keeps_its_maximum(tmp_path, now, mo
         stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
         assert stored["cost_usd"] == str(reservation["max_cost_usd"])
         assert not cloud_usage_tally.usage_report(ledger)["pricing_unverified"]
+
+
+def test_a_named_refusal_recorded_before_the_zero_rule_keeps_its_maximum(tmp_path, now, monkeypatch):
+    """A row with the failure fields but written while every HTTP failure kept its maximum stays valid."""
+    _priced(monkeypatch)
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        reservation = _reserve(ledger)
+        cloud_usage_record.record_result(ledger, reservation,
+                                         _account_failure(reservation, 402, "billing_error", None, "billing"))
+        row = ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_result'").fetchone()
+        meta = {**json.loads(row["meta"]), "cost_usd": str(reservation["max_cost_usd"])}
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row["artifact_id"]))
+        report = cloud_usage_tally.usage_report(ledger)
+        assert not report["pricing_unverified"] and report["unresolved_requests"] == 1
+
+
+@pytest.mark.parametrize("error_type,free", [("invalid_request_error", True), (None, False),
+                                             (failure_scope.UNREADABLE, False)])
+def test_an_openai_403_settles_at_zero_only_when_it_names_its_type(error_type, free):
+    meta = {"usage": None, "http_class": "http_403", "error_kind": "auth_error", "failure_status": 403,
+            "failure_type": error_type, "failure_code": None, "failure_scope": "account",
+            "failure_cause": "permission"}
+    assert failure_scope.unbilled_refusal("openai", meta) is free
