@@ -3,6 +3,7 @@ from email.message import Message
 import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
@@ -13,6 +14,7 @@ import pytest
 
 import ledger
 import local_chat_view
+import local_chat_vocabulary
 import mcs_local_chat as chat
 import mcs_view
 from patient_context import extract_context
@@ -337,7 +339,8 @@ def test_browser_dom_contracts():
     for names in (tuple(name for name in _SCRIPT_ORDER if name != "pharmacy.js"), _SCRIPT_ORDER):
         subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
                         *(str(chat.ASSETS / name) for name in names)],
-                       check=True, capture_output=True, text=True)
+                       check=True, capture_output=True, text=True,
+                       env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
 
 
 def test_patient_header_context_is_scoped_grounded_and_readonly(snapshot):

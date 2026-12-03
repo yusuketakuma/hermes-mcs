@@ -19,11 +19,17 @@ class Element {
   querySelector(selector) {return this.querySelectorAll(selector)[0] || null;}
   querySelectorAll(selector) {const out = []; const walk = node => {for (const child of node.children) {if (child.matches && child.matches(selector)) out.push(child); walk(child);}}; walk(this); return out;}
   addEventListener(type, handler) {(this.listeners ||= {})[type] = handler;}
+  // patient text reaches the page only as textContent, never parsed as HTML
+  set innerHTML(value) {throw new Error("innerHTML is not allowed in the local chat UI");}
 }
 const nodes = new Map();
 const listeners = {};
 const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createDocumentFragment: () => new Element("fragment")};
 const sandbox = {document, URLSearchParams, location: {}, fetch: () => new Promise(() => {})};
+// the page keeps no patient data in browser storage
+for (const name of ["localStorage", "sessionStorage"]) {
+  sandbox[name] = new Proxy({}, {get() {throw new Error(`${name} is not allowed in the local chat UI`);}});
+}
 vm.createContext(sandbox);
 const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")
   .replace(/loadPatients\(\);\s*$/, "").replace(/initHomecare\(\);\s*$/, "")).join("\n");
@@ -951,5 +957,17 @@ function checkPostSummaryFrame() {
   assert.match(content(footer), /スタンプ 👍1/);
 }
 
-async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
+function checkVocabularyFallbacks() {
+  // A pre-restart server sends no vocabulary; the fallback labels must be the Python table.
+  const vocabulary = JSON.parse(process.env.MCS_LOCAL_CHAT_VOCABULARY || "null");
+  if (vocabulary === null) return;
+  vm.runInContext("hc.vocabulary = {}", sandbox);
+  for (const [fn, table] of [["followupKindLabel", vocabulary.followup_kinds], ["acquisitionLabel", vocabulary.acquisition_states], ["requestStatusLabel", vocabulary.request_statuses]]) {
+    const label = vm.runInContext(fn, sandbox);
+    for (const [key, expected] of Object.entries(table)) assert.equal(label(key), expected, `${fn}(${key})`);
+  }
+  vm.runInContext("hc.vocabulary = undefined", sandbox);
+}
+
+async function main() {checkVocabularyFallbacks();await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
