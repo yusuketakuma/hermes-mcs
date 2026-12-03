@@ -8,6 +8,10 @@ import sqlite3
 import pytest
 
 import rollup
+import site_time
+import rollup_source_pages
+import rollup_request_replies
+import rollup_builder
 import rollup_coverage
 import rollup_source_signature
 from test_inference_v1_rollup import _seed
@@ -153,7 +157,7 @@ def test_artifact_union_rechecks_changed_inputs_after_data_version(tmp_path, mon
                 other.execute(f'UPDATE artifacts SET {field}=? WHERE artifact_id=?', (value, rid))
 
         _race(ledger, monkeypatch, write)
-        with pytest.raises(rollup.RollupSourceChanged):
+        with pytest.raises(rollup_builder.RollupSourceChanged):
             rollup.rebuild(ledger, 1)
         assert len(versions) == 2 and versions[0] != versions[1]
         assert _cached(ledger.db) == before and not ledger.db.in_transaction
@@ -197,7 +201,7 @@ def test_in_place_artifact_change_preserves_previous_rollup(tmp_path, monkeypatc
         before = _cached(ledger.db)
         _race(ledger, monkeypatch, lambda other: other.execute(
             f'UPDATE artifacts SET {field}=? WHERE artifact_id=?', ('{"value":"合成B"}', artifact)))
-        with pytest.raises(rollup.RollupSourceChanged, match='inference_rollup_source_changed'):
+        with pytest.raises(rollup_builder.RollupSourceChanged, match='inference_rollup_source_changed'):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == before and not ledger.db.in_transaction
 
@@ -227,7 +231,7 @@ def test_nonartifact_input_change_preserves_previous_rollup(tmp_path, monkeypatc
             with ledger.db:
                 ledger.db.execute("INSERT INTO message_revisions VALUES(1,1,'synthetic',NULL,'full',0)")
         _race(ledger, monkeypatch, lambda other: other.execute(changes[source]))
-        with pytest.raises(rollup.RollupSourceChanged):
+        with pytest.raises(rollup_builder.RollupSourceChanged):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == before and not ledger.db.in_transaction
 
@@ -251,7 +255,7 @@ def test_signature_build_and_expiry_share_one_read_snapshot(tmp_path, monkeypatc
 
         monkeypatch.setattr(rollup, '_message_source_signature', change)
         monkeypatch.setattr(rollup, 'build_rollup', observe)
-        with pytest.raises(rollup.RollupSourceChanged):
+        with pytest.raises(rollup_builder.RollupSourceChanged):
             rollup.rebuild(ledger, 1)
         assert observations == ['完全合成の記録'] and _cached(ledger.db) == []
         assert not ledger.db.in_transaction
@@ -269,7 +273,7 @@ def test_same_connection_write_is_rejected_and_rolled_back(tmp_path, monkeypatch
             return result
 
         monkeypatch.setattr(rollup, 'build_rollup', write)
-        with pytest.raises(rollup.RollupSourceChanged):
+        with pytest.raises(rollup_builder.RollupSourceChanged):
             rollup.rebuild(ledger, 1)
         assert ledger.db.execute('SELECT patient_name FROM patients WHERE project_id=1').fetchone()[0] is None
         assert _cached(ledger.db) == before and not ledger.db.in_transaction
@@ -294,7 +298,7 @@ def test_reply_matching_uses_explicit_configuration_instead_of_host_settings(mon
     monkeypatch.setattr(request_loops, 'effective_loop_states',
                         lambda *_args, **kwargs: selected.append(kwargs) or [])
     row = {'mid': 1, 'ctx': '完全合成の依頼'}
-    rollup._match_request_replies(DB(), 1, [(row, 1, 1, 1)], [row], [], 10,
+    rollup_request_replies._match_request_replies(DB(), 1, [(row, 1, 1, 1)], [row], [], 10,
                                   cfg={'local_llm': {'model': 'synthetic-pinned-model'}})
     # Loop states are Jev-backed: no local model is passed or read.
     assert len(selected) == 1 and 'local_model' not in selected[0]
@@ -353,7 +357,7 @@ def test_revalidation_failure_never_replaces_cached_rollup(tmp_path, monkeypatch
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
         clock = [0]
-        monkeypatch.setattr(rollup.time, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(rollup_source_pages.time, 'monotonic', lambda: clock[0])
         signature = rollup_source_signature._publication_source_signature
         calls = []
         error = sqlite3.OperationalError('synthetic resource failure')
@@ -377,7 +381,7 @@ def test_revalidation_failure_never_replaces_cached_rollup(tmp_path, monkeypatch
                 other.execute("INSERT INTO artifacts(kind,content) VALUES('cloud_usage_result','{}')")
 
         _race(ledger, monkeypatch, change)
-        expected = {'utf8': rollup.RollupSourceUnverified, 'deadline': rollup.RollupDeadlineExceeded,
+        expected = {'utf8': rollup_builder.RollupSourceUnverified, 'deadline': rollup_source_pages.RollupDeadlineExceeded,
                     'resource': sqlite3.OperationalError}[failure]
         with pytest.raises(expected) as caught:
             rollup.rebuild(ledger, 1, deadline=5)
@@ -395,7 +399,7 @@ def test_publication_signature_fails_closed_on_unverifiable_schema(tmp_path, sch
                 ledger.db.execute('CREATE TABLE requests(request_id INTEGER PRIMARY KEY,project_id INTEGER) WITHOUT ROWID')
             elif schema == 'shadowed_rowid':
                 ledger.db.execute('CREATE TABLE requests(request_id INTEGER PRIMARY KEY,project_id INTEGER,_rowid_ INTEGER)')
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_publication_schema_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_publication_schema_unverified'):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == [] and not ledger.db.in_transaction
 
@@ -403,8 +407,8 @@ def test_publication_signature_fails_closed_on_unverifiable_schema(tmp_path, sch
 @pytest.mark.parametrize('boundary', ['future', 'expiry'])
 @pytest.mark.parametrize('published', [False, True])
 def test_registered_metadata_expiry_respects_fixed_snapshot_time(tmp_path, monkeypatch, boundary, published):
-    now = [datetime(2026, 11, 1, 12, tzinfo=rollup.JST).timestamp()]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    now = [datetime(2026, 11, 1, 12, tzinfo=site_time.JST).timestamp()]
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     with closing(_seed(tmp_path)) as ledger:
         fetched = now[0] + 30 if boundary == 'future' else now[0] - 86400 + 30
         document = {'contract': 'project-metadata/1', 'dataset': 'medication_periods', 'scope': 'karte',
@@ -430,15 +434,15 @@ def test_registered_metadata_expiry_respects_fixed_snapshot_time(tmp_path, monke
         if published:
             assert rollup.rebuild(ledger, 1) == before[0][0]
         else:
-            with pytest.raises(rollup.RollupSourceChanged):
+            with pytest.raises(rollup_builder.RollupSourceChanged):
                 rollup.rebuild(ledger, 1)
             assert _cached(ledger.db) == before
         assert not ledger.db.in_transaction
 
 
 def test_expiry_after_epoch_write_rolls_back_publication(tmp_path, monkeypatch):
-    now = [datetime(2026, 11, 1, 12, tzinfo=rollup.JST).timestamp()]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    now = [datetime(2026, 11, 1, 12, tzinfo=site_time.JST).timestamp()]
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     with closing(_seed(tmp_path)) as ledger:
         real = ledger.bump_inference_analysis_epoch_tx
 
@@ -447,7 +451,7 @@ def test_expiry_after_epoch_write_rolls_back_publication(tmp_path, monkeypatch):
             now[0] += 86400
 
         monkeypatch.setattr(ledger, 'bump_inference_analysis_epoch_tx', expire)
-        with pytest.raises(rollup.RollupSourceChanged):
+        with pytest.raises(rollup_builder.RollupSourceChanged):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == [] and not ledger.db.in_transaction
 
@@ -457,14 +461,14 @@ def test_unverifiable_expiry_keeps_previous_rollup(tmp_path, monkeypatch):
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
         monkeypatch.setattr(rollup, '_completion_valid_until', lambda *_: None)
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_expiry_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_expiry_unverified'):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == before and not ledger.db.in_transaction
 
 
 def test_metadata_at_exact_expiry_is_unpublishable(tmp_path, monkeypatch):
-    now = datetime(2026, 11, 1, 12, tzinfo=rollup.JST).timestamp()
-    monkeypatch.setattr(rollup.time, 'time', lambda: now)
+    now = datetime(2026, 11, 1, 12, tzinfo=site_time.JST).timestamp()
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now)
     with closing(_seed(tmp_path)) as ledger:
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
@@ -475,7 +479,7 @@ def test_metadata_at_exact_expiry_is_unpublishable(tmp_path, monkeypatch):
                                            'scope': 'karte', 'entity_id': 10, 'item_id': None, 'complete': True,
                                            'reason': None, 'http_status': None, 'attempted_at': now - 86400,
                                            'rows': []}),))
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_expiry_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_expiry_unverified'):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == before and not ledger.db.in_transaction
 
@@ -483,8 +487,8 @@ def test_metadata_at_exact_expiry_is_unpublishable(tmp_path, monkeypatch):
 @pytest.mark.parametrize('kind', ['extract_claim', 'history', 'thread', 'reply', 'synthetic_unknown'])
 def test_claim_renewal_does_not_invalidate_unchanged_rollup_inputs(tmp_path, monkeypatch, kind):
     with closing(_seed(tmp_path)) as ledger:
-        now = rollup.time.time()
-        monkeypatch.setattr(rollup.time, 'time', lambda: now)
+        now = rollup_source_pages.time.time()
+        monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now)
         with ledger.db:
             job = ledger.db.execute(
                 "INSERT INTO fetch_jobs(kind,project_id,message_id,state,next_try,updated_at) "
@@ -498,7 +502,7 @@ def test_claim_renewal_does_not_invalidate_unchanged_rollup_inputs(tmp_path, mon
         if kind == 'extract_claim':
             assert rollup.rebuild(ledger, 1) == before
         else:
-            with pytest.raises(rollup.RollupSourceChanged):
+            with pytest.raises(rollup_builder.RollupSourceChanged):
                 rollup.rebuild(ledger, 1)
         assert rollup.build_rollup(ledger.db, 1) == clinical
         assert not ledger.db.in_transaction
@@ -507,8 +511,8 @@ def test_claim_renewal_does_not_invalidate_unchanged_rollup_inputs(tmp_path, mon
 def test_clock_rollback_is_unverified_not_a_source_change(tmp_path, monkeypatch):
     """A clock moving backwards after the build is a read-integrity
     failure, not a legitimate source change: the previous rollup stays."""
-    now = [datetime(2026, 11, 1, 12, tzinfo=rollup.JST).timestamp()]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    now = [datetime(2026, 11, 1, 12, tzinfo=site_time.JST).timestamp()]
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     with closing(_seed(tmp_path)) as ledger:
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
@@ -520,7 +524,7 @@ def test_clock_rollback_is_unverified_not_a_source_change(tmp_path, monkeypatch)
             return out
 
         monkeypatch.setattr(rollup, '_completion_valid_until', rewind)
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_clock_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_clock_unverified'):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == before and not ledger.db.in_transaction
 
@@ -529,8 +533,8 @@ def test_clock_rollback_is_unverified_not_a_source_change(tmp_path, monkeypatch)
 def test_non_finite_observation_time_is_unverified(tmp_path, monkeypatch, jump):
     """NaN and ±inf can never read as 'expired': only a real expiry is a
     source change. Infinite/NaN observation time is unverified."""
-    now = [datetime(2026, 11, 1, 12, tzinfo=rollup.JST).timestamp()]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    now = [datetime(2026, 11, 1, 12, tzinfo=site_time.JST).timestamp()]
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     with closing(_seed(tmp_path)) as ledger:
         rollup.rebuild(ledger, 1)
         before = _cached(ledger.db)
@@ -542,6 +546,6 @@ def test_non_finite_observation_time_is_unverified(tmp_path, monkeypatch, jump):
             return out
 
         monkeypatch.setattr(rollup, '_completion_valid_until', corrupt)
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_clock_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_clock_unverified'):
             rollup.rebuild(ledger, 1)
         assert _cached(ledger.db) == before and not ledger.db.in_transaction

@@ -115,7 +115,7 @@ def test_ordered_proofs_match_old_pages_for_mixed_sources_and_ties(tmp_path, mon
         reference = rollup_source_pages._empty_body_proofs(ledger.db, 1, html_available=True)
         with closing(rollup_source_pages._empty_body_proof_rows(ledger.db, 1, html_available=True, ordered=True)) as proofs:
             assert dict(proofs) == reference
-        monkeypatch.setattr(rollup_builder, 'time', SimpleNamespace(
+        monkeypatch.setattr(rollup_source_pages, 'time', SimpleNamespace(
             time=lambda: datetime.fromisoformat('2026-10-03T00:00:00+09:00').timestamp(),
             monotonic=time.monotonic))
         current_pages = rollup_source_pages._rollup_source_pages

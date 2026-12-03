@@ -159,7 +159,7 @@ def test_paged_rollup_keeps_as_of_after_source_read_crosses_jst_midnight(tmp_pat
                     return Cursor(result, state['main_cursors'] == 1)
                 return result
 
-        monkeypatch.setattr(rollup_builder, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
+        monkeypatch.setattr(rollup_source_pages, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
         monkeypatch.setattr(rollup_builder, '_period_candidates',
                             lambda _m, _v1, day, **_kwargs: (days.append(day) or None, None))
         result = rollup.build_rollup(Reader(), 1)
@@ -183,7 +183,7 @@ def test_paged_rollup_keeps_as_of_after_empty_body_check_crosses_jst_midnight(tm
                 state['now'] = after
             return result
 
-        monkeypatch.setattr(rollup_builder, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
+        monkeypatch.setattr(rollup_source_pages, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
         monkeypatch.setattr(rollup_builder, '_empty_body_proofs', timed_proofs)
         monkeypatch.setattr(rollup_builder, '_period_candidates',
                             lambda _m, _v1, day, **_kwargs: (days.append(day) or None, None))

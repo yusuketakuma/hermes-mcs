@@ -7,6 +7,7 @@ import pytest
 import brain_export
 import inference_version
 import rollup
+import rollup_builder
 from test_brain_export import SECRET_BODY, _rollup, _snapshot
 
 
@@ -22,7 +23,7 @@ def test_export_discloses_unknown_without_restoring_cached_vitals(tmp_path, curr
         if current:
             content[inference_version.VERSION_KEY] = inference_version.CURRENT_VERSION
             meta = {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
-                    "period_check_version": rollup.PERIOD_CHECK_VERSION,
+                    "period_check_version": rollup_builder.PERIOD_CHECK_VERSION,
                     "projection_version": rollup.PROJECTION_VERSION}
         db.execute("UPDATE artifacts SET content=?,meta=? WHERE kind='patient_rollup'",
                    (json.dumps(content), json.dumps(meta)))

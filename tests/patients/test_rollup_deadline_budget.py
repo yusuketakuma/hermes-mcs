@@ -15,13 +15,13 @@ from test_inference_v1_rollup import _seed
 
 def _stored(ledger):
     return [tuple(row) for row in ledger.db.execute(
-        "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id", (rollup.KIND,))]
+        "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? ORDER BY artifact_id", (rollup_builder.KIND,))]
 
 
 def test_expired_scan_keeps_every_unvisited_patient_unknown(tmp_path, monkeypatch):
     with closing(_seed(tmp_path)) as ledger:
         ledger.ensure_patient(2)
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: 10)
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: 10)
         monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", lambda *a, **k: pytest.fail("expired scan"))
         scan = rollup_scan.scan_dirty_projects(ledger, deadline=10)
         assert scan.dirty == () and scan.unknown == (1, 2) and scan.incomplete
@@ -33,7 +33,7 @@ def test_scan_that_crosses_deadline_does_not_mark_partial_check_clean(tmp_path, 
     with closing(_seed(tmp_path)) as ledger:
         ledger.ensure_patient(2)
         clock = [0]
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
         def slow(*args, **kwargs):
             clock[0] = 10
             return False
@@ -49,7 +49,7 @@ def test_recheck_deadline_keeps_unconfirmed_clean_patients_unknown(tmp_path, mon
         ledger.db.execute("CREATE TABLE synthetic_marker(value INTEGER)")
         ledger.db.commit()
         clock, calls = [0], []
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
         def probe(*args, **kwargs):
             calls.append(True)
             if len(calls) == 1:
@@ -72,7 +72,7 @@ def test_rebuild_after_build_deadline_writes_nothing_and_keeps_remaining_work(tm
         before = _stored(ledger)
         real = rollup.build_rollup
         clock = [0]
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
         def slow(*args, **kwargs):
             result = real(*args, **kwargs)
             clock[0] = 10
@@ -89,11 +89,11 @@ def test_rebuild_after_build_deadline_writes_nothing_and_keeps_remaining_work(tm
 def test_rebuild_mixed_unverified_and_deadline_preserves_legacy_unknown_list(tmp_path, monkeypatch):
     with closing(_seed(tmp_path)) as ledger:
         clock = [0]
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
 
         def unverified(*args, **kwargs):
             clock[0] = 10
-            raise rollup.RollupSourceUnverified("SYNTHETIC_PRIVATE_ERROR")
+            raise rollup_builder.RollupSourceUnverified("SYNTHETIC_PRIVATE_ERROR")
 
         monkeypatch.setattr(rollup, "rebuild", unverified)
         unknown, reasons = [], {}
@@ -109,12 +109,12 @@ def test_deadline_after_epoch_write_rolls_back_entire_rollup(tmp_path, monkeypat
     with closing(_seed(tmp_path)) as ledger:
         clock = [0]
         real = ledger.bump_inference_analysis_epoch_tx
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
         def expire(*args, **kwargs):
             real(*args, **kwargs)
             clock[0] = 10
         monkeypatch.setattr(ledger, "bump_inference_analysis_epoch_tx", expire)
-        with pytest.raises(rollup.RollupDeadlineExceeded):
+        with pytest.raises(rollup_source_pages.RollupDeadlineExceeded):
             rollup.rebuild(ledger, 1, deadline=5)
         assert _stored(ledger) == [] and not ledger.db.in_transaction
 
@@ -134,9 +134,9 @@ def test_external_commit_rejects_only_changed_patient_inputs(tmp_path, monkeypat
                     other.execute("INSERT INTO synthetic_marker VALUES(1)")
             return result
         monkeypatch.setattr(rollup, "build_rollup", change)
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: 0)
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: 0)
         if target_changes:
-            with pytest.raises(rollup.RollupSourceChanged):
+            with pytest.raises(rollup_builder.RollupSourceChanged):
                 rollup.rebuild(ledger, 1, deadline=5)
             assert _stored(ledger) == []
         else:
@@ -147,7 +147,7 @@ def test_external_commit_rejects_only_changed_patient_inputs(tmp_path, monkeypat
 
 def test_normal_rebuild_completes_within_budget(tmp_path, monkeypatch):
     with closing(_seed(tmp_path)) as ledger:
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: 0)
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: 0)
         unknown = []
         assert rollup.rebuild_many(ledger, [1], deadline=5, source_unknown=unknown) == 1
         assert len(_stored(ledger)) == 1 and unknown == [] and not ledger.db.in_transaction
@@ -158,8 +158,8 @@ def test_deadline_does_not_end_borrowed_transaction_or_replace_progress_handler(
         ledger.db.execute("UPDATE patients SET fetch_reason='synthetic-pending' WHERE project_id=1")
         calls = []
         ledger.db.set_progress_handler(lambda: calls.append(True) or 0, 1)
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: 10)
-        with pytest.raises(rollup.RollupDeadlineExceeded):
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: 10)
+        with pytest.raises(rollup_source_pages.RollupDeadlineExceeded):
             rollup.build_rollup(ledger.db, 1, deadline=5)
         assert ledger.db.in_transaction
         calls.clear()
@@ -175,8 +175,8 @@ def test_streamed_source_signature_checks_deadline(tmp_path, monkeypatch, kind):
     with closing(_seed(tmp_path)) as ledger:
         if kind == "extraction":
             ledger.artifact_add("extract_llm", "x" * 70000, project_id=1, message_id=1)
-        monkeypatch.setattr(rollup_builder.time, "monotonic", lambda: 10)
-        with pytest.raises(rollup.RollupDeadlineExceeded):
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: 10)
+        with pytest.raises(rollup_source_pages.RollupDeadlineExceeded):
             if kind == "body":
                 rollup_source_signature._body_source_fingerprint(ledger.db, 1, "text", deadline=5)
             else:

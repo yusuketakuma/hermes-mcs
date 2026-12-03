@@ -29,6 +29,7 @@ _VITAL_UNCERTAIN_TAIL = re.compile(
 _VITAL_UNCERTAIN_PREFIX = re.compile(r"(?:未測定|未確認|推定|推測)(?:の|された)?\s*$")
 
 
+# Match the writer's standalone pulse label without treating BP or SpO2 as P.
 _PULSE_LABEL = r"(?<![A-Za-z])P(?![A-Za-z])[:：は]?\s*(\d{2,3})(?![\d.．])"
 
 

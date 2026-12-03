@@ -91,7 +91,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
                           tuple(pid for pid in candidates if pid in unknown and reasons.get(pid) == "deadline"),
                           interrupted)
 
-    observed_now = rollup_builder.time.time() if now is None else now
+    observed_now = rollup_source_pages.time.time() if now is None else now
     checked = set()
     current = None
     try:
@@ -125,7 +125,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
     with rollup_source_pages._freshness_snapshot(db):
         closing_ids = _rollup_patient_ids(db)
         hold(initial - set(closing_ids), "patient_removed")
-        closing_now = rollup_builder.time.time() if now is None else now
+        closing_now = rollup_source_pages.time.time() if now is None else now
         hold(set(closing_ids) - initial, "new_patient")
         candidates = set(ids) - dirty - unknown
         checked = set()
@@ -178,7 +178,7 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
         rollup_source_pages._check_deadline(commit_deadline)
         if commit_deadline is not None:
             previous_wait = db.execute("PRAGMA busy_timeout").fetchone()[0]
-            wait_ms = min(previous_wait, max(0, int((commit_deadline - rollup_builder.time.monotonic()) * 1000)))
+            wait_ms = min(previous_wait, max(0, int((commit_deadline - rollup_source_pages.time.monotonic()) * 1000)))
             db.execute(f"PRAGMA busy_timeout={wait_ms}")
         with db:
             row = db.execute(
@@ -187,7 +187,7 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
                 (collection_stages.WALK_CURSOR_KIND, "rollup")).fetchone()
             if row and row[1] != content:
                 db.execute("UPDATE artifacts SET content=?, created_at=? WHERE artifact_id=?",
-                           (content, rollup_builder.time.time(), row[0]))
+                           (content, rollup_source_pages.time.time(), row[0]))
             elif row is None:
                 ledger.artifact_add_tx(collection_stages.WALK_CURSOR_KIND, content, meta={"stage": "rollup"})
             rollup_source_pages._check_deadline(commit_deadline)

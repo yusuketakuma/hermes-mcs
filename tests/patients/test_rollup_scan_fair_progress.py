@@ -19,9 +19,8 @@ ledger = ledger_fixture(name="ledger", patients=(1, 2, 3, 4))
 @pytest.fixture
 def scan_clock(monkeypatch):
     clock = SimpleNamespace(mono=0.0, calls=[], slow=True)
-    fake_time = SimpleNamespace(**vars(rollup_builder.time))
+    fake_time = SimpleNamespace(**vars(rollup_source_pages.time))
     fake_time.monotonic = lambda: clock.mono
-    monkeypatch.setattr(rollup_builder, "time", fake_time)
     monkeypatch.setattr(rollup_source_pages, "time", fake_time)
 
     def dirty(_db, project_id, _now, *, deadline=None):
@@ -100,7 +99,7 @@ def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledg
     assert not fourth.incomplete and fourth.next_project_id == 4
     assert _cursor(ledger) == [4]
     assert not ledger.db.in_transaction
-    assert not ledger.artifacts(rollup.KIND)  # A scan is not a completed rebuild.
+    assert not ledger.artifacts(rollup_builder.KIND)  # A scan is not a completed rebuild.
 
 
 def test_cursor_commit_deadline_retains_scan_without_persisting(ledger, scan_clock):
@@ -237,9 +236,9 @@ def test_deleted_cursor_target_and_new_patient_are_included_on_next_pass(ledger,
 
 
 def test_cursor_does_not_reuse_clean_status_or_modify_rollup(ledger, monkeypatch):
-    previous = ledger.artifact_add(rollup.KIND, '{"synthetic":"old"}', project_id=1,
+    previous = ledger.artifact_add(rollup_builder.KIND, '{"synthetic":"old"}', project_id=1,
                                    meta={"synthetic":"old"})
-    before = dict(ledger.artifacts(rollup.KIND, message_id=None)[-1])
+    before = dict(ledger.artifacts(rollup_builder.KIND, message_id=None)[-1])
     changed = set()
     calls = []
 
@@ -258,7 +257,7 @@ def test_cursor_does_not_reuse_clean_status_or_modify_rollup(ledger, monkeypatch
     second = rollup_scan.scan_fair_dirty_projects(ledger)
     assert calls == [2, 3, 4, 1]
     assert second.dirty == (1,) and not second.incomplete
-    after = dict(ledger.artifacts(rollup.KIND, message_id=None)[-1])
+    after = dict(ledger.artifacts(rollup_builder.KIND, message_id=None)[-1])
     assert after["artifact_id"] == previous
     assert after == before
     assert not ledger.db.in_transaction
@@ -273,7 +272,7 @@ def test_real_cursor_write_does_not_change_rollup_generation_or_coverage(tmp_pat
             store.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,attempts,next_try,created_at) "
                              "VALUES('semantic_sched',0,0,'{}','pending',0,0,0)")
         rollup.rebuild(store, 1)
-        before = [dict(row) for row in store.artifacts(rollup.KIND, project_id=1)]
+        before = [dict(row) for row in store.artifacts(rollup_builder.KIND, project_id=1)]
         assert len(before) == 1
         coverage = rollup_coverage.inference_coverage(store.db, 1)
         assert coverage["current"]
@@ -288,7 +287,7 @@ def test_real_cursor_write_does_not_change_rollup_generation_or_coverage(tmp_pat
         assert rollup.generation_signature(store.db) == generation
         assert store.db.execute("SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' "
                                 "AND project_id=0 AND message_id=0").fetchone()[0] == epoch
-        assert [dict(row) for row in store.artifacts(rollup.KIND, project_id=1)] == before
+        assert [dict(row) for row in store.artifacts(rollup_builder.KIND, project_id=1)] == before
         assert rollup_coverage.inference_coverage(store.db, 1) == coverage
         after = rollup_scan.scan_dirty_projects(store)
         assert after.dirty == () and not after.incomplete

@@ -7,6 +7,7 @@ import drug_map
 import extract_llm
 import extract
 import rollup
+import rollup_builder
 from extract_testkit import _extract_artifact, _hash, _ledger, _message, _seed_qc_flagged
 from medications_testkit import _dictionary, _seed
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -97,10 +98,10 @@ def test_rollup_unreadable_source_does_not_stop_patient_aggregation(tmp_path):
         assert rollup.build_rollup(ledger.db, 1)["msg_count"] == 1
         rollup.rebuild(ledger, 1)
         ledger.db.execute("UPDATE artifacts SET content=? WHERE kind=?",
-                          ('[' * 2000 + '0' + ']' * 2000, rollup.KIND))
+                          ('[' * 2000 + '0' + ']' * 2000, rollup_builder.KIND))
         ledger.db.commit()
         rollup.rebuild(ledger, 1)
-        assert json.loads(ledger.artifacts(rollup.KIND)[0]["content"])["msg_count"] == 1
+        assert json.loads(ledger.artifacts(rollup_builder.KIND)[0]["content"])["msg_count"] == 1
     finally:
         ledger.close()
 

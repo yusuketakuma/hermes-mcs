@@ -6,6 +6,8 @@ import pytest
 from extract_testkit import _message, _hash
 from common_testkit import ledger_fixture
 import rollup
+import rollup_source_pages
+import rollup_builder
 import rollup_scan
 
 
@@ -25,12 +27,12 @@ def _setup(db, now):
 
 def _content(db):
     return db.db.execute("SELECT content FROM artifacts WHERE kind=?",
-                         (rollup.KIND,)).fetchone()[0]
+                         (rollup_builder.KIND,)).fetchone()[0]
 
 
 def test_llm_error_row_then_rebuild_is_clean(db, monkeypatch):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, "time", lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, "time", lambda: now[0])
     aid = _setup(db, now)
     content = _content(db)
     db.artifact_add("extract_llm", json.dumps({"error": "timeout"}),
@@ -44,7 +46,7 @@ def test_llm_error_row_then_rebuild_is_clean(db, monkeypatch):
 
 def test_unchanged_resave_then_rebuild_is_clean(db, monkeypatch):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, "time", lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, "time", lambda: now[0])
     aid = _setup(db, now)
     db.save_messages([_message(mid=1, body="合成の投稿",   # unchanged
                                posted_at="2026-09-20T10:00:00+09:00")])
@@ -60,7 +62,7 @@ def test_unchanged_resave_then_rebuild_is_clean(db, monkeypatch):
 ])
 def test_metadata_changes_are_immediately_dirty(db, monkeypatch, field, value):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     _setup(db, now)
     before = _hash(db, 1)
     message = _message(mid=1, body='合成の投稿', posted_at='2026-09-20T10:00:00+09:00')
@@ -72,13 +74,13 @@ def test_metadata_changes_are_immediately_dirty(db, monkeypatch, field, value):
 
 def test_deletion_possibility_changes_are_immediate(db, monkeypatch):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     _setup(db, now)
     older = _message(mid=2, body='古い合成投稿', posted_at='2026-09-19T00:00:00+09:00')
     db.save_messages([older])
     with db.db:
         db.db.execute('UPDATE messages SET updated_seen=? WHERE message_id=2',
-                      (now[0] - rollup.STALE_DAYS * 86400 + 5,))
+                      (now[0] - rollup_builder.STALE_DAYS * 86400 + 5,))
     rollup.rebuild(db, 1)
     assert json.loads(_content(db))['unrefreshed_message_ids'] == []
     now[0] += 10
@@ -96,7 +98,7 @@ def test_deletion_possibility_changes_are_immediate(db, monkeypatch):
 def test_registered_data_state_change_is_immediately_dirty(db, monkeypatch):
     import registered_data
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     registered = {'total': 1, 'records': [{'state': 'complete'}]}
     monkeypatch.setattr(registered_data, 'registered_data', lambda *a: registered)
     _setup(db, now)
@@ -106,7 +108,7 @@ def test_registered_data_state_change_is_immediately_dirty(db, monkeypatch):
 
 def test_patient_scope_change_is_immediately_dirty(db, monkeypatch):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     _setup(db, now)
     with db.db:
         db.db.execute('UPDATE patients SET patient_name=? WHERE project_id=1', ('合成対象',))
@@ -116,7 +118,7 @@ def test_patient_scope_change_is_immediately_dirty(db, monkeypatch):
 @pytest.mark.parametrize('change', ['new', 'edit', 'delete'])
 def test_message_changes_are_immediately_dirty(db, monkeypatch, change):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     _setup(db, now)
     message = _message(mid=2 if change == 'new' else 1,
                        body='' if change == 'delete' else '変更後の合成投稿',
@@ -127,7 +129,7 @@ def test_message_changes_are_immediately_dirty(db, monkeypatch, change):
 
 def test_karte_observation_refresh_is_immediately_dirty(db, monkeypatch):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     _setup(db, now)
     with db.db:
         db.db.execute('UPDATE patients SET karte_id=11 WHERE project_id=1')
@@ -140,7 +142,7 @@ def test_karte_observation_refresh_is_immediately_dirty(db, monkeypatch):
 
 def test_reobservation_does_not_call_the_heavy_builder(db, monkeypatch):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     _setup(db, now)
     before = _content(db)
     calls = []
@@ -161,24 +163,24 @@ def test_unrefreshed_ids_are_a_capped_staleness_heuristic():
     day = 86400
     now = 1_790_000_000.0
     fresh = now - day
-    stale = fresh - rollup.STALE_DAYS * day - 1
+    stale = fresh - rollup_builder.STALE_DAYS * day - 1
     rows = [(1, fresh), (2, stale), (3, None)] + [(i, stale) for i in range(4, 40)]
     # Newest-first input anchors on the newest row; NULL legacy stamps count as unrefreshed.
-    assert rollup._unrefreshed_ids(rows, now) == [2, 3] + list(range(4, 22))
-    assert rollup._unrefreshed_ids([(1, fresh), (2, fresh - rollup.STALE_DAYS * day + 1)], now) == []
+    assert rollup_builder._unrefreshed_ids(rows, now) == [2, 3] + list(range(4, 22))
+    assert rollup_builder._unrefreshed_ids([(1, fresh), (2, fresh - rollup_builder.STALE_DAYS * day + 1)], now) == []
     # A NULL newest stamp falls back to the caller's clock.
-    assert rollup._unrefreshed_ids([(1, None), (2, stale)], now) == [1, 2]
-    assert rollup._unrefreshed_ids([], now) == []
+    assert rollup_builder._unrefreshed_ids([(1, None), (2, stale)], now) == [1, 2]
+    assert rollup_builder._unrefreshed_ids([], now) == []
 
 
 def test_tombstone_is_not_excluded_from_unrefreshed_ids(db, monkeypatch):
     now = [1_790_000_000.0]
-    monkeypatch.setattr(rollup.time, 'time', lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, 'time', lambda: now[0])
     _setup(db, now)
     db.save_messages([_message(mid=2, body='古い合成投稿', posted_at='2026-09-19T00:00:00+09:00')])
     with db.db:
         db.db.execute("UPDATE messages SET updated_seen=?, body_state='deleted', body_text='' "
-                      "WHERE message_id=2", (now[0] - rollup.STALE_DAYS * 86400 - 120,))
+                      "WHERE message_id=2", (now[0] - rollup_builder.STALE_DAYS * 86400 - 120,))
     rollup.rebuild(db, 1)
     content = json.loads(_content(db))
     assert content['unrefreshed_message_ids'] == [2]

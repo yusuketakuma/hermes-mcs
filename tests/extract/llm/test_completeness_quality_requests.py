@@ -1,5 +1,6 @@
 """Synthetic completeness quality requests contracts with isolated shared fixtures."""
 import extract_llm_engine
+import rollup_builder
 import extract_llm_runner
 import extract_request_cues
 import extract_validation
@@ -461,13 +462,12 @@ def test_request_without_explicit_subject_keeps_existing_behavior():
 
 
 def test_foreign_target_uncertainty_reaches_rollup():
-    import rollup
 
     body = "家族の体温の確認と脈拍の確認をお願いします。"
     result = extract_validation.validate({"requests": [{"to": "不明", "kind": "request",
         "action": "脈拍確認", "evidence": "脈拍の確認をお願いします"}]}, body)
     rows, thread_rows = [], []
-    rollup._collect_requests({"posted_at": "2032-06-01", "message_id": 1}, {}, result,
+    rollup_builder._collect_requests({"posted_at": "2032-06-01", "message_id": 1}, {}, result,
                              1, 0, 1, rows, thread_rows, None)
     assert len(rows) == 1 and rows[0]["ctx"] == "脈拍確認" and rows[0]["unverified"] is True
     assert len(thread_rows) == 1 and thread_rows[0][0] is rows[0]

@@ -10,7 +10,7 @@ import copy
 import pytest
 
 import extract_llm
-import rollup
+import rollup_builder
 
 
 def hints(body):
@@ -61,7 +61,7 @@ def test_explicit_nonuse_cannot_become_a_current_medication(wording):
     drops = {}
     out = extract_validation.validate({"summary": "合成要約", "meds": [medication("解熱剤", body)]}, body, drops)
     states = {}
-    rollup._med_states({"project_id": 1, "message_id": 1, "body_state": "full", "content_hash": "synthetic",
+    rollup_builder._med_states({"project_id": 1, "message_id": 1, "body_state": "full", "content_hash": "synthetic",
         "body_text": body, "posted_at": "2032-06-01", "posted_at_ts": datetime.fromisoformat("2032-06-01T00:00:00+09:00").timestamp()}, {}, out, states)
     assert out["meds"][0]["name"] == "解熱剤" and out["meds"][0]["unverified"] is True
     assert "negated" not in out["meds"][0] and out["meds"][0]["evidence"] == body
@@ -95,13 +95,13 @@ def test_correct_nonuse_or_past_stop_remains_suppressed(flags):
     body = "本人の合成薬Mは使用していません。"
     out = extract_validation.validate({"meds": [{**medication("合成薬M", body), **flags}]}, body)
     states = {}
-    rollup._med_states({"project_id": 1, "message_id": 1, "body_state": "full", "content_hash": "synthetic",
+    rollup_builder._med_states({"project_id": 1, "message_id": 1, "body_state": "full", "content_hash": "synthetic",
         "body_text": body, "posted_at": "2032-06-01", "posted_at_ts": datetime.fromisoformat("2032-06-01T00:00:00+09:00").timestamp()}, {}, out, states)
     assert out["meds"][0]["name"] == "合成薬M"
     assert len(states) == 1
     projected = patient_context_projection.project(list(states.values()))
     groups = {fid: group for group, ids in projected["groups"].items() for fid in ids}
-    assert all(rollup._med_bucket(fact, groups[fid]) != "current" for fid, fact in states.items())
+    assert all(rollup_builder._med_bucket(fact, groups[fid]) != "current" for fid, fact in states.items())
 
 
 @pytest.mark.parametrize("name", ["薬", "お薬", "内服薬", "処方薬", "本人の薬", "同居の夫の薬"])

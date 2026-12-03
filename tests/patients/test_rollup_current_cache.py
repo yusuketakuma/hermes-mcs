@@ -2,6 +2,7 @@
 import pytest
 import inference_version as inference
 import rollup
+import rollup_builder
 from test_shortcut_debt_request_replies import _seeded
 
 
@@ -12,7 +13,7 @@ def test_unconfigured_cache_does_not_promote_request_annotations(tmp_path, monke
                   "recent_requests": [{"mid": 1, "ctx": "架空依頼", "reply_state": "done"}],
                   "latest_vitals": {"bt": 99}}
         meta = {inference.VERSION_KEY: inference.CURRENT_VERSION,
-                "period_check_version": rollup.PERIOD_CHECK_VERSION,
+                "period_check_version": rollup_builder.PERIOD_CHECK_VERSION,
                 "projection_version": rollup.PROJECTION_VERSION}
         def unexpected(*args, **kwargs):
             pytest.fail("a current request cache must not rebuild all sources")
@@ -37,7 +38,7 @@ def test_configured_cache_rebuilds_requests_with_the_other_fields(tmp_path, monk
                   "recent_requests": [{"mid": 1, "ctx": "架空依頼", "reply_state": "done"}],
                   "latest_vitals": {"bt": 99}}
         meta = {inference.VERSION_KEY: inference.CURRENT_VERSION,
-                "period_check_version": rollup.PERIOD_CHECK_VERSION,
+                "period_check_version": rollup_builder.PERIOD_CHECK_VERSION,
                 "projection_version": rollup.PROJECTION_VERSION}
         original, calls = rollup.build_rollup, []
 
@@ -65,7 +66,7 @@ def test_legacy_or_unstamped_cache_is_rebuilt_from_sources(tmp_path, monkeypatch
         cached = {inference.VERSION_KEY: inference.CURRENT_VERSION,
                   "recent_requests": [{"mid": 1, "ctx": "旧依頼", "reply_state": "done"}]}
         meta = {inference.VERSION_KEY: inference.CURRENT_VERSION,
-                "period_check_version": rollup.PERIOD_CHECK_VERSION,
+                "period_check_version": rollup_builder.PERIOD_CHECK_VERSION,
                 "projection_version": rollup.PROJECTION_VERSION}
         target = cached if which.startswith("content") else meta
         if which.endswith("missing"):

@@ -12,6 +12,7 @@ import health_watch
 import health_alert_text
 import mcs_signals
 import rollup
+import rollup_builder
 import rollup_scan
 import run_check
 from run_check_stage_testkit import _patch_run_check
@@ -167,7 +168,7 @@ def test_real_scan_timeout_preserves_time_to_rebuild_confirmed_dirty(tmp_path, m
 
         def rebuild(current_ledger, project_id, *, cfg, deadline):
             rebuilt.append((project_id, clock[0], deadline))
-            current_ledger.artifact_add(rollup.KIND, "synthetic", project_id=project_id)
+            current_ledger.artifact_add(rollup_builder.KIND, "synthetic", project_id=project_id)
 
         monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
         monkeypatch.setattr(rollup, "rebuild", rebuild)
@@ -176,7 +177,7 @@ def test_real_scan_timeout_preserves_time_to_rebuild_confirmed_dirty(tmp_path, m
 
         assert scans == [1, 2]
         assert len(rebuilt) == 1 and rebuilt[0] == pytest.approx((1, 190 / 3, 320 / 3))
-        assert [row["project_id"] for row in ledger.artifacts(rollup.KIND)] == [1]
+        assert [row["project_id"] for row in ledger.artifacts(rollup_builder.KIND)] == [1]
         assert result["rollups"] == 1
         assert result["rollup_scan"]["state"] == "unknown"
         assert result["rollup_scan"]["unknown_reasons"] == {"deadline": 1}
@@ -208,7 +209,7 @@ def test_cursor_busy_does_not_skip_confirmed_dirty_rebuild(tmp_path, monkeypatch
 
         def rebuild(current_ledger, project_id, *, cfg, deadline):
             rebuilt.append(project_id)
-            current_ledger.artifact_add(rollup.KIND, "synthetic", project_id=project_id)
+            current_ledger.artifact_add(rollup_builder.KIND, "synthetic", project_id=project_id)
 
         monkeypatch.setattr(ledger, "artifact_add_tx", busy_cursor)
         monkeypatch.setattr(rollup, "rebuild", rebuild)
@@ -219,7 +220,7 @@ def test_cursor_busy_does_not_skip_confirmed_dirty_rebuild(tmp_path, monkeypatch
         assert result["rollups"] == 1
         assert result["rollup_scan"]["state"] == "checked"
         assert "rollup: OperationalError" not in result["errors"]
-        assert [row["project_id"] for row in ledger.artifacts(rollup.KIND)] == [1]
+        assert [row["project_id"] for row in ledger.artifacts(rollup_builder.KIND)] == [1]
         assert not ledger.db.in_transaction
     finally:
         ledger.close()
@@ -281,7 +282,7 @@ def test_missing_or_mixed_scan_reasons_remain_scan_unknown(derive_case, reasons)
     assert 'deferred_stages' not in result
 
 
-@pytest.mark.parametrize('error', [sqlite3.OperationalError, rollup.RollupSourceUnverified])
+@pytest.mark.parametrize('error', [sqlite3.OperationalError, rollup_builder.RollupSourceUnverified])
 def test_scan_exceptions_remain_errors_without_disclosing_details(derive_case, error):
     _ledger, run = derive_case
     result, rebuilt = run(error('SYNTHETIC_PRIVATE_ERROR'))

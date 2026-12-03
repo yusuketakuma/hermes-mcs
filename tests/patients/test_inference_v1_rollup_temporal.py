@@ -131,7 +131,7 @@ def test_deleted_stop_source_never_restarts_old_use_even_when_rollup_cache_was_i
         ledger.save_messages([_message(mid=2, body="", state="deleted", posted_at="2026-10-02T09:00:00+09:00")])
         if drop_cache:
             with ledger.db:
-                ledger.db.execute("DELETE FROM artifacts WHERE kind=?", (rollup.KIND,))
+                ledger.db.execute("DELETE FROM artifacts WHERE kind=?", (rollup_builder.KIND,))
         view = rollup.build_rollup(ledger.db, 1)
         assert not view.get("medications")
         assert _doses(view, "unverified_medications") == {"5mg"}
@@ -236,7 +236,7 @@ def test_plan_deadline_passing_never_establishes_that_a_dose_was_taken(tmp_path,
         current = "本人は現在合成薬A5mgを服用中です。"
         plan = "本人は来週合成薬A10mgを服用する予定です。"
         _save(ledger, 1, current + plan, {"meds": [_med(current), _med(plan, dose="10mg", status="planned")]})
-        monkeypatch.setattr(rollup_builder.time, "time", lambda: 1_800_000_000.0)
+        monkeypatch.setattr(rollup_source_pages.time, "time", lambda: 1_800_000_000.0)
         view = rollup.build_rollup(ledger.db, 1)
         assert _doses(view, "medications") == {"5mg"}
         assert _doses(view, "planned_medications") == {"10mg"}

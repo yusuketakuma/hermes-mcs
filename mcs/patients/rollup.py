@@ -18,14 +18,12 @@ Called by run_check for patients that received new messages this tick.
 """
 import argparse as argparse
 import copy as copy
-from datetime import date as date
 import hashlib as hashlib
 import json as json
 import math as math
 import os as os
 import sqlite3 as sqlite3
 import sys as sys
-import time as time
 
 # flat-import bootstrap: put mcs/ root on sys.path, then _mcs_path
 # registers every module dir (any depth) as an import root
@@ -33,105 +31,22 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 import _mcs_path as _mcs_path  # noqa: F401
 from ledger import Ledger as Ledger
-import clinical_scope as clinical_scope
-from clinical_values import VITAL_PATTERNS as VITAL_PATTERNS, patient_item_scope as patient_item_scope, patient_current_vitals as patient_current_vitals, vital_match_values as vital_match_values
-from clinical_medication_text import fold_surface as fold_surface
-from clinical_labs import lab_analyte as lab_analyte, lab_candidate as lab_candidate
-from clinical_dates import written_day as written_day
-import patient_context as patient_context
 import inference_version as inference
-import initial_import_state as initial_import_state
-import history_walk as history_walk
-from patient_context import context_items as context_items, extract_context as extract_context, merged_context as merged_context
-from mcs_queries import decode_current_extractions as decode_current_extractions, EXTRACTION_KINDS_SQL as EXTRACTION_KINDS_SQL, JST as JST, karte_summary_current as karte_summary_current, karte_summary_block as karte_summary_block, item_unverified as item_unverified, current_extract_pred as current_extract_pred, current_fact_pred as current_fact_pred, extraction_consumer_content as extraction_consumer_content
-from mcs_util import HOME as HOME, html_to_text as html_to_text, locate_quote_span as locate_quote_span, loads_dict as loads_dict, strict_json as strict_json, load_config as load_config
+from mcs_util import HOME as HOME, loads_dict as loads_dict, strict_json as strict_json, load_config as load_config
 from writer_lock import acquire_run_lock as acquire_run_lock
 from semantic_projection import PROJECTION_VERSION as PROJECTION_VERSION
-from self_identity import normalize_sender_id as normalize_sender_id
-from drug_map import KIND as REF_KIND, current_refs as current_refs, generation_signature as generation_signature
+from drug_map import KIND as REF_KIND, generation_signature as generation_signature
 from stats_math import finite_number as finite_number
 
 
 import rollup_builder as rollup_builder
 import rollup_source_pages
-from rollup_builder import (
-    KIND as KIND,
-    MEASUREMENT_REPORT_LIMIT as MEASUREMENT_REPORT_LIMIT,
-    PERIOD_CHECK_VERSION as PERIOD_CHECK_VERSION,
-    PHARMACY_STATE_LIMIT as PHARMACY_STATE_LIMIT,
-    RollupSourceChanged as RollupSourceChanged,
-    RollupSourceUnverified as RollupSourceUnverified,
-    STALE_DAYS as STALE_DAYS,
-    _LEGACY_KEYS as _LEGACY_KEYS,
-    _build_rollup as _build_rollup,
-    _clinical_axes as _clinical_axes,
-    _clinical_reference as _clinical_reference,
-    _close_rollup_cursor as _close_rollup_cursor,
-    _collect_requests as _collect_requests,
-    _dicts as _dicts,
-    _invalid_sqlite_text as _invalid_sqlite_text,
-    _med_bucket as _med_bucket,
-    _med_states as _med_states,
-    _period_candidates as _period_candidates,
-    _stored_lab_ok as _stored_lab_ok,
-    _symptom_ts as _symptom_ts,
-    _unrefreshed_ids as _unrefreshed_ids,
-    build_rollup as build_rollup
-)
-from rollup_source_pages import (
-    RollupDeadlineExceeded as RollupDeadlineExceeded,
-    _MAX_EMPTY_HTML_CHARS as _MAX_EMPTY_HTML_CHARS,
-    _acquisition_state as _acquisition_state,
-    _attachment_count as _attachment_count,
-    _check_deadline as _check_deadline,
-    _clinical_artifact_refs as _clinical_artifact_refs,
-    _current_extraction_page as _current_extraction_page,
-    _empty_body_proof_rows as _empty_body_proof_rows,
-    _empty_body_proofs as _empty_body_proofs,
-    _freshness_snapshot as _freshness_snapshot,
-    _measurement_source_bound as _measurement_source_bound,
-    _measurement_source_page as _measurement_source_page,
-    _measurement_sources_bound as _measurement_sources_bound,
-    _no_artifact_fence as _no_artifact_fence,
-    _rollup_inputs as _rollup_inputs,
-    _rollup_source_pages as _rollup_source_pages,
-    _unresolved_model as _unresolved_model
-)
-from rollup_vitals import (
-    _DATED_MEASUREMENT as _DATED_MEASUREMENT,
-    _PULSE_LABEL as _PULSE_LABEL,
-    _VITAL_UNCERTAIN_PREFIX as _VITAL_UNCERTAIN_PREFIX,
-    _VITAL_UNCERTAIN_TAIL as _VITAL_UNCERTAIN_TAIL,
-    _dated_vitals as _dated_vitals,
-    _has_patient_vital as _has_patient_vital,
-    _noncurrent_vital_reference as _noncurrent_vital_reference,
-    _posted_measurement_day as _posted_measurement_day
-)
-from rollup_request_replies import _REPLY_STAGE as _REPLY_STAGE, _match_request_replies as _match_request_replies
+from rollup_builder import build_rollup as build_rollup
 from rollup_source_signature import (_REF_SIG_SQL, _has_projection, _message_source_signature, _newest_source_ts,
                                      _publication_source_signature)
 from rollup_coverage import _completion_valid_until, _content_identity, config_generation
 
 DB = os.path.join(HOME, "data", "ledger.db")
-# Bump when persisted rollup content changes shape, or when a scope/guard
-# change alters what build_rollup keeps: dirty_projects() and completion
-# caches invalidate rows stamped with another version
-# (10: source-bound pharmacy reports; 11: vital owners
-# written without a particle and oxygen flows are not patient readings;
-# 12: per-request, current Loop evidence replaces thread-wide reply inference;
-# 13: retain every accepted reply relation and its source in posting-time order;
-# 14: measurement order requires source-bound measurement time and coverage;
-# 15: re-evaluate clinical assertions under the updated scope rules;
-# 16: attachment coverage and missing message bodies are checked;
-# 17: adjacent source retractions cannot confirm a vital value;
-# 18: recheck stored medication dose uncertainty and self/other owners).
-# Rebuilds rewrite artifacts; automatic card rendering does not read patient_rollup.
-# Pre-9 rollup keys; readers map them to the current names until rebuilt.
-# Only current Loop relation evidence may qualify a request reply.
-# This remains a read annotation, never a request status transition.
-
-
-# Match the writer's standalone pulse label without treating BP or SpO2 as P.
 
 
 def current_cached_refs(db, project_id: int, roll: dict, meta, *, cfg=None) -> dict:
@@ -189,7 +104,7 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
     try:
         source_sig = _publication_source_signature(ledger.db, project_id, **timed)
         ref_generation = generation_signature(ledger.db)
-        message_sig = _message_source_signature(ledger.db, project_id, rollup_builder.time.time(), **timed)
+        message_sig = _message_source_signature(ledger.db, project_id, rollup_source_pages.time.time(), **timed)
         has_projection = _has_projection(ledger.db, project_id)
         ref_sig = ledger.db.execute(_REF_SIG_SQL.format(pid="?"),
                                     (REF_KIND, project_id)).fetchone()[0]
@@ -217,7 +132,7 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
         rollup_source_pages._check_deadline(deadline)
         if valid_until is None:
             raise rollup_builder.RollupSourceUnverified('rollup_expiry_unverified')
-        observed = rollup_builder.time.time()
+        observed = rollup_source_pages.time.time()
         if not finite_number(observed) or not finite_number(d['generated_at']) \
                 or not finite_number(valid_until) or not d['generated_at'] <= observed:
             raise rollup_builder.RollupSourceUnverified('rollup_clock_unverified')
@@ -305,7 +220,7 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
                          "next_med_period_check":
                          d.get("_next_med_period_check"),
                          "med_ref_sig": ref_sig,
-                         "med_ref_generation": ref_generation}), rollup_builder.time.time()))
+                         "med_ref_generation": ref_generation}), rollup_source_pages.time.time()))
         ledger.bump_inference_analysis_epoch_tx()
         check_publication()
     return cur.lastrowid
@@ -332,7 +247,7 @@ def rebuild_many(ledger, project_ids, *, deadline: float | None = None,
             rollup_source_pages._check_deadline(deadline)
             if timings is not None and max_patient_s is not None:
                 try:
-                    started = time.monotonic()
+                    started = rollup_source_pages.time.monotonic()
                 except Exception:
                     max_patient_s = None
             rebuild(ledger, pid, cfg=cfg, **({"deadline": deadline} if deadline is not None else {}))
@@ -363,7 +278,7 @@ def rebuild_many(ledger, project_ids, *, deadline: float | None = None,
                 timings.update(rebuilt=n, deferred=len(project_ids) - n)
                 try:
                     if started is not None:
-                        elapsed = time.monotonic() - started
+                        elapsed = rollup_source_pages.time.monotonic() - started
                         max_patient_s = (max(max_patient_s, max(0, elapsed))
                                          if math.isfinite(elapsed) else None)
                     if max_patient_s is None:

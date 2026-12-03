@@ -211,7 +211,7 @@ def _synthetic_dictionary_cache(ledger):
     content = {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
                'project_id': 1, 'medications': [{'name': '合成薬', 'last': POSTED, 'ref': ref}]}
     meta = {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
-            'period_check_version': rollup.PERIOD_CHECK_VERSION}
+            'period_check_version': rollup_builder.PERIOD_CHECK_VERSION}
     return content, meta
 
 
