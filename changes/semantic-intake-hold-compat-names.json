@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "semantic_intake_hold の旧プロセス向け互換名を削除",
+  "summary": "意味解析の取込保留モジュールから、v1.3.4 で1リリース分だけ残していた旧名（has_unstored・report_write_failure・_unstored_unique_index・_rowid_primary_key など）を外しました。更新後に常駐処理を再起動していれば、利用者から見える挙動は変わりません。",
+  "upgrade": "v1.3.4 から更新する場合、追加操作は不要です。v1.3.3 以前から直接更新する場合は、更新後に意味解析の常駐処理（Hermes gateway または standalone）と収集処理を再起動してください。再起動前の旧プロセスは、関数内で遅れて semantic_intake_hold を読み込んだときに外した名前を参照し、AttributeError で失敗することがあります。再起動すれば解消します。",
+  "details": [
+    "v1.3.3 の semantic_runtime.py・semantic_reprocess.py・collection_stages.py などは、関数内の import で semantic_intake_hold の has_unstored・report_write_failure・_unstored_unique_index を参照していた。",
+    "現行コードは semantic_intake_unstored から直接 import しており、外した名前の参照元はない。"
+  ],
+  "refs": [
+    "56e95cc46",
+    "mcs/semantic/semantic_intake_hold.py"
+  ]
+}
