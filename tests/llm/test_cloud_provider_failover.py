@@ -197,6 +197,24 @@ def test_a_paid_attachment_answer_stays_current_across_a_provider_switch(world):
     assert attachment_paid_results._origin_withdrawn(cfg, on_alternate)
 
 
+def test_a_stand_in_that_cannot_send_gets_no_settings(world):
+    root, db = world
+    cfg = _cfg(root)
+    settings = cloud_policy.resolve_settings(cfg, str(root))[0]
+    _stop(db, "anthropic")
+    selection = _choose(root, db, cfg)[0]
+
+    def judged():
+        return cloud_profile_contract.selection_settings(cfg, settings, selection, route="reextract",
+                                                         purpose="backlog", root=str(root))
+    assert judged()["provider"] == "openai"
+    cfg["cloud_llm"]["mode"] = "dry_run"
+    assert judged() is None
+    cfg["cloud_llm"]["mode"] = "on"
+    (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    assert judged() is None
+
+
 def test_status_names_the_provider_serving_while_the_configured_one_is_stopped(world):
     root, db = world
     cfg = _cfg(root)

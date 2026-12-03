@@ -256,13 +256,15 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
 
 def selection_settings(cfg, settings, selection, *, route, purpose, root=None):
     """The settings ``selection`` is judged and sent under: ``settings`` for the configured
-    provider, else the stand-in provider's own (:func:`resolve_contract`), or None."""
+    provider, else the stand-in provider's own while its contract is usable
+    (:func:`resolve_contract`, as the send checks it), or None."""
     if selection is None or selection["provider"] == settings["provider"]:
         return settings
     pin = route_contract(cfg, selection, route=route, purpose=purpose, root=root)
     if pin is None:
         return None
-    return resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, wait=False).settings
+    state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, wait=False)
+    return state.settings if state.state == "usable" else None
 
 
 def answer_scopes(cfg, selection, *, route, purpose, root=None):
