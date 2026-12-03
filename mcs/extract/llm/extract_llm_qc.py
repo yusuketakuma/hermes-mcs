@@ -3,6 +3,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import time
 from types import SimpleNamespace
 import semantic_store
 import inference_version as inference
@@ -244,14 +245,58 @@ def _register_thin_fact_count(db):
         db.create_function("mcs_thin_fact_count", 1, _thin_fact_count, deterministic=True)
 
 
+# Quality re-extractions (thin and completeness alike: both write the same
+# meta.thin_retried mark) stored since JST midnight, after which no further
+# completeness retry is queued that day. Thin retries keep their own,
+# unbounded arm; this cap only paces the completeness backlog.
+_COMPLETENESS_RETRY_DAILY_MAX = 100
+
+
+def _completeness_retry_sql(meta: str, artifact_id: str) -> str:
+    """A locally produced artifact's ``meta`` records an unresolved completeness check while today's cap is open.
+
+    Only an explicit per-leaf ``unresolved`` entry qualifies (dispatch_unknown
+    and skipped_budget are not verification gaps). A cloud-produced result
+    (meta.backend) is never replaced by a local retry. A held-prior receipt
+    pinned to this artifact (``artifact_id``), under any code contract, means
+    a re-extraction of it already ran and was held: the hold writes no new
+    artifact, so without this test a released hold would queue it again.
+    The daily count is uncorrelated and comes last: SQLite evaluates it at
+    most once per statement, and only in a statement that reaches such an
+    unresolved row. It walks today's rows of this kind through
+    idx_artifacts_kind_created
+    (tests/extract/llm/test_completeness_retry.py pins the once-per-statement cost)."""
+    day = int(semantic_store._jst_day_start(time.time()))
+    done = json_or_null("d.meta")
+    return f"""json_extract({meta},'$.backend') IS NULL
+              AND EXISTS (SELECT 1 FROM json_each({meta},'$.integrity.completeness') qe
+                          WHERE json_extract(CASE WHEN qe.type='object' THEN qe.value END,'$.state')='unresolved')
+              AND NOT EXISTS (SELECT 1 FROM artifacts u WHERE u.kind='{UPGRADE_KIND}'
+                       AND u.message_id=m.message_id AND u.project_id=m.project_id
+                       AND CASE WHEN json_valid(u.content) THEN
+                           json_extract(u.content,'$.state')='held_prior'
+                           AND json_type(u.content,'$.prior_artifact_id')='integer'
+                           AND json_extract(u.content,'$.prior_artifact_id')={artifact_id} ELSE 0 END)
+              AND (SELECT COUNT(*) FROM (SELECT 1 FROM artifacts d
+                       WHERE d.kind='{KIND}' AND d.created_at >= {day}
+                         AND json_extract({done},'$.thin_retried') IS NOT NULL
+                       LIMIT {_COMPLETENESS_RETRY_DAILY_MAX})) < {_COMPLETENESS_RETRY_DAILY_MAX}"""
+
+
 def _thin_pending_sql(db, *, version: int | None = None) -> str:
-    """A current, valid, same-version artifact that is under-extracted
-    (<2 clinical assertions on a >=300-char body) and not retried
-    yet — re-pends for ONE quality re-extract. Thinness is recomputed
-    from content shape so artifacts written before meta.thin existed
-    qualify without a backfill. Prefilter markers are excluded: a
+    """A current, valid, same-version artifact that needs its ONE quality re-extract.
+
+    Two arms share the single retry: under-extraction (<2 clinical
+    assertions on a >=300-char body), and a locally produced result whose
+    completeness check stayed unresolved (a verification drop or a missed
+    source candidate), paced by ``_COMPLETENESS_RETRY_DAILY_MAX``. Thinness
+    is recomputed from content shape so artifacts written before meta.thin
+    existed qualify without a backfill. Prefilter markers are excluded: a
     no-signal row is honest, not thin. The new row carries
-    meta.thin_retried so a still-thin retry settles permanently."""
+    meta.thin_retried so a retry that is still thin or unresolved settles
+    permanently. A retry that ends held writes no new row; the completeness
+    arm also treats the hold receipt as its spent retry, while the thin arm
+    keeps re-running a held row once a code update releases the hold."""
     version = _generation(version)
     _register_thin_fact_count(db)
     meta = json_or_null("t.meta")
@@ -262,8 +307,9 @@ def _thin_pending_sql(db, *, version: int | None = None) -> str:
           AND json_extract({meta},'$.prefilter') IS NULL
           AND json_extract({meta},'$.thin_retried') IS NULL
           AND json_extract({meta},'$.human_fix') IS NULL
-          AND length(m.body_text) >= {extract_quality._THIN_BODY_MIN}
-          AND mcs_thin_fact_count(t.content) < {extract_quality._THIN_FACTS_MIN}
+          AND ((length(m.body_text) >= {extract_quality._THIN_BODY_MIN}
+                AND mcs_thin_fact_count(t.content) < {extract_quality._THIN_FACTS_MIN})
+               OR ({_completeness_retry_sql(meta, 't.artifact_id')}))
           ORDER BY t.artifact_id DESC LIMIT 1"""
 
 
@@ -312,8 +358,11 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
 
     Evaluated per stored message, so the JSON-heavy subqueries sit behind
     exact, index-only guards (M5): each guarded subquery itself requires
-    an artifact of the probed kind for the message (or, for thin, the
-    same body-length bound), so a missing guard row already decides it.
+    an artifact of the probed kind for the message, so a missing guard row
+    already decides it. The quality-retry subquery has no body-length
+    guard: its completeness arm applies to short bodies too, so a short
+    settled message reads its current artifact twice (the missing-extraction
+    clause and this subquery) where it used to read it once.
     The qc_fix test runs after the settle test, which is false for most
     of a mature corpus. Boolean results are identical to the unguarded
     composition (tests/extract/llm/test_stab_pending_pred.py).
@@ -332,8 +381,7 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
     retention hold; adverse human/QC review stays closed. Only an explicit
     human-approved rebuild uses those variants."""
     version = _generation(version)
-    thin = (f"(length(m.body_text) >= {extract_quality._THIN_BODY_MIN}\n"
-            f"                 AND EXISTS ({_thin_pending_sql(db, version=version)}))") if include_thin else "0"
+    thin = f"EXISTS ({_thin_pending_sql(db, version=version)})" if include_thin else "0"
     projection = (f"(NOT {_has_kind(V4_PROJECTION_KIND, 'v0', project=True)}"
                   f" OR {current_v4_id()} IS NULL)") if include_projection else "1=1"
     return f"""{ELIGIBLE_MESSAGE}

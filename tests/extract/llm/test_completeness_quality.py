@@ -301,8 +301,11 @@ def test_repeated_family_and_patient_surface_still_finds_the_current_patient_can
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_unresolved_or_unknown_optional_dispatch_never_reports_complete_or_retries_automatically(
+def test_unresolved_or_unknown_optional_dispatch_never_reports_complete_and_retries_at_most_once(
         tmp_path, monkeypatch, interrupted):
+    """dispatch_unknown is execution history and never re-pends; an explicit
+    unresolved check re-pends for exactly ONE quality re-extract, after which
+    it still reads as attention and is never selected again."""
     db = _ledger(tmp_path)
     body = PREFIX + "本人の血圧120/80です。"
     db.save_messages([_message(body=body)])
@@ -330,7 +333,19 @@ def test_unresolved_or_unknown_optional_dispatch_never_reports_complete_or_retri
         assert statuses == {"dispatch_unknown" if interrupted else "unresolved"}
         source = db.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
         assert extract_llm.progress_for_message(db.db, source, model=extract_llm.MODEL)["state"] == "attention"
-        assert extract_llm.run_pending(db, budget_s=300)["selected"] == 0 and len(calls) == 2
+        if interrupted:
+            assert extract_llm.run_pending(db, budget_s=300)["selected"] == 0 and len(calls) == 2
+            return
+        # The one completeness retry: selected again and the model is called again.
+        assert extract_llm.run_pending(db, budget_s=300)["selected"] == 1 and len(calls) > 2
+        spent = len(calls)
+        latest = max(db.artifacts("extract_llm"), key=lambda artifact: artifact["artifact_id"])
+        meta = json.loads(latest["meta"])
+        assert meta["thin_retried"] is True
+        assert {entry["state"] for entry in meta["integrity"]["completeness"].values()} == {"unresolved"}
+        assert extract_llm.progress_for_message(db.db, source, model=extract_llm.MODEL)["state"] == "attention"
+        # Still unresolved, but the retry is spent: never selected a second time.
+        assert extract_llm.run_pending(db, budget_s=300)["selected"] == 0 and len(calls) == spent
     finally:
         db.close()
 

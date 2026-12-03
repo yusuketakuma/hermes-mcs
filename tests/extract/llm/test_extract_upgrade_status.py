@@ -145,7 +145,14 @@ def test_positive_drops_are_not_complete_or_clean_quality_in_v1(tmp_path, monkey
         assert meta["integrity"]["completeness"]["0"]["state"] == "unresolved"
         assert not llm.extract_quality.completeness_resolved(meta)
         assert llm.progress_for_message(db.db, row, model=llm.MODEL)["state"] == "attention"
-        assert llm.upgrade_status(db.db, model=llm.MODEL)["needs_review"] == 1
         assert _quality(meta, json.loads(artifact["content"])) == "attention"
+        # Queued for its one completeness retry: pending, never clean.
+        status = llm.upgrade_status(db.db, model=llm.MODEL)
+        assert status["pending"] == 1 and status["done_clean"] == 0 and status["needs_review"] == 0
+        assert llm.run_pending(db, limit=3, budget_s=10)["selected"] == 1
+        assert llm.progress_for_message(db.db, row, model=llm.MODEL)["state"] == "attention"
+        # The retry is spent and the drop is still unresolved: it settles as needs_review.
+        status = llm.upgrade_status(db.db, model=llm.MODEL)
+        assert status["needs_review"] == 1 and status["done_clean"] == 0 and status["pending"] == 0
     finally:
         db.close()
