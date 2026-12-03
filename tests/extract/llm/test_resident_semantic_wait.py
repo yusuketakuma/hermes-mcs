@@ -13,9 +13,13 @@ import extract_llm_runner
 import extract_llm_selection
 import extract_llm_store
 import writer_lock
+from common_testkit import ledger_fixture
+from extract_testkit import _message
+
+db = ledger_fixture(name="db")
 
 
-def _resident(monkeypatch, passes, waits):
+def _resident(monkeypatch, passes, waits, limits):
     """Run main() over the given extraction results; record each semantic slot's lock wait."""
     for module in (extract_llm, extract_llm_context, extract_llm_prepare, extract_llm_provider,
                    extract_llm_qc, extract_llm_resident, extract_llm_runner,
@@ -33,6 +37,7 @@ def _resident(monkeypatch, passes, waits):
     def run_pending(*a, **k):
         if not passes:
             raise KeyboardInterrupt("synthetic stop")
+        limits.append(k["limit"])
         return passes.pop(0)
 
     def background(ledger, stop, wait_s):
@@ -43,19 +48,37 @@ def _resident(monkeypatch, passes, waits):
     monkeypatch.setattr(extract_llm_resident, "_background_semantic", background)
 
 
-def test_semantic_slot_waits_short_while_extraction_work_is_left(monkeypatch):
-    waits = []
-    _resident(monkeypatch, [
-        {"done": 1, "failed": 0, "left": 3, "selected": 1},   # committed, more left
-        {"done": 1, "failed": 0, "left": 0, "selected": 1},   # committed the last row
-        {"done": 0, "failed": 0, "left": 0, "selected": 0},   # queue empty
-        {"done": 0, "failed": 1, "left": 2, "selected": 1},   # nothing committed
-    ], waits)
+def _real_reports(db, monkeypatch, *, limit, admitted, passes):
+    """Reports of the real run_pending over three synthetic posts with a stubbed model."""
+    db.save_messages([_message(mid=mid, body=f"合成の投稿{mid}です") for mid in (1, 2, 3)])
+    monkeypatch.setattr(extract_llm, "llm_extract", lambda *args, **kw: {"summary": "合成"})
+    monkeypatch.setattr(extract_llm_runner, "llm_extract", extract_llm.llm_extract)
+    return [extract_llm.run_pending(db, limit=limit, admitted_ids=admitted) for _ in range(passes)]
+
+
+@pytest.mark.parametrize("admitted", [{1, 2, 3}, None])
+def test_semantic_slot_waits_short_while_the_one_row_lane_commits(db, monkeypatch, admitted):
+    # The --all --semantic lane extracts one row per pass and passes its admission set.
+    reports = _real_reports(db, monkeypatch, limit=1, admitted=admitted, passes=4)
+    assert [r["done"] for r in reports] == [1, 1, 1, 0]
+    limits, waits = [], []
+    _resident(monkeypatch, [dict(r) for r in reports], waits, limits)
     with pytest.raises(KeyboardInterrupt):
         extract_llm.main()
     short, long = extract_llm_resident._RESIDENT_WRITE_WAIT_S, extract_llm_resident._SEMANTIC_LOCK_WAIT_S
-    assert waits == [short, long, long, long]
+    assert limits == [1, 1, 1, 1]
+    # A pass that committed its full selection may have more behind it; an empty one has none.
+    assert waits == [short, short, short, long]
     assert short < long
+
+
+def test_a_pass_that_drained_its_selection_or_committed_nothing_waits_long(db, monkeypatch):
+    drained, = _real_reports(db, monkeypatch, limit=5, admitted={1, 2, 3}, passes=1)
+    assert drained["done"] == 3 and drained["left"] is None
+    assert not extract_llm_resident._extraction_left(drained, 5)
+    assert not extract_llm_resident._extraction_left({**drained, "done": 0}, 3)
+    # An early return reports no selection at all.
+    assert not extract_llm_resident._extraction_left({"done": 1, "left": None, "selected": None}, 1)
 
 
 def test_background_semantic_passes_the_callers_wait(monkeypatch):
