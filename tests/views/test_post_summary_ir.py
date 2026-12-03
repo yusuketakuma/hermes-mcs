@@ -531,3 +531,11 @@ def test_legacy_card_in_a_group_room_marks_an_event_beside_an_unconfirmed_reques
         'events': ['fall'], 'requests': [{'to': '看護師', 'action': '連絡', 'unverified': True}]})
     assert lines['group'] == ['依頼候補（未確認）: 看護師へ連絡', '区分: 転倒(対象:未確認)']
     assert lines['patient'] == ['依頼候補（未確認）: 看護師へ連絡', '区分: 転倒']
+
+
+def test_grouped_card_in_a_group_room_marks_a_lab_the_extractor_stored_as_the_patients(tmp_path):
+    # the field validator stores subject=patient whatever the room
+    lines = _room_lines(tmp_path, '採血でCr 1.2。', {
+        'labs': [{'name': 'Cr', 'value': 1.2, 'subject': 'patient', 'evidence': 'Cr 1.2'}]})
+    assert lines['group'] == ['バイタル・測定: Cr 1.2（未確認）(対象:未確認)']
+    assert lines['patient'] == ['バイタル・測定: Cr 1.2（未確認）']

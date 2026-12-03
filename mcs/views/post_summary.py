@@ -210,7 +210,8 @@ def _lab_rows(llm, context):
         if not isinstance(item, dict) or not item.get('name') or type(item.get('value')) not in (int, float, str):
             continue
         scope = item_scope(item, context, item['name'])
-        subject = item.get('subject') or (scope if scope in ('family', 'other', 'unknown') else 'patient')
+        subject = room_subject(item, context, item['name'], item.get('subject')
+                               or (scope if scope in ('family', 'other', 'unknown') else 'patient'))
         status = item.get('status') or (scope if scope in _TIME_SCOPE_LABEL else None)
         contextual = (subject in ('family', 'other') or status in ('planned', 'conditional')
                       or scope not in ('patient', 'past') or bool(item.get('condition')))
