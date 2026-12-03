@@ -159,15 +159,15 @@ _COMPLETENESS_REJECTION_REASONS = frozenset("completeness_" + reason for reason 
 _COMMIT_REJECTION_REASONS |= _COMPLETENESS_REJECTION_REASONS
 _COMMIT_REJECTION_CODES = frozenset("commit_" + reason for reason in _COMMIT_REJECTION_REASONS)
 _DEFER_REASONS.update(_COMMIT_REJECTION_CODES)
-# Defer reasons that keep a bounded claim instead of re-heading the queue:
-# the unit's evidence cannot be proven this pass — an unverifiable head
-# must not starve the tail under a limited claim window.
 # CloudFallback's fixed codes, observed per pass apart from the defer reasons ("other" otherwise).
 _FALLBACK_CODES = frozenset({
     "cloud_incomplete_response", "cloud_invalid_response", "cloud_owner_stopped", "cloud_validation_failed",
     "cloud_local_context_unavailable", "cloud_profile_invalid", "cloud_unit_changed", "cloud_repair_invalid",
     "cloud_send_blocked", "cloud_unit_failed", "cloud_superseded_local", "other"})
 
+# Defer reasons that keep a bounded claim instead of re-heading the queue:
+# the unit's evidence cannot be proven this pass — an unverifiable head
+# must not starve the tail under a limited claim window.
 _HOLD_DEFER_REASONS = frozenset(
     {"cloud_unit_unresolved", "cloud_source_unverified", "currentness_unverified",
      "prepare_profile_unavailable", "local_rebuild_proof_changed", "local_rebuild_unverified"})
