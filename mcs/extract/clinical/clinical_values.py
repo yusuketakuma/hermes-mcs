@@ -112,19 +112,21 @@ _VITAL_LABELS = {
 # Forward window: only units that sit right after the number. A label
 # word after it (P72 SpO2…) names the NEXT reading, not this one.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
-# Explicit clinical findings whose counts are not measurements. A finding written as
-# absent (不整脈なし, 不整脈(-), 不整脈は認めず) names no count of its own, unless the
-# absence is itself denied (不整脈ないとは言えず).
-_FINDING_WORD = r"不整脈|期外収縮|PVC|PAC|VPC|APC|[Ss]hort ?run|ショートラン"
-_FINDING_ABSENT = (r"(?![ \t　]*(?:[はも:：][ \t　]*)?(?:(?:な[しく]|無[しく]|ない|認め(?:ず|ない|ません)|ありません"
-                   r"|[み見]られ(?:ず|ない|ません))(?![ \t　]*(?:とは|とも|わけ|か(?:どうか|も|[、。?？]|$)))"
-                   r"|[(（][ \t　]*[-−－ー][ \t　]*[)）]))")
-_ANY_FINDING = re.compile(_FINDING_WORD)
-_NON_MEASURE_LABEL = re.compile(rf"(?:{_FINDING_WORD}){_FINDING_ABSENT}")
-# A count, a run, a rate per minute without 回, a range or a duration after the number is a
-# finding's (20回, 3連発, 50発/分, PVC 12/分, 60～70回, 20秒); 72回/分 stays a pulse unit.
+# Explicit clinical findings whose counts are not measurements, matched on case- and width-folded
+# text (PVC, pvc, ＰＶＣ). 段脈's 脈 is no pulse label.
+_FINDING = re.compile(r"不整脈|期外収縮|pvc|pac|vpc|apc|short ?run|ショートラン|結滞|欠滞|段脈")
+# The only words that may sit between a finding and a number for the number to be another label's
+# reading (脈拍 不整脈なし 72, 脈拍 不整脈あり 88). Anything else, including nothing (PVC 40) and a
+# denied or questioned absence (不整脈なしではない 20, 不整脈なしか 40), keeps the number the finding's.
+_FINDING_ABSENT = re.compile(
+    r"[ \t]*(?:[はも:][ \t]*)?(?:な[しく]|ない|無[しく]|認め(?:ず|ない|ません)|[み見]られ(?:ず|ない|ません)|ありません|\([ \t]*[-−ー][ \t]*\))[ \t、,:]*")
+_PAIR_FIRST = re.compile(r"(?<![0-9.])[0-9]+(?:\.[0-9]+)?[ \t]*/[ \t]*$")
+_FINDING_PRESENT = re.compile(r"[ \t]*(?:[はが:][ \t]*)?(?:あり|有り|\([ \t]*\+[ \t]*\))[ \t、,:]*")
+# A count, a run, a rate, a range or a duration after the number (20回, 40個, 40拍/分, 3連発, 50発/分,
+# 40/h, 60～70回, 20秒) is a finding's. After an absent finding a pulse rate (72/分, 72回/分, 72bpm) is not.
 _FINDING_COUNT_AFTER = re.compile(
-    r"[ \t　]*(?:回(?![ \t　]*[/／][ \t　]*分)|連発|発|[/／][ \t　]*分|[～〜~]|秒|分間)")
+    r"[ \t]*(?:回|個|拍|連発|発|beats?|/[ \t]*(?:分|min|h|hr|時)|[~〜\-]|秒|分間)")
+_PULSE_RATE_AFTER = re.compile(r"[ \t]*(?:(?:回|拍)?[ \t]*/[ \t]*(?:分|min)|bpm)")
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
                 "sbp": "bp", "dbp": "bp", "spo2": "spo2", "bs": "bs"}
 _VITAL_WIN_BACK = 14
@@ -235,47 +237,45 @@ def _vital_current(body: str, pos: int) -> bool:
     return last is not None and clinical_scope.CURRENT_MARK.fullmatch(last[0]) is not None
 
 
+def _fold_chars(text: str) -> str:
+    """Case- and width-folded text with the same character positions."""
+    return "".join(c if len(f := unicodedata.normalize("NFKC", c).casefold()) != 1 else f for c in text)
+
+
 def _non_measure_hit(body: str, s: int, e: int) -> bool:
-    """Whether a clinical finding count label is nearer than any vital label."""
+    """Whether the number is a clinical finding's count rather than the reading of a vital label."""
+    folded = _fold_chars(body[:e + _VITAL_WIN_FWD])
+    # The second number of a pair (120/80) is judged where its pair starts.
+    pair = _PAIR_FIRST.search(folded, max(0, s - _VITAL_WIN_BACK), s)
+    if pair is not None:
+        s = pair.start()
     start = max(0, s - _VITAL_WIN_BACK)
-    word_end = None
-    for m in _ANY_FINDING.finditer(body, start, s):
-        word_end = m.end()
-    if word_end is None:
+    findings = list(_FINDING.finditer(folded, start, s))
+    if not findings:
         return False
     # An explicit measurement unit after the number is stronger evidence than
     # the finding word before it (不整脈あり、120/80mmHg).
     if any(rx.search(body[e:e + _VITAL_WIN_FWD]) for rx in _VITAL_UNITS.values()):
         return False
+    finding = findings[-1]
     # Sentence-final punctuation ends the finding's noun phrase. A newline does
     # not: clinical notes often write 「不整脈:」 and its count on the next line.
-    if re.search(r"[。！？!?]", body[word_end:s]):
+    if re.search(r"[。!?]", folded[finding.end():s]):
         return False
-    # A count after the number is a finding's, whether or not the nearer finding is
-    # written as absent (不整脈なし、PVC 20回).
-    if _FINDING_COUNT_AFTER.match(body, e):
+    absent = _FINDING_ABSENT.fullmatch(folded, finding.end(), s) is not None
+    if (not absent or not _PULSE_RATE_AFTER.match(folded, e)) and _FINDING_COUNT_AFTER.match(folded, e):
         return True
-    finding = None
-    finding_start = None
-    for m in _NON_MEASURE_LABEL.finditer(body, start, s):
-        finding = s - m.end()
-        finding_start = m.start()
-    if finding is None:
+    labels = [m for rx in _VITAL_LABELS.values() for m in rx.finditer(body, start, s)
+              if not any(f.start() <= m.start() < f.end() for f in findings)]
+    # A vital label still waiting for its value names the number across an absent or present finding
+    # (脈拍：不整脈なし、72/分, 脈拍 不整脈あり 88); a label with its own value (脈拍72、不整脈なし 20) does not.
+    before = [m.end() for m in labels if m.end() <= finding.start()]
+    if before and not re.search(r"[0-9]", folded[max(before):s]):
+        return not (absent or _FINDING_PRESENT.fullmatch(folded, finding.end(), s))
+    if any(m.end() > finding.end() for m in labels):
         return False
-    vital = None
-    label_before = None
-    for rx in _VITAL_LABELS.values():
-        for m in rx.finditer(body, start, s):
-            dist = s - m.end()
-            if vital is None or dist < vital:
-                vital = dist
-            if m.end() <= finding_start:
-                label_before = max(label_before or 0, m.end())
-    # A vital label still waiting for its value names the number across the finding
-    # (脈拍 不整脈あり 88); a label with its own value (脈拍72、不整脈20回) does not.
-    if label_before is not None and not re.search(r"[0-9０-９]", body[label_before:s]):
-        return False
-    return vital is None or finding < vital
+    # Without a label, only an absent finding leaves the number to its context (現在不整脈なし、120/70).
+    return not (absent and not before)
 
 
 def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:

@@ -222,20 +222,10 @@ def _in_a_lab_layout(quote: str, at: int, value_end: int, lines: list[int]) -> b
     return bool(_LAB_PREFIX.fullmatch(quote, start, at)) and _closed_lab_tail(quote, value_end, last)
 
 
-def _tail_end(quote: str, start: int, line_end: int) -> int:
-    stop = _LAB_TAIL_END.search(quote, start, min(line_end, start + _LAYOUT_REACH))
-    return stop.start() if stop else line_end
-
-
 def _closed_lab_tail(quote: str, start: int, line_end: int) -> bool:
-    end = _tail_end(quote, start, line_end)
+    stop = _LAB_TAIL_END.search(quote, start, min(line_end, start + _LAYOUT_REACH))
+    end = stop.start() if stop else line_end
     return end - start <= _LAYOUT_REACH and _LAB_TAIL.fullmatch(quote, start, end) is not None
-
-
-def _panel_predicate(quote: str, start: int, line_end: int) -> bool:
-    """Whether the rest of a panel after a reading can make its listed values thresholds or a dose."""
-    end = _tail_end(quote, start, line_end)
-    return end - start > _LAYOUT_REACH or _PANEL_PREDICATE.search(quote, start, end) is not None
 
 
 def _glued_to_a_word(quote: str, at: int, evidence, starts: list, ends: list) -> bool:
@@ -485,10 +475,11 @@ _LAB_RESULT = re.compile(f"({fold_surface(_LAB_SPELLINGS)})" + _RESULT_NUMBER)
 # stem (アスパラギン酸カリウム, 塩化カリウム), a dosage form (ラシックス錠, 徐放錠) or a strength after it, and
 # then its dose (アスパラK 分3, ラシックス錠20mg 1錠, KCL 分3). A dose direction or dosage form alone
 # has no such name (カリウム 4、分2).
-# Latin dose directions and units are no drug name (po 分3, bid 2錠, tab 1錠, mg 2錠, mL 分2).
-_DOSE_LATIN = r"(?:po|bid|tid|qid|qd|qod|qhs|hs|prn|tabs?|caps?|mg|mcg|ug|ml|iu|sc|iv|im|od|ac|pc)(?![a-z])"
-_NAMED_PRESCRIPTION = (rf"(?:(?:[ァ-ヺー]*+|[一-龥]*){_SALT_ENDING}[ァ-ヺー]++|[ァ-ヺー]++|[一-龥]+薬|(?!{_DOSE_LATIN})[a-z]{{2,}}+)"
-                       rf"[a-z]*(?:(?:徐放)?(?:{MED_FORMS}))?(?:{_MED_STRENGTH})?"
+# A Latin word is a drug name only from this list: any other (po, tds, mL, ER) may be a dose direction
+# or a unit of the reading's own dose.
+_LATIN_DRUG_NAMES = r"kcl"
+_NAMED_PRESCRIPTION = (rf"(?:(?:(?:[ァ-ヺー]*+|[一-龥]*){_SALT_ENDING}[ァ-ヺー]++|[ァ-ヺー]++|[一-龥]+薬)[a-z]*"
+                       rf"|(?:{_LATIN_DRUG_NAMES})(?![a-z]))(?:(?:徐放)?(?:{MED_FORMS}))?(?:{_MED_STRENGTH})?"
                        rf"(?:分[0-9]|[0-9]+(?:{MED_FORMS}|包))")
 _AFTER_COMMA = rf"[、,](?!(?:ドライシロップ|{MED_FORMS}))"
 _PANEL_ITEM = re.compile(fold_surface(
@@ -497,23 +488,17 @@ _LAB_COPULA = r"(?:でした|です|だった|である)"
 _LAB_TAIL = re.compile(fold_surface(
     rf"(?>{_PANEL_ITEM.pattern}|[/:|・=]|-(?!$)|\((?![0-9.]+\))[^()]*\)|前回(?:は|:)?[0-9]+(?:\.[0-9]+)?(?:{_READING_UNIT})?|{_READING}"
     r"|[、,]?[でとにがはも]?(?:高値|低値|高め|低め|上昇|低下|高|低|↑++|↓++|high|low|改善|悪化|横ばい|不変"
-    r"|著変なし|変化なし|安定|(?:次回)?再検査?|要?経過観察|推移|正常(?:範囲|値)?内?|異常なし|基準(?:値|範囲)?内"
-    r"|報告(?:します|しました|あり|済み)?|採血|検査|測定)"
+    r"|著変なし|変化なし|安定|(?:次回)?再検査?|要?経過観察(?:と(?:なりました|なった|します|した)|中)?|推移"
+    r"|正常(?:範囲|値)?内?|異常なし|基準(?:値|範囲)?内|報告(?:します|しました|あり|済み)?|採血|検査|測定)"
     r"|[、,](?:検査)?結果を(?:(?:主治医|医師|担当医)に)?(?:共有|報告)(?:しました|済み)$"
-    r"|[、,]?(?:主治医|医師|担当医)に報告(?:しました|済み)?"
+    r"|[、,]?(?:主治医|医師|担当医)に(?:報告(?:しました|済み)?|連絡(?:しました|済み))"
+    r"|[、,]?前回(?:と比べて?|と|より)(?=[でとにがはも]?(?:著変なし|変化なし|不変|横ばい|改善|悪化|上昇|低下))"
+    r"|[、,]?次回(?:の)?(?:採血|検査)(?:は|:)?(?:[0-9]+(?:日|週間?|か月|ヶ月|カ月)後|来週|来月)"
+    r"|[、,]?とのこと"
     rf"|{_LAB_COPULA})*+"))
 _LAB_TAIL_END = re.compile(fold_surface(
     rf"[。;]|の?ため|により|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
 _LAYOUT_REACH = 256   # characters read on each side of a reading; longer lines are no layout
-# What can make the rest of a panel its predicate, so that every listed value may be a threshold, a
-# target or a dose: a condition (なら, 際, とき), a comparison anywhere in the rest (未満, 以上, を超え,
-# を上回る, ≧, 程度, ように), a request (5.5で連絡ください), or a dose direction (、分2). Any other rest
-# reports the readings (主治医に連絡済み, 前回と著変なし, とのこと).
-_PANEL_PREDICATE = re.compile(fold_surface(
-    r"なら|たら|れば|場合|とき|時[はにも]|際|ように|よう[にな]|危険|目標|目安|維持|管理|調整|コントロール"
-    r"|未満|以上|以下|超|越|上回|下回|を切|程度|前後|[≧≦≥≤><＞＜]"
-    rf"|{clinical_scope.URGENT_REQUEST.pattern}"
-    rf"|分[0-9]|日[0-9]回|[0-9]回/日|[0-9]+(?:{MED_FORMS}|包)|ドライシロップ|頓用|頓服|必要時|食[前後間]|就寝前"))
 
 
 class LabDetails(TypedDict, total=False):
@@ -631,7 +616,7 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
                 panel_end = len(panel_quote) if line_end == len(quote) else line_end
                 panel_break = _LAB_RESULT_END.search(panel_quote, result.end(), panel_end)
                 if (panel_break and _PANEL_ITEM.match(panel_quote, panel_break.start(), panel_end)
-                        and _panel_predicate(panel_quote, result.end(), panel_end)):
+                        and not _closed_lab_tail(panel_quote, result.end(), panel_end)):
                     continue
                 if unit_matches and _LAB_NUMBER_CLOSED_TAIL.fullmatch(quote, result.end(), row_end):
                     readings.append((match, row_end))
