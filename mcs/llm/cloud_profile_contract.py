@@ -267,20 +267,35 @@ def selection_settings(cfg, settings, selection, *, route, purpose, root=None):
     return state.settings if state.state == "usable" else None
 
 
-def answer_scopes(cfg, selection, *, route, purpose, root=None):
-    """Judge the contract of an answer bought on ``selection``'s provider and the scopes its
-    receipts may carry: bought as the configured provider, or pinned to that contract.
+def request_contract(provider, model, effort):
+    """The reuse key ({backend, model, prompt}) of one request shape, or None for an unknown shape."""
+    module = provider_registry.provider_module(provider)
+    if module is None or (model, effort) not in module.VALID_MODEL_EFFORTS:
+        return None
+    return module.provider_contract(model, effort)
 
-    -> (ContractState, (unpinned, pinned)); (None, ()) when the provider offers no contract.
-    Which provider takes new work now does not change either scope."""
-    pin = route_contract(cfg, selection, route=route, purpose=purpose, root=root)
-    if pin is None:
-        return None, ()
-    state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, wait=False)
-    if state.settings is None:
-        return state, ()
-    scope = {"cloud_llm": state.settings}
-    return state, (cloud_policy.scope_generation(scope), cloud_policy.scope_generation(scope, pin))
+
+def answer_current(cfg, contract, *, route, purpose, root=None):
+    """Whether a paid answer bought under ``contract`` (:func:`request_contract`) is current:
+    the configuration still gives its provider that model and effort for this use.
+
+    -> True, False, or None while the configuration is unverified (unreadable, a synthesized
+    fallback view, a provider-settings update in progress, or invalid). Which provider takes
+    new work, the order, a stop and whether the provider is still offered decide nothing: an
+    answer is bought again only after its own provider's profile changed."""
+    provider = contract.get("backend") if isinstance(contract, Mapping) else None
+    if provider not in PROVIDERS:
+        return None
+    view = _contract_config(cfg, provider, root, wait=False)
+    if view is None:
+        return None
+    configured, errors = cloud_policy.cloud_config(view)
+    if errors:
+        return None
+    chosen, errors = profile_for_settings(view, configured, route=route, purpose=purpose, provider=provider)
+    if errors or chosen is None:
+        return None
+    return request_contract(provider, chosen["model"], chosen["effort"]) == dict(contract)
 
 
 def serving_provider(cfg, ledger, root=None):

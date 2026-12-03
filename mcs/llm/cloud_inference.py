@@ -218,6 +218,12 @@ class CloudInferenceUnit:
             except Exception:
                 raise CloudObservationIncomplete("cloud_config_unverified") from None
         self._current_settings = current_settings
+
+        def answer_current(contract):
+            # A prior answer of this request is judged under the configuration in force now.
+            return cloud_profile_contract.answer_current(load_config(), contract, route=route,
+                                                         purpose=purpose, root=HOME)
+        self._answer_current = answer_current
         if pin is None:
             settings = resolve_cloud_settings(cfg)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
@@ -415,7 +421,8 @@ class CloudInferenceUnit:
             try:
                 return cloud_policy.usage_reserver(ledger, current_cfg, route=route, project_id=project_id,
                     unit_key=unit_key, message_id=self.message_id, owner=self.owner,
-                    selection=self.selection, input_binding=self._input_binding(), **hook)(body, timeout)
+                    selection=self.selection, input_binding=self._input_binding(),
+                    answer_current=answer_current, **hook)(body, timeout)
             except cloud_client.CloudError as error:
                 history = getattr(error, "history_refusal", None)
                 if history is not None:
@@ -680,7 +687,7 @@ class CloudInferenceUnit:
                             {"cloud_llm": judged["cloud_llm"]}, self.client.body(prompt, tokens, prefix),
                             route=self.route, project_id=self.project_id, message_id=self.message_id,
                             unit_key=self.unit_key, owner=self.owner, selection=self.selection,
-                            input_binding=self._input_binding())
+                            input_binding=self._input_binding(), answer_current=self._answer_current)
                     except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
                         _history_read_error("request_send_block_reason", error, observation=observation)
                         # Only the guard's own classification names the stop; any other
@@ -854,10 +861,11 @@ def cloud_provider_contract(cfg=None, *, route="reextract", purpose="backlog", s
         selection, errors = cloud_profile_contract.resolve_profile(cfg, route=route, purpose=purpose, root=HOME)
         if errors or selection is None:
             raise CloudFallback("cloud_profile_invalid")
-    module = provider_registry.provider_module(selection["provider"])
-    if module is None or (selection["model"], selection.get("effort")) not in module.VALID_MODEL_EFFORTS:
+    contract = cloud_profile_contract.request_contract(selection["provider"], selection["model"],
+                                                      selection.get("effort"))
+    if contract is None:
         raise CloudFallback("cloud_profile_invalid")
-    return module.provider_contract(selection["model"], selection.get("effort"))
+    return contract
 
 
 def supported_cloud_contracts(model=None):

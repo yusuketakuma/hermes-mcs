@@ -121,17 +121,14 @@ def pending(root):
 
 
 def _origin_withdrawn(cfg, origin):
-    """Whether the answer's own contract is no longer offered under its scope.
-
-    Another provider taking new work (a failover, or a changed preference) does not end
-    an answer whose provider, contract and scope still hold."""
-    state, scopes = cloud_profile_contract.answer_scopes(cfg, origin['selection'], route='reextract',
-                                                         purpose=origin['purpose'])
-    if (state is None or state.state == 'gone' or state.selection is None
-            or cloud_profile_contract.selection_contract(state.selection)
-            != cloud_profile_contract.selection_contract(origin['selection'])):
-        return True
-    return origin['scope'] not in scopes
+    """Whether the configuration no longer gives the answering provider the answer's contract
+    (cloud_profile_contract.answer_current), as a stored page answer is judged; an unverified
+    configuration withdraws nothing."""
+    selection = origin['selection']
+    contract = cloud_profile_contract.request_contract(selection.get('provider'), selection.get('model'),
+                                                       selection.get('effort'))
+    return contract is not None and cloud_profile_contract.answer_current(
+        cfg, contract, route='reextract', purpose=origin['purpose']) is False
 
 
 def replay(ledger, paths, cfg):
@@ -173,15 +170,10 @@ def replay(ledger, paths, cfg):
             if 'disposition' in recorded:
                 outcome['disposition'] = recorded['disposition']
         cloud_usage_record.record_result(ledger, reservation, outcome, answer=value['answer'])
-        obsolete = original_source_keys.binding(ledger.db, origin['project_id'], origin['source_key']) != origin['source_binding']
-        if isinstance(cfg, dict) and cfg:
-            settings, errors = cloud_policy.resolve_settings(cfg)
-            chosen, profile_errors = cloud_profile_contract.resolve_profile(
-                cfg, route='reextract', purpose=origin['purpose'], ledger=ledger, ordered=True)
-            if not errors and not profile_errors and chosen is not None:
-                moved = (cloud_policy.scope_generation({'cloud_llm': settings}) != origin['scope']
-                         or dict(chosen) != origin['selection'])
-                obsolete = obsolete or moved and _origin_withdrawn(cfg, origin)
+        obsolete = (original_source_keys.binding(ledger.db, origin['project_id'], origin['source_key'])
+                    != origin['source_binding']
+                    or cloud_policy.scope_revoked(cfg, 'reextract', origin['project_id'])
+                    or _origin_withdrawn(cfg, origin))
         if obsolete:
             with ledger.db:
                 ledger.db.execute('BEGIN IMMEDIATE')

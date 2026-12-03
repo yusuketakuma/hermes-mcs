@@ -192,9 +192,13 @@ def test_a_paid_attachment_answer_stays_current_across_a_provider_switch(world):
     on_primary, on_alternate = _origin(cfg, root, "anthropic"), _origin(cfg, root, "openai")
     assert not attachment_paid_results._origin_withdrawn(cfg, on_primary)
     assert not attachment_paid_results._origin_withdrawn(cfg, on_alternate)
-    # Withdrawing the alternate (its key removed) ends the answer bought there.
+    # A provider no longer offered (its key removed) keeps the answer bought there, as a stored
+    # page answer is kept; only that provider's changed profile ends it.
     (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    assert not attachment_paid_results._origin_withdrawn(cfg, on_alternate)
+    cfg = _cfg(root, provider_profiles={"openai": {"backlog": "sol-medium"}})
     assert attachment_paid_results._origin_withdrawn(cfg, on_alternate)
+    assert not attachment_paid_results._origin_withdrawn(cfg, on_primary)
 
 
 def test_a_stand_in_that_cannot_send_gets_no_settings(world):

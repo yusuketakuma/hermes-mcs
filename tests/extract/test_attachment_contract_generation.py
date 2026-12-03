@@ -85,7 +85,7 @@ UNBOUND = frozenset({
 REVIEWED_GENERATION = 1
 REVIEWED_HOLD_EPOCH = 1
 REVIEWED = {
-    'attachment_extraction': '88de7e21e0e0bde00fbc19411ab4e777412001cf933770d08679bd005004ba55',
+    'attachment_extraction': 'bc1083f2c09d59a4dba5f4608fdbc68b0875a44cbecb7b8e5ef91953c936ca33',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
     'attachment_inference': '53427dee553fd62cc0c840f32e2b4c60ebb4a54a7f4bdd82b9f8ec0385361b34',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',

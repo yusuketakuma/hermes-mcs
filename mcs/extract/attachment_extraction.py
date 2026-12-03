@@ -125,11 +125,14 @@ def stored(db, pid, key, stage, cfg):
         if proof.get('providers') != ['local'] or row['model'] != local_model(cfg):
             return None
     else:
-        # The answer is read under the contract it was bought with, as extraction and patient
-        # context read theirs: another provider taking new work never makes it stale.
+        # Current while the configuration still gives the answering provider this contract
+        # (cloud_profile_contract.answer_current): the order, a failover or another provider
+        # taking new work never makes it stale; that provider's changed profile does.
         provider_contract = value.get('provider_contract')
         if (_cloud_requirement(db, cfg, pid, key)[0] is not True
                 or not cloud_inference.is_supported_cloud_contract(provider_contract)
+                or cloud_profile_contract.answer_current(cfg, provider_contract, route='reextract',
+                                                         purpose='backlog', root=cloud_inference.HOME) is not True
                 or proof.get('providers') != [provider_contract['backend']]
                 or not _cloud_local_basis(db, pid, key, value, source)):
             return None
@@ -142,10 +145,9 @@ def stored(db, pid, key, stage, cfg):
             history = history_snapshot(db, source)
             if history is None:
                 return None
-            _state, scopes = cloud_profile_contract.answer_scopes(
-                cfg, {'provider': provider_contract['backend']}, route='reextract', purpose='backlog',
-                root=cloud_inference.HOME)
-            if any(not attachment_cloud_identity.compatible_receipt(db, item['reservation'], source, scopes)
+            # Each receipt belongs to this page's current occurrence; the scope it was sent
+            # under (which carries the provider order) is not part of the answer.
+            if any(attachment_cloud_identity.receipt_local(db, item['reservation'], source) is None
                    or cloud_request_guard.model_provider(item['reservation'].get('model')) != provider_contract['backend']
                    or item['reservation'].get('project_id') != pid
                    or item['reservation'].get('message_id') is not None

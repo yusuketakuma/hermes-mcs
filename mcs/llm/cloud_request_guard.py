@@ -248,6 +248,21 @@ def _selection_differs(previous, candidate, current_body):
     return isinstance(old_effort, str) and old_effort != new_effort
 
 
+def _answer_stale(previous, candidate, current_body, answer_current):
+    """Whether a confirmed success may be bought again: the configuration no longer gives its
+    provider the contract it was bought under (``answer_current`` judges a request contract,
+    cloud_profile_contract.answer_current under the live configuration). Without that judge only
+    the candidate's provider is known, and a different selection of it is the change. An unknown
+    contract or an unverified configuration never buys an answer again."""
+    if answer_current is None:
+        return (model_provider(previous['model']) == model_provider(candidate['model'])
+                and _selection_differs(previous, candidate, current_body))
+    from cloud_profile_contract import request_contract
+    effort = previous['effort'] if 'effort' in previous else _legacy_request_effort(previous, current_body)
+    contract = request_contract(model_provider(previous['model']), previous['model'], effort)
+    return contract is not None and answer_current(contract) is False
+
+
 def _verified_request_history(ledger, *, route, project_id, message_id, unit_key):
     """Enumerate the unit's reservation/result history and prove it well-formed:
     every receipt parses, every reservation validates, and each result settles
@@ -406,7 +421,8 @@ def _result_stale(row, previous, now):
 
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
-                            supersede=None, supersede_reasons=None, already_ended=None, now=None):
+                            supersede=None, supersede_reasons=None, already_ended=None, now=None,
+                            answer_current=None):
     """Keep an unresolved or already answered logical request from being sent again.
 
     With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
@@ -602,15 +618,14 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 # Never-sent attempts and provider-proven unbilled rate limits are free;
                 # account/payment refusals reopen only through their explicit human-resume contract.
                 continue
-            # A confirmed successful result may be deliberately reprocessed
-            # with a different selection (model, output bound or effort) of the
-            # same provider; another provider never buys the answer again.
+            # A confirmed successful result is bought again, on whichever provider
+            # takes the work, only once its own provider's contract changed
+            # (_answer_stale); the order or a failover never buys it again.
             # An ambiguous send never grants that retry.
             if (not local_fallback and prompt_verified and settled and not validation_failed
                     and result.get('usage') is not None and result.get('http_class') == 'http_200'
                     and result.get('error_kind') is None
-                    and model_provider(previous['model']) == model_provider(candidate['model'])
-                    and _selection_differs(previous, candidate, current_body)):
+                    and _answer_stale(previous, candidate, current_body, answer_current)):
                 continue
             # The one validated result of the same request: a proven success, a settled
             # failure, or an unsettled one. A verified settled failure permits a resend on

@@ -779,15 +779,20 @@ def resume(ledger):
 
 
 def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
-                              message_id=None, owner=None, selection=None, input_binding=None):
-    """Check the same input's prior sends before deciding a fresh send is blocked."""
+                              message_id=None, owner=None, selection=None, input_binding=None,
+                              answer_current=None):
+    """Check the same input's prior sends before deciding a fresh send is blocked.
+
+    ``answer_current`` judges whether a prior confirmed answer is still current
+    (cloud_request_guard._answer_stale)."""
     started = time.time()
     c = _cfg(cfg)
     candidate = cloud_request_guard._request_identity(c, body, route=route, project_id=project_id, unit_key=unit_key,
         message_id=message_id, owner=owner, selection=selection, input_binding=input_binding)
     try:
         with _accounting_snapshot(ledger.db):
-            cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=body)
+            cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=body,
+                                                        answer_current=answer_current)
             # An orphan result cannot prove this is a fresh request. Validate the
             # existing accounting snapshot even when a circuit would short-circuit caps.
             if cloud_usage_tally._tally(ledger).invalid:
@@ -809,7 +814,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
-                   on_reserved_tx=None, selection=None, input_binding=None):
+                   on_reserved_tx=None, selection=None, input_binding=None, answer_current=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -839,7 +844,8 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                     input_chars=sum(len(text) for text in _texts(body)), timeout_seconds=float(timeout))
 
         def check():
-            cloud_request_guard._guard_repeated_request(ledger, meta, current_body=body)
+            cloud_request_guard._guard_repeated_request(ledger, meta, current_body=body,
+                                                        answer_current=answer_current)
             reason = block_reason(ledger, c, route, project_id, model=model, owner=owner)
             if reason:
                 raise AnthropicError(reason if reason == "pricing_unverified" else "budget_exceeded", reason)
