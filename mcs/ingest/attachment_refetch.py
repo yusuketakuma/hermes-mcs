@@ -1,23 +1,40 @@
 """Refetch pruned OCR originals through the existing attachment download path, one local day at a time."""
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import os
 from pathlib import Path
 import time
 
+from ledger_capture import _ATTACH_PERMANENT
 from mcs_contract import MCSError, SessionExpired
+import mcs_download
 from safe_io import atomic_write, read_json_nofollow
 
 STATE_NAME = "attachment_refetch_state.json"
 TERMINAL_PREFIX = "refetch_terminal:"
 RETRY_PREFIX = "refetch_retry:"
-# Only failures that prove the recorded original gone retire it: MCS answers that the
-# file does not exist, or serves content whose hash differs from the recorded one.
-# Every other failure (network, session, permission, local I/O, size or URL limits)
-# keeps the original due, behind the ones never tried.
-_GONE = frozenset({"http_404", "http_410", "sha256_mismatch"})
+# Failures that retrying the stored url can never fix retire the original: MCS answers
+# that the file does not exist, or refuses it while the session probe succeeds (the
+# project was taken away), the content differs from the recorded hash, or one of the
+# kinds the normal download path already treats as permanent for the same url.
+# Every other failure (network, session, 5xx, local I/O) keeps the original due.
+_RETIRE = frozenset({"http_403", "http_404", "http_410", "sha256_mismatch"}) | _ATTACH_PERMANENT
+# Failures one original may take before health warns. One refetch runs per local day,
+# so this is also the least number of days the failure has lasted; it is the point
+# where the refetch used to give up before failures stopped retiring originals.
+WARN_RETRIES = 3
+# Every this many local days, the daily refetch goes to the failing original with the
+# fewest failures before the ones never tried, so a single transient failure clears
+# within days however long the untried backlog is.
+FAILING_TURN_DAYS = 3
+# Failures recorded as ``refetch_retry:<n>:<kind>``; the v1.3.3 ``refetch_retry:<kind>``
+# form counts as one. The only definition of the count: ordering, health and the next
+# record all read it.
+_RETRIES = (f"(CASE WHEN substr(a.error,1,{len(RETRY_PREFIX)})='{RETRY_PREFIX}' "
+            f"THEN max(1,CAST(substr(a.error,{len(RETRY_PREFIX) + 1}) AS INTEGER)) ELSE 0 END)")
 # Pruned originals a refetch could still restore: a recorded hash and size, no OCR
 # record and no terminal refetch evidence. Binds _eligible_params().
 _ELIGIBLE = """
@@ -61,39 +78,38 @@ def _eligible_params():
     return (len(TERMINAL_PREFIX), TERMINAL_PREFIX, attachment_ocr.KIND)
 
 
+def _failing_turn(now):
+    day = time.localtime(now)
+    return datetime.date(day.tm_year, day.tm_mon, day.tm_mday).toordinal() % FAILING_TURN_DAYS == 0
+
+
 def due_candidate(db, *, now=None):
-    """The oldest refetchable pruned original; originals already retried wait behind
-    ones never tried, and take turns by their recorded retry count."""
+    """The oldest refetchable pruned original never tried; originals whose refetch
+    failed take turns by their failure count after them, and before them every
+    FAILING_TURN_DAYS-th local day."""
+    now = time.time() if now is None else now
     return db.execute(
         "SELECT a.attachment_id,a.message_id,a.file_id,a.name,a.url,a.sha256,a.bytes,m.project_id"
-        + _ELIGIBLE + " ORDER BY a.error IS NOT NULL,CAST(substr(a.error,?) AS INTEGER),"
-        "a.downloaded_at,a.attachment_id LIMIT 1",
-        (*_eligible_params(), len(RETRY_PREFIX) + 1)).fetchone()
+        + _ELIGIBLE + f" ORDER BY ({_RETRIES}>0)!=?,{_RETRIES},a.downloaded_at,a.attachment_id LIMIT 1",
+        (*_eligible_params(), int(_failing_turn(now)))).fetchone()
 
 
-def failing_count(db) -> int:
-    """Refetchable pruned originals whose last refetch failed and stays due."""
-    return db.execute("SELECT count(*)" + _ELIGIBLE + " AND substr(a.error,1,?)=?",
-                      (*_eligible_params(), len(RETRY_PREFIX), RETRY_PREFIX)).fetchone()[0]
-
-
-def _retries(error):
-    """Transient failures already recorded as ``refetch_retry:<n>:<kind>``; the older
-    ``refetch_retry:<kind>`` form counts as one."""
-    if not isinstance(error, str) or not error.startswith(RETRY_PREFIX):
-        return 0
-    count = error[len(RETRY_PREFIX):].split(":", 1)[0]
-    return int(count) if count.isdigit() else 1
+def failing_counts(db) -> tuple[int, int]:
+    """Refetchable pruned originals whose last refetch failed and stays due, and how
+    many of them have failed at least WARN_RETRIES times."""
+    return tuple(db.execute(
+        f"SELECT count(*),COALESCE(sum({_RETRIES}>=?),0)" + _ELIGIBLE + f" AND {_RETRIES}>0",
+        (WARN_RETRIES, *_eligible_params())).fetchone())
 
 
 def _record_failure(db, attachment_id, kind):
     with db:
-        row = db.execute("SELECT error FROM attachments WHERE attachment_id=?", (attachment_id,)).fetchone()
-        retries = _retries(row[0] if row else None) + 1
-        if kind in _GONE:
+        row = db.execute(f"SELECT {_RETRIES} FROM attachments a WHERE attachment_id=?",
+                         (attachment_id,)).fetchone()
+        if kind in _RETIRE:
             error = TERMINAL_PREFIX + kind
         else:
-            error = f"{RETRY_PREFIX}{retries}:{kind}"
+            error = f"{RETRY_PREFIX}{(row[0] if row else 0) + 1}:{kind}"
         db.execute("UPDATE attachments SET error=? WHERE attachment_id=? AND state='pruned'",
                    (error[:80], attachment_id))
 
@@ -141,10 +157,7 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
     except SessionExpired:
         raise
     except (MCSError, OSError) as error:
-        kind = getattr(error, "kind", None)
-        status = getattr(error, "status", None)
-        kind = (f"http_{status}" if kind == "http_error" and status else
-                kind or f"fs_{type(error).__name__}")
+        kind = mcs_download.failure_kind(error, adapter)
         _record_failure(ledger.db, row["attachment_id"], kind)
         return {"refetched": 0, "reason": kind, "attachment_id": row["attachment_id"]}
     if not isinstance(info, dict) or info.get("sha256") != row["sha256"]:

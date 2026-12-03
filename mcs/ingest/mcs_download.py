@@ -10,7 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from mcs_contract import MCSError
+from mcs_contract import MCSError, SessionExpired
 from mcs_util import RETRY_LATER_4XX, no_proxy_opener
 
 _ALLOWED_DOWNLOAD_HOSTS = {"www.medical-care.net"}
@@ -52,6 +52,21 @@ def validate_download_url(url: str):
         raise MCSError("url_not_allowed", "unparseable") from None
     if not _url_allowed(url, _ALLOWED_DOWNLOAD_HOSTS):
         raise MCSError("url_not_allowed", "download origin invalid")
+
+
+def failure_kind(error: BaseException, adapter) -> str:
+    """The kind an attachment download failure is recorded under.
+
+    Downloads carry the session bearer but surface an expired session as a plain
+    401/403: unless ``adapter._probe_session_ok()`` confirms the session still works, that raises
+    SessionExpired so the run logs in again instead of recording the original as
+    failed. The HTTP status stays in the kind for the failure class and triage."""
+    if not isinstance(error, MCSError):
+        return f"fs_{type(error).__name__}"
+    status = getattr(error, "status", None)
+    if error.kind == "http_error" and status in (401, 403) and not adapter._probe_session_ok():
+        raise SessionExpired("attachments", status=status) from error
+    return f"http_{status}" if error.kind == "http_error" and status else error.kind
 
 
 def disk_error_kind(e: BaseException) -> str:

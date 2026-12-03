@@ -20,6 +20,7 @@ from mcs_util import ATTACH_DIR, loads_dict
 import attachment_refetch
 import health_report
 import job_ops
+import mcs_download
 import message_observations
 import session_recovery
 import stamp_read
@@ -768,27 +769,12 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
                     e, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
                 result["attachments_deferred"] = len(due) - i
                 break
-            if not isinstance(e, MCSError):
-                ledger.attachment_failed(
-                    a["attachment_id"], f"fs_{type(e).__name__}",
-                    semantic=semantic)
-                result["errors"].append(
-                    f"attach {a['attachment_id']}: fs")
-                continue
-            # downloads carry the session bearer but surface an expired
-            # session as a plain 401/403 — re-login instead of burning
-            # the row into a permanent 'failed' (same rule as _request)
-            if e.kind == "http_error" and getattr(e, "status", None) in (
-                    401, 403) and not adapter._probe_session_ok():
-                raise SessionExpired("attachments", status=e.status) from e
-            # keep the HTTP status in the recorded kind — the failure
-            # class (permanent 4xx vs transient) and triage need it (F11)
-            kind = (f"http_{e.status}" if e.kind == "http_error"
-                    and getattr(e, "status", None) else e.kind)
+            kind = mcs_download.failure_kind(e, adapter)
             ledger.attachment_failed(a["attachment_id"], kind,
                                      semantic=semantic)
             result["errors"].append(
-                f"attach {a['attachment_id']}: {kind}")
+                f"attach {a['attachment_id']}: "
+                + (kind if isinstance(e, MCSError) else "fs"))
     try:
         outcome = attachment_refetch.run_one(adapter, ledger, ATTACH_DIR, deadline,
                                              semantic=semantic)

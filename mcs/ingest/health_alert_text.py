@@ -58,7 +58,7 @@ _REASON_JA = {
     "attachment_ocr_original_retained": ("文字起こしの結果が無いまま長く残っている添付の原本があります",
                                          "OCRの設定・実行環境と直近の実行結果を確認してください"),
     "attachment_ocr_original_refetch_failing": ("文字起こしの前に削除した添付の原本を再取得できない状態が続いています",
-                                                "再取得は打ち切らずに続けます。続く場合はMCSの画面で添付が開けるかと、ネットワークとディスクの状態を確認してください"),
+                                                "再取得は続けます。MCSの画面で添付が開けるかと、ネットワークとディスクの状態を確認してください"),
     "attachment_ocr_original_retained_unverified": ("文字起こしの結果が無いまま長く残っている添付の原本を確認できませんでした",
                                                     "次回の確認を待ってください。続く場合は台帳の状態と負荷、添付の件数を確認してください"),
     "worker_start_unverified": ("通知workerの起動を確認できません",
@@ -425,16 +425,25 @@ _CLOUD_REASON_JA = {
 }
 
 
+def _refetch_failing_text(failing) -> str:
+    """Describe pruned originals whose refetch failed by count only."""
+    if not (isinstance(failing, dict) and all(type(failing.get(key)) is int and failing[key] >= 0
+                                              for key in ("count", "persistent", "warn_retries"))
+            and failing["count"] > 0):
+        return ""
+    persistent = (f"（うち{failing['persistent']}件は{failing['warn_retries']}回以上失敗）"
+                  if failing["persistent"] else "")
+    return (f"文字起こしの前に削除した原本のうち、再取得に失敗している原本が{failing['count']}件あります"
+            f"{persistent}。同じURLでは取得できないと確定するまで、1日1件ずつ再試行を続けます。")
+
+
 def _ocr_retained_text(ocr) -> str:
     """Describe originals kept for OCR past the warning age, and pruned originals whose
     refetch keeps failing, by count and oldest age only."""
     if not isinstance(ocr, dict):
         return ""
     retained = ocr.get("retained_originals")
-    failing = ocr.get("refetch_failing")
-    failing = (f"文字起こしの前に削除した原本のうち、再取得に失敗している原本が{failing}件あります"
-               "（再取得は打ち切らず、1日1件ずつ続けます）。"
-               if type(failing) is int and failing > 0 else "")
+    failing = _refetch_failing_text(ocr.get("refetch_failing"))
     if (retained == {"unverified": True}
             and ocr.get("reason") != "attachment_ocr_original_retained_unverified"):
         return "文字起こしの結果が無いまま長く残っている原本の件数は、確認できませんでした。"
