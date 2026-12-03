@@ -255,12 +255,20 @@ def _stop_owned(child):
                 stream.close()   # an escaped holder must not leak our fds
 
 
+def _without_git_variables():
+    """The caller's environment minus GIT_*, for every recovery git.
+
+    Stdlib-only copy of scripts/mcs_upgrade.py:_without_git_variables; the
+    recovery tool runs from ~/.mcs-recovery and cannot import the checkout."""
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+
 def _git(args, timeout=T_GIT):
     _check_recovery_root()
     try:
         # never let git walk up into an unrelated parent repository
         # when REPO itself is not a checkout
-        env = dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(
+        env = dict(_without_git_variables(), GIT_CEILING_DIRECTORIES=os.path.dirname(
             os.path.abspath(REPO)))
         return _run_owned(["git", "-C", REPO, *args], timeout, env)
     except (OSError, subprocess.TimeoutExpired):

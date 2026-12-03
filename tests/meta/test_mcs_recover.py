@@ -107,6 +107,20 @@ def test_recovery_owned_child_inherits_gate_only_during_scope(rec, monkeypatch):
     assert captured == [(identity,), ()] and rec.mcs_recovery_core._RELEASE_GATE_FD is None
 
 
+def test_recovery_git_ignores_inherited_git_variables(rec, tmp_path, monkeypatch):
+    repo = _make_repo(tmp_path)
+    other = tmp_path / "other-worktree"
+    _git(repo, "worktree", "add", "-q", "--detach", str(other), "HEAD")
+    target = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (other / "f.txt").write_text("uncommitted")
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git" / "worktrees" / other.name))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert rec.mcs_recovery_core._git(["reset", "--hard", target]).returncode == 0
+    assert (other / "f.txt").read_text() == "uncommitted"
+    top = rec.mcs_recovery_core._git_out(["rev-parse", "--show-toplevel"]).strip()
+    assert os.path.realpath(top) == os.path.realpath(repo)
+
+
 def test_no_state_no_action(rec):
     assert rec.recover() == 0
 

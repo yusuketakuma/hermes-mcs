@@ -767,6 +767,7 @@ def test_installed_update_plans_without_git_variables_but_keeps_the_runtime(tmp_
 def test_updater_entry_drops_inherited_git_variables(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(update_cli, "cmd_status", lambda: seen.append(dict(os.environ)) or 0)
+    monkeypatch.setenv("MCS_JOB_PID", str(os.getpid()))
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign.git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "foreign"))
     assert update_cli.main(["status"]) == 0
