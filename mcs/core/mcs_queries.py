@@ -1021,6 +1021,7 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
     if policy:
         result.update(policy_binding=policy, policy_rejected=0, clinical_review="not_proven")
     identities = []
+    unrecovered = 0
     if result["mode"] == "on" and table_exists(db, "attachments"):
         import attachment_extraction
         import original_source_keys
@@ -1051,6 +1052,7 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                     result["pending"] += 1
                 else:
                     result["ocr_complete"] += 1
+                    unrecovered += attachment_ocr.tables_unrecovered(document["pages"])
                     ready = True
                     for page in document["pages"]:
                         key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
@@ -1063,6 +1065,10 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
             identities.append(identity)
         result["complete"] = not (result["pending"] or result["clinical_pending"])
     result["signature"] = payload_hash([result, identities])
+    if unrecovered:
+        # Shown, never signed: the count follows from the OCR document each page key already
+        # binds, so it cannot reopen the patient's context scan.
+        result["tables_unrecovered"] = unrecovered
     return result
 
 

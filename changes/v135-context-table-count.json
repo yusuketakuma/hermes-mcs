@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの添付状況に、読み取れなかった表の件数を表示する",
+  "summary": "表だけの添付ページで表の行列対応を確定できないと、患者コンテキストの添付状況が「内容の点検完了」とだけ表示され、読み取れなかった表があることが分かりませんでした。今後は「添付 1件（内容の点検完了・OCR文字起こし完了 1件・読み取れなかった表 1件）」のように件数を並べて表示します。",
+  "upgrade": "追加操作は不要です。Hermes連携では gateway の再起動後に反映されます。件数は表示にだけ使い、患者コンテキストの走査の署名には入れないため、走査のやり直しは起きません。",
+  "details": [
+    "mcs_queries.attachment_ocr_coverage は、読み取れなかった表があるときだけ tables_unrecovered を返す。件数は各ページの鍵が束ねるOCR結果から決まるため、署名（signature）の計算には含めない。",
+    "v1.3.4 の 4fe11e53b はこの件数を「mcs_queries の編集は走査の世代を変える」として外したが、走査と要約の契約は手で上げる世代番号に変わっており（5543ff05e）、mcs_queries のコードはどちらの契約にも入らない。"
+  ],
+  "refs": [
+    "mcs/core/mcs_queries.py",
+    "mcs/notify/notify_views.py",
+    "tests/patients/test_ocr_context_sources.py",
+    "tests/extract/test_attachment_ocr_rejection.py"
+  ]
+}

@@ -134,6 +134,9 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True) -> list[
                 if type(pruned) is int and pruned > 0:
                     # Settled as not obtained, never as reviewed: say so beside the completion.
                     state += f"・原本未取得 {pruned}件"
+                tables = processing.get("tables_unrecovered")
+                if type(tables) is int and tables > 0:
+                    state += f"・読み取れなかった表 {tables}件"
             status.append(f"添付 {attachments['count']}件（{state}）")
     return status
 
