@@ -122,10 +122,7 @@ def test_default_structured_summary_is_unchanged_when_ir_exists(tmp_path):
         content = {'vitals': {'bt': 37.1}}
         store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
                            meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
-        legacy = structured_view.structured_lines(store.db, 1)
-        frame = post_summary.build_post_summary(store.db, 1, legacy_lines=legacy)
-        assert legacy == ['バイタル: BT 37.1']
-        assert post_summary.render_post_summary(frame) == ['バイタル・測定: 体温 37.1℃']
+        assert structured_view.structured_lines(store.db, 1) == ['バイタル: BT 37.1']
         assert structured_view.structured_lines(store.db, 1, grouped=True) == ['バイタル・測定: 体温 37.1℃']
     finally:
         store.close()
@@ -397,3 +394,98 @@ def test_grouped_summary_falls_back_when_only_unconfirmed_request_candidates(tmp
         assert grouped == legacy
     finally:
         store.close()
+
+
+def _grouped_lines(tmp_path, body, llm, *, v1=None, project_type=None):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash',?)", (body,))
+            if project_type is not None:
+                store.db.execute("INSERT INTO patients(project_id,patient_name,project_type,created_at) "
+                                 "VALUES(1,'合成患者',?,0)", (project_type,))
+        if v1 is not None:
+            store.artifact_add('extract_v1', json.dumps(v1), project_id=1, message_id=1,
+                               meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        if llm is not None:
+            store.artifact_add('extract_llm', json.dumps(llm), project_id=1, message_id=1,
+                               meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        return structured_view.structured_lines(store.db, 1, plain=True, request_first=True, grouped=True)
+    finally:
+        store.close()
+
+
+def test_grouped_card_never_confirms_a_lab_value_cut_from_a_longer_source_number(tmp_path):
+    lines = _grouped_lines(tmp_path, '採血 クレアチニン 12.7。体温は37.1℃。', {
+        'labs': [{'name': 'クレアチニン', 'value': '1', 'evidence': 'クレアチニン 1'}],
+        'vitals': {'bt': 37.1}})
+    text = '\n'.join(lines)
+    assert 'バイタル・測定:' in text
+    assert 'クレアチニン 1（未確認）' in text
+
+
+def test_grouped_card_in_a_group_room_does_not_claim_an_unattributed_reading(tmp_path):
+    lines = _grouped_lines(tmp_path, '本日の訪問。SpO2 88%。昼食は半分程度。', {
+        'vitals': {'spo2': 88},
+        'patient_context': [{'category': 'nutrition', 'text': '昼食は半分程度。', 'evidence': '昼食は半分程度。'}]},
+        project_type='group')
+    text = '\n'.join(lines)
+    assert 'SpO2 88' not in text
+    assert '昼食は半分程度。' in text and '昼食は半分程度。（' not in text.replace('（未確認）', '')
+    assert '(対象:未確認)' in text
+
+
+def test_grouped_card_drops_a_planned_start_whose_status_is_not_planned(tmp_path):
+    lines = _grouped_lines(tmp_path, '体温は37.1℃。\n予定：アムロジピン開始。', {
+        'meds': [{'name': 'アムロジピン', 'action': 'start', 'status': 'current',
+                  'evidence': 'アムロジピン開始'}],
+        'vitals': {'bt': 37.1}})
+    text = '\n'.join(lines)
+    assert 'バイタル・測定:' in text
+    assert 'アムロジピン[開始]' not in text.replace('[開始][予定]', '')
+
+
+def test_grouped_card_rule_actions_keep_the_label_and_patient_scope_filters(tmp_path):
+    lines = _grouped_lines(tmp_path, '体温は37.1℃。合成薬を中止。\n夫：合成薬Bを中止。', {'vitals': {'bt': 37.1}},
+                           v1={'rx_actions': [{'action': 'stop', 'ctx': '合成薬Bを中止'},
+                                              {'action': 'unlabeled', 'ctx': '合成薬を中止'}]})
+    text = '\n'.join(lines)
+    assert 'バイタル・測定:' in text
+    assert '合成薬Bを中止' not in text
+    assert '合成薬を中止（未確認）' not in text
+
+
+def test_grouped_card_treats_a_non_false_unverified_flag_as_unconfirmed(tmp_path):
+    lines = _grouped_lines(tmp_path, '頭痛がある。体温は37.1℃。', {
+        'symptoms': [{'text': '頭痛', 'unverified': None, 'evidence': '頭痛がある'}],
+        'vitals': {'bt': 37.1}})
+    text = '\n'.join(lines)
+    assert 'バイタル・測定:' in text
+    assert '頭痛' not in text.replace('頭痛（未確認）', '')
+
+
+def test_grouped_card_shows_a_repeated_canonical_fact_once(tmp_path):
+    fact = {'fact_id': 'f1', 'kind': 'other_observation', 'statement': '合成所見',
+            'evidence_quote': '合成所見あり'}
+    lines = _grouped_lines(tmp_path, '合成所見あり。', {'canonical_facts': [fact, dict(fact)]})
+    assert '\n'.join(lines).count('合成所見（根拠') == 1
+
+
+def test_grouped_card_keeps_contacts_demographics_and_noncurrent_storage_private(tmp_path):
+    body = '長女の連絡先は合成番号。年齢は合成歳。以前は冷蔵庫で保管していた。体温は37.1℃。'
+    lines = _grouped_lines(tmp_path, body, {
+        'vitals': {'bt': 37.1},
+        'patient_context': [
+            {'category': 'contacts', 'text': '長女の連絡先は合成番号。', 'subject': 'patient',
+             'evidence': '長女の連絡先は合成番号。'},
+            {'category': 'demographics', 'text': '年齢は合成歳。', 'subject': 'patient',
+             'evidence': '年齢は合成歳。'},
+            {'category': 'medication_management', 'text': '以前は冷蔵庫で保管していた。', 'subject': 'patient',
+             'evidence': '以前は冷蔵庫で保管していた。',
+             'details': [{'key': 'storage_place', 'value': '冷蔵庫', 'evidence': '以前は冷蔵庫で保管していた。'}]},
+        ]})
+    text = '\n'.join(lines)
+    assert 'バイタル・測定:' in text
+    assert '連絡先' not in text and '合成歳' not in text
+    assert '保管場所:冷蔵庫' not in text

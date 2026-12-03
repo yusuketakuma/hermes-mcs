@@ -382,6 +382,22 @@ def dictionary_unmatched(ref) -> bool:
     return isinstance(ref, dict) and ref.get("status") == NOT_DICTIONARY_MATCHED["status"]
 
 
+def med_in_patient_scope(m: dict, context) -> bool:
+    """A selected med reads as the patient's own: current, or explicitly planned
+    where the source says planned (shown as [予定])."""
+    if not med_is_patient_current(m):
+        return False
+    scope = item_scope(m, context, str(m["name"]))
+    return scope == "patient" or (scope == "planned" and m.get("status") == "planned")
+
+
+def rx_action_shown(a, context) -> bool:
+    """A rule rx_action with a known label whose own context is the patient's."""
+    return (isinstance(a, dict) and _label(RX_LABEL, a.get("action")) is not None
+            and isinstance(a.get("ctx"), str) and bool(a["ctx"])
+            and item_scope({}, context, a["ctx"]) == "patient")
+
+
 def _med_entries(llm: dict, v1: dict, refs=(), *, context=(None, None, "patient")) -> tuple[list, list]:
     """(confirmed, unverified) medication entries as ``(text, ref)`` —
     ``ref`` is the current dictionary annotation of exactly that mention
@@ -400,10 +416,7 @@ def _med_entries(llm: dict, v1: dict, refs=(), *, context=(None, None, "patient"
             continue
         # negated / other-person / historical meds must not read as the
         # patient's own medication (planned survives — shown as [予定])
-        if not med_is_patient_current(m):
-            continue
-        scope = item_scope(m, context, str(m["name"]))
-        if scope != "patient" and not (scope == "planned" and m.get("status") == "planned"):
+        if not med_in_patient_scope(m, context):
             continue
         d = _med_display_name(m, body=context[0])
         if (action := _label(RX_LABEL, m.get("action"))):
@@ -435,10 +448,7 @@ def _med_entries(llm: dict, v1: dict, refs=(), *, context=(None, None, "patient"
             and item_scope(m, context, str(m["name"])) == "patient")
         unverified.extend(
             (f"{RX_LABEL[a['action']]}:{a['ctx']}", NOT_DICTIONARY_MATCHED)
-            for a in _items(v1, "rx_actions")
-            if isinstance(a, dict) and _label(RX_LABEL, a.get("action"))
-            and isinstance(a.get("ctx"), str) and a["ctx"]
-            and item_scope({}, context, a["ctx"]) == "patient")
+            for a in _items(v1, "rx_actions") if rx_action_shown(a, context))
     return meds, unverified
 
 
@@ -727,7 +737,9 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         urgent = [line for line in lines
                   if line not in free_text and line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
-        frame = post_summary.build_post_summary(db, mid, legacy_lines=lines)
+        frame = post_summary.post_summary_from_documents(
+            v1, llm, body=body or "", patient_name=patient_name, default_subject=default,
+            legacy_lines=lines, selected_facts=selected is not None)
         unsupported = unsupported or any(
             group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
             for group in frame.groups)
