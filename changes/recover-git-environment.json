@@ -2,7 +2,7 @@
   "category": "fixed",
   "title": "復旧ツールのGitが環境変数で別の作業フォルダーを操作する問題を修正",
   "summary": "端末で GIT_DIR や GIT_WORK_TREE などの Git 環境変数を設定したまま mcs recover を実行すると、復旧ツールの Git が MCS の保存先ではなく、変数が指す別の作業フォルダーを操作する場合がありました。その作業フォルダーが復旧先と同じ版で未コミットの変更を持っていると、復旧の reset --hard がその変更を消すおそれがありました。復旧ツールは、引き継いだ GIT_ で始まる環境変数をすべて外してから Git を使います。",
-  "upgrade": "復旧ツールの本体はcheckout外（~/.mcs-recovery）に置かれ、この版では deployment/recovery が変わるため、更新計画の recovery_tool_changed が true になります。apply 経路では適用後に、承認を得て、前回と同じ省略オプションを付けた ./install.sh に --no-services を加えて再実行し、復旧ツールの本体を同期してください。reinstall 経路では --no-recovery を付けた場合を除き自動で同期されます。同期するまでは古い復旧ツールが動くため、GIT_ で始まる環境変数を設定していない端末で mcs recover を実行してください。それ以外の追加操作は不要です。",
+  "upgrade": "復旧ツールの本体はcheckout外（~/.mcs-recovery）に置かれ、この版では deployment/recovery が変わるため、更新計画の recovery_tool_changed が true になります。apply 経路では適用後に、承認を得て ./install.sh を plan の install_args の省略指定と --no-services を付けて再実行し、復旧ツールの本体を同期してください。~/.mcs-recovery/ があるときは、install_args に --no-recovery があっても外します（docs/guides/UPGRADE_AGENT.md）。reinstall 経路では --no-recovery を付けた場合を除き自動で同期されます。同期するまでは古い復旧ツールが動くため、GIT_ で始まる環境変数を設定していない端末で mcs recover を実行してください。それ以外の追加操作は不要です。",
   "details": [
     "deployment/recovery/mcs_recovery_core.py の Git 実行（状態確認・差分確認・reset --hard を含む）で、GIT_DIR・GIT_WORK_TREE・GIT_OBJECT_DIRECTORY などを含む GIT_ で始まる環境変数を外す。親リポジトリへ上がらないための GIT_CEILING_DIRECTORIES の設定はこれまでどおり。",
     "復旧ツールは checkout から import せずに単独で動くため、scripts/mcs_upgrade.py の同じ判定の写しを持つ。"
