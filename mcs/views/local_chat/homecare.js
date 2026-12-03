@@ -909,8 +909,9 @@ async function showLinkReview() {
         : `${result.linked} 件を対応付けました。`;
       try {await loadHcPatients();} catch {message.textContent += " 患者一覧は読み直せませんでした。";}
     } catch (error) {
-      settled = error.code === "outcome_unknown";
-      message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
+      const unsure = error.code === "outcome_unknown";
+      settled ||= unsure;
+      message.textContent = unsure ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
     } finally {
       sending = false; redrawSummary();
     }

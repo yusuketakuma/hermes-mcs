@@ -1009,6 +1009,21 @@ async function checkLocalStampSend() {
   assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
   assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
   assert.equal(press.disabled, false);
+  // 取り消し sends a cancel without a kind; the poll reports a confirmed send, and says when it stops following.
+  box = run("localStampControls")({...row, stamps: {state: "observed", self: "👀"}}); press = button(box, "取り消し");
+  let states = ["queued", "confirmed"];
+  sandbox.fetch = async (route, options) => route === "api/hc/stamp"
+    ? (posted = JSON.parse(options.body), reply({command_id: "11111111-1111-4111-8111-111111111111"}))
+    : reply({state: states.shift()});
+  await press.onclick(); await settle();
+  assert.equal(posted.op, "cancel"); assert.equal("reaction_type" in posted, false);
+  await runTimers();
+  assert.equal(statusOf(box)[0].textContent, "送信確認済み");
+  box = run("localStampControls")(row); press = button(box, "いいね");
+  states = [];
+  await press.onclick(); await settle();
+  for (let i = 0; i < 10 && timers.length; i++) await runTimers();
+  assert.match(statusOf(box)[0].textContent, /結果不明（この送信結果の確認は終了しました/);
   sandbox.prompt = () => null;
 }
 function requestForm() {
@@ -1063,6 +1078,11 @@ async function checkRequestCreate() {
   confirmAnswer = async () => reply({error: "source_changed"}, false);
   await page.send();
   assert.match(page.outcome.textContent, /起点の投稿が変わっています/);
+  assert.ok(!page.title.disabled); assert.equal(page.submit.disabled, false);
+  // So is the gate's bare 403 (no JSON): the feature is unavailable, nothing was queued.
+  confirmAnswer = async () => ({ok: false, status: 403, json: async () => {throw new SyntaxError("not JSON");}});
+  await page.send();
+  assert.match(page.outcome.textContent, /依頼の操作は今は使えません/);
   assert.ok(!page.title.disabled); assert.equal(page.submit.disabled, false);
   sandbox.confirm = () => false;
 }

@@ -121,6 +121,7 @@ const requestErrors = {
   bad_request: "入力を確かめてください。",
   command_id_conflict: "同じ操作番号が別の内容で使われています。",
   connection_lost: "サーバーに接続できませんでした。",
+  error_403: "依頼の操作は今は使えません。職員としてログインしているか、依頼の受付の準備ができているかを確かめてください。",
 };
 const requestErrorText = error => requestErrors[error.message] || "送信できませんでした。入力と状態を確かめてください。";
 
@@ -128,8 +129,8 @@ function opsAvailable() {
   return typeof hc !== "undefined" && hc.resident && hc.user;
 }
 
-// A refusal the server answered with a code is definite.  No connection or an unreadable reply
-// leaves the outcome open (`unknown`): the server may have acted on it.
+// A refusal the server answered is definite: a code, or a bare 4xx from its gate.  No connection, a
+// bare 5xx (a proxy in between) or an unreadable success leaves the outcome open: it may have acted.
 async function opsPost(route, body) {
   let response;
   try {
@@ -142,7 +143,7 @@ async function opsPost(route, body) {
     throw Object.assign(new Error("connection_lost"), {unknown: true});
   }
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw Object.assign(new Error(data?.error || `error_${response.status}`), {unknown: !data?.error});
+  if (!response.ok) throw Object.assign(new Error(data?.error || `error_${response.status}`), {unknown: !data?.error && response.status >= 500});
   if (!data) throw Object.assign(new Error("reply_unreadable"), {unknown: true});
   return data;
 }
@@ -342,7 +343,8 @@ async function submitRequest(request) {
     lockRequestForm(request);
     submit.textContent = "同じ内容で再送";
     submit.disabled = false;
-    outcome.textContent = `${requestOutcomes.unknown}。送信できたか確認できませんでした。依頼一覧で確かめ、見つからなければ「同じ内容で再送」を押してください（二重には作られません）。`;
+    const check = request.mode === "create" ? "見つからなければ" : "変更されていなければ";
+    outcome.textContent = `${requestOutcomes.unknown}。送信できたか確認できませんでした。依頼一覧で確かめ、${check}「同じ内容で再送」を押してください（同じ操作は二重に適用されません）。`;
     return;
   }
   lockRequestForm(request);
