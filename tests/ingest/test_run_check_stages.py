@@ -150,16 +150,6 @@ def test_stage_refetches_a_pruned_ocr_original_after_normal_downloads(tmp_path, 
 
     monkeypatch.setattr(attachment_refetch, 'run_one', wrapped)
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(tmp_path))
-    db = SimpleNamespace(
-        attachments_due=lambda limit, priority_mids=None: [],
-        attachment_saved=lambda *a, **kw: None,
-        attachment_failed=lambda *a, **kw: None,
-        pending_notify_message_ids=lambda: [],
-    )
-    collection_stages.stage_attachments(SimpleNamespace(), db, {"errors": []},
-                                        time.monotonic() + 60)
-    assert calls == []
-
     real_db = _ledger(tmp_path)
     real_db.upsert_patient_info(_unread_patient(1))
     real_db.save_messages([_message(1)])

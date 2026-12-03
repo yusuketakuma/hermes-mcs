@@ -746,12 +746,10 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
     # when flush() posts the event, and accepted events never re-send
     priority = ledger.pending_notify_message_ids()
     due = ledger.attachments_due(limit=30, priority_mids=priority)
-    refetch_waiting = False
-    if hasattr(ledger, "db"):
-        try:
-            refetch_waiting = attachment_refetch.due_candidate(ledger.db) is not None
-        except (sqlite3.Error, ValueError):
-            refetch_waiting = False
+    try:
+        refetch_waiting = attachment_refetch.due_candidate(ledger.db) is not None
+    except (sqlite3.Error, ValueError):
+        refetch_waiting = False
     # disk guard: under pressure downloads stay pending (no attempt
     # spent) instead of burning into a permanent 'failed' state
     if (due or refetch_waiting) and health_report.attachment_disk_low(health_report.attachment_free_mb(ATTACH_DIR)):
@@ -791,14 +789,13 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
                                      semantic=semantic)
             result["errors"].append(
                 f"attach {a['attachment_id']}: {kind}")
-    if hasattr(ledger, "db"):
-        try:
-            outcome = attachment_refetch.run_one(adapter, ledger, ATTACH_DIR, deadline,
-                                                 semantic=semantic)
-        except (OSError, sqlite3.Error, ValueError):
-            outcome = {"refetched": 0, "reason": "unavailable"}
-        if outcome.get("reason") not in (None, "none", "daily_cap", "ocr_disabled"):
-            result["attachment_refetch"] = outcome
+    try:
+        outcome = attachment_refetch.run_one(adapter, ledger, ATTACH_DIR, deadline,
+                                             semantic=semantic)
+    except (OSError, sqlite3.Error, ValueError):
+        outcome = {"refetched": 0, "reason": "unavailable"}
+    if outcome.get("reason") not in (None, "none", "daily_cap", "ocr_disabled"):
+        result["attachment_refetch"] = outcome
 
 
 def stage_karte_summary(adapter, ledger, result, deadline,

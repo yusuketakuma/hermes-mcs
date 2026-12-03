@@ -14,6 +14,8 @@ from safe_io import atomic_write, read_json_nofollow
 STATE_NAME = "attachment_refetch_state.json"
 TERMINAL_PREFIX = "refetch_terminal:"
 RETRY_PREFIX = "refetch_retry:"
+# Local days a transient failure may take before the original is retired.
+MAX_RETRY_DAYS = 3
 _PERMANENT = frozenset({"download_too_large", "url_not_allowed", "download_empty", "sha256_mismatch"})
 
 
@@ -43,7 +45,8 @@ def _same_local_day(first, second):
 
 
 def due_candidate(db, *, now=None):
-    """The oldest pruned original with no OCR record and no terminal refetch evidence."""
+    """The oldest pruned original with no OCR record and no terminal refetch evidence;
+    originals already retried wait behind ones never tried."""
     import attachment_ocr
     return db.execute("""
       SELECT a.attachment_id,a.message_id,a.file_id,a.name,a.url,a.sha256,a.bytes,
@@ -56,7 +59,7 @@ def due_candidate(db, *, now=None):
           SELECT 1 FROM artifacts x
           WHERE x.kind=? AND x.project_id=m.project_id AND x.message_id=a.message_id
             AND json_extract(CASE WHEN json_valid(x.meta) THEN x.meta END,'$.attachment_id')=a.attachment_id)
-      ORDER BY a.downloaded_at,a.attachment_id LIMIT 1
+      ORDER BY a.error IS NOT NULL,a.downloaded_at,a.attachment_id LIMIT 1
     """, (len(TERMINAL_PREFIX), TERMINAL_PREFIX, attachment_ocr.KIND)).fetchone()
 
 
@@ -67,11 +70,25 @@ def _permanent_kind(kind):
             and 400 <= int(kind[5:]) < 500 and int(kind[5:]) not in RETRY_LATER_4XX)
 
 
+def _retries(error):
+    """Transient failures already recorded as ``refetch_retry:<n>:<kind>``; the older
+    ``refetch_retry:<kind>`` form counts as one."""
+    if not isinstance(error, str) or not error.startswith(RETRY_PREFIX):
+        return 0
+    count = error[len(RETRY_PREFIX):].split(":", 1)[0]
+    return int(count) if count.isdigit() else 1
+
+
 def _record_failure(db, attachment_id, kind):
-    prefix = TERMINAL_PREFIX if _permanent_kind(kind) else RETRY_PREFIX
     with db:
+        row = db.execute("SELECT error FROM attachments WHERE attachment_id=?", (attachment_id,)).fetchone()
+        retries = _retries(row[0] if row else None) + 1
+        if _permanent_kind(kind) or retries >= MAX_RETRY_DAYS:
+            error = TERMINAL_PREFIX + kind
+        else:
+            error = f"{RETRY_PREFIX}{retries}:{kind}"
         db.execute("UPDATE attachments SET error=? WHERE attachment_id=? AND state='pruned'",
-                   ((prefix + kind)[:80], attachment_id))
+                   (error[:80], attachment_id))
 
 
 def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):

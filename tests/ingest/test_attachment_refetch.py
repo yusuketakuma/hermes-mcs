@@ -136,3 +136,31 @@ def test_ocr_disabled_never_refetches(tmp_path, monkeypatch):
     outcome = attachment_refetch.run_one(_adapter(b"synthetic"), led, str(attach), time.monotonic() + 60)
     assert outcome == {"refetched": 0, "reason": "ocr_disabled"}
     assert not (attach / "1").exists()
+
+
+def _unavailable(url, dest):
+    raise mcs_contract.MCSError("http_error", status=503)
+
+
+def test_a_retrying_original_waits_behind_fresh_candidates_and_retires_after_its_last_day(tmp_path):
+    """One original that fails every day must not take every day's single download."""
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led)
+    _row(led, attachment_id=2)
+    led.db.execute("UPDATE attachments SET downloaded_at=downloaded_at+60 WHERE attachment_id=2")
+    led.db.commit()
+    flaky = SimpleNamespace(download=_unavailable)
+    first = attachment_refetch.run_one(flaky, led, str(attach), time.monotonic() + 60, now=0)
+    assert first == {"refetched": 0, "reason": "http_503", "attachment_id": 1}
+    assert attachment_refetch.due_candidate(led.db)["attachment_id"] == 2
+    led.db.execute("DELETE FROM attachments WHERE attachment_id=2")
+    led.db.commit()
+    for day in range(1, attachment_refetch.MAX_RETRY_DAYS):
+        assert attachment_refetch.run_one(flaky, led, str(attach), time.monotonic() + 60,
+                                          now=day * 86400)["attachment_id"] == 1
+    error = led.db.execute("SELECT error FROM attachments WHERE attachment_id=1").fetchone()[0]
+    assert error.startswith(attachment_refetch.TERMINAL_PREFIX) and error.endswith("http_503")
+    assert attachment_refetch.due_candidate(led.db) is None
+    led.close()
