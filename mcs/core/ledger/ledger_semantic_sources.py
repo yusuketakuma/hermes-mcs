@@ -342,7 +342,8 @@ class LedgerSemanticSourcesMixin:
     def semantic_seed_tx(self, project_id: int, message_ids: list,
                           origin: dict, *, invalidated_roots: set | None = None,
                           _source_generation: str | None = None,
-                          _eligible_ids: set | None = None):
+                          _eligible_ids: set | None = None,
+                          _reprocess_reasons: list[str] | None = None):
         """Durably seed semantic work after the caller checks for a result reader.
 
         Caller holds `with self.db` so job creation commits (or rolls back)
@@ -473,6 +474,7 @@ class LedgerSemanticSourcesMixin:
                     # marker, even when the old origin is being replaced.
                     pl.pop("notification_free", None)
                     pl.pop('reprocess_only', None)
+                    pl.pop('reprocess_reasons', None)
                     pl.pop('execution_generation', None)
                     pl.pop('execution_contract', None)
                 elif notification_free and not preserve_live:
@@ -514,6 +516,15 @@ class LedgerSemanticSourcesMixin:
                 if execution is not None:
                     pl['execution_generation'] = execution
                     pl['execution_contract'] = 1
+                    incoming_reasons = _reprocess_reasons
+                    if incoming_reasons:
+                        old_reasons = old_pl.get('reprocess_reasons')
+                        if input_changed or not isinstance(old_reasons, list):
+                            pl['reprocess_reasons'] = list(dict.fromkeys(incoming_reasons))
+                        else:
+                            pl['reprocess_reasons'] = list(dict.fromkeys(
+                                [reason for reason in old_reasons if type(reason) is str]
+                                + incoming_reasons))
                     if not preserve_live:
                         pl['reprocess_only'] = True
                 # A grown target set still fences a worker holding the old one.
@@ -570,6 +581,9 @@ class LedgerSemanticSourcesMixin:
                     payload['execution_generation'] = execution
                     payload['execution_contract'] = 1
                     payload['reprocess_only'] = True
+                    reasons = _reprocess_reasons
+                    if reasons:
+                        payload['reprocess_reasons'] = list(dict.fromkeys(reasons))
                 if eligible:
                     payload["eligible"] = True
                 elif notification_free:

@@ -173,17 +173,39 @@ def _reprocess_arrival_event(db, project_id, message_ids, state, pl):
     return None
 
 
+_REPROCESS_REASON_ORDER = ('initial_adoption', 'stale_public_version',
+                           'stale_execution_generation', 'legacy_registry',
+                           'stale_source_generation', 'target_missing')
+
+
 def _reprocess_seed_origin(generation, arrival):
     return {'source': 'inference_reprocess', 'notification_free': True,
             'inference_generation': generation, 'arrival_event_id': arrival}
 
 
 def _reprocess_adopt(ledger, project_id, message_ids, generation, arrival,
-                     source_generation):
+                     source_generation, reasons):
     """Single adoption path shared by the bulk pass and one-job repair."""
     ledger.semantic_seed_tx(project_id, message_ids,
                             _reprocess_seed_origin(generation, arrival),
-                            _source_generation=source_generation)
+                            _source_generation=source_generation,
+                            _reprocess_reasons=reasons)
+
+
+def _reprocess_reasons(pl, generation, source_generation, row, *, had_job):
+    """Reasons the current adoption re-seeds this target, in stable order."""
+    if not had_job:
+        return ['initial_adoption']
+    found = set()
+    if not is_current(pl):
+        found.add('stale_public_version')
+    if _reprocess_execution_stale(pl, generation):
+        found.add('stale_execution_generation')
+    if pl.get('source_generation') != source_generation:
+        found.add('stale_source_generation')
+    if not isinstance(pl.get('targets'), list) or row['message_id'] not in pl['targets']:
+        found.add('target_missing')
+    return [reason for reason in _REPROCESS_REASON_ORDER if reason in found]
 
 
 def _reprocess_adoption_fences(ledger, sched, *, old_progress, epochs,
@@ -495,15 +517,16 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                 continue
             if key not in sources:
                 sources[key] = ledger._semantic_source_generation(*key)
-            if (not is_current(pl)
-                    or _reprocess_execution_stale(pl, generation)
-                    or _reprocess_unbound_done(ledger, row, state, pl)
-                    or pl.get('source_generation') != sources[key]
-                    or not isinstance(pl.get('targets'), list) or row['message_id'] not in pl['targets']):
+            reasons = _reprocess_reasons(pl, generation, sources[key], row,
+                                         had_job=old is not None)
+            if _reprocess_unbound_done(ledger, row, state, pl):
+                reasons = [reason for reason in _REPROCESS_REASON_ORDER
+                           if reason in set(reasons) | {'legacy_registry'}]
+            if reasons:
                 arrival = _reprocess_arrival_event(
                     ledger.db, row['project_id'], [row['message_id']],
                     old['state'] if old is not None else None, pl)
-                replay = (sources[key], arrival)
+                replay = (sources[key], arrival, reasons)
         planned.append((row, state, replay))
     with _sched_update(ledger) as sched:
         if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
@@ -512,7 +535,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         for row, state, replay in planned:
             if replay is not None:
                 _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
-                                 generation, replay[1], replay[0])
+                                 generation, replay[1], replay[0], replay[2])
             progress['counts'][state] = progress['counts'].get(state, 0) + 1
             progress['cursor'] = row['message_id']
             if progress['phase'] == 'seed':
@@ -683,7 +706,7 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
             arrival = _reprocess_arrival_event(ledger.db, pid, [mid],
                                                'pending', pl)
             _reprocess_adopt(ledger, pid, [mid], live_generation, arrival,
-                             source_generation)
+                             source_generation, ['stale_execution_generation'])
         after = ledger.db.execute(
             'SELECT substr(payload,1,?) AS payload,state FROM fetch_jobs WHERE job_id=?',
             (_REPROCESS_JOB_MAX_BYTES + 1, job_id)).fetchone()

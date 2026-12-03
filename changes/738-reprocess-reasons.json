@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "意味解析の再処理理由を記録する",
+  "summary": "過去投稿の意味解析を再処理するとき、世代不一致や入力変更などの理由がjobに残るようになりました。利用者の操作や通知は変わりません。",
+  "upgrade": "追加操作は不要です。今後の読取り専用集計で、再処理が増えている原因を理由別に確認しやすくなります。",
+  "details": ["再処理jobのpayloadにreprocess_reasonsを保存します。", "新着として処理が必要になったjobでは再処理理由を残しません。"],
+  "refs": ["#738", "mcs/semantic/semantic_reprocess.py", "mcs/core/ledger/ledger_semantic_sources.py"]
+}
