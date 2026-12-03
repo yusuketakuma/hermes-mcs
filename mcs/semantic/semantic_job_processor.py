@@ -72,7 +72,9 @@ NOT_SENT_BACKOFF_S = 3600
 # these stages is timed like any call but is not evidence that a model ran
 # or a request left; only one the transport marks ``settled_repeat`` is
 # known to wait on an input change, and one it marks ``worker_wait`` on a
-# send this process may not make.
+# send this process may not make. A refused local path
+# (semantic_transport.LOCAL_REFUSED_STAGE) counts the same way only when the
+# transport marks that refusal ``unsent``.
 UNSENT_HOLD_STAGES = frozenset({"cloud_unit_unresolved"})
 
 
@@ -169,7 +171,8 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                         try:
                             return cloud(prompt, timeout=timeout)
                         except runtime.LLMNotSent as error:
-                            unsent = getattr(error, "stage", None) in UNSENT_HOLD_STAGES
+                            unsent = (getattr(error, "stage", None) in UNSENT_HOLD_STAGES
+                                      or getattr(error, "unsent", False) is True)
                             if unsent:
                                 # The long wait needs every such refusal of
                                 # this pass proven a settled repeat or a send

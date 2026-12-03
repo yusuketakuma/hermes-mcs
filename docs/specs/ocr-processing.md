@@ -80,7 +80,7 @@ PCAの値は未確認の候補であり、投与量や終了時刻を計算し�
 
 同じページの文字に対して保存する結果が変わる変更（プロンプト、出力の形、分割と統合、ルールと薬の候補、臨床値の解釈、検証と品質判定、この経路からの呼出し方）では、`GENERATION` を上げます。上げると、対象のページをすべて解析し直します（`extract.upgrade_scope` が閉じている患者は、開くまで以前の結果を持ったまま現在の結果なしの扱いになります）。
 
-上げ忘れを防ぐため、出力を決めるファイル（保留の解除を決める `_HOLD_SOURCES` と、`attachment_inference`・`attachment_extraction`・`attachment_feedback`）を変更すると、`tests/extract/test_attachment_contract_generation.py` が失敗します。世代を上げるか、出力が変わらないことを確かめて記録した digest を更新するまで通りません。読み込むファイルを増やした場合も、出力を決めるものかどうかを同じテストに書くまで通りません。一覧にないファイルにある、出力を決める定義（ローカルのモデルへの要求を作る `local_llm.chat`、応答の形式の選び方を決める `local_llm.probe_format`・`_probe_format`・`_NEXT_FMT`、応答の受け取りと解釈をする `_llm_call` と `json_object`、プロンプトに入れるルールの候補を選ぶ `_rule_hints`、分割の大きさ `_CHUNK_SIZE`）は、同じテストが定義ごとに変更を検出します。これら以外の変更で保存する結果が変わる場合も、世代を手で上げます。
+上げ忘れを防ぐため、出力を決めるファイル（投稿の抽出結果を決める `_HOLD_SOURCES` と、`attachment_inference`・`attachment_extraction`・`attachment_feedback`）を変更すると、`tests/extract/test_attachment_contract_generation.py` が失敗します。世代を上げるか、出力が変わらないことを確かめて記録した digest を更新するまで通りません。読み込むファイルを増やした場合も、出力を決めるものかどうかを同じテストに書くまで通りません。一覧にないファイルにある、出力を決める定義（ローカルのモデルへの要求を作る `local_llm.chat`、応答の形式の選び方を決める `local_llm.probe_format`・`_probe_format`・`_NEXT_FMT`、応答の受け取りと解釈をする `_llm_call` と `json_object`、プロンプトに入れるルールの候補を選ぶ `_rule_hints`、分割の大きさ `_CHUNK_SIZE`）は、同じテストが定義ごとに変更を検出します。これら以外の変更で保存する結果が変わる場合も、世代を手で上げます。
 
 保存済みの結果は、読むたびに現在の検証（`attachment_extraction.validated`）にも通します。検証を通らなくなった結果は、世代が同じでも現在の結果として使いません。
 

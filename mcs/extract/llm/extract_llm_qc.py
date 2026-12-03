@@ -28,9 +28,7 @@ from extract_llm_source_contract import (
     PATIENT_CONTEXT_VERSION,
     UPGRADE_KIND,
     _INFERENCE_VERSION,
-    _LOADED_SOURCE_DIGESTS,
     HOLD_EPOCH,
-    _HOLD_SOURCES,
 )
 
 _AUTO_RETRY_SQL = ("(CASE WHEN json_type(meta,'$.auto_retry')='integer' "
@@ -60,11 +58,30 @@ def _generation(version):
     return version
 
 
+def _hold_contract(inference_version, extract_version, patient_context_version, epoch) -> str:
+    return hashlib.sha256(json.dumps(
+        [inference_version, extract_version, patient_context_version, epoch]).encode()).hexdigest()
+
+
 def _upgrade_contract() -> str:
-    """Identity an automatic hold stays valid under (see _HOLD_SOURCES)."""
-    return hashlib.sha256(json.dumps([_INFERENCE_VERSION, EXTRACT_VERSION, PATIENT_CONTEXT_VERSION, HOLD_EPOCH,
-        {name: _LOADED_SOURCE_DIGESTS[name] for name in sorted(_HOLD_SOURCES)}],
-        sort_keys=True).encode()).hexdigest()
+    """Identity an automatic hold stays valid under: the versions and the hand-raised HOLD_EPOCH."""
+    return _hold_contract(_INFERENCE_VERSION, EXTRACT_VERSION, PATIENT_CONTEXT_VERSION, HOLD_EPOCH)
+
+
+# Until HOLD_EPOCH alone released holds, the identity also hashed source files, so the stored
+# holds carry one sha256 token per production update. All were written under these versions
+# and this epoch: they stay valid while that identity is current, and end with it.
+_SOURCE_HASH_ERA = _hold_contract("1.0", 11, 4, 1)
+_SHA256_SQL = "length({0})=64 AND {0} NOT GLOB '*[^0-9a-f]*'"
+
+
+def _hold_contract_sql(released):
+    """Whether receipt ``u`` was written under the current hold identity, or (released) an older one."""
+    current, stored = _upgrade_contract(), "json_extract(u.content,'$.contract')"
+    if current != _SOURCE_HASH_ERA:
+        return f"{stored}{'<>' if released else '='}'{current}'"
+    era = "typeof({0})='text' AND ".format(stored) + _SHA256_SQL.format(stored)
+    return f"({stored}<>'{current}' AND NOT ({era}))" if released else f"({stored}='{current}' OR ({era}))"
 
 
 def _prior_extract(db, r):
@@ -141,7 +158,7 @@ def _protected_prior_current(db, r):
 
 def _hold_sql(*, human=False, released=False, version=None, include_protected=True):
     """Source-bound private receipts; a fresh human report bypasses automatic holds.
-    ``released`` matches the same receipt minted under an older code contract;
+    ``released`` matches the same receipt minted under an older hold identity;
     ``version`` changes only the target generation, not the running code's contract."""
     version = _generation(version)
     prior = ("c.artifact_id" if human else "(SELECT p.artifact_id FROM artifacts p "
@@ -163,7 +180,7 @@ def _hold_sql(*, human=False, released=False, version=None, include_protected=Tr
             AND json_type(u.content,'$.prior_artifact_id')='integer'
             AND json_extract(u.content,'$.prior_artifact_id')={prior}
             AND json_extract(u.content,'$.target_version')={version}
-            AND json_extract(u.content,'$.contract'){'<>' if released else '='}'{_upgrade_contract()}'
+            AND {_hold_contract_sql(released)}
             AND {inference.current_meta_pred('u.meta', target=_INFERENCE_VERSION)}
             AND COALESCE(json_extract(u.meta,'$.invalidated'),0)=0
             AND {reason} ELSE 0 END"""
