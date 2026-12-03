@@ -192,8 +192,8 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
     # Commit every new cohort at the earliest snapshot timestamp before the first HTTP fetch.
     known = dict(ledger.db.execute("SELECT project_id,project_type FROM patients WHERE is_archived=0"))
     new = [p for p in snap.listed_patients if p.project_id not in known]
-    for pid in ledger.register_listed_projects(new, snap.timestamp):
-        result["errors"].append(f"project {pid}: db_write_failed")
+    for pid, code in ledger.register_listed_projects(new, snap.timestamp):
+        result["errors"].append(f"project {pid}: {code}")
 
     for index, p in enumerate(snap.patients):
         if time.monotonic() > deadline:
