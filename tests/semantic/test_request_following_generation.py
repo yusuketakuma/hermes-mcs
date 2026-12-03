@@ -58,10 +58,28 @@ def test_default_and_explicit_false_share_the_current_plan_generation(source):
     db, _, _ = source
     meta = json.loads(db.artifacts(extraction.KIND_CHUNK_V2)[0]["meta"])
     assert meta["generation"] == "inference:1.0|fictional-model|84cb8504dca4d861|plan:2|size:3000"
+    assert meta["implementation_identity"] == extraction.chunk_implementation_identity(prompts._FACT_V2_PROMPT)
+    assert meta["implementation_identity"] != extraction.chunk_implementation_identity(
+        prompts._FACT_V2_PROMPT + "\n")
+    assert meta["meaning_generation"] == extraction.v2_meaning_generation()
     assert implicit["doc"] == explicit["doc"] and explicit["reused_chunks"] == [0]
     assert "generation" not in implicit and "generation" not in explicit
     assert extraction.SCHEMA_VERSION_V2 == "semantic-extraction/v2"
     assert facts.CONTRACT_VERSION == "semantic-facts/v2"
+
+
+def test_rows_before_generation_dual_write_still_reuse(source):
+    extract(source, lambda _: reply())
+    db, _, _ = source
+    row = db.artifacts(extraction.KIND_CHUNK_V2)[0]
+    meta = json.loads(row["meta"])
+    meta.pop("implementation_identity", None)
+    meta.pop("meaning_generation", None)
+    with db.db:
+        db.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                      (json.dumps(meta), row["artifact_id"]))
+    reused = extract(source, lambda _: pytest.fail("legacy row was not reused"))
+    assert reused["reused_chunks"] == [0]
 
 
 @pytest.mark.parametrize("first", [False, True])

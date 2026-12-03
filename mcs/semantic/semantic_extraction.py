@@ -60,6 +60,19 @@ def _row_generation(prompt_template: str, chunk_size: int = 3000):
     return lambda model: _chunk_generation(model, prompt_template, chunk_size=chunk_size)
 
 
+def v2_meaning_generation(*, request_following: bool = False) -> str:
+    """Hand-raised output contract of one v2 extraction prompt family."""
+    kind = 'request-following' if request_following else 'facts'
+    return f'semantic-extraction/v2/{kind}/1'
+
+
+def chunk_implementation_identity(prompt_template: str, *, chunk_size: int = 3000) -> str:
+    """Implementation detail of one chunk extraction, never a retry budget."""
+    return mcs_util.payload_hash({'prompt': sf.text_sha256(prompt_template),
+                                  'plan': clinical_chunking.PLAN_VERSION,
+                                  'size': chunk_size})[:16]
+
+
 def _chunk_prompt(template, spec, manifest, source, chunk_size):
     """Expose bounded source neighbours as reference only; evidence stays in the core piece."""
     prompt = template % spec["text"]
@@ -368,7 +381,9 @@ def progress_for_message(db, row, *, model, policy_fingerprint, chunk_size=3000)
 def _persist_chunk(ledger, project_id, message_id, model, source_fp,
                    body_hash, revision, spec, facts, dropped, chunk_count,
                    *, kind: str = KIND_CHUNK, schema: str = SCHEMA_VERSION,
-                   extra_content=None, generation: str | None = None, provider=None):
+                   extra_content=None, generation: str | None = None, provider=None,
+                   implementation_identity: str | None = None,
+                   meaning_generation: str | None = None):
     if ledger is None:
         return
     _require_idle_ledger(ledger)
@@ -399,6 +414,10 @@ def _persist_chunk(ledger, project_id, message_id, model, source_fp,
         "actual_model": semantic_transport.inference_model(),
         "inference_requests": semantic_transport.inference_requests(),
     }
+    if implementation_identity is not None:
+        meta['implementation_identity'] = implementation_identity
+    if meaning_generation is not None:
+        meta['meaning_generation'] = meaning_generation
     if provider in provider_registry.CLOUD_PROVIDERS:
         contract = semantic_transport.inference_contract()
         if contract is not None:
@@ -715,7 +734,9 @@ def extract_facts_v2(llm_fn, member: dict,
                        body_hash, revision, spec, chunk_facts,
                        chunk_dropped, len(specs), kind=KIND_CHUNK_V2,
                        schema=cache_schema, extra_content=extra,
-                       generation=generation, provider=observed[-1] if observed else None)
+                       generation=generation, provider=observed[-1] if observed else None,
+                       implementation_identity=chunk_implementation_identity(prompt_template, chunk_size=chunk_size),
+                       meaning_generation=v2_meaning_generation(request_following=request_following))
         if observed:
             providers[index] = observed[-1]
         facts.extend(chunk_facts)
