@@ -302,7 +302,6 @@ def test_loaded_source_digest_is_checked_under_lock(tmp_path, monkeypatch, damag
     monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_PATHS', extract_llm._LOADED_SOURCE_PATHS)
     monkeypatch.setattr(extract_llm_source_contract, '_LOADED_SOURCE_PATHS', extract_llm._LOADED_SOURCE_PATHS)
     monkeypatch.setattr(extract_llm, "_LOADED_SOURCE_DIGESTS", {"module": digest})
-    monkeypatch.setattr(extract_llm_context, '_LOADED_SOURCE_DIGESTS', extract_llm._LOADED_SOURCE_DIGESTS)
     monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', extract_llm._LOADED_SOURCE_DIGESTS)
     monkeypatch.setattr(extract_llm, "_writer_current", lambda **_: True)
     monkeypatch.setattr(extract_llm_carry, '_writer_current', extract_llm._writer_current)

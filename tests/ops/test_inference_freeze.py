@@ -211,6 +211,27 @@ def test_hold_source_edit_alone_does_not_report_held_extractions(freeze, manifes
     assert 'B' not in _classes_after(freeze, manifest)
 
 
+def test_class_g_is_the_context_contract_the_plan_and_the_versions(freeze, manifest):
+    assert set(manifest['classes']['G']) == {
+        'context_contract', 'plan_version', 'version:inference_version', 'version:extract_version',
+        'version:patient_context_version'}
+
+
+def test_binding_source_edit_alone_does_not_report_post_bindings(freeze, manifest, monkeypatch):
+    loaded = _runtime(freeze)['extract_llm']._LOADED_SOURCE_DIGESTS
+    for name in ('inference_version', 'patient_state_context', 'extract_llm_prompts', 'extract_schema'):
+        monkeypatch.setitem(loaded, name, 'x' * 64)
+    assert 'G' not in _classes_after(freeze, manifest)
+
+
+def test_context_contract_change_reports_post_bindings(freeze, manifest, monkeypatch):
+    import extract_llm_context
+    monkeypatch.setattr(extract_llm_context, 'PLAN_VERSION', extract_llm_context.PLAN_VERSION + 1)
+    report = [entry for entry in freeze.check(manifest) if entry['class'] == 'G']
+    assert report and report[0]['files'] == ['context_contract']
+    assert {'extract_llm_chunk', 'extract_llm', 'cloud_usage_result'} <= set(report[0]['kinds'])
+
+
 def test_class_e_covers_every_semantic_candidate_module(freeze, manifest):
     import semantic_candidate
     keys = set(manifest['classes']['E'])

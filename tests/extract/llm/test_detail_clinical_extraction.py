@@ -595,7 +595,7 @@ def test_verified_completed_results_survive_local_hint_checkpoint_revision(db, m
     meta = json.loads(final["meta"])
     context = extract_llm._thread_context(db.db, row)
     old_binding = hashlib.sha256(json.dumps([
-        CURRENT_VERSION, extract_llm._LOADED_SOURCE_DIGESTS["inference_version"],
+        CURRENT_VERSION, extract_llm_context._ERA_INFERENCE_SOURCE,
         row["posted_at"], context, final["model"], extract_llm._PROMPT_HEAD,
         extract_schema.SCHEMA, "clinical-plan/v3", extract_llm.PLAN_VERSION,
         row["_source_binding"], row["_frame"]["digest"]],

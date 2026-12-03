@@ -41,7 +41,6 @@ from extract_llm_source_contract import (
     PATIENT_CONTEXT_VERSION,
     _CHUNK_SIZE,
     _INFERENCE_VERSION,
-    _LOADED_SOURCE_DIGESTS,
     _owns_current_source,
 )
 
@@ -140,10 +139,20 @@ def _thread_context(db, r, *, budget=_CTX_TOTAL_MAX) -> str | None:
     return (karte + thread) or None
 
 
+# The digests of inference_version.py (the same from v1.3.0 to v1.3.4) and of the
+# extraction_context.py v1.3.3 and v1.3.4 shipped, which these bindings hashed until
+# 2026-12. They stay fixed values, so the paid answers, checkpoints, frames and results bound by those writers keep the same
+# binding, and an edit of either file changes none. A change that must invalidate them raises
+# a version instead (inference_version.CURRENT_VERSION, EXTRACT_VERSION,
+# PATIENT_CONTEXT_VERSION, PLAN_VERSION).
+_ERA_INFERENCE_SOURCE = "11642404f30a83d2162a9e1f8203b4f1442aa8b09558e8e54ebe308970fc1068"
+_ERA_CONTEXT_SOURCE = "36f3dc62d290bcc91ae767a56188403a6900ee4e15afb208fec253d495d9cf8a"
+
+
 def _chunk_context(r, context: str | None, *, checkpoint: bool = False,
                    prompt_head=None, schema=None) -> str:
-    """Bind completed results to their source and checkpoints to the local-hint contract."""
-    binding = [_INFERENCE_VERSION, _LOADED_SOURCE_DIGESTS["inference_version"], r["posted_at"], context,
+    """Bind results, checkpoints and paid answers to their input, model, source and versions."""
+    binding = [_INFERENCE_VERSION, _ERA_INFERENCE_SOURCE, r["posted_at"], context,
          _actual_model(r),
          _PROMPT_HEAD if prompt_head is None else prompt_head,
          extract_schema.SCHEMA if schema is None else schema,
@@ -201,13 +210,14 @@ def _extraction_dispatch_current(ledger, r, lease, deadline):
 
 
 def _context_contract(*, source_digest=None):
-    """Bind the frozen-context/schema contract independently of local-hint source revisions."""
+    """Bind the frozen-context/schema contract to the versions, prompt head and schema, never file bytes."""
     return hashlib.sha256(json.dumps([_INFERENCE_VERSION, EXTRACT_VERSION, PATIENT_CONTEXT_VERSION, PLAN_VERSION,
-        _PROMPT_HEAD, extract_schema.SCHEMA, source_digest or _LOADED_SOURCE_DIGESTS["patient_state_context"],
-        _LOADED_SOURCE_DIGESTS["inference_version"]],
+        _PROMPT_HEAD, extract_schema.SCHEMA, source_digest or _ERA_CONTEXT_SOURCE, _ERA_INFERENCE_SOURCE],
         ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+# Older extraction_context.py digests whose frames are still reused while the versions,
+# prompt head and schema equal the ones they were written under (an era like the one above).
 _PRIOR_CONTEXT_SOURCE = "3140265acfed995e8f65528714af0365f302a33a10870621e00fdd7d2a827fbb"
 
 
