@@ -152,6 +152,65 @@ def test_larger_cached_model_is_used_without_an_active_agent(tmp_path):
     assert "Qwen3.8-27B-UD-Q4_K_M.gguf" in plist.read_text()
 
 
+def _configured_world(tmp_path, local_llm):
+    home, hermes_home, stub_root, env = _world(tmp_path, configured=True)
+    config = home / ".mcs" / "config.json"
+    cfg = {"runtime_mode": "hermes", "mcs_login_id": "synthetic-login",
+           "notify_target": "synthetic-target"}
+    if local_llm is not None:
+        cfg["local_llm"] = local_llm
+    config.write_text(json.dumps(cfg))
+    config.chmod(0o600)
+    return home, hermes_home, env, config
+
+
+def test_saved_model_name_follows_the_model_the_server_runs(tmp_path):
+    """A switched model is saved once the server runs it, not while a reload waits."""
+    home, hermes_home, env, config = _configured_world(tmp_path, {"model": "Qwen3.5-9B"})
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
+    switched = {**env, "MCS_LOCAL_MODEL": "qwen3.8-27b"}
+    r = _run({**switched, "STUB_LLM_SERVING": "1"}, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert "Qwen3.8-27B-UD-Q4_K_M.gguf" in plist.read_text()
+    assert json.loads(config.read_text())["local_llm"] == {"model": "Qwen3.5-9B"}
+    r = _run(switched, hermes_home)
+    assert r.returncode == 0, r.stderr
+    saved = json.loads(config.read_text())
+    assert saved["local_llm"] == {"model": "Qwen3.8-27B"}
+    assert saved["mcs_login_id"] == "synthetic-login"
+
+
+@pytest.mark.parametrize("local_llm", [None, {"url": "http://127.0.0.1:8090/v1/chat/completions",
+                                              "model": "synthetic-own-model"}],
+                         ids=["unset", "own_server"])
+def test_unset_or_own_server_model_name_is_kept(tmp_path, local_llm):
+    home, hermes_home, env, config = _configured_world(tmp_path, local_llm)
+    r = _run({**env, "MCS_LOCAL_MODEL": "qwen3.8-27b"}, hermes_home)
+    assert r.returncode == 0, r.stderr
+    plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
+    assert "Qwen3.8-27B-UD-Q4_K_M.gguf" in plist.read_text()
+    assert json.loads(config.read_text()).get("local_llm") == local_llm
+
+
+@pytest.mark.parametrize("semantic", [{"fact_source": "shadow"},
+                                      {"fact_source": "legacy", "fact_source_gate": "synthetic-gate"}],
+                         ids=["shadow", "gate_kept"])
+def test_model_name_bound_to_semantic_evaluation_is_kept(tmp_path, semantic):
+    """The name feeds the semantic candidate fingerprint, so a switch never drops an approval."""
+    home, hermes_home, env, config = _configured_world(tmp_path, {"model": "Qwen3.5-9B"})
+    config.write_text(json.dumps({**json.loads(config.read_text()), "semantic": semantic}))
+    r = _run({**env, "MCS_LOCAL_MODEL": "qwen3.8-27b"}, hermes_home)
+    assert r.returncode == 0, r.stderr
+    plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
+    assert "Qwen3.8-27B-UD-Q4_K_M.gguf" in plist.read_text()
+    saved = json.loads(config.read_text())
+    assert saved["local_llm"] == {"model": "Qwen3.5-9B"}
+    assert saved["semantic"] == semantic
+    assert "評価をやり直して承認を受けてください" in r.stderr
+
+
 def test_llama_plist_change_reloads_only_when_not_serving(tmp_path):
     """F9/F13: a changed plist is applied when the agent is loaded but
     not serving; a serving one is kept with an exact reload hint."""

@@ -30,6 +30,8 @@ def setup(root: Path, repo: Path, *, packages_only=False):
     requirements_digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
     lock_digest = hashlib.sha256(lock.read_bytes()).hexdigest()
     marker = venv / '.mcs-ocr-requirements'
+    # Brackets this installer's own `uv venv`, so an interrupted creation is resumed.
+    creating = venv / '.mcs-ocr-creating'
     python = venv / 'bin' / 'python'
     env = os.environ.copy()
     for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE',
@@ -37,14 +39,19 @@ def setup(root: Path, repo: Path, *, packages_only=False):
         env.pop(name, None)
     env["HF_HOME"] = str(hf_home(Path(mcs_util.HOME) / "data"))
     if not python.exists():
-        if venv.exists():
-            raise ValueError('Incomplete OCR environment; preserve it and choose a new location before retrying')
+        # An empty directory holds nothing to preserve (e.g. killed between mkdir and touch).
+        if venv.exists() and not creating.is_file() and (not venv.is_dir() or any(venv.iterdir())):
+            raise ValueError(f'{venv} exists without a Python and was not created by this installer; '
+                             'move it aside (keep it until its contents are checked) and retry')
         uv = shutil.which('uv')
         if not uv:
             raise ValueError('uv is required to prepare the separate Python 3.13 OCR environment')
-        run([uv, 'venv', '--python', '3.13', str(venv)], env=env)
+        venv.mkdir(parents=True, exist_ok=True)
+        creating.touch()
+        run([uv, 'venv', '--python', '3.13', '--allow-existing', str(venv)], env=env)
     run([str(python), '-I', '-c',
          'import sys; assert sys.version_info[:2] == (3, 13), "OCR requires Python 3.13"'], env=env)
+    creating.unlink(missing_ok=True)
     dependencies = (f'requirements-sha256={requirements_digest}\n'
                     f'lock-sha256={lock_digest}\n'
                     f'engine-version={VERSION}\n').encode()

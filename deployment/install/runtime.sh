@@ -126,7 +126,10 @@ raise SystemExit(1 if _sdk_problem() else 0)
     if [ "$LOCKED_DEPENDENCIES" -eq 1 ]; then
         locked_dependencies "$VENV_PY" || die "固定依存の導入が未完了です。記録を削除せず確認してください"
         rm -f "$PIP_MARK"
-    elif [ -f "$PIP_MARK" ] || ! cmp -s "$REQUIREMENTS" "$VENV/.mcs-connector-requirements" || ! standalone_sdk_ok; then
+    # Both the pins and the hashed list they were installed from are recorded:
+    # a release that changes only the lock is installed from it again.
+    elif [ -f "$PIP_MARK" ] || ! cmp -s "$REQUIREMENTS" "$VENV/.mcs-connector-requirements" \
+            || ! cmp -s "$REQUIREMENTS_LOCK" "$VENV/.mcs-connector-requirements.lock" || ! standalone_sdk_ok; then
         : > "$PIP_MARK"
         if command -v uv >/dev/null 2>&1; then
             uv pip install --python "$VENV_PY" -r "$REQUIREMENTS_LOCK" --require-hashes
@@ -136,6 +139,8 @@ raise SystemExit(1 if _sdk_problem() else 0)
         standalone_sdk_ok || die "独立接続 SDK の固定版を確認できません。導入途中の記録を保持して停止しました"
         cp "$REQUIREMENTS" "$VENV/.mcs-connector-requirements.tmp"
         mv -f "$VENV/.mcs-connector-requirements.tmp" "$VENV/.mcs-connector-requirements"
+        cp "$REQUIREMENTS_LOCK" "$VENV/.mcs-connector-requirements.lock.tmp"
+        mv -f "$VENV/.mcs-connector-requirements.lock.tmp" "$VENV/.mcs-connector-requirements.lock"
         rm -f "$PIP_MARK"
     fi
     py_ok "$VENV_PY" 14 15 || die "導入後の独立接続用 Python を実行できません。上のエラーを確認してください"
@@ -742,6 +747,8 @@ wait_llm_serving() {
 # -------------------------------------------------- 4. local LLM server
 say "【4/6】この Mac で動かす AI（llama-server、ポート8080）"
 _install_progress llm running
+# The model the running ai.mcs.llamaserver is known to load; empty while none is.
+LLAMA_MODEL_LIVE=""
 if [ "$SKIP_LLM" -eq 1 ]; then
     skip "--no-llm のため省略します。別途 OpenAI 互換サーバーを 127.0.0.1:8080 で動かしてください"
     sum "4/6 ローカルAI:      省略（--no-llm）"
@@ -936,11 +943,13 @@ EOF_MODEL_SPECS
             _clear_reload_pending || :
             wait_llm_serving \
                 || die "AI サーバーは登録されましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+            LLAMA_MODEL_LIVE="$MODEL_NAME"
             ok "AI サーバーの常駐サービスを起動しました"
             sum "4/6 ローカルAI:      AI サーバーを起動"
         elif [ "$_changed" -eq 0 ]; then
             wait_llm_serving \
                 || die "AI サーバーは起動済みですが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+            LLAMA_MODEL_LIVE="$MODEL_NAME"
             skip "AI サーバーは起動済みで、起動設定にも変更はありません"
             sum "4/6 ローカルAI:      AI サーバーは起動済み"
         elif [ "$SERVING" -eq 1 ]; then
@@ -961,6 +970,7 @@ EOF_MODEL_SPECS
             _clear_reload_pending || :
             wait_llm_serving \
                 || die "AI サーバーは再起動しましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+            LLAMA_MODEL_LIVE="$MODEL_NAME"
             ok "更新した設定で AI サーバーを再起動しました"
             sum "4/6 ローカルAI:      設定変更に合わせて AI サーバーを再起動"
         fi
@@ -970,6 +980,59 @@ fi
 # ------------------------------------------- 5. launchd + hermes cron
 _verify_root_alias || die "設定フォルダーのリンクが変更されました。記録を保持してください"
 verify_split_runtime
+# A saved local_llm.model names the model that produced local results. Once the
+# installer's server runs another model, the saved name follows it; an unset
+# name or a server of the operator's own (local_llm.url) is left as it is.
+# The name is part of the semantic candidate fingerprint, so a semantic block
+# past legacy or carrying promotion evidence keeps it until the owner re-approves.
+if [ -n "$LLAMA_MODEL_LIVE" ]; then
+    _model_sync=0
+    "$MCS_PY" - "$REPO" "$LLAMA_MODEL_LIVE" <<'PYMODEL' || _model_sync=$?
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "mcs"))
+import _mcs_path
+import config_edit
+
+model = sys.argv[2]
+
+def stale(cfg):
+    local = cfg.get("local_llm")
+    return (isinstance(local, dict) and local.get("url") is None
+            and isinstance(local.get("model"), str) and local["model"] != model)
+
+def approval_bound(cfg):
+    sem = cfg.get("semantic")
+    if sem is None:
+        return False
+    return (not isinstance(sem, dict) or sem.get("fact_source", "legacy") != "legacy"
+            or any(key in sem for key in ("fact_source_gate", "fact_source_evidence",
+                                           "fact_source_approval")))
+
+try:
+    # The plain file decides the usual no-op; the verified view decides the edit.
+    plain = config_edit._parse(config_edit._snapshot()[0])
+    if not stale(plain):
+        raise SystemExit(0)
+    if approval_bound(plain):
+        raise SystemExit(3)
+    cfg = config_edit.read_strict()
+    if not stale(cfg):
+        raise SystemExit(0)
+    if approval_bound(cfg):
+        raise SystemExit(3)
+    _, errors = config_edit.apply({"local_llm.model": model}, expected=cfg, origin="install_runtime")
+except (OSError, ValueError, TypeError, RecursionError):
+    raise SystemExit(1) from None
+raise SystemExit(1 if errors else 2)
+PYMODEL
+    case "$_model_sync" in
+        0) ;;
+        2) ok "設定の AI モデル名（local_llm.model）を、起動中の $LLAMA_MODEL_LIVE に合わせました" ;;
+        3) warn "設定の AI モデル名（local_llm.model）は、起動中の $LLAMA_MODEL_LIVE と異なりますが変えていません。意味解析の候補の評価・承認（semantic.fact_source）がこのモデル名に結び付いており、変えると承認が外れて意味解析が止まります。モデル名を変えるときは、新しいモデルで評価をやり直して承認を受けてください" ;;
+        *) warn "設定の AI モデル名（local_llm.model）を、起動中の $LLAMA_MODEL_LIVE に合わせられませんでした。設定を確認し、mcs_setup.py init の「AIモデル名」に $LLAMA_MODEL_LIVE を指定してください" ;;
+    esac
+fi
 say "【5/6】定期収集などの常駐サービス（${RUNTIME_MODE}）"
 _install_progress services running
 # the agents stage 5/6 load log to / watch these — they must exist first

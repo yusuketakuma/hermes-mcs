@@ -122,6 +122,29 @@ def test_matching_sdk_marker_is_checked_and_only_drift_is_reinstalled(tmp_path, 
     assert not (marker.parent / '.mcs-pip-incomplete').exists()
 
 
+@pytest.mark.parametrize('recorded', ['changed', 'missing'])
+def test_changed_or_unrecorded_hashed_list_is_installed_again(tmp_path, recorded):
+    """Same pins and working SDKs, but the hashed list differs from the one installed
+    (or an older install never recorded it): the rerun installs from the lock again."""
+    home, _, stub, env = _world(tmp_path)
+    flags = ('--mode', 'standalone', '--no-brew', '--no-llm', '--no-recovery')
+    first = _run(env, None, *flags)
+    assert first.returncode == 0, first.stdout + first.stderr
+    lock = (ROOT / 'deployment/requirements-standalone.lock').read_bytes()
+    record = home / '.mcs/venv/.mcs-connector-requirements.lock'
+    assert record.read_bytes() == lock
+    if recorded == 'changed':
+        record.write_bytes(b'synthetic-sdk==1.0 --hash=sha256:' + b'0' * 64 + b'\n')
+    else:
+        record.unlink()
+    start = len(_calls(stub))
+    result = _run(env, None, *flags)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call.startswith('uv pip install') for call in _calls(stub)[start:])
+    assert record.read_bytes() == lock
+    assert not (record.parent / '.mcs-pip-incomplete').exists()
+
+
 @pytest.mark.parametrize('fault', ['missing:slack-bolt', 'mismatch:yarl'])
 def test_sdk_install_without_verified_pins_keeps_fresh_hold_and_incomplete_marker(tmp_path, fault):
     home, _, stub, env = _world(tmp_path)
