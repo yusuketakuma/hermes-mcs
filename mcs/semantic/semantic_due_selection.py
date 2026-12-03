@@ -721,6 +721,12 @@ _CLOUD_SELECTION_PAGE = 128
 _CLOUD_SELECTION_TTL_S = 900.0
 
 
+# The rank columns _push_ranks reads, with the patients row joined as p.
+_RANK_SELECT = ('SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
+                + patient_priority.latest_activity_sql('j.project_id') + ', '
+                + _REPROCESS_LAST_SQL + ' ')
+
+
 def _push_ranks(heap, rows):
     """Rank (job_id, project_id, archived, latest activity, reprocess-last) rows into the selection heap."""
     for job_id, project_id, archived, latest, reprocess_last in rows:
@@ -753,20 +759,41 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                 and time.monotonic() - progress['scanned'] >= _CLOUD_SELECTION_TTL_S)):
         progress = {'binding': binding, 'upper': 0, 'cursor': 0,
                     'rows': [], 'pending': [], 'collecting': True,
-                    'yield_early': False, 'scanned': None}
+                    'yield_early': False, 'scanned': None,
+                    'checked': time.time(), 'promoted': set()}
         if binding is not None:
             _cloud_selection_progress = progress
+    elif progress['rows'] or progress['pending']:
+        # A cached rank keeps the class it was read with. A job re-seeded in
+        # place as an arrival (same job id; every such write sets updated_at)
+        # gets its current rank now; its stale reprocess-last entry is
+        # dropped when reached. The reverse move waits for the rebuild.
+        since, progress['checked'] = progress['checked'], time.time()
+        changed = [row[0] for row in db.execute(
+            f"SELECT job_id FROM fetch_jobs WHERE kind IN ({','.join('?' for _ in kinds)}) "
+            f"AND state='pending' AND job_id<=? AND updated_at>=? AND {_REPROCESS_LAST_SQL}=0",
+            (*kinds, progress['upper'], since))]
+        if changed:
+            classes = {}
+            for rank in (*progress['rows'], *progress['pending']):
+                classes.setdefault(rank[-1], set()).add(rank[0])
+            promoted = [job_id for job_id in changed if classes.get(job_id) == {1}]
+            if promoted:
+                ranks = db.execute(
+                    _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
+                    f'WHERE j.job_id IN (SELECT value FROM json_each(?)) AND {_REPROCESS_LAST_SQL}=0',
+                    (json.dumps(promoted),)).fetchall()
+                _push_ranks(progress['rows'], ranks)
+                progress['promoted'].update(row[0] for row in ranks)
     elif (progress['scanned'] is not None and not progress['collecting']
           and not progress['rows'] and not progress['pending']):
         # A finished traversal that left nothing eligible is kept until its
         # TTL too, instead of walking every job again on each idle pass: one
         # query over the pending rows of these kinds returns those below the
         # cursor that are due now or left for the worker, as a rebuild would.
+        progress['checked'] = time.time()
         due = db.execute(
-            'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
-            + patient_priority.latest_activity_sql('j.project_id') + ', '
-            + _REPROCESS_LAST_SQL + ' '
-            'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
+            _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
             f"WHERE j.kind IN ({','.join('?' for _ in kinds)}) AND j.state='pending' "
             'AND j.job_id<=? AND (j.next_try<=? OR j.reason_code IS ?)',
             (*kinds, progress['cursor'], time.time(),
@@ -794,10 +821,7 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         if bound is None or bound >= progress['upper']:
             bound = progress['upper']
         rows = db.execute(
-            'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
-            + patient_priority.latest_activity_sql('j.project_id') + ', '
-            + _REPROCESS_LAST_SQL + ' '
-            'FROM fetch_jobs j NOT INDEXED LEFT JOIN patients p ON p.project_id=j.project_id '
+            _RANK_SELECT + 'FROM fetch_jobs j NOT INDEXED LEFT JOIN patients p ON p.project_id=j.project_id '
             f"WHERE j.job_id>? AND j.job_id<=? AND j.state='pending' AND j.kind IN ({marks})",
             (progress['cursor'], bound, *kinds)).fetchall()
         _push_ranks(progress['rows'], rows)
@@ -822,7 +846,10 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                                      or cached_pending[pending_pos] <= progress['rows'][0]))
                 rank = cached_pending[pending_pos] if from_pending else progress['rows'][0]
                 job_id = rank[-1]
-                if job_id in excluded:
+                stale = rank[0] == 1 and job_id in progress['promoted']
+                if stale or job_id in excluded:
+                    if stale:
+                        progress['promoted'].discard(job_id)
                     if from_pending:
                         pending_pos += 1
                     else:
