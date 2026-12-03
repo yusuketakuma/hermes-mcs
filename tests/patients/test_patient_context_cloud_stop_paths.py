@@ -30,7 +30,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from llm_retry import CLOUD_MAX_ATTEMPTS
 from test_cloud_entry_recovery import unrelated_reservation
 from test_context_cloud_update_identity import cloud, finish, real_cloud, runtime
-from test_patient_context_refresh import _raw_proof, _semantic_proof, seed, step
+from test_patient_context_refresh import seed, step
 from common_testkit import follow_cloud_mode
 
 # These tests follow one source through scan, audit and overview in that order.
