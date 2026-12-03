@@ -66,16 +66,24 @@ def test_arrhythmia_count_is_not_pulse_rate():
     assert clinical_values.grounded_vitals('不整脈あり、120/80mmHg', {'sbp': 120, 'dbp': 80}) == {'sbp': 120, 'dbp': 80}
 
 
-# A negated finding names no count, and a vital label that names the number across the
-# finding (脈拍 不整脈あり 88) is the reading's label (synthetic).
+# A finding written as absent names no count, so a pulse rate after it (72/分, 72回/分, 72bpm) is the
+# waiting label's reading; so is a number after a present finding (脈拍 不整脈あり 88) (synthetic).
 @pytest.mark.parametrize('body, vit', [
     ('脈拍：不整脈なし、72回/分', {'hr': 72}),
+    ('脈拍：不整脈なし、72/分', {'hr': 72}),
+    ('脈拍 不整脈なし 72/分', {'hr': 72}),
+    ('脈拍 不整脈なし 72 /分', {'hr': 72}),
+    ('脈拍 不整脈なし 72／分', {'hr': 72}),
+    ('脈拍 不整脈なし 72bpm', {'hr': 72}),
+    ('脈拍 不整脈なし 72回/分 PVC 3回', {'hr': 72}),
     ('P 不整脈(-) 72', {'hr': 72}),
     ('HR:不整脈なし 64', {'hr': 64}),
     ('脈拍は不整脈なく72', {'hr': 72}),
     ('脈拍 不整脈あり 88', {'hr': 88}),
     ('脈拍 不整脈は認めず 70', {'hr': 70}),
+    ('血圧 不整脈なし 120/80', {'sbp': 120, 'dbp': 80}),
     ('血圧130/80。現在不整脈なし、120/70', {'sbp': 120, 'dbp': 70}),
+    ('心拍数 Af 110', {'hr': 110}),
 ])
 def test_a_reading_beside_a_negated_or_crossed_arrhythmia_is_kept(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == vit
@@ -85,8 +93,9 @@ def test_a_reading_beside_a_negated_or_crossed_arrhythmia_is_kept(body, vit):
     ('不整脈は20回程度', {'hr': 20}),
     ('不整脈が60～70回', {'hr': 60}),
     ('不整脈:\n60回', {'hr': 60}),
-    # A label already followed by its own value does not name the later count.
+    # A label already followed by its own value does not name the later number.
     ('脈拍72、不整脈20回', {'hr': 20}),
+    ('脈拍72、不整脈なし 20', {'hr': 20}),
     # A count or a duration after the number stays the finding's, even after a label.
     ('脈拍：不整脈が20回', {'hr': 20}),
     ('脈拍 不整脈あり 20秒持続', {'hr': 20}),
@@ -95,15 +104,63 @@ def test_an_arrhythmia_count_stays_no_reading(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == {}
 
 
-# A denied absence still asserts the finding, and a count, a run or a per-minute rate after a
-# finding name is the finding's, also after a finding written as absent (synthetic).
+# The number stays a finding's unless only an absence or a presence word sits between the finding and
+# it: nothing between (PVC 40), a count, a rate or a duration after it (40個, 40/h, 40拍/分, 72回/分 after
+# a present finding), and a denied or questioned absence (なしではない, なしか) all keep it from the
+# pulse. Finding words are matched in any case and width (pvc, ＰＶＣ, ｼｮｰﾄﾗﾝ) (synthetic, from review).
 @pytest.mark.parametrize('body, value', [
     ('脈拍 不整脈ないとは言えず 20回', 20),
     ('不整脈なし、PVC 20回', 20),
     ('HR 不整脈あり PVC 12/分', 12),
     ('脈拍 不整脈 3連発', 3),
     ('脈拍 不整脈多発 50発/分', 50),
+    ('脈拍 不整脈多発 50 発/分', 50),
     ('脈拍 不整脈なし 期外収縮 8回', 8),
+    ('脈拍 不整脈なし PVC 40', 40),
+    ('脈拍 不整脈あり PVC 40', 40),
+    ('不整脈あり PVC 40', 40),
+    ('脈拍 PVC 40個', 40),
+    ('脈拍 不整脈あり PVC 40個', 40),
+    ('脈拍 不整脈あり 40個/分', 40),
+    ('HR PVC 40/時', 40),
+    ('HR 不整脈あり 40/h', 40),
+    ('HR PVC 40/min', 40),
+    ('HR 不整脈あり PVC 40拍/分', 40),
+    ('HR 不整脈あり PVC 40 beats', 40),
+    ('PVC 40', 40),
+    ('PAC 12', 12),
+    ('PVC 40回', 40),
+    ('pvc 40', 40),
+    ('pvc 40回', 40),
+    ('Pvc 40回', 40),
+    ('ＰＶＣ 40回', 40),
+    ('期外収縮 40回', 40),
+    ('心室性期外収縮 40回', 40),
+    ('脈拍 心室性期外収縮 40', 40),
+    ('脈拍 VPC頻発 40', 40),
+    ('脈拍 ショートラン 40', 40),
+    ('脈拍 ｼｮｰﾄﾗﾝ 40', 40),
+    ('脈拍 不整脈あり 3段脈 40', 40),
+    ('脈拍 二段脈 40', 40),
+    ('脈拍 結滞 40回', 40),
+    ('脈拍 欠滞 40/分', 40),
+    ('不整脈 40回', 40),
+    ('脈拍 不整脈 40 回', 40),
+    ('脈拍 不整脈 40　回', 40),
+    ('脈拍 不整脈 72回/分', 72),
+    ('脈拍 不整脈あり 72回/分', 72),
+    ('不整脈 散発 50', 50),
+    ('脈拍 期外収縮が1分間に10', 10),
+    ('脈拍 不整脈 1分間に 50', 50),
+    ('脈拍 不整脈ないとは言えない 40', 40),
+    ('脈拍 不整脈なしとは言えない 40', 40),
+    ('脈拍 不整脈なしではない 40', 40),
+    ('脈拍 不整脈なしかは不明 40', 40),
+    ('脈拍 不整脈なしか 40', 40),
+    ('脈拍 不整脈は認めないが PVC 40', 40),
+    ('脈拍72、不整脈なしではない 20', 20),
+    ('脈拍72、不整脈ないとは言えず 20', 20),
+    ('脈拍 不整脈ないとは言えず 20', 20),
 ])
 def test_a_finding_count_never_becomes_a_validated_pulse(body, value):
     out = extract_validation.validate({'vitals': {'hr': value}, 'summary': 's'}, body)
@@ -112,6 +169,7 @@ def test_a_finding_count_never_becomes_a_validated_pulse(body, value):
 
 @pytest.mark.parametrize('body, vit', [
     ('脈拍：不整脈なし、72回/分', {'hr': 72}),
+    ('脈拍：不整脈なし、72/分', {'hr': 72}),
     ('脈拍 不整脈は認めず 70', {'hr': 70}),
 ])
 def test_a_validated_pulse_beside_an_absent_finding_is_kept(body, vit):

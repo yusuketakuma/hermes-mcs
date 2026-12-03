@@ -61,9 +61,13 @@ def test_a_named_prescription_line_after_a_unitless_reading_keeps_it():
         assert lab["normalized"]["confirmation"] == "quote_supported", body
         assert lab["value"] == "3.2"
     # A dose direction or a dosage form without a drug name is still the reading's own dose.
-    for tail in ("分2", "ドライシロップは1mL", "1錠", "錠 分3",
-                 # Latin dose directions and units are no drug name.
-                 "po 分3", "bid 2錠", "tab 1錠", "mg 2錠", "mL 分2"):
+    for tail in ("分2", "ドライシロップは1mL", "1錠", "錠 分3", "追加 分3", "内服 分3", "カリウム製剤 分3",
+                 "ドライシロップ 分3", "シロップ 分3",
+                 # Only a listed Latin name (KCL) is a drug name; any other Latin word may be a dose
+                 # direction or a unit (synthetic, from review).
+                 "po 分3", "Po 分3", "bid 2錠", "tab 1錠", "tabs 2錠", "cap 1錠", "mg 2錠", "mL 分2", "tds 分3",
+                 "ivd 2錠", "sl 1錠", "eq 分2", "meq 分2", "g 分2", "gm 分2", "amp 1本", "de 分3", "ER 1錠",
+                 "kclx 分3"):
         body = f"採血 カリウム 3.2、{tail}"
         raw = {"name": "カリウム", "value": "3.2", "evidence": body}
         lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
