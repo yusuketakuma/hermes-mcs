@@ -19,6 +19,7 @@ import cloud_profile_contract
 import cloud_usage_record
 import cloud_usage_tally
 import cloud_provider_cli
+import failure_scope
 import mcs_util
 import provider_registry
 import semantic_jev as jev
@@ -467,6 +468,8 @@ def _safe_log(row, meta):
             and row["model"] == meta.get("model")
             and policy._confirmed_openai_rate_diagnostic(meta, row["model"])):
         result["openai_429_diagnostic"] = meta["openai_429_diagnostic"]
+    if row["kind"] == "cloud_usage_result" and failure_scope.record_error(meta) is None:
+        result.update({key: meta[key] for key in failure_scope.RECORD_KEYS if key in meta})
     http = meta.get("http_class")
     if http in ("transport", "timeout") or (isinstance(http, str) and len(http) == 8
                                               and http.startswith("http_") and http[5:].isdigit()):

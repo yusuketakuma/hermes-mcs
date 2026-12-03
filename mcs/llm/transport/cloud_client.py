@@ -8,6 +8,7 @@ import re
 import time
 
 import bounded_http
+import failure_scope
 from llm_retry import CLOUD_MAX_ATTEMPTS, http_error, retry_after
 from mcs_util import payload_hash, strict_json
 
@@ -71,6 +72,9 @@ def not_sent_reason(error):
 
 class CloudClient:
     """Own the guarded provider-neutral attempt lifecycle."""
+    # The provider name the failure rules are keyed on; None reads only the generic rules.
+    PROVIDER = None
+
     def __init__(self, api_key, *, attempt_timeout=120.0, max_attempts=CLOUD_MAX_ATTEMPTS, post_fn=None,
                  wait_fn=None):
         if (type(attempt_timeout) not in (int, float)
@@ -90,6 +94,19 @@ class CloudClient:
         # A provider HTTP failure is a definite cloud failure. The shared policy
         # permits bounded retries; every retry is separately reserved and accounted.
         return kind, retryable, {}
+
+    def failure_facts(self, status, raw, headers):
+        """The provider's facts of one non-200 answer; the generic client reads only status and headers."""
+        return failure_scope.base_failure(status, headers)
+
+    def failure_record(self, status, raw, headers):
+        """The result-row failure fields of one non-200 answer. Total: a body the provider
+        module cannot read still yields its status, never an exception."""
+        try:
+            facts = self.failure_facts(status, raw, headers or {})
+        except Exception:
+            facts = failure_scope.base_failure(status, headers or {})
+        return failure_scope.record(facts, failure_scope.classify(self.PROVIDER, facts))
 
     def wire(self, body, cache_prefix):
         """The body as posted. Accounting and resend identity keep using ``body``
@@ -163,6 +180,7 @@ class CloudClient:
                 if status != 200:
                     kind, retryable, provider_metadata = self.response_error(status, raw, headers)
                     meta.update(provider_metadata)
+                    meta.update(self.failure_record(status, raw, headers))
                     wait = retry_after(headers)
                     raise CloudError(kind, f"http_{status}", retryable, status)
                 if not isinstance(raw, bytes):

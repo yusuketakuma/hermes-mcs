@@ -7,6 +7,7 @@ import json
 import re
 
 import cloud_client
+import failure_scope
 from anthropic_client import AnthropicError, MODEL
 from cloud_usage_accounting import (
     KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _confirmed_anthropic_payment,
@@ -350,6 +351,7 @@ def record_result(ledger, reservation, metadata, *, answer=None):
             result["anthropic_400_diagnostic"] = metadata["anthropic_400_diagnostic"]
         if "contract_error_detail" in metadata:
             result["contract_error_detail"] = metadata["contract_error_detail"]
+        result.update({key: metadata[key] for key in failure_scope.RECORD_KEYS if key in metadata})
         if "answer_text_sha256_v1" in metadata:
             result["answer_text_sha256_v1"] = metadata["answer_text_sha256_v1"]
         if "answer_finish_reason_v1" in metadata:

@@ -11,6 +11,7 @@ from types import MappingProxyType
 
 import anthropic_client
 import cloud_client
+import failure_scope
 import openai_client
 import provider_registry
 from anthropic_client import AnthropicError, MODEL
@@ -703,7 +704,7 @@ def result_evidence_error(meta):
         if (finish_reason not in ("stop", "length") or http_class != "http_200"
                 or usage is None or error_kind is not None):
             return "finish_reason_invalid"
-    return None
+    return failure_scope.record_error(meta)
 
 
 def _settled(m, maximum, matching):

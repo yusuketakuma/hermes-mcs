@@ -544,8 +544,8 @@ def test_unknown_429_keeps_legacy_status_class_without_leaking_body(body):
     assert caught.value.kind == "rate_limited" and caught.value.retryable
     assert len(calls) == len(records) == 6 and delays == [0.25] * 5
     assert all("openai_error_code" not in meta for _, meta in records)
+    # An identifier-shaped unknown code is a fact kept for analysis; the message never is.
     assert "synthetic-secret-canary" not in repr(records) + repr(caught.value)
-    assert "future_synthetic_secret" not in repr(records) + repr(caught.value)
 
 
 @pytest.mark.parametrize("body,expected", [

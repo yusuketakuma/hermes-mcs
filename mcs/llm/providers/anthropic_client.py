@@ -5,7 +5,9 @@ import time  # noqa: F401  retained for existing integrations that patch the sha
 from decimal import Decimal
 from types import MappingProxyType
 
+import anthropic_errors
 import bounded_http
+from anthropic_errors import CREDIT_BALANCE_400_PREFIX, USAGE_LIMIT_400_PREFIX
 from cloud_client import CloudClient, CloudError, MAX_TOKENS, SYSTEM  # noqa: F401
 from llm_retry import retry_after
 from mcs_util import payload_hash, strict_json
@@ -29,10 +31,6 @@ PRICES_20261026 = MappingProxyType({"input": "0.1", "output": "0.5", "long_input
 PRICES = PRICES_20261026
 # 429 body error.details.error_code values that mean a spend limit, not a pause.
 SPEND_LIMIT_ERROR_CODES = frozenset({"enforced_spend_limit_reached"})
-# A 400 invalid_request_error whose message opens with this is the account's usage limit.
-USAGE_LIMIT_400_PREFIX = "You have reached your specified API usage limits"
-# The same 400 type the account's prepaid credit answers with once it runs out.
-CREDIT_BALANCE_400_PREFIX = "Your credit balance is too low to access the Anthropic API"
 # The finite diagnostic a confirmed account-stop 400 stamps on its result row.
 USAGE_LIMIT_400_DIAGNOSTIC = "usage_limit"
 CREDIT_BALANCE_400_DIAGNOSTIC = "credit_balance"
@@ -251,6 +249,7 @@ def usage_cost(definition, u, *, input_limit):
 
 class AnthropicClient(CloudClient):
     """Send Anthropic Messages through the shared guarded attempt loop."""
+    PROVIDER = "anthropic"
     MODEL = MODEL
     # Class defaults keep the original contract for subclasses that replace __init__.
     model = MODEL
@@ -271,6 +270,9 @@ class AnthropicClient(CloudClient):
             ENDPOINT, method, body, timeout, api_key=self.api_key,
             deadline=deadline, allowed_endpoints=(ENDPOINT,), auth="anthropic",
             max_bytes=max_bytes)
+
+    def failure_facts(self, status, raw, headers):
+        return anthropic_errors.failure(status, raw, headers)
 
     def response_error(self, status, raw, headers=None):
         kind, retryable, meta = super().response_error(status, raw, headers)

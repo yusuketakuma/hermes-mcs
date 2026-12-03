@@ -5,7 +5,9 @@ from decimal import Decimal
 from types import MappingProxyType
 
 import bounded_http
+import openai_errors
 from cloud_client import CloudClient, CloudError, MAX_TOKENS, SYSTEM  # noqa: F401
+from failure_scope import OPENAI_QUOTA_CODES
 from mcs_util import payload_hash, strict_json
 
 AnthropicError = CloudError
@@ -99,9 +101,7 @@ def request_contract_error(body, selection):
             or body.get("prompt_cache_options") != {"ttl": "30m"}):
         return "openai_price_contract_invalid"
     return None
-QUOTA_ERROR_CODES = frozenset({"insufficient_quota", "credit_balance_exhausted",
-                               "organization_spend_limit_exceeded", "project_spend_limit_exceeded",
-                               "organization_usage_limit_exceeded"})
+QUOTA_ERROR_CODES = OPENAI_QUOTA_CODES
 RATE_LIMIT_DIAGNOSTICS = frozenset({"rate_limit_exceeded", "slow_down", "rate_limit_error",
     "missing_code", "unknown_code", "unknown_type", "conflicting_fields", "invalid_field_type",
     "body_not_bytes", "body_too_large", "body_invalid_utf8", "body_invalid_json",
@@ -232,6 +232,7 @@ def usage_cost(definition, u, *, input_limit):
 
 class OpenAIClient(CloudClient):
     """Reuse bounded retries, reservations and uncertain-send handling for Responses."""
+    PROVIDER = "openai"
     MODEL = MODEL
     # Class defaults keep the original contract for subclasses that replace __init__.
     model = MODEL
@@ -251,6 +252,9 @@ class OpenAIClient(CloudClient):
             ENDPOINT, method, body, timeout, api_key=self.api_key,
             deadline=deadline, allowed_endpoints=(ENDPOINT,), auth="bearer",
             max_bytes=max_bytes)
+
+    def failure_facts(self, status, raw, headers):
+        return openai_errors.failure(status, raw, headers)
 
     def response_error(self, status, raw, headers=None):
         if status != 429:
