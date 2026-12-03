@@ -8,7 +8,7 @@
     "別の提供元へ送る処理は、その提供元自身の設定・キー・契約で送ります。施設の確認と共有の上限は迂回しません。",
     "別の提供元で答えた患者コンテキストは、設定上の先頭の提供元の記録として保存し、実際に答えた提供元を sent_provider に残します。署名は変わらないため、更新しても患者コンテキストは古くなりません。",
     "成功した回答は、自動の切替でも設定の変更でも、別の提供元では再取得しません。同じ提供元でモデルや effort を変えた再処理は従来どおりです。",
-    "cloud-llm status は、停止中の提供元の理由（block_reason）と、代わりに処理している提供元（serving_provider）を表示します。"
+    "cloud-llm status は、設定上の提供元の停止理由（send_decision）と、代わりに処理している提供元（serving_provider）を表示します。mcs_setup.py doctor --probe data も block_reason と serving_provider を表示します。"
   ],
   "refs": [
     "mcs/semantic/semantic_circuit.py",

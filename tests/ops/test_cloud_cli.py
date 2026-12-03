@@ -1219,3 +1219,19 @@ def test_outstanding_omits_actions_for_unknown_counts(world, monkeypatch, capsys
     assert cli.command(args) == 1
     result = json.loads(capsys.readouterr().out)
     assert "next_actions" not in result
+
+
+def test_status_names_the_provider_serving_for_a_stopped_one(world, monkeypatch):
+    import semantic_circuit
+    root, path, config = world
+    monkeypatch.delenv("MCS_OPENAI_API_KEY", raising=False)
+    env = root / ".env"
+    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_OPENAI_API_KEY=synthetic-b\n")
+    env.chmod(0o600)
+    assert cli.observe(config, root=str(root))["serving_provider"] is None
+    with closing(Ledger(str(path))) as db:
+        db.db.execute("BEGIN IMMEDIATE")
+        with db.db:
+            semantic_circuit._write_provider_stop_tx(db, "anthropic", "payment_required")
+    report = cli.observe(config, root=str(root))
+    assert report["send_decision"] == "payment_required" and report["serving_provider"] == "openai"
