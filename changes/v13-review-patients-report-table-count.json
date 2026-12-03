@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "解析ページの頁送りで「読み取れなかった表」と未作成ページを二重に数えない",
+  "summary": "添付の解析ページを頁送りするとき、最後に表示したページより後ろにある本文のないページ（表だけのページ等）の「読み取れなかった表」と未作成の件数が、その頁と次の頁の両方に数えられていました。次の頁で読み直す位置の件数は、次の頁だけで数えます。",
+  "upgrade": "追加操作は不要です。反映には Hermes gateway（standalone では MCS のジョブ）の再起動が必要です。",
+  "details": ["mcs/patients/attachment_report_reader.py が位置ごとの件数を持ち、次の頁が読み直す位置の分を合計から外す。対象は tables_unrecovered・pending・excluded・original_pruned。"],
+  "refs": ["mcs/patients/attachment_report_reader.py"]
+}
