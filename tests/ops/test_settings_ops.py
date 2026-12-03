@@ -142,6 +142,10 @@ def test_approval_hash_tracks_external_provider_selection(monkeypatch):
     {"notify": {"slack": {"app_token": "synthetic-secret"}}},
     {"cloud_llm": {"api_key": "synthetic-secret"}},
     {"notify": {"lineworks": {"accounts": [{"client_secret": "synthetic-secret"}]}}},
+    # A dotted key must not pose as the data-keyed user_names path.
+    {"notify": {"lineworks.user_names": {"client_secret": "synthetic-secret"}}},
+    # A list in place of user_names does not inherit its data-keyed treatment.
+    {"notify.lineworks": {"user_names": [{"bot_token": "synthetic-secret"}]}},
 ])
 def test_secret_keys_nested_in_values_are_rejected(conf, tmp_path, changes):
     db = Ledger(str(tmp_path / "ledger.db"))

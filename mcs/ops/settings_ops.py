@@ -23,31 +23,44 @@ def _forbidden_key(key) -> bool:
     return lowered in _BLOCKED_EXACT or any(part in lowered for part in _BLOCKED_PARTS)
 
 
-def _forbidden_path(path: str, value, name: str | None) -> str | None:
-    """The first setting key at or under ``path`` that names a secret or runtime item.
+# Data-keyed objects as structural paths, so a key that itself contains "." cannot pose as one.
+_DATA_KEYED_PATHS = frozenset(tuple(path.split(".")) for path in DATA_KEYED_OBJECTS)
 
-    ``name`` is the key to judge (None for a list item). Keys of the schema's data-keyed objects
-    (IDs such as LINE WORKS user ids) are data, not setting names, so only their values are searched.
+
+def _forbidden_under(path: tuple, value, keys_are_data: bool = False) -> tuple | None:
+    """The path of the first secret or runtime setting key inside ``value``.
+
+    Only the direct keys of a schema data-keyed object (IDs such as LINE WORKS user ids) are data,
+    not setting names; anything nested below them, and every list item, is judged as usual.
     """
-    if name is not None and _forbidden_key(name):
-        return path
     if isinstance(value, dict):
-        data_keyed = path in DATA_KEYED_OBJECTS
-        items = ((f"{path}.{key}", item, None if data_keyed else str(key)) for key, item in value.items())
+        for key, item in value.items():
+            child = (*path, str(key))
+            if not keys_are_data and _forbidden_key(key):
+                return child
+            found = _forbidden_under(child, item, child in _DATA_KEYED_PATHS)
+            if found:
+                return found
     elif isinstance(value, list):
-        items = ((path, item, None) for item in value)
-    else:
-        return None
-    return next((found for found in (_forbidden_path(*item) for item in items) if found), None)
+        for item in value:
+            found = _forbidden_under(path, item)
+            if found:
+                return found
+    return None
+
+
+def _forbidden_entry(key, value) -> str | None:
+    """The dotted path of the first forbidden key in one ``changes`` entry (its key may be dotted)."""
+    if _forbidden_key(key):
+        return str(key)
+    path = tuple(str(key).split("."))
+    found = _forbidden_under(path, value, path in _DATA_KEYED_PATHS)
+    return ".".join(found) if found else None
 
 
 def forbidden_setting(changes: dict) -> str | None:
     """The dotted path of the first secret or runtime setting key in ``changes``, if any."""
-    for key, value in changes.items():
-        found = _forbidden_path(str(key), value, str(key))
-        if found:
-            return found
-    return None
+    return next((found for found in (_forbidden_entry(k, v) for k, v in changes.items()) if found), None)
 
 
 def _jsonable(value) -> bool:
@@ -75,7 +88,7 @@ def validate_changes(changes) -> str | None:
     for key, value in changes.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             return "bad_settings_key"
-        if _forbidden_path(key, value, key):
+        if _forbidden_entry(key, value):
             return "settings_key_forbidden"
         if not _jsonable(value):
             return "bad_settings_value"

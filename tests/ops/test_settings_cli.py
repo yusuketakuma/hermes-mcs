@@ -387,11 +387,20 @@ def test_scope_change_keeps_lineworks_user_ids_that_look_like_secret_names(conf)
     assert saved["lineworks"]["user_names"] == {"secretary@example.jp": "合成 秘書"}
 
 
-def test_forbidden_setting_message_names_the_item_without_its_value(conf, capsys):
-    args = _args(set=['notify.lineworks={"user_names":{"u1":{"client_secret":"SYNTHETIC-PRIVATE-MARKER"}}}'])
-    assert settings_cli.apply_settings(args) != 0
+@pytest.mark.parametrize("setting, item", [
+    ('notify.lineworks={"user_names":{"u1":{"client_secret":"SYNTHETIC-PRIVATE-MARKER"}}}',
+     "notify.lineworks.user_names.u1.client_secret"),
+    ('notify={"lineworks.user_names":{"client_secret":"SYNTHETIC-PRIVATE-MARKER"}}',
+     "notify.lineworks.user_names.client_secret"),
+    ('notify.lineworks={"user_names":[{"bot_token":"SYNTHETIC-PRIVATE-MARKER"}]}',
+     "notify.lineworks.user_names.bot_token"),
+])
+def test_forbidden_setting_message_names_the_item_without_its_value(conf, capsys, setting, item):
+    before = conf.read_text()
+    assert settings_cli.apply_settings(_args(set=[setting])) != 0
     out = capsys.readouterr()
-    assert "notify.lineworks.user_names.u1.client_secret" in out.out + out.err
+    assert item in out.out + out.err
+    assert conf.read_text() == before
     assert "SYNTHETIC-PRIVATE-MARKER" not in out.out + out.err
 
 
