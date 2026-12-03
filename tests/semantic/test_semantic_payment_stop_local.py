@@ -177,3 +177,108 @@ def test_possibly_billed_request_stays_held_during_an_account_stop(cloud, monkey
     with pytest.raises(runtime.LLMNotSent):
         _local_lane(led, cfg, job)
     assert len(calls) == sent and not rows(led, 'cloud_usage_disposition')
+
+
+CHUNK_ONE, CHUNK_TWO = 'synthetic member chunk one', 'synthetic member chunk two'
+CLOUD_ANSWER = '{"facts": [], "synthetic": "cloud"}'
+
+
+def _answer_200(text):
+    return 200, {}, json.dumps({
+        'model': anthropic_client.MODEL, 'stop_reason': 'end_turn',
+        'content': [{'type': 'text', 'text': text}],
+        'usage': {'input_tokens': 10, 'output_tokens': 10}}).encode()
+
+
+def _chunks(led, cfg, job, local_fallback, prompts):
+    outcomes = []
+    with transport.inference_targets('synthetic-gen'):
+        with legacy_cloud_routes():
+            with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                                             local_fallback=local_fallback) as chat:
+                transport.set_inference_target(2)
+                for prompt in prompts:
+                    try:
+                        outcomes.append(('returned', chat(prompt)))
+                    except runtime.LLMNotSent as error:
+                        outcomes.append(('not_sent', str(error)))
+    return outcomes
+
+
+def _paid_first_chunk_then_credit_stop(led, cfg, job, monkeypatch):
+    """Chunk one was answered (200) and kept; chunk two met the exhausted credit, which
+    latched the account stop. Returns the provider calls and the switch that ends the stop."""
+    _member_targets(led, job)
+    calls, credit = [], [True]
+
+    def request(self, method, body, timeout, **kw):
+        calls.append(body)
+        return CREDIT_400 if credit[0] and CHUNK_TWO in json.dumps(body) else _answer_200(CLOUD_ANSWER)
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', request)
+    first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
+    assert first[0] == ('returned', CLOUD_ANSWER) and len(calls) == 2, first
+    assert _circuit(led)['failure_class'] == 'payment_required'
+    return calls, credit
+
+
+def _recording_fallback():
+    local = []
+
+    def fallback(prompt, timeout=None):
+        local.append(prompt)
+        return LOCAL_ANSWER
+    return fallback, local
+
+
+def test_a_member_with_a_paid_first_chunk_stays_held_during_the_stop(cloud, monkeypatch):
+    """The paid first chunk keeps the member on the cloud, so local work cannot take chunk two
+    over: it stays held and is never ended as replaced by local work."""
+    led, cfg, job, _ = cloud
+    calls, _ = _paid_first_chunk_then_credit_stop(led, cfg, job, monkeypatch)
+    fallback, local = _recording_fallback()
+    held = _chunks(led, cfg, job, fallback, [CHUNK_TWO])
+    assert held[0][0] == 'not_sent' and local == [] and len(calls) == 2, held
+    assert not rows(led, 'cloud_usage_disposition')
+
+
+def test_a_held_chunk_is_sent_once_a_person_resumes_the_cloud(cloud, monkeypatch):
+    import cloud_policy
+    led, cfg, job, _ = cloud
+    calls, credit = _paid_first_chunk_then_credit_stop(led, cfg, job, monkeypatch)
+    fallback, local = _recording_fallback()
+    _chunks(led, cfg, job, fallback, [CHUNK_TWO])   # a local-lane pass during the stop
+    credit[0] = False
+    cloud_policy.resume(led)
+    resumed = _chunks(led, cfg, job, fallback, [CHUNK_TWO])
+    assert resumed == [('returned', CLOUD_ANSWER)] and local == [] and len(calls) == 3, resumed
+
+
+def test_a_request_replaced_during_an_auth_stop_is_not_bought_again_after_resume(cloud, monkeypatch):
+    """A key fixed and the cloud resumed: the request local work already replaced during the
+    stop is never sent again, and its member keeps the local path."""
+    import cloud_policy
+    led, cfg, job, _ = cloud
+    _member_targets(led, job)
+    calls = []
+
+    def request(self, method, body, timeout, **kw):
+        calls.append(body)
+        return PLAIN_400
+
+    monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', request)
+    with legacy_cloud_routes():
+        try:
+            _chat(led, cfg, job, None)
+        except Exception:   # the outcome is reported by the rows below
+            pass
+    semantic_circuit.record_circuit_result(led, AnthropicError('auth_error'), kind='cloud_circuit')
+    assert _circuit(led)['failure_class'] == 'auth_error' and len(calls) == 1
+    answer, local = _local_lane(led, cfg, job)
+    assert answer == LOCAL_ANSWER and local == [PROMPT]
+    assert len(rows(led, 'cloud_usage_disposition')) == 1
+    cloud_policy.resume(led)
+    answer, local = _local_lane(led, cfg, job)
+    assert answer == LOCAL_ANSWER and local == [PROMPT]
+    assert len(calls) == 1 and len(rows(led, 'cloud_usage_reserve')) == 1
+    assert len(rows(led, 'cloud_usage_disposition')) == 1

@@ -549,12 +549,13 @@ class CloudInferenceUnit:
     def effect_started(self):
         return self._effect_started or any(child.effect_started for child in self._children)
 
-    def supersede_local(self):
+    def supersede_local(self, local_admits=None):
         """Record the request this unit's last call was refused for as replaced by local work.
 
         For semantic and reextract units after a ``history`` refusal, or a pre-send refusal
         for an account stop (:data:`cloud_send_admission.ACCOUNT_STOPS`; while one holds the
-        circuit the guard also ends a request the send path would send again): the strict
+        circuit the guard also ends a request the send path would send again, but only when
+        ``local_admits`` confirms in the same transaction that local work takes it over): the strict
         :func:`cloud_request_guard.supersede_local_tx` guard judges the same wire body the refused
         call built and writes a ``superseded_local`` row (with its reason) for each paid
         request of that prompt the send path will never send again, in its own transaction
@@ -584,7 +585,7 @@ class CloudInferenceUnit:
                 self.ledger.db.execute("BEGIN IMMEDIATE")
                 cloud_request_guard.supersede_local_tx(self.ledger, route=self.route,
                     project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
-                    request_factory=request, ended=ended)
+                    request_factory=request, ended=ended, local_admits=local_admits)
             return ended
         return self.dispatch(write, result=True)
 
@@ -740,18 +741,19 @@ def _account_stop_refusal(refusal):
             and refusal[1] in cloud_send_admission.ACCOUNT_STOPS)
 
 
-def supersede_refused(unit):
+def supersede_refused(unit, local_admits=None):
     """Whether the request ``unit``'s last call was refused for is now ended by local replacement.
 
     Only a ``history`` refusal (the unit's own paid history stopped the send) or an account
-    stop is judged; the write is :meth:`CloudInferenceUnit.supersede_local`. Any refusal or read failure is False:
-    the unit keeps its hold. A lost run lock propagates."""
+    stop is judged; the write is :meth:`CloudInferenceUnit.supersede_local`, which applies the
+    account stop only where ``local_admits`` confirms local work takes the member over. Any
+    refusal or read failure is False: the unit keeps its hold. A lost run lock propagates."""
     refusal = getattr(unit, "refusal", None)
     if not (type(refusal) is tuple and len(refusal) == 2
             and (refusal[0] == "history" or _account_stop_refusal(refusal))):
         return False
     try:
-        ended = unit.supersede_local()
+        ended = unit.supersede_local(local_admits=local_admits)
     except (cloud_client.CloudError, CloudFallback, ValueError, TypeError, KeyError,
             RuntimeError, sqlite3.Error, OSError, RecursionError, ArithmeticError):
         return False

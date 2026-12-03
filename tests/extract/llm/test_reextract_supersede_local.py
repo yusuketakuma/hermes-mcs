@@ -65,7 +65,7 @@ def _history_refused(superseded, ended):
         def __call__(self, *args, **kwargs):
             raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved")
 
-        def supersede_local(self):
+        def supersede_local(self, local_admits=None):
             superseded.append(True)
             if not ended:
                 raise cloud_client.CloudError("budget_exceeded", "cloud_unit_unresolved")

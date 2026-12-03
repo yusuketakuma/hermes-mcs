@@ -446,14 +446,22 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
         return result
 
+    def local_open(mid, *, sent=None):
+        # local()'s gate apart from whether this lane runs the local model: nothing this
+        # pass may have sent (``sent`` overrides the set), no request still owning the
+        # member, its non-ownership proven on a closed route, no persisted cloud prefix.
+        # Read-only on ledger.db, so it can also judge inside the replacement transaction.
+        sent = mid in possibly_sent_targets if sent is None else sent
+        return not (sent or target_owned(mid)
+                    or (not send_capable() and not member_unbound(mid))
+                    or fallback_current is not None and not fallback_current(mid))
+
     def local(prompt, timeout, *, ended=False):
         nonlocal switched
         mid = target_id()
         if not scoped_current():
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
-        if (local_fallback is None or mid in possibly_sent_targets or target_owned(mid)
-                or (not send_capable() and not member_unbound(mid))
-                or fallback_current is not None and not fallback_current(mid)):
+        if local_fallback is None or not local_open(mid):
             raise local_refused(mid, ended=ended)
         switched.add(switch_key(mid))
         _job_model.set(None)
@@ -510,7 +518,10 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # the call could not prove the request fresh.
             if provider.possibly_sent:
                 possibly_sent_targets.add(provider.message_id)
-            ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(provider)
+            # An account stop ends a request only for a member a local lane can take over;
+            # judged as it stands once the request ended (this call adds no hold of its own).
+            ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
+                provider, local_admits=lambda: local_open(provider.message_id, sent=held_before))
             if ended:
                 # The member's own paid history ended this request for good (missing past
                 # the stale threshold, or a failure never sent again): its rows now carry
@@ -571,10 +582,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
                 owned = target_owned(provider.message_id)
-                if (owned and local_fallback is not None
-                        and cloud_inference.supersede_refused(provider)):
+                if (owned and local_fallback is not None and cloud_inference.supersede_refused(
+                        provider, local_admits=lambda: local_open(provider.message_id))):
                     # An account stop holds the cloud until a person resumes it: the member's
                     # own requests now carry superseded_local receipts and local work answers.
+                    # A member local work cannot take over (a kept cloud chunk, another live
+                    # request) records nothing and stays held for the cloud.
                     return local(prompt, timeout, ended=True)
                 not_sent = runtime.LLMNotSent('cloud_unit_unresolved' if owned else 'cloud_not_sent')
                 # This process may not send this phase at all, so no retry of
