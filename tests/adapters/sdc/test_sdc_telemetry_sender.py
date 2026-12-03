@@ -302,3 +302,16 @@ def test_invalid_outbox_is_discarded_so_later_reports_still_send(world):
     advance(store, clock, INTERVAL)
     assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
     assert len(peer.calls) == 2
+
+
+def test_unwritable_outbox_still_records_unavailable_and_backs_off(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    os.chmod(store.root / 'telemetry-outbox.json', 0o644)
+    advance(store, clock, 1800)
+
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    status = store.read('telemetry-status.json')
+    assert status['last_result'] == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert status['next_due'] == clock[0] + INTERVAL

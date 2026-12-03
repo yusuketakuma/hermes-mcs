@@ -57,8 +57,13 @@ def main(argv=None):
                 if existing is not None:
                     validate_policy(existing)
                     existing['enabled'] = False
-                    telemetry_outbox.clear(store)
                     store.write('telemetry-policy.json', existing)
+                    try:
+                        telemetry_outbox.clear(store)
+                    except (OSError, ValueError):
+                        # Revocation already holds; the next enable purges again before re-consent.
+                        print('SDC_TELEMETRY_OUTBOX_CLEAR_PENDING: 未送信の報告を消去できませんでした。再同意の前に再度消去します。',
+                              file=sys.stderr)
                 print('テレメトリの新規採取と送信を停止しました。通常の状態監視は継続します。')
                 return 0
             state = store.read('state.json', {})

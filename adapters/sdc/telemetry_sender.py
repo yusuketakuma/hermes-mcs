@@ -1,5 +1,6 @@
 """Send bounded telemetry reports after separate consent, retaining them until accepted."""
 import json
+from contextlib import suppress
 import os
 import time
 import uuid
@@ -55,9 +56,13 @@ class TelemetrySender:
         self.data_dir = data_dir
 
     def _write_status(self, status):
-        outbox = telemetry_outbox.read(self.store)
-        status['outbox_entries'] = len(outbox['entries'])
-        status['outbox_dropped'] = outbox['dropped']
+        try:
+            outbox = telemetry_outbox.read(self.store)
+        except (OSError, ValueError):
+            outbox = None   # an unreadable outbox keeps the last counts; the status still records the result
+        if outbox is not None:
+            status['outbox_entries'] = len(outbox['entries'])
+            status['outbox_dropped'] = outbox['dropped']
         self.store.write('telemetry-status.json', status)
 
     def _save(self, status, code, *, stopped=False):
@@ -160,7 +165,8 @@ class TelemetrySender:
         try:
             outbox = telemetry_outbox.prune(self.store, now_ms=int(now * 1000), allowed_sections=allowed)
         except ValueError:
-            telemetry_outbox.clear(self.store)
+            with suppress(OSError, ValueError):
+                telemetry_outbox.clear(self.store)
             status['next_due'] = now + INTERVAL
             return self._save(status, 'SDC_TELEMETRY_UNAVAILABLE')
         result = None

@@ -104,3 +104,25 @@ def test_declined_reconsent_keeps_current_consent_outbox(world, monkeypatch):
 
     assert sdc_telemetry_cli.main(['enable']) == 0
     assert outbox_ids() == [queued]
+
+
+def _break_outbox_attributes(root):
+    import os
+    os.chmod(root / 'telemetry-outbox.json', 0o644)
+
+
+def test_disable_revokes_consent_even_when_outbox_cannot_be_cleared(world, tmp_path, capsys):
+    peer, tick, outbox_ids = world
+    queue_unsent_report(peer, tick, outbox_ids)
+    root = tmp_path / 'private'
+    _break_outbox_attributes(root)
+
+    assert sdc_telemetry_cli.main(['disable']) == 0
+    with Store(root) as store:
+        assert store.read('telemetry-policy.json')['enabled'] is False
+    assert 'SDC_TELEMETRY_OUTBOX_CLEAR_PENDING' in capsys.readouterr().err
+
+    # Re-consent retries the purge and refuses while unsent reports may remain.
+    assert sdc_telemetry_cli.main(['enable']) == 1
+    with Store(root) as store:
+        assert store.read('telemetry-policy.json')['enabled'] is False
