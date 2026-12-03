@@ -410,3 +410,23 @@ def test_list_guides_an_omitted_cloud_mode_and_reports_runtime_stop(conf, capsys
     report = json.loads(capsys.readouterr().out)
     assert report["cloud_runtime"] == {"stop": "unknown"}
     assert report["cloud"]["mode"]["source"] == "default"
+
+
+def test_list_names_why_an_omitted_mode_with_a_key_is_off(conf, capsys):
+    import external_transfer
+    env = conf.parent / ".env"
+    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-key\n")
+    env.chmod(0o600)
+    cfg = json.loads(conf.read_text())
+    conf.write_text(json.dumps({**cfg, "cloud_llm": {"daily_cost_limit_usd": None,
+                                                     "monthly_cost_limit_usd": None}}))
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "cost_limit_required" in out and "費用上限" in out
+    assert "キーを登録すると" not in out and "設定に誤りがあるため" not in out
+    conf.write_text(json.dumps(cfg))
+    external_transfer.require(str(conf.parent))
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "anthropic は施設の確認が記録されるまで送信しません" in out
+    assert "キーを登録すると" not in out

@@ -1,10 +1,13 @@
 {
   "category": "changed",
   "title": "クラウドAIのmodeを設定に明示し、実際の値と出所を表示する",
-  "summary": "mcs settings list が、mode未記載のときに実際とは違う「auto」を表示していた問題を直しました。Anthropic・OpenAI・Jev・ローカルAIの実際の値と、設定か既定かを表示します。キーがありmode未記載でonとして動いている環境では、新規導入と更新の際にonを設定へ明示します。",
-  "upgrade": "更新時に、キーがありmode未記載の config.json へ cloud_llm.mode: on を書き足します（対象患者が未記載なら全患者を表す project_ids: null も）。元の設定は config.json.pre-cloud-mode-（日時） に残します。キーがない環境・費用上限がない設定・設定の誤り・.envを読めない環境・Slack準備中は書き足しません。",
+  "summary": "mcs settings list が、mode未記載のときに実際とは違う「auto」を表示していた問題を直しました。Anthropic・OpenAI・Jev・ローカルAIの実際の値と、設定か既定かを表示します。キーがありmode未記載で実際にonとして送信している環境では、更新の際にonを設定へ明示します。更新で書き足したonも費用上限を両方解除すると、mode未記載のときと同じく送信を止めます。",
+  "upgrade": "更新時に、キーがありmode未記載で実際に送信している config.json へ cloud_llm.mode: on と cloud_llm.cost_limit_required: true を書き足します（対象患者が未記載なら全患者を表す project_ids: null も）。キーがない環境・施設の確認が記録されていない環境・費用上限がない設定・設定の誤り・.envを読めない環境・Slack準備中は書き足しません。cost_limit_required: true がある間は、日・月の費用上限を両方解除し期間予算もなければ送信しません。上限なしで送る場合は mcs settings の --set 'cloud_llm.cost_limit_required=null' で削除してください。自分で明示した on の設定は変わりません。この版より前へ戻す場合、旧版は cost_limit_required を不明な設定として扱い外部AIを止めるため、戻す前に同じ手順で削除してください。mcs settings list --json の形が変わります（下記）。",
   "details": [
-    "書き足しは設定の保存と同じ検証・ロック・提供元設定の整合記録の更新を通し、失敗しても更新は続けて元の設定を保ちます。",
+    "元の設定は config.json.pre-cloud-mode-（日時） に残します。書き足しは設定の保存と同じ検証・ロック・提供元設定の整合記録の更新を通し、失敗しても更新は続けて元の設定を保ちます。提供元設定を分けて保存している環境では、退避ファイルを手で config.json に戻すと整合記録と合わなくなるため、mcs settings の --set で該当項目を削除して戻します。",
+    "新規導入では施設の確認を記録するまで送信しないため、mcs setup init は確認が先に記録されている場合だけ mode を書きます。",
+    "mcs settings list --json は external_ai をなくし、semantic と cloud に実際の値と出所（value と source）を出します。local_ai の url は接続先の address（ホストとポート）に変わり、model・admission・disk_guard_mb も value と source の形になります。実行時の停止は cloud_runtime に出します。",
+    "mcs settings list は、キーがあっても送信しない理由（施設の確認待ち、費用上限の解除による cost_limit_required）を表示し、その場合に「キーを登録すると on になります」とは表示しません。",
     "mcs settings list に、手動の停止などの実行時の停止状態を1行で表示します。台帳は時間の上限つきで読みます。"
   ],
   "refs": [

@@ -179,11 +179,16 @@ def _cloud_runtime(current):
 
 
 def _print_cloud(cloud, runtime):
+    import cloud_policy
     print("外部AI（Anthropic・OpenAI）:")
     for key, label in _CLOUD_LABELS:
         print(f"  {label}: {_shown(cloud[key], key)}")
-    if cloud["config_errors"]:
-        print("  設定に誤りがあるため送信しません: " + ", ".join(cloud["config_errors"]))
+    blocking = cloud_policy.blocking_errors(cloud["config_errors"])
+    if blocking:
+        print("  設定に誤りがあるため送信しません: " + ", ".join(blocking))
+    if cloud_policy.COST_LIMIT_REQUIRED in cloud["config_errors"]:
+        print("  日・月の費用上限を両方解除し、期間予算もないため送信しません。"
+              "mcs_setup.py cloud-llm budget で上限を設定してください（cost_limit_required）")
     if cloud["held_provider"]:
         print(f"  {cloud['held_provider']} は施設の確認が記録されるまで送信しません")
     stop = runtime["stop"]
@@ -191,8 +196,10 @@ def _print_cloud(cloud, runtime):
     if cloud["mode"]["source"] == "default":
         print("  案内: cloud_llm.mode が設定に書かれていないため、APIキーの有無で on/off が決まっています。")
         if cloud["mode"]["value"] == "off":
-            print("  キーを登録すると on になります。止めたままにするには mcs settings plan / apply の"
-                  " --set 'cloud_llm.mode=\"off\"' で off を明示してください。")
+            # an off with a reason above is not waiting for a key
+            if not (cloud["config_errors"] or cloud["held_provider"]):
+                print("  キーを登録すると on になります。止めたままにするには mcs settings plan / apply の"
+                      " --set 'cloud_llm.mode=\"off\"' で off を明示してください。")
         else:
             print("  次の更新の適用時に、mode の on（対象患者の指定がなければ全患者も）を設定へ書き足します"
                   "（費用上限の解除・設定の誤り・Slackの準備中などの場合を除きます）。")

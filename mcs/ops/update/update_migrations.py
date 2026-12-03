@@ -114,19 +114,20 @@ CLOUD_MODE_BACKUP_SUFFIX = ".pre-cloud-mode-"
 
 
 def pin_cloud_mode(root):
-    """Write an omitted cloud_llm.mode as the value it resolves to now, through the settings writer.
+    """Write an omitted cloud_llm.mode that sends now as on, through the settings writer.
 
     The writer validates the whole config, saves it atomically under the edit lock and, in a
     split installation, commits the provider settings and their authority record together.
     The saved file is first copied aside (owner-only) beside config.json. Returns a fixed
-    code: "written", "unchanged" (already explicit, or a written mode would change what
-    is sent), "deferred" (a Slack setup is in progress), "invalid" (the config does not
-    validate) or "conflict"; any other failure
-    raises MigrationError and saves nothing."""
+    code: "written", "unchanged" (already explicit, or not sending now: no key, a held
+    facility review, no spending cap), "deferred" (a Slack setup is in progress),
+    "invalid" (the config does not validate) or "conflict"; any other failure raises
+    MigrationError and saves nothing."""
     import time
 
     import cloud_policy
     import config_edit
+    import external_transfer
     import safe_io
 
     import slack_channel_setup
@@ -136,7 +137,8 @@ def pin_cloud_mode(root):
             # a Slack setup in progress is bound to this config's hash; leave it for the next update
             return "deferred"
         cfg = config_edit.read_strict()
-        fields = cloud_policy.explicit_mode(cfg, cloud_policy.key_states(str(root)))
+        fields = cloud_policy.explicit_mode(cfg, cloud_policy.key_states(str(root)),
+                                            lambda: external_transfer.status(str(root)))
         if not fields:
             return "unchanged"
 

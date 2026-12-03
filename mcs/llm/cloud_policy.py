@@ -124,13 +124,15 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
     block = cfg.get("cloud_llm", {}) if isinstance(cfg, dict) else {}
     if not isinstance(block, dict):
         return out, ["config: cloud_llm_not_object"]
-    if block.keys() - out.keys() - {"profiles", "provider_profiles"}:
+    if block.keys() - out.keys() - {"profiles", "provider_profiles", CAP_REQUIRED_FIELD}:
         errors.append("config: cloud_llm_unknown_field")
     mode = block.get("mode", "on" if key_present is True else "off")
     if mode not in ("off", "dry_run", "shadow", "on"):
         errors.append("config: cloud_llm_mode_invalid")
     else:
         out["mode"] = mode
+    if CAP_REQUIRED_FIELD in block and type(block[CAP_REQUIRED_FIELD]) is not bool:
+        errors.append("config: cloud_llm_cost_limit_required_invalid")
     if key_present is True and "mode" not in block and "project_ids" not in block:
         out["project_ids"] = None
     if "mode" in block and mode != "off" and "project_ids" not in block:
@@ -268,7 +270,9 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
         if out[key] is not None and out["window_budget_usd"] is None and not _backlog_caps_configured(out):
             errors.append(f"config: cloud_llm_{route}_backlog_invalid")
             out[key] = None
-    if (require_cost_limit and key_present is True and "mode" not in block and out["project_ids"] != []
+    # An on written for the key (CAP_REQUIRED_FIELD) keeps the rule an omitted mode follows.
+    from_key = "mode" not in block or (block.get(CAP_REQUIRED_FIELD) is True and out["mode"] != "off")
+    if (require_cost_limit and key_present is True and from_key and out["project_ids"] != []
             and out["daily_cost_limit_usd"] is None and out["monthly_cost_limit_usd"] is None
             and out["window_budget_usd"] is None):
         errors.append(COST_LIMIT_REQUIRED)
@@ -278,6 +282,9 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
 
 
 COST_LIMIT_REQUIRED = "config: cloud_llm_cost_limit_required"
+# Written with an on that only records what the key resolved to: that on still needs
+# a spending cap, like the omitted mode. An on the operator writes without it does not.
+CAP_REQUIRED_FIELD = "cost_limit_required"
 
 
 def blocking_errors(errors):
@@ -416,6 +423,8 @@ def select_settings(cfg, key_present, transfer_status, *, pinned=None):
         held = provider if keyed(provider) and not on else None
     elif wanted and not allowed(provider):
         c["mode"], held = "off", provider
+    elif wanted and block.get(CAP_REQUIRED_FIELD) is True and keyed(provider):
+        c, errors = cloud_config(cfg, key_present=True)
     c["provider"] = provider
     if isinstance(block, dict) and "model" in block:
         try:
@@ -434,8 +443,6 @@ def _profile_map_valid(module, mapping):
                     for role, value in mapping.items()))
 
 
-# external_transfer.status() without a record: the review allows every service
-_REVIEW_ALLOWS_ALL = {"state": "not_required", "auto_enable": True}
 _KEY_ABSENT = ("env_file_missing", "key_missing")
 
 
@@ -449,24 +456,27 @@ def key_states(root=None):
     return out
 
 
-def explicit_mode(cfg, key_states):
+def explicit_mode(cfg, key_states, transfer_status):
     """The cloud_llm fields that write an omitted mode that resolves to on, as on.
 
-    On is written when the provider the runtime would pick has a key, with the
-    all-patient scope (null) an omitted project_ids means. The facility review is left
-    out: it holds an explicit on the same way. Returns {} when the mode is already
-    written, resolves to off, the config has an error (a missing spending cap included)
-    or a key cannot be read. An omitted off is not written: an explicit off retires
-    units the cloud already owns to local rebuilds and stops a later key from enabling
-    the cloud, which the omitted off does not."""
+    On is written only when the runtime's own choice (:func:`select_settings` on
+    ``key_states`` and ``transfer_status``, the facility review) sends: the provider it
+    picks has a key and the review lets it send. It comes with the all-patient scope
+    (null) an omitted project_ids means, and with CAP_REQUIRED_FIELD, so removing every
+    spending cap later still stops sending as it did while the mode was omitted.
+    Returns {} when the mode is already written, resolves to off (a held review
+    included), the config has an error (a missing spending cap included) or a key
+    cannot be read. An omitted off is not written: an explicit off retires units the
+    cloud already owns to local rebuilds and stops a later key from enabling the cloud,
+    which the omitted off does not."""
     block = cfg.get("cloud_llm", {}) if isinstance(cfg, dict) else None
     if not isinstance(block, dict) or "mode" in block or None in key_states.values():
         return {}
-    settings, errors, _held = select_settings(cfg, lambda name: key_states.get(name) is True,
-                                              lambda: _REVIEW_ALLOWS_ALL)
-    if errors or settings["mode"] == "off":
+    settings, errors, held = select_settings(cfg, lambda name: key_states.get(name) is True,
+                                             transfer_status)
+    if errors or held is not None or settings["mode"] == "off":
         return {}
-    fields = {"mode": settings["mode"]}
+    fields = {"mode": settings["mode"], CAP_REQUIRED_FIELD: True}
     if "project_ids" not in block:
         fields["project_ids"] = None
     return fields
