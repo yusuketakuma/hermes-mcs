@@ -77,7 +77,27 @@ def _cloud_state(cfg, root, available_providers=None):
         **{key: _sourced(settings[key], _config_source(block, key)) for key in _CLOUD_FIELDS},
         "held_provider": held,
         "config_errors": sorted(set(errors)),
+        "off_reasons": _off_reasons(cfg, root, block, settings, errors, held),
     }
+
+
+def _off_reasons(cfg, root, block, settings, errors, held):
+    """Why nothing is sent, as fixed codes in display order.
+
+    An omitted mode that is off with no other reason has no usable key; it also names
+    what a registered key would not lift, judged with every provider keyed."""
+    import cloud_policy
+    if "mode" not in block and settings["mode"] == "off" and not (errors or held):
+        _, errors, held = cloud_policy.resolve_selection(
+            cfg, root, available_providers=tuple(cloud_policy.PROVIDERS))
+        reasons = ["key_missing"]
+    else:
+        reasons = []
+    if held:
+        reasons.append("review_pending")
+    if cloud_policy.COST_LIMIT_REQUIRED in errors:
+        reasons.append("cost_limit_required")
+    return reasons
 
 
 def _semantic_state(cfg, root):
@@ -178,6 +198,12 @@ def _cloud_runtime(current):
     return {"stop": cloud_cli.stop_reason(current["cloud"]["model"]["value"])}
 
 
+_OFF_TEXT = {"key_missing": "使えるAPIキーがありません（未登録、または .env の権限・形式の誤り）",
+             "review_pending": "{who}施設の確認が記録されるまで送信しません",
+             "cost_limit_required": "日・月の費用上限を両方解除し、期間予算もないため送信しません。"
+                                    "mcs_setup.py cloud-llm budget で上限を設定してください（cost_limit_required）"}
+
+
 def _print_cloud(cloud, runtime):
     import cloud_policy
     print("外部AI（Anthropic・OpenAI）:")
@@ -186,20 +212,24 @@ def _print_cloud(cloud, runtime):
     blocking = cloud_policy.blocking_errors(cloud["config_errors"])
     if blocking:
         print("  設定に誤りがあるため送信しません: " + ", ".join(blocking))
-    if cloud_policy.COST_LIMIT_REQUIRED in cloud["config_errors"]:
-        print("  日・月の費用上限を両方解除し、期間予算もないため送信しません。"
-              "mcs_setup.py cloud-llm budget で上限を設定してください（cost_limit_required）")
-    if cloud["held_provider"]:
-        print(f"  {cloud['held_provider']} は施設の確認が記録されるまで送信しません")
+    reasons = cloud["off_reasons"]
+    who = f"{cloud['held_provider']} は" if cloud["held_provider"] else ""
+    for reason in reasons:
+        print("  " + _OFF_TEXT[reason].format(who=who))
     stop = runtime["stop"]
     print("  実行時の停止: " + _STOP_TEXT.get(stop, f"送信を一時停止中（{stop}）"))
-    if cloud["mode"]["source"] == "default":
-        print("  案内: cloud_llm.mode が設定に書かれていないため、APIキーの有無で on/off が決まっています。")
-        if cloud["mode"]["value"] == "off":
-            # an off with a reason above is not waiting for a key
-            if not (cloud["config_errors"] or cloud["held_provider"]):
-                print("  キーを登録すると on になります。止めたままにするには mcs settings plan / apply の"
-                      " --set 'cloud_llm.mode=\"off\"' で off を明示してください。")
+    if cloud["mode"]["source"] != "default":
+        return
+    print("  案内: cloud_llm.mode が設定に書かれていないため、APIキーの有無で on/off が決まっています。")
+    if reasons == ["key_missing"]:
+        print("  キーを登録すると on になります。止めたままにするには mcs settings plan / apply の"
+              " --set 'cloud_llm.mode=\"off\"' で off を明示してください。")
+    elif "key_missing" in reasons:
+        print("  キーを登録しても、上の理由が解消するまでは送信しません。")
+    elif cloud["mode"]["value"] != "off":
+        print("  キーを削除すると off になります。on を明示するには mcs settings plan / apply の --set で"
+              " cloud_llm.mode と対象患者 cloud_llm.project_ids（IDの一覧）を書きます。"
+              "明示した on は、日・月の費用上限を両方解除しても送信を止めません。")
 
 
 def _print_list(cfg, as_json):

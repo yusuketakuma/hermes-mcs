@@ -430,3 +430,36 @@ def test_list_names_why_an_omitted_mode_with_a_key_is_off(conf, capsys):
     out = capsys.readouterr().out
     assert "anthropic は施設の確認が記録されるまで送信しません" in out
     assert "キーを登録すると" not in out
+
+
+@pytest.mark.parametrize("block, review, reason", [
+    ({}, True, "施設の確認が記録されるまで送信しません"),
+    ({"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}, False, "費用上限を両方解除"),
+])
+def test_list_without_a_key_names_what_would_still_keep_it_off(conf, capsys, block, review, reason):
+    import external_transfer
+    conf.write_text(json.dumps({**json.loads(conf.read_text()), "cloud_llm": block}))
+    if review:
+        external_transfer.require(str(conf.parent))
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "APIキーがありません" in out and reason in out
+    assert "キーを登録すると on になります" not in out
+    assert settings_cli.main(["list", "--json"]) == 0
+    cloud = json.loads(capsys.readouterr().out)["cloud"]
+    assert cloud["mode"] == {"value": "off", "source": "default"}
+    assert cloud["off_reasons"] == ["key_missing", "review_pending" if review else "cost_limit_required"]
+
+
+def test_list_guides_an_omitted_mode_by_the_value_the_key_gives(conf, capsys):
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "キーを登録すると on になります" in out
+    assert "--set 'cloud_llm.mode=\"off\"'" in out
+    env = conf.parent / ".env"
+    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-key\n")
+    env.chmod(0o600)
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "mode: on（既定）" in out and "キーを削除すると off になります" in out
+    assert "cloud_llm.project_ids" in out and "キーを登録すると" not in out
