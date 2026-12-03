@@ -10,7 +10,6 @@ import stat
 import bounded_http
 import attachment_cloud_identity
 import cloud_policy
-import cloud_profile_contract
 import cloud_usage_record
 import original_source_keys
 from mcs_util import payload_hash, strict_json
@@ -120,17 +119,6 @@ def pending(root):
     return result
 
 
-def _origin_withdrawn(cfg, origin):
-    """Whether the configuration no longer gives the answering provider the answer's contract
-    (cloud_profile_contract.answer_current), as a stored page answer is judged; an unverified
-    configuration withdraws nothing."""
-    selection = origin['selection']
-    contract = cloud_profile_contract.request_contract(selection.get('provider'), selection.get('model'),
-                                                       selection.get('effort'))
-    return contract is not None and cloud_profile_contract.answer_current(
-        cfg, contract, route='reextract', purpose=origin['purpose']) is False
-
-
 def replay(ledger, paths, cfg):
     """Settle receipts under the caller's writer fence without adopting clinical results."""
     for path in paths:
@@ -170,10 +158,12 @@ def replay(ledger, paths, cfg):
             if 'disposition' in recorded:
                 outcome['disposition'] = recorded['disposition']
         cloud_usage_record.record_result(ledger, reservation, outcome, answer=value['answer'])
+        # Only a changed page or a revoked scope discards the answer. A changed contract does not:
+        # a discarded request is never sent again, and the page buys its answer again under the
+        # new profile once the guard finds this one no longer current (cloud_profile_contract.answer_current).
         obsolete = (original_source_keys.binding(ledger.db, origin['project_id'], origin['source_key'])
                     != origin['source_binding']
-                    or cloud_policy.scope_revoked(cfg, 'reextract', origin['project_id'])
-                    or _origin_withdrawn(cfg, origin))
+                    or cloud_policy.scope_revoked(cfg, 'reextract', origin['project_id']))
         if obsolete:
             with ledger.db:
                 ledger.db.execute('BEGIN IMMEDIATE')
