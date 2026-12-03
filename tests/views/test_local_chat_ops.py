@@ -200,7 +200,7 @@ def test_operations_api_is_resident_and_session_only(env):
     # normal launch: the operations API does not exist at all
     assert call(env.server, "POST", "/cap/api/ops/request.preview", CREATE, cookie=env.cookie, capability=True)[0] == 404
     env.server.tailnet_host = TAILNET
-    assert preview(env, cookie=None)[0] in (403, 418)  # no session: never the operations API
+    assert preview(env, cookie=None)[0] == 403  # no session: never the operations API
     env.server.command_inbox = None
     assert preview(env)[0] == 403
 
