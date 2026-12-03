@@ -240,6 +240,7 @@ work item の表には書き込まず、画面の入口だけを #446・#450 の
 | MP-34 | [#542](https://github.com/yusuketakuma/hermes-mcs/issues/542) | 並行 施設 | v1.7.0 | L | 施設グループの入居者単位を通知・シグナル・患者コンテキストへ広げる |
 | MP-70〜MP-92 | [#557](https://github.com/yusuketakuma/hermes-mcs/issues/557)（子は #558〜#579） | 施設在宅 | v1.5.0〜v1.10.0 | — | 施設在宅を施設・ユニット単位で扱う。一覧は[施設在宅の計画](facility-home-care.md#タスク一覧) |
 | MP-100〜MP-129 | [#582](https://github.com/yusuketakuma/hermes-mcs/issues/582)（子は #583〜#603） | 画面と読取り | v1.4.0〜v1.8.0 | — | 画面を5つの場所に組み替え、読取りを多数患者に耐える形にする（[画面構成と読取りの計画](multi-patient-ux.md)） |
+| VS-00〜VS-149 | [#618](https://github.com/yusuketakuma/hermes-mcs/issues/618)（子は #619〜#726） | 予定と処方 | v1.5.0〜v1.13.0 | — | 処方の到着・見込み日・訪問の予定を1つの流れにし、ローカル推論で入力を先回りする。#432 の子で、一覧は[訪問の予定・処方・残薬の計画](visit-scheduling.md#タスク一覧) |
 | MP-40 | [#543](https://github.com/yusuketakuma/hermes-mcs/issues/543) | 3 静かにする・分ける | v1.8.0 | L | 通知先を1件から複数件へ一般化する（第3段の前提） |
 | MP-41 | [#544](https://github.com/yusuketakuma/hermes-mcs/issues/544) | 3 静かにする・分ける | v1.8.0 | M | 患者ごとの通知レベルを選べるようにする（F3） |
 | MP-42 | [#545](https://github.com/yusuketakuma/hermes-mcs/issues/545) | 3 静かにする・分ける | v1.8.0 | M | 急ぎでない投稿を患者ごとにまとめて配信する（F6） |

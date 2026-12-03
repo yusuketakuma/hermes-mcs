@@ -21,6 +21,9 @@
 "スタンプ":
   - changed-files:
       - any-glob-to-any-file: ["mcs/stamps/**"]
+"homecare":
+  - changed-files:
+      - any-glob-to-any-file: ["mcs/homecare/**"]
 "保存基盤":
   - changed-files:
       - any-glob-to-any-file: ["mcs/core/**", "mcs/export/**"]
