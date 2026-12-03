@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime
 import sys
 
+from health_policy import CARD_STALL_S
 from mcs_queries import JST
 from stats_math import finite_number
 from health_watch import (CONFIG_BLOCKED, STREAK_ALERT, _BACKUP_FAILURE_JA, _DELIVERY_UNVERIFIED,
@@ -672,6 +673,14 @@ def _query_codes(reasons) -> str:
     return ",".join(codes) if codes else "MCS-HLT-UNKNOWN"
 
 
+def _progress_text(delivery: dict) -> str:
+    """The last delivery inside the stall window; a stalled queue read without
+    error but with no delivery in that window says so instead of 不明."""
+    if delivery["last_progress_at"] is None and "waiting_without_progress" in delivery["issues"]:
+        return f"直近{CARD_STALL_S // 60}分なし"
+    return f"{_jst(delivery['last_progress_at'], with_year=True)}（JST）"
+
+
 def _delivery_observation_lines(report: dict) -> list[str]:
     snapshot = _delivery_snapshot(report.get("delivery_observation"), report.get("watched_at"))
     if snapshot is None:
@@ -703,8 +712,8 @@ def _delivery_observation_lines(report: dict) -> list[str]:
         f"通知の現在の観測（{_jst(snapshot['observed_at'])} JST）: "
         f"worker {worker_label}（{worker_detail}）、待機 {queued}、"
         f"送信中 {sending}、結果不明 {unknown}",
-        f"配送の時刻: 待機中通知の最古の作成 {_jst(delivery['oldest_created_at'], with_year=True)} / "
-        f"直近の進捗 {_jst(delivery['last_progress_at'], with_year=True)}（JST）",
+        f"配送の時刻: 待機中通知の最古の作成 {_jst(delivery['oldest_created_at'], with_year=True)}（JST） / "
+        f"直近の進捗 {_progress_text(delivery)}",
         f"再起動の記録（{_jst(restart['at'], with_year=True)} JST）: {restart_label}",
     ]
     if note is not None:
