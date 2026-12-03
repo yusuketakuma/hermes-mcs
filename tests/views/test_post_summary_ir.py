@@ -539,3 +539,13 @@ def test_grouped_card_in_a_group_room_marks_a_lab_the_extractor_stored_as_the_pa
         'labs': [{'name': 'Cr', 'value': 1.2, 'subject': 'patient', 'evidence': 'Cr 1.2'}]})
     assert lines['group'] == ['バイタル・測定: Cr 1.2（未確認）(対象:未確認)']
     assert lines['patient'] == ['バイタル・測定: Cr 1.2（未確認）']
+
+
+def test_grouped_card_never_attaches_a_detail_the_validated_context_reader_rejects(tmp_path):
+    # the detail quote lies outside its statement's quote, so no legacy detail line is built
+    body = '服薬管理: 一包化済み。薬は薬箱で保管している。'
+    lines = _grouped_lines(tmp_path, body, {'patient_context': [{
+        'category': 'medication_management', 'text': '一包化済み。', 'subject': 'patient',
+        'evidence': '服薬管理: 一包化済み。',
+        'details': [{'key': 'storage_place', 'value': '薬箱', 'evidence': '薬は薬箱で保管している。'}]}]})
+    assert lines == ['薬剤: 服薬管理: 一包化済み。']

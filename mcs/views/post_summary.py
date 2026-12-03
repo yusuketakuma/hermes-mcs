@@ -9,7 +9,7 @@ import clinical_dates
 import clinical_labs
 from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals
 from clinical_scope import source_axes, source_polarity
-from patient_context import DETAIL_LABELS, noncurrent_detail
+from patient_context import noncurrent_detail
 from medication_queries import item_unverified
 from mcs_util import locate_quote_span
 from structured_view import (
@@ -385,27 +385,16 @@ def _patient_context_rows(llm, context):
         text = evidence.strip() or (item.get('text') if isinstance(item.get('text'), str) else '')
         if not text:
             continue
-        details = []
-        detail_quotes = []
-        noncurrent = False
-        for detail in item.get('details') if isinstance(item.get('details'), list) else []:
-            # owner 2026-10-14: only the pharmacy details approved for shared cards
-            if not isinstance(detail, dict) or detail.get('key') not in _CARD_DETAIL_LABEL \
-                    or not isinstance(detail.get('value'), str) or not detail['value'].strip():
-                continue
-            # a past or negated one (the legacy card's noncurrent check) withholds the
-            # whole statement, which quotes the same source
-            if noncurrent_detail(body, detail.get('evidence'), detail['value'],
-                                 key=detail['key'], subject=item.get('subject')):
-                noncurrent = True
-                continue
-            labels = DETAIL_LABELS[detail['key']]
-            details.append(f"{labels[0]}:{detail['value'].strip()}")
-            detail_quotes.append(detail.get('evidence'))
-        if noncurrent:
+        # A current approved detail puts the post on the legacy card, which shows it on its own line.
+        # A past or negated one withholds the whole statement, which quotes the same source.
+        if any(isinstance(detail, dict) and detail.get('key') in _CARD_DETAIL_LABEL
+               and isinstance(detail.get('value'), str) and detail['value'].strip()
+               and noncurrent_detail(body, detail.get('evidence'), detail['value'],
+                                     key=detail['key'], subject=item.get('subject'))
+               for detail in (item.get('details') if isinstance(item.get('details'), list) else [])):
             continue
         subject = room_subject(item, context, text, item.get('subject')
-                                if item.get('subject') in ('patient', 'family', 'other') else 'patient')
+                               if item.get('subject') in ('patient', 'family', 'other') else 'patient')
         status, negated = 'unknown', False
         if span is not None:
             source_subject, source_status = source_axes(body, span[0], span[1], default='unknown')
@@ -419,11 +408,9 @@ def _patient_context_rows(llm, context):
                 polarity = source_polarity(body, span[0], span[1], target_end=span[0] + inner[1])
                 negated = polarity is True
         fields = {'statement': text, 'category': item['category']}
-        if details:
-            fields['details'] = details
         verification = 'candidate' if item_unverified(item) or span is None else 'confirmed'
         rows.append(_row(2000 + index, _CONTEXT_DOMAIN[item['category']], 'patient_context', fields, body,
-                         (evidence, *detail_quotes), subject=subject,
+                         (evidence,), subject=subject,
                          state=_state(status, negated, None, verification), priority=42))
     return rows
 
@@ -602,8 +589,6 @@ def _field_text(row):
         return str(fields.get('label') or '')
     if row.kind == 'patient_context':
         value = str(fields.get('statement') or '')
-        if fields.get('details'):
-            value += '（' + '、'.join(fields['details']) + '）'
         if row.state.get('status') in _TIME_SCOPE_LABEL:
             value += f"({_TIME_SCOPE_LABEL[row.state['status']]})"
         return value
