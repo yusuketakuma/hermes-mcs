@@ -63,30 +63,21 @@ def run(ledger, cfg, now=None, *, limit=CARD_LIMIT) -> dict:
     now = time.time() if now is None else now
     specs = []
     root = notify_spool.data_root(ledger)
+    scope = delivery_scope(cfg)
+    if scope is None:
+        return counts  # only the configured destination's cards are addressed
+    # A pass whose only candidates are held renders the journal contradicts can
+    # settle nothing. Find that out before taking the write lock, so such a hold
+    # does not make every tick read the journal while other writers wait. What is
+    # applied is still decided from a fresh read under the lock below.
+    if not _candidates(db, ledger, root, limit, scope, counts):
+        return counts
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if notify_spool.restore_pending(root) is not None:
+        found = _candidates(db, ledger, root, limit, scope, counts)
+        if not found:
             return counts
-        scope = delivery_scope(cfg)
-        if scope is None:
-            return counts  # only the configured destination's cards are addressed
-        parts = _preflight_candidates(db, limit, scope)
-        probes = _probe_candidates(db, limit, scope)
-        if not parts and not probes:
-            return counts
-        try:
-            evidence = notify_journal.scan_journals(
-                notify_spool.notify_dirs(root), deadline=time.monotonic() + JOURNAL_DEADLINE_S,
-                max_bytes=JOURNAL_MAX_BYTES, max_rows=JOURNAL_MAX_ROWS)
-        except (OSError, notify_journal.JournalReadLimit):
-            counts["held_back"] = 1  # too large or unreadable: nothing is concluded from it
-            return counts
-        if evidence[1]:
-            counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
-            return counts
-        # A held render the journal contradicts is left to a human and must not use a slot.
-        probes = _probe_candidates(db, limit, scope, lambda delivery_id: recovery.identity_journal_error(
-            ledger, delivery_id, journal_evidence=evidence))
+        parts, probes, evidence = found
         for plan in parts:
             outcome = _auto_part(db, ledger, cfg, now, plan, evidence, specs)
             if outcome:
@@ -100,6 +91,35 @@ def run(ledger, cfg, now=None, *, limit=CARD_LIMIT) -> dict:
     if specs:
         notify_spool.publish_specs(db, notify_spool.notify_dirs(root), specs, now)
     return counts
+
+
+def _candidates(db, ledger, root, limit, scope, counts):
+    """(parts, probes, journal evidence) a pass can act on, or None.
+
+    None also when a restore is pending or the journal cannot be trusted
+    (``held_back``). A held render the journal contradicts is left to a human
+    and does not use a slot."""
+    if notify_spool.restore_pending(root) is not None:
+        return None
+    parts = _preflight_candidates(db, limit, scope)
+    probes = _probe_candidates(db, limit, scope)
+    if not parts and not probes:
+        return None
+    try:
+        evidence = notify_journal.scan_journals(
+            notify_spool.notify_dirs(root), deadline=time.monotonic() + JOURNAL_DEADLINE_S,
+            max_bytes=JOURNAL_MAX_BYTES, max_rows=JOURNAL_MAX_ROWS)
+    except (OSError, notify_journal.JournalReadLimit):
+        counts["held_back"] = 1  # too large or unreadable: nothing is concluded from it
+        return None
+    if evidence[1]:
+        counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
+        return None
+    probes = _probe_candidates(db, limit, scope, lambda delivery_id: recovery.identity_journal_error(
+        ledger, delivery_id, journal_evidence=evidence))
+    if not parts and not probes:
+        return None
+    return parts, probes, evidence
 
 
 def _command_id(kind, card_id, targets) -> str:

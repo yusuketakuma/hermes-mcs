@@ -82,3 +82,20 @@ def test_ambiguous_or_unsafe_hold_is_left_to_the_human_attestation(led, uploaded
     assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
     assert _latest_render(led)["state"] == "held" and not _probe_receipts(led)
     assert _latest_render(led)["delivery_id"] == latest["delivery_id"]
+
+
+def test_contradicted_hold_is_left_to_a_human_without_scanning_under_the_write_lock(led, uploaded, monkeypatch):
+    _world, _prior, latest, _held, _part_entry, _attachment_id = _held_collected(led, uploaded)
+    db = notify_cards.connection(led)
+    scans = []
+
+    def contradicting_scan(*args, **kwargs):
+        scans.append(db.in_transaction)
+        rows = [{"delivery_id": latest["delivery_id"], "result": "unknown"}]
+        return {"syn-attempt": {"rows": rows, "tainted": False}}, False
+
+    monkeypatch.setattr(notify_auto_verify.notify_journal, "scan_journals", contradicting_scan)
+    for tick in range(2):
+        assert not any(notify_auto_verify.run(led, SLACK, NOW + 2 + tick).values())
+    assert scans and not any(scans)
+    assert _latest_render(led)["state"] == "held" and not _probe_receipts(led)
