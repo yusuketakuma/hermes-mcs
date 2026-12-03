@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの処理が続いても抽出の番を回す",
+  "summary": "lane 3 と夜間の lane 1 で患者コンテキストの処理が続いても、3回ごとに抽出を1回挟みます。クラウドの停止中にローカルが全患者のコンテキストを受け持っても、抽出の残りが進みます。",
+  "upgrade": "追加操作は不要です。反映には常駐の抽出 lane の再起動が必要です。設定項目と昼間の推論枠の配分は変わりません。",
+  "details": [
+    "患者コンテキストを担当する lane は、1件以上を仕上げたパスが3回続くと、そのあと抽出と意味解析を1回ずつ行います。lane 3 は昼間も同じ順番で動きます。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_resident.py",
+    "mcs/extract/llm/extract_llm_source_contract.py"
+  ]
+}

@@ -514,6 +514,11 @@ _SEMANTIC_RECENT_TURNS = 3
 _APPROVED_FIRST_TURNS = 3
 
 
+# A lane serving patient context goes on to one extraction turn after this
+# many consecutive context passes that completed a unit.
+_CONTEXT_FIRST_TURNS = 3
+
+
 _ARRIVAL_CARRY_S = 86400      # = run_check.REALTIME_CARRY_S (pinned by a test)
 
 

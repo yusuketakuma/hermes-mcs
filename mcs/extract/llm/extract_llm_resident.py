@@ -61,6 +61,7 @@ from extract_llm_source_contract import (
     _RESIDENT_STARTUP_WAIT_S,
     _RESIDENT_WRITE_WAIT_S,
     _APPROVED_FIRST_TURNS,
+    _CONTEXT_FIRST_TURNS,
     _SEMANTIC_RECENT_TURNS,
     _writer_current,
     _writer_current_diagnostic,
@@ -578,6 +579,7 @@ def _main() -> int:
             semantic_has_worked = False
             semantic_recent_turns = 0
             approved_recent_turns = 0
+            context_turns = 0
             semantic_archive_turn = False
             context_state = writer_lock.updater_state()
             carry: list = []   # finished results waiting for the run lock
@@ -626,7 +628,8 @@ def _main() -> int:
                     break
                 try:
                     # Lane 3 serves patient context always, lane 1 only at night (context first,
-                    # extraction after a pass that completed no unit). The role hold follows it, so that a
+                    # extraction after a pass that completed no unit or after every
+                    # _CONTEXT_FIRST_TURNS-th that did). The role hold follows it, so that a
                     # daytime lane 1 never hides local patients from the context children.
                     context_lane = context_lane_active()
                     if context_lane and local_role[0] is None:
@@ -704,7 +707,9 @@ def _main() -> int:
                     if context_lane:
                         # lane 3 serves patient context first; it yields to
                         # semantic/extraction after every pass that completed no
-                        # unit (nothing due, deferred or failed). A
+                        # unit (nothing due, deferred or failed), and after every
+                        # _CONTEXT_FIRST_TURNS-th pass that did, so a context
+                        # backlog cannot starve extraction. A
                         # carried result gets its lock attempt first and its
                         # claim lease renewed, so the context units it waits
                         # through cannot outlive the claim.
@@ -728,8 +733,11 @@ def _main() -> int:
                             _settle_carry(led, carry, write=False)
                             return 0
                         if context_refresh.get("done"):
-                            pause(1)
-                            continue
+                            context_turns += 1
+                            if context_turns < _CONTEXT_FIRST_TURNS:
+                                pause(1)
+                                continue
+                        context_turns = 0
                     # the inner batch must also honor --stop-after: its
                     # budget is the remaining allowance, not a fresh 3600 s
                     # (F13)
