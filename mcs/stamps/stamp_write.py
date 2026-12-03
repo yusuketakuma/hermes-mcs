@@ -103,29 +103,32 @@ def configured(cfg) -> bool:
     return enabled(cfg) or _any_local_operator(cfg)
 
 
+def _local_operators(cfg) -> frozenset | None:
+    """The configured homecare operators, or ``None`` when local sending is off:
+    a stamps section the validator rejects, stamps disabled, or no bound account."""
+    value = options(cfg)
+    if not value or value.get("enabled", True) is not True \
+            or mcs_account.account_user_id(cfg) is None:
+        return None
+    return frozenset(a for a in stamp_contract.operator_set(value) if a.startswith("homecare:"))
+
+
 def _any_local_operator(cfg) -> bool:
     """Whether any homecare operator is configured, so the drain runs even with no chat operator."""
-    value = cfg.get("stamps")
-    if not isinstance(value, dict) or value.get("enabled", True) is not True \
-            or mcs_account.account_user_id(cfg) is None:
-        return False
-    return any(a.startswith("homecare:") for a in stamp_contract.operator_set(value))
+    return bool(_local_operators(cfg))
 
 
 def local_send_problem(cfg, actor) -> str | None:
     """``None`` when the resident-screen operator may send, else the fixed reason:
-    ``unavailable`` (no usable configuration) / ``sending_disabled`` (account unbound or
-    stamps off) / ``not_operator`` (the staff member is not a registered operator)."""
+    ``unavailable`` (no usable configuration) / ``sending_disabled`` (account unbound,
+    stamps off or a stamps section the validator rejects) / ``not_operator`` (the
+    staff member is not a registered operator)."""
     if not isinstance(cfg, dict):
         return "unavailable"
-    value = cfg.get("stamps")
-    bound = mcs_account.account_user_id(cfg) is not None
-    if not isinstance(value, dict) or value.get("enabled", True) is not True or not bound:
+    operators = _local_operators(cfg)
+    if operators is None:
         return "sending_disabled"
-    if isinstance(actor, str) and actor.startswith("homecare:") \
-            and actor in stamp_contract.operator_set(value):
-        return None
-    return "not_operator"
+    return None if isinstance(actor, str) and actor in operators else "not_operator"
 
 
 def enabled_local(cfg, actor) -> bool:

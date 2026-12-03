@@ -1194,3 +1194,20 @@ def test_account_mismatch_tick_still_rejects_queued_stamps_with_receipt(scene, m
     assert api.posts == []
     receipt = _receipt(scene, request)
     assert receipt["stamp_state"] == "rejected" and receipt["stamp_error"] == "stamp_account_mismatch"
+
+
+@pytest.mark.parametrize("stamps", [
+    {"account_user_id": 77, "operators": ["homecare:7", "homecare:7"]},           # duplicate
+    {"account_user_id": 77, "operators": [f"homecare:{n}" for n in range(1, 22)]},  # over the cap
+    {"account_user_id": 77, "operators": ["homecare:7"], "typo": True},             # unknown key
+    {"account_user_id": -1, "operators": ["homecare:7"]},                           # bad account
+])
+def test_a_rejected_stamps_section_also_closes_the_local_screen(scene, stamps):
+    """The chat path turns stamps off on any config_error; the resident screen must agree."""
+    _, cfg, _, _, _ = scene
+    cfg["mcs_account_user_id"] = 77
+    cfg["stamps"] = stamps
+    assert stamp_write.enabled(cfg) is False
+    assert stamp_write.local_send_problem(cfg, "homecare:7") == "sending_disabled"
+    assert stamp_write.enabled_local(cfg, "homecare:7") is False
+    assert stamp_write.configured(cfg) is False
