@@ -87,7 +87,7 @@ REVIEWED_HOLD_EPOCH = 1
 REVIEWED = {
     'attachment_extraction': '4d04309d17958f4b72b8eb9ec97a6cc72eab2690e49226887efae96b2af51ea2',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
-    'attachment_inference': '0ffa9c1560c2233d292e45a7995d3af5c33aa12b64cdf83a747b2603d6ead363',
+    'attachment_inference': '700efeb591df0a3eae9e94379520978655df3aff5ed0fc6e22d953fc700cde3c',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
