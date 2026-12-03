@@ -768,28 +768,37 @@ def _status_increments(db, pid, cfg, cloud_scan):
             "complete": int(done)}
 
 
-def status(db, cfg, *, deadline=None):
-    """Count work states without returning patients, source values or summaries.
+STATUS_COUNTS = ("initial_pending", "delta_pending", "history_pending", "audit_pending",
+                 "failed", "complete", "invalid")
 
-    Patients run_due never works on are left out, so the counts match the worker;
-    a patient whose stored state cannot be read is counted in ``invalid`` only.
-    ``scan`` says how many of ``total`` patients were ``checked``. With a
-    ``deadline`` (``time.monotonic()``) the scan stops between patients once it
-    passes; a patient still being read then is left uncounted and ``complete``
-    is false, so the counts cover only the checked part. ``lanes`` is read only
-    without a deadline. Only an SQLite interrupt after the deadline becomes that
-    partial result; any other error is raised."""
-    counts = dict.fromkeys(("initial_pending", "delta_pending", "history_pending",
-                           "audit_pending", "failed", "complete", "invalid"), 0)
+
+def empty_status_counts():
+    """Zeroed publishable and archived work-state counts, the archived block with its ``patients``."""
+    return dict.fromkeys(STATUS_COUNTS, 0), {"patients": 0, **dict.fromkeys(STATUS_COUNTS, 0)}
+
+
+def status_keys(db):
+    """Every patient's ``(archived, project_id)`` key in counting order, active patients first."""
+    return [(bool(row[0]), row[1]) for row in db.execute(
+        "SELECT COALESCE(is_archived,0)!=0,project_id FROM patients ORDER BY 1,2")]
+
+
+def count_status(db, cfg, patients, counts, archived, *, deadline=None):
+    """Add the work-state increments of ``patients`` (``status_keys`` items) in order; returns how many were counted.
+
+    The counted patients are always a prefix of ``patients``, so a caller can resume
+    after the last one. With a ``deadline`` (``time.monotonic()``) the count stops
+    between patients once it passes; a patient still being read then is left
+    uncounted. Only an SQLite interrupt after the deadline stops it early; any
+    other error is raised."""
     from types import SimpleNamespace
     cloud_scan = _cloud_scan_for(SimpleNamespace(db=db), cfg)
-    pids = [row[0] for row in db.execute("SELECT project_id FROM patients ORDER BY is_archived,project_id")]
 
     def expired():
         return deadline is not None and patient_context_refresh_state.time.monotonic() >= deadline
 
     checked = 0
-    for pid in pids:
+    for is_archived, pid in patients:
         if expired():
             break
         try:
@@ -801,13 +810,35 @@ def status(db, cfg, *, deadline=None):
             break
         if expired():
             break  # a read that ran past the deadline may have been cut short inside
+        target = archived if is_archived else counts
+        archived["patients"] += int(is_archived)
         for key, n in (increments or {}).items():
-            counts[key] += n
+            target[key] += n
         checked += 1
-    complete = checked == len(pids)
+    return checked
+
+
+def status(db, cfg, *, deadline=None):
+    """Count work states without returning patients, source values or summaries.
+
+    Patients run_due never works on are left out, so the counts match the worker;
+    a patient whose stored state cannot be read is counted in ``invalid`` only.
+    Archived patients can never be published: their counts are kept apart in
+    ``archived`` (with its ``patients``), never in the top-level counts.
+    ``scan`` says how many of ``total`` patients were ``checked``. With a
+    ``deadline`` (``time.monotonic()``) the scan stops between patients once it
+    passes; a patient still being read then is left uncounted and ``complete``
+    is false, so the counts cover only the checked part. ``lanes`` is read only
+    without a deadline. Only an SQLite interrupt after the deadline becomes that
+    partial result; any other error is raised."""
+    counts, archived = empty_status_counts()
+    patients = status_keys(db)
+    checked = count_status(db, cfg, patients, counts, archived, deadline=deadline)
+    complete = checked == len(patients)
+    counts["archived"] = archived
     # a bounded caller (doctor) reads lanes under its own budget
     counts["lanes"] = lane_metrics(db)["lanes"] if deadline is None else None
-    counts["scan"] = {"checked": checked, "total": len(pids), "complete": complete}
+    counts["scan"] = {"checked": checked, "total": len(patients), "complete": complete}
     return counts
 
 

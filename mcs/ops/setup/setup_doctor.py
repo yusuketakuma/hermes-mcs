@@ -69,12 +69,16 @@ def _doctor_context_refresh(cfg: dict, *, probe: bool, home) -> dict:
     """患者コンテキスト作成を、明示診断時だけ読取り専用で件数確認する。
 
     `states` is the cheap per-state count of last stored outcomes; `counts` is the
-    optional per-patient work scan and stays None when it does not finish in time.
-    `partial` holds the counts of the patients checked before that scan stopped
-    (with `checked` and `total`), never a total."""
+    work-state count the refresh worker stored after its last complete pass, with
+    `recorded` saying whether that value is `fresh`, `stale` (with its `age_s`),
+    `missing` or `invalid`. Only without a usable stored value the per-patient
+    work scan runs here, bounded: `counts` then stays None when it does not
+    finish in time, and `partial` holds the counts of the patients checked before
+    it stopped (with `checked` and `total`), never a total. `archived` keeps the
+    counts of archived patients, which are never published, apart from `counts`."""
     from patient_context_refresh import options
     result = {"status": "not_checked", **options(cfg), "counts": None, "partial": None,
-              "lanes": None, "states": None}
+              "lanes": None, "states": None, "recorded": None, "archived": None}
     if not probe:
         return result
     result["status"] = "unknown"
@@ -84,15 +88,24 @@ def _doctor_context_refresh(cfg: dict, *, probe: bool, home) -> dict:
             return result
         with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True,
                                      timeout=1)) as db:
-            from patient_context_refresh import lane_metrics, status
+            from patient_context_refresh import lane_metrics
             import patient_context_status
             db.row_factory = sqlite3.Row
             states = _bounded_read(db, lambda _deadline: patient_context_status.state_counts(db))
             lanes = _bounded_read(db, lambda _deadline: lane_metrics(db)["lanes"])
-            raw = _bounded_read(db, lambda deadline: status(db, cfg, deadline=deadline))
+            now = time.time()
+            recorded = _bounded_read(db, lambda _deadline: patient_context_status.recorded_work_counts(db, now))
+            raw = None
+            if recorded is None or recorded["state"] not in ("fresh", "stale"):
+                from patient_context_refresh import status
+                raw = _bounded_read(db, lambda deadline: status(db, cfg, deadline=deadline))
     except (OSError, ValueError, TypeError, sqlite3.Error):
         return result
     result["states"] = patient_context_status.sanitize(states)
+    if recorded is not None:
+        result["recorded"] = {key: recorded[key] for key in ("state", "computed_at", "age_s")}
+    if recorded is not None and recorded["counts"] is not None:
+        result["counts"], result["archived"] = recorded["counts"], recorded["archived"]
     scan = raw.get("scan") if isinstance(raw, dict) else None
     if isinstance(scan, dict) and type(scan.get("checked")) is int and type(scan.get("total")) is int \
             and 0 <= scan["checked"] <= scan["total"] and scan.get("complete") is (scan["checked"] == scan["total"]) \
@@ -100,6 +113,10 @@ def _doctor_context_refresh(cfg: dict, *, probe: bool, home) -> dict:
         counts = {key: raw[key] for key in _CONTEXT_REFRESH_COUNTS}
         if scan["complete"]:
             result["counts"] = counts
+            archived = raw.get("archived")
+            if isinstance(archived, dict) and all(type(archived.get(key)) is int and archived[key] >= 0
+                                                  for key in ("patients", *_CONTEXT_REFRESH_COUNTS)):
+                result["archived"] = {key: archived[key] for key in ("patients", *_CONTEXT_REFRESH_COUNTS)}
         elif scan["checked"]:  # nothing checked is no reading, never zero counts
             result["partial"] = {"checked": scan["checked"], "total": scan["total"], "counts": counts}
     # fixed lane codes and counts only; a malformed block stays unknown, not zero
@@ -112,8 +129,9 @@ def _doctor_context_refresh(cfg: dict, *, probe: bool, home) -> dict:
     scanned = result["counts"] or (result["partial"] or {}).get("counts")
     problem = bool(scanned and (scanned["failed"] or scanned["invalid"])) or bool(
         result["states"] and patient_context_status.has_problem(result["states"]))
-    # healthy needs both readings: a missing or partial work-queue scan is unknown, never fine
-    result["status"] = ("warning" if problem else "unknown" if None in (result["states"], result["counts"])
+    # healthy needs both readings: a missing, partial or stale work-queue count is unknown, never fine
+    stale = (result["recorded"] or {}).get("state") == "stale"
+    result["status"] = ("warning" if problem else "unknown" if None in (result["states"], result["counts"]) or stale
                         else "healthy")
     return result
 
@@ -124,16 +142,32 @@ def _context_refresh_lines(result: dict) -> list[str]:
         return []
     lines = []
     counts, partial, states = result["counts"], result.get("partial"), result["states"]
+    recorded, archived = result.get("recorded") or {}, result.get("archived")
     names = ("初回未生成", "差分待ち", "過去走査待ち", "根拠点検待ち", "失敗", "完了", "読めない記録")
-    if counts is not None:
-        lines.append("、".join(f"{name}{counts[key]}件" for key, name in zip(_CONTEXT_REFRESH_COUNTS, names)))
+
+    def joined(values):
+        return "、".join(f"{name}{values[key]}件" for key, name in zip(_CONTEXT_REFRESH_COUNTS, names))
+
+    if counts is not None and recorded.get("state") in ("fresh", "stale"):
+        minutes = recorded["age_s"] // 60
+        when = ("1分以内に" if minutes < 1 else f"{minutes}分前に" if minutes < 120
+                else f"約{minutes // 60}時間前に")
+        note = "。古い値のため、今の状態とは限りません" if recorded["state"] == "stale" else ""
+        lines.append(f"作業待ちの件数（{when}作成の処理が数えた値{note}）: {joined(counts)}")
+    elif counts is not None:
+        lines.append(joined(counts))
     elif partial is not None:
         lines.append(f"作業待ちの件数: 患者{partial['total']}人のうち{partial['checked']}人まで確認"
                      "（確認した範囲の件数です。残りは時間内に確認できず、0件とは扱いません）: "
                      + "、".join(f"{name}{partial['counts'][key]}件"
                                 for key, name in zip(_CONTEXT_REFRESH_COUNTS, names)))
     else:
-        lines.append("作業待ちの件数: 時間内に確認できませんでした（0件とは扱いません）")
+        stored = {"missing": "作成の処理が数えた値もまだありません。",
+                  "invalid": "作成の処理が保存した値も読めません。"}.get(recorded.get("state"), "")
+        lines.append(f"作業待ちの件数: 時間内に確認できませんでした（{stored}0件とは扱いません）")
+    if archived is not None:
+        lines.append(f"終了済みの患者{archived['patients']}人（公開の対象外のため、上の件数に含めません）: "
+                     + joined(archived))
     if states is None:
         lines.append("記録上の状態: 確認できませんでした（0件とは扱いません）")
         return lines
@@ -212,7 +246,8 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
                   "checks": checks, "collection": {"status": "not_checked", "counts": None, "stop": None},
                   "runtimes": {"selected": None, "recovery": None, "desired_recovery": None},
                   "patient_context": {"status": "not_checked", "enabled": None, "publication": None,
-                                      "counts": None, "partial": None, "lanes": None, "states": None},
+                                      "counts": None, "partial": None, "lanes": None, "states": None,
+                                      "recorded": None, "archived": None},
                   "optional_features": None, "operations": None, "card_worker": None,
                   "providers": None, "source": None,
                   "recovery_selection": {"explicit": None, "matches_deployed": None},

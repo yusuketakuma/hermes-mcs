@@ -1629,3 +1629,43 @@ def test_other_lanes_cannot_postpone_an_exhausted_summary_daily_retry():
 ])
 def test_quality_unavailable_detail_is_bounded(exc, expected):
     assert context_refresh._quality_unavailable_detail(exc) == expected
+
+
+def _work_counts(led):
+    return [json.loads(row[0]) for row in led.db.execute(
+        'SELECT content FROM artifacts WHERE kind=? AND project_id=0', (patient_context_refresh_state.WORK_COUNTS,))]
+
+
+def test_the_worker_unit_stores_the_counts_doctor_reads(runtime):
+    led, clock, _ = runtime
+    seed(led)
+    step(runtime)
+    # a worker that has just started spends no unit time on the count
+    assert _work_counts(led) == []
+    clock.mono += context_refresh.STATUS_RECORD_INTERVAL_S
+    assert step(runtime)['status'] in ('progressed', 'complete')
+    # without the count in run_due no unit ever stores it
+    [stored] = _work_counts(led)
+    assert stored['patients'] == 1 and stored['archived']['patients'] == 0
+    assert 'synthetic-1' not in json.dumps(stored)
+    step(runtime)   # a fresh stored count is not counted again by every unit
+    assert len(_work_counts(led)) == 1
+
+
+def test_a_failing_count_never_changes_the_worker_unit(runtime, monkeypatch, capsys):
+    led, clock, _ = runtime
+    seed(led)
+    step(runtime)
+    clock.mono += context_refresh.STATUS_RECORD_INTERVAL_S
+
+    def unreadable(db):
+        raise sqlite3.DatabaseError('synthetic-private-text')
+
+    monkeypatch.setattr(patient_context_refresh_readiness, 'status_keys', unreadable)
+    assert step(runtime)['status'] in ('progressed', 'complete')
+    err = capsys.readouterr().err
+    assert err.count('"context_status_record_failed"') == 1 and 'synthetic-private' not in err
+    # a failed count waits an interval before the next one, not one per unit
+    step(runtime)
+    assert '"context_status_record_failed"' not in capsys.readouterr().err
+    assert _work_counts(led) == []

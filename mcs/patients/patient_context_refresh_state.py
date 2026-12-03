@@ -39,6 +39,10 @@ CHUNK = "patient_context_scan_chunk_v1"
 PROGRESS = "patient_context_progress_v1"
 
 
+# One row at project_id 0: the work-state counts of the worker's last complete status pass.
+WORK_COUNTS = "patient_context_work_counts_v1"
+
+
 QUALITY = "patient_context_summary_quality_v1"
 
 

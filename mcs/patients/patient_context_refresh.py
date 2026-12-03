@@ -9,6 +9,7 @@ from pathlib import Path as Path
 from typing import NamedTuple
 import re as re
 import sqlite3 as sqlite3
+import sys
 import local_llm as local_llm
 import initial_import_state as initial_import_state
 import cloud_inference as cloud_inference
@@ -154,6 +155,7 @@ from patient_context_refresh_selection import (
     _SelectionUnavailable,
     _advance_patient_scan as _advance_patient_scan,
     _generation_plan as _generation_plan,
+    _lock_beside_db,
     _locked_sqlite,
     _note_generation_denial as _note_generation_denial,
     _patient_lock as _patient_lock,
@@ -225,6 +227,8 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
     unit = ledger.__dict__.pop("_patient_context_completed", None)
     resumed = unit is not None
     if unit is None:
+        # One bounded slice of the counts doctor reads; it never changes this unit.
+        _record_status_quietly(ledger, cfg, deadline)
         unit = _run_due(ledger, cfg, deadline=deadline, admit=admit,
                         complete=complete, local_admit=local_admit, role=role)
     try:
@@ -240,6 +244,111 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
     # save/disposition code.
     ledger.__dict__["_patient_context_completed"] = unit
     return outcome
+
+
+# The work-state counts doctor reads (``record_status``). A worker starts a new count once the
+# stored one is this old, and only after it has run this long itself and this long since it
+# stored its last count, so a short-lived process (a restart, a cloud child) spends no unit time
+# on a count it would not finish. A unit spends at most one slice on the count, which goes on
+# over later units until every patient is counted.
+STATUS_RECORD_INTERVAL_S = 1800
+STATUS_RECORD_SLICE_S = 10
+_STATUS_COUNT = "_patient_context_status_count"
+
+
+def _stored_count_fresh(db, wall):
+    computed_at = patient_context_refresh_state._latest(db, patient_context_refresh_state.WORK_COUNTS, 0)[0].get(
+        "computed_at")
+    return type(computed_at) in (int, float) and 0 <= wall - computed_at < STATUS_RECORD_INTERVAL_S
+
+
+def record_status(ledger, cfg, *, deadline):
+    """Advance this worker's count of every patient's work state by one slice, storing it once complete.
+
+    Each call resumes after the last patient counted, so the count finishes however many
+    patients there are. ``computed_at`` is the wall clock when the count started, so the
+    age doctor shows is that of its oldest reading. The stored row holds fixed count keys
+    only, never patients. A finished count whose write found no time or a busy database
+    is kept and written by a later call without counting again. Returns a fixed code."""
+    import extract_llm
+    clock = patient_context_refresh_state.time
+    db = ledger.db
+    if not options(cfg)["enabled"]:
+        return "off"
+    if db.in_transaction or ledger.__dict__.get("_patient_context_completed") is not None:
+        return "busy"  # a suspended paid unit resumes first
+    if _STATUS_COUNT not in ledger.__dict__:
+        ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
+    count = ledger.__dict__[_STATUS_COUNT]
+    if clock.monotonic() - count["since"] < STATUS_RECORD_INTERVAL_S:
+        return "waiting"
+    if "started" not in count:
+        if _stored_count_fresh(db, clock.time()):
+            return "fresh"
+        counts, archived = patient_context_refresh_readiness.empty_status_counts()
+        count.update(started=clock.time(), after=None, checked=0, counts=counts, archived=archived, content=None)
+    stop = min(deadline - patient_context_refresh_state.COMMIT_MARGIN, clock.monotonic() + STATUS_RECORD_SLICE_S)
+    if stop <= clock.monotonic():
+        return "busy"  # no time left in this unit
+    lock_path = _lock_beside_db(db, ".patient_context_status.lock")
+    try:
+        fd = acquire_run_lock(lock_path) if lock_path is not None else None
+    except (OSError, sqlite3.Error):
+        fd = None
+    if fd is None:
+        return "busy"  # another worker is counting
+    try:
+        if count["content"] is None:
+            patients = [key for key in patient_context_refresh_readiness.status_keys(db)
+                        if count["after"] is None or key > count["after"]]
+            checked = patient_context_refresh_readiness.count_status(
+                db, cfg, patients, count["counts"], count["archived"], deadline=stop)
+            if checked:
+                count["after"], count["checked"] = patients[checked - 1], count["checked"] + checked
+            if checked < len(patients):
+                return "counting"
+            count["content"] = {"counts": dict(count["counts"]), "archived": dict(count["archived"]),
+                                "patients": count["checked"] - count["archived"]["patients"],
+                                "computed_at": count["started"]}
+        # The write waits for a busy database only within this slice, never into the unit's time.
+        with patient_context_refresh_sources._scan_writer_wait(db, stop + patient_context_refresh_state.COMMIT_MARGIN):
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                if not extract_llm._writer_current(full=True):
+                    db.rollback()
+                    return "refused"
+                newer = patient_context_refresh_state._latest(db, patient_context_refresh_state.WORK_COUNTS, 0)[0].get(
+                    "computed_at")
+                # a count another worker started later stays
+                if not (type(newer) in (int, float) and newer >= count["content"]["computed_at"]):
+                    patient_context_refresh_state._replace(
+                        ledger, patient_context_refresh_state.WORK_COUNTS, 0, count["content"], {})
+                db.commit()
+            except sqlite3.Error as exc:
+                db.rollback()
+                if _locked_sqlite(exc):
+                    return "busy"
+                raise
+            except BaseException:
+                db.rollback()
+                raise
+        # The next count starts an interval after this one is stored, however long it took.
+        ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
+        return "recorded"
+    finally:
+        os.close(fd)
+
+
+def _record_status_quietly(ledger, cfg, deadline):
+    """Run ``record_status`` for a unit; a failure is reported with fixed fields and never reaches the unit."""
+    try:
+        return record_status(ledger, cfg, deadline=deadline)
+    except Exception as exc:
+        # The count may hold part of a failed slice: drop it and wait an interval before a new one.
+        ledger.__dict__[_STATUS_COUNT] = {"since": patient_context_refresh_state.time.monotonic()}
+        print(json.dumps({"event": "context_status_record_failed", "pid": os.getpid(),
+                          "error": type(exc).__name__}), file=sys.stderr, flush=True)
+        return "error"
 
 
 def _run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, role="any"):
