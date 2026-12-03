@@ -411,6 +411,15 @@ def test_request_loop_ref_binds_candidate_and_rejects_stale_preview(tmp_path):
             "origin": loop_preview["origin"],
         })
 
+        swapped = {**loop_preview["payload"], "loop_ref": {
+            **loop_ref, "source_fingerprint": "c" * 64}}
+        assert _call(handler, {
+            "op": "request", "phase": "confirm", "payload": swapped,
+            "payload_hash": mcs_requests.payload_hash({
+                "payload": swapped, "origin": loop_preview["origin"]}),
+            "origin": loop_preview["origin"],
+        }, context) == {"ok": False, "error": "loop_candidate_stale"}
+
         db.artifact_add("semantic_policy", "b" * 64)
         assert ledger.publish_snapshot(str(tmp_path / "source.db"),
                                        str(tmp_path / "snapshots"))
@@ -450,6 +459,18 @@ def test_request_loop_ref_binds_candidate_and_rejects_stale_preview(tmp_path):
         assert update["ok"] is True
         assert update["payload"]["loop_ref"] == loop_ref
         assert update["loop_candidate"] == candidate
+
+        def bump_revision(step):
+            with db.db:
+                db.db.execute(
+                    "UPDATE requests SET revision=revision+? WHERE request_id=?",
+                    (step, request["request_id"]))
+            assert ledger.publish_snapshot(str(tmp_path / "source.db"),
+                                           str(tmp_path / "snapshots"))
+
+        bump_revision(1)
+        assert confirm(update) == {"ok": False, "error": "snapshot_changed"}
+        bump_revision(-1)
         assert confirm(update)["ok"] is True
         command_drain.drain_commands(db, {"errors": []}, str(inbox))
         assert db.db.execute(
