@@ -195,12 +195,14 @@ def revoke_card(db, card_id, now) -> list:
     return [(r["delivery_id"], r["transport"]) for r in withdrawn]
 
 
-def sweep(ledger, cfg, limit=100, now=None) -> dict:
+def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
     """Tick-side change detection over live cards: edited/deleted
     thread messages, signal state transitions, archive revokes,
     defer_until arrival, and renders stuck unpublished. Bounded per
     call: at most limit ordinary cards and limit history checks, with
-    at most two history renders.
+    at most two history renders, and no card started at or after the
+    monotonic ``deadline`` (those stay first for the next call and are
+    counted as ``deferred``).
     Each group rotates independently; cards with an unsettled attempt
     are left to the settle path."""
     db = connection(ledger)
@@ -210,7 +212,7 @@ def sweep(ledger, cfg, limit=100, now=None) -> dict:
     notify_spool.ensure_dirs(root)
     specs = []
     withdrawn = []
-    scanned = updated = 0
+    scanned = updated = deferred = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
         cards = db.execute(
@@ -229,7 +231,10 @@ def sweep(ledger, cfg, limit=100, now=None) -> dict:
         scanned = len(cards)
         history_renders = 0
         failed = []
-        for row in cards:
+        for index, row in enumerate(cards):
+            if deadline is not None and time.monotonic() >= deadline:
+                deferred = scanned - index
+                break
             card = notify_scope.card_row(db, row["card_id"])
             if card is None:
                 continue
@@ -300,6 +305,8 @@ def sweep(ledger, cfg, limit=100, now=None) -> dict:
     out = {"scanned": scanned, "updated": updated, "republished": len(specs)}
     if failed:
         out["failed"] = failed
+    if deferred:
+        out["deferred"] = deferred
     return out
 
 

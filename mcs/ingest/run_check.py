@@ -88,7 +88,7 @@ import run_derive
 import run_snapshot_gate
 import session_recovery
 from run_stage_budget import (
-    RUN_DEADLINE_S, TickTransactionOpen, _require_closed_transaction, _run_stage)
+    RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _require_closed_transaction, _run_stage)
 
 # canonical run-lock path lives in writer_lock; the local alias keeps the
 # module attribute names (monkeypatch surface for tests) unchanged
@@ -566,7 +566,9 @@ def _deliver(ledger, args, cfg, result, deadline):
     if not args.no_notify:
         try:
             # ⏰ due/overdue task reminders join this tick's flush
-            n = notify_card_maintenance.task_reminders(ledger, cfg)
+            n = _run_stage(result, "task_reminders", deadline,
+                           notify_card_maintenance.task_reminders, ledger, cfg,
+                           stop_sql=ledger.db)
             if n:
                 result["task_reminders"] = n
         except Exception as e:
@@ -579,26 +581,35 @@ def _deliver(ledger, args, cfg, result, deadline):
         _require_closed_transaction(ledger, result)
     try:
         # live-card sweep: edits/deletes, signal resolves, archive
-        # revokes, deferral expiry, stuck spec repair — bounded
-        result["card_sweep"] = notify_card_maintenance.sweep(
-            ledger, cfg, limit=50)
-        if result["card_sweep"].get("failed"):
-            result["errors"].append("card_sweep: card_sweep_card_failed")
+        # revokes, deferral expiry, stuck spec repair — bounded; cards
+        # left at the deadline keep their place for the next run
+        sweep = _run_stage(result, "card_sweep", deadline,
+                           lambda: notify_card_maintenance.sweep(
+                               ledger, cfg, limit=50, deadline=deadline))
+        if sweep is not None:
+            result["card_sweep"] = sweep
+            if sweep.get("failed"):
+                result["errors"].append("card_sweep: card_sweep_card_failed")
+            if sweep.get("deferred"):
+                _defer_stage(result, "card_sweep")
     except Exception as e:
         result["errors"].append(f"card_sweep: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
     if not args.no_notify:
         try:
             # holds recorded evidence proves: settled once each, others stay human
-            auto = notify_auto_verify.run(ledger, cfg)
-            if any(auto.values()):
+            auto = _run_stage(result, "notify_auto_verify", deadline,
+                              notify_auto_verify.run, ledger, cfg)
+            if auto and any(auto.values()):
                 result["notify_auto_verify"] = auto
         except Exception as e:
             result["errors"].append(f"notify_auto_verify: {type(e).__name__}")
         _require_closed_transaction(ledger, result)
     try:
         # expired tokens + settled spec payloads — bounded per tick
-        result["card_gc"] = notify_card_maintenance.gc(ledger, cfg)
+        gc = _run_stage(result, "card_gc", deadline, notify_card_maintenance.gc, ledger, cfg)
+        if gc is not None:
+            result["card_gc"] = gc
     except Exception as e:
         result["errors"].append(f"card_gc: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
@@ -1087,7 +1098,7 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     if not result.get("account_mismatch"):
         _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
                    adapter, ledger, result, deadline, cfg,
-                   manual=args.metadata_shadow)
+                   manual=args.metadata_shadow, stop_sql=ledger.db)
         _require_closed_transaction(ledger, result)
     if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
             and not result.get("account_mismatch"):
