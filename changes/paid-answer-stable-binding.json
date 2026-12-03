@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "更新でファイルを編集すると保存済みのクラウド回答が使えなくなる問題を修正",
+  "summary": "支払い済みで保存したクラウドの抽出回答と保存した抽出結果は、更新で inference_version.py や extraction_context.py を編集しても使えなくなりません。これまでは2つのファイルを1バイトでも変えると、保存済みの回答を採用できないのに同じプロンプトの再送も止められ、その投稿は抽出も再送もできないまま残り得ました。保存済みの回答を使うのは、プロンプト・モデルと推論設定・原文・版がすべて同じ依頼だけで、従来と同じです。",
+  "upgrade": "追加操作は不要です。保存済みの行は書き換えません。v1.3.0〜v1.3.4 で保存した回答・途中結果・凍結した文脈・抽出結果は、更新後も同じ束縛のまま一致し、以後の更新でファイルを編集しても一致し続けます。更新前から採用されずに止まっている投稿（repeat_success の保留）は、この更新では採用されるようになりません。稼働中の版で採用できない回答は、版・クラウドの範囲設定・原文・凍結した文脈のどれかが違うか、別の内容の hash で束縛されていて、同じ依頼だと示す項目が記録に残っていないためです。保存済みの結果や回答を意図して作り直すときは、開発者が inference_version.CURRENT_VERSION、LLM_EXTRACT_VERSION、PATIENT_CONTEXT_VERSION、clinical_chunking.PLAN_VERSION のどれかを上げた版を配備します。版を上げると、同じプロンプトの保存済み回答は採用も再送もされません（従来どおり）。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます。",
+  "details": [
+    "抽出の束縛（_chunk_context と _context_contract）から、inference_version.py と extraction_context.py の内容の hash を外し、v1.3.4 まで入っていた値を固定値として残しました。束縛は版・プロンプトの先頭部と schema・モデルと推論設定・原文の束縛・凍結した文脈から作り、有料回答ではクラウドの範囲設定も加わります（従来どおり）。",
+    "保存した抽出結果も同じ理由で処理経路や薬の時系列から現行と読まれなくなることがありましたが、ファイルの編集では変わらなくなりました。",
+    "クラウドの送信判定・予算・料金・品質判定・公開条件・人の承認は変えていません。保存済みの回答を採用しても、新しい予約や結果の行は増えず、使用額の集計も変わりません。",
+    "scripts/development/inference_freeze.py の G は、ファイルの hash ではなく文脈契約と版を記録し、変わったときの影響（途中結果の作り直し、保存した抽出結果と同じプロンプトの有料回答）を報告します。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_context.py",
+    "scripts/development/inference_freeze.py",
+    "tests/extract/llm/test_paid_answer_stable_identity.py"
+  ]
+}

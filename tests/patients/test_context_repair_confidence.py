@@ -4,7 +4,6 @@ import json
 import pytest
 
 import extract_llm
-import extract_llm_context
 import extract_llm_resident
 import mcs_queries
 import patient_context_artifacts
@@ -214,7 +213,7 @@ def test_an_upgrade_re_evaluates_only_the_held_source_and_keeps_the_stored_pass(
         previous_release.setattr(patient_context_refresh_sources, '_source_repair_inputs', _v131_repair_inputs)
         old = {**extract_llm._LOADED_SOURCE_DIGESTS,
                'patient_context_artifacts': '0' * 64, 'patient_context_refresh_state': '1' * 64}
-        for module in (extract_llm, extract_llm_context, extract_llm_resident):
+        for module in (extract_llm, extract_llm_resident):
             previous_release.setattr(module, '_LOADED_SOURCE_DIGESTS', old)
         assert semantic_candidate.candidate_fingerprint({}) != fingerprint
         # Under the legacy fact source the PASS binding ignores the candidate fingerprint.

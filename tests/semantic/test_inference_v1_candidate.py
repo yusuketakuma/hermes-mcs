@@ -1,5 +1,4 @@
 """Synthetic candidate and hold bindings; fabricated approval evidence is never release evidence."""
-import extract_llm_context
 import extract_llm_errors
 import extract_llm_qc
 import extract_llm_resident
@@ -185,7 +184,6 @@ def test_the_hold_epoch_reopens_an_old_hold_but_keeps_its_legacy_source_facts(
         source_label = "patient_state_context" if owner == "extraction_context" else owner
         assert digest != llm._LOADED_SOURCE_DIGESTS[source_label]
         monkeypatch.setattr(llm, "_LOADED_SOURCE_DIGESTS", {**llm._LOADED_SOURCE_DIGESTS, source_label: digest})
-        monkeypatch.setattr(extract_llm_context, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
         monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
         # A changed interpretation source alone keeps the hold; the hand-raised epoch releases
         # only its suppression, not the source protection.
