@@ -36,7 +36,7 @@ import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
 from mcs_util import loads_dict
-from clinical_display import item_scope, medication_display_name, scoped_vitals, vital_line
+from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals, vital_line
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
 import mcs_queries
@@ -236,7 +236,7 @@ _VFLAG_LABEL = {"spo2": "SpO2", "sbp": "収縮期BP", "bs": "BS"}
 
 
 def _head_ranked(llm: dict | None, v1: dict, urgency: str | None = None,
-                 urgency_suffix: str = "") -> list[tuple[int, str]]:
+                 urgency_suffix: str = "", *, context=(None, None, "patient")) -> list[tuple[int, str]]:
     """Head lines with their plain-surface rank, fixed where each line is built.
 
     The free-text summary and 要点 never go through prefix matching, so a
@@ -261,7 +261,10 @@ def _head_ranked(llm: dict | None, v1: dict, urgency: str | None = None,
     evs = list(dict.fromkeys(event for event in events
                              if _label(EVT_LABEL, event)))
     if evs:
-        lines.append((7, "区分: " + "・".join(EVT_LABEL[e] for e in evs)))
+        # an event names no subject of its own: a group room cannot prove it the patient's
+        subject = room_subject({}, context)
+        mark = f"(対象:{_SUBJECT_JP[subject]})" if subject in _SUBJECT_JP else ""
+        lines.append((7, "区分: " + "・".join(EVT_LABEL[e] + mark for e in evs)))
     return lines
 
 
@@ -569,7 +572,7 @@ _REQ_KIND_PREFIX = {"self_plan": "予定:", "question": "確認依頼:"}
 _CARD_DETAIL_LABEL = {"storage_status": "保管状況", "storage_place": "保管場所",
                       "medication_manager": "管理者", "inquiry_result": "照会・提案の結果",
                       "interaction_check": "重複・相互作用の確認"}
-_CONTEXT_SUBJECT_JP = {"family": "家族", "other": "本人以外", "unspecified": "対象者の記載なし"}
+_CONTEXT_SUBJECT_JP = {**_SUBJECT_JP, "unspecified": "対象者の記載なし"}
 
 
 def _pharmacy_detail_lines(db, mid: int) -> list[str]:
@@ -580,9 +583,10 @@ def _pharmacy_detail_lines(db, mid: int) -> list[str]:
                      "FROM messages WHERE message_id=?", (mid,)).fetchone()
     if row is None:
         return []
+    context = _source_context(db, mid)
     lines = []
     for item in message_patient_context(db, dict(row)):
-        scope = _CONTEXT_SUBJECT_JP.get(item.get("subject"))
+        scope = _CONTEXT_SUBJECT_JP.get(room_subject(item, context, item.get("evidence"), item.get("subject")))
         for detail in item.get("details") or []:
             label = _CARD_DETAIL_LABEL.get(detail.get("key"))
             if label is None or patient_context.noncurrent_detail(
@@ -680,14 +684,14 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         if details["reasons"]:
             suffix = f" — 根拠:「{details['reasons'][0]}」"  # uncut: the tail may negate or qualify
         suffix += details["qc_note"]
-    head = _head_ranked(selected, v1, urgency, suffix)
+    context = (None, None, "patient") if db is None else _source_context_row(source)
+    head = _head_ranked(selected, v1, urgency, suffix, context=context)
     lines: list[str] = [line for _, line in head]
     if details["held"]:
         lines.append(URGENT_REQUEST_LINE if details["kind"] == "request" else
                      URGENCY_REVIEW_LINE if plain else URGENCY_REVIEW_RAISED_LINE)
     elif details["kind"] == "request":
         lines.append(URGENT_REQUEST_LINE)
-    context = (None, None, "patient") if db is None else _source_context_row(source)
     body, patient_name, default = context
     # Public source-less views cannot prove a measurement. Direct helpers and
     # nullable-body legacy rows retain their parsed-only compatibility.

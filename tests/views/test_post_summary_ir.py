@@ -504,3 +504,30 @@ def test_grouped_card_in_a_group_room_marks_an_event_without_a_named_subject(tmp
     patient = _grouped_lines(tmp_path / 'patient', body, llm, project_type='patient')
     assert any('転倒' in line for line in patient)
     assert not any('(対象:' in line for line in patient)
+
+
+def _room_lines(tmp_path, body, llm):
+    lines = {}
+    for room in ('group', 'patient'):
+        (tmp_path / room).mkdir()
+        lines[room] = _grouped_lines(tmp_path / room, body, llm, project_type=room)
+    return lines
+
+
+def test_legacy_card_in_a_group_room_marks_a_storage_detail_and_an_event_without_a_named_subject(tmp_path):
+    # an allowed medication detail keeps the post on the legacy one-line card
+    body = '薬は薬箱で保管している。昨日転倒された。'
+    lines = _room_lines(tmp_path, body, {'events': ['fall'], 'patient_context': [{
+        'category': 'medication_management', 'text': '薬は薬箱で保管している。', 'subject': 'patient',
+        'evidence': '薬は薬箱で保管している。',
+        'details': [{'key': 'storage_place', 'value': '薬箱', 'evidence': '薬は薬箱で保管している。'}]}]})
+    assert lines['group'] == ['服薬管理（保管場所）: 「薬箱」(対象:未確認)', '区分: 転倒(対象:未確認)']
+    assert lines['patient'] == ['服薬管理（保管場所）: 「薬箱」', '区分: 転倒']
+
+
+def test_legacy_card_in_a_group_room_marks_an_event_beside_an_unconfirmed_request(tmp_path):
+    # an unconfirmed request candidate keeps the post on the legacy one-line card
+    lines = _room_lines(tmp_path, '看護師へ連絡かもしれない。昨日転倒された。', {
+        'events': ['fall'], 'requests': [{'to': '看護師', 'action': '連絡', 'unverified': True}]})
+    assert lines['group'] == ['依頼候補（未確認）: 看護師へ連絡', '区分: 転倒(対象:未確認)']
+    assert lines['patient'] == ['依頼候補（未確認）: 看護師へ連絡', '区分: 転倒']

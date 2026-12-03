@@ -7,7 +7,7 @@ import re
 
 import clinical_dates
 import clinical_labs
-from clinical_display import item_scope, medication_display_name, scoped_vitals
+from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals
 from clinical_scope import source_axes, source_polarity
 from patient_context import DETAIL_LABELS, noncurrent_detail
 from medication_queries import item_unverified
@@ -162,14 +162,6 @@ def _row(index, domain, kind, fields, body, quotes, *, subject='patient', time=N
                       attribution=attribution or {'directness': 'direct', 'observer': None,
                                                    'instructor': None},
                       evidence_refs=_refs(body, *quotes), priority=priority)
-
-
-def _room_subject(item, context, surface=None, subject='patient'):
-    """A group room never proves the patient by default: an unattributed record reads as its source scope."""
-    if subject == 'patient' and context[2] != 'patient' \
-            and (scope := item_scope(item, context, surface)) in ('family', 'other', 'unknown'):
-        return scope
-    return subject
 
 
 def _request_rows(llm, v1, body):
@@ -347,7 +339,7 @@ def _event_rows(llm, v1, context, selected_facts=False):
                 fields['date_text' if key == 'date_text' else key] = detail[key]
         verification = 'candidate' if item_unverified(item) else 'confirmed'
         row = _row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
-                   subject=_room_subject(item, context, subject=item.get('subject') or 'patient'),
+                   subject=room_subject(item, context, subject=item.get('subject') or 'patient'),
                    time=item.get('date_text') or detail.get('date_text'),
                    state=_state(item.get('status'), item.get('negated') is True, None, verification),
                    priority=60)
@@ -363,7 +355,7 @@ def _event_rows(llm, v1, context, selected_facts=False):
                 and not any(row.fields.get('event') == 'media_ref' for row in rows):
             rows.append(_row(999, 'life_family_intention_contact_document', 'event',
                              {'event': 'media_ref', 'label': _EVENT_LABEL['media_ref']}, body,
-                             (_EVENT_LABEL['media_ref'],), subject=_room_subject({}, context),
+                             (_EVENT_LABEL['media_ref'],), subject=room_subject({}, context),
                              state=_state('mentioned'), priority=45))
         return rows
     events = list(_items(llm, 'events'))
@@ -376,7 +368,7 @@ def _event_rows(llm, v1, context, selected_facts=False):
             continue
         domain = _EVENT_DOMAIN.get(event, 'appointment_schedule_transition')
         rows.append(_row(index, domain, 'event', {'event': event, 'label': _EVENT_LABEL[event]}, body,
-                         (_EVENT_LABEL[event],), subject=_room_subject({}, context),
+                         (_EVENT_LABEL[event],), subject=room_subject({}, context),
                          state=_state('mentioned'), priority=45))
     return rows
 
@@ -411,7 +403,7 @@ def _patient_context_rows(llm, context):
             detail_quotes.append(detail.get('evidence'))
         if noncurrent:
             continue
-        subject = _room_subject(item, context, text, item.get('subject')
+        subject = room_subject(item, context, text, item.get('subject')
                                 if item.get('subject') in ('patient', 'family', 'other') else 'patient')
         status, negated = 'unknown', False
         if span is not None:
