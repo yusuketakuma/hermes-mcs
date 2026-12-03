@@ -227,13 +227,20 @@ _PRESEND_REFUSAL_STAGES = frozenset({
 # An unreadable observation cannot prove scope loss even after a paid response.
 _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 
+# Stage of a member whose local path is refused. The name alone proves no
+# unsent call: the refusal carries ``unsent`` when this pass cannot have sent
+# the member's request, and ``worker_wait`` when this process may not send
+# the phase and only the backlog worker can lift it (the member's own paid
+# unit, or its persisted cloud chunks).
+LOCAL_REFUSED_STAGE = "cloud_fallback_unavailable"
+
 # LLMNotSent stages bound to the member target being inferred — the member's
 # own paid unit, possibly-sent trace, or local-fallback provenance held, not
 # the job's generation/permission/lease. A member-level hold must not stop
 # the other members' pass: the held member waits, the rest still run.
 MEMBER_HOLD_STAGES = frozenset({
     "cloud_unit_unresolved", "cloud_superseded_local", "cloud_target_unverified", "realtime_target",
-    "cloud_fallback_unavailable", "cloud_capacity", "cloud_guard",
+    LOCAL_REFUSED_STAGE, "cloud_capacity", "cloud_guard",
     "cloud_profile_unavailable"})
 
 # Guard verdicts (cloud_request_guard.REPEAT_REFUSALS) whose earlier result of the
@@ -411,6 +418,14 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         except (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError):
             _job_model.set(None)
 
+    def local_refused(mid):
+        error = runtime.LLMNotSent(LOCAL_REFUSED_STAGE)
+        error.unsent = mid not in possibly_sent_targets
+        error.worker_wait = (error.unsent and local_fallback is not None and not send_capable()
+                             and (target_owned(mid)
+                                  or fallback_current is not None and not fallback_current(mid)))
+        return error
+
     def call_local(prompt, timeout):
         if not scoped_current():
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
@@ -427,7 +442,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         if (local_fallback is None or mid in possibly_sent_targets or target_owned(mid)
                 or (not send_capable() and not member_unbound(mid))
                 or fallback_current is not None and not fallback_current(mid)):
-            raise runtime.LLMNotSent('cloud_fallback_unavailable')
+            raise local_refused(mid)
         switched.add(switch_key(mid))
         _job_model.set(None)
         return call_local(prompt, timeout)
@@ -438,7 +453,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             if (mid in possibly_sent_targets
                     or (not send_capable() and not member_unbound(mid))
                     or fallback_current is not None and not fallback_current(mid)):
-                raise runtime.LLMNotSent('cloud_fallback_unavailable')
+                raise local_refused(mid)
             _job_model.set(None)
             return call_local(prompt, timeout)
         if not send_capable() and member_unbound(mid):

@@ -276,11 +276,12 @@ _LOADED_SOURCE_DIGESTS = {
 
 # An automatic hold keeps the verified prior extraction, so running it again
 # only helps when the candidate or its protected-fact comparison can change.
-# Only these loaded sources release holds: the prompt, schema and engine, the
-# rule and medication hints, the frozen context frame, and the clinical
-# interpretation, validation and quality code. Transport, storage, accounting
-# and scheduling sources do not: every production update used to send each
-# held post back through the local model. Bump HOLD_EPOCH to retry them all.
+# The hold therefore follows the three versions and this hand-raised epoch,
+# never file bytes: while it hashed the sources below, every production update
+# that touched one (a comment, a module split) sent each held post back through
+# the model, which ended held again. Raise HOLD_EPOCH when an edit of a source
+# below can change that outcome; tests/extract/test_attachment_contract_generation.py
+# makes every such edit state whether it does.
 HOLD_EPOCH = 1
 _HOLD_SOURCES = frozenset({
     "inference_version", "extract", "extract_schema", "extract_validation", "extract_quality",

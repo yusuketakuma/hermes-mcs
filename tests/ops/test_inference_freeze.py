@@ -190,11 +190,25 @@ def test_loaded_source_edit_alone_does_not_report_attachment_pages(freeze, manif
     assert 'A' not in _classes_after(freeze, manifest)
 
 
-def test_class_b_holds_hold_sources_and_versions(freeze, manifest):
+def test_class_b_is_the_hold_epoch_and_the_versions(freeze, manifest):
+    assert set(manifest['classes']['B']) == {
+        'hold_epoch', 'version:inference_version', 'version:extract_version',
+        'version:patient_context_version'}
+
+
+def test_hold_epoch_reports_held_extractions_only(freeze, manifest, monkeypatch):
+    contract = _runtime(freeze)['extract_llm_source_contract']
+    monkeypatch.setattr(contract, 'HOLD_EPOCH', contract.HOLD_EPOCH + 1)
+    report = freeze.check(manifest)
+    assert _only(report) == {'B'} and report[0]['files'] == ['hold_epoch']
+
+
+def test_hold_source_edit_alone_does_not_report_held_extractions(freeze, manifest, monkeypatch):
     m = _runtime(freeze)
-    keys = set(manifest['classes']['B'])
-    assert set(m['extract_llm_source_contract']._HOLD_SOURCES) <= keys
-    assert {'version:patient_context_version', 'version:extract_version', 'hold_epoch'} <= keys
+    loaded = m['extract_llm']._LOADED_SOURCE_DIGESTS
+    for name in sorted(m['extract_llm_source_contract']._HOLD_SOURCES):
+        monkeypatch.setitem(loaded, name, 'x' * 64)
+    assert 'B' not in _classes_after(freeze, manifest)
 
 
 def test_class_e_covers_every_semantic_candidate_module(freeze, manifest):
