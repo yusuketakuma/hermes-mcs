@@ -1,5 +1,6 @@
 """Synthetic diagnosis-bound retries use existing receipts and safety checks."""
 import json
+import time
 import uuid
 
 import pytest
@@ -206,3 +207,131 @@ def test_direct_diagnosed_retry_requires_valid_config(world, cfg):
     req = request(world)
     assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'config_invalid'
     assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'failed'
+
+
+def retire_request(world, **extra):
+    ledger, job, payload, cfg = world
+    req = {'version': 1, 'cmd': 'ops.semantic_retire', 'command_id': str(uuid.uuid4()),
+           'actor': 'synthetic-operator', 'human_confirmed': True, 'project_id': 1,
+           'job_id': job, 'expected_payload_hash': payload_hash(payload),
+           'min_age_days': 30, 'reason': 'synthetic stale unverified job retirement'}
+    req.update(extra)
+    return req
+
+
+def prepare_retirable(world):
+    ledger, job, payload, cfg = world
+    ledger.db.execute("UPDATE fetch_jobs SET state='pending',attempts=0,created_at=1,updated_at=1 WHERE job_id=?", (job,))
+    ledger.db.commit()
+    return ledger, job, payload, cfg
+
+
+def test_semantic_retire_marks_old_unstarted_job_failed_replayably(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    req = retire_request(world)
+    first = mcs_requests.apply_command(ledger, req, cfg=cfg)
+    assert first['outcome'] == 'applied'
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg) == first
+    row = ledger.db.execute('SELECT state,attempts,reason_code,next_try,payload FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()
+    assert row['state'] == 'failed' and row['attempts'] == 0
+    assert row['reason_code'] == 'semantic_retired' and row['next_try'] == 0
+    assert json.loads(row['payload']) == payload
+
+
+@pytest.mark.parametrize('change,error', [
+    ('young', 'retire_age_unverified'), ('attempted', 'retire_attempted'),
+    ('failed', 'retire_not_pending'), ('payload', 'payload_changed')])
+def test_semantic_retire_refuses_unproven_or_changed_job(world, change, error):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    if change == 'young':
+        ledger.db.execute('UPDATE fetch_jobs SET created_at=? WHERE job_id=?', (time.time(), job))
+    elif change == 'attempted':
+        ledger.db.execute('UPDATE fetch_jobs SET attempts=1 WHERE job_id=?', (job,))
+    elif change == 'failed':
+        ledger.db.execute("UPDATE fetch_jobs SET state='failed' WHERE job_id=?", (job,))
+    ledger.db.commit()
+    req = retire_request(world)
+    if change == 'payload':
+        req['expected_payload_hash'] = '0' * 64
+    receipt = mcs_requests.apply_command(ledger, req, cfg=cfg)
+    assert receipt['error'] == error
+    if change != 'failed':
+        assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_semantic_retire_validation_requires_human_reason_age_and_hash(world):
+    req = retire_request(world)
+    for changes in ({'human_confirmed': False}, {'reason': ''}, {'min_age_days': 0}, {'expected_payload_hash': 'bad'}):
+        assert mcs_requests.validate({**req, **changes}) is not None
+
+
+def test_cli_unconfirmed_retire_never_opens_reader(monkeypatch, capsys):
+    monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
+    monkeypatch.setattr(cloud_cli, '_reader', lambda: pytest.fail('unconfirmed read'))
+    assert job_cli.main(['retire', '--job-id', '1', '--expected-payload-hash', '0'*64]) == 1
+    assert '--confirm-human' in capsys.readouterr().out
+
+
+def test_cli_retirable_lists_content_free_hash_for_old_unstarted_jobs(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    text = capsys.readouterr().out
+    assert 'synthetic-private' not in text and 'project_id' not in text and 'targets' not in text
+    report = json.loads(text)
+    assert report['jobs'] == [{'job_id': job, 'expected_payload_hash': payload_hash(payload), 'age_days': report['jobs'][0]['age_days']}]
+    assert report['jobs'][0]['age_days'] > 30
+
+
+def test_semantic_retire_rejects_reseeded_or_partially_started_job(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    req = retire_request(world)
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at+1 WHERE job_id=?', (job,))
+    ledger.db.commit()
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_age_unverified'
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=created_at WHERE job_id=?', (job,))
+    ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES('semantic_summary',1,42,'{}','{}',1)")
+    ledger.db.commit()
+    req = retire_request(world)
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['error'] == 'retire_progress_unverified'
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'pending'
+
+
+def test_semantic_retired_job_is_not_automatically_revived(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    req = retire_request(world)
+    assert mcs_requests.apply_command(ledger, req, cfg=cfg)['outcome'] == 'applied'
+    ledger.db.execute('UPDATE fetch_jobs SET updated_at=1 WHERE job_id=?', (job,))
+    ledger.db.commit()
+    import semantic_drain
+    assert semantic_drain.revive_failed(ledger, now=time.time(), cfg=cfg)['revived'] == 0
+    assert ledger.db.execute('SELECT state FROM fetch_jobs WHERE job_id=?', (job,)).fetchone()[0] == 'failed'
+
+
+def test_cli_retirable_skips_rows_with_progress_before_the_display_limit(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    # Fill the first page with rows that already have semantic output; the one
+    # untouched job after them must still be shown.
+    for n in range(3):
+        mid = 100 + n
+        ledger.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
+                          "VALUES('semantic',1,?,?,'pending',0,1,1)",
+                          (mid, json.dumps({**payload, 'targets': [mid]}, sort_keys=True)))
+        ledger.db.execute("INSERT INTO messages(message_id,project_id,body_text,body_state) VALUES(?,1,'synthetic-private','full')", (mid,))
+        ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                          "VALUES('semantic_summary',1,?,'{}','{}',1)", (mid,))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30', '--limit', '1']) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [item['job_id'] for item in out['jobs']] == [job]
+    assert out['truncated'] is False
+
+
+def test_cli_retirable_skips_malformed_payload_json(world, capsys):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    ledger.db.execute("INSERT INTO messages(message_id,project_id,body_text,body_state) VALUES(43,1,'synthetic-private','full')")
+    ledger.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
+                      "VALUES('semantic',1,43,'{invalid','pending',0,0,0)")
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [item['job_id'] for item in out['jobs']] == [job]

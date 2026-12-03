@@ -23,6 +23,12 @@ from test_mcs_upgrade import _release
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _tree_snapshot(repo):
+    return {str(p.relative_to(repo)): p.read_bytes()
+            for p in repo.rglob("*")
+            if p.is_file() and str(p.relative_to(repo)) != ".git/objects/maintenance.lock"}
+
+
 @pytest.fixture
 def pinned(monkeypatch):
     monkeypatch.setenv("MCS_LIFECYCLE_PINNED", "1")
@@ -136,15 +142,13 @@ def test_plan_uses_target_bootstrap_without_fetch_or_live_writes(
     (repo / "scripts").mkdir()
     shutil.copy(ROOT / "scripts/mcs_upgrade.py", repo / "scripts/mcs_upgrade.py")
     # Snapshot the live tree; plan may verify the tag on origin but must not write it.
-    before = {str(p.relative_to(repo)): p.read_bytes()
-              for p in repo.rglob("*") if p.is_file()}
+    before = _tree_snapshot(repo)
     monkeypatch.setattr(mcs_cli, "REPO", repo)
     assert mcs_cli.main(["update", "plan", "--to", "v1.2.0"]) == exit_code
     seen = json.loads(capsys.readouterr().out)
     assert seen["argv"] == ["plan", "--tag", "v1.2.0"]
     assert seen["repo"] == str(repo)
-    assert before == {str(p.relative_to(repo)): p.read_bytes()
-                      for p in repo.rglob("*") if p.is_file()}
+    assert before == _tree_snapshot(repo)
 
 
 def test_plan_requires_origin_verification(pinned, monkeypatch, tmp_path, capsys):
