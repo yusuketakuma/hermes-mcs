@@ -305,3 +305,23 @@ def test_notice_with_unrepresentable_blank_part_is_sealed_but_not_publishable(le
     assert json.loads(row["progress"])["hold_reason"] == "blank_part_unrepresentable"
     import notify_spool
     assert notify_spool.recover(led, DAILY, {})["republished"] == 0
+
+
+@pytest.mark.parametrize("target", ["off", " off ", "", "  ", None, "discord:1"])
+def test_text_fallback_agrees_with_the_sender_on_a_usable_target(led, target):
+    import notify_sender
+    usable = notify_sender.target({"notify_target": target}, "daily_digest") is not None
+    off = {k: v for k, v in DAILY.items() if k not in ("notify", "notify_target")}
+    if target is not None:
+        off["notify_target"] = target
+    _patient(led, 1, name="患者A")
+    led.db.commit()
+    assert notify_digest.maybe_enqueue(led, off, now=NOW) == (1 if usable else 0)
+    led.db.execute("DELETE FROM notify_outbox")
+    led.db.commit()
+    assert notify_digest.maybe_enqueue(led, DAILY, now=NOW + 86400) == 1
+    ev = led.db.execute("SELECT * FROM notify_outbox WHERE kind='daily_digest'").fetchone()
+    notify_cards.dispatch_intent(led, dict(ev), DAILY, now=NOW + 86400)
+    killed = {**off, "daily_digest": DAILY["daily_digest"]}
+    out = notify_cards.dispatch_intent(led, dict(ev), killed, now=NOW + 86400)
+    assert (out == {"suppressed": True}) is not usable

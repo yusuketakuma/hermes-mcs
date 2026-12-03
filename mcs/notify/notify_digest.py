@@ -552,11 +552,10 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
     starts where the previous digest ended (24h back the first time)."""
     import notify_scope
     s = settings(cfg)
-    target = (cfg or {}).get("notify_target")
+    import notify_sender
     cards_on = notify_scope.interactive_enabled(cfg or {}) \
         and notify_scope.delivery_scope(cfg or {}) is not None
-    if s is None or not (cards_on or (isinstance(target, str)
-                                      and target.strip() != "off" and target.strip())):
+    if s is None or not (cards_on or notify_sender.target(cfg or {}, "daily_digest") is not None):
         return 0
     now = time.time() if now is None else now
     local = datetime.fromtimestamp(now, JST)
