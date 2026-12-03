@@ -1139,6 +1139,10 @@ def _main() -> int:
         # pending gateway restart can pass; fetch and mark-read stay coupled.
         print(json.dumps({"ok": False, "error": "gateway_restart_pending"}))
         return 3
+    if args.commands_only and run_command_modes.commands_idle():
+        # An empty queue between recovery passes needs no run lock and no ledger.
+        print(json.dumps({"ok": True, "commands": 0, "idle": True}))
+        return 0
     collecting = not args.commands_only and not args.jobs_only
     lock_fd = _acquire_or_refuse(args, deadline, collecting)
     if lock_fd is None:

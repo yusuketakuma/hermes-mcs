@@ -32,7 +32,10 @@ def _classes(m):
         'F': ('semantic bundles', [policy.KIND_SUMMARY, policy.KIND_ASSESS, policy.KIND_FACTS,
                                    policy.KIND_FACTS_V2, policy.KIND_FACT_AUDIT],
               'local LLM summaries and Jev verdicts for every bundle'),
-        'G': ('extraction chunks', ['extract_llm_chunk'], 'discarded and rebuilt on read'),
+        'G': ('post extraction bindings',
+              ['extract_llm_chunk', 'extract_llm_context_v1', m['extract_llm'].KIND, 'cloud_usage_result'],
+              'checkpoints and frozen contexts rebuilt; stored post results read as not current until '
+              'extracted again; a paid answer of an unchanged prompt is neither taken up nor sent again'),
         'H': ('projections', [policy.KIND_FACT_PROJ, m['mcs_queries'].V4_PROJECTION_KIND],
               'local CPU reprojection'),
         'I': ('QC questions (reference)', ['extract_qc'],
@@ -104,7 +107,10 @@ def snapshot():
          'schema_version': _text(m['semantic_store'].SCHEMA_VERSION),
          'policy_version': _text(m['semantic_store'].POLICY_VERSION),
          'chunk_plan_version': _text(m['clinical_chunking'].PLAN_VERSION)}
-    g = {name: loaded[name] for name in ('inference_version', 'extract_llm_prompts', 'extract_schema')}
+    # Checkpoints, frozen contexts, stored post results and paid answers are bound to the versions,
+    # the plan, the prompt head and the schema (_context_contract covers them all), not file bytes.
+    g = {'context_contract': ext._context_contract(), 'plan_version': _text(ext.PLAN_VERSION)}
+    g.update({f'version:{key}': _text(value) for key, value in versions.items()})
     h = {'projection_version': _text(m['semantic_projection'].PROJECTION_VERSION)}
     i = {'semantic_qc': _sha(ROOT / 'mcs' / 'semantic' / 'semantic_qc.py')}
     return {'schema': SCHEMA,

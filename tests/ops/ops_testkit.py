@@ -133,6 +133,10 @@ def _make_repo(tmp_path):
                    check=True)
     _git(repo, "config", "user.email", "t@t")
     _git(repo, "config", "user.name", "t")
+    # A fetch starts git's own maintenance, detached on newer git: its lock file under
+    # .git/objects comes and goes while a test compares the tree before and after a command.
+    _git(repo, "config", "maintenance.auto", "false")
+    _git(repo, "config", "gc.auto", "0")
     return repo, bare
 
 

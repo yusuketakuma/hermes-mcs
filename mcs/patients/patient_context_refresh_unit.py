@@ -125,6 +125,9 @@ class _Unit:
         self.quality_skipped = False
         self.source_quality_skipped = False
         self.source_quality_unknown_held = False
+        # Lane A: the key of the input an unsettled overview check was given on, read before the run
+        # lock (``_work_overview``); the save binds the check's wait to it.
+        self.summary_quality_key = None
         # When a held unknown's unanswered request may be asked once more, if it may.
         self.source_quality_reask_at = None
         self.write_proof = claim.selected_proof

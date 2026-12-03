@@ -437,6 +437,22 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
     return patient_context_refresh_state._digest(["unknown/2", key]) if unknown else key
 
 
+def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_id):
+    """Bind an overview check's unsettled ``verdict`` to the inputs that could change it.
+
+    They are the overview row checked (``overview``: its content and meta), the facts the
+    snapshot's sources give through their scans, the source signature, the settings, the
+    quality code and the workday. An equal key means these are unchanged, not that the check's
+    whole input is: the patient's Jev request rows, quality answers, failure and repair receipts,
+    spent repair reservations, credentials kept outside the settings, cloud usage records and
+    retention deletions are not in it. A change of only those is taken up when the wait ends: at
+    most ``SUMMARY_QUALITY_WAIT_MAX_S`` later for a hold or an unknown, on the next workday for a
+    failure."""
+    return patient_context_refresh_state._digest([
+        "summary-quality-hold/1", cfg, patient_context_refresh_state._quality_assessment_code(), workday_id,
+        snapshot["source_sig"], _scan_facts_sig(snapshot["sources"], scans), list(overview), verdict])
+
+
 def _reask_due(scan):
     """Whether a held unknown's request left without an answer may now be asked once more."""
     at = scan.get("quality_reask_at")
