@@ -447,11 +447,11 @@ def _storage_heading_key(body: str, at: int):
 def _written_medication_names(text: str) -> set[str]:
     """Specific medication names in one clause, folded like withdrawal arguments."""
     names = set()
-    for match in clinical_values.written_medication_mentions(text):
+    for match in clinical_medication_text.written_medication_mentions(text):
         name = match[0]
         if (re.fullmatch(_THING, name)
-                and not clinical_values.GENERIC_MEDICATION_FORM.fullmatch(name)):
-            names.add(clinical_values.medication_surface(name)["base"])
+                and not clinical_medication_text.GENERIC_MEDICATION_FORM.fullmatch(name)):
+            names.add(clinical_medication_text.medication_surface(name)["base"])
     return names
 
 
