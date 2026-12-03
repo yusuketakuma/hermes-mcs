@@ -721,6 +721,81 @@ _CLOUD_SELECTION_PAGE = 128
 _CLOUD_SELECTION_TTL_S = 900.0
 
 
+# A re-seed takes its updated_at before it commits, so a class check made in
+# between sees neither the row nor, by time alone, a reason to read it later.
+# Each check reads this much further back; the TTL rebuild covers a longer write.
+_RESTATE_OVERLAP_S = 60.0
+
+
+# The rank columns _push_ranks reads, with the patients row joined as p.
+_RANK_SELECT = ('SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
+                + patient_priority.latest_activity_sql('j.project_id') + ', '
+                + _REPROCESS_LAST_SQL + ' ')
+
+
+def _push_ranks(heap, rows):
+    """Rank (job_id, project_id, archived, latest activity, reprocess-last) rows into the selection heap."""
+    for job_id, project_id, archived, latest, reprocess_last in rows:
+        # SQLite orders NULL timestamps last for DESC and NULL
+        # project IDs first for ASC. Reprocess-only work is behind every
+        # other due semantic job, as in the local backlog lane.
+        heapq.heappush(heap, (
+            reprocess_last,
+            *patient_priority.priority_key(project_id, latest, archived=bool(archived)), job_id))
+
+
+def _restate_classes(db, kinds, progress, upper):
+    """Give a cached job whose reprocess-last class changed in place a rank in its current class.
+
+    A re-seed rewrites the same job id and sets updated_at. Only ids whose
+    current class no cached entry has get a new rank; the other entry is
+    then stale and the traversal drops it when reached, so reading a row
+    again within the overlap changes nothing. An interrupted read keeps the
+    previous check time, so the next pass reads the change again."""
+    now = time.time()
+    current = db.execute(
+        f"SELECT job_id,{_REPROCESS_LAST_SQL} FROM fetch_jobs WHERE kind IN ({','.join('?' for _ in kinds)}) "
+        "AND state='pending' AND job_id<=? AND updated_at>=?",
+        (*kinds, upper, progress['checked'] - _RESTATE_OVERLAP_S)).fetchall()
+    cached = {}
+    for rank in (*progress['rows'], *progress['pending']) if current else ():
+        cached.setdefault(rank[-1], set()).add(rank[0])
+    moved = []
+    for job_id, klass in current:
+        if job_id not in cached:
+            continue
+        if klass in cached[job_id]:
+            if job_id in progress['restated']:
+                # moved back before its stale entry was reached
+                progress['restated'][job_id] = klass
+        else:
+            moved.append(job_id)
+    if moved:
+        ranks = db.execute(
+            _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
+            'WHERE j.job_id IN (SELECT value FROM json_each(?))', (json.dumps(moved),)).fetchall()
+        _push_ranks(progress['rows'], ranks)
+        progress['restated'].update((row[0], row[4]) for row in ranks)
+    progress['checked'] = now
+
+
+def _reread_due(db, kinds, progress, cursor):
+    """Rank the collected rows that are due now or left for the worker, as a rebuild would.
+
+    A finished traversal that left nothing eligible is kept until its TTL
+    instead of walking every job again on each idle pass. An interrupted read
+    stores nothing and is repeated on the next idle pass; the TTL rebuild
+    bounds that."""
+    now = time.time()
+    due = db.execute(
+        _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
+        f"WHERE j.kind IN ({','.join('?' for _ in kinds)}) AND j.state='pending' "
+        'AND j.job_id<=? AND (j.next_try<=? OR j.reason_code IS ?)',
+        (*kinds, cursor, now, semantic_transport.WORKER_WAIT_REASON)).fetchall()
+    progress['checked'] = now
+    _push_ranks(progress['rows'], due)
+
+
 def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, excluded, deadline, binding):
     import cloud_policy
     global _cloud_selection_progress
@@ -731,8 +806,9 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
 
     check_deadline()
     progress = _cloud_selection_progress if binding is not None else None
-    # Rows below the cursor that return to pending (ON CONFLICT re-queue or
-    # automatic retry of a failed job) are only seen by a rebuild, so a
+    # While ranked rows or accepted candidates remain, rows below the cursor
+    # that return to pending (ON CONFLICT re-queue, automatic retry of a
+    # failed job, a defer that came due) are only seen by a rebuild, so a
     # retained progress expires a TTL after its full scan and eligibility
     # traversal finished; an unfinished one (including a scan of new
     # arrivals) never expires, so it always reaches selection.
@@ -741,9 +817,20 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                 and time.monotonic() - progress['scanned'] >= _CLOUD_SELECTION_TTL_S)):
         progress = {'binding': binding, 'upper': 0, 'cursor': 0,
                     'rows': [], 'pending': [], 'collecting': True,
-                    'yield_early': False, 'scanned': None}
+                    'yield_early': False, 'scanned': None,
+                    'checked': time.time(), 'restated': {}}
         if binding is not None:
             _cloud_selection_progress = progress
+        cached = None
+    elif progress['rows'] or progress['pending']:
+        cached = 'ranked'
+    elif progress['scanned'] is not None and not progress['collecting']:
+        cached = 'idle'
+    else:
+        cached = None
+    # The cache steps below read only ids already collected, so new arrivals
+    # are collected first: an interrupted cache read never delays them.
+    collected_upper, collected_cursor = progress['upper'], progress['cursor']
     # Each pass also scans jobs added since the previous upper bound.
     upper = db.execute('SELECT COALESCE(MAX(job_id), 0) FROM fetch_jobs').fetchone()[0]
     if upper > progress['upper']:
@@ -766,33 +853,42 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         if bound is None or bound >= progress['upper']:
             bound = progress['upper']
         rows = db.execute(
-            'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
-            + patient_priority.latest_activity_sql('j.project_id') + ' '
-            'FROM fetch_jobs j NOT INDEXED LEFT JOIN patients p ON p.project_id=j.project_id '
+            _RANK_SELECT + 'FROM fetch_jobs j NOT INDEXED LEFT JOIN patients p ON p.project_id=j.project_id '
             f"WHERE j.job_id>? AND j.job_id<=? AND j.state='pending' AND j.kind IN ({marks})",
             (progress['cursor'], bound, *kinds)).fetchall()
-        for job_id, project_id, archived, latest in rows:
-            # SQLite orders NULL timestamps last for DESC and NULL
-            # project IDs first for ASC.
-            heapq.heappush(progress['rows'], (
-                *patient_priority.priority_key(project_id, latest, archived=bool(archived)), job_id))
+        _push_ranks(progress['rows'], rows)
         progress['cursor'] = bound
         if bound >= progress['upper']:
             progress['collecting'] = False
     check_deadline()
+    if cached == 'ranked':
+        _restate_classes(db, kinds, progress, collected_upper)
+    elif cached == 'idle':
+        _reread_due(db, kinds, progress, collected_cursor)
+    check_deadline()
     selected, snapshots = [], {}
-    pending = progress['pending']
+    cached_pending = progress['pending']
+    pending = []
     pending_pos = 0
+
+    def retain_pending():
+        progress['pending'] = sorted(pending + cached_pending[pending_pos:])
+
     try:
         with cloud_policy.history_selection_check(db) as receipt_check:
-            while pending_pos < len(pending) or progress['rows']:
+            while pending_pos < len(cached_pending) or progress['rows']:
                 check_deadline()
-                from_pending = pending_pos < len(pending)
-                rank = pending[pending_pos] if from_pending else progress['rows'][0]
+                from_pending = (pending_pos < len(cached_pending)
+                                and (not progress['rows']
+                                     or cached_pending[pending_pos] <= progress['rows'][0]))
+                rank = cached_pending[pending_pos] if from_pending else progress['rows'][0]
                 job_id = rank[-1]
-                if job_id in excluded:
+                stale = progress['restated'].get(job_id, rank[0]) != rank[0]
+                if stale or job_id in excluded:
+                    if stale:
+                        progress['restated'].pop(job_id)
                     if from_pending:
-                        pending.pop(pending_pos)
+                        pending_pos += 1
                     else:
                         heapq.heappop(progress['rows'])
                     continue
@@ -822,15 +918,13 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                         snapshots[row['job_id']] = snapshot
                         selected.append(row)
                 if from_pending:
+                    pending_pos += 1
                     if eligible:
-                        pending_pos += 1
-                    else:
-                        pending.pop(pending_pos)
+                        pending.append(rank)
                 else:
                     heapq.heappop(progress['rows'])
                     if eligible:
                         pending.append(rank)
-                        pending_pos += 1
                 if progress['yield_early'] and len(selected) >= max(1, max_jobs):
                     break
                 if len(selected) >= min(512, max_jobs + max(8, settings['max_concurrency'] * 2)):
@@ -840,16 +934,16 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         # Retain only IDs/ranks, and do not rescan an already rejected suffix.
         # On the next tick revalidate accepted IDs and return promptly once
         # a useful batch is ready, even if the lookahead could not finish.
+        retain_pending()
         if pending:
             progress['yield_early'] = True
         raise
+    retain_pending()
     progress['yield_early'] = False
     if not progress['rows'] and progress['scanned'] is None:
         # the TTL starts once every collected row has been ranked for
         # eligibility, so a long traversal is never discarded half-way
         progress['scanned'] = time.monotonic()
-    if not progress['rows'] and not pending and binding is not None:
-        _cloud_selection_progress = None
     semantic = [r for r in selected if r['kind'] == JOB_KIND]
     arrivals = [r for r in semantic if runtime.parse_payload(r).get('eligible')]
     backfill = [r for r in semantic if not runtime.parse_payload(r).get('eligible')]

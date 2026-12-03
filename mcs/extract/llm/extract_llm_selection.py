@@ -23,6 +23,9 @@ from mcs_queries import (ELIGIBLE_MESSAGE, current_extract_pred,
 from mcs_util import HOME, load_config, loads_dict, strict_json
 from writer_lock import TX_HOLD_REPORT_S
 
+from extract_llm_context import (
+    _superseded_local_only,
+)
 from extract_llm_progress import (
     cloud_completion_any,
     progress_for_message,
@@ -827,7 +830,10 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                         and receipt_check(row["project_id"], row["message_id"])
                         and required_contract is not None
                         and cloud_completion_any(ledger.db, row)[0] is None
-                        and (row["project_id"], row["message_id"]) not in rebuilds):
+                        and (row["project_id"], row["message_id"]) not in rebuilds
+                        # Preparation would turn the cloud off for it for good: leaving it out
+                        # here keeps a walk restart from preparing it again (only a local lane runs it).
+                        and not _superseded_local_only(ledger.db, row)):
                     selected.append(row)
                     if len(selected) >= n:
                         break

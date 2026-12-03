@@ -439,7 +439,7 @@ def _claim(ledger, r, lease_s: float = _EXTRACT_LEASE_S, *, lease_for=None,
 
 
 def _release(ledger, r, lease: float | None):
-    """Release our lease or briefly retain a rejected save under its exact owner fence.
+    """Release our lease, or keep it as the bounded wait a refusing path decided, under its exact owner fence.
     The next_try equality guard keeps a replacement claim alive."""
     if lease is None or ledger.db.in_transaction:
         return
@@ -447,7 +447,7 @@ def _release(ledger, r, lease: float | None):
     hold = r.pop("_commit_hold", False) if isinstance(r, dict) else False
     bound = r.pop("_hold_input_bound", False) is True if isinstance(r, dict) else False
     if hold:
-        # Preserve this owner's claim briefly after a rejected save; checking
+        # Keep this owner's claim as a bounded wait after a refusal; checking
         # the occurrence and updating its lease share one writer transaction.
         # A positive number carries the wait decided by the refusing path;
         # a bare flag keeps the short prepare hold. An input-bound hold also

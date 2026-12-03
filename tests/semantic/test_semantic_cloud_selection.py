@@ -22,6 +22,182 @@ from semantic_cloud_testkit import cloud as cloud, continuous_snapshot as contin
 from test_cloud_response_recovery import legacy_cloud_routes
 
 
+def test_cloud_selection_orders_reprocess_after_other_semantic_work(cloud):
+    led, _, _, _ = cloud
+
+    def rewrite(job, updates, remove=()):
+        payload = json.loads(job["payload"])
+        for key in remove:
+            payload.pop(key, None)
+        payload.update(updates)
+        with led.db:
+            led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                           (json.dumps(payload), job["job_id"]))
+
+    reprocess = led.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
+    rewrite(reprocess, {"reprocess_only": True, "notification_free": True}, remove=("eligible",))
+    with legacy_cloud_routes():
+        first = semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 2)[0]
+    assert [row["job_id"] for row in first] == [reprocess["job_id"]]
+
+    led.save_messages([_message(2, body="完全合成の新しい記録。")])
+    led.semantic_seed(1, [2], {"source": "history_import"})
+    snapshot(led)
+    arrival = led.db.execute(
+        "SELECT * FROM fetch_jobs WHERE kind='semantic' AND job_id<>?", (reprocess["job_id"],)).fetchone()
+    rewrite(arrival, {"eligible": True, "notification_free": False})
+    with legacy_cloud_routes():
+        selected = semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 2)[0]
+    assert [row["job_id"] for row in selected] == [arrival["job_id"], reprocess["job_id"]]
+
+
+def test_cloud_selection_reranks_a_reprocess_job_re_seeded_as_an_arrival(cloud, monkeypatch):
+    """A re-seed turns a cached reprocess-last job into an arrival in place
+    (same job id, updated_at written). The next call ranks it ahead of the
+    cached reprocess rows, returns it once, and reads no page of the table
+    again. Before the fix the cached rank kept it behind every reprocess row
+    until the TTL rebuild."""
+    led, _, first, calls = cloud
+    for mid in (2, 3):
+        led.save_messages([_message(mid, body="完全合成の過去記録。")])
+        led.semantic_seed(1, [mid], {"source": "history_import"})
+    snapshot(led)
+    jobs = [dict(row) for row in led.db.execute(
+        "SELECT * FROM fetch_jobs WHERE kind='semantic' ORDER BY job_id")]
+    assert [job["job_id"] for job in jobs][0] == first["job_id"] and len(jobs) == 3
+    with led.db:
+        for job in jobs:
+            payload = json.loads(job["payload"])
+            payload.pop("eligible", None)
+            payload.update(reprocess_only=True, notification_free=True)
+            led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                           (json.dumps(payload), job["job_id"]))
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", None)
+
+    def select():
+        statements = []
+        led.db.set_trace_callback(statements.append)
+        try:
+            with legacy_cloud_routes():
+                picked = semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 1)[0]
+        finally:
+            led.db.set_trace_callback(None)
+        walks = [sql for sql in statements if "NOT INDEXED" in sql]
+        return [row["job_id"] for row in picked], walks
+
+    ids = [job["job_id"] for job in jobs]
+    picked, walks = select()
+    assert picked == ids and walks
+    # the same row, re-seeded in place as an arrival (ledger semantic_seed_tx)
+    payload = json.loads(jobs[2]["payload"])
+    payload["eligible"] = True
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=?,updated_at=? WHERE job_id=?",
+                       (json.dumps(payload), time.time(), ids[2]))
+    picked, walks = select()
+    assert picked == [ids[2], ids[0], ids[1]] and not walks
+    # the dropped stale rank never comes back, and nothing is kept twice
+    picked, walks = select()
+    assert picked == [ids[2], ids[0], ids[1]] and not walks
+    progress = semantic_due_selection._cloud_selection_progress
+    ranked = [rank[-1] for rank in (*progress["rows"], *progress["pending"])]
+    assert sorted(ranked) == sorted(ids) and not progress["restated"]
+    assert not calls
+
+
+def test_cloud_selection_reranks_a_re_seed_committed_after_the_class_check(cloud, monkeypatch):
+    """A re-seed takes its updated_at before it commits. A class check made
+    in between does not see the row, and its check time is already later
+    than that updated_at: the next check still reads the row."""
+    led, _, first, calls = cloud
+    for mid in (2, 3):
+        led.save_messages([_message(mid, body="完全合成の過去記録。")])
+        led.semantic_seed(1, [mid], {"source": "history_import"})
+    snapshot(led)
+    jobs = [dict(row) for row in led.db.execute(
+        "SELECT * FROM fetch_jobs WHERE kind='semantic' ORDER BY job_id")]
+    assert [job["job_id"] for job in jobs][0] == first["job_id"] and len(jobs) == 3
+    with led.db:
+        for job in jobs:
+            payload = json.loads(job["payload"])
+            payload.pop("eligible", None)
+            payload.update(reprocess_only=True, notification_free=True)
+            led.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                           (json.dumps(payload), job["job_id"]))
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", None)
+
+    def select():
+        statements = []
+        led.db.set_trace_callback(statements.append)
+        try:
+            with legacy_cloud_routes():
+                picked = semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 1)[0]
+        finally:
+            led.db.set_trace_callback(None)
+        walks = [sql for sql in statements if "NOT INDEXED" in sql]
+        return [row["job_id"] for row in picked], walks
+
+    ids = [job["job_id"] for job in jobs]
+    picked, walks = select()
+    assert picked == ids and walks
+    checked = semantic_due_selection._cloud_selection_progress["checked"]
+    payload = json.loads(jobs[2]["payload"])
+    payload["eligible"] = True
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=?,updated_at=? WHERE job_id=?",
+                       (json.dumps(payload), checked - 5, ids[2]))
+    picked, walks = select()
+    assert picked == [ids[2], ids[0], ids[1]] and not walks
+    picked, walks = select()
+    assert picked == [ids[2], ids[0], ids[1]] and not walks
+    progress = semantic_due_selection._cloud_selection_progress
+    ranked = [rank[-1] for rank in (*progress["rows"], *progress["pending"])]
+    assert sorted(ranked) == sorted(ids) and not progress["restated"]
+    assert not calls
+
+
+def test_cloud_selection_reranks_a_job_re_seeded_as_reprocess_only(cloud, monkeypatch):
+    """The reverse move: a cached job re-seeded in place as reprocess-only
+    (ledger semantic_seed_tx) goes behind the other semantic work on the next
+    call, is returned once, and no page of the table is read again."""
+    led, _, first, calls = cloud
+    for mid in (2, 3):
+        led.save_messages([_message(mid, body="完全合成の過去記録。")])
+        led.semantic_seed(1, [mid], {"source": "history_import"})
+    snapshot(led)
+    jobs = [dict(row) for row in led.db.execute(
+        "SELECT * FROM fetch_jobs WHERE kind='semantic' ORDER BY job_id")]
+    ids = [job["job_id"] for job in jobs]
+    assert ids[0] == first["job_id"] and len(ids) == 3
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", None)
+
+    def select():
+        statements = []
+        led.db.set_trace_callback(statements.append)
+        try:
+            with legacy_cloud_routes():
+                picked = semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 1)[0]
+        finally:
+            led.db.set_trace_callback(None)
+        return [row["job_id"] for row in picked], [sql for sql in statements if "NOT INDEXED" in sql]
+
+    picked, walks = select()
+    assert picked == ids and walks
+    payload = json.loads(jobs[0]["payload"])
+    payload.pop("eligible", None)
+    payload.update(reprocess_only=True, notification_free=True)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=?,updated_at=? WHERE job_id=?",
+                       (json.dumps(payload), time.time(), ids[0]))
+    for _ in range(2):
+        picked, walks = select()
+        assert picked == [ids[1], ids[2], ids[0]] and not walks
+    progress = semantic_due_selection._cloud_selection_progress
+    ranked = [rank[-1] for rank in (*progress["rows"], *progress["pending"])]
+    assert sorted(ranked) == sorted(ids) and not progress["restated"]
+    assert not calls
+
+
 @pytest.mark.parametrize("lane", ["semantic", "extract"])
 @pytest.mark.parametrize("change", ["reply", "edit", "aba"])
 def test_cloud_selection_requires_current_thread_receipt(cloud, lane, change):
@@ -410,7 +586,10 @@ def test_cloud_selection_invalidates_progress_when_config_changes(cloud, monkeyp
     clock[0] = 0.0
     with legacy_cloud_routes():
         selected = semantic_drain._select_cloud_due(led, 'backlog', ('semantic',), False, 1, deadline=10.0)[0]
-    assert selected == [] and semantic_due_selection._cloud_selection_progress is None
+    # the old progress is dropped; the new binding's empty traversal is kept
+    progress = semantic_due_selection._cloud_selection_progress
+    assert selected == [] and progress['binding'] != old
+    assert progress['scanned'] is not None and not progress['rows'] and not progress['pending']
     assert old is not None and not calls
 
 

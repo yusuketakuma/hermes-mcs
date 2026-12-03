@@ -192,6 +192,12 @@ def _note_provider(seen, settings):
 # three short ones separated by minute-long extract work, during which every
 # released gap is taken by other contenders.
 _SEMANTIC_LOCK_TRY_S = 30.0
+# A pass that saved nothing waits before the next one, doubling from the first
+# wait up to the cap (the resident lane's idle cap), so an idle or all-deferred
+# worker stops re-running selection every few seconds; any saved work or carried
+# result resets it. The worker holds no lock while it waits.
+_IDLE_FIRST_S = 2.0
+_IDLE_MAX_S = 30.0
 
 
 def worker(parent, *, index=None, context_only=False):
@@ -237,6 +243,7 @@ def worker(parent, *, index=None, context_only=False):
         provider_seen = {"provider": None}
         carry_failures = 0
         semantic_lock_failures = 0
+        idle_s = _IDLE_FIRST_S
         capacity_checked = float("-inf")
 
         def wait(code):
@@ -361,10 +368,12 @@ def worker(parent, *, index=None, context_only=False):
                         if result.get("updated"):
                             allow_exit_settle = False
                     else:
-                        # The deadline bounds the elapsed time: the fence reads files before every sleep.
+                        # The deadline bounds the elapsed time. The fence walks the source
+                        # tree, so it keeps poll_run_lock's default cadence: it only ends a
+                        # wait early, and the checks after the lock is won stay authoritative.
                         lock, _ = writer_lock.poll_run_lock(
                             _SEMANTIC_LOCK_TRY_S, clock=time,
-                            deadline=time.monotonic() + _SEMANTIC_LOCK_TRY_S, fence_every_s=0,
+                            deadline=time.monotonic() + _SEMANTIC_LOCK_TRY_S,
                             fence=lambda: os.getppid() == parent and writer_lock.updater_state() == initial)
                         if lock is None:
                             # Give a brief lock contention time to clear, but
@@ -461,8 +470,15 @@ def worker(parent, *, index=None, context_only=False):
                     print(json.dumps(record), flush=True)
                     if not allow_exit_settle:
                         return
-                    if not result.get("done"):
-                        time.sleep(2)
+                    if result.get("done"):
+                        idle_s = _IDLE_FIRST_S
+                    elif carry:
+                        # a finished result waits for its save: the loop head retries it soon
+                        idle_s = _IDLE_FIRST_S
+                        time.sleep(idle_s)
+                    else:
+                        time.sleep(idle_s)
+                        idle_s = min(_IDLE_MAX_S, idle_s * 2)
                 except writer_lock.RunLockLost:
                     return
                 except semantic_runtime.RuntimeGuardError:

@@ -130,7 +130,7 @@ def _binding_hold_processor(monkeypatch, *, work=None):
         elif work == 'model':
             llm_fn('synthetic scheduler control')
         elif work == 'other_reason':
-            kw['diagnostics']['code'] = 'empty_repair_marker_binding'
+            kw['diagnostics']['code'] = 'empty_repair_prior_unverified'
         return 'deferred'
 
     monkeypatch.setattr(semantic_drain, '_process_job', process)

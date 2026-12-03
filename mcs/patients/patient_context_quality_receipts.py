@@ -3,6 +3,7 @@ import json
 import math
 import os
 import sqlite3
+import threading
 import patient_context_artifacts as context_artifacts
 from mcs_util import loads_dict, strict_json, valid_hash
 from inference_version import VERSION_KEY, current_meta_pred, read_version
@@ -230,6 +231,8 @@ def _quality_claim(ledger, pid, input_key, deadline, current):
             # not remain as an unstarted pending job forever.
             deleted = ledger.db.execute("DELETE FROM fetch_jobs WHERE kind=? AND next_try<=?",
                                         (patient_context_refresh_state.QUALITY_CLAIM, now)).rowcount
+            released, settled = _release_unreleased_tx(ledger.db, now)
+            deleted += released
             token = os.urandom(16).hex()
             lease = now + max(1.0, deadline - patient_context_refresh_state.time.monotonic()) + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN
             payload = json.dumps({"token": token, "input_key": input_key}, separators=(",", ":"))
@@ -243,6 +246,7 @@ def _quality_claim(ledger, pid, input_key, deadline, current):
             if row.rowcount == 1 and not current(deleted + row.rowcount):
                 raise ValueError("patient_summary_quality_source_changed")
             ledger.db.commit()
+            _settle_unreleased(settled)
             return (token, lease) if row.rowcount == 1 else None
         except BaseException:
             ledger.db.rollback()
@@ -296,11 +300,46 @@ def _quality_integrity(db, pid):
             raise ValueError("patient_summary_quality_metadata_invalid")
 
 
+# Claims this process could not release, as ``(pid, input_key, claim)``: the run lock stayed busy
+# or a transaction was open. The next claim or release of this process deletes each one that it
+# still owns in its own writer transaction, so a lost release does not leave the patient's
+# quality work blocked until the lease ends. An entry whose lease has ended is dropped: the next
+# claim deletes expired leases anyway. Runtime state, so lower-case: the loaded code witness
+# (``semantic_candidate``) hashes this module's upper-case names as constants.
+_unreleased = []
+_unreleased_lock = threading.Lock()
+
+
+def _release_unreleased_tx(db, now):
+    """In the caller's writer transaction, delete this process's unreleased claims that still hold.
+
+    Returns the rows deleted and the entries settled, to drop with ``_settle_unreleased`` once
+    the transaction commits."""
+    with _unreleased_lock:
+        pending = list(_unreleased)
+    deleted, settled = 0, []
+    for entry in pending:
+        pid, input_key, claim = entry
+        if claim[1] <= now:
+            settled.append(entry)
+        elif _quality_claim_held(db, pid, input_key, claim):
+            deleted += db.execute("DELETE FROM fetch_jobs WHERE kind=? AND project_id=? AND message_id=0",
+                                  (patient_context_refresh_state.QUALITY_CLAIM, pid)).rowcount
+            settled.append(entry)
+    return deleted, settled
+
+
+def _settle_unreleased(settled):
+    with _unreleased_lock:
+        _unreleased[:] = [entry for entry in _unreleased if entry not in settled]
+
+
 def _quality_release(ledger, pid, input_key, claim):
-    if ledger.db.in_transaction:
-        return
-    fd = _acquire()
+    """End the claim; one that cannot be ended now is left to this process's next claim or release."""
+    fd = None if ledger.db.in_transaction else _acquire()
     if fd is None:
+        with _unreleased_lock:
+            _unreleased.append((pid, input_key, claim))
         return
     try:
         ledger.db.execute("BEGIN IMMEDIATE")
@@ -308,12 +347,14 @@ def _quality_release(ledger, pid, input_key, claim):
             if _quality_claim_held(ledger.db, pid, input_key, claim):
                 ledger.db.execute("DELETE FROM fetch_jobs WHERE kind=? AND project_id=? AND message_id=0",
                                   (patient_context_refresh_state.QUALITY_CLAIM, pid))
+            _, settled = _release_unreleased_tx(ledger.db, patient_context_refresh_state.time.time())
             ledger.db.commit()
         except BaseException:
             ledger.db.rollback()
             raise
     finally:
         os.close(fd)
+    _settle_unreleased(settled)
 
 
 def _quality_answers(db, pid, audit_key, fact_ids, *, purpose="summary", identity=None):

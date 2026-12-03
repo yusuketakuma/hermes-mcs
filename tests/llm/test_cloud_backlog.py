@@ -356,8 +356,9 @@ def test_worker_alternates_cloud_only_units_without_local_calls(
     # yields to extract, covered by the bounded-contention test below.
     assert seen == ["extract", "semantic"]
     assert len(acquisitions) == 2 + retries
-    idle = [2] if done == 0 else []
-    assert waits == idle + [1] * retries + idle
+    # an empty pass doubles the idle wait before the next one
+    first, second = ([2], [4]) if done == 0 else ([], [])
+    assert waits == first + [1] * retries + second
     passes = [json.loads(line) for line in capsys.readouterr().out.splitlines()
               if json.loads(line).get('event') == 'cloud_backlog_pass']
     assert passes[0].get('reason') == selection_reason
@@ -2289,3 +2290,41 @@ def test_no_backlog_worker_spawns_while_the_window_is_open_but_the_route_is_not(
         assert spawned == [True, True]            # patient-context children only
     finally:
         owner.close()
+
+
+@pytest.mark.parametrize('done,expected', [
+    ([0] * 8, [2, 4, 8, 16, 30, 30, 30, 30]),
+    ([0, 0, 0, 1, 0, 0], [2, 4, 8, 2, 4]),
+])
+def test_empty_passes_back_off_to_a_bounded_idle_wait(carry_worker, monkeypatch, done, expected):
+    """Passes that save nothing double the wait before the next one up to the cap;
+    saved work resets it, so new work is picked up within the cap."""
+    import extract_llm
+    import semantic_drain
+    import writer_lock
+    state, _ = carry_worker
+    waits, polls = [], []
+    results = list(done)
+
+    def run(*args, **kwargs):
+        if len(results) == 1:
+            state.alive = False
+        return {'done': results.pop(0)}
+
+    real_poll = writer_lock.poll_run_lock
+
+    def poll(*args, **kwargs):
+        polls.append(kwargs.get('fence_every_s', 1.0))
+        return real_poll(*args, **kwargs)
+
+    monkeypatch.setattr(extract_llm, 'run_pending', run)
+    monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
+    monkeypatch.setattr(semantic_drain, 'run_due', run)
+    monkeypatch.setattr(writer_lock, 'poll_run_lock', poll)
+    monkeypatch.setattr(backlog.time, 'sleep', waits.append)
+    with legacy_cloud_routes():
+        backlog.worker(991)
+    assert waits == expected
+    assert max(waits) <= backlog._IDLE_MAX_S
+    # the semantic turn's lock wait keeps the shared fence cadence (no source walk per poll)
+    assert polls and all(cadence >= 1.0 for cadence in polls)
