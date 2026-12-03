@@ -335,3 +335,33 @@ def test_cli_retirable_skips_malformed_payload_json(world, capsys):
     assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
     out = json.loads(capsys.readouterr().out)
     assert [item['job_id'] for item in out['jobs']] == [job]
+
+
+def test_retired_job_is_diagnosed_as_retired_not_as_an_unknown_failure(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['outcome'] == 'applied'
+    ledger.db.execute('BEGIN')
+    report = job_diagnostics.diagnose_job(ledger.db, cfg, job)
+    ledger.db.rollback()
+    assert report['reason_code'] == 'semantic_retired'
+    assert report['remediation_code'] == 'retired' and 'retired' in report['blockers']
+    assert 'reason_unverified' not in report['warnings']
+
+
+@pytest.mark.parametrize('kind', ['semantic_facts_v4', 'semantic_extraction_chunk_v2', 'semantic_coverage'])
+def test_current_semantic_outputs_prove_progress_for_retire_and_retirable(world, capsys, kind):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES(?,1,42,'{}','{}',1)",
+                      (kind,))
+    ledger.db.commit()
+    assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
+    assert json.loads(capsys.readouterr().out)['jobs'] == []
+    assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['error'] == 'retire_progress_unverified'
+
+
+def test_usage_reserved_by_a_failed_attempt_does_not_block_retire(world):
+    ledger, job, payload, cfg = prepare_retirable(world)
+    ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                      "VALUES('semantic_usage',1,42,'{}','{}',1)")
+    ledger.db.commit()
+    assert mcs_requests.apply_command(ledger, retire_request(world), cfg=cfg)['outcome'] == 'applied'

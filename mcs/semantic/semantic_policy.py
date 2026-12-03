@@ -72,6 +72,12 @@ LOCAL_MODEL_UNGATED_KINDS = frozenset({
     KIND_SUMMARY_FORMAT_REPAIR, KIND_POLICY, KIND_DRAIN_RUN, KIND_SHADOW_V2,
     "semantic_loop_completion", "loop_relation_rejected", "semantic_facts_v4_skipped", "v4_stage",
     "v4_diagnostic", "v4_retire_cohort", "v4_retire_item"})
+# Semantic outputs for a post: any of them proves a job already progressed, so
+# `mcs jobs retirable` / ops.semantic_retire leave that job alone.  Usage rows are
+# reserved before every model call, failed ones included, so they prove nothing.
+RETIRE_PROGRESS_KINDS = tuple(sorted(LOCAL_MODEL_GATED_KINDS | {
+    KIND_BUNDLE, KIND_ASSESS, KIND_FACT_AUDIT, KIND_FACT_REPAIR, KIND_MANIFEST, KIND_AUDIT,
+    KIND_COVERAGE, KIND_REPAIR, KIND_SUMMARY_FORMAT_REPAIR}))
 
 MODES = ("off", "shadow", "assist", "enforce")
 # Which extraction path produces the fact set consumed downstream.

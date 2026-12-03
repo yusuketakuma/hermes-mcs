@@ -20,10 +20,10 @@ import pytest
 
 import brain_export
 import import_drug_master
-import mcs_repair
 import mcs_restore
 import mcs_update
 import safe_io
+import snapshot_evidence
 
 
 @pytest.mark.parametrize("operation", ["export", "master", "repair_hash", "consent_read",
@@ -49,7 +49,7 @@ def test_ops_owned_stream_failure_closes_descriptor(tmp_path, monkeypatch, opera
                     import_drug_master.Conversion({}, b"synthetic"), tmp_path / "dictionary.json")
         elif operation == "repair_hash":
             def invoke():
-                mcs_repair.hash_file(source)
+                snapshot_evidence.hash_file(source)
         elif operation in {"consent_read", "consent_publish"}:
             directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
             def invoke():

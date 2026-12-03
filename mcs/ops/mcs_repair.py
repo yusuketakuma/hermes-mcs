@@ -27,7 +27,7 @@ from mcs_queries import REPLY_GAP
 from mcs_util import (canonical, payload_hash as canonical_digest, reject_constant,
                       unique_pairs, valid_hash, valid_uuid)
 from safe_io import fsync_dir, read_regular_nofollow, fdopen_owned
-from snapshot_evidence import SnapshotBinding, hash_file, snapshot_binding  # noqa: F401
+from snapshot_evidence import SnapshotBinding, hash_file, snapshot_binding
 
 FORMAT = "mcs-repair/1"
 STAGES = ("backup", "audit", "coverage", "reconcile", "supplement", "artifacts", "rollup")

@@ -8,6 +8,9 @@ from mcs_queries import incomplete_reply_roots
 from mcs_util import loads_dict
 from local_chat_vocabulary import ACQUISITION_STATES
 
+# Failed fetch jobs shown as 取得失敗; a semantic job a human retired was not a failed fetch.
+FETCH_FAILED = "state='failed' AND NOT (kind='semantic' AND reason_code IS 'semantic_retired')"
+
 
 def mentions(reader, mid, *, cfg=None):
     """Return all mention classes from the current generation, without rule fallback."""
@@ -247,7 +250,7 @@ def timeline(view, project_id, *, name=None, since=None, until=None, limit=50, c
                               (project_id,)).fetchone()
     if patient is None:
         raise ValueError("unknown_project")
-    failed = view.db.execute("SELECT count(*) FROM fetch_jobs WHERE project_id=? AND state='failed'",
+    failed = view.db.execute(f"SELECT count(*) FROM fetch_jobs WHERE project_id=? AND {FETCH_FAILED}",
                              (project_id,)).fetchone()[0]
     dictionary, progress, active, active_state = dictionary_state(view.db, cfg)
     query_codes = query_identities(active, name) if name is not None else set()
