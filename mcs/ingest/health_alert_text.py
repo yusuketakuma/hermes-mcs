@@ -255,7 +255,7 @@ def _lineworks_actions() -> dict:
     }
 
 
-_AREA_JA = (("semantic", "意味チェック（任意機能）"), ("extract_backlog", "要約の抽出"),
+_AREA_JA = (("run_lock", "収集の開始"), ("semantic", "意味チェック（任意機能）"), ("extract_backlog", "要約の抽出"),
             ("cloud_llm", "外部AI処理"), ("external_transfer", "外部AI処理"),
             ("provider_settings", "外部AI処理"),
             ("local_llm", "要約の抽出"), ("llm_endpoint", "要約の抽出"),
@@ -332,7 +332,7 @@ def _impact(report: dict, reasons) -> str:
             parts.append("通知の状態を確認できません。")
         else:
             parts.append("・".join(unchecked) + "の配送状況を今回確認できません。")
-    if report.get("run_status") == "ok":
+    if report.get("run_status") == "ok" and "収集の開始" not in seen:
         parts.append("収集は動いています。")
     return "".join(parts) or "稼働状況の確認が必要です。"
 
