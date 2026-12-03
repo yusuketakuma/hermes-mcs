@@ -747,9 +747,7 @@ def test_source_digest_change_reuses_legacy_checkpoint_and_only_repairs_missing_
         # Historical completed leaves have no quality tag, even when empty.
         extract_llm._persist_chunks(db, source, {0: {}})
         before_binding = extract_llm._chunk_context(source, None, checkpoint=True)
-        monkeypatch.setattr(extract_llm, "_LOADED_SOURCE_DIGESTS", {
-            **extract_llm._LOADED_SOURCE_DIGESTS, "clinical_values": "0" * 64})
-        monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', extract_llm._LOADED_SOURCE_DIGESTS)
+        monkeypatch.setitem(extract_llm._LOADED_SOURCE_DIGESTS, "clinical_values", "0" * 64)
         assert extract_llm._chunk_context(source, None, checkpoint=True) == before_binding
         assert extract_llm._saved_chunk_state(db.db, source)[1] == {0: {}}
         calls = []
