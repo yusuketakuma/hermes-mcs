@@ -131,7 +131,9 @@ def _origin_withdrawn(cfg, origin):
         return True
     state = cloud_profile_contract.resolve_contract(cfg, pin, route='reextract',
                                                     purpose=origin['purpose'], wait=False)
-    if state.state == 'gone' or state.settings is None:
+    if (state.state == 'gone' or state.settings is None or state.selection is None
+            or cloud_profile_contract.selection_contract(state.selection)
+            != cloud_profile_contract.selection_contract(origin['selection'])):
         return True
     scope = {'cloud_llm': state.settings}
     return origin['scope'] not in (cloud_policy.scope_generation(scope),

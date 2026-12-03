@@ -176,7 +176,8 @@ def _journal_unit(unit, source, cfg):
     origin = {'project_id': source['project_id'], 'source_key': source['source_key'],
               'source_binding': source['_source_binding'], 'contract': local['contract'],
               'input_binding': unit._input_binding(), 'selection': dict(unit.selection),
-              'scope': cloud_policy.scope_generation({'cloud_llm': cloud_inference.resolve_cloud_settings(cfg)}),
+              # The scope the unit sends under: a stand-in provider's unit is pinned to its contract.
+              'scope': unit.scope,
               'purpose': unit.purpose}
     record = unit.result
 
