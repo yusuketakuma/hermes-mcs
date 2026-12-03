@@ -193,6 +193,57 @@ def _apply_retry_tx(db, req: dict, now: float, cfg=None) -> tuple[str | None, di
     return None, extra
 
 
+def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    row, error = retry_job_row(db, req["project_id"], req["job_id"])
+    if error:
+        return error, {}
+    payload = parse_retry_object(read_retry_payload(db, row))
+    if payload is None:
+        return "invalid_payload", {"job_id": row["job_id"]}
+    try:
+        current_hash = payload_hash(payload)
+    except (TypeError, ValueError, RecursionError):
+        return "invalid_payload", {"job_id": row["job_id"]}
+    if current_hash != req["expected_payload_hash"]:
+        return "payload_changed", {"job_id": row["job_id"]}
+    if row["state"] != "pending":
+        return "retire_not_pending", {"job_id": row["job_id"]}
+    if row["attempts"] != 0:
+        return "retire_attempted", {"job_id": row["job_id"]}
+    if (type(row["created_at"]) not in (int, float) or type(row["updated_at"]) not in (int, float)
+            or row["updated_at"] != row["created_at"]
+            or now - row["updated_at"] < req["min_age_days"] * 86400):
+        return "retire_age_unverified", {"job_id": row["job_id"]}
+    targets = payload.get("targets")
+    if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
+        return "invalid_payload", {"job_id": row["job_id"]}
+    semantic_kinds = ("semantic_assess", "semantic_facts", "semantic_facts_v2", "semantic_facts_audit",
+                      "semantic_facts_repair", "canonical_projection", "semantic_source_manifest",
+                      "semantic_summary", "semantic_audit", "semantic_candidate", "semantic_repair",
+                      "semantic_summary_format_repair")
+    marks = ",".join("?" for _ in semantic_kinds)
+    for message_id in targets:
+        if db.execute(
+                f"SELECT 1 FROM main.artifacts WHERE project_id=? AND message_id=? AND kind IN ({marks}) LIMIT 1",
+                (req["project_id"], message_id, *semantic_kinds)).fetchone() is not None:
+            return "retire_progress_unverified", {"job_id": row["job_id"]}
+    rowid_alias = row['retry_rowid_alias']
+    changes_before = db.total_changes
+    cur = db.execute(
+        "UPDATE main.fetch_jobs SET state='failed',reason_code='semantic_retired',next_try=0,updated_at=? "
+        f'WHERE "{rowid_alias}"=? AND job_id=? COLLATE BINARY AND kind=? AND project_id=? '
+        "AND state='pending' AND attempts=0",
+        (now, row['retry_rowid'], row["job_id"], _SEMANTIC_JOB, req["project_id"]),
+    )
+    if cur.rowcount != 1 or db.total_changes != changes_before + 1 or db.execute(
+            f'SELECT 1 FROM main.fetch_jobs WHERE "{rowid_alias}"=? '
+            "AND job_id=? COLLATE BINARY AND kind=? AND project_id=? "
+            "AND state='failed' AND attempts=0 AND reason_code='semantic_retired' AND next_try=0",
+            (row['retry_rowid'], row['job_id'], _SEMANTIC_JOB, req['project_id'])).fetchone() is None:
+        raise sqlite3.DatabaseError('semantic_retire_write_unverified')
+    return None, {"job_id": row["job_id"], "retired": True, "min_age_days": req["min_age_days"]}
+
+
 def _apply_control_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
     project_id = req["project_id"]
     if not _project_exists(db, project_id):
@@ -738,6 +789,8 @@ def apply_tx(db, req: dict, now: float | None = None, *,
         return _apply_scan_tx(db, req, current)
     if req["cmd"] == "ops.retry":
         return _apply_retry_tx(db, req, current, cfg)
+    if req["cmd"] == "ops.semantic_retire":
+        return _apply_semantic_retire_tx(db, req, current)
     if req["cmd"] in ("ops.pause", "ops.resume"):
         return _apply_control_tx(db, req, current)
     if req["cmd"] == "ops.adopt_summary":
