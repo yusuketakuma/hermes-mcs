@@ -335,7 +335,10 @@ HISTORY_REFUSALS = frozenset({"repeat_success", "repeat_failed", "repeat_unsettl
 REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed", "repeat_unsettled"})
 # Owner decision 2026-11-25: the same logical request may be billed for the first
 # send plus five failure retries; the next verified repeat refuses like any other.
-# A constant, not a setting.
+# Narrowed 2026-12-03 for NO_RESEND_AFTER_VALIDATION_ROUTES (patient context): an answer local
+# validation rejected there is never resent, so it neither uses nor counts toward this limit;
+# reextract and semantic keep it. A length stop resent under a larger output bound counts on
+# every route. A constant, not a setting.
 FAILED_SEND_BILLED_LIMIT = CLOUD_MAX_ATTEMPTS
 
 
@@ -423,7 +426,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     are retryable cloud failures may be sent again as a separate billed attempt, at most
     :data:`FAILED_SEND_BILLED_LIMIT` billed attempts in total; a provider-proven
     refusal (``contract_error_detail``) is never resent or counted, nor is a length stop under
-    an unchanged output bound; local fallback
+    an unchanged output bound or, on patient context, any answer local validation rejected; local fallback
     never passes a settled failure without a disposition. Everything else refuses exactly as
     without it. Without ``local_fallback`` the clock is never read."""
     if supersede is not None and (type(supersede) is not list or not local_fallback
@@ -610,8 +613,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             # failure, or an unsettled one. A verified settled failure permits a resend on
             # the send path only (the unit stayed unanswered and fully accounted; the new
             # send is a separate billed attempt, capped at FAILED_SEND_BILLED_LIMIT
-            # billed attempts). A provider-proven refusal detail is excluded: the provider
-            # already declined this content, so it refuses and is never counted. Local
+            # billed attempts). A provider-proven refusal detail, and on patient context an
+            # answer local validation rejected, are excluded (_resendable_failure): the identical
+            # resend is refused again or passes only by chance, so it refuses and is never counted. Local
             # fallback never passes a settled failure without a disposition, and success,
             # unproven and unknown outcomes still refuse duplicates.
             successful = (not validation_failed
