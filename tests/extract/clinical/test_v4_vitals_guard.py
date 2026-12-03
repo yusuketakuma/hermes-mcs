@@ -25,18 +25,23 @@ def test_full_width_decimal_vital_kept(body):
     ('P72 SpO2測定不可', {'hr': 72}),
     ('P88 BS測定せず', {'hr': 88}),
     ('P72 SpO2 97%', {'hr': 72, 'spo2': 97}),
-    ('KT36.5 SpO2 97', {'bt': 36.5}),
-    ('KT36.5 BP120/80', {'bt': 36.5}),
     ('体温36.5℃', {'bt': 36.5}),
-    ('36.5℃', {'bt': 36.5}),
-    ('120/80mmHg', {'sbp': 120, 'dbp': 80}),
 ])
 def test_following_label_does_not_relabel(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == vit
 
 
-def test_unit_after_number_still_remaps():
-    assert clinical_values.grounded_vitals('36.5℃', {'hr': 36.5}) == {'bt': 36.5}
+# A value with no label before it is dropped: a unit after it (36.5℃, 120/80mmHg) and a following label
+# never decide its vital (synthetic).
+@pytest.mark.parametrize('body, vit', [
+    ('KT36.5 SpO2 97', {'bt': 36.5}),
+    ('KT36.5 BP120/80', {'bt': 36.5}),
+    ('36.5℃', {'bt': 36.5}),
+    ('120/80mmHg', {'sbp': 120, 'dbp': 80}),
+    ('36.5℃', {'hr': 36.5}),
+])
+def test_an_unlabelled_value_is_dropped_whatever_its_unit(body, vit):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == {}
 
 
 # v4: bare 'P' pulse label and SQL thin check counting reply (synthetic).
@@ -63,7 +68,7 @@ def test_arrhythmia_count_is_not_pulse_rate():
     assert clinical_values.grounded_vitals('不整脈が60～70回', {'hr': 60}) == {}
     assert clinical_values.grounded_vitals('脈拍72。現在、不整脈が20秒持続', {'hr': 72}) == {'hr': 72}
     assert clinical_values.grounded_vitals('不整脈:\n60回', {'hr': 60}) == {}
-    assert clinical_values.grounded_vitals('不整脈あり、120/80mmHg', {'sbp': 120, 'dbp': 80}) == {'sbp': 120, 'dbp': 80}
+    assert clinical_values.grounded_vitals('不整脈あり、120/80mmHg', {'sbp': 120, 'dbp': 80}) == {}
 
 
 # A finding written as absent names no count, so a pulse rate after it (72/分, 72回/分, 72bpm) is the
@@ -228,30 +233,32 @@ def test_a_validated_pulse_beside_an_absent_finding_is_kept(body, vit):
 
 
 # The 収縮 of 期外収縮 is a finding's word, no blood-pressure label: the pulse after it stays a pulse and
-# is never shown as a systolic pressure, even when the model named it one (synthetic, from review).
+# is never shown as a systolic pressure: named one by the model, it is dropped (synthetic, from review).
 @pytest.mark.parametrize('body', ['HR 期外収縮なし 68/分', '脈拍 心室性期外収縮なし 68'])
 def test_the_contraction_of_an_extrasystole_names_no_blood_pressure(body):
     assert extract_validation.validate({'vitals': {'hr': 68}, 'summary': 's'}, body).get('vitals') == {'hr': 68}
-    assert clinical_values.grounded_vitals(body, {'sbp': 68}) == {'hr': 68}
+    assert clinical_values.grounded_vitals(body, {'sbp': 68}) == {}
 
 
-# A label written inside a finding's word (二段脈's 脈, 頻脈's 脈, 低血糖's 血糖, 呼吸困難's 呼吸) names no
-# reading: the value after it stays the waiting label's and is never shown as another vital (synthetic).
-@pytest.mark.parametrize('body, vit, wrong', [
-    ('血圧 二段脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'hr': 120}),
-    ('血圧 三段脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'hr': 120}),
-    ('血圧 頻脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'hr': 120}),
-    ('血圧 徐脈なし 130/70', {'sbp': 130, 'dbp': 70}, {'hr': 130}),
-    ('脈拍 低血糖なし 72', {'hr': 72}, {'bs': 72}),
-    ('SpO2 呼吸困難なし 95', {'spo2': 95}, {'rr': 95}),
-    ('SpO2 呼吸停止なし 96', {'spo2': 96}, {'rr': 96}),
+# A label written inside a finding's or a symptom's word (二段脈's 脈, 頻脈's 脈, 低血糖's 血糖, 呼吸困難's 呼吸)
+# names no reading and never moves a value to its vital. A finding may stand between a label and its value
+# (血圧 二段脈なし 120/80); a symptom naming another vital leaves the value's vital undecided (synthetic).
+@pytest.mark.parametrize('body, vit, kept', [
+    ('血圧 二段脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'sbp': 120, 'dbp': 80}),
+    ('血圧 三段脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'sbp': 120, 'dbp': 80}),
+    ('血圧 頻脈なし 120/80', {'sbp': 120, 'dbp': 80}, {}),
+    ('血圧 徐脈なし 130/70', {'sbp': 130, 'dbp': 70}, {}),
+    ('脈拍 低血糖なし 72', {'hr': 72}, {}),
+    ('SpO2 呼吸困難なし 95', {'spo2': 95}, {}),
+    ('SpO2 呼吸停止なし 96', {'spo2': 96}, {}),
 ])
-def test_a_label_inside_a_finding_word_names_no_reading(body, vit, wrong):
-    assert clinical_values.grounded_vitals(body, dict(vit)) == vit
+def test_a_label_inside_a_finding_word_names_no_reading(body, vit, kept):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == kept
     first = next(iter(vit))
-    assert clinical_values.grounded_vitals(body, dict(wrong)) == {first: vit[first]}
+    wrong = {'rr' if first == 'spo2' else 'bs' if first == 'hr' else 'hr': vit[first]}
+    assert clinical_values.grounded_vitals(body, dict(wrong)) == {}
     out = extract_validation.validate({'vitals': dict(wrong), 'summary': 's'}, body).get('vitals') or {}
-    assert not set(out) & set(wrong)
+    assert not out
 
 
 def test_reply_counts_as_fact_in_sql_thin_check(tmp_path, monkeypatch):

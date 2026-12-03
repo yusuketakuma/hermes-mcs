@@ -115,7 +115,7 @@ def test_later_question_does_not_replace_a_different_completed_statement():
 
 
 @pytest.mark.parametrize("body,values,expected", [
-    ("本人の血圧120/80を測定しました。", {"sbp": 180, "dbp": 80}, {"dbp": 80}),
+    ("本人の血圧120/80を測定しました。", {"sbp": 180, "dbp": 80}, {}),
     ("本人の血圧120/80を測定しました。", {"sbp": 120, "dbp": 80}, {"sbp": 120, "dbp": 80}),
     ("本人は落ち着いています。", {"sbp": 180}, {"sbp": 180}),
     ("本人の体温36.5℃を測定しました。", {"bt": 38.0}, {}),
