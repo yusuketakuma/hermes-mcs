@@ -103,9 +103,6 @@ async def call_native(fn, *, retry_allowed=None, retry=True, **kwargs):
     return await fn(**kwargs)
 
 
-# first chunk of one MCS post in a thread card (notify_parts._body_groups):
-# its summary/stamps header when the post is header/body-split, else
-# its first source-text chunk
 # chat.update rejections that prove the prior reply cannot be edited
 _REPOST_ON_UPDATE = frozenset({"message_not_found", "cant_update_message",
                                "edit_window_closed"})
