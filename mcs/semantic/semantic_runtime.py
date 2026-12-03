@@ -18,7 +18,7 @@ from contextlib import suppress
 
 from mcs_util import loads_dict, payload_hash, valid_hash
 # Callers outside this area (semantic_drain, patient context, cloud_policy,
-# semantic) still read the circuit and window checks through this module.
+# cloud_usage_record, semantic) still read the circuit and window checks here.
 from semantic_circuit import (
     _CIRCUIT_FAILURE_CLASSES as _CIRCUIT_FAILURE_CLASSES,
     _circuit_state as _circuit_state,
