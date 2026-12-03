@@ -1,5 +1,5 @@
 """Project source-bound context history without replacing facts or guessing clinical state."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import re
 import hashlib
 import json
@@ -9,8 +9,8 @@ from mcs_util import locate_quote_span
 from clinical_scope import (CURRENT_MARK, FAMILY_PERSON, OTHER_PERSON, current_medication_continuation, source_axes,
                             source_polarity, source_resolution, source_assertion_span)
 from clinical_values import _is_unambiguous_bp_date_marker, written_day, medication_source_dose_unrecorded
+from site_time import JST as _JST
 
-_JST = timezone(timedelta(hours=9))
 _DATES = ("measured_on", "observed_on", "onset", "last_confirmed_on")
 _ACTION = re.compile(r"開始|継続|変更|中止|保留|再開")
 _PAIRED_DATE = re.compile(r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*[（(]\s*(本日|今日|昨日|明日|翌日)\s*[）)]")

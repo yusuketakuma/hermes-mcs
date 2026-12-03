@@ -1,15 +1,15 @@
 """Select bounded patient-context reports for the summary and validate its verbatim choices without I/O."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 import json
 import math
 import re
 
 from patient_context import CATEGORIES
 import patient_context_plan as context_plan
+from site_time import JST as _JST
 
 MAX_FACTS = 256
 MAX_SUMMARY = 12
-_JST = timezone(timedelta(hours=9))
 _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # One 12-slot cycle: current 4, conflict 3, plan 2, unknown 2, history 1.
 _CYCLE = ("current", "conflict", "plan", "current", "unknown", "conflict",
