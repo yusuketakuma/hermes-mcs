@@ -115,7 +115,14 @@ WHERE kind='semantic' AND json_valid(payload)
 GROUP BY execution_cause;
 ```
 
-`source_generation` は thread ごとの値なので、単一の SQL 定数では比較できません。読取り専用の Python で `Ledger._semantic_source_generation(project_id, root)` を計算し、payload の値と比較します。ただし現在の payload には `reprocess_reason` が保存されていません。世代不一致・source不一致・legacy registry・target欠落は重なり得るため、稼働DBの後追い集計では厳密な原因別件数を出せません。これは調査の制約で、原因別集計を本格化する前に理由コードの永続化が必要です。
+`source_generation` は thread ごとの値なので、単一の SQL 定数では比較できません。読取り専用の Python で `Ledger._semantic_source_generation(project_id, root)` を計算し、payload の値と比較します。#738 以降に再 seed された job では `reprocess_reasons` を直接集計できます。理由は同じ execution generation の入力へ対する再 seed ごとに併記され、1件が複数理由に数えられます。現在の値は `initial_adoption`,`stale_public_version`,`stale_execution_generation`,`legacy_registry`,`stale_source_generation`,`target_missing` です。それ以前の job には理由コードがないため、履歴分の厳密な原因別件数は出せません。
+
+```sql
+SELECT je.value AS reason, state, COUNT(*)
+FROM fetch_jobs, json_each(fetch_jobs.payload,'$.reprocess_reasons') je
+WHERE kind='semantic' AND json_valid(payload)
+GROUP BY je.value,state;
+```
 
 ## 新着処理との枠
 
@@ -136,7 +143,7 @@ GROUP BY execution_cause;
 | C. 患者あたり上限 | active患者優先、1患者あたり1日N件まで | 活動の無い過去患者が遅れる | 患者数に比例した暴走を防ぐ | Bと併用 |
 | D. 直近優先 | 直近30日→90日→それ以前の順で層化 | 古い患者状態が長く旧世代のまま残る | 新しい業務に効く部分を先に終わらせる | ownerが層を決める |
 | E. generation分離 | 出力意味を変える contract version と、実装詳細（cache整形・retry・性能）を分ける | 必要な再処理だけになる | 意味を変えない変更での全件再処理を防ぐ | 設計変更として別issue |
-| F. 理由コード永続化 | seed時に `reprocess_reason` を1つ以上保存する | なし | 計測を正確にし、不要な上限設定を防ぐ | Aと同時か先行 |
+| F. 理由コード永続化 | seed時に `reprocess_reasons` を1つ以上保存する | なし | 計測を正確にし、不要な上限設定を防ぐ | #738 で実装 |
 | G. 既存のまま | 新着優先を信じ、空き枠で全件再処理 | 最終的には最新化される | 大規模導入で世代変更ごとに長時間占有 | 推奨しない |
 
 推奨は、まず F で原因を計測可能にし、A で新着優先をcloudにも揃え、B〜Dは実機の件数を見て owner が決める形です。Eは全件再処理の回数そのものを減らす根本策ですが、安全性の契約を変えるため別issueで設計が必要です。
@@ -146,7 +153,7 @@ GROUP BY execution_cause;
 1. `fix: cloud backlog selection must order reprocess-only jobs after arrivals`
    - #734 として実装済み。`_select_cloud_due` に reprocess-last ordering を入れ、持ち越し候補とも順位比較する合成テストを追加した。
 2. `feat: persist semantic reprocess reason codes`
-   - adoption時に `reprocess_reasons`（例 `stale_execution_generation`,`stale_source_generation`,`legacy_registry`,`target_missing`,`initial_adoption`）を payloadへ保存し、読取り専用SQLで原因別件数を出せるようにする。
+   - #738。adoption時に `reprocess_reasons`（例 `stale_public_version`,`stale_execution_generation`,`stale_source_generation`,`legacy_registry`,`target_missing`,`initial_adoption`）を payloadへ保存し、読取り専用SQLで原因別件数を出せるようにする。
 3. `design: split semantic meaning generation from implementation identity`
    - prompt整形・cache・性能改善で全件再処理しないため、意味契約 version の明示化と互換性マトリクスを設計する。
 4. `feat: bound historical reprocessing by day/patient/recency`
