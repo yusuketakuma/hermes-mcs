@@ -34,8 +34,7 @@ import semantic_render
 from mcs_queries import HOLD_PROGRESS_SET
 from mcs_util import CONF_PATH, load_config
 from mcs_util import positive
-from notify_system_text import _SYSTEM_TEXT as _SYSTEM_TEXT, _system_event_text as _system_event_text
-from notify_event_format import _MAX_FILES as _MAX_FILES, _MAX_FILES_BYTES as _MAX_FILES_BYTES, _RENDER_CONFIG, _attachments_map as _attachments_map, _collect_files as _collect_files, _fmt_row as _fmt_row, _followup_files as _followup_files, _message_notice as _message_notice, _msg_rows as _msg_rows, _signal_text as _signal_text, _signal_unit_text as _signal_unit_text, format_event
+from notify_event_format import _RENDER_CONFIG, format_event
 TEXT_CHUNK_WIDTH = 1900
 
 
