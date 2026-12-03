@@ -60,10 +60,11 @@ def cmd_fact_source(args, *, conf_path) -> int:
             try:
                 os.lstat(conf_path)
             except FileNotFoundError:
-                base, cfg = None, {}
-            else:
-                raw_config, base = config_edit._snapshot(conf_path)
-                cfg = config_edit._parse(raw_config)
+                # Creating config.json here would skip the facility review hold that init records.
+                print("解析結果の採用方法: config.json がまだありません。先に mcs setup で初期設定（導入）を完了してから、もう一度実行してください")
+                return 1
+            raw_config, base = config_edit._snapshot(conf_path)
+            cfg = config_edit._parse(raw_config)
             if mcs_util._provider_config_active(conf_path):
                 raise config_edit.ConfigConflict('config_changed')
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
@@ -145,8 +146,6 @@ def cmd_fact_source(args, *, conf_path) -> int:
     approval_attempted = False
     publication_started = False
     try:
-        # Match the former writer's ability to create a missing parent directory.
-        os.makedirs(os.path.dirname(conf_path) or ".", exist_ok=True)
         with config_edit._edit_lock(conf_path) as lock_fd:
             current_state = _locked_current_state(split_initial, base)
             current_state()
@@ -175,9 +174,6 @@ def cmd_fact_source(args, *, conf_path) -> int:
                 prepared = _init_split_changes(split_initial[1], cfg)
                 publication_started = True
                 _publish_split_config(current, prepared, lock_fd, origin='setup_fact_source')
-            elif base is None:
-                publication_started = True
-                safe_io.publish_new_bytes(conf_path, body.encode("utf-8"))
             else:
                 def write_checked(handle):
                     handle.write(body)

@@ -108,12 +108,12 @@ def test_recommended_course_keeps_the_installed_runtime(monkeypatch, capsys):
         return "recommended" if key == "setup_detail" else (cur if cur is not None else default)
 
     monkeypatch.setattr(setup_wizard, "ask", ask)
-    cfg = {"runtime_mode": "standalone", "mcs_login_id": "synthetic"}
+    cfg = {"runtime_mode": "standalone", "mcs_login_id": "synthetic", "notify_target": "local"}
     setup_wizard.wizard(cfg)
     assert "runtime_mode" not in asked and cfg["runtime_mode"] == "standalone"
     assert "導入時に選択済み" in capsys.readouterr().out
     asked.clear()
-    setup_wizard.wizard({"mcs_login_id": "synthetic"})
+    setup_wizard.wizard({"mcs_login_id": "synthetic", "notify_target": "local"})
     assert "runtime_mode" in asked
 
 

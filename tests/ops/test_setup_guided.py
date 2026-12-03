@@ -295,3 +295,201 @@ def test_back_recounts_sections_when_answer_disables_one(monkeypatch, capsys):
     assert setup_wizard.wizard(cfg) == 3
     assert cfg == {"enable": False, "last": "done"}
     assert "【手順 2】終了（現在の選択では全2段階）" in capsys.readouterr().out
+
+
+def test_back_from_a_new_block_leaves_no_empty_block_behind(monkeypatch):
+    """Fails without the fix: going back left notify.slack = {}, which the save rejects."""
+    import copy
+    group = next(group for group in setup_wizard.WIZARD if group[0] == 'Slackの接続先と操作できる人')
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [group])
+    cfg = {'mcs_login_id': 'synthetic', 'notify_target': 'slack:new', 'notify': {'interactive': 'slack'}}
+    answers = iter(['recommended', 'ops', 'b', 'ops', 'A1234567890', 'T1234567890', 'U1234567890'])
+    seen = []
+
+    def answer(prompt):
+        seen.append((prompt, copy.deepcopy(cfg)))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    setup_wizard.wizard(cfg)
+    prompt, at_reask = seen[3]
+    assert 'notify.slack.profile' in prompt
+    assert at_reask == {'mcs_login_id': 'synthetic', 'notify_target': 'slack:new', 'notify': {'interactive': 'slack'}}
+    assert cfg['notify']['slack']['profile'] == 'ops'
+
+
+def test_invalid_answer_reasks_only_that_item_and_keeps_earlier_answers(monkeypatch, capsys):
+    """Fails without the fix: 99 was stored and only the final save validation rejected it."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [
+        ('self_posts', 'bool', False, '自分の投稿', None),
+        ('trickle_pages', 'int', 3, '遡るページ数', None),
+        ('daily_digest.hour_jst', 'int', 8, '送信時刻', None),
+        ('notify_target', 'opt', None, '送り先', None),
+    ])])
+    answers = iter(['detailed', '1', '99', '0', '5', '24', '9', '', 'local'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'self_posts', 'trickle_pages', 'trickle_pages', 'trickle_pages',
+                    'daily_digest.hour_jst', 'daily_digest.hour_jst', 'notify_target', 'notify_target']
+    assert cfg == {'self_posts': True, 'trickle_pages': 5, 'daily_digest': {'hour_jst': 9},
+                   'notify_target': 'local'}
+    output = capsys.readouterr().out
+    assert '1から40までの整数' in output and '0から23までの整数' in output and '必須項目です' in output
+
+
+@pytest.mark.parametrize('interactive,target,accepted', [
+    ('slack', '', True), ('slack', 'slack:new', True), ('off', 'slack:new', True),
+    ('off', '', False), ('discord', '', False)])
+def test_blank_patient_target_is_accepted_only_for_slack_channel_creation(monkeypatch, interactive, target, accepted):
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('送り先', [('notify_target', 'opt', None, '送り先', None)])])
+    answers = iter(['detailed', target, 'local'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'notify': {'interactive': interactive}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify_target'] + ([] if accepted else ['notify_target'])
+    assert cfg.get('notify_target') == ((target or None) if accepted else 'local')
+
+
+@pytest.mark.parametrize('bad', [UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte'), '\udcff'])
+def test_undecodable_input_is_asked_again_instead_of_failing(monkeypatch, capsys, bad):
+    """Fails without the fix: the decode error escaped as a traceback and a lone surrogate reached the config."""
+    answers = iter([bad, 'synthetic-login'])
+
+    def answer(prompt):
+        value = next(answers)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr('builtins.input', answer)
+    assert setup_wizard.ask('mcs_login_id', 'req', None, 'ログインID', None) == 'synthetic-login'
+    assert '読み取れない文字' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('key,kind,cfg,bad,good,expected', [
+    ('semantic.daily_request_budget', 'int', {}, '-3', '100', 100),
+    ('semantic.project_ids', 'intlist', {}, '0', '5', [5]),
+    ('notify.slack.project_ids', 'intlist', {'runtime_mode': 'standalone'}, '0', '7', [7]),
+    ('notify.discord.project_ids', 'intlist', {'runtime_mode': 'standalone'}, '-1', '7', [7]),
+])
+def test_items_checked_only_by_a_section_validator_are_reasked(monkeypatch, capsys, key, kind, cfg, bad, good, expected):
+    """Fails without the fix: the semantic and scope checks never ran on the probe, so the bad value was stored
+    and only the final save validation rejected it, dropping every answer."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [(key, kind, None, '確認', None)])])
+    answers = iter(['detailed', bad, good])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = dict(cfg)
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', key, key]
+    assert setup_wizard.get_key(cfg, key) == expected
+
+
+def test_empty_project_list_is_accepted_while_projects_resolve_automatically(monkeypatch):
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [
+        ('notify.slack.project_ids_auto', 'bool', False, '自動解決', None),
+        ('notify.slack.project_ids', 'intlist', [], '対象', None),
+    ])])
+    answers = iter(['detailed', 'y', ''])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'runtime_mode': 'standalone'}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify.slack.project_ids_auto', 'notify.slack.project_ids']
+    assert cfg['notify']['slack'] == {'project_ids_auto': True, 'project_ids': []}
+
+
+@pytest.mark.parametrize('interactive', ['slack', 'discord', 'lineworks'])
+def test_answer_depending_on_the_chosen_notification_format_is_accepted(monkeypatch, interactive):
+    """Fails without the fix: the item was judged on an empty config (notify.interactive off), so a valid
+    'y' for signals.notify was rejected and the item was asked again."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('確認対象', [
+        ('signals.notify', 'bool', False, '通知カードに表示', None)])])
+    answers = iter(['detailed', 'y', 'n'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'notify': {'interactive': interactive}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'signals.notify']
+    assert cfg['signals'] == {'notify': True}
+
+
+def test_signals_notify_is_still_rejected_when_cards_are_off():
+    assert setup_wizard.item_problem({'notify': {'interactive': 'off'}}, 'signals.notify', True)
+    assert setup_wizard.item_problem({'notify': {'interactive': 'slack'}}, 'signals.notify', True) is None
+
+
+def test_lineworks_room_must_match_the_target_answered_earlier(monkeypatch, capsys):
+    """Fails without the fix: channel_id was judged without notify_target, so room2 was stored and the save
+    validation rejected the whole config, dropping every answer."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('LINE WORKS', [
+        ('notify_target', 'opt', None, '送り先', None),
+        ('notify.lineworks.channel_id', 'req', None, 'トークルーム', None)])])
+    answers = iter(['detailed', 'lineworks:room1', 'room2', 'room1'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'notify': {'interactive': 'lineworks'}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify_target', 'notify.lineworks.channel_id', 'notify.lineworks.channel_id']
+    assert cfg['notify_target'] == 'lineworks:room1'
+    assert cfg['notify']['lineworks']['channel_id'] == 'room1'
+    assert 'LINE WORKSの送信先は' in capsys.readouterr().out
+    # Changing the target on a re-run is not blocked by the older room: the later item is asked next.
+    stale = {'notify': {'interactive': 'lineworks', 'lineworks': {'channel_id': 'room1'}}}
+    assert setup_wizard.item_problem(stale, 'notify_target', 'lineworks:room9') is None
+
+
+def test_discord_role_must_not_be_the_server_id_answered_earlier(monkeypatch, capsys):
+    """Fails without the fix: allowed_role_ids was judged without guild_id, so the @everyone role (equal to the
+    server id) was stored and the save validation rejected the whole config, dropping every answer."""
+    monkeypatch.setattr(setup_wizard, 'WIZARD', [('Discord', [
+        ('notify.discord.guild_id', 'req', None, 'サーバー', None),
+        ('notify.discord.allowed_role_ids', 'csv', None, 'ロール', None)])])
+    answers = iter(['detailed', '111', '111', '222'])
+    keys = []
+
+    def answer(prompt):
+        keys.append(prompt.split('設定項目: ', 1)[1].split()[0].rstrip(':'))
+        return next(answers)
+
+    monkeypatch.setattr('builtins.input', answer)
+    cfg = {'runtime_mode': 'standalone', 'notify': {'interactive': 'discord'}}
+    setup_wizard.wizard(cfg)
+    assert keys == ['setup_detail', 'notify.discord.guild_id',
+                    'notify.discord.allowed_role_ids', 'notify.discord.allowed_role_ids']
+    assert cfg['notify']['discord']['guild_id'] == '111'
+    assert cfg['notify']['discord']['allowed_role_ids'] == ['222']
+    assert '@everyone' in capsys.readouterr().out

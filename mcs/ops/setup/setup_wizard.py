@@ -245,12 +245,21 @@ def set_key(cfg: dict, dotted: str, val):
         val = UNSET
     parts = dotted.split(".")
     if val is UNSET:
-        cur = cfg
+        chain = [cfg]
         for p in parts[:-1]:
-            cur = cur.get(p)
-            if not isinstance(cur, dict):
+            nxt = chain[-1].get(p)
+            if not isinstance(nxt, dict):
                 return
-        cur.pop(parts[-1], None)
+            chain.append(nxt)
+        if parts[-1] not in chain[-1]:
+            return
+        del chain[-1][parts[-1]]
+        # A block this removal leaves empty goes too: a bare notify.slack {}
+        # is rejected at save, so going back must not leave one behind.
+        for depth in range(len(parts) - 1, 0, -1):
+            if chain[depth]:
+                break
+            del chain[depth - 1][parts[depth - 1]]
         return
     cur = cfg
     for p in parts[:-1]:
@@ -259,6 +268,62 @@ def set_key(cfg: dict, dotted: str, val):
             nxt = cur[p] = {}
         cur = nxt
     cur[parts[-1]] = val
+
+
+# Items whose validator rule compares them with an item answered earlier: the
+# later answer is judged together with those earlier ones, and the mismatch the
+# validator reports under their key is shown for the later answer.
+_CHECKED_WITH_EARLIER = {
+    "notify.lineworks.channel_id": ("notify_target", "notify_system_target"),
+    # The @everyone role id equals the server id, so a role is judged against it.
+    "notify.discord.allowed_role_ids": ("notify.discord.guild_id",),
+}
+
+
+def item_problem(cfg: dict, key: str, value) -> str | None:
+    """Return why this answer alone is invalid, or None when it can be accepted.
+
+    Only the answered item is judged, on an otherwise empty config that keeps the
+    runtime mode and the notification format chosen earlier (items such as
+    signals.notify are valid only together with it), plus the earlier items it
+    must agree with, so nothing that depends on items asked later is rejected
+    here. The full validation before saving still covers the other combinations."""
+    from mcs_config import validate_config
+    unanswered = value is UNSET or value is None
+    if key == "notify_target" and (
+            value == "slack:new"
+            or unanswered and get_key(cfg, "notify.interactive") == "slack"):
+        return None  # the Slack setup creates the patient channel after confirmation
+    probe = {}
+    if "runtime_mode" in cfg:
+        probe["runtime_mode"] = cfg["runtime_mode"]
+    if has_key(cfg, "notify.interactive"):
+        probe["notify"] = {"interactive": get_key(cfg, "notify.interactive")}
+    group, _, leaf = key.partition(".")
+    if group == "notify" and leaf.split(".")[0] in ("slack", "discord"):
+        # The scope checks run only for the active transport, and an empty
+        # project list is valid while the scope resolves projects automatically.
+        transport = leaf.split(".")[0]
+        probe["notify"] = {"interactive": transport}
+        if get_key(cfg, f"notify.{transport}.project_ids_auto") is True:
+            probe["notify"][transport] = {"project_ids_auto": True}
+    related = _CHECKED_WITH_EARLIER.get(key, ())
+    for earlier in related:
+        if has_key(cfg, earlier):
+            set_key(probe, earlier, get_key(cfg, earlier))
+    if not unanswered:
+        set_key(probe, key, value)
+    for error in validate_config(probe)[0]:
+        if error == f"必須の設定項目がありません: {key}":
+            return "必須項目です。値を入力してください。"
+        if error.startswith(key + ":"):
+            return error[len(key) + 1:].strip()
+        if any(error.startswith(earlier + ":") for earlier in related):
+            return error
+        # The semantic validator reports every item as "semantic: ...（詳細: config: semantic_<item>_invalid）".
+        if group == "semantic" and error.startswith("semantic:") and f"semantic_{leaf}_invalid" in error:
+            return error[len("semantic:"):].strip()
+    return None
 
 
 def _fmt(v) -> str:
@@ -370,7 +435,12 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     prompt = (f"  {question}\n    設定項目: {key}"
               + (f" [{' / '.join(marks)}]" if marks else "") + ": ")
     while True:
-        raw = input(prompt).strip()
+        try:
+            raw = input(prompt).strip()
+            raw.encode("utf-8")
+        except UnicodeError:
+            print("    読み取れない文字が含まれています。もう一度入力してください。")
+            continue
         if allow_back and (raw.lower() in ("b", "back") or raw == "戻る"):
             return BACK
         if raw.lower() in ("q", "quit", "中止"):
@@ -500,6 +570,10 @@ def wizard(cfg: dict):
                 if not automatic and (answer is UNSET or answer == []):
                     print("    自動解決がオフのため、1件以上のプロジェクトIDを入力してください。")
                     continue
+            problem = item_problem(cfg, key, answer)
+            if problem:
+                print(f"    {problem}")
+                continue
             history.append((index, old_present, old_value))
             set_key(cfg, key, answer)
             index += 1
