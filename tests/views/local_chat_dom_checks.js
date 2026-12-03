@@ -961,7 +961,11 @@ function checkPostSummaryFrame() {
 // ---------- Resident-screen write paths (ops.js): stamps, requests and their receipts ----------
 const settle = async () => {for (let i = 0; i < 30; i++) await tick();};
 const runTimers = async () => {for (const step of timers.splice(0)) step(); await settle();};
-const reply = (data, ok = true) => ({ok, status: ok ? 200 : 400, json: async () => data});
+const reply = (data, ok = true, status = ok ? 200 : 400) => ({ok, status, json: async () => data});
+// Answers whose outcome the page cannot know: no connection, a bare 5xx from a proxy in front, an unreadable 200.
+const lostAnswers = () => [async () => {throw new TypeError("Failed to fetch");},
+  async () => ({ok: false, status: 502, json: async () => {throw new SyntaxError("not JSON");}}),
+  async () => ({ok: true, status: 200, json: async () => {throw new SyntaxError("not JSON");}})];
 const buttonTexts = node => node.children.filter(child => child.tagName === "button").map(child => child.textContent);
 function residentSession() {
   vm.runInContext('hc.resident = true; hc.user = {staff_id: 1, name: "合成 職員"}; hc.stamps = true; hc.csrf = "synthetic"; hc.vocabulary = {}', sandbox);
@@ -997,11 +1001,13 @@ async function checkLocalStampSend() {
   assert.match(statusOf(box)[0].textContent, /拒否/);
   assert.doesNotMatch(statusOf(box)[0].textContent, /stamp_own_changed/, "staff read words, not error codes");
   // Lost answer: the stamp may have been queued, so it is 結果不明 and the button stays pressed.
-  box = run("localStampControls")(row); press = button(box, "承知");
-  sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
-  await press.onclick();
-  assert.match(statusOf(box)[0].textContent, /結果不明/);
-  assert.equal(press.disabled, true);
+  for (const lost of lostAnswers()) {
+    box = run("localStampControls")(row); press = button(box, "承知");
+    sandbox.fetch = lost;
+    await press.onclick();
+    assert.match(statusOf(box)[0].textContent, /結果不明/);
+    assert.equal(press.disabled, true);
+  }
   // A refusal the server answered is definite: the button comes back, and a second refusal replaces the note.
   box = run("localStampControls")(row); press = button(box, "感謝");
   sandbox.fetch = async () => reply({error: "stamp_own_changed"}, false);
@@ -1049,6 +1055,13 @@ async function checkRequestCreate() {
   let page = requestForm();
   page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
   // The confirm answer is lost: the outcome is unknown, never "not sent", and only the same payload may go again.
+  for (const lost of lostAnswers().slice(1)) {
+    run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+    const other = requestForm(); other.title.value = "合成の依頼"; other.reason.value = "合成の理由";
+    confirmAnswer = lost;
+    await other.send();
+    assert.match(other.outcome.textContent, /結果不明/); assert.equal(other.title.disabled, true);
+  }
   confirmAnswer = async () => {throw new TypeError("Failed to fetch");};
   await page.send();
   assert.match(dialog, /合成 花子/, "the confirmation names the patient");
@@ -1056,6 +1069,14 @@ async function checkRequestCreate() {
   assert.match(page.outcome.textContent, /結果不明/);
   assert.equal(page.title.disabled, true, "the unconfirmed request is not edited into another one");
   assert.equal(page.submit.disabled, false);
+  // A refused resend (a busy server, a changed session) settles nothing: the same payload may go again.
+  for (const refused of [async () => reply({error: "access_log_unavailable"}, false, 503), async () => ({ok: false, status: 403, json: async () => {throw new SyntaxError("not JSON");}})]) {
+    confirmAnswer = refused;
+    await page.send();
+    assert.match(page.outcome.textContent, /結果不明/);
+    assert.equal(page.submit.disabled, false, "a resend of the same command id stays possible");
+    assert.equal(page.title.disabled, true);
+  }
   calls = [];
   confirmAnswer = async () => reply({receipt: {command_id: payload.command_id, payload_hash: "a".repeat(64), outcome: "queued"}});
   await page.send();
@@ -1174,13 +1195,15 @@ async function checkBulkLinkConfirmOnce() {
   page.table.listeners.click();
   assert.equal(page.confirm.disabled, true, "no resend after success");
   // A lost answer: the links may exist, so the screen says so and 確定 stays off until the candidates are read again.
-  page = await open();
-  sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
-  await page.confirm.onclick();
-  page.table.listeners.click();
-  assert.equal(page.confirm.disabled, true);
-  assert.match(page.message(), /確認できませんでした/);
-  assert.doesNotMatch(page.message(), /Failed to fetch/);
+  for (const lost of lostAnswers()) {
+    page = await open();
+    sandbox.fetch = lost;
+    await page.confirm.onclick();
+    page.table.listeners.click();
+    assert.equal(page.confirm.disabled, true);
+    assert.match(page.message(), /確認できませんでした/);
+    assert.doesNotMatch(page.message(), /Failed to fetch/);
+  }
   // A refusal the server answered is definite: 確定 comes back.
   page = await open();
   sandbox.fetch = async () => reply({error: "actor_required"}, false);
@@ -1196,13 +1219,21 @@ async function checkHomecareCreateOutcomeUnknown() {
   if (run("typeof rxForm") === "function") forms.push(["prescription", () => run("rxForm(1, null, () => {})"), () => run('rxForm(1, {prescription_id: 1, version: 1, lines: []}, () => {})')]);
   for (const [kind, create, edit] of forms) {
     for (const [mode, make] of [["create", create], ["update", edit]]) {
+      for (const [index, lost] of lostAnswers().entries()) {
+        const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
+        sandbox.fetch = lost;
+        await form.onsubmit({preventDefault() {}});
+        const message = content(form), label = `${kind} ${mode} answer ${index}`;
+        assert.match(message, /確認できませんでした/, label);
+        assert.doesNotMatch(message, /Failed to fetch/, label);
+        assert.equal(save.disabled, mode === "create", `${label}: only an update is safe to send again`);
+      }
+      // A 5xx the server answered with a code is definite: nothing was stored, so 登録 comes back.
       const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
-      sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
+      sandbox.fetch = async () => reply({error: "not_found"}, false, 503);
       await form.onsubmit({preventDefault() {}});
-      const message = content(form);
-      assert.match(message, /確認できませんでした/, `${kind} ${mode}`);
-      assert.doesNotMatch(message, /Failed to fetch/, `${kind} ${mode}`);
-      assert.equal(save.disabled, mode === "create", `${kind} ${mode}: only an update is safe to send again`);
+      assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
+      assert.equal(save.disabled, false, `${kind} ${mode}`);
     }
   }
 }
