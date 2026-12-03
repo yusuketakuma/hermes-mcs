@@ -28,6 +28,9 @@ def failover(monkeypatch):
             return original(_STAND_IN, route=route, purpose=purpose)
         return original(cfg, route=route, purpose=purpose, root=root, ledger=ledger, ordered=ordered)
     monkeypatch.setattr(cloud_profile_contract, "resolve_profile", resolve)
+    import cloud_policy
+    # The stand-in is judged under its own settings, which read its own (synthetic) key.
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda provider, root=None: "synthetic-" + provider)
     return stopped
 
 
