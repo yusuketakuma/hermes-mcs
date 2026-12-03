@@ -495,9 +495,24 @@ def _notify_max_age_s(cfg, result):
 
 
 def _flush_notifications(ledger, result, deadline, *, arrivals_after=None):
-    """Retain delivery outcomes across the arrival, normal and failure flushes."""
+    """Retain delivery outcomes across the arrival, normal and failure flushes.
+
+    An arrival flush is an early, budget-bounded chance: what it leaves due
+    stays queued for the tick's full flush, which accounts for it itself.
+    Its skips count on every exit and are withdrawn only once a full flush
+    has returned its own account of the queue."""
     outcome = notify_flush.flush(ledger, deadline=deadline, arrivals_after=arrivals_after)
     counts = result.setdefault("notify", {})
+    if arrivals_after is None:
+        withdrawn = counts.pop("arrival_skipped", 0)
+        if withdrawn:
+            counts["skipped"] -= withdrawn
+    else:
+        # A restore-pending skip is deferred out of the due window, so no full
+        # flush can recount it: only the skips left due are withdrawable.
+        due_skips = outcome.get("skipped", 0) - outcome.get("restore_pending", 0)
+        if due_skips > 0:
+            counts["arrival_skipped"] = counts.get("arrival_skipped", 0) + due_skips
     for key, value in outcome.items():
         counts[key] = counts.get(key, 0) + value
     return outcome
