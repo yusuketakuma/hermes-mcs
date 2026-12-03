@@ -40,10 +40,19 @@ def test_download_revision_requeues_only_enabled_changed_generation(tmp_path, mo
         db.attachment_saved(attachment_id, '/synthetic/file', 10, 'first')
         assert db.db.execute("SELECT state FROM fetch_jobs WHERE kind='semantic'").fetchone()[0] == 'done'
         before = db._semantic_source_generation(1, 1)
+        row = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        stale_payload = json.loads(row['payload'])
+        stale_payload['reprocess_only'] = True
+        stale_payload['notification_free'] = True
+        stale_payload['reprocess_reasons'] = ['stale_source_generation']
+        with db.db:
+            db.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                          (json.dumps(stale_payload), row['job_id']))
         db.attachment_saved(attachment_id, '/synthetic/file', 20, 'second', semantic=True)
         row = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
         assert row['state'] == 'pending'
         payload = json.loads(row['payload'])
+        assert 'reprocess_reasons' not in payload
         assert payload['targets'] == [1, 2]
         assert db._semantic_source_generation(1, 1) != before
         with db.db:
