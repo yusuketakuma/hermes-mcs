@@ -60,6 +60,35 @@ _RULES = (
 )
 
 
+# Account refusals a provider names by its status, type or code before doing any work:
+# a failed attempt with one of them and no usage settles at zero. Keyed on the stored facts,
+# not on the rules above, and append-only: a row settled at zero must stay provable.
+# (provider, status, type, code); ANY matches every value, None only an absent field.
+# A refusal known only from message text (a hint) is not here and keeps its reserved maximum.
+UNBILLED_REFUSALS = (
+    ("anthropic", 429, "rate_limit_error", "enforced_spend_limit_reached"),
+    ("anthropic", 402, "billing_error", ANY),
+    ("anthropic", 401, "authentication_error", ANY),
+    ("anthropic", 403, "permission_error", ANY),
+    ("openai", 429, None, OPENAI_QUOTA_CODES),
+    ("openai", 429, "insufficient_quota", OPENAI_QUOTA_CODES),
+    ("openai", 429, "insufficient_quota", None),
+    ("openai", 401, ANY, ANY),
+    ("openai", 403, ANY, ANY),
+)
+
+
+def unbilled_refusal(provider, meta):
+    """Whether a stored, well-formed failed result is an account refusal the provider names
+    by status, type or code (:data:`UNBILLED_REFUSALS`), with no usage."""
+    if (record_error(meta) is not None or "failure_status" not in meta
+            or meta["failure_scope"] != "account" or meta.get("usage") is not None):
+        return False
+    return any(r_provider == provider and r_status == meta["failure_status"]
+               and _field_matches(r_type, meta["failure_type"]) and _field_matches(r_code, meta["failure_code"])
+               for r_provider, r_status, r_type, r_code in UNBILLED_REFUSALS)
+
+
 def identifier(value):
     """``value`` when it is an identifier-shaped string, :data:`UNREADABLE` for any
     other present value, None when absent."""
@@ -104,7 +133,8 @@ def classify(provider, failure):
                 and _field_matches(r_hint, failure.hint)):
             if retryable == "retry_after":
                 retryable = failure.retry_after is not None
-            return Verdict(kind, scope, cause, retryable)
+            # The provider's own "do not retry" wins: every retry is reserved and billed.
+            return Verdict(kind, scope, cause, retryable and failure.should_retry is not False)
     raise AssertionError("failure_rules_incomplete")
 
 

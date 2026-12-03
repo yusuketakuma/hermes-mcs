@@ -691,19 +691,29 @@ def _confirmed_anthropic_payment(result, model):
             or _confirmed_anthropic_usage_limit(result, model))
 
 
-# Account refusals a provider names before doing any work, by the provider that names them.
-# Like the older markers, they are free to try again and reopen only through the human resume.
-_PAYMENT_REJECTION_CAUSES = MappingProxyType({"spend_limit": "anthropic", "credit_balance": "anthropic",
-                                              "usage_limit": "anthropic", "quota": "openai"})
+# Account refusals a provider names only in its message text: proven refusals, by the
+# provider that names them, still charged at their reserved maximum.
+_HINTED_REFUSAL_CAUSES = MappingProxyType({"credit_balance": "anthropic", "usage_limit": "anthropic"})
 
 
-def _confirmed_payment_rejection(result, model):
-    """A stored result the provider refused for the account's spend, credit or quota."""
-    cause = result.get("failure_cause")
-    return (_confirmed_openai_quota(result, model) or _confirmed_anthropic_payment(result, model)
-            or (isinstance(cause, str) and _priced_by(model, _PAYMENT_REJECTION_CAUSES.get(cause))
+def _unbilled_refusal(result, model):
+    """A stored failed result the provider refused for the account by status, type or code: it settles at zero."""
+    provider = model_provider(model)
+    return provider is not None and "usage" in result and failure_scope.unbilled_refusal(provider, result)
+
+
+def _confirmed_account_rejection(result, model):
+    """A stored result the provider refused for the whole account before doing any work.
+
+    Like the older payment markers, it is free to try again once a person resumes the provider."""
+    if _confirmed_openai_quota(result, model) or _confirmed_anthropic_payment(result, model):
+        return True
+    if result.get("error_kind") not in ("payment_required", "auth_error"):
+        return False
+    return (_unbilled_refusal(result, model)
+            or (result.get("error_kind") == "payment_required"
+                and _HINTED_REFUSAL_CAUSES.get(result.get("failure_cause")) == model_provider(model)
                 and result.get("failure_scope") == "account"
-                and result.get("error_kind") == "payment_required"
                 and "usage" in result and result["usage"] is None
                 and failure_scope.record_error(result) is None))
 
@@ -756,9 +766,10 @@ def _settled(m, maximum, matching):
         raise ValueError
     reported = _decimal(r.get("cost_usd"))
     if r.get("usage") is None:
-        if reported != (Decimal(0) if _unbilled(r.get("http_class")) else maximum):
+        free = _unbilled(r.get("http_class")) or _unbilled_refusal(r, m["model"])
+        if reported != (Decimal(0) if free else maximum):
             raise ValueError
-        return reported, _unbilled(r.get("http_class"))
+        return reported, free
     if (reported != usage_cost(r["usage"], model=m["model"], price_version=m["price_version"]) or reported > maximum
             or r["usage"].get("output_tokens", 0) > m["max_tokens"]):
         raise ValueError

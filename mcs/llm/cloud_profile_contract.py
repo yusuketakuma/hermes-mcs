@@ -41,9 +41,9 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     return selection, [reason] if reason else []
 
 
-# Only a provider's own account or key stop moves new work to another provider: caps,
-# cooldowns, prices and the owner's stop switch hold every provider alike.
-FAILOVER_REASONS = frozenset({"auth_error", "payment_required"})
+# Only a provider's own account or key stop, latched or suspected for a while, moves new work
+# to another provider: caps, cooldowns, prices and the owner's stop switch hold every provider alike.
+FAILOVER_REASONS = frozenset({"auth_error", "payment_required", "account_suspected"})
 
 
 def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):

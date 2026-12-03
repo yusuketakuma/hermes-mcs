@@ -14,6 +14,7 @@ import cloud_usage_accounting
 import cloud_usage_record
 import cloud_usage_tally
 import openai_client
+import semantic_circuit
 from anthropic_client import AnthropicError, MODEL
 from ledger import Ledger
 from test_cloud_policy import _reserve, now
@@ -48,7 +49,10 @@ ANTHROPIC_DECISIONS = [
     (429, _body({"type": "rate_limit_error", "message": "synthetic"}), {"retry-after": "5"}, ("rate_limited", True)),
     (429, _body({"type": "rate_limit_error", "message": "synthetic"}), {}, ("rate_limited", False)),
     (500, _body({"type": "api_error", "message": "synthetic"}), {}, ("transport", True)),
-    (500, _body({"type": "api_error", "message": "synthetic"}), {"x-should-retry": "false"}, ("transport", True)),
+    (500, _body({"type": "api_error", "message": "synthetic"}), {"x-should-retry": "false"}, ("transport", False)),
+    (500, _body({"type": "api_error", "message": "synthetic"}), {"x-should-retry": "true"}, ("transport", True)),
+    (400, _body({"type": "invalid_request_error", "message": "synthetic"}), {"x-should-retry": "true"},
+     ("contract_error", False)),
     (504, _body({"type": "timeout_error", "message": "synthetic"}), {}, ("transport", True)),
     (529, _body({"type": "overloaded_error", "message": "synthetic"}), {}, ("transport", True)),
     (302, b"", {}, ("protocol_error", False)),
@@ -194,3 +198,154 @@ def test_a_partial_failure_record_is_held(tmp_path, now, monkeypatch):
         del meta["failure_cause"]
         with pytest.raises(AnthropicError, match="pricing_unverified"):
             cloud_usage_record.record_result(ledger, reservation, meta)
+
+
+def test_a_provider_do_not_retry_header_stops_the_retries():
+    calls = []
+    provider = anthropic_client.AnthropicClient("synthetic", post_fn=lambda *args: calls.append(1) or (
+        500, {"x-should-retry": "false"}, _body({"type": "api_error", "message": "synthetic"})))
+    with pytest.raises(AnthropicError, match="transport"):
+        provider.complete("synthetic", deadline=time.monotonic() + 60, reserve_fn=lambda *args: None)
+    assert len(calls) == 1
+
+
+def _priced(monkeypatch):
+    for module in (cloud_policy, cloud_usage_accounting):
+        monkeypatch.setattr(module, "pricing_valid", lambda *args, **kwargs: True)
+
+
+def test_unknown_failures_across_distinct_units_stop_only_that_provider_for_a_while(tmp_path, now, monkeypatch):
+    _priced(monkeypatch)
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        reservations = [_reserve(ledger, unit=f"u{n}") for n in range(semantic_circuit._CIRCUIT_FAILURE_LIMIT)]
+        for n, reservation in enumerate(reservations, 1):
+            assert cloud_policy.global_block_reason(ledger, model=MODEL) is None
+            cloud_usage_record.record_result(ledger, reservation, _failed(reservation))
+        assert cloud_policy.global_block_reason(ledger, model=MODEL) == "account_suspected"
+        assert cloud_policy.global_block_reason(ledger, model=openai_client.MODEL) is None
+        # Unknown failures never count toward the provider-neutral circuit.
+        assert ledger.artifacts("cloud_circuit") == []
+        stop = json.loads(ledger.artifacts("cloud_provider_stop")[-1]["content"])
+        assert (stop["evidence"], stop["trips"], stop["open_until"]) == ("distinct_units", 1, now + 300.0)
+        monkeypatch.setattr(cloud_policy.time, "time", lambda: now + 301)
+        assert cloud_policy.global_block_reason(ledger, model=MODEL) is None
+        cloud_policy.resume(ledger)
+        assert cloud_policy.global_block_reason(ledger, model=MODEL) is None
+
+
+def _result_row(ledger, model, request_fp, http_class, **meta):
+    ledger.artifact_add("cloud_usage_result", "{}", model=model,
+                        meta={"model": model, "request_fp": request_fp, "http_class": http_class, **meta})
+
+
+def test_retries_of_one_request_are_not_evidence_but_a_200_before_is(tmp_path, now):
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        for _ in range(semantic_circuit._CIRCUIT_FAILURE_LIMIT + 2):
+            _result_row(ledger, MODEL, "fp-same", "http_400", failure_scope="unknown")
+        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-same") is None
+        _result_row(ledger, MODEL, "fp-answered", "http_200")
+        _result_row(ledger, MODEL, "fp-answered", "http_400", failure_scope="unknown")
+        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-answered") == "same_request_after_200"
+        # The other provider's answers are not this provider's evidence.
+        assert semantic_circuit.unknown_failure_evidence(ledger, "openai", "fp-answered") is None
+
+
+def test_a_200_between_breaks_the_distinct_unit_streak(tmp_path, now):
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        for n in range(semantic_circuit._CIRCUIT_FAILURE_LIMIT - 1):
+            _result_row(ledger, MODEL, f"fp-{n}", "http_400", failure_scope="unknown")
+        _result_row(ledger, MODEL, "fp-ok", "http_200")
+        _result_row(ledger, MODEL, "fp-last", "http_400", failure_scope="unknown")
+        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-last") is None
+        _result_row(ledger, openai_client.MODEL, "fp-other", "http_400", failure_scope="unknown")
+        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-last") is None
+
+
+def _suspect(ledger, at):
+    ledger.db.execute("BEGIN IMMEDIATE")
+    with ledger.db:
+        semantic_circuit.write_provider_suspect_tx(ledger, "anthropic", "distinct_units", now=at)
+    return json.loads(ledger.artifacts("cloud_provider_stop")[-1]["content"])
+
+
+def test_a_suspected_stop_waits_longer_each_time_until_the_provider_answers(tmp_path, now):
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        first = _suspect(ledger, now)
+        assert (first["trips"], first["open_until"]) == (1, now + 300.0)
+        assert _suspect(ledger, now + 10)["open_until"] == now + 300.0   # still open: kept
+        second = _suspect(ledger, now + 400)
+        assert (second["trips"], second["open_until"]) == (2, now + 400 + 900.0)
+        third = _suspect(ledger, now + 2000)
+        assert (third["trips"], third["open_until"]) == (3, now + 2000 + 3600.0)
+        fourth = _suspect(ledger, now + 6000)
+        assert (fourth["trips"], fourth["open_until"]) == (4, now + 6000 + 3600.0)
+        _result_row(ledger, MODEL, "fp-ok", "http_200")
+        assert _suspect(ledger, now + 10000)["trips"] == 1
+
+
+def test_a_suspected_stop_never_replaces_a_latched_one(tmp_path, now):
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        with ledger.db:
+            semantic_circuit._write_provider_stop_tx(ledger, "anthropic", "payment_required")
+        _suspect(ledger, now)
+        assert semantic_circuit.provider_stop_reason(ledger, "anthropic") == "payment_required"
+
+
+def test_the_cloud_circuit_waits_longer_each_time_it_reopens(tmp_path):
+    limit = semantic_circuit._CIRCUIT_FAILURE_LIMIT
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        at = 1000.0
+        for expected in (300.0, 900.0, 3600.0, 3600.0):
+            for _ in range(limit):
+                semantic_circuit.record_circuit_result(ledger, AnthropicError("transport", retryable=True),
+                                                       now=at, kind="cloud_circuit")
+            state = semantic_circuit._circuit_state(ledger, at, kind="cloud_circuit")
+            assert state["open_until"] == at + expected
+            at = state["open_until"] + 1
+        semantic_circuit.record_circuit_result(ledger, None, now=at, kind="cloud_circuit")
+        for _ in range(limit):
+            semantic_circuit.record_circuit_result(ledger, AnthropicError("transport", retryable=True),
+                                                   now=at, kind="cloud_circuit")
+        assert semantic_circuit._circuit_state(ledger, at, kind="cloud_circuit")["open_until"] == at + 300.0
+
+
+def _account_failure(reservation, status, error_type, code, cause, kind="payment_required"):
+    return {"model": reservation["model"], "request_fp": reservation["request_fp"], "usage": None,
+            "http_class": f"http_{status}", "error_kind": kind,
+            "failure_status": status, "failure_type": error_type, "failure_code": code,
+            "failure_scope": "account", "failure_cause": cause}
+
+
+@pytest.mark.parametrize("status,error_type,code,cause,kind,free", [
+    (402, "billing_error", None, "billing", "payment_required", True),
+    (429, "rate_limit_error", "enforced_spend_limit_reached", "spend_limit", "payment_required", True),
+    (401, "authentication_error", None, "auth", "auth_error", True),
+    # Known only from the message text: a proven refusal, still charged at its maximum.
+    (400, "invalid_request_error", None, "credit_balance", "payment_required", False),
+])
+def test_an_account_refusal_named_by_type_or_code_settles_at_zero(tmp_path, now, monkeypatch,
+                                                                  status, error_type, code, cause, kind, free):
+    _priced(monkeypatch)
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        reservation = _reserve(ledger)
+        cloud_usage_record.record_result(ledger, reservation,
+                                         _account_failure(reservation, status, error_type, code, cause, kind))
+        stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
+        assert stored["cost_usd"] == ("0" if free else str(reservation["max_cost_usd"]))
+        report = cloud_usage_tally.usage_report(ledger)
+        assert not report["pricing_unverified"]
+        assert report["unresolved_requests"] == (0 if free else 1)
+        assert cloud_usage_accounting._confirmed_account_rejection(stored, reservation["model"])
+
+
+def test_an_older_failure_row_without_fields_keeps_its_maximum(tmp_path, now, monkeypatch):
+    _priced(monkeypatch)
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        reservation = _reserve(ledger)
+        failure = _account_failure(reservation, 402, "billing_error", None, "billing")
+        cloud_usage_record.record_result(ledger, reservation, {key: value for key, value in failure.items()
+                                                               if not key.startswith("failure_")})
+        stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
+        assert stored["cost_usd"] == str(reservation["max_cost_usd"])
+        assert not cloud_usage_tally.usage_report(ledger)["pricing_unverified"]

@@ -10,9 +10,9 @@ import cloud_client
 import failure_scope
 from anthropic_client import AnthropicError, MODEL
 from cloud_usage_accounting import (
-    KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _confirmed_payment_rejection,
+    KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _confirmed_account_rejection,
     _decimal, _loads, _matching_bound_rows, _matching_rows, _price_definition, _receipt_binding, _receipt_meta, _reserve_valid, _settled, _stored_reservation,
-    _unbilled, reservation_evidence, result_evidence_error, usage_cost)
+    _unbilled, _unbilled_refusal, reservation_evidence, result_evidence_error, usage_cost)
 from llm_retry import http_error
 from mcs_util import strict_json, valid_hash
 
@@ -163,7 +163,7 @@ def _confirmed_rejection(result, settled, model):
     # A known rejection permits another attempt while retaining its reserved cost.
     return (_never_sent(result, settled)
             or result.get('http_class') == 'http_429' and result.get('error_kind') == 'rate_limited'
-            and result.get('usage') is None or _confirmed_payment_rejection(result, model))
+            and result.get('usage') is None or _confirmed_account_rejection(result, model))
 
 
 def _answerless_transport_failure(result):
@@ -287,7 +287,8 @@ def record_result(ledger, reservation, metadata, *, answer=None):
     if ledger.db.in_transaction:
         raise RuntimeError("cloud_result_owner_transaction_active")
     from semantic_runtime import reserve_artifact, _record_cloud_circuit_result_tx
-    from semantic_circuit import PROVIDER_STOP_CLASSES, _write_provider_stop_tx
+    from semantic_circuit import (PROVIDER_STOP_CLASSES, _write_provider_stop_tx, unknown_failure_evidence,
+                                  write_provider_suspect_tx)
     error_kind = metadata.get("error_kind")
     http_class = metadata.get("http_class")
     if (http_class == "http_200" and metadata.get("usage") is None
@@ -321,7 +322,8 @@ def record_result(ledger, reservation, metadata, *, answer=None):
             error.detail = metadata["contract_error_detail"]
         maximum = _decimal(reservation["max_cost_usd"])
         cost = (usage_cost(usage, model=model, price_version=reservation["price_version"]) if usage is not None
-                else Decimal(0) if _unbilled(metadata.get("http_class")) else maximum)
+                else Decimal(0) if _unbilled(metadata.get("http_class")) or _unbilled_refusal(
+                    {**metadata, "usage": None}, model) else maximum)
         if cost > maximum or (usage is not None and usage["output_tokens"] > reservation["max_tokens"]):
             raise AnthropicError("pricing_unverified", "cost_exceeds_reserve")
         result = _receipt_binding(reservation)
@@ -387,6 +389,12 @@ def record_result(ledger, reservation, metadata, *, answer=None):
         if error is not None and error.kind in PROVIDER_STOP_CLASSES:
             # A rejected account or key stops only its own provider; others stay usable.
             _write_provider_stop_tx(ledger, definition["provider"], error.kind)
+        elif result.get("failure_scope") == "unknown":
+            # Neither the unit's nor the provider's for sure: it counts toward no circuit, and
+            # stops its provider for a while only when the history points at the whole account.
+            evidence = unknown_failure_evidence(ledger, definition["provider"], result["request_fp"])
+            if evidence is not None:
+                write_provider_suspect_tx(ledger, definition["provider"], evidence)
         else:
             _record_cloud_circuit_result_tx(ledger, error)
         return "ok"

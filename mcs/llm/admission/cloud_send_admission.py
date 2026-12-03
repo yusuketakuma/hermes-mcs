@@ -54,6 +54,8 @@ FRESH_DEFER = frozenset({
     "cloud_capacity", "env_file_unreadable", "daily_cap", "daily_cost_cap", "provider_daily_cap",
     "circuit_open", "rate_limited", "http_429", "transport", "timeout", "http_5xx", "http_529",
     "http_402", "contract_error",
+    # a provider stopped for a while because its failures looked like the whole account's
+    "account_suspected",
 })
 PRE_SEND_LOCAL = frozenset({
     # definitive: the period, the month, the owner's stop, mode off, scope, facility review, prices
