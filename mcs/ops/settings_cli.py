@@ -189,8 +189,13 @@ def _print_cloud(cloud, runtime):
     stop = runtime["stop"]
     print("  実行時の停止: " + _STOP_TEXT.get(stop, f"送信を一時停止中（{stop}）"))
     if cloud["mode"]["source"] == "default":
-        print("  案内: cloud_llm.mode が設定に書かれていないため、APIキーの有無で on/off が決まっています。"
-              "次回の更新で、いまの値を設定へ書き足します。")
+        print("  案内: cloud_llm.mode が設定に書かれていないため、APIキーの有無で on/off が決まっています。")
+        if cloud["mode"]["value"] == "off":
+            print("  キーを登録すると on になります。止めたままにするには mcs settings plan / apply の"
+                  " --set 'cloud_llm.mode=\"off\"' で off を明示してください。")
+        else:
+            print("  次の更新の適用時に、mode の on（対象患者の指定がなければ全患者も）を設定へ書き足します"
+                  "（費用上限の解除・設定の誤り・Slackの準備中などの場合を除きます）。")
 
 
 def _print_list(cfg, as_json):

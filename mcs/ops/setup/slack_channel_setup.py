@@ -372,6 +372,12 @@ def _configured_channels(cfg):
             and all(role['state'] == 'existing' for role in roles.values()))
 
 
+def settled(root):
+    """True when no Slack channel setup is in progress (none recorded, or applied and converged)."""
+    state = read(root)
+    return state is None or _post_complete(state)
+
+
 def _post_complete(state):
     if state['state'] != 'applied':
         return False

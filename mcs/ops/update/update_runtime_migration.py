@@ -418,8 +418,8 @@ def _pin_cloud_mode():
     """Write an omitted cloud_llm.mode once; a failure keeps the update and the old setting."""
     try:
         code = update_migrations.pin_cloud_mode(HOME)
-    except update_migrations.MigrationError as error:
-        code = str(error)
+    except Exception as error:  # noqa: BLE001 - an unreadable install must not fail the update here
+        code = mcs_util.safe_error_code(error)
     if code != "unchanged":
         print(f"cloud_llm.mode の書き足し: {code}", file=sys.stderr)
 

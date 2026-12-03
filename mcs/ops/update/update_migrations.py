@@ -132,9 +132,8 @@ def pin_cloud_mode(root):
     import slack_channel_setup
 
     try:
-        pending = slack_channel_setup.read(str(root))
-        if pending is not None and pending.get("state") != "applied":
-            # a prepared Slack setup is bound to this config's hash; leave it for the next update
+        if not slack_channel_setup.settled(str(root)):
+            # a Slack setup in progress is bound to this config's hash; leave it for the next update
             return "deferred"
         cfg = config_edit.read_strict()
         fields = cloud_policy.explicit_mode(cfg, cloud_policy.key_states(str(root)))

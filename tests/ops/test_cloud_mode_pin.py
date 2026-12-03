@@ -47,8 +47,7 @@ def _backups(root):
 @pytest.mark.parametrize("keys, block, written", [
     (("anthropic",), {}, {"mode": "on", "project_ids": None}),
     (("anthropic",), {"project_ids": [7]}, {"mode": "on", "project_ids": [7]}),
-    ((), {}, {"mode": "off"}),
-    ((), {"project_ids": [7]}, {"mode": "off", "project_ids": [7]}),
+    (("openai",), {"provider": "openai"}, {"provider": "openai", "mode": "on", "project_ids": None}),
 ])
 def test_omitted_mode_is_written_without_changing_the_decision(root, keys, block, written):
     path = _write(root, {**BASE, "cloud_llm": block}, keys=keys)
@@ -66,6 +65,9 @@ def test_omitted_mode_is_written_without_changing_the_decision(root, keys, block
 
 @pytest.mark.parametrize("block, keys, env_mode", [
     ({"mode": "off"}, ("anthropic",), 0o600),
+    # an omitted off stays omitted: an explicit off would retire cloud-owned units locally
+    ({}, (), 0o600),
+    ({"project_ids": [7]}, (), 0o600),
     # without any spending cap the omitted mode stays off; an explicit on would send uncapped
     ({"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}, ("anthropic",), 0o600),
     # a key that cannot be read is not the same as no key
@@ -78,7 +80,7 @@ def test_explicit_or_unsafe_configs_are_left_alone(root, block, keys, env_mode):
     assert path.read_bytes() == original and not _backups(root)
 
 
-def test_split_install_keeps_its_authority_record(root):
+def _split_install(root):
     common = {**BASE, "cloud_llm": {"provider": "auto", "provider_order": ["anthropic", "openai"]},
               "semantic": {"mode": "off"}}
     path = _write(root, common, keys=("openai",))
@@ -99,6 +101,11 @@ def test_split_install_keeps_its_authority_record(root):
     authority.write_text(json.dumps({"version": 2, "state": "committed", "files": hashes,
         "common_policy_sha256": provider_settings.common_policy_digest(common)}))
     authority.chmod(0o600)
+    return path, authority
+
+
+def test_split_install_keeps_its_authority_record(root):
+    path, _authority = _split_install(root)
     before = cloud_policy.resolve_selection(mcs_util.load_config(str(path)), str(root),
                                             available_providers=("openai",))
 
@@ -113,16 +120,14 @@ def test_split_install_keeps_its_authority_record(root):
     assert len(_backups(root)) == 1
 
 
-@pytest.mark.parametrize("pending, written", [
-    (False, {"mode": "off"}),
-    (True, {"mode": "on", "project_ids": None}),
-])
-def test_init_writes_the_mode_the_saved_keys_resolve_to(root, monkeypatch, pending, written):
-    if pending:
-        monkeypatch.setenv("MCS_ANTHROPIC_API_KEY", "synthetic-pending")
+def test_init_writes_on_for_the_keys_it_will_save(root, monkeypatch):
+    without = dict(BASE)
+    _init_pin_cloud_mode(without, ("missing", None), str(root))
+    assert "cloud_llm" not in without
+    monkeypatch.setenv("MCS_ANTHROPIC_API_KEY", "synthetic-pending")
     cfg = dict(BASE)
     _init_pin_cloud_mode(cfg, ("missing", None), str(root))
-    assert cfg["cloud_llm"] == written
+    assert cfg["cloud_llm"] == {"mode": "on", "project_ids": None}
     kept = {**BASE, "cloud_llm": {"mode": "shadow", "project_ids": [3]}}
     _init_pin_cloud_mode(kept, ("missing", None), str(root))
     assert kept["cloud_llm"] == {"mode": "shadow", "project_ids": [3]}
@@ -132,10 +137,44 @@ def test_init_writes_the_mode_the_saved_keys_resolve_to(root, monkeypatch, pendi
     assert "cloud_llm" not in existing
 
 
-def test_update_defers_while_a_slack_setup_is_pending(root, monkeypatch):
+def test_update_defers_while_a_slack_setup_is_in_progress(root, monkeypatch):
     import slack_channel_setup
     path = _write(root, {**BASE, "cloud_llm": {}}, keys=("anthropic",))
     original = path.read_bytes()
     monkeypatch.setattr(slack_channel_setup, "read", lambda _root: {"state": "blocked"})
     assert update_migrations.pin_cloud_mode(root) == "deferred"
     assert path.read_bytes() == original and not _backups(root)
+    converged = {"state": "applied", "flags_ready": True, "plan": {"surfaces": {"text": True, "card": False}}}
+    monkeypatch.setattr(slack_channel_setup, "read", lambda _root: converged)
+    assert update_migrations.pin_cloud_mode(root) == "written"
+
+
+def test_post_merge_step_never_fails_the_update(root, monkeypatch, capsys):
+    import update_runtime_migration
+    monkeypatch.setattr(update_runtime_migration, "HOME", str(root))
+    path = _write(root, {**BASE}, keys=("anthropic",))
+    update_runtime_migration._pin_cloud_mode()
+    assert json.loads(path.read_text())["cloud_llm"] == {"mode": "on", "project_ids": None}
+
+    def unreadable():
+        raise mcs_util.ProviderSettingsUnreadable("synthetic")
+    import config_edit
+    monkeypatch.setattr(config_edit, "read_strict", unreadable)
+    update_runtime_migration._pin_cloud_mode()
+    assert "cloud_llm.mode の書き足し" in capsys.readouterr().err
+
+
+def test_a_failed_copy_aside_saves_nothing(root, monkeypatch):
+    import safe_io
+    path, authority = _split_install(root)
+    files = {p: p.read_bytes() for p in (path, authority)}
+
+    def full_disk(*_args):
+        raise OSError("synthetic no space")
+    monkeypatch.setattr(safe_io, "publish_new_bytes", full_disk)
+    with pytest.raises(update_migrations.MigrationError):
+        update_migrations.pin_cloud_mode(root)
+    assert {p: p.read_bytes() for p in files} == files
+    assert "mode" not in mcs_util.load_config(str(path))["cloud_llm"]
+    owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
+    assert provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)["mode"] == "split"

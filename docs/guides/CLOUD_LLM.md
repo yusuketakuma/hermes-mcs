@@ -3,13 +3,13 @@
 > コマンド例の `PY` は導入方式のMCS用Pythonです。standalone は `PY="$HOME/.mcs/venv/bin/python3"`、Hermes連携は `PY="<Hermesホーム>/hermes-agent/venv/bin/python"`（既定は `$HOME/.hermes`）を設定してから使います。macOS標準の `python3` とは区別します。
 
 Jevは、このMCSの `.env` にAPIキーを登録すると、設定で無効化していない限り自動で使います。
-Anthropic・OpenAIは `config.json` に明示した `cloud_llm.mode` に従います（下の「Anthropic・OpenAIのmodeの明示」を参照）。
+Anthropic・OpenAIも同じですが、キーで `on` になっている場合は、新規導入と更新の際に `cloud_llm.mode` を設定へ明示します（下の「Anthropic・OpenAIのmodeの明示」を参照）。
 キーの登録前に、対象の投稿本文・患者情報を外部サービスへ送ることと、利用料金を確認してください。
 本文や患者名を自動で匿名化する機能はありません。
 
 ## キーと自動有効化
 
-| サービス | `.env` の変数名 | mode未指定でキーがある場合（Anthropic・OpenAIは更新時に明示） | 処理対象 |
+| サービス | `.env` の変数名 | mode未指定でキーがある場合（Anthropic・OpenAIの `on` は更新時に明示） | 処理対象 |
 |---|---|---|---|
 | Jev | `TYPESAFE_API_KEY` | `semantic.mode=assist` | 既存の意味チェック |
 | Anthropic | `MCS_ANTHROPIC_API_KEY` | `cloud_llm.mode=on` | 患者コンテキストの作成・更新と、その品質修復（保存済み投稿の再抽出・意味解析は、再開期間を設定した間だけ。下の「保存済み投稿の再抽出」の説明を参照） |
@@ -32,21 +32,22 @@ modeと対象患者の設定を両方省略した場合、自動有効化され�
 
 ### Anthropic・OpenAIのmodeの明示
 
-`cloud_llm.mode` は `config.json` に明示して使います。
-新規導入の `mcs setup init` は、そのとき登録されているキーで決まる値を書きます。キーがあれば `on`、なければ `off` です。導入済みの設定で `init` を実行し直したときは書きません。
-導入済みの環境では、更新を適用するときに、`mode` が書かれていなければ同じ規則で今の値を書き足します。書き足した時点の動作は変わりません。
-`on` を書くときに `project_ids` も書かれていなければ、全患者を表す `null` も書きます。対象患者を書いている場合はそのまま残します。
+`cloud_llm.mode` が書かれていない設定で、キーがあって `on` として動いている場合は、その `on` を `config.json` に明示します。
+新規導入の `mcs setup init` は、そのとき登録されているキーで `on` になる場合に書きます。導入済みの設定で `init` を実行し直したときは書きません。
+導入済みの環境では、更新を適用するときに同じ条件で書き足します。書き足した時点の動作は変わりません。
+`project_ids` が書かれていなければ、全患者を表す `null` も書きます。対象患者を書いている場合はそのまま残します。
 書き足す前の `config.json` は同じフォルダに `config.json.pre-cloud-mode-<日時>`（所有者だけが読める）として残します。
 書き足しは設定の保存と同じ経路を通るため、提供元設定を分けて保存している環境では、その改ざん検査用の記録もあわせて更新します。
 次の場合は書き足さず、これまでどおりキーの有無で決めます。
 
+- キーがなく `off` として動いている（`off` を明示すると、クラウドが受け持っていた処理単位をローカルで作り直すようになり、後からキーを登録しても有効にならないため）
 - 日・月の費用上限をどちらも解除し、期間予算もない（`on` を書くと上限なしで送信が始まるため）
 - 設定に誤りがある
 - `.env` の権限や形式が不正で、キーを読み取れない
 - Slackのチャンネル準備が途中にある（準備が設定の内容と結びついているため。次の更新で書き足します）
 
 `mode` を明示した後は、キーを登録・削除しても `mode` は変わりません。
-`off` を書いた環境でキーを登録した場合は、`cloud_llm.mode` を `on` にし、`project_ids` も指定してください。
+キーがなく止まっている環境で止めたままにする場合は、`mcs settings plan` / `apply` の `--set 'cloud_llm.mode="off"'` で `off` を明示してください。
 今の値と、それが設定に書かれた値か既定かは `mcs settings list` で確認できます（[SETTINGS.md](SETTINGS.md)）。
 
 Jevの自動有効化は `summary_mode`、`loop_mode`、`extract_qc`、canonicalへの切替を変更しません。

@@ -450,22 +450,24 @@ def key_states(root=None):
 
 
 def explicit_mode(cfg, key_states):
-    """The cloud_llm fields that write an omitted mode as the value it resolves to now.
+    """The cloud_llm fields that write an omitted mode that resolves to on, as on.
 
-    That is on when the provider the runtime would pick has a key and off otherwise,
-    with the all-patient scope (null) an omitted project_ids means beside on. The
-    facility review is left out: it holds an explicit on the same way. Returns {} when
-    the mode is already written, the config has an error (a missing spending cap
-    included) or a key cannot be read, since a written mode would then change what is sent."""
+    On is written when the provider the runtime would pick has a key, with the
+    all-patient scope (null) an omitted project_ids means. The facility review is left
+    out: it holds an explicit on the same way. Returns {} when the mode is already
+    written, resolves to off, the config has an error (a missing spending cap included)
+    or a key cannot be read. An omitted off is not written: an explicit off retires
+    units the cloud already owns to local rebuilds and stops a later key from enabling
+    the cloud, which the omitted off does not."""
     block = cfg.get("cloud_llm", {}) if isinstance(cfg, dict) else None
     if not isinstance(block, dict) or "mode" in block or None in key_states.values():
         return {}
     settings, errors, _held = select_settings(cfg, lambda name: key_states.get(name) is True,
                                               lambda: _REVIEW_ALLOWS_ALL)
-    if errors:
+    if errors or settings["mode"] == "off":
         return {}
     fields = {"mode": settings["mode"]}
-    if settings["mode"] != "off" and "project_ids" not in block:
+    if "project_ids" not in block:
         fields["project_ids"] = None
     return fields
 
