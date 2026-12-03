@@ -351,6 +351,16 @@ def _cancel_unsent_notices():
         raise ValueError("notice_cancel_failed") from exc
 
 
+def _notices_cancelled():
+    """Report an unverified cancellation as its own hold, as the updater does."""
+    try:
+        _cancel_unsent_notices()
+    except ValueError:
+        mcs_recovery_core._report("notice_cancel_failed", "rollback notice cancellation unverified — restart held")
+        return False
+    return True
+
+
 def recover(if_stale=False):
     root = None
     previous = mcs_recovery_core._RECOVERY_ROOT
@@ -1259,8 +1269,8 @@ def _recover_legacy(if_stale=False):
                 # install.sh is never re-run unattended; the operator
                 # finishes it and acknowledges (mcs_update reinstall-done)
                 return escalate("reinstall_incomplete")
-            if applying.get("rollback"):
-                _cancel_unsent_notices()
+            if applying.get("rollback") and not _notices_cancelled():
+                return 1
             problems = mcs_recovery_services._reconcile_membership(
                 applying.get("manifest_snapshot")
                 or state.get("manifest_snapshot"))
@@ -1319,7 +1329,8 @@ def _recover_legacy(if_stale=False):
             if not applying.get("rollback") and "post_merge" in stages:
                 # = mcs_update: the new code ran and its failed rollback may have
                 # reset the tree without re-rendering services; redo them here.
-                _cancel_unsent_notices()
+                if not _notices_cancelled():
+                    return 1
                 problems = mcs_recovery_services._reconcile_membership(
                     applying.get("manifest_snapshot") or state.get("manifest_snapshot"))
                 if problems:
