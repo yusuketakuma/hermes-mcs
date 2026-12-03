@@ -148,6 +148,11 @@ _CLOUD_LANE_SHORT_HOLDS = frozenset({"cloud_budget_blocked", "cloud_pricing_unve
 _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
 # How long a local lane holds such a settled repeat.
 _SETTLED_REPEAT_HOLD_S = 3600
+# Prepare refusals whose head keeps a bounded claim, so the next pass reaches the rows behind it.
+# The cloud lookahead holds only the hold set and a superseded multi-piece load: its other
+# prepare-context refusals are selected again by the next pass (c0f5bfb85).
+_LOCAL_PREPARE_HOLDS = cloud_backlog._PREPARE_CONTEXT_REJECTION_CODES | cloud_backlog._HOLD_DEFER_REASONS
+_CLOUD_PREPARE_HOLDS = cloud_backlog._HOLD_DEFER_REASONS | {"prepare_context_load_superseded"}
 
 def _run_batch_call(tups, target, deadline: float,
                     vital_policy: dict | None) -> tuple:
@@ -421,6 +426,16 @@ class _ExtractPass:
             if self.ledger.db.in_transaction:
                 raise
 
+    def _hold_refused_heads(self, refused, holds):
+        """Give each refused head whose reason is in ``holds`` a bounded preparation claim."""
+        for row, reason in refused:
+            if reason in holds and time.monotonic() < self.deadline and _writer_current(full=True):
+                # This CAS is a finite preparation wait, not a sent/failed unit.
+                # Never replace another owner's active claim or discard proof.
+                _claim(self.ledger, row, _PREPARE_HOLD_S,
+                       lease_for=lambda led, row=row, why=(reason,): _prepare_hold_s(led, row, why),
+                       input_bound=reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS)
+
     def _defer_note(self, reason, settled=None, count=1):
         if count <= 0:
             return
@@ -477,17 +492,8 @@ class _ExtractPass:
             self.jobs.extend(prepared)
             self.skipped += row_skipped
             self.context_blocked += row_blocked
-            for refused_row, reason in refused:
-                if (reason in cloud_backlog._PREPARE_CONTEXT_REJECTION_CODES
-                        or reason in cloud_backlog._HOLD_DEFER_REASONS) \
-                        and time.monotonic() < self.deadline and _writer_current(full=True):
-                    # This CAS is a finite preparation wait, not a sent/failed unit.
-                    # Never replace another owner's active claim or discard proof.
-                    _claim(self.ledger, refused_row, _PREPARE_HOLD_S,
-                           lease_for=lambda led, row=refused_row, why=(reason,): _prepare_hold_s(led, row, why),
-                           input_bound=reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS)
-            if self.jobs or not any(reason in cloud_backlog._PREPARE_CONTEXT_REJECTION_CODES
-                                    or reason in cloud_backlog._HOLD_DEFER_REASONS
+            self._hold_refused_heads(refused, _LOCAL_PREPARE_HOLDS)
+            if self.jobs or not any(reason in _LOCAL_PREPARE_HOLDS
                                     or reason in cloud_backlog._SET_ASIDE_DEFER_REASONS
                                     for _, reason in refused) or time.monotonic() >= self.deadline:
                 break
@@ -1278,17 +1284,7 @@ class _ExtractPass:
                         self._defer_note(reason, count=count)
                     self._defer_note("prepare_blocked", count=row_blocked - sum(row_reasons.values()))
                     if not prepared:
-                        for refused_row, reason in row_refused:
-                            if (reason in cloud_backlog._HOLD_DEFER_REASONS
-                                    or reason == "prepare_context_load_superseded") \
-                                    and time.monotonic() < self.deadline and _writer_current(full=True):
-                                # A refused head keeps a bounded claim — the next
-                                # pass sees the tail instead of re-blocking.
-                                # This CAS is a finite preparation wait, not a sent/failed unit.
-                                # Never replace another owner's active claim or discard proof.
-                                _claim(self.ledger, refused_row, _PREPARE_HOLD_S,
-                                       lease_for=lambda led, row=refused_row, why=(reason,):
-                                           _prepare_hold_s(led, row, why))
+                        self._hold_refused_heads(row_refused, _CLOUD_PREPARE_HOLDS)
                         if self.prioritize_patients and time.monotonic() < self.deadline:
                             _cloud_priority_discard(self.ledger, candidate['message_id'])
                         continue
