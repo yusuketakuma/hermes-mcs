@@ -306,6 +306,10 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
         selected = patient_lock[0][0] if patient_lock else None
         while patient_lock:
             _release_patient_lock(patient_lock.pop())
+    if prefer is not None and selected != prefer:
+        # The preferred patient had no unit due (e.g. its overview quota is used up): the fair
+        # turn decides from the next pass, instead of reading it again every pass.
+        ledger.__dict__.pop(_PREFER, None)
     _remember_patient(ledger, selected, result)
     # A normal return relinquishes only the usable quota lease. Suspended paid
     # work, exceptions and generator close retain their existing ownership.

@@ -582,6 +582,20 @@ def test_preference_ends_after_its_unit_limit(runtime, monkeypatch):
     assert refresh._preferred_patient(ledger, CFG) == 1
 
 
+def test_preference_ends_when_the_preferred_patient_has_no_due_unit(runtime):
+    """Reproduction: a rebuilding patient whose lanes are not due (its overview quota used up)
+    stayed preferred, and every pass read it again and spent a candidate on it."""
+    ledger, _, _ = runtime
+    with ledger.db:
+        ledger.db.execute('INSERT INTO patients(project_id,patient_name) VALUES (1,?)', ('synthetic-1',))
+    _prefer(ledger, 1)
+    assert refresh._preferred_patient(ledger, CFG) == 1
+    first = step(runtime)
+    assert first['status'] != 'progressed' and 'continued' not in first, first
+    # The next pass starts from the fair turn.
+    assert refresh._preferred_patient(ledger, CFG) is None
+
+
 def _prefer(ledger, pid, units=refresh.CONTINUE_UNITS):
     """This worker last progressed ``pid``, whose rebuild hides its context, past the bounded run."""
     ledger.__dict__[refresh._PREFER] = (pid, units, state.time.monotonic())
