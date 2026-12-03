@@ -721,6 +721,12 @@ _CLOUD_SELECTION_PAGE = 128
 _CLOUD_SELECTION_TTL_S = 900.0
 
 
+# A re-seed takes its updated_at before it commits, so a class check made in
+# between sees neither the row nor, by time alone, a reason to read it later.
+# Each check reads this much further back; the TTL rebuild covers a longer write.
+_RESTATE_OVERLAP_S = 60.0
+
+
 # The rank columns _push_ranks reads, with the patients row joined as p.
 _RANK_SELECT = ('SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
                 + patient_priority.latest_activity_sql('j.project_id') + ', '
@@ -743,13 +749,14 @@ def _restate_classes(db, kinds, progress, upper):
 
     A re-seed rewrites the same job id and sets updated_at. Only ids whose
     current class no cached entry has get a new rank; the other entry is
-    then stale and the traversal drops it when reached. An interrupted read
-    keeps the previous check time, so the next pass reads the change again."""
+    then stale and the traversal drops it when reached, so reading a row
+    again within the overlap changes nothing. An interrupted read keeps the
+    previous check time, so the next pass reads the change again."""
     now = time.time()
     current = db.execute(
         f"SELECT job_id,{_REPROCESS_LAST_SQL} FROM fetch_jobs WHERE kind IN ({','.join('?' for _ in kinds)}) "
         "AND state='pending' AND job_id<=? AND updated_at>=?",
-        (*kinds, upper, progress['checked'])).fetchall()
+        (*kinds, upper, progress['checked'] - _RESTATE_OVERLAP_S)).fetchall()
     cached = {}
     for rank in (*progress['rows'], *progress['pending']) if current else ():
         cached.setdefault(rank[-1], set()).add(rank[0])

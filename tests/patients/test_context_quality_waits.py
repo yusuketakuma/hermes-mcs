@@ -83,6 +83,30 @@ def test_a_failed_overview_check_is_not_asked_again_on_the_same_input(runtime, c
     assert step(runtime)['reason'] == 'summary_quality_failed' and calls == ['failed'] * 2
 
 
+@pytest.mark.parametrize('verdict', ['failed', 'held'])
+def test_the_wait_never_reaches_the_progress_a_unit_saves(runtime, cloud, monkeypatch, verdict):
+    led, _, _ = runtime
+    _overview_with_verdict(runtime, monkeypatch, verdict)
+    stored = _progress(led)
+    if verdict == 'held':
+        # A later wait than the plain retry time, as after a repeated verdict.
+        stored['quality_wait_until'] = stored['next_try'] + 600
+        with led.db:
+            state._replace(led, state.PROGRESS, 1, stored, {})
+    seen, original = [], readiness._pending
+
+    def pending(*args, **kwargs):
+        result = original(*args, **kwargs)
+        seen.append(result[1:])
+        return result
+
+    monkeypatch.setattr(readiness, '_pending', pending)
+    _advance(runtime, 61)
+    assert step(runtime).get('reason') != 'summary_quality_' + verdict
+    # Lane A waits, and the row another lane of this patient would save is the stored one.
+    assert seen and all(not lanes['A'] and progress == stored for progress, lanes in seen)
+
+
 def test_a_failed_overview_check_runs_again_when_a_source_is_added(runtime, cloud, monkeypatch):
     led, _, _ = runtime
     calls, _ = _overview_with_verdict(runtime, monkeypatch, 'failed')

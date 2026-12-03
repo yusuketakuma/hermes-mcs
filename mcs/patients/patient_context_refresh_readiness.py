@@ -511,7 +511,8 @@ def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
 
     While the input is the one the verdict was given on (``quality_hold_key``), a failure is held
     and a hold or an unknown waits until ``quality_wait_until``; once the input changed, only the
-    stored retry time applies. A row without the key waits by its retry time alone."""
+    stored retry time applies. A row without the key waits by its retry time alone. The result
+    answers whether the lane is due and is never stored: a unit saves the progress row it read."""
     state, key = progress.get("quality_state"), progress.get("quality_hold_key")
     if (now is None or key is None or not patient_context_refresh_state.quality_unsettled(state)
             or key != patient_context_refresh_sources._summary_quality_state_key(
@@ -545,7 +546,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or block.get("fact_source", "legacy") != "legacy") else cfg)
     proof = proof_for(snapshot, estimate_cfg) if proof_for is not None else None
     stored = patient_context_refresh_sources._scans_from_read(db, pid, snapshot["sources"], snapshot["route"], estimate_cfg, proof)
-    progress = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
+    summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
     if observed_out is not None:
         observed_out["scans"] = stored
     scans, required_scans = [], []
@@ -614,7 +615,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(progress, now),
+    pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(summary_wait, now),
                "B": any(not scan.get("complete") and _ready(scan, now) for scan in required_scans),
                "C": any(scan.get("complete") and _ready(scan, now)
                         and (not patient_context_refresh_sources._scan_ready(scan)
