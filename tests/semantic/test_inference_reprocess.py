@@ -147,6 +147,23 @@ def test_missing_target_reseed_records_reason(store):
     assert 'target_missing' in after['reprocess_reasons']
 
 
+def test_stale_source_reseed_records_reason(store):
+    _save(store)
+    _wait_bulk(store)
+    row = _job(store)
+    pl = json.loads(row['payload'])
+    pl['source_generation'] = 'synthetic-stale-source'
+    with store.db:
+        store.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                         (json.dumps(pl), row['job_id']))
+    with drain._sched_update(store) as sched:
+        sched.pop('inference_reprocess', None)
+    _replay(store)
+    after = json.loads(_job(store)['payload'])
+    assert after['source_generation'] != 'synthetic-stale-source'
+    assert after['reprocess_reasons'] == ['stale_source_generation']
+
+
 def test_repeated_same_contract_replay_preserves_exhausted_attempts_and_reports_failure(store):
     _save(store)
     _replay(store)
