@@ -1,6 +1,6 @@
 """Read a bounded local measurement candidate set on one borrowed snapshot."""
 import copy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 import hashlib
 import json
 import math
@@ -14,6 +14,7 @@ import semantic_policy
 from extraction_predicates import current_extract_pred, current_fact_pred
 from mcs_util import html_to_text
 from patient_read_scope import patient_scope_valid as patient_scope_valid
+from site_time import JST
 
 
 _MAX_ROWS = 5000
@@ -147,7 +148,7 @@ def read_live_page(db, project_id, *, cfg, cursor=None, checkpoint=None, now=Non
             posted = datetime.fromisoformat(item["posted_at"].replace("Z", "+00:00"))
             measured = date.fromisoformat(item["measured_on"])
             if (posted.tzinfo is None or posted.utcoffset() is None or posted.timestamp() > now
-                    or measured > datetime.fromtimestamp(now, timezone(timedelta(hours=9))).date()):
+                    or measured > datetime.fromtimestamp(now, JST).date()):
                 continue
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
             continue

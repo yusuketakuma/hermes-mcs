@@ -1,13 +1,13 @@
 """Project source-bound, explicitly attributed intervention records without inferring ownership."""
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 import hashlib
 import re
 
 from clinical_dates import written_day
 from mcs_util import html_to_text, locate_quote_span, valid_hash
+from site_time import JST
 
-_JST = timezone(timedelta(hours=9))
 _ROLES = {
     "医師": "physician", "看護師": "nurse", "訪問看護師": "nurse",
     "薬剤師": "pharmacist", "歯科医師": "dentist", "歯科衛生士": "dental_hygienist",
@@ -127,7 +127,7 @@ def _posted_day(value):
     if type(value) not in (int, float):
         return None
     try:
-        return datetime.fromtimestamp(value, _JST).date()
+        return datetime.fromtimestamp(value, JST).date()
     except (ValueError, OverflowError, OSError):
         return None
 
