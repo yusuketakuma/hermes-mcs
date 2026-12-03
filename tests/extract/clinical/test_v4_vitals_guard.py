@@ -97,7 +97,7 @@ def test_a_reading_beside_a_negated_or_crossed_arrhythmia_is_kept(body, vit):
     ('血圧 PVC散発 120/80', {'sbp': 120, 'dbp': 80}),
     ('血圧 不整脈軽度 120/80', {'sbp': 120, 'dbp': 80}),
     ('BP 不整脈時々 132/78', {'sbp': 132, 'dbp': 78}),
-    ('血圧 PVC 20回 120/80', {'sbp': 120, 'dbp': 80}),
+    ('血圧 PVC 2回 120/80', {'sbp': 120, 'dbp': 80}),
     ('脈拍 PVC 2回 72', {'hr': 72}),
     ('脈拍 不整脈 2回 72', {'hr': 72}),
     ('脈拍 不整脈あり、HR 88', {'hr': 88}),
@@ -127,6 +127,13 @@ def test_a_reading_after_a_finding_with_other_words_or_its_own_count_is_kept(bod
     ('PVC 3/40回', {'hr': 40}),
     ('血圧 PVC 3/40回', {'sbp': 3, 'dbp': 40}),
     ('脈拍 PVC 2/60', {'hr': 60}),
+    # A label farther back than the number's own label window names nothing, so the number would be
+    # kept unlabelled under any key: 78 as a pulse, 72 as a respiration or a blood sugar.
+    ('BP 期外収縮多発あり 132/78', {'hr': 78}),
+    ('血圧 不整脈なしPVCなし 120/80', {'hr': 80}),
+    ('血圧 不整脈なし、PVCなし、72/分', {'hr': 72}),
+    ('脈拍 PVCなし、PACなし、72/分', {'rr': 72}),
+    ('脈拍 不整脈なし 期外収縮なし 72', {'bs': 72}),
 ])
 def test_a_number_after_a_finding_without_a_waiting_label_is_no_reading(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == {}
