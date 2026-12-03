@@ -16,7 +16,11 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
 
     Ordered selection keeps an unpinned request on its selected provider.
     Its selection remains available for history matching while sends are
-    blocked. Already pinned QC requests use resolve_contract independently."""
+    blocked. Already pinned QC requests use resolve_contract independently.
+    Under ``provider: auto`` a provider stopped for its account or key
+    (:data:`FAILOVER_REASONS`) yields to the next provider in
+    ``provider_order`` whose own contract is usable now; that selection is
+    sent under its provider's pinned contract (:func:`route_contract`)."""
     settings, errors = cloud_policy.resolve_settings(cfg, root)
     if errors:
         return None, errors
@@ -29,7 +33,38 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
               or cloud_policy.budget_block_reason(
                   ledger, settings, max_tokens=cloud_policy.selection_max_tokens(selection),
                   selection=selection))
+    if reason in FAILOVER_REASONS:
+        alternate = _failover_selection(cfg, selection["provider"], route=route, purpose=purpose,
+                                        root=root, ledger=ledger)
+        if alternate is not None:
+            return alternate, []
     return selection, [reason] if reason else []
+
+
+# Only a provider's own account or key stop moves new work to another provider: caps,
+# cooldowns, prices and the owner's stop switch hold every provider alike.
+FAILOVER_REASONS = frozenset({"auth_error", "payment_required"})
+FAILOVER_ROUTES = frozenset({"reextract", "semantic_backlog"})
+
+
+def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):
+    """The first other provider in ``provider_order`` whose contract may send now, or None.
+
+    Only ``provider: auto`` fails over; an explicitly named provider stays pinned. Key,
+    facility review, mode, stops and caps are judged by :func:`resolve_contract` alone."""
+    configured = cloud_policy.cloud_config(cfg)[0]
+    if configured["provider"] != "auto" or route not in FAILOVER_ROUTES:
+        return None
+    for name in configured["provider_order"]:
+        if name == stopped:
+            continue
+        pin = route_contract(cfg, {"provider": name}, route=route, purpose=purpose, root=root)
+        if pin is None:
+            continue
+        state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, ledger=ledger, wait=False)
+        if state.state == "usable":
+            return state.selection
+    return None
 
 
 def profile_for_settings(cfg, settings, *, route, purpose, provider=None):

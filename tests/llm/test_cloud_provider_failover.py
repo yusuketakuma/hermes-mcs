@@ -1,0 +1,131 @@
+"""Under provider auto, a provider stopped for its account or key yields to the next usable one (synthetic only)."""
+from contextlib import closing
+from datetime import datetime
+import json
+
+import pytest
+
+import cloud_policy
+import cloud_profile_contract
+import external_transfer
+import mcs_util
+import semantic_circuit
+from ledger import Ledger
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    now = datetime(2026, 11, 25, 12, tzinfo=cloud_policy.JST).timestamp()
+    monkeypatch.setattr(cloud_policy.time, "time", lambda: now)
+    for name in ("MCS_ANTHROPIC_API_KEY", "MCS_OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    import cloud_inference
+    monkeypatch.setattr(cloud_inference, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_OPENAI_API_KEY=synthetic-b\n")
+    env.chmod(0o600)
+    with closing(Ledger(str(tmp_path / "ledger.db"))) as db:
+        yield tmp_path, db
+
+
+def _cfg(root, **kw):
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "auto",
+                         "provider_order": ["anthropic", "openai"], **kw}}
+    (root / "config.json").write_text(json.dumps(cfg))
+    return cfg
+
+
+def _stop(db, provider, kind="payment_required"):
+    db.db.execute("BEGIN IMMEDIATE")
+    with db.db:
+        semantic_circuit._write_provider_stop_tx(db, provider, kind)
+
+
+def _choose(root, db, cfg, route="reextract", purpose="backlog"):
+    return cloud_profile_contract.resolve_profile(cfg, route=route, purpose=purpose, root=str(root),
+                                                  ledger=db, ordered=True)
+
+
+@pytest.mark.parametrize("route,purpose", [("reextract", "backlog"), ("semantic_backlog", "quality_repair")])
+@pytest.mark.parametrize("kind", ["payment_required", "auth_error"])
+def test_a_stopped_provider_yields_to_the_next_usable_one_both_ways(world, route, purpose, kind):
+    root, db = world
+    cfg = _cfg(root)
+    assert _choose(root, db, cfg, route, purpose)[0]["provider"] == "anthropic"
+    _stop(db, "anthropic", kind)
+    selection, errors = _choose(root, db, cfg, route, purpose)
+    assert errors == [] and selection["provider"] == "openai"
+    # The other direction: openai first, openai stopped, anthropic takes the work.
+    cfg = _cfg(root, provider_order=["openai", "anthropic"])
+    cloud_policy.resume(db)
+    _stop(db, "openai", kind)
+    selection, errors = _choose(root, db, cfg, route, purpose)
+    assert errors == [] and selection["provider"] == "anthropic"
+
+
+def test_every_provider_stopped_keeps_the_first_with_its_reason(world):
+    root, db = world
+    cfg = _cfg(root)
+    _stop(db, "anthropic")
+    _stop(db, "openai", "auth_error")
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["payment_required"]
+
+
+def test_a_keyless_alternate_is_skipped(world):
+    root, db = world
+    (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    cfg = _cfg(root)
+    _stop(db, "anthropic")
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["payment_required"]
+
+
+def test_an_alternate_without_facility_approval_is_skipped(world):
+    root, db = world
+    external_transfer.require(str(root))
+    external_transfer.acknowledge(by="synthetic", reason="synthetic", services=["anthropic"],
+                                  confirm_human=True, root=str(root), now=1_790_000_000)
+    cfg = _cfg(root)
+    _stop(db, "anthropic")
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["payment_required"]
+
+
+def test_an_alternate_over_its_own_cap_is_skipped(world, monkeypatch):
+    root, db = world
+    cfg = _cfg(root)
+    real = cloud_policy.budget_block_reason
+
+    def capped(ledger, settings, *, selection=None, **kwargs):
+        if selection is not None and selection["provider"] == "openai":
+            return "provider_daily_cap"
+        return real(ledger, settings, selection=selection, **kwargs)
+    monkeypatch.setattr(cloud_policy, "budget_block_reason", capped)
+    _stop(db, "anthropic")
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["payment_required"]
+
+
+def test_global_stops_and_caps_never_fail_over(world):
+    root, db = world
+    cfg = _cfg(root)
+    # A neutral payment row (written before provider stops existed) stops every provider.
+    import cloud_usage_record
+    from anthropic_client import AnthropicError
+    cloud_usage_record._circuit_result(db, AnthropicError("payment_required"))
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["payment_required"]
+    cloud_policy.resume(db)
+    cloud_policy.stop(db)
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["paused"]
+
+
+def test_an_explicit_provider_stays_pinned(world):
+    root, db = world
+    cfg = _cfg(root, provider="anthropic")
+    _stop(db, "anthropic")
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["payment_required"]
