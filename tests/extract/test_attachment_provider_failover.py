@@ -88,18 +88,6 @@ def test_a_page_answered_before_an_explicit_provider_change_stays_ready(two_prov
     assert len(anthropic_calls) == 1 and not openai_calls
 
 
-def _origins(monkeypatch):
-    """The journal origin of every paid page answer, as replay later judges it."""
-    import attachment_paid_results
-    seen, real = [], attachment_paid_results.preserve
-
-    def preserve(root, origin, reservation, metadata, answer):
-        seen.append(origin)
-        return real(root, origin, reservation, metadata, answer)
-    monkeypatch.setattr(attachment_paid_results, 'preserve', preserve)
-    return seen
-
-
 def _echo_anthropic_model(monkeypatch, answers, calls):
     from anthropic_client import AnthropicClient
 
@@ -156,20 +144,16 @@ SCENES = {
 @pytest.mark.parametrize('scene', list(SCENES))
 def test_a_page_answer_is_current_by_its_providers_contract_alone(two_providers, monkeypatch, scene):
     """Order and failover never make an answer stale; a changed profile of its provider does, and the
-    page is then bought again on whichever provider takes new work. Replay judges the same."""
-    import attachment_paid_results
+    page is then bought again on whichever provider takes new work."""
     ledger, cfg, key, anthropic_calls, openai_calls = two_providers
     answers = {'cloud': {'symptoms': []}}
     _echo_anthropic_model(monkeypatch, answers, anthropic_calls)
-    origins = _origins(monkeypatch)
     first, change, buyer = SCENES[scene]
     first(ledger, cfg)
     with legacy_cloud_routes():
         assert run(ledger, cfg, 'cloud')['done'] == 1
         artifact_id = _answered(ledger, cfg, key)
-        origin, = origins
         change(ledger, cfg)
-        assert attachment_paid_results._origin_withdrawn(cfg, origin) is (buyer is not None)
         calls = {'anthropic': anthropic_calls, 'openai': openai_calls}
         if buyer is None:
             _kept_without_a_send(ledger, cfg, key, artifact_id, list(calls.values()))
@@ -181,3 +165,30 @@ def test_a_page_answer_is_current_by_its_providers_contract_alone(two_providers,
         assert {name: len(each) - sent[name] for name, each in calls.items()} == {
             name: int(name == buyer) for name in calls}
         assert _answered(ledger, cfg, key) > artifact_id
+
+
+@pytest.mark.parametrize('profile_changed', [False, True])
+def test_a_journaled_page_answer_is_used_or_bought_again_after_a_profile_change(
+        two_providers, monkeypatch, profile_changed):
+    """A paid answer kept in the journal while the writer was busy is recorded, never discarded for
+    its contract: the page then uses it, or after its provider's profile changed buys it again."""
+    import attachment_ocr
+    import attachment_paid_results as journal
+    from test_attachment_inference_recovery import _lose_accounting_lock
+    ledger, cfg, key, anthropic_calls, openai_calls = two_providers
+    _echo_anthropic_model(monkeypatch, {'cloud': {'symptoms': []}}, anthropic_calls)
+    _on_anthropic(ledger, cfg)
+    unavailable = _lose_accounting_lock(ledger, anthropic_calls, monkeypatch)
+    with legacy_cloud_routes():
+        assert run(ledger, cfg, 'cloud')['deferred'] == 1
+        assert len(journal.pending(attachment_ocr._data_root(ledger))) == 1
+        if profile_changed:
+            _anthropic_profile(ledger, cfg)
+        unavailable[0] = False
+        for _ in range(2):
+            if run(ledger, cfg, 'cloud')['done']:
+                break
+        _answered(ledger, cfg, key)
+    assert not journal.pending(attachment_ocr._data_root(ledger))
+    assert not ledger.artifacts('cloud_usage_disposition')
+    assert len(anthropic_calls) == 1 + profile_changed and not openai_calls
