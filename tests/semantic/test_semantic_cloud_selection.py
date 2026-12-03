@@ -101,7 +101,49 @@ def test_cloud_selection_reranks_a_reprocess_job_re_seeded_as_an_arrival(cloud, 
     assert picked == [ids[2], ids[0], ids[1]] and not walks
     progress = semantic_due_selection._cloud_selection_progress
     ranked = [rank[-1] for rank in (*progress["rows"], *progress["pending"])]
-    assert sorted(ranked) == sorted(ids) and not progress["promoted"]
+    assert sorted(ranked) == sorted(ids) and not progress["restated"]
+    assert not calls
+
+
+def test_cloud_selection_reranks_a_job_re_seeded_as_reprocess_only(cloud, monkeypatch):
+    """The reverse move: a cached job re-seeded in place as reprocess-only
+    (ledger semantic_seed_tx) goes behind the other semantic work on the next
+    call, is returned once, and no page of the table is read again."""
+    led, _, first, calls = cloud
+    for mid in (2, 3):
+        led.save_messages([_message(mid, body="完全合成の過去記録。")])
+        led.semantic_seed(1, [mid], {"source": "history_import"})
+    snapshot(led)
+    jobs = [dict(row) for row in led.db.execute(
+        "SELECT * FROM fetch_jobs WHERE kind='semantic' ORDER BY job_id")]
+    ids = [job["job_id"] for job in jobs]
+    assert ids[0] == first["job_id"] and len(ids) == 3
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", None)
+
+    def select():
+        statements = []
+        led.db.set_trace_callback(statements.append)
+        try:
+            with legacy_cloud_routes():
+                picked = semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 1)[0]
+        finally:
+            led.db.set_trace_callback(None)
+        return [row["job_id"] for row in picked], [sql for sql in statements if "NOT INDEXED" in sql]
+
+    picked, walks = select()
+    assert picked == ids and walks
+    payload = json.loads(jobs[0]["payload"])
+    payload.pop("eligible", None)
+    payload.update(reprocess_only=True, notification_free=True)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET payload=?,updated_at=? WHERE job_id=?",
+                       (json.dumps(payload), time.time(), ids[0]))
+    for _ in range(2):
+        picked, walks = select()
+        assert picked == [ids[1], ids[2], ids[0]] and not walks
+    progress = semantic_due_selection._cloud_selection_progress
+    ranked = [rank[-1] for rank in (*progress["rows"], *progress["pending"])]
+    assert sorted(ranked) == sorted(ids) and not progress["restated"]
     assert not calls
 
 

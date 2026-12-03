@@ -229,18 +229,26 @@ def test_permission_refusal_holds_the_job_instead_of_reselecting_it(jobs_db):
     assert row['next_try'] == row['updated_at'] + semantic_drain_accounting._OFF_HOLD_S
 
 
-def test_a_changed_row_stays_untouched_on_stale(jobs_db, monkeypatch):
-    """Control: a stale outcome of a changed generation writes nothing."""
+def test_an_off_refusal_never_writes_over_a_generation_that_changed_meanwhile(jobs_db, monkeypatch):
+    """The off defer is generation-fenced: when the row was re-seeded while
+    the job ran, the refusal leaves the new generation exactly as it is."""
+    import json
     held = _job(jobs_db, 100)
-    before = _row(jobs_db, held)
+    left = {}
 
-    def process(db, scfg, job, *a, **kw):
-        semantic_drain._why(kw['diagnostics'], 'generation_changed')
-        return 'stale'
+    def inner(db, scfg, job, *args, **kwargs):
+        payload = json.loads(job['payload'])
+        payload['generation'] = 'synthetic-reseeded'
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET payload=?,next_try=?,updated_at=? WHERE job_id=?",
+                          (json.dumps(payload, sort_keys=True), 1.0, 2.0, held))
+        left['row'] = tuple(_row(db, held))
+        raise runtime.RuntimeOff('admission:scope')
 
-    monkeypatch.setattr(semantic_drain, '_process_job', process)
-    _run(jobs_db)
-    assert tuple(_row(jobs_db, held)) == tuple(before)
+    monkeypatch.setattr(semantic_job_processor, '_process_job_inner', inner)
+    out = _run(jobs_db)
+    assert out['job_metrics'][0]['status'] == 'stale'
+    assert tuple(_row(jobs_db, held)) == left['row']
 
 
 def _walks(sql):

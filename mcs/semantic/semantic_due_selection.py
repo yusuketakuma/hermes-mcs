@@ -738,6 +738,57 @@ def _push_ranks(heap, rows):
             *patient_priority.priority_key(project_id, latest, archived=bool(archived)), job_id))
 
 
+def _restate_classes(db, kinds, progress, upper):
+    """Give a cached job whose reprocess-last class changed in place a rank in its current class.
+
+    A re-seed rewrites the same job id and sets updated_at. Only ids whose
+    current class no cached entry has get a new rank; the other entry is
+    then stale and the traversal drops it when reached. An interrupted read
+    keeps the previous check time, so the next pass reads the change again."""
+    now = time.time()
+    current = db.execute(
+        f"SELECT job_id,{_REPROCESS_LAST_SQL} FROM fetch_jobs WHERE kind IN ({','.join('?' for _ in kinds)}) "
+        "AND state='pending' AND job_id<=? AND updated_at>=?",
+        (*kinds, upper, progress['checked'])).fetchall()
+    cached = {}
+    for rank in (*progress['rows'], *progress['pending']) if current else ():
+        cached.setdefault(rank[-1], set()).add(rank[0])
+    moved = []
+    for job_id, klass in current:
+        if job_id not in cached:
+            continue
+        if klass in cached[job_id]:
+            if job_id in progress['restated']:
+                # moved back before its stale entry was reached
+                progress['restated'][job_id] = klass
+        else:
+            moved.append(job_id)
+    if moved:
+        ranks = db.execute(
+            _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
+            'WHERE j.job_id IN (SELECT value FROM json_each(?))', (json.dumps(moved),)).fetchall()
+        _push_ranks(progress['rows'], ranks)
+        progress['restated'].update((row[0], row[4]) for row in ranks)
+    progress['checked'] = now
+
+
+def _reread_due(db, kinds, progress, cursor):
+    """Rank the collected rows that are due now or left for the worker, as a rebuild would.
+
+    A finished traversal that left nothing eligible is kept until its TTL
+    instead of walking every job again on each idle pass. An interrupted read
+    stores nothing and is repeated on the next idle pass; the TTL rebuild
+    bounds that."""
+    now = time.time()
+    due = db.execute(
+        _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
+        f"WHERE j.kind IN ({','.join('?' for _ in kinds)}) AND j.state='pending' "
+        'AND j.job_id<=? AND (j.next_try<=? OR j.reason_code IS ?)',
+        (*kinds, cursor, now, semantic_transport.WORKER_WAIT_REASON)).fetchall()
+    progress['checked'] = now
+    _push_ranks(progress['rows'], due)
+
+
 def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, excluded, deadline, binding):
     import cloud_policy
     global _cloud_selection_progress
@@ -760,45 +811,19 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         progress = {'binding': binding, 'upper': 0, 'cursor': 0,
                     'rows': [], 'pending': [], 'collecting': True,
                     'yield_early': False, 'scanned': None,
-                    'checked': time.time(), 'promoted': set()}
+                    'checked': time.time(), 'restated': {}}
         if binding is not None:
             _cloud_selection_progress = progress
+        cached = None
     elif progress['rows'] or progress['pending']:
-        # A cached rank keeps the class it was read with. A job re-seeded in
-        # place as an arrival (same job id; every such write sets updated_at)
-        # gets its current rank now; its stale reprocess-last entry is
-        # dropped when reached. The reverse move waits for the rebuild.
-        since, progress['checked'] = progress['checked'], time.time()
-        changed = [row[0] for row in db.execute(
-            f"SELECT job_id FROM fetch_jobs WHERE kind IN ({','.join('?' for _ in kinds)}) "
-            f"AND state='pending' AND job_id<=? AND updated_at>=? AND {_REPROCESS_LAST_SQL}=0",
-            (*kinds, progress['upper'], since))]
-        if changed:
-            classes = {}
-            for rank in (*progress['rows'], *progress['pending']):
-                classes.setdefault(rank[-1], set()).add(rank[0])
-            promoted = [job_id for job_id in changed if classes.get(job_id) == {1}]
-            if promoted:
-                ranks = db.execute(
-                    _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
-                    f'WHERE j.job_id IN (SELECT value FROM json_each(?)) AND {_REPROCESS_LAST_SQL}=0',
-                    (json.dumps(promoted),)).fetchall()
-                _push_ranks(progress['rows'], ranks)
-                progress['promoted'].update(row[0] for row in ranks)
-    elif (progress['scanned'] is not None and not progress['collecting']
-          and not progress['rows'] and not progress['pending']):
-        # A finished traversal that left nothing eligible is kept until its
-        # TTL too, instead of walking every job again on each idle pass: one
-        # query over the pending rows of these kinds returns those below the
-        # cursor that are due now or left for the worker, as a rebuild would.
-        progress['checked'] = time.time()
-        due = db.execute(
-            _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
-            f"WHERE j.kind IN ({','.join('?' for _ in kinds)}) AND j.state='pending' "
-            'AND j.job_id<=? AND (j.next_try<=? OR j.reason_code IS ?)',
-            (*kinds, progress['cursor'], time.time(),
-             semantic_transport.WORKER_WAIT_REASON)).fetchall()
-        _push_ranks(progress['rows'], due)
+        cached = 'ranked'
+    elif progress['scanned'] is not None and not progress['collecting']:
+        cached = 'idle'
+    else:
+        cached = None
+    # The cache steps below read only ids already collected, so new arrivals
+    # are collected first: an interrupted cache read never delays them.
+    collected_upper, collected_cursor = progress['upper'], progress['cursor']
     # Each pass also scans jobs added since the previous upper bound.
     upper = db.execute('SELECT COALESCE(MAX(job_id), 0) FROM fetch_jobs').fetchone()[0]
     if upper > progress['upper']:
@@ -829,6 +854,11 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         if bound >= progress['upper']:
             progress['collecting'] = False
     check_deadline()
+    if cached == 'ranked':
+        _restate_classes(db, kinds, progress, collected_upper)
+    elif cached == 'idle':
+        _reread_due(db, kinds, progress, collected_cursor)
+    check_deadline()
     selected, snapshots = [], {}
     cached_pending = progress['pending']
     pending = []
@@ -846,10 +876,10 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                                      or cached_pending[pending_pos] <= progress['rows'][0]))
                 rank = cached_pending[pending_pos] if from_pending else progress['rows'][0]
                 job_id = rank[-1]
-                stale = rank[0] == 1 and job_id in progress['promoted']
+                stale = progress['restated'].get(job_id, rank[0]) != rank[0]
                 if stale or job_id in excluded:
                     if stale:
-                        progress['promoted'].discard(job_id)
+                        progress['restated'].pop(job_id)
                     if from_pending:
                         pending_pos += 1
                     else:
