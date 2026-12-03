@@ -125,19 +125,13 @@ def _origin_withdrawn(cfg, origin):
 
     Another provider taking new work (a failover, or a changed preference) does not end
     an answer whose provider, contract and scope still hold."""
-    pin = cloud_profile_contract.route_contract(cfg, origin['selection'], route='reextract',
-                                                purpose=origin['purpose'])
-    if pin is None:
-        return True
-    state = cloud_profile_contract.resolve_contract(cfg, pin, route='reextract',
-                                                    purpose=origin['purpose'], wait=False)
-    if (state.state == 'gone' or state.settings is None or state.selection is None
+    state, scopes = cloud_profile_contract.answer_scopes(cfg, origin['selection'], route='reextract',
+                                                         purpose=origin['purpose'])
+    if (state is None or state.state == 'gone' or state.selection is None
             or cloud_profile_contract.selection_contract(state.selection)
             != cloud_profile_contract.selection_contract(origin['selection'])):
         return True
-    scope = {'cloud_llm': state.settings}
-    return origin['scope'] not in (cloud_policy.scope_generation(scope),
-                                   cloud_policy.scope_generation(scope, pin))
+    return origin['scope'] not in scopes
 
 
 def replay(ledger, paths, cfg):

@@ -11,6 +11,7 @@ import attachment_cloud_identity
 import attachment_feedback
 import cloud_inference
 import cloud_policy
+import cloud_profile_contract
 import cloud_request_guard
 import extract_llm
 import extract_quality
@@ -124,9 +125,11 @@ def stored(db, pid, key, stage, cfg):
         if proof.get('providers') != ['local'] or row['model'] != local_model(cfg):
             return None
     else:
-        needed, provider_contract = _cloud_requirement(db, cfg, pid, key)
-        if (needed is not True or provider_contract is None
-                or value.get('provider_contract') != provider_contract
+        # The answer is read under the contract it was bought with, as extraction and patient
+        # context read theirs: another provider taking new work never makes it stale.
+        provider_contract = value.get('provider_contract')
+        if (_cloud_requirement(db, cfg, pid, key)[0] is not True
+                or not cloud_inference.is_supported_cloud_contract(provider_contract)
                 or proof.get('providers') != [provider_contract['backend']]
                 or not _cloud_local_basis(db, pid, key, value, source)):
             return None
@@ -139,8 +142,11 @@ def stored(db, pid, key, stage, cfg):
             history = history_snapshot(db, source)
             if history is None:
                 return None
-            scope = cloud_policy.scope_generation({'cloud_llm': cloud_inference.resolve_cloud_settings(cfg)})
-            if any(not attachment_cloud_identity.compatible_receipt(db, item['reservation'], source, scope)
+            _state, scopes = cloud_profile_contract.answer_scopes(
+                cfg, {'provider': provider_contract['backend']}, route='reextract', purpose='backlog',
+                root=cloud_inference.HOME)
+            if any(not attachment_cloud_identity.compatible_receipt(db, item['reservation'], source, scopes)
+                   or item['reservation'].get('model') != provider_contract['model']
                    or item['reservation'].get('project_id') != pid
                    or item['reservation'].get('message_id') is not None
                    or item['reservation'].get('unit_key') != key + ':cloud'

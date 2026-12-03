@@ -39,16 +39,16 @@ def occurrence(db, meta):
     return source, value
 
 
-def compatible_receipt(db, meta, source, scope):
-    """Accept only a new stable binding or a fully reconstructed old binding under this exact scope."""
+def compatible_receipt(db, meta, source, scopes):
+    """Accept only a new stable binding or a fully reconstructed old binding under one of these exact scopes."""
     bound = occurrence(db, meta)
     if bound is None or bound[0]['source_key'] != source['source_key'] or bound[0]['_source_binding'] != source['_source_binding']:
         return False
     old = bound[1]
     legacy = payload_hash(['attachment-inference/v1', source['_source_binding'],
                           meta['owner']['local_artifact_id'], old['result_hash'], old['contract']])
-    return meta.get('input_binding') in (payload_hash([input_binding(source), scope]),
-                                         payload_hash([legacy, scope]))
+    return meta.get('input_binding') in {payload_hash([base, scope]) for base in (input_binding(source), legacy)
+                                         for scope in scopes}
 
 
 def recovery_rows(db, *, project_id, unit_key, binding, request_fp, owner, scope,
@@ -76,6 +76,6 @@ def recovery_rows(db, *, project_id, unit_key, binding, request_fp, owner, scope
             meta = strict_json(row['meta'])
         except (ValueError, TypeError, RecursionError, OverflowError):
             continue
-        if isinstance(meta, dict) and compatible_receipt(db, meta, bound[0], scope):
+        if isinstance(meta, dict) and compatible_receipt(db, meta, bound[0], (scope,)):
             result.append(row)
     return result

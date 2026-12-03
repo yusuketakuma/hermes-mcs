@@ -265,6 +265,22 @@ def selection_settings(cfg, settings, selection, *, route, purpose, root=None):
     return resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, wait=False).settings
 
 
+def answer_scopes(cfg, selection, *, route, purpose, root=None):
+    """Judge the contract of an answer bought on ``selection``'s provider and the scopes its
+    receipts may carry: bought as the configured provider, or pinned to that contract.
+
+    -> (ContractState, (unpinned, pinned)); (None, ()) when the provider offers no contract.
+    Which provider takes new work now does not change either scope."""
+    pin = route_contract(cfg, selection, route=route, purpose=purpose, root=root)
+    if pin is None:
+        return None, ()
+    state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, wait=False)
+    if state.settings is None:
+        return state, ()
+    scope = {"cloud_llm": state.settings}
+    return state, (cloud_policy.scope_generation(scope), cloud_policy.scope_generation(scope, pin))
+
+
 def serving_provider(cfg, ledger, root=None):
     """The provider new work goes to while the configured one is stopped (:func:`resolve_profile`), or None."""
     settings, errors = cloud_policy.resolve_settings(cfg, root)

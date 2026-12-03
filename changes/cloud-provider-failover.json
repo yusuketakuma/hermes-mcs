@@ -8,6 +8,8 @@
     "別の提供元へ送る処理は、その提供元自身の設定・キー・契約で送ります。施設の確認と共有の上限は迂回しません。",
     "別の提供元で答えた患者コンテキストは、設定上の先頭の提供元の記録として保存し、実際に答えた提供元を sent_provider に残します。署名は変わらないため、更新しても患者コンテキストは古くなりません。",
     "成功した回答は、自動の切替でも設定の変更でも、別の提供元では再取得しません。同じ提供元でモデルや effort を変えた再処理は従来どおりです。",
+    "添付ページの外部AIの結果は、答えた提供元の契約で照合します。停止中に別の提供元で答えた添付も、停止の解除後や provider を明示して別の提供元へ変えた後も、取得済みとして扱い、再送も待ちも起こしません。",
+    "代わりの提供元が止まっているか設定から外れている間は、患者コンテキストの処理と予算の事前判定にその提供元の設定を使わず、送信前の確認と同じ判定にそろえます。",
     "cloud-llm status は、設定上の提供元の停止理由（send_decision）と、代わりに処理している提供元（serving_provider）を表示します。mcs_setup.py doctor --probe data も block_reason と serving_provider を表示します。"
   ],
   "refs": [
@@ -16,6 +18,8 @@
     "mcs/llm/cloud_inference.py",
     "mcs/llm/cloud_request_guard.py",
     "mcs/patients/patient_context_refresh_unit.py",
-    "mcs/core/patient_context_artifacts.py"
+    "mcs/core/patient_context_artifacts.py",
+    "mcs/extract/attachment_extraction.py",
+    "mcs/extract/attachment_paid_results.py"
   ]
 }
