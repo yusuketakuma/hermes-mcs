@@ -148,9 +148,10 @@ def test_multi_target_hold_with_a_non_deterministic_target_keeps_minute(jobs_db,
     assert row['next_try'] == row['updated_at'] + 60
 
 
+@pytest.mark.parametrize('code', ['cloud_unit_unresolved', semantic_transport.LOCAL_REFUSED_STAGE])
 @pytest.mark.parametrize('worker_wait', [True, False])
 def test_a_unit_only_the_worker_may_send_waits_an_hour_here_and_names_the_worker(
-        jobs_db, monkeypatch, worker_wait):
+        jobs_db, monkeypatch, worker_wait, code):
     """Production shape: a pass that may not send met a member whose paid unit
     needs a new send. No retry of that pass can settle it, so it waits the
     hour and records the reason the worker's selection reads. An owner's send
@@ -159,7 +160,7 @@ def test_a_unit_only_the_worker_may_send_waits_an_hour_here_and_names_the_worker
     Without the fix both waited updated_at + 60 with no reason."""
     held = _job(jobs_db, 100)
     _job(jobs_db, 999)
-    served = _processor(monkeypatch, code='cloud_unit_unresolved', extra={
+    served = _processor(monkeypatch, code=code, extra={
         'unsent_settled': worker_wait, **({'unsent_worker_wait': True} if worker_wait else {})})
     out = _run(jobs_db)
     assert served == [100, 999] and out['done'] == 1 and out['deferred'] == 1
@@ -593,6 +594,58 @@ def test_every_target_of_a_thread_waiting_on_the_worker_waits_an_hour(tmp_path, 
         assert row['state'] == 'pending' and row['attempts'] == 0
         assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
         assert row['reason_code'] == semantic_transport.WORKER_WAIT_REASON
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('marks', [{}, {'unsent': True}, {'unsent': True, 'worker_wait': True}])
+def test_a_refused_local_path_yields_to_the_tail_only_when_proven_unsent(tmp_path, monkeypatch, marks):
+    """Through the real run_due and _process_job with the cloud context
+    replaced: a head whose local path is refused before any call hands its
+    slot to the job behind it, and waits the hour (naming the worker) only
+    when the worker alone can lift it. The stage name alone proves nothing:
+    an unmarked refusal keeps the slot and the minute.
+
+    Without the fix every such head kept the slot and came back after 60 s,
+    so a local lane re-ran the same cloud-owned jobs and never reached the
+    tail."""
+    def answer(root, prompt):
+        if root == _TAIL:
+            return _llm(prompt)
+        error = runtime.LLMNotSent(semantic_transport.LOCAL_REFUSED_STAGE)
+        for name, value in marks.items():
+            setattr(error, name, value)
+        raise error
+
+    db = _ledger(tmp_path)
+    _patient(db)
+    try:
+        db.save_messages([_message(_HELD[0])], project_id=1)
+        db.semantic_seed(1, [_HELD[0]], {"source": "synthetic"})
+        held = _job_id(db, _HELD[0])
+        served = _cloud_lane(monkeypatch, answer)
+        _cloud_drain(db, 1)    # the head saves what precedes its refused call
+        db.save_messages([_message(_TAIL)], project_id=1)
+        db.semantic_seed(1, [_TAIL], {"source": "synthetic"})
+        tail = _job_id(db, _TAIL)
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+        del served[:]
+        out = _cloud_drain(db, 1)
+        row = _row(db, held)
+        assert row['state'] == 'pending' and row['attempts'] == 0
+        if not marks:
+            assert served == [_HELD[0]] and out['done'] == 0
+            assert row['next_try'] == row['updated_at'] + 60
+            return
+        assert served == [_HELD[0], _TAIL]
+        assert out['done'] == 1 and _row(db, tail)['state'] == 'done'
+        if marks.get('worker_wait'):
+            assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
+            assert row['reason_code'] == semantic_transport.WORKER_WAIT_REASON
+        else:
+            assert row['next_try'] == row['updated_at'] + 60
+            assert row['reason_code'] is None
     finally:
         db.close()
 
