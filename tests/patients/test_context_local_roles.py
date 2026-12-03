@@ -596,6 +596,25 @@ def test_preference_ends_when_the_preferred_patient_has_no_due_unit(runtime):
     assert refresh._preferred_patient(ledger, CFG) is None
 
 
+def test_preference_ends_when_another_worker_holds_the_preferred_patient(runtime):
+    """A preferred patient that this pass could not select because another worker holds its
+    lock stops being preferred; the next fair turn selects it once the lock is free."""
+    ledger, _, calls = runtime
+    seed(ledger, mid=1, pid=1, body=IN_SCOPE)
+    _prefer(ledger, 1)
+    held = refresh._patient_lock(ledger.db, 1)
+    assert held is not None
+    try:
+        first = step(runtime)
+    finally:
+        os.close(held)
+    assert first['status'] != 'progressed' and first.get('wait_patient_busy') == 1, first
+    assert refresh._preferred_patient(ledger, CFG) is None and not calls
+    second = step(runtime)
+    assert second['status'] == 'progressed', second
+    assert _bodies(calls) == [IN_SCOPE]
+
+
 def _prefer(ledger, pid, units=refresh.CONTINUE_UNITS):
     """This worker last progressed ``pid``, whose rebuild hides its context, past the bounded run."""
     ledger.__dict__[refresh._PREFER] = (pid, units, state.time.monotonic())
