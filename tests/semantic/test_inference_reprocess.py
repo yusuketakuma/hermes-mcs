@@ -1462,6 +1462,19 @@ def test_reprocess_job_repairs_once_and_preserves_scope_and_provenance(store):
     assert json.loads(_job(store, 1)['payload']) == pl
 
 
+def test_reprocess_job_records_source_change_with_execution_change(store):
+    _save(store)
+    _wait_bulk(store)
+    _stale_contract(store, 1, source_generation='synthetic-stale-source')
+    row = dict(_job(store, 1))
+    report = semantic_reprocess.reprocess_job(store, _cfg(loop_mode='off'),
+                                              row, deadline=time.monotonic() + 60)
+    assert report['status'] == 'repaired'
+    payload = json.loads(_job(store, 1)['payload'])
+    assert payload['reprocess_reasons'] == [
+        'stale_execution_generation', 'stale_source_generation']
+
+
 def test_reprocess_job_reply_only_targets_are_not_expanded(store):
     _save(store, 1)
     _save(store, 2, parent=1)

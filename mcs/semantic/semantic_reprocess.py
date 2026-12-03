@@ -705,8 +705,11 @@ def reprocess_job(ledger, cfg, job, *, deadline=None, cfg_path=None):
                         'generation': live_generation}
             arrival = _reprocess_arrival_event(ledger.db, pid, [mid],
                                                'pending', pl)
+            reasons = ['stale_execution_generation']
+            if pl.get('source_generation') != source_generation:
+                reasons.append('stale_source_generation')
             _reprocess_adopt(ledger, pid, [mid], live_generation, arrival,
-                             source_generation, ['stale_execution_generation'])
+                             source_generation, reasons)
         after = ledger.db.execute(
             'SELECT substr(payload,1,?) AS payload,state FROM fetch_jobs WHERE job_id=?',
             (_REPROCESS_JOB_MAX_BYTES + 1, job_id)).fetchone()
