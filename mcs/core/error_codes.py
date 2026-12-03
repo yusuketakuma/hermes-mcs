@@ -165,7 +165,7 @@ KNOWN_ERROR_CODES = frozenset({
     "upgrade_scope_version_invalid", "visit_not_qualified",
     "llm_admission_path_unset", "registered_unfetched_items_limit",
     "birth_mismatch", "database_identity", "launchd_pid_mismatch", "marker_present",
-    "witness_missing", "witness_reason", "witness_started_unknown", "witness_version",
+    "witness_missing", "witness_reason", "witness_started_unknown", "witness_version", "retirable_bounds_invalid",
 })
 
 
