@@ -135,3 +135,52 @@ def test_approval_hash_tracks_external_provider_selection(monkeypatch):
     selected["provider"] = "openai"
     second = settings_ops.approval_hash(state, cfg, None)
     assert first != second
+
+
+@pytest.mark.parametrize("changes", [
+    {"notify.slack": {"bot_token": "synthetic-secret"}},
+    {"notify": {"slack": {"app_token": "synthetic-secret"}}},
+    {"cloud_llm": {"api_key": "synthetic-secret"}},
+    {"notify": {"lineworks": {"accounts": [{"client_secret": "synthetic-secret"}]}}},
+])
+def test_secret_keys_nested_in_values_are_rejected(conf, tmp_path, changes):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    receipt = mcs_requests.apply_command(db, _req(json.loads(conf.read_text()), changes))
+    stored = db.db.execute("SELECT receipt_json FROM command_receipts").fetchone()[0]
+    db.close()
+    assert receipt["outcome"] == "rejected"
+    assert receipt["error"] == "settings_key_forbidden"
+    assert "synthetic-secret" not in stored
+    assert "synthetic-secret" not in conf.read_text()
+
+
+def test_settings_reason_limit_matches_the_cli_contract(conf, tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    receipt = mcs_requests.apply_command(db, _req(cfg, {"notify.card_thread": False}, reason="x" * 201))
+    db.close()
+    assert receipt["outcome"] == "rejected"
+    assert json.loads(conf.read_text())["notify"]["card_thread"] is True
+
+
+def test_superseded_approval_retry_is_not_reported_as_saved(conf, tmp_path, monkeypatch):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    first = _req(cfg, {"notify.card_thread": False})
+    real_publish = settings_ops._publish
+
+    def busy(before, after, changes, command_id, model_provider=None):
+        raise ValueError("config_busy")
+    monkeypatch.setattr(settings_ops, "_publish", busy)
+    with pytest.raises(ValueError, match="config_busy"):
+        mcs_requests.apply_command(db, first)
+    monkeypatch.setattr(settings_ops, "_publish", real_publish)
+    second = _req(cfg, {"notify_max_age_h": 48})
+    assert mcs_requests.apply_command(db, second)["outcome"] == "applied"
+
+    with pytest.raises(ValueError, match="settings_changed"):
+        mcs_requests.apply_command(db, first)
+    saved = json.loads(conf.read_text())
+    db.close()
+    assert saved["notify"]["card_thread"] is True
+    assert saved["notify_max_age_h"] == 48
