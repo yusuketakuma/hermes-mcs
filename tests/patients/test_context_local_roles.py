@@ -602,6 +602,7 @@ def test_preference_ends_when_another_worker_holds_the_preferred_patient(runtime
     ledger, _, calls = runtime
     seed(ledger, mid=1, pid=1, body=IN_SCOPE)
     _prefer(ledger, 1)
+    assert refresh._preferred_patient(ledger, CFG) == 1
     held = refresh._patient_lock(ledger.db, 1)
     assert held is not None
     try:

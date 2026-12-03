@@ -3,6 +3,6 @@
   "title": "再構築中の患者が選ばれなかった巡回で、患者背景の優先を終える",
   "summary": "ローカルが課金済みスキャンを置き換えた患者は、概況が公開されるまで同じ作業者が優先して続けます。その患者が巡回で選ばれない（今すぐ進める作業がない、別の作業者が処理中等）ときも優先が外れず、その間のすべての巡回で同じ患者を読み直し、候補の枠を1つ使っていました。優先した患者が選ばれなかった巡回で優先を終え、次の巡回からは公平な順番で患者を選びます。",
   "upgrade": "追加操作は不要です。反映には Hermes gateway（standalone では MCS のジョブ）の再起動が必要です。",
-  "details": ["mcs/patients/patient_context_refresh.py の _run_one_unit が、優先した患者以外が選ばれた（または誰も選ばれなかった）巡回で優先を外す。"],
+  "details": ["mcs/patients/patient_context_refresh.py の _run_one_unit が、優先した患者以外が選ばれた（または誰も選ばれなかった）巡回で優先を外す。", "例外として、優先した患者が課金履歴の競合による個別の待機（history wait）中は、その巡回では優先を使わない（prefer=None）ため、選ばれなくても優先は外れない。"],
   "refs": ["mcs/patients/patient_context_refresh.py"]
 }
