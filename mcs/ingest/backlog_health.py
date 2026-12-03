@@ -87,24 +87,35 @@ def transfer_review_holds(cfg) -> list:
     return reasons
 
 
-def cloud_stop_reason(db, cfg) -> str | None:
-    """Observe a configured provider's durable stop without probing it or reading source bodies."""
+def cloud_route_state(db, cfg) -> str | None:
+    """Classify the cloud route from the configuration and its durable stop, without probing it.
+
+    ``"config_invalid"`` and ``"off"`` never send (a config error fails closed), ``"paused"`` is a
+    human stop, a fixed stop reason is an unintended stop, and None is a route free to send."""
     from types import SimpleNamespace
     import cloud_policy
     # an unreadable config ({}) keeps the route off (cloud_inference.resolve_cloud_settings)
     settings, errors = cloud_policy.resolve_settings(cfg) if cfg else cloud_policy.cloud_config({})
-    if errors or not _cloud_would_send(settings):
-        return None
+    if errors:
+        return "config_invalid"
+    if not _cloud_would_send(settings):
+        return "off"
     key_present = bool(cloud_policy.provider_key(settings["provider"]))
     reason = cloud_policy.global_block_reason(SimpleNamespace(db=db), model=settings["model"])
     if reason == "paused":
         # a human stop is intended; the stop a database restore left needs a human
-        return "restore_paused" if cloud_policy.restore_paused(db) else None
+        return "restore_paused" if cloud_policy.restore_paused(db) else "paused"
     if not key_present:
         return "no_api_key"
     if reason is None:
         return None
     return reason if reason in ("auth_error", "payment_required", "pricing_unverified") else "circuit_open"
+
+
+def cloud_stop_reason(db, cfg) -> str | None:
+    """Observe a configured provider's durable stop without probing it or reading source bodies."""
+    state = cloud_route_state(db, cfg)
+    return None if state in ("config_invalid", "off", "paused") else state
 
 
 def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = None,

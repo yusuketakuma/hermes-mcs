@@ -183,7 +183,7 @@ import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_publication as v4
 from semantic_policy import (BACKLOG_BUDGET_RESERVE, JOB_KIND, KIND_POLICY, KIND_USAGE,
-                             QC_JOB_KIND, primary_verdicts_consumed, policy_fingerprint, runtime_config,
+                             QC_JOB_KIND, drain_kinds, primary_verdicts_consumed, policy_fingerprint, runtime_config,
                              waits_for_jev_quota)
 import semantic_notice
 from semantic_store import jev_usage_today
@@ -556,7 +556,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     # Semantic jobs whose results no feature reads are never run: they stay
     # pending, unchanged, and become due again once a reader is enabled.
     verdicts_read = primary_verdicts_consumed(scfg)
-    kinds = (JOB_KIND,) * verdicts_read + (QC_JOB_KIND,) * qc_active
+    kinds = drain_kinds(scfg)
     if not verdicts_read:
         out["unread_semantic_pending"] = out["pending_by_kind"].get(JOB_KIND, 0)
     if not kinds:

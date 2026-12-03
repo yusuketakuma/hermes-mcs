@@ -10,8 +10,10 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
+import backlog_health
 import mcs_util
 import semantic_circuit
+import semantic_policy
 import sql_deadline
 
 # One deadline covers the whole command: every SQL statement, every log line and every stage.
@@ -25,16 +27,20 @@ WINDOW_MIN = (5, 1440)
 PIPELINES = ("cloud_llm", "local_llm", "jev", "patient_context")
 LABELS = {"cloud_llm": "クラウドLLM", "local_llm": "ローカルLLM", "jev": "Jev（意味解析）",
           "patient_context": "患者コンテキスト"}
-VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "unknown": "未確定"}
+# "disabled" is a pipeline the configuration keeps off on purpose; it is left out of the overall verdict.
+VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "unknown": "未確定",
+            "disabled": "設定で停止中"}
+# The cloud route's unintended stops, as backlog_health.cloud_route_state names them.
+_CLOUD_STOPS = frozenset({"auth_error", "payment_required", "pricing_unverified", "circuit_open",
+                          "restore_paused", "no_api_key"})
 REASONS = frozenset({
     "remaining_decreased", "nothing_left", "no_completions", "not_decreasing",
-    "too_few_observations", "no_activity", "remaining_not_observable",
-    "sends_succeeding", "sends_failing", "circuit_open",
+    "too_few_observations", "no_activity", "remaining_not_counted", "failures_not_fewer",
+    "retry_waiting_only", "sends_succeeding", "sends_failing",
+    "cloud_off", "cloud_paused", "semantic_off", "config_unreadable", "config_invalid",
     "read_deadline", "read_limit", "read_failed", "log_unavailable", "log_window_truncated",
+    *_CLOUD_STOPS,
 })
-# patient_context_pass statuses as cloud_backlog_codes._context_pass_observation fixes them.
-_CONTEXT_STATUSES = frozenset({"off", "complete", "progressed", "deferred", "source_changed", "failed",
-                               "error", "unclassified"})
 _CLOUD_MODEL_PREFIXES = ("claude-", "gpt-")
 
 
@@ -43,32 +49,54 @@ class _Stopped(Exception):
 
 
 def judge_series(points, completions):
-    """Judge one pipeline from its remaining-count observations (oldest first) and its completions."""
+    """Judge one pipeline from its remaining-count observations (oldest first) and its completions.
+
+    A count that falls with no completion was deferred or withdrawn, not worked off."""
     if not points or len(points) < 2 and points[-1] != 0:
         return "unknown", "too_few_observations"
     first, last = points[0], points[-1]
     if last == 0:
         return "drained", "nothing_left"
+    if completions == 0:
+        return "stalled", "no_completions"
     if last < first:
         return "progressing", "remaining_decreased"
-    return "stalled", "no_completions" if completions == 0 else "not_decreasing"
+    return "stalled", "not_decreasing"
 
 
-def judge_context(statuses, completions):
-    """Patient context has no cheap global remaining count: only an empty queue or no output decides."""
+def judge_jev(points, done, due, waiting, circuit_open):
+    """Jev from the drain passes' due counts (``points``), the window's completions and the queue now.
+
+    A pass's ``left`` counts only jobs due at its end, so a pass that defers every job records 0;
+    only an empty queue (``due`` and ``waiting`` both 0) is drained."""
+    if circuit_open:
+        return "stalled", "circuit_open"
+    if due == 0 and waiting == 0:
+        return "drained", "nothing_left"
+    if done == 0:
+        return "stalled", "no_completions"
+    if due == 0:
+        return "progressing", "retry_waiting_only"
+    return judge_series([*points, due], done)
+
+
+def judge_context(statuses):
+    """Patient context has no cheap remaining count (pending is decided per patient from JSON records):
+    an empty rotation is drained, and a window whose passes completed more units than failed progresses."""
     if not statuses:
         return "unknown", "no_activity"
     if statuses[-1] == "complete":
         return "drained", "nothing_left"
-    if completions == 0:
+    done = statuses.count("progressed")
+    if done == 0:
         return "stalled", "no_completions"
-    return "unknown", "remaining_not_observable"
+    if statuses.count("failed") + statuses.count("error") >= done:
+        return "stalled", "failures_not_fewer"
+    return "progressing", "remaining_not_counted"
 
 
-def judge_cloud(succeeded, failed, circuit_open):
-    """The cloud has no queue of its own; it is judged by whether its sends in the window succeed."""
-    if circuit_open:
-        return "stalled", "circuit_open"
+def judge_cloud(succeeded, failed):
+    """A sending route has no queue of its own; it is judged by whether its sends in the window succeed."""
     if not succeeded and not failed:
         return "unknown", "no_activity"
     if not succeeded:
@@ -97,21 +125,26 @@ class _Ledger:
         if self.clock() >= self.deadline:
             raise _Stopped("read_deadline")
 
-    def rows(self, sql, params):
-        self.check()
+    def step(self, read):
+        """One reading as ``(value, None)``, or ``(None, reason)`` when it stopped or failed."""
         try:
-            rows = self.db.execute(sql, params).fetchmany(ROW_LIMIT + 1)
+            self.check()
+            return read(), None
+        except _Stopped as stopped:
+            return None, stopped.args[0]
         except sqlite3.OperationalError as error:
             if getattr(error, "sqlite_errorname", None) == "SQLITE_INTERRUPT" or self.clock() >= self.deadline:
-                raise _Stopped("read_deadline") from None
-            raise
+                return None, "read_deadline"
+            return None, "read_failed"
+        except (sqlite3.Error, ValueError, TypeError):
+            return None, "read_failed"
+
+    def rows(self, sql, params):
+        self.check()
+        rows = self.db.execute(sql, params).fetchmany(ROW_LIMIT + 1)
         if len(rows) > ROW_LIMIT:
             raise _Stopped("read_limit")
         return rows
-
-    def count(self, kind, start, extra=""):
-        return self.rows(f"SELECT count(*) FROM artifacts WHERE kind=? AND created_at>=?{extra}",
-                         (kind, start))[0][0]
 
     def window(self, columns, kind, start):
         # kind + created_at is idx_artifacts_kind_created; no JSON is evaluated in SQL
@@ -120,12 +153,7 @@ class _Ledger:
 
     def circuit_open(self, kind, now):
         self.check()
-        try:
-            state = semantic_circuit._circuit_state(SimpleNamespace(db=self.db), now, kind=kind)
-        except sqlite3.OperationalError:
-            if self.clock() >= self.deadline:
-                raise _Stopped("read_deadline") from None
-            raise
+        state = semantic_circuit._circuit_state(SimpleNamespace(db=self.db), now, kind=kind)
         return semantic_circuit._circuit_is_open(state, now)
 
 
@@ -188,21 +216,30 @@ def _extract_points(records):
 
 
 def _context_statuses(records):
-    return [record.get("status") if record.get("status") in _CONTEXT_STATUSES else "unclassified"
-            for record in records if record.get("event") == "patient_context_pass"]
+    """Pass statuses from a cloud child (``event``) and from the local lane (a ``patient_context`` record);
+    both carry cloud_backlog_codes._context_pass_observation, whose status is already a fixed code."""
+    statuses = []
+    for record in records:
+        if record.get("event") == "patient_context_pass":
+            status = record.get("status")
+        elif isinstance(record.get("patient_context"), dict):
+            status = record["patient_context"].get("status")
+        else:
+            continue
+        statuses.append(status if type(status) is str else "unclassified")
+    return statuses
 
 
-def _ledger_step(read, fallback):
-    """One ledger reading; a stop or an SQL error is an unknown verdict with its fixed reason."""
-    try:
-        return read(), None
-    except _Stopped as stopped:
-        return fallback, stopped.args[0]
-    except (sqlite3.Error, ValueError, TypeError):
-        return fallback, "read_failed"
+def _cloud(ledger, cfg, start):
+    if cfg is None:
+        return _row("unknown", "config_unreadable")
+    state, stop = ledger.step(lambda: backlog_health.cloud_route_state(ledger.db, cfg))
+    if stop:
+        return _row("unknown", stop)
+    if state is not None:
+        return _row(*{"off": ("disabled", "cloud_off"), "paused": ("disabled", "cloud_paused"),
+                      "config_invalid": ("unknown", "config_invalid")}.get(state, ("stalled", state)))
 
-
-def _cloud(ledger, start, now):
     def read():
         succeeded = failed = 0
         for (raw,) in ledger.window("meta", "cloud_usage_result", start):
@@ -211,26 +248,35 @@ def _cloud(ledger, start, now):
                 succeeded += 1
             elif http != "not_sent":
                 failed += 1
-        return succeeded, failed, ledger.circuit_open("cloud_circuit", now)
-    value, stop = _ledger_step(read, None)
+        return succeeded, failed
+    value, stop = ledger.step(read)
     if stop:
         return _row("unknown", stop)
-    succeeded, failed, circuit = value
-    return _row(*judge_cloud(succeeded, failed, circuit), completions=succeeded, failures=failed)
+    succeeded, failed = value
+    return _row(*judge_cloud(succeeded, failed), completions=succeeded, failures=failed)
 
 
 def _local(ledger, start, records, log_stop):
     local = " AND NOT (" + " OR ".join("COALESCE(model,'') LIKE ?" for _ in _CLOUD_MODEL_PREFIXES) + ")"
-    completions, stop = _ledger_step(lambda: ledger.rows(
+    completions, stop = ledger.step(lambda: ledger.rows(
         f"SELECT count(*) FROM artifacts WHERE kind='extract_llm' AND created_at>=?{local}",
-        (start, *(prefix + "%" for prefix in _CLOUD_MODEL_PREFIXES)))[0][0], None)
+        (start, *(prefix + "%" for prefix in _CLOUD_MODEL_PREFIXES)))[0][0])
     if stop or log_stop:
         return _row("unknown", stop or log_stop)
     points = _extract_points(records)
     return _row(*judge_series(points, completions), points=points, completions=completions)
 
 
-def _jev(ledger, start, now):
+def _jev(ledger, cfg, start, now):
+    if cfg is None:
+        return _row("unknown", "config_unreadable")
+    scfg, errors = semantic_policy.runtime_config(cfg)
+    if errors:
+        return _row("unknown", "config_invalid")
+    kinds = semantic_policy.drain_kinds(scfg)
+    if not kinds:
+        return _row("disabled", "semantic_off")
+
     def read():
         points, done = [], 0
         for (raw,) in ledger.window("content", "semantic_drain_run", start):
@@ -239,24 +285,31 @@ def _jev(ledger, start, now):
             left = _count(run.get("left"))  # None: a scoped drain that did not count the backlog
             if left is not None:
                 points.append(left)
-        return points, done, ledger.circuit_open("semantic_circuit", now)
-    value, stop = _ledger_step(read, None)
+        # the drain's own left query (semantic_drain.run_due), split into due and waiting;
+        # idx_fetch_jobs_pending_due (kind, next_try) WHERE state='pending' covers it
+        pending, due = ledger.rows(
+            f"SELECT count(*), COALESCE(SUM(next_try<=?),0) FROM fetch_jobs "
+            f"WHERE kind IN ({','.join('?' * len(kinds))}) AND state='pending'", (now, *kinds))[0]
+        return points, done, due, pending - due, ledger.circuit_open("semantic_circuit", now)
+    value, stop = ledger.step(read)
     if stop:
         return _row("unknown", stop)
-    points, done, circuit = value
-    verdict = ("stalled", "circuit_open") if circuit else judge_series(points, done)
-    return _row(*verdict, points=points, completions=done)
+    points, done, due, waiting, circuit = value
+    return _row(*judge_jev(points, done, due, waiting, circuit), points=[*points, due], completions=done)
 
 
-def _context(ledger, start, records, log_stop):
-    completions, stop = _ledger_step(lambda: ledger.count("patient_context_v1", start), None)
-    if stop or log_stop:
-        return _row("unknown", stop or log_stop)
-    return _row(*judge_context(_context_statuses(records), completions), completions=completions)
+def _context(records, log_stop):
+    if log_stop:
+        return _row("unknown", log_stop)
+    statuses = _context_statuses(records)
+    failures = statuses.count("failed") + statuses.count("error")
+    return _row(*judge_context(statuses), completions=statuses.count("progressed"), failures=failures)
 
 
-def diagnose(home, window_min, *, now=None, clock=time.monotonic, seconds=READ_SECONDS, steps=1000):
-    """The report for one window: fixed verdicts, reason codes and counts only."""
+def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=READ_SECONDS, steps=1000):
+    """The report for one window: fixed verdicts, reason codes and counts only.
+
+    ``cfg`` is the configuration as the services read it, or None when it could not be read."""
     now = time.time() if now is None else now
     start = now - window_min * 60
     deadline = clock() + seconds
@@ -283,14 +336,14 @@ def diagnose(home, window_min, *, now=None, clock=time.monotonic, seconds=READ_S
             db.row_factory = sqlite3.Row
             sql_deadline.stop_at(db, deadline, steps=steps, clock=clock)
             ledger = _Ledger(db, deadline, clock)
-            pipelines = {"cloud_llm": _cloud(ledger, start, now),
+            pipelines = {"cloud_llm": _cloud(ledger, cfg, start),
                          "local_llm": _local(ledger, start, records, log_stop),
-                         "jev": _jev(ledger, start, now),
-                         "patient_context": _context(ledger, start, records, log_stop)}
+                         "jev": _jev(ledger, cfg, start, now),
+                         "patient_context": _context(records, log_stop)}
         finally:
             sql_deadline.release(db)
             db.close()
-    verdicts = {row["verdict"] for row in pipelines.values()}
+    verdicts = {row["verdict"] for row in pipelines.values()} - {"disabled"}
     overall = "stalled" if "stalled" in verdicts else "unknown" if "unknown" in verdicts else "ok"
     return {"window_min": window_min, "overall": overall, "pipelines": pipelines}
 
@@ -306,7 +359,7 @@ def _lines(report):
         if row["failures"] is not None:
             parts.append(f"失敗{row['failures']}件")
         yield "  " + "、".join(parts)
-    yield {"ok": "総合: すべて進んでいるか、残りがありません",
+    yield {"ok": "総合: 設定で止めたものを除き、すべて進んでいるか、残りがありません",
            "stalled": "総合: 停滞している処理があります",
            "unknown": "総合: 確かめられない処理があります（正常とは扱いません）"}[report["overall"]]
 
@@ -329,7 +382,10 @@ def main(argv=None) -> int:
                         help=f"診断する直近の分数（{WINDOW_MIN[0]}〜{WINDOW_MIN[1]}、既定60）")
     parser.add_argument("--json", action="store_true", help="結果を機械処理用のJSONで表示します")
     args = parser.parse_args(argv)
-    report = diagnose(mcs_util.HOME, args.window_min)
+    cfg, state = mcs_util.config_read_state()
+    # provider settings that could not be read close the paid routes in a synthesized view
+    report = diagnose(mcs_util.HOME, args.window_min,
+                      None if state == "unreadable" or cfg.get("provider_unavailable") else cfg)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
     else:
