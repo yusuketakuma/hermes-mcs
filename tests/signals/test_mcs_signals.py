@@ -644,6 +644,33 @@ def test_partial_deadline_reports_only_unrun_types_and_keeps_their_state(led, mo
 
 
 
+def test_evaluation_reports_seconds_per_attempted_detector(led, monkeypatch):
+    """The run log shows where an evaluation's time went: each detector that
+    was started (a failed one too), never one the deadline held back."""
+    clock = [0.0]
+
+    def slow(db, now, th, sig_cfg):
+        clock[0] += 2.5
+        return []
+
+    def failing(db, now, th, sig_cfg):
+        clock[0] += 1.25
+        raise RuntimeError("detector exploded")
+
+    monkeypatch.setattr(mcs_signals.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(mcs_signals, "DETECTORS", (
+        ("request_overdue", slow), ("request_aging", failing)))
+    res = mcs_signals.evaluate(led, {}, now=NOW)
+    assert res["detector_s"] == {"request_overdue": 2.5, "request_aging": 1.25}
+    assert res["errors"] == ["request_aging:RuntimeError"]
+    assert res["apply_s"] == 0
+
+    clock[0] = 10.0
+    cut = mcs_signals.evaluate(led, {}, now=NOW, deadline=12.0)
+    assert cut["detector_s"] == {"request_overdue": 2.5}
+    assert cut["detectors_deferred"] == ["request_aging"]
+
+
 def test_crashed_detector_type_is_not_resolved(led, monkeypatch):
     _req(led.db, "open", due="2026-09-10")
     _ev(led)
