@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,41 @@ from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME
 # canonical run-lock path lives in writer_lock; the command worker yields
 # and retakes the same lock the entry point acquired
 LOCKFILE = RUN_LOCK
+
+
+def commands_idle() -> bool:
+    """Whether a commands-only run would find nothing to do, read before the run lock:
+    no update marker, a ledger another process already holds open, no queued
+    data/cmd or data/cmd_int file, no restore marker or writer hold, the
+    published notification flags already current, and the periodic recovery (with
+    the card GC and snapshot retry that ride on the same pass) run within
+    RECOVER_INTERVAL_S. Any doubt answers False and the run takes the lock as before.
+    Nothing is consumed here: a command queued after this read is drained by the
+    next run (launchd starts one every few seconds and on each cmd_int change)."""
+    import notify_spool
+    root = os.path.join(HOME, "data")
+    try:
+        # An update or restore window owns the ledger files: the locked pass
+        # stands down there, and a read without live sidecars would create them.
+        if (os.path.lexists(os.path.join(root, UPDATE_MARKER_NAME))
+                or not os.path.exists(DB + "-wal")):
+            return False
+        for directory in (command_drain.CMD_DIR, notify_spool.notify_dirs(root)["cmd_int"]):
+            if any(name.endswith(".json") for name in os.listdir(directory)):
+                return False
+        if (notify_spool.restore_pending(root) is not None
+                or notify_spool.restore_writer_hold(root) is not None
+                or not notify_spool.notify_flags_current(load_config(CONF_PATH), root)):
+            return False
+        with closing(sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro",
+                                     uri=True, timeout=0)) as db:
+            row = db.execute("SELECT last_run_at FROM notify_recovery_state "
+                             "WHERE singleton=1").fetchone()
+    except Exception:
+        return False
+    last = row[0] if row else None
+    return (type(last) in (int, float)
+            and 0 <= time.time() - last < notify_spool.RECOVER_INTERVAL_S)
 
 
 def _consent_store():

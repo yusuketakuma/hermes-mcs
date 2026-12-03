@@ -140,11 +140,10 @@ def publish_file(directory: str, name: str, raw: bytes) -> str:
     return path
 
 
-def publish_flags(cfg: dict, root: str) -> bool:
-    """flags/notify.json — the plugin's DB-free view of the effective
-    interactive/kill-switch state. Published only when it changes."""
+def _notify_flags(cfg: dict, root: str) -> dict:
+    """The effective interactive/kill-switch state flags/notify.json states (no time)."""
     n = notify_scope.notify_cfg(cfg)
-    flags = {
+    return {
         "interactive": notify_scope.interactive_enabled(cfg),
         "kill_switch": not notify_scope.interactive_enabled(cfg),
         "transport": notify_scope.active_transport(cfg),
@@ -153,28 +152,39 @@ def publish_flags(cfg: dict, root: str) -> bool:
         "restore_pending": restore_pending(root) is not None,
         # the Hermes plugin stands down when MCS runs its own connector
         "runtime_mode": mcs_runtime.mode(cfg),
-        "at": time.time(),
     }
-    raw = canonical(flags)
-    path = os.path.join(notify_dirs(root)["flags"], "notify.json")
+
+
+def _flags_published(root: str, name: str, flags: dict) -> bool:
+    """Whether flags/<name> already holds ``flags`` (its "at" time aside)."""
     try:
-        with open(path, "rb") as f:
-            old = f.read()
-    except OSError:
-        old = None
-    if old is not None:
-        try:
-            prior = json.loads(old)
-            if isinstance(prior, dict):
-                prior.pop("at", None)
-                cur = dict(flags)
-                cur.pop("at", None)
-                if canonical(prior) == canonical(cur):
-                    return False
-        except (ValueError, RecursionError):
-            pass
-    publish_file(os.path.dirname(path), "notify.json", raw)
+        with open(os.path.join(notify_dirs(root)["flags"], name), "rb") as f:
+            prior = json.loads(f.read())
+        if not isinstance(prior, dict):
+            return False
+        prior.pop("at", None)
+        # a stored NaN or a too-deep value cannot be compared: replace it
+        return canonical(prior) == canonical(flags)
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def _publish_flags_file(root: str, name: str, flags: dict) -> bool:
+    if _flags_published(root, name, flags):
+        return False
+    publish_file(notify_dirs(root)["flags"], name, canonical({**flags, "at": time.time()}))
     return True
+
+
+def notify_flags_current(cfg: dict, root: str) -> bool:
+    """Whether flags/notify.json already states ``cfg``'s effective flags (read only)."""
+    return _flags_published(root, "notify.json", _notify_flags(cfg, root))
+
+
+def publish_flags(cfg: dict, root: str) -> bool:
+    """flags/notify.json — the plugin's DB-free view of the effective
+    interactive/kill-switch state. Published only when it changes."""
+    return _publish_flags_file(root, "notify.json", _notify_flags(cfg, root))
 
 
 def publish_restore_holds(ledger, root: str) -> bool:
@@ -186,27 +196,7 @@ def publish_restore_holds(ledger, root: str) -> bool:
     held = sorted(str(r[0]) for r in db.execute(
         "SELECT delivery_id FROM notification_restore_holds "
         "WHERE released_at IS NULL AND delivery_id IS NOT NULL"))
-    flags = {"held_delivery_ids": held, "at": time.time()}
-    raw = canonical(flags)
-    path = os.path.join(notify_dirs(root)["flags"], "restore_holds.json")
-    try:
-        with open(path, "rb") as f:
-            old = f.read()
-    except OSError:
-        old = None
-    if old is not None:
-        try:
-            prior = json.loads(old)
-            if isinstance(prior, dict):
-                prior.pop("at", None)
-                cur = dict(flags)
-                cur.pop("at", None)
-                if canonical(prior) == canonical(cur):
-                    return False
-        except (ValueError, RecursionError):
-            pass
-    publish_file(os.path.dirname(path), "restore_holds.json", raw)
-    return True
+    return _publish_flags_file(root, "restore_holds.json", {"held_delivery_ids": held})
 
 
 def _spec_publication_blocked(db, delivery_id, transport):
@@ -278,8 +268,9 @@ def recover(ledger, cfg, result) -> dict:
     claims for the health layer. Never consumes
     .claimed work — a claim is not proof the worker is dead.
     Runs at most once per RECOVER_INTERVAL_S (persisted in the ledger, so a
-    restart does not reset the cadence): the commands pass fires every few
-    seconds and the scan cost must not hold the run lock each time."""
+    restart does not reset the cadence): a commands pass with work queued
+    can run every few seconds and the scan cost must not hold the run lock
+    each time."""
     db = getattr(ledger, "db", ledger)
     root = data_root(ledger)
     dirs = notify_dirs(root)

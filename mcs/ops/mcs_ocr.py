@@ -26,7 +26,11 @@ DATA = str(Path(DB).parent)
 
 DRAIN_BUDGET_S = 900
 LOCAL_CALL_S = 300
-START_WAIT_S = 5
+# The job fires every minute and needs the run lock only to open the ledger:
+# wait for a release through most of the minute instead of exiting busy when
+# the tick that starts at the same second holds it. The job lock keeps the
+# next minute's run out meanwhile, and nothing is held during this wait.
+START_WAIT_S = 50
 _RAW_COUNTS = frozenset({'complete', 'empty', 'failed', 'unsupported', 'deferred'})
 STATUS_LIMIT = 4096
 
@@ -239,13 +243,15 @@ def run(cfg=None, *, retry_errors=False):
                         result['reason'] = 'writer_blocked'
                     else:
                         import maintenance
-                        # "deferred"（公開ロック競合・窓不足）も失敗（None）と
-                        # 同じ snapshot_deferred として扱う
-                        if maintenance.refresh_snapshot(DB, force=True,
-                                deadline=deadline) in (None, "deferred"):
+                        # 保存した頁は ledger に公開待ちの印（snapshot_dirty）を残しているので、
+                        # 収集と同じ間隔の判定に従う。間隔待ちの "deferred"（理由の記録なし）は
+                        # 次の収集・コマンド処理が公開する。公開ロック競合・窓不足などの
+                        # "deferred" と失敗（None）は snapshot_deferred として扱う
+                        state = maintenance.refresh_snapshot(DB, dirty=True, deadline=deadline)
+                        timing = snapshots.last_timing()
+                        if state is None or (state == "deferred" and timing.get("defer_reason")):
                             result['reason'] = 'snapshot_deferred'
                             failure = snapshots.last_failure()
-                            timing = snapshots.last_timing()
                             if not failure and timing.get("defer_reason") \
                                     == "publication_lock_busy":
                                 failure = {"reason": "snapshot_lock_busy"}
