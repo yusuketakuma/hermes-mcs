@@ -82,11 +82,55 @@ def test_arrhythmia_count_is_not_pulse_rate():
     ('脈拍 不整脈あり 88', {'hr': 88}),
     ('脈拍 不整脈は認めず 70', {'hr': 70}),
     ('血圧 不整脈なし 120/80', {'sbp': 120, 'dbp': 80}),
-    ('血圧130/80。現在不整脈なし、120/70', {'sbp': 120, 'dbp': 70}),
     ('心拍数 Af 110', {'hr': 110}),
 ])
 def test_a_reading_beside_a_negated_or_crossed_arrhythmia_is_kept(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == vit
+
+
+# A blood-pressure pair after its label is no finding's count, whatever words the finding has (BP
+# 期外収縮多発 132/78); a finding with its own count (PVC 2回) leaves the later number to the waiting label;
+# a label written after the finding names the number (不整脈あり、HR 88) (synthetic, from review).
+@pytest.mark.parametrize('body, vit', [
+    ('BP 期外収縮多発 132/78', {'sbp': 132, 'dbp': 78}),
+    ('BP 期外収縮多発 132/78 P 80', {'sbp': 132, 'dbp': 78, 'hr': 80}),
+    ('血圧 PVC散発 120/80', {'sbp': 120, 'dbp': 80}),
+    ('血圧 不整脈軽度 120/80', {'sbp': 120, 'dbp': 80}),
+    ('BP 不整脈時々 132/78', {'sbp': 132, 'dbp': 78}),
+    ('血圧 PVC 20回 120/80', {'sbp': 120, 'dbp': 80}),
+    ('脈拍 PVC 2回 72', {'hr': 72}),
+    ('脈拍 不整脈 2回 72', {'hr': 72}),
+    ('脈拍 不整脈あり、HR 88', {'hr': 88}),
+    ('血圧 不整脈あり 脈拍 72', {'hr': 72}),
+    ('BP 不整脈多発 P 72', {'hr': 72}),
+])
+def test_a_reading_after_a_finding_with_other_words_or_its_own_count_is_kept(body, vit):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == vit
+    assert extract_validation.validate({'vitals': dict(vit), 'summary': 's'}, body).get('vitals') == vit
+
+
+# With no label waiting for it, a number after a finding is never a reading, whatever its form: a bare
+# 回/分 is shared between pulse and respiration, and a pair is a blood pressure only after its label.
+# A count after a pair, or another label before it, keeps the pair the finding's (synthetic, from review).
+@pytest.mark.parametrize('body, vit', [
+    ('不整脈なし 72/分', {'hr': 72}),
+    ('不整脈なし 72', {'hr': 72}),
+    ('不整脈は認めず 40回/分', {'hr': 40}),
+    ('PVC(-) 40/分', {'hr': 40}),
+    ('PVCなし 40/分', {'hr': 40}),
+    ('PVC 2回 72', {'hr': 72}),
+    ('PVC 120/80', {'sbp': 120, 'dbp': 80}),
+    ('PVC 120/80', {'hr': 80}),
+    ('不整脈 120/80', {'sbp': 120, 'dbp': 80}),
+    ('不整脈 120/80', {'hr': 80}),
+    ('血圧130/80。現在不整脈なし、120/70', {'sbp': 120, 'dbp': 70}),
+    ('PVC 3/40回', {'hr': 40}),
+    ('血圧 PVC 3/40回', {'sbp': 3, 'dbp': 40}),
+    ('脈拍 PVC 2/60', {'hr': 60}),
+])
+def test_a_number_after_a_finding_without_a_waiting_label_is_no_reading(body, vit):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == {}
+    assert not extract_validation.validate({'vitals': dict(vit), 'summary': 's'}, body).get('vitals')
 
 
 @pytest.mark.parametrize('body, vit', [
@@ -174,6 +218,14 @@ def test_a_finding_count_never_becomes_a_validated_pulse(body, value):
 ])
 def test_a_validated_pulse_beside_an_absent_finding_is_kept(body, vit):
     assert extract_validation.validate({'vitals': dict(vit), 'summary': 's'}, body).get('vitals') == vit
+
+
+# The 収縮 of 期外収縮 is a finding's word, no blood-pressure label: the pulse after it stays a pulse and
+# is never shown as a systolic pressure, even when the model named it one (synthetic, from review).
+@pytest.mark.parametrize('body', ['HR 期外収縮なし 68/分', '脈拍 心室性期外収縮なし 68'])
+def test_the_contraction_of_an_extrasystole_names_no_blood_pressure(body):
+    assert extract_validation.validate({'vitals': {'hr': 68}, 'summary': 's'}, body).get('vitals') == {'hr': 68}
+    assert clinical_values.grounded_vitals(body, {'sbp': 68}) == {'hr': 68}
 
 
 def test_reply_counts_as_fact_in_sql_thin_check(tmp_path, monkeypatch):
