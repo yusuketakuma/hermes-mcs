@@ -146,7 +146,7 @@ def stored(db, pid, key, stage, cfg):
                 cfg, {'provider': provider_contract['backend']}, route='reextract', purpose='backlog',
                 root=cloud_inference.HOME)
             if any(not attachment_cloud_identity.compatible_receipt(db, item['reservation'], source, scopes)
-                   or item['reservation'].get('model') != provider_contract['model']
+                   or cloud_request_guard.model_provider(item['reservation'].get('model')) != provider_contract['backend']
                    or item['reservation'].get('project_id') != pid
                    or item['reservation'].get('message_id') is not None
                    or item['reservation'].get('unit_key') != key + ':cloud'
