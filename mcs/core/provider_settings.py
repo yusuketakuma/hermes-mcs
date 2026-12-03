@@ -961,7 +961,7 @@ def retire_staged_originals(root, lock_fd, operation):
     finally:
         handle.close()
     if pending.get("operation") != operation:
-        raise ValueError("provider_pending_changed")
+        raise ValueError("provider_snapshot_changed")
     yield
     if not single:
         return

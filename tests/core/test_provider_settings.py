@@ -2089,7 +2089,7 @@ def test_single_cleanup_interruption_can_roll_back_or_finalize(tmp_path, monkeyp
             operation = settings.committed_pending(tmp_path, fd)
             stage = data / (".provider-settings-stage-" + operation)
             assert (stage / "openai").exists()
-            with pytest.raises(ValueError, match="provider_pending_changed"):
+            with pytest.raises(ValueError, match="provider_snapshot_changed"):
                 with settings.retire_staged_originals(tmp_path, fd, "f" * 32):
                     pass
             with pytest.raises(RuntimeError):
