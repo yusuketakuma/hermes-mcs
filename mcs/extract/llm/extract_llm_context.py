@@ -14,7 +14,8 @@ from extraction_provenance import (
     EvidenceLeaf as _EvidenceLeaf,
     leaf_evidence as _leaf_evidence,
 )
-from clinical_chunking import PLAN_VERSION
+from clinical_chunking import PLAN_VERSION, plan_chunks
+import inference_dependency_loss
 import mcs_queries
 import mcs_util
 import extraction_context
@@ -424,6 +425,23 @@ def _pending_context_frame(db, r, *, attempt, enabled):
     if len(candidates) > 1:
         raise ValueError("pending_context_unverifiable")
     return next(iter(candidates.values())) if candidates else None
+
+
+def _superseded_local_only(db, row):
+    """Read-only: whether preparation turns the selected ``row`` into a current-contract local attempt.
+
+    A single-leaf body whose pending records are all retired-generation
+    (:func:`_pending_superseded_scan`, under the same source binding preparation sets)
+    never runs in the cloud, whatever its ownership; a multi-piece body keeps the
+    superseded hold instead. An unbindable row is left to preparation, which sets it aside.
+    An approved local rebuild is not excluded here: preparation decides it first."""
+    try:
+        binding = inference_dependency_loss.source_binding_from_row(row)
+    except inference_dependency_loss.UnbindableSource:
+        return False
+    if not isinstance(binding, str) or not binding or len(plan_chunks(row["body_text"], _CHUNK_SIZE)) > 1:
+        return False
+    return _pending_superseded_scan(db, {**dict(row), "_source_binding": binding})
 
 
 def _pending_superseded_scan(db, r):
