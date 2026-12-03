@@ -11,7 +11,9 @@ import time
 from types import SimpleNamespace
 
 import backlog_health
+import mcs_queries
 import mcs_util
+import patient_context_refresh_state
 import semantic_circuit
 import semantic_policy
 import sql_deadline
@@ -20,6 +22,8 @@ import sql_deadline
 READ_SECONDS = 10.0
 # Each statement returns at most this many rows; more is a stopped reading, never a truncated count.
 ROW_LIMIT = 5000
+# Fetched rows are parsed in Python; the deadline is checked every this many rows and after the last.
+PARSE_CHECK_ROWS = 500
 VALUE_BYTES = 1024 * 1024
 LOG_TAIL_BYTES = 8 * 1024 * 1024
 WINDOW_MIN = (5, 1440)
@@ -27,17 +31,19 @@ WINDOW_MIN = (5, 1440)
 PIPELINES = ("cloud_llm", "local_llm", "jev", "patient_context")
 LABELS = {"cloud_llm": "クラウドLLM", "local_llm": "ローカルLLM", "jev": "Jev（意味解析）",
           "patient_context": "患者コンテキスト"}
-# "disabled" is a pipeline the configuration keeps off on purpose; it is left out of the overall verdict.
+# "disabled" is a pipeline the configuration keeps off on purpose and "idle" a sending route that sent
+# nothing in the window; both are left out of the overall verdict.
 VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "unknown": "未確定",
-            "disabled": "設定で停止中"}
+            "disabled": "設定で停止中", "idle": "待機中"}
+_OUT_OF_OVERALL = frozenset({"disabled", "idle"})
 # The cloud route's unintended stops, as backlog_health.cloud_route_state names them.
 _CLOUD_STOPS = frozenset({"auth_error", "payment_required", "pricing_unverified", "circuit_open",
                           "restore_paused", "no_api_key"})
 REASONS = frozenset({
     "remaining_decreased", "nothing_left", "no_completions", "not_decreasing",
     "too_few_observations", "no_activity", "remaining_not_counted", "failures_not_fewer",
-    "retry_waiting_only", "sends_succeeding", "sends_failing",
-    "cloud_off", "cloud_paused", "semantic_off", "config_unreadable", "config_invalid",
+    "retry_waiting_only", "sends_succeeding", "sends_failing", "no_sends", "deferrals_exceed_completions",
+    "cloud_off", "cloud_paused", "semantic_off", "context_off", "config_unreadable", "config_invalid",
     "read_deadline", "read_limit", "read_failed", "log_unavailable", "log_window_truncated",
     *_CLOUD_STOPS,
 })
@@ -80,25 +86,46 @@ def judge_jev(points, done, due, waiting, circuit_open):
     return judge_series([*points, due], done)
 
 
-def judge_context(statuses):
-    """Patient context has no cheap remaining count (pending is decided per patient from JSON records):
-    an empty rotation is drained, and a window whose passes completed more units than failed progresses."""
-    if not statuses:
-        return "unknown", "no_activity"
-    if statuses[-1] == "complete":
+def _context_failures(statuses):
+    return statuses.count("failed") + statuses.count("error")
+
+
+def _judge_context_role(statuses):
+    """One worker role's passes, oldest first. A complete pass covers only its own role's patients."""
+    done, failures = statuses.count("progressed"), _context_failures(statuses)
+    if statuses[-1] == "complete" and not failures:
         return "drained", "nothing_left"
-    done = statuses.count("progressed")
+    if failures and failures >= done:
+        return "stalled", "failures_not_fewer"
     if done == 0:
         return "stalled", "no_completions"
-    if statuses.count("failed") + statuses.count("error") >= done:
-        return "stalled", "failures_not_fewer"
+    if statuses.count("deferred") > done:
+        return "unknown", "deferrals_exceed_completions"
     return "progressing", "remaining_not_counted"
 
 
-def judge_cloud(succeeded, failed):
-    """A sending route has no queue of its own; it is judged by whether its sends in the window succeed."""
-    if not succeeded and not failed:
+# the worst verdict of the roles is the pipeline's
+_CONTEXT_ORDER = ("stalled", "unknown", "progressing", "drained")
+
+
+def judge_context(roles):
+    """Patient context has no cheap remaining count (pending is decided per patient from JSON records).
+
+    ``roles`` maps each worker role seen in the window (a cloud child, a local lane) to its pass
+    statuses: an empty rotation with no failure is drained, and completions that outnumber the
+    failures and are no fewer than the deferrals progress."""
+    judged = [_judge_context_role(statuses) for statuses in roles.values() if statuses]
+    if not judged:
         return "unknown", "no_activity"
+    return min(judged, key=lambda pair: _CONTEXT_ORDER.index(pair[0]))
+
+
+def judge_cloud(succeeded, failed, not_sent):
+    """A sending route has no queue of its own; it is judged by whether its sends in the window succeed.
+
+    A window with no usage record at all sent nothing; a reservation that was never sent is not idle."""
+    if not succeeded and not failed:
+        return ("unknown", "no_activity") if not_sent else ("idle", "no_sends")
     if not succeeded:
         return "stalled", "no_completions"
     if succeeded < failed:
@@ -146,6 +173,14 @@ class _Ledger:
             raise _Stopped("read_limit")
         return rows
 
+    def each(self, rows):
+        """The rows for Python-side work, under the same deadline."""
+        for index, row in enumerate(rows):
+            if index % PARSE_CHECK_ROWS == 0:
+                self.check()
+            yield row
+        self.check()
+
     def window(self, columns, kind, start):
         # kind + created_at is idx_artifacts_kind_created; no JSON is evaluated in SQL
         return self.rows(f"SELECT {columns} FROM artifacts WHERE kind=? AND created_at>=? ORDER BY created_at",
@@ -170,8 +205,9 @@ def _count(value):
 
 
 def _read_log(path, start, deadline, clock):
-    """Records with a finite ts inside the window from the log's bounded tail, and whether the tail
-    began after the window start (then log-based series do not cover the window)."""
+    """Records with a finite ts inside the window from the log's bounded tail, and whether the lines
+    read began after the window start: a tail cut at the byte limit, or a log rotated inside the
+    window (maintenance rotates it past 5 MiB). Then log-based series do not cover the window."""
     if path.is_symlink() or not path.is_file():
         raise FileNotFoundError(path)
     with open(path, "rb") as handle:
@@ -195,7 +231,7 @@ def _read_log(path, start, deadline, clock):
         first_ts = ts if first_ts is None else first_ts
         if ts >= start:
             records.append(record)
-    return records, bool(offset) and (first_ts is None or first_ts > start)
+    return records, first_ts is None or first_ts > start
 
 
 def _extract_points(records):
@@ -216,18 +252,20 @@ def _extract_points(records):
 
 
 def _context_statuses(records):
-    """Pass statuses from a cloud child (``event``) and from the local lane (a ``patient_context`` record);
-    both carry cloud_backlog_codes._context_pass_observation, whose status is already a fixed code."""
-    statuses = []
+    """Pass statuses per worker role: a cloud child (``event``) and a local lane (a ``patient_context``
+    record). A child serves the cloud's patients and a lane the others (extract_llm_resident._context_role),
+    so each role's complete pass speaks only for its own patients. Both carry
+    cloud_backlog_codes._context_pass_observation, whose status is already a fixed code."""
+    roles = {"cloud": [], "local": []}
     for record in records:
         if record.get("event") == "patient_context_pass":
-            status = record.get("status")
+            role, status = "cloud", record.get("status")
         elif isinstance(record.get("patient_context"), dict):
-            status = record["patient_context"].get("status")
+            role, status = "local", record["patient_context"].get("status")
         else:
             continue
-        statuses.append(status if type(status) is str else "unclassified")
-    return statuses
+        roles[role].append(status if type(status) is str else "unclassified")
+    return roles
 
 
 def _cloud(ledger, cfg, start):
@@ -241,30 +279,42 @@ def _cloud(ledger, cfg, start):
                       "config_invalid": ("unknown", "config_invalid")}.get(state, ("stalled", state)))
 
     def read():
-        succeeded = failed = 0
-        for (raw,) in ledger.window("meta", "cloud_usage_result", start):
+        succeeded = failed = not_sent = 0
+        for (raw,) in ledger.each(ledger.window("meta", "cloud_usage_result", start)):
             http = (_json_object(raw) or {}).get("http_class")
             if http == "http_200":
                 succeeded += 1
-            elif http != "not_sent":
+            elif http == "not_sent":
+                not_sent += 1
+            else:
                 failed += 1
-        return succeeded, failed
+        return succeeded, failed, not_sent
     value, stop = ledger.step(read)
     if stop:
         return _row("unknown", stop)
-    succeeded, failed = value
-    return _row(*judge_cloud(succeeded, failed), completions=succeeded, failures=failed)
+    succeeded, failed, not_sent = value
+    return _row(*judge_cloud(succeeded, failed, not_sent), completions=succeeded, failures=failed)
 
 
 def _local(ledger, start, records, log_stop):
-    local = " AND NOT (" + " OR ".join("COALESCE(model,'') LIKE ?" for _ in _CLOUD_MODEL_PREFIXES) + ")"
-    completions, stop = ledger.step(lambda: ledger.rows(
-        f"SELECT count(*) FROM artifacts WHERE kind='extract_llm' AND created_at>=?{local}",
-        (start, *(prefix + "%" for prefix in _CLOUD_MODEL_PREFIXES)))[0][0])
+    def read():
+        # a failed extraction is stored with the same kind and model, marked by meta.error
+        # (extract_llm_errors._fail_tx; extract_llm_progress reads it the same way)
+        done = failed = 0
+        for model, raw in ledger.each(ledger.window("model, meta", "extract_llm", start)):
+            if str(model or "").lower().startswith(_CLOUD_MODEL_PREFIXES):
+                continue
+            if (_json_object(raw) or {}).get("error"):
+                failed += 1
+            else:
+                done += 1
+        return done, failed
+    value, stop = ledger.step(read)
     if stop or log_stop:
         return _row("unknown", stop or log_stop)
+    completions, failures = value
     points = _extract_points(records)
-    return _row(*judge_series(points, completions), points=points, completions=completions)
+    return _row(*judge_series(points, completions), points=points, completions=completions, failures=failures)
 
 
 def _jev(ledger, cfg, start, now):
@@ -279,18 +329,28 @@ def _jev(ledger, cfg, start, now):
 
     def read():
         points, done = [], 0
-        for (raw,) in ledger.window("content", "semantic_drain_run", start):
+        for (raw,) in ledger.each(ledger.window("content", "semantic_drain_run", start)):
             run = _json_object(raw) or {}
             done += _count(run.get("done")) or 0
             left = _count(run.get("left"))  # None: a scoped drain that did not count the backlog
             if left is not None:
                 points.append(left)
-        # the drain's own left query (semantic_drain.run_due), split into due and waiting;
-        # idx_fetch_jobs_pending_due (kind, next_try) WHERE state='pending' covers it
-        pending, due = ledger.rows(
-            f"SELECT count(*), COALESCE(SUM(next_try<=?),0) FROM fetch_jobs "
-            f"WHERE kind IN ({','.join('?' * len(kinds))}) AND state='pending'", (now, *kinds))[0]
-        return points, done, due, pending - due, ledger.circuit_open("semantic_circuit", now)
+        # the drain's own left query (semantic_drain.run_due), split into due and waiting, per patient:
+        # idx_fetch_jobs_pending_due (kind, next_try) WHERE state='pending' selects the rows
+        # mcs_queries.paused reads a patient's latest control; a patient with none is never paused
+        controlled = {pid for (pid,) in ledger.rows("SELECT DISTINCT project_id FROM artifacts WHERE kind=?",
+                                                    (mcs_queries.SEMANTIC_CONTROL_KIND,))}
+        due = waiting = 0
+        for project_id, pending, now_due in ledger.each(ledger.rows(
+                f"SELECT project_id, count(*), COALESCE(SUM(next_try<=?),0) FROM fetch_jobs "
+                f"WHERE kind IN ({','.join('?' * len(kinds))}) AND state='pending' GROUP BY project_id",
+                (now, *kinds))):
+            # the drain defers these with no attempt limit, so they never leave the queue on their own
+            if (scfg["project_ids"] is not None and project_id not in scfg["project_ids"]
+                    or project_id in controlled and mcs_queries.paused(ledger.db, project_id)):
+                continue
+            due, waiting = due + now_due, waiting + pending - now_due
+        return points, done, due, waiting, ledger.circuit_open("semantic_circuit", now)
     value, stop = ledger.step(read)
     if stop:
         return _row("unknown", stop)
@@ -298,12 +358,16 @@ def _jev(ledger, cfg, start, now):
     return _row(*judge_jev(points, done, due, waiting, circuit), points=[*points, due], completions=done)
 
 
-def _context(records, log_stop):
+def _context(cfg, records, log_stop):
+    # an unreadable config is never read as switched off
+    if cfg is not None and not patient_context_refresh_state.options(cfg)["enabled"]:
+        return _row("disabled", "context_off")
     if log_stop:
         return _row("unknown", log_stop)
-    statuses = _context_statuses(records)
-    failures = statuses.count("failed") + statuses.count("error")
-    return _row(*judge_context(statuses), completions=statuses.count("progressed"), failures=failures)
+    roles = _context_statuses(records)
+    statuses = [status for role in roles.values() for status in role]
+    return _row(*judge_context(roles), completions=statuses.count("progressed"),
+                failures=_context_failures(statuses))
 
 
 def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=READ_SECONDS, steps=1000):
@@ -339,11 +403,11 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
             pipelines = {"cloud_llm": _cloud(ledger, cfg, start),
                          "local_llm": _local(ledger, start, records, log_stop),
                          "jev": _jev(ledger, cfg, start, now),
-                         "patient_context": _context(records, log_stop)}
+                         "patient_context": _context(cfg, records, log_stop)}
         finally:
             sql_deadline.release(db)
             db.close()
-    verdicts = {row["verdict"] for row in pipelines.values()} - {"disabled"}
+    verdicts = {row["verdict"] for row in pipelines.values()} - _OUT_OF_OVERALL
     overall = "stalled" if "stalled" in verdicts else "unknown" if "unknown" in verdicts else "ok"
     return {"window_min": window_min, "overall": overall, "pipelines": pipelines}
 
@@ -359,7 +423,7 @@ def _lines(report):
         if row["failures"] is not None:
             parts.append(f"失敗{row['failures']}件")
         yield "  " + "、".join(parts)
-    yield {"ok": "総合: 設定で止めたものを除き、すべて進んでいるか、残りがありません",
+    yield {"ok": "総合: 設定で止めたものと待機中のものを除き、すべて進んでいるか、残りがありません",
            "stalled": "総合: 停滞している処理があります",
            "unknown": "総合: 確かめられない処理があります（正常とは扱いません）"}[report["overall"]]
 

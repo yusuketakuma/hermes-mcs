@@ -29,7 +29,8 @@ def provider(monkeypatch):
 def home(tmp_path):
     (tmp_path / "data").mkdir()
     Ledger(str(tmp_path / "data" / "ledger.db")).close()
-    (tmp_path / "data" / "mcs.log").write_text("")
+    # a line older than the window: the log covers the whole window
+    (tmp_path / "data" / "mcs.log").write_text(json.dumps({"event": "synthetic", "ts": NOW - 90 * MIN}) + "\n")
     return tmp_path
 
 
@@ -42,11 +43,11 @@ def add(home, kind, *, ago, content=None, meta=None, model=None, project_id=None
                     json.dumps(meta) if meta is not None else None, NOW - ago * MIN))
 
 
-def job(home, kind="semantic", *, due=True, state="pending"):
+def job(home, kind="semantic", *, due=True, state="pending", project_id=1):
     with closing(sqlite3.connect(home / "data" / "ledger.db")) as db, db:
         db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,next_try,created_at) "
-                   "VALUES(?,1,(SELECT COALESCE(MAX(message_id),0)+1 FROM fetch_jobs),?,?,?)",
-                   (kind, state, NOW - 60 if due else NOW + 3600, NOW - 3600))
+                   "VALUES(?,?,(SELECT COALESCE(MAX(message_id),0)+1 FROM fetch_jobs),?,?,?)",
+                   (kind, project_id, state, NOW - 60 if due else NOW + 3600, NOW - 3600))
 
 
 def log(home, *records):
@@ -90,6 +91,18 @@ def test_local_llm_with_a_growing_backlog_and_no_local_completion_is_stalled(hom
 def test_a_local_backlog_that_falls_with_no_completion_was_deferred_not_worked(home):
     log(home, (50, lane(120)), (10, lane(90)))
     assert verdict(run(home)["local_llm"]) == ("stalled", "no_completions")
+
+
+def test_a_failed_local_extraction_is_not_a_completion(home):
+    # a failure is stored as kind=extract_llm with the local model too (extract_llm_errors._fail_tx)
+    log(home, (50, lane(120)), (10, lane(90)))
+    add(home, "extract_llm", ago=20, model="local-synthetic", content={"_model": "local-synthetic", "_error": True},
+        meta={"error": True, "attempts": 1})
+    row = run(home)["local_llm"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("stalled", "no_completions", 0, 1)
+    add(home, "extract_llm", ago=15, model="local-synthetic", meta={"hash": "synthetic"})
+    row = run(home)["local_llm"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("progressing", "remaining_decreased", 1, 1)
 
 
 def test_an_aged_estimate_that_only_subtracts_own_completions_is_not_evidence(home):
@@ -147,13 +160,28 @@ def test_jev_counts_only_the_job_kinds_its_drain_runs(home):
         ("stalled", "no_completions")
 
 
+def test_jev_leaves_out_jobs_its_drain_only_defers_for_a_reason(home):
+    # the drain defers out-of-scope and paused patients' jobs by 300 s with no attempt limit
+    scoped = {**CFG, "semantic": {**JEV_ON, "project_ids": [1, 3]}}
+    for _ in range(3):
+        job(home, project_id=2, due=False)  # outside the rollout scope
+        job(home, project_id=3, due=False)  # a patient whose semantic work a human paused
+    add(home, "semantic_control", ago=30, content="paused", project_id=3)
+    assert verdict(run(home, scoped)["jev"]) == ("drained", "nothing_left")
+    job(home, project_id=1)
+    assert verdict(run(home, scoped)["jev"]) == ("stalled", "no_completions")
+    add(home, "semantic_control", ago=5, content="running", project_id=3)  # resumed: its jobs count again
+    row = run(home, scoped)["jev"]
+    assert (*verdict(row), row["remaining_last"]) == ("stalled", "no_completions", 1)
+
+
 def test_jev_switched_off_is_disabled(home):
     result = report(home, {"semantic": {"mode": "off"}})
     assert verdict(result["pipelines"]["jev"]) == ("disabled", "semantic_off")
 
 
 @pytest.mark.parametrize("classes, expected", [
-    ([], ("unknown", "no_activity")),
+    ([], ("idle", "no_sends")),
     (["not_sent"], ("unknown", "no_activity")),
     (["http_200", "http_200", "http_200", "timeout"], ("progressing", "sends_succeeding")),
     (["http_200", "http_529", "timeout"], ("stalled", "sends_failing")),
@@ -180,6 +208,28 @@ def test_a_sending_cloud_held_by_a_latched_stop_is_stalled_with_its_code(home, f
     assert verdict(result["pipelines"]["cloud_llm"]) == ("stalled", reason)
     assert result["overall"] == "stalled"
     assert (home / "data" / "ledger.db").read_bytes() == before
+
+
+def test_a_sending_cloud_with_nothing_sent_is_idle_and_left_out_of_the_overall(home):
+    log(home, (50, lane(120)), (10, lane(90)), (5, {"patient_context": {"status": "complete"}}))
+    add(home, "extract_llm", ago=20, model="local-synthetic")
+    result = report(home, {**CFG, "cloud_llm": CLOUD_ON})
+    assert verdict(result["pipelines"]["cloud_llm"]) == ("idle", "no_sends")
+    assert result["overall"] == "ok"
+
+
+def test_parsing_the_fetched_rows_stays_inside_the_deadline(home, monkeypatch):
+    for _ in range(3):
+        add(home, "cloud_usage_result", ago=10, meta={"http_class": "http_200"})
+    clock = [0.0]
+    parse = pipeline_doctor._json_object
+
+    def slow_parse(raw):
+        clock[0] = 100.0  # the deadline passes while the fetched rows are parsed
+        return parse(raw)
+    monkeypatch.setattr(pipeline_doctor, "_json_object", slow_parse)
+    row = run(home, {**CFG, "cloud_llm": CLOUD_ON}, clock=lambda: clock[0])["cloud_llm"]
+    assert verdict(row) == ("unknown", "read_deadline")
 
 
 def test_cloud_switched_on_without_its_key_is_stalled(home, provider):
@@ -231,6 +281,51 @@ def test_patient_context(home, statuses, expected, shape):
     assert verdict(row) == expected
     assert (row["completions"], row["failures"]) == (
         statuses.count("progressed"), statuses.count("failed") + statuses.count("error"))
+
+
+def context_record(source, status):
+    return ({"event": "patient_context_pass", "status": status} if source == "cloud_child"
+            else {"patient_context": {"status": status, "lane": "B"}})
+
+
+@pytest.mark.parametrize("statuses, expected", [
+    # one completion among 200 deferrals is no evidence that the patients waiting are worked off
+    (["progressed"] + ["deferred"] * 200, ("unknown", "deferrals_exceed_completions")),
+    # a final complete pass does not clear the failures before it
+    (["failed"] * 20 + ["complete"], ("stalled", "failures_not_fewer")),
+    (["deferred", "progressed", "progressed", "complete"], ("drained", "nothing_left")),
+])
+def test_patient_context_needs_more_than_a_last_complete_or_one_completion(home, statuses, expected):
+    log(home, *((50 - i * 0.2, context_record("local_lane", s)) for i, s in enumerate(statuses)))
+    assert verdict(run(home)["patient_context"]) == expected
+
+
+def test_patient_context_judges_the_cloud_and_local_roles_apart(home):
+    # a child serving only the cloud's patients completes; the lane serving the others makes no progress
+    log(home, (40, context_record("local_lane", "deferred")), (35, context_record("cloud_child", "progressed")),
+        (30, context_record("local_lane", "deferred")), (20, context_record("cloud_child", "complete")))
+    row = run(home)["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("stalled", "no_completions", 1, 0)
+    log(home, (10, context_record("local_lane", "progressed")), (5, context_record("local_lane", "complete")))
+    assert verdict(run(home)["patient_context"]) == ("drained", "nothing_left")
+
+
+def test_patient_context_switched_off_is_disabled(home):
+    off = {**CFG, "extract": {"patient_context": {"enabled": False}}}
+    result = report(home, off)
+    assert verdict(result["pipelines"]["patient_context"]) == ("disabled", "context_off")
+    assert verdict(run(home, None)["patient_context"]) == ("unknown", "no_activity")  # unreadable is never off
+
+
+def test_a_log_rotated_inside_the_window_is_unknown_whatever_its_size(home):
+    # maintenance rotates mcs.log past 5 MiB on every tick, well under the 8 MiB tail
+    (home / "data" / "mcs.log").write_text("")
+    log(home, (8, lane(120)), (2, lane(90)), (1, {"patient_context": {"status": "complete"}}))
+    add(home, "extract_llm", ago=5, model="local-synthetic")
+    result = report(home)
+    for name in ("local_llm", "patient_context"):
+        assert verdict(result["pipelines"][name]) == ("unknown", "log_window_truncated")
+    assert result["overall"] == "unknown"
 
 
 def test_a_query_stopped_by_the_deadline_is_unknown_never_zero(home):
