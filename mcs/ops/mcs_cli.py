@@ -112,7 +112,11 @@ def main(argv: list[str] | None = None) -> int:
         case "setup":
             import mcs_setup
             # A named setup subcommand runs as given; anything else is init's options.
-            command = rest[0] if rest and rest[0] in mcs_setup.subcommands() else "init"
+            # Installed updaters (scripts/mcs_upgrade.py) find api-keys and
+            # slack-channels by reading this literal tuple; keep it.
+            command = (rest[0] if rest and (rest[0] in ("api-keys", "slack-channels")
+                                            or rest[0] in mcs_setup.subcommands())
+                       else "init")
             forwarded = rest[1:] if rest and rest[0] == command else rest
             return mcs_setup.main([command, *forwarded])
         case "doctor":
