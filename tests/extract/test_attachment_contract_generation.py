@@ -93,7 +93,7 @@ REVIEWED = {
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
     'clinical_dates': 'f9ebb2830894df6de6dc00f914464417c78c880f9239380a531cee357b4946ed',
     'clinical_events': '2a60b6dd94a22cceefb726910aede4807aae3032ef02ff149b7b397ab124c6ce',
-    'clinical_labs': '192d62286a33d27febf1b14b74040549a18913c7dc749b7bf783d6f259ff319a',
+    'clinical_labs': 'f76eff9ae0a2d651440ce674cbb20907029e0f922715d87c1486852621bbd22b',
     'clinical_medication_text': 'c34407901d8aca1b5b4003221811dad8a3b3e2d2ddaac7457b19e51c1ad3cb43',
     'clinical_scope': '38d945e1be68f497de7be115dc1294dafd5de6dabed1d3acc3684c61451b1e35',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',

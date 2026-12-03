@@ -159,6 +159,7 @@ _LAB_NEXT_NUMBER = re.compile(
     + r")(?:値|ハ|:|=)*[+-]?[0-9]")
 _LAB_RESULT_END = re.compile(r"[。、,;；]")
 _LAB_SOURCE_REST = re.compile(r"[^。!?！？;；\r\n\v\f\x1c-\x1e\x85\u2028\u2029]*")
+_LAB_LATER_SENTENCE = re.compile(r"[。;；][^\r\n\v\f\x1c-\x1e\x85\u2028\u2029]*")
 
 
 def _lab_name_pattern(names) -> str:
@@ -219,13 +220,21 @@ def _in_a_lab_layout(quote: str, at: int, value_end: int, lines: list[int]) -> b
     end_before = start - 1 if start > first else first
     if end_before and _SALT_STEM.search(quote, max(0, end_before - _LAYOUT_REACH), end_before):
         return False
-    return bool(_LAB_PREFIX.fullmatch(quote, start, at)) and _closed_lab_tail(quote, value_end, last)
+    # A closing report (主治医に連絡済み) reads values without a unit only under a lab heading: a list
+    # without one may be doses (カリウム 2、マグネシウム 3).
+    return (bool(_LAB_PREFIX.fullmatch(quote, start, at))
+            and _closed_lab_tail(quote, value_end, last, reported=bool(_LAB_HEADING_WORD.search(quote, start, at))))
 
 
-def _closed_lab_tail(quote: str, start: int, line_end: int) -> bool:
+def _closed_lab_tail(quote: str, start: int, line_end: int, *, reported: bool = True) -> bool:
     stop = _LAB_TAIL_END.search(quote, start, min(line_end, start + _LAYOUT_REACH))
     end = stop.start() if stop else line_end
-    return end - start <= _LAYOUT_REACH and _LAB_TAIL.fullmatch(quote, start, end) is not None
+    if end - start > _LAYOUT_REACH:
+        return False
+    # A closing report is read only as the last words of its line: a sentence after it may set a
+    # condition on the values (、主治医に連絡済み。5.5を超えたら連絡).
+    tail = _REPORTED_LAB_TAIL if reported and _LINE_CLOSE.fullmatch(quote, end, line_end) else _LAB_TAIL
+    return tail.fullmatch(quote, start, end) is not None
 
 
 def _glued_to_a_word(quote: str, at: int, evidence, starts: list, ends: list) -> bool:
@@ -399,11 +408,13 @@ _READING = (r"(?:" + _LAB_SPELLINGS
 # repeated here so the validator's decisions do not import the OCR module; a test keeps
 # them equal.
 LAB_SECTION_HEADINGS = ("検査結果", "検査所見", "検査データ", "バイタルサイン", "身体所見", "症状経過及び検査結果")
-_LAB_HEADER = "|".join((
+_LAB_HEADING = "|".join((
     *map(re.escape, sorted(LAB_SECTION_HEADINGS, key=len, reverse=True)),
     r"(?:血液|生化学?|電解質|定期|本日|今日|今回)?(?:採血|検査|測定)(?:結果|値|データ|所見)?",
-    r"電解質|生化学?|緊急値|本日|今日|今回",
+    r"電解質|生化学?|緊急値",
 ))
+_LAB_HEADER = rf"{_LAB_HEADING}|本日|今日|今回"
+_LAB_HEADING_WORD = re.compile(fold_surface(_LAB_HEADING))
 # Each word of a layout is read once and kept (an atomic group, repeated possessively):
 # a reading such as cr1.0 is also a generic word, so a backtracking repeat would retry
 # every split of a run of readings that ends in an unknown word. Alternatives that
@@ -485,17 +496,20 @@ _AFTER_COMMA = rf"[、,](?!(?:ドライシロップ|{MED_FORMS}))"
 _PANEL_ITEM = re.compile(fold_surface(
     rf"{_AFTER_COMMA}(?:{_LAB_QUALIFIER}{_LAB_RESULT.pattern}(?:{_READING_UNIT})?|{_READING})"))
 _LAB_COPULA = r"(?:でした|です|だった|である)"
-_LAB_TAIL = re.compile(fold_surface(
-    rf"(?>{_PANEL_ITEM.pattern}|[/:|・=]|-(?!$)|\((?![0-9.]+\))[^()]*\)|前回(?:は|:)?[0-9]+(?:\.[0-9]+)?(?:{_READING_UNIT})?|{_READING}"
+_LAB_TAIL_WORDS = (
+    rf"{_PANEL_ITEM.pattern}|[/:|・=]|-(?!$)|\((?![0-9.]+\))[^()]*\)|前回(?:は|:)?[0-9]+(?:\.[0-9]+)?(?:{_READING_UNIT})?|{_READING}"
     r"|[、,]?[でとにがはも]?(?:高値|低値|高め|低め|上昇|低下|高|低|↑++|↓++|high|low|改善|悪化|横ばい|不変"
-    r"|著変なし|変化なし|安定|(?:次回)?再検査?|要?経過観察(?:と(?:なりました|なった|します|した)|中)?|推移"
-    r"|正常(?:範囲|値)?内?|異常なし|基準(?:値|範囲)?内|報告(?:します|しました|あり|済み)?|採血|検査|測定)"
+    r"|著変なし|変化なし|安定|(?:次回)?再検査?|要?経過観察|推移|正常(?:範囲|値)?内?|異常なし|基準(?:値|範囲)?内"
+    r"|報告(?:します|しました|あり|済み)?|採血|検査|測定)"
     r"|[、,](?:検査)?結果を(?:(?:主治医|医師|担当医)に)?(?:共有|報告)(?:しました|済み)$"
-    r"|[、,]?(?:主治医|医師|担当医)に(?:報告(?:しました|済み)?|連絡(?:しました|済み))"
-    r"|[、,]?前回(?:と比べて?|と|より)(?=[でとにがはも]?(?:著変なし|変化なし|不変|横ばい|改善|悪化|上昇|低下))"
-    r"|[、,]?次回(?:の)?(?:採血|検査)(?:は|:)?(?:[0-9]+(?:日|週間?|か月|ヶ月|カ月)後|来週|来月)"
-    r"|[、,]?とのこと"
-    rf"|{_LAB_COPULA})*+"))
+    r"|[、,]?(?:主治医|医師|担当医)に報告(?:しました|済み)?"
+    rf"|{_LAB_COPULA}")
+_LAB_TAIL = re.compile(fold_surface(rf"(?>{_LAB_TAIL_WORDS})*+"))
+# A report that closes a panel, read once and only at the end of its line (see _closed_lab_tail).
+_LAB_REPORT = (r"(?:[、,](?:(?:主治医|医師|担当医)に連絡(?:しました|済み)|経過観察となりました|前回と著変なし"
+               r"|次回採血は[0-9]+(?:日|週間?|か月|ヶ月|カ月)後)(?:とのこと)?|とのこと)$")
+_REPORTED_LAB_TAIL = re.compile(fold_surface(rf"(?>{_LAB_REPORT}|{_LAB_TAIL_WORDS})*+"))
+_LINE_CLOSE = re.compile(r"[。;]?\s*")
 _LAB_TAIL_END = re.compile(fold_surface(
     rf"[。;]|の?ため|により|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
 _LAYOUT_REACH = 256   # characters read on each side of a reading; longer lines are no layout
@@ -555,7 +569,9 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
             unverified = True
         elif not re.search(r"[\r\n]\s*$", source_body[slice(*span)]):
             source_tail = _LAB_SOURCE_REST.match(source_body, span[1])[0]
-            panel_quote += fold_surface(source_tail).replace("µ", "μ")
+            # A later sentence on the line stays visible to a report closing the panel (。5.5を超えたら連絡).
+            later = _LAB_LATER_SENTENCE.match(source_body, span[1] + len(source_tail))
+            panel_quote += fold_surface(source_tail + (later[0] if later else "")).replace("µ", "μ")
         # A quote may end before a unit or a later condition, but not in the
         # middle of the result token itself (12.7 -> 1, 1+ -> 1).
         if span is not None and re.match(r"[0-9０-９.．+＋−－-]", source_tail):
