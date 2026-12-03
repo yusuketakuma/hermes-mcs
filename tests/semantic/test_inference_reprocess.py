@@ -71,7 +71,9 @@ def test_replay_is_bounded_and_restartable_for_roots_replies_archives_and_null_f
     # A fresh call reads the persisted cursor, without any in-memory registry.
     second = _replay(store, limit=2)
     assert second['phase'] == 'verify' and second['complete'] is False
-    assert json.loads(_job(store)['payload'])['targets'] == [1, 2]
+    first_payload = json.loads(_job(store)['payload'])
+    assert first_payload['targets'] == [1, 2]
+    assert first_payload['reprocess_reasons'] == ['initial_adoption']
     for mid, pid in [(1, 1), (3, 2), (4, 1)]:
         pl = json.loads(_job(store, mid, pid)['payload'])
         assert pl[VERSION_KEY] == '1.0' and pl['notification_free'] is True
@@ -117,12 +119,32 @@ def test_old_generation_requeues_once_and_rejects_old_worker_without_touching_re
     _replay(store)
     new = _job(store)
     assert new['state'] == 'pending' and new['attempts'] == 0
-    assert json.loads(new['payload'])[VERSION_KEY] == CURRENT_VERSION
+    new_payload = json.loads(new['payload'])
+    assert new_payload[VERSION_KEY] == CURRENT_VERSION
+    assert new_payload['reprocess_reasons'] == ['stale_public_version']
     assert not runtime.job_matches(store, token)
     assert not runtime.transition(store, token, 'done')
     assert protected == [tuple(r) for r in store.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
     assert raw == [tuple(r) for r in store.db.execute('SELECT * FROM messages')]
     assert outbox == [tuple(r) for r in store.db.execute('SELECT * FROM notify_outbox')]
+
+
+def test_missing_target_reseed_records_reason(store):
+    _save(store, 1)
+    _save(store, 2, parent=1)
+    _wait_bulk(store)
+    row = _job(store)
+    pl = json.loads(row['payload'])
+    pl['targets'] = [1]
+    with store.db:
+        store.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                         (json.dumps(pl), row['job_id']))
+    with drain._sched_update(store) as sched:
+        sched.pop('inference_reprocess', None)
+    _replay(store)
+    after = json.loads(_job(store)['payload'])
+    assert after['targets'] == [1, 2]
+    assert 'target_missing' in after['reprocess_reasons']
 
 
 def test_repeated_same_contract_replay_preserves_exhausted_attempts_and_reports_failure(store):
@@ -1410,6 +1432,7 @@ def test_reprocess_job_repairs_once_and_preserves_scope_and_provenance(store):
     assert after['state'] == 'pending' and after['attempts'] == 0
     assert pl['execution_generation'] == _current_execution()
     assert pl['execution_contract'] == 1 and pl['reprocess_only'] is True
+    assert pl['reprocess_reasons'] == ['stale_execution_generation']
     assert pl['targets'] == [1] and pl['source_generation']
     assert 'manual_attempt_limit' not in pl
     assert _sched_progress(store) == cursor_before
