@@ -34,6 +34,7 @@ from cloud_usage_accounting import (
     OPENAI_PRICE_SOURCES as OPENAI_PRICE_SOURCES,
     PROVIDERS as PROVIDERS,
     PRICE_DEFINITIONS as PRICE_DEFINITIONS,
+    model_provider as model_provider,
     _CURRENT_PRICE as _CURRENT_PRICE,
     _price_definition as _price_definition,
     _BINDING_KEYS as _BINDING_KEYS,
@@ -630,8 +631,13 @@ def global_block_reason(ledger, *, model=MODEL):
     if stopped(ledger):
         return "paused"
     from semantic_runtime import circuit_open, _circuit_state
+    from semantic_circuit import provider_stop_reason
     if circuit_open(ledger, kind="cloud_circuit"):
         return _circuit_state(ledger, kind="cloud_circuit").get("failure_class") or "circuit_open"
+    provider = model_provider(model)
+    reason = provider_stop_reason(ledger, provider) if provider is not None else None
+    if reason:
+        return reason
     if not pricing_valid(model=model):
         return "pricing_unverified"
     return None
@@ -763,7 +769,12 @@ def restore_paused(db) -> bool:
 
 
 def resume(ledger):
-    cloud_usage_record._circuit_result(ledger, None, reset=True)
+    if ledger.db.in_transaction:
+        raise RuntimeError("cloud_circuit_transaction_active")
+    from semantic_circuit import reset_cloud_circuits_tx
+    ledger.db.execute("BEGIN IMMEDIATE")
+    with ledger.db:
+        reset_cloud_circuits_tx(ledger.db, PROVIDERS, time.time())
     ledger.artifact_add("cloud_control", "running")
 
 

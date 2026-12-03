@@ -289,6 +289,7 @@ def record_result(ledger, reservation, metadata, *, answer=None):
     if ledger.db.in_transaction:
         raise RuntimeError("cloud_result_owner_transaction_active")
     from semantic_runtime import reserve_artifact, _record_cloud_circuit_result_tx
+    from semantic_circuit import PROVIDER_STOP_CLASSES, _write_provider_stop_tx
     error_kind = metadata.get("error_kind")
     http_class = metadata.get("http_class")
     if (http_class == "http_200" and metadata.get("usage") is None
@@ -400,7 +401,11 @@ def record_result(ledger, reservation, metadata, *, answer=None):
             return "conflict"
         ledger.artifact_add_tx(KINDS[1], content, project_id=reservation["project_id"],
                                message_id=reservation.get("message_id"), model=model, meta=result)
-        _record_cloud_circuit_result_tx(ledger, error)
+        if error is not None and error.kind in PROVIDER_STOP_CLASSES:
+            # A rejected account or key stops only its own provider; others stay usable.
+            _write_provider_stop_tx(ledger, definition["provider"], error.kind)
+        else:
+            _record_cloud_circuit_result_tx(ledger, error)
         return "ok"
 
     outcome = reserve_artifact(ledger, check, write)

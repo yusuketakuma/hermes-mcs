@@ -283,6 +283,23 @@ def test_stop_resume_and_idempotent_receipt_share_one_transaction(world):
         assert rejected["error"] == "no_api_key"
 
 
+def test_resume_clears_every_provider_stop_with_the_neutral_circuit(world):
+    import openai_client
+    import semantic_circuit
+    root, path, _ = world
+    _key(root)
+    with closing(Ledger(str(path))) as db:
+        db.db.execute("BEGIN IMMEDIATE")
+        with db.db:
+            semantic_circuit._write_provider_stop_tx(db, "anthropic", "payment_required")
+            semantic_circuit._write_provider_stop_tx(db, "openai", "auth_error")
+        assert cloud_policy.global_block_reason(db, model=cloud_policy.MODEL) == "payment_required"
+        assert cloud_policy.global_block_reason(db, model=openai_client.MODEL) == "auth_error"
+        assert mcs_requests.apply_command(db, _req("resume"))["outcome"] == "applied"
+        assert cloud_policy.global_block_reason(db, model=cloud_policy.MODEL) is None
+        assert cloud_policy.global_block_reason(db, model=openai_client.MODEL) is None
+
+
 @pytest.mark.parametrize("blocked", ["key", "price", "config"])
 def test_resume_rechecks_requirements_inside_receipt_writer(world, monkeypatch, blocked):
     root, path, config = world

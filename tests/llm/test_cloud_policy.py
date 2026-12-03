@@ -405,31 +405,70 @@ def test_dryrun_requires_success_transaction_and_rolls_back_with_it(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["auth_error", "payment_required", "pricing_unverified"])
-def test_terminal_circuit_only_resume_clears(tmp_path, now, kind):
+def test_terminal_circuit_only_resume_clears(tmp_path, now, kind, monkeypatch):
+    import openai_client
+    monkeypatch.setattr(c, "pricing_valid", lambda *args, **kwargs: True)
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         cloud_usage_record._circuit_result(db, AnthropicError(kind))
         cloud_usage_record._circuit_result(db, None)
         assert c.block_reason(db, _cfg(), "patient_context", 1) == kind
+        # A neutral terminal row (written before provider stops existed) still stops every provider.
+        assert c.global_block_reason(db, model=openai_client.MODEL) == kind
         c.resume(db)
         assert c.block_reason(db, _cfg(), "patient_context", 1) is None
         c.stop(db)
         assert c.block_reason(db, _cfg(), "patient_context", 1) == "paused"
 
 
+def _observe_provider_stops(monkeypatch):
+    import semantic_circuit
+    seen = []
+    original = semantic_circuit._write_provider_stop_tx
+    def observe(ledger, provider, failure_class, *args, **kwargs):
+        assert ledger.db.in_transaction
+        assert len(ledger.artifacts("cloud_usage_result")) == 1
+        seen.append((provider, failure_class))
+        return original(ledger, provider, failure_class, *args, **kwargs)
+    monkeypatch.setattr(semantic_circuit, "_write_provider_stop_tx", observe)
+    return seen
+
+
+@pytest.mark.parametrize("kind", ["auth_error", "payment_required"])
+def test_provider_stop_holds_one_provider_through_success_until_resume(tmp_path, now, kind, monkeypatch):
+    import openai_client
+    import semantic_circuit
+    monkeypatch.setattr(c, "pricing_valid", lambda *args, **kwargs: True)
+    with closing(Ledger(str(tmp_path / "l.db"))) as db:
+        db.db.execute("BEGIN IMMEDIATE")
+        with db.db:
+            semantic_circuit._write_provider_stop_tx(db, "anthropic", kind)
+        cloud_usage_record._circuit_result(db, None)
+        assert c.global_block_reason(db, model=MODEL) == kind
+        assert c.global_block_reason(db, model=openai_client.MODEL) is None
+        c.stop(db)
+        assert c.global_block_reason(db, model=MODEL) == "paused"
+        c.resume(db)
+        assert c.global_block_reason(db, model=MODEL) is None
+        assert c.global_block_reason(db, model=openai_client.MODEL) is None
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"failure_class":"payment_required","open_until":5.0}',
+                                     '{"failure_class":"contract_error","open_until":1e30}'])
+def test_unreadable_provider_stop_fails_closed_for_that_provider(tmp_path, now, content, monkeypatch):
+    import openai_client
+    monkeypatch.setattr(c, "pricing_valid", lambda *args, **kwargs: True)
+    with closing(Ledger(str(tmp_path / "l.db"))) as db:
+        db.artifact_add("cloud_provider_stop", content, model="anthropic")
+        assert c.global_block_reason(db, model=MODEL) == "pricing_unverified"
+        assert c.global_block_reason(db, model=openai_client.MODEL) is None
+
+
 def test_openai_quota_429_is_reconstructed_as_terminal(tmp_path, now, monkeypatch):
     import openai_client
-    import semantic_runtime
 
     for module in (c, cloud_usage_accounting):
         monkeypatch.setattr(module, "pricing_valid", lambda *args, **kwargs: True)
-    seen = []
-    original = semantic_runtime._record_cloud_circuit_result_tx
-    def observe(ledger, error, *args, **kwargs):
-        assert ledger.db.in_transaction
-        assert len(ledger.artifacts("cloud_usage_result")) == 1
-        seen.append(error)
-        return original(ledger, error, *args, **kwargs)
-    monkeypatch.setattr(semantic_runtime, "_record_cloud_circuit_result_tx", observe)
+    seen = _observe_provider_stops(monkeypatch)
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         cfg = _cfg(provider="openai")
         body = openai_client.OpenAIClient("synthetic").body("synthetic", 100, None)
@@ -439,10 +478,11 @@ def test_openai_quota_429_is_reconstructed_as_terminal(tmp_path, now, monkeypatc
             "model": openai_client.MODEL, "request_fp": reservation["request_fp"],
             "usage": None, "http_class": "http_429", "error_kind": "payment_required",
             "openai_error_code": "credit_balance_exhausted"})
-        assert len(seen) == 1 and seen[0].kind == "payment_required" and seen[0].retryable is False
-        assert seen[0].status == 429
-        assert not ledger.db.in_transaction and len(ledger.artifacts("cloud_circuit")) == 1
+        assert seen == [("openai", "payment_required")]
+        # The stop is the provider's own: the neutral circuit and the other provider stay open.
+        assert not ledger.db.in_transaction and ledger.artifacts("cloud_circuit") == []
         assert c.global_block_reason(ledger, model=openai_client.MODEL) == "payment_required"
+        assert c.global_block_reason(ledger, model=MODEL) is None
         assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
 
 
@@ -451,30 +491,23 @@ def test_openai_quota_429_is_reconstructed_as_terminal(tmp_path, now, monkeypatc
     ('http_429', {'anthropic_error_code': 'enforced_spend_limit_reached'}),
 ])
 def test_anthropic_payment_limit_is_reconstructed_as_terminal(tmp_path, now, monkeypatch, status, marker):
-    import semantic_runtime
+    import openai_client
 
     for module in (c, cloud_usage_accounting):
         monkeypatch.setattr(module, "pricing_valid", lambda *args, **kwargs: True)
-    seen = []
-    original = semantic_runtime._record_cloud_circuit_result_tx
-    def observe(ledger, error, *args, **kwargs):
-        assert ledger.db.in_transaction
-        assert len(ledger.artifacts("cloud_usage_result")) == 1
-        seen.append(error)
-        return original(ledger, error, *args, **kwargs)
-    monkeypatch.setattr(semantic_runtime, "_record_cloud_circuit_result_tx", observe)
+    seen = _observe_provider_stops(monkeypatch)
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         reservation = _reserve(ledger)
         cloud_usage_record.record_result(ledger, reservation, {
             "model": MODEL, "request_fp": reservation["request_fp"],
             "usage": None, "http_class": status, "error_kind": "payment_required", **marker})
-        assert len(seen) == 1 and seen[0].kind == "payment_required" and seen[0].retryable is False
-        assert seen[0].status == int(status[5:])
+        assert seen == [("anthropic", "payment_required")]
         stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
         assert stored["cost_usd"] == reservation["max_cost_usd"] or stored["cost_usd"] == str(reservation["max_cost_usd"])
         assert stored["usage"] is None
-        assert not ledger.db.in_transaction and len(ledger.artifacts("cloud_circuit")) == 1
+        assert not ledger.db.in_transaction and ledger.artifacts("cloud_circuit") == []
         assert c.global_block_reason(ledger, model=MODEL) == "payment_required"
+        assert c.global_block_reason(ledger, model=openai_client.MODEL) is None
         assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
 
 

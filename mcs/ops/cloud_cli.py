@@ -873,10 +873,8 @@ def apply_control_tx(db, req, now):
                 or cloud_usage_tally.usage_report(SimpleNamespace(db=db))["pricing_unverified"]):
             return "pricing_unverified", {}
         policy.capture_history_tx(db, req["command_id"], now, continuous=True)
-        state = {"consecutive_failures": 0, "open_until": 0.0,
-                 "failure_class": None, "updated_at": now}
-        db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
-            ("cloud_circuit", json.dumps(state), "", '{"state":"closed"}', now))
+        from semantic_circuit import reset_cloud_circuits_tx
+        reset_cloud_circuits_tx(db, policy.PROVIDERS, now)
     content = "paused" if req["cmd"] == "ops.cloud_stop" else "running"
     meta = {"command_id": req["command_id"], "actor": req["actor"], "reason": req["reason"]}
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
