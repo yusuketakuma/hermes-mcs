@@ -65,13 +65,12 @@ function rxForm(patientId, record, onSaved) {
       data = current ? await hcPost("pharmacy/prescription.update", {id: current.prescription_id, values, expected_version: current.version})
                      : await hcPost("pharmacy/prescription.create", {values: {...values, patient_id: patientId}});
     } catch (error) {
-      message.textContent = error.message;
+      saveFailed(error, save, message, !current);
       for (const name of error.fields || []) {
         const [top, index, key] = name.split(".");
         const target = top === "lines" && index ? lines.children[Number(index) - 1]?.querySelector(`[name="${key || "drug_name"}"]`) : form.querySelector(`[name="${top}"]`);
         (target?.closest(".hc-field") || target)?.classList.add("invalid");
       }
-      save.disabled = false;
       return;
     }
     current = data.record;
