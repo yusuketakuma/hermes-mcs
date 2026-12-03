@@ -255,6 +255,7 @@ class CloudInferenceUnit:
         self.route, self.project_id, self.unit_key = route, project_id, unit_key
         self._possibly_sent = False
         self._unresolved = False
+        self._billed = False
         # Monotonic in-memory observations for a same-pass replacement: a verified
         # repeat refusal, and whether any effectful step (recovered answer used,
         # request slot / reservation / HTTP entered) ever began. Never reset.
@@ -425,11 +426,14 @@ class CloudInferenceUnit:
             # Capture the other cases before owner-thread dispatch: acquiring the
             # owner or saving accounting can fail after the HTTP attempt.
             not_sent = metadata.get("http_class") == "not_sent"
+            unbilled = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
             if not not_sent:
+                billed = self._billed
                 self.possibly_sent = True
+                if unbilled:
+                    self._billed = billed   # the provider confirmed it billed nothing
                 # Named before the write: saving a 200 without usage raises.
                 refuse("after_send", _after_send_code(metadata))
-            unbilled = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
             def write():
                 try:
                     guard(inference=False)
@@ -527,6 +531,13 @@ class CloudInferenceUnit:
     def possibly_sent(self, value):
         self._possibly_sent = value
         self._unresolved = bool(value)
+        self._billed = bool(value)
+
+    @property
+    def possibly_billed(self):
+        """``possibly_sent``, unless every request the unit sent was a rejection the provider
+        confirmed billed nothing (a payment stop, say): such a unit holds no paid work."""
+        return self._billed or any(child.possibly_billed for child in self._children)
 
     @property
     def unresolved(self):

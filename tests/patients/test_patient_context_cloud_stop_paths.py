@@ -518,26 +518,25 @@ def test_rate_limit_after_send_waits_when_the_unit_already_holds_cloud_work(runt
 
 @pytest.mark.parametrize('progress', [False, True])
 @pytest.mark.parametrize('failure_class', ['auth_error', 'payment_required'])
-def test_latched_circuit_waits_only_for_units_with_cloud_work(runtime, real_cloud, monkeypatch, failure_class, progress):
+def test_latched_circuit_goes_local_even_with_cloud_work(runtime, real_cloud, monkeypatch, failure_class, progress):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
     if progress:
         sent = _partial_cloud_scan(runtime, cfg, monkeypatch)
+        paid = _reservations(ledger, 'scan:1')
     else:
         sent = _wire(monkeypatch, lambda index, payload, limit: None)
         seed(ledger, body=BODY)
+        paid = []
     before = len(sent)
     monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: failure_class)
     outcome = step(runtime, cfg=cfg)
-    assert outcome['cloud_refusal'] == failure_class and len(sent) == before and not _dispositions(ledger)
-    if progress:
-        # Only a person resumes this circuit: paid progress waits for them.
-        assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_budget')
-        assert not local_calls
-    else:
-        # A unit that never met the cloud keeps the earlier path and is answered locally.
-        assert outcome['status'] == 'progressed' and _local_sources(local_calls)
-        assert _local_fallback_scans(ledger)
+    assert outcome['cloud_refusal'] == failure_class and len(sent) == before
+    # Only a person resumes this circuit (owner decision of 2026-12-03): the source is answered
+    # locally meanwhile, and paid progress is recorded as replaced rather than taken up later.
+    assert outcome['status'] == 'progressed' and _local_sources(local_calls)
+    assert _local_fallback_scans(ledger)
+    assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in paid)
 
 
 @pytest.mark.parametrize('code', ['key_missing', 'env_file_missing', 'env_file_mode_not_0600'])

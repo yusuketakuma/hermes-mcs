@@ -631,7 +631,8 @@ class _Unit:
                 raise patient_context_refresh_state.Deferred('patient_context_readiness_unverified') from error
             except (cloud_inference.CloudFallback, ValueError) as error:
                 changed = isinstance(error, cloud_inference.CloudFallback) and str(error) == "cloud_unit_changed"
-                paid = provider.possibly_sent
+                # A rejection the provider confirmed unbilled left no paid work to pin the unit.
+                paid = provider.possibly_billed
                 self.generation_contacted = self.generation_contacted or paid
                 unresolved = getattr(provider, 'unresolved', paid)
                 self.generation_uncertain = self.generation_uncertain or bool(unresolved)
