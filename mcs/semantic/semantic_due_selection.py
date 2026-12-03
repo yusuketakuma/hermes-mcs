@@ -722,11 +722,13 @@ _CLOUD_SELECTION_TTL_S = 900.0
 
 
 def _push_ranks(heap, rows):
-    """Rank (job_id, project_id, archived, latest activity) rows into the selection heap."""
-    for job_id, project_id, archived, latest in rows:
+    """Rank (job_id, project_id, archived, latest activity, reprocess-last) rows into the selection heap."""
+    for job_id, project_id, archived, latest, reprocess_last in rows:
         # SQLite orders NULL timestamps last for DESC and NULL
-        # project IDs first for ASC.
+        # project IDs first for ASC. Reprocess-only work is behind every
+        # other due semantic job, as in the local backlog lane.
         heapq.heappush(heap, (
+            reprocess_last,
             *patient_priority.priority_key(project_id, latest, archived=bool(archived)), job_id))
 
 
@@ -762,7 +764,8 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         # that are due now or left for the worker, as a rebuild would.
         due = db.execute(
             'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
-            + patient_priority.latest_activity_sql('j.project_id') + ' '
+            + patient_priority.latest_activity_sql('j.project_id') + ', '
+            + _REPROCESS_LAST_SQL + ' '
             'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
             f"WHERE j.kind IN ({','.join('?' for _ in kinds)}) AND j.state='pending' "
             'AND j.job_id<=? AND (j.next_try<=? OR j.reason_code IS ?)',
@@ -792,7 +795,8 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
             bound = progress['upper']
         rows = db.execute(
             'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
-            + patient_priority.latest_activity_sql('j.project_id') + ' '
+            + patient_priority.latest_activity_sql('j.project_id') + ', '
+            + _REPROCESS_LAST_SQL + ' '
             'FROM fetch_jobs j NOT INDEXED LEFT JOIN patients p ON p.project_id=j.project_id '
             f"WHERE j.job_id>? AND j.job_id<=? AND j.state='pending' AND j.kind IN ({marks})",
             (progress['cursor'], bound, *kinds)).fetchall()
@@ -802,18 +806,25 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
             progress['collecting'] = False
     check_deadline()
     selected, snapshots = [], {}
-    pending = progress['pending']
+    cached_pending = progress['pending']
+    pending = []
     pending_pos = 0
+
+    def retain_pending():
+        progress['pending'] = sorted(pending + cached_pending[pending_pos:])
+
     try:
         with cloud_policy.history_selection_check(db) as receipt_check:
-            while pending_pos < len(pending) or progress['rows']:
+            while pending_pos < len(cached_pending) or progress['rows']:
                 check_deadline()
-                from_pending = pending_pos < len(pending)
-                rank = pending[pending_pos] if from_pending else progress['rows'][0]
+                from_pending = (pending_pos < len(cached_pending)
+                                and (not progress['rows']
+                                     or cached_pending[pending_pos] <= progress['rows'][0]))
+                rank = cached_pending[pending_pos] if from_pending else progress['rows'][0]
                 job_id = rank[-1]
                 if job_id in excluded:
                     if from_pending:
-                        pending.pop(pending_pos)
+                        pending_pos += 1
                     else:
                         heapq.heappop(progress['rows'])
                     continue
@@ -843,15 +854,13 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                         snapshots[row['job_id']] = snapshot
                         selected.append(row)
                 if from_pending:
+                    pending_pos += 1
                     if eligible:
-                        pending_pos += 1
-                    else:
-                        pending.pop(pending_pos)
+                        pending.append(rank)
                 else:
                     heapq.heappop(progress['rows'])
                     if eligible:
                         pending.append(rank)
-                        pending_pos += 1
                 if progress['yield_early'] and len(selected) >= max(1, max_jobs):
                     break
                 if len(selected) >= min(512, max_jobs + max(8, settings['max_concurrency'] * 2)):
@@ -861,9 +870,11 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         # Retain only IDs/ranks, and do not rescan an already rejected suffix.
         # On the next tick revalidate accepted IDs and return promptly once
         # a useful batch is ready, even if the lookahead could not finish.
+        retain_pending()
         if pending:
             progress['yield_early'] = True
         raise
+    retain_pending()
     progress['yield_early'] = False
     if not progress['rows'] and progress['scanned'] is None:
         # the TTL starts once every collected row has been ranked for
