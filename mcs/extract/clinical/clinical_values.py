@@ -105,7 +105,8 @@ _VITAL_LABELS = {
     "hr":   re.compile(r"脈拍|(?<!静)(?<!動)(?<!整)脈|心拍|HR|Hr|hr"
                        r"|(?<![A-Za-z])P(?![A-Za-z])"),
     "rr":   re.compile(r"呼吸|RR|Rr|rr"),
-    "bp":   re.compile(r"血圧|BP|Bp|bp|収縮|拡張|mmHg"),
+    # 期外収縮 is a finding, not a systolic pressure.
+    "bp":   re.compile(r"血圧|BP|Bp|bp|(?<!期外)収縮|拡張|mmHg"),
     "spo2": re.compile(r"SpO2|Spo2|SPO2|spo2|酸素飽和|酸素"),
     "bs":   re.compile(r"血糖|BS|Bs|bs|Glu|glu|血糖値"),
 }
