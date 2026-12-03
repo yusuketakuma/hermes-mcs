@@ -4,8 +4,8 @@
   "summary": "DBの読取りが遅いときも、収集の1回の実行が watchdog に強制終了されるまで run.lock を持ち続けなくなります。通知カードの見直しは制限時間で残りを次の回へ回し、期限リマインドとメタデータ確認の遅いSQLは制限時間で止めて次の回へ回します。",
   "upgrade": "追加操作は不要です。収集の更新と次の実行から適用されます。",
   "details": [
-    "通知カードの見直しは、制限時間を過ぎたらまだ見ていないカードに手を付けず、次の回はそのカードから始めます。",
-    "期限リマインドとメタデータ確認の段は、制限時間を過ぎたSQLを中断して取り消し、次の回へ回します。",
+    "通知カードの見直しは、通常のカードと履歴カードを交互に見て、制限時間を過ぎたらまだ見ていないカードに手を付けず、次の回はそのカードから始めます。通常のカードが多くても履歴カードは後回しのままになりません。",
+    "期限リマインドとメタデータ確認の段は、制限時間を過ぎたSQLを中断して取り消し、次の回へ回します。リアクションした人の一覧を反映するカードの再描画が中断された場合も同じです。",
     "自動確認とカードの片付けは、制限時間を過ぎていれば次の回へ回します。",
     "回した処理は既存と同じ deadline_deferred: に段名を付けて記録し、その回は partial になります（段名は card_sweep・task_reminders・notify_auto_verify・card_gc・metadata_shadow）。"
   ],
@@ -13,6 +13,7 @@
     "mcs/ingest/run_stage_budget.py",
     "mcs/ingest/run_check.py",
     "mcs/notify/notify_card_maintenance.py",
-    "tests/ingest/test_run_stage_mid_deadline.py"
+    "tests/ingest/test_run_stage_mid_deadline.py",
+    "mcs/ingest/collection_stages.py"
   ]
 }

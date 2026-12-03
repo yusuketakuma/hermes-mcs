@@ -964,6 +964,8 @@ def _stage_reaction_actors(adapter, ledger, until, *, skip, cfg=None):
                     notify_cards.rerender_message_cards(
                         ledger, cfg, target["project_id"], target["message_id"])
                 except Exception as e:
+                    if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+                        raise           # the run deadline stopped it: the stage defers
                     stats["errors"].append({"message_id": target["message_id"],
                                             "kind": f"card_rerender:{type(e).__name__}"})
             continue

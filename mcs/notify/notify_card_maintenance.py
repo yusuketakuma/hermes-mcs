@@ -14,6 +14,7 @@ import json
 import os
 import time
 from contextlib import suppress
+from itertools import zip_longest
 from mcs_util import canonical, positive
 from mcs_util import strict_json, valid_text
 from safe_io import read_private_bytes
@@ -199,10 +200,10 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
     """Tick-side change detection over live cards: edited/deleted
     thread messages, signal state transitions, archive revokes,
     defer_until arrival, and renders stuck unpublished. Bounded per
-    call: at most limit ordinary cards and limit history checks, with
-    at most two history renders, and no card started at or after the
-    monotonic ``deadline`` (those stay first for the next call and are
-    counted as ``deferred``).
+    call: at most limit ordinary cards and limit history checks, taken
+    alternately, with at most two history renders, and no card started at
+    or after the monotonic ``deadline`` (those stay first for the next
+    call and are counted as ``deferred``).
     Each group rotates independently; cards with an unsettled attempt
     are left to the settle path."""
     db = connection(ledger)
@@ -215,19 +216,22 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
     scanned = updated = deferred = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
-        cards = db.execute(
+        ordinary = db.execute(
             """SELECT card_id,kind,project_id,delivery_state FROM
                  notification_cards
                WHERE kind!='patient_history' AND delivery_state IN ('pending','delivered',
                                         'update_failed','delivery_unknown',
                                         'message_deleted','revoked')
                ORDER BY updated_at,card_id LIMIT ?""", (max(0, limit),)).fetchall()
-        cards += db.execute(
+        history = db.execute(
             """SELECT card_id,kind,project_id,delivery_state FROM notification_cards
                WHERE kind='patient_history' AND delivery_state IN ('pending','delivered',
                                         'update_failed','delivery_unknown',
                                         'message_deleted','revoked')
                ORDER BY updated_at,card_id LIMIT ?""", (max(0, limit),)).fetchall()
+        # Alternate the groups: a deadline that stops the walk part-way must
+        # not leave history cards behind a full window of ordinary ones.
+        cards = [row for pair in zip_longest(ordinary, history) for row in pair if row is not None]
         scanned = len(cards)
         history_renders = 0
         failed = []

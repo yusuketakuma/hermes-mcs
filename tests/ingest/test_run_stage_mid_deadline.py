@@ -2,9 +2,12 @@
 from types import SimpleNamespace
 import time
 
+import collection_stages
 import notify_card_maintenance
 import notify_cards
+import notify_history
 import run_check
+import stamp_read
 from run_stage_budget import _run_stage
 from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, led
 
@@ -90,4 +93,53 @@ def test_deliver_defers_slow_task_reminders_sql(led, monkeypatch):
                        deadline=time.monotonic() + 0.2)
     assert result["deferred_stages"][0] == "task_reminders"
     assert not any(e.startswith("task_reminders:") for e in result["errors"])
+    assert not led.db.in_transaction
+
+
+def test_history_cards_are_reached_while_ordinary_cards_fill_every_run(led, monkeypatch):
+    for pid in range(1, 6):
+        root = pid * 100
+        _seed_thread(led, pid=pid, root=root, mids=(root, root + 1))
+        _dispatch(led, _intent(led, pid=pid, payload={"message_ids": [root, root + 1]}))
+    led.db.execute("UPDATE notification_cards SET kind='patient_history' WHERE card_id=5")
+    led.db.commit()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    real = notify_cards.issue_render
+
+    def slow_render(db, card_id, *args, **kwargs):
+        clock[0] += 6                       # every ordinary card render takes 6 s
+        return real(db, card_id, *args, **kwargs)
+
+    for module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(module, "issue_render", slow_render)
+    monkeypatch.setattr(notify_history, "refresh_needed", lambda *a, **k: False)
+    first = led.db.execute("SELECT updated_at FROM notification_cards WHERE card_id=5").fetchone()[0]
+    for run in range(3):                    # each run has room for two ordinary cards only
+        clock[0] = 1000.0 + 100 * run
+        result = {"errors": []}
+        run_check._deliver(led, SimpleNamespace(no_notify=True), CFG, result, deadline=clock[0] + 10)
+        assert result["card_sweep"]["deferred"]
+    left = led.db.execute("SELECT updated_at FROM notification_cards WHERE card_id=5").fetchone()[0]
+    assert left != first                    # the history card was reviewed, not starved
+
+
+def test_actor_card_rerender_stopped_by_the_deadline_defers_metadata_shadow(led, monkeypatch):
+    class Adapter:
+        def fetch_reaction_actors(self, project_id, message_id):
+            return {"actors": [], "complete": True}
+
+    def slow_rerender(ledger, cfg, project_id, message_id):
+        ledger.db.execute(_SLOW_SQL).fetchone()
+
+    monkeypatch.setattr(stamp_read, "reaction_actor_targets",
+                        lambda db, limit: [{"project_id": 1, "message_id": 100}])
+    monkeypatch.setattr(led, "save_reaction_actors", lambda *a, **k: None)
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", slow_rerender)
+    result = {"errors": []}
+    assert _run_stage(result, "metadata_shadow", time.monotonic() + 0.05,
+                      collection_stages._stage_reaction_actors, Adapter(), led,
+                      time.monotonic() + 60, skip=False, cfg=CFG, stop_sql=led.db) is None
+    assert result["deferred_stages"] == ["metadata_shadow"]
+    assert result["errors"] == ["deadline_deferred:metadata_shadow"]
     assert not led.db.in_transaction
