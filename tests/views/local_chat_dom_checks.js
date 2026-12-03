@@ -26,9 +26,11 @@ const nodes = new Map();
 const listeners = {};
 const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createDocumentFragment: () => new Element("fragment")};
 const sandbox = {document, URLSearchParams, location: {}, fetch: () => new Promise(() => {})};
-// the page keeps no patient data in browser storage
+// the page keeps no patient data in browser storage; a swallowed throw is still recorded
+const storageUses = [];
 for (const name of ["localStorage", "sessionStorage"]) {
-  sandbox[name] = new Proxy({}, {get() {throw new Error(`${name} is not allowed in the local chat UI`);}});
+  const deny = (use, key) => {storageUses.push(`${name} ${use} ${String(key)}`); throw new Error(`${name} is not allowed in the local chat UI`);};
+  sandbox[name] = new Proxy({}, {get: (_, key) => deny("get", key), set: (_, key) => deny("set", key), has: (_, key) => deny("has", key)});
 }
 vm.createContext(sandbox);
 const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")
@@ -962,12 +964,14 @@ function checkVocabularyFallbacks() {
   const vocabulary = JSON.parse(process.env.MCS_LOCAL_CHAT_VOCABULARY || "null");
   if (vocabulary === null) return;
   vm.runInContext("hc.vocabulary = {}", sandbox);
-  for (const [fn, table] of [["followupKindLabel", vocabulary.followup_kinds], ["acquisitionLabel", vocabulary.acquisition_states], ["requestStatusLabel", vocabulary.request_statuses]]) {
+  for (const [fn, fallback, table] of [["followupKindLabel", "followupKindFallback", vocabulary.followup_kinds], ["acquisitionLabel", "acquisitionFallback", vocabulary.acquisition_states], ["requestStatusLabel", "requestStatusFallback", vocabulary.request_statuses]]) {
     const label = vm.runInContext(fn, sandbox);
     for (const [key, expected] of Object.entries(table)) assert.equal(label(key), expected, `${fn}(${key})`);
+    // no fallback label the Python table lacks (objects from the vm realm compare as JSON)
+    assert.deepEqual(JSON.parse(vm.runInContext(`JSON.stringify(${fallback})`, sandbox)), table, fallback);
   }
   vm.runInContext("hc.vocabulary = undefined", sandbox);
 }
 
-async function main() {checkVocabularyFallbacks();await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
+async function main() {checkVocabularyFallbacks();await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); assert.deepEqual(storageUses, [], "browser storage used"); console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
