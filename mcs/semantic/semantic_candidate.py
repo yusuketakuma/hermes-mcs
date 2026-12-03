@@ -121,7 +121,6 @@ _RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_LON
 # Borrowers share runtime objects and process snapshots with their defining owner.
 _RUNTIME_STATE.update({
     'extract_llm_call_context': frozenset({'_CALL_NOTES', '_SLOT_OVERRIDE'}),
-    'extract_llm_context': frozenset({'_LOADED_SOURCE_DIGESTS'}),
     'extract_llm_engine': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED'}),
     'extract_llm_prepare': frozenset({'HOME', '_LEFT_ESTIMATE'}),
     'extract_llm_provider': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED', '_FMT_MODE', '_FMT_TS'}),

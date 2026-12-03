@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "クラウドの意味解析backlogで再処理を新着より後にする",
+  "summary": "クラウドの意味解析backlogでは、通知を伴わない全履歴の再処理が、新着や通常のbackfillより先に選ばれないようになりました。患者や履歴が多い環境で、再処理が新着のクラウド枠を先に使うことを抑えます。",
+  "upgrade": "追加操作は不要です。常駐処理の次回更新後に適用されます。",
+  "details": ["ローカルのbacklog選択と同じく、reprocess_onlyかつnotification_freeの意味解析jobを他のdue semantic jobより後ろへ並べます。", "再処理そのものは止めず、空いた枠で継続します。"],
+  "refs": ["#522", "mcs/semantic/semantic_due_selection.py"]
+}

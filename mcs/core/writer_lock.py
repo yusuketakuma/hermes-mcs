@@ -75,10 +75,11 @@ def acquire_run_lock(path: str | None = None) -> int | None:
     when another writer holds it; any other error from opening or locking
     the file closes the fd and propagates. Every entry point that writes the
     ledger must hold this lock so a manual CLI can never interleave
-    writes with a scheduled tick. The one documented exception is the
-    resident extract_llm drainer, which takes it per result write and
-    leaves its fenced bookkeeping writes lockless (see
-    ``extract_llm._write_lock``)."""
+    writes with a scheduled tick. The documented exceptions are fenced
+    bookkeeping writes ordered by SQLite alone: extraction claims, releases
+    and lease renewals (the resident drainer takes the lock per result
+    write, see ``extract_llm._write_lock``) and patient-context scheduling
+    claims."""
     path = path or RUN_LOCK
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd = open_lock_file(path)

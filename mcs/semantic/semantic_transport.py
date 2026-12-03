@@ -229,9 +229,11 @@ _NON_DISCARD_STAGES = _PRESEND_REFUSAL_STAGES | {'cloud_guard'}
 
 # Stage of a member whose local path is refused. The name alone proves no
 # unsent call: the refusal carries ``unsent`` when this pass cannot have sent
-# the member's request, and ``worker_wait`` when this process may not send
-# the phase and only the backlog worker can lift it (the member's own paid
-# unit, or its persisted cloud chunks).
+# the member's request, ``parked`` when this pass proved that request ended
+# for good while the local-path check (local_fallback_allowed: a cloud chunk
+# or an unproven chunk of the local model) still refuses it, and otherwise
+# ``worker_wait`` when this process may not send the phase and the backlog
+# worker may still lift it (the member's own paid unit, or its cloud prefix).
 LOCAL_REFUSED_STAGE = "cloud_fallback_unavailable"
 
 # LLMNotSent stages bound to the member target being inferred — the member's
@@ -251,6 +253,11 @@ _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
 # fetch_jobs.reason_code of a job a process that may not send left for the
 # backlog worker: the worker selects it without waiting for next_try.
 WORKER_WAIT_REASON = "cloud_worker_wait"
+
+# fetch_jobs.reason_code of a job parked for the hour (``parked``): a member's
+# cloud request was proven ended and the member still may not take the local
+# path (refused chunk rows, or another request still owns it).
+HANDOVER_REFUSED_REASON = "cloud_handover_refused"
 
 
 @contextmanager
@@ -418,10 +425,15 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         except (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError):
             _job_model.set(None)
 
-    def local_refused(mid):
-        error = runtime.LLMNotSent(LOCAL_REFUSED_STAGE)
+    def local_refused(mid, *, ended=False, stage=LOCAL_REFUSED_STAGE):
+        # ``ended``: this pass proved the member's own request ended for good,
+        # so no worker send can continue its persisted cloud prefix.
+        error = runtime.LLMNotSent(stage)
         error.unsent = mid not in possibly_sent_targets
-        error.worker_wait = (error.unsent and local_fallback is not None and not send_capable()
+        error.parked = (error.unsent and ended
+                        and fallback_current is not None and not fallback_current(mid))
+        error.worker_wait = (error.unsent and not error.parked and local_fallback is not None
+                             and not send_capable()
                              and (target_owned(mid)
                                   or fallback_current is not None and not fallback_current(mid)))
         return error
@@ -434,7 +446,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
         return result
 
-    def local(prompt, timeout):
+    def local(prompt, timeout, *, ended=False):
         nonlocal switched
         mid = target_id()
         if not scoped_current():
@@ -442,7 +454,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         if (local_fallback is None or mid in possibly_sent_targets or target_owned(mid)
                 or (not send_capable() and not member_unbound(mid))
                 or fallback_current is not None and not fallback_current(mid)):
-            raise local_refused(mid)
+            raise local_refused(mid, ended=ended)
         switched.add(switch_key(mid))
         _job_model.set(None)
         return call_local(prompt, timeout)
@@ -498,7 +510,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # the call could not prove the request fresh.
             if provider.possibly_sent:
                 possibly_sent_targets.add(provider.message_id)
-            if reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(provider):
+            ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(provider)
+            if ended:
                 # The member's own paid history ended this request for good (missing past
                 # the stale threshold, or a failure never sent again): its rows now carry
                 # superseded_local receipts, the send stays refused, and only local work
@@ -507,9 +520,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                     possibly_sent_targets.discard(provider.message_id)
                 if not target_owned(provider.message_id):
                     if local_fallback is None:
-                        # The cloud-only lane cannot run it: leave the job to a local lane.
-                        raise runtime.LLMNotSent('cloud_superseded_local') from error
-                    return local(prompt, timeout)
+                        # The cloud-only lane cannot run it: it hands the slot on and
+                        # leaves the job to a local lane, or parks it when the member's
+                        # cloud prefix refuses that lane's local path too.
+                        raise local_refused(provider.message_id, ended=True,
+                                            stage='cloud_superseded_local') from error
+                    return local(prompt, timeout, ended=True)
             if (reason == 'cloud_unit_unresolved' and local_fallback is not None
                     and provider.message_id not in possibly_sent_targets
                     and not target_owned(provider.message_id)):
@@ -523,8 +539,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # Only this call's guard verdict that the same request already
             # settled, with no unit work begun, proves a stop that lasts until
             # the input changes; a history read failure or an unsettled
-            # earlier result may clear by itself.
+            # earlier result may clear by itself. A request proven ended for
+            # good on a member another of its requests still owns is refused
+            # the same way on every retry, here and in the worker, and its
+            # owned member never takes the local path: it is parked.
             refusal = getattr(provider, "refusal", None)
+            not_sent.parked = ended and getattr(provider, "effect_started", True) is False
             not_sent.settled_repeat = (getattr(provider, "replacement_eligible", False) is True
                                        and type(refusal) is tuple and len(refusal) == 2
                                        and refusal[0] == "history"

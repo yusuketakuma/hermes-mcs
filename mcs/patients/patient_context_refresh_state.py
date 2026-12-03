@@ -157,6 +157,13 @@ def quality_unsettled(state):
     return state in ("held", "failed", "unknown")
 
 
+# An overview check that ended unsettled waits under the key of the input it was given
+# (``quality_hold_key`` on the progress row): a failure until that input changes; a hold or an
+# unknown, which may also pass by itself, for a wait that doubles while the same verdict repeats
+# on that input, up to this many seconds. A changed input leaves only the plain retry time.
+SUMMARY_QUALITY_WAIT_MAX_S = 3 * 3600
+
+
 class Deferred(Exception):
     """Admission or remaining time is unavailable; no attempt is charged to the unit."""
 

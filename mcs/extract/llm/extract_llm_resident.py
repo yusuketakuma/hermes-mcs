@@ -68,10 +68,14 @@ from extract_llm_source_contract import (
 
 _SEMANTIC_WORK = ("done", "retry", "failed", "deferred_short", "error")
 # Bounded wait for the run lock on the background semantic slot. The
-# slot only runs while this worker has no carry work, so waiting costs
-# idle capacity. Measured production holds run ~7min between releases,
-# so a 60s window almost never sees a release; 150s matches the
-# run-check reacquire horizon while staying bounded by job budget.
+# slot runs only while this worker carries no finished result, and the
+# long wait only when its extraction found nothing more to commit, so
+# waiting costs idle capacity. Measured production holds run ~7min
+# between releases, so a 60s window almost never sees a release; 150s
+# matches the run-check reacquire horizon while staying bounded by job
+# budget. After a pass that committed work with more left, the slot
+# waits only the resident write window: the next extraction pass is
+# real work the lane would otherwise idle through.
 _SEMANTIC_LOCK_WAIT_S = 150.0
 # Six-hourly retry maintenance has no alternative work to do while the
 # writer is busy. Give it the same bounded release horizon as the idle
@@ -98,18 +102,17 @@ def _recent_arrivals(ledger) -> set:
         (time.time() - _ARRIVAL_CARRY_S,))}
 
 
-def _background_semantic(ledger, stop=None):
+def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S):
     """Serve the oldest semantic/QC work: one job, or a bounded drain when it needs Jev alone."""
     import semantic_drain
     cfg = load_config()
     jev_only = _jev_only_semantic(cfg)
     # One job's room: its own budget plus the margin to retake the lock and commit.
     budget = semantic_policy.semantic_config(cfg)[0]["job_budget_seconds"] + 30
-    # Called only when this worker has no carry work: a bounded wait is
-    # free capacity the old non-blocking try always missed under a busy
-    # lock. Keep room for one job so an acquired lock is never spent on
-    # an instant defer.
-    wait_s = _SEMANTIC_LOCK_WAIT_S
+    # A bounded wait catches the release a non-blocking try always missed
+    # under a busy lock (the caller sizes it, see _SEMANTIC_LOCK_WAIT_S).
+    # Keep room for one job so an acquired lock is never spent on an
+    # instant defer.
     if stop is not None:
         wait_s = min(wait_s, max(0.0, stop - time.monotonic() - budget))
     lock_fd = (acquire_run_lock() if wait_s <= 0 else
@@ -596,11 +599,11 @@ def _main() -> int:
                 print(json.dumps({"carry_waiting": True, "carried": len(carry), "lane": args.lane,
                                   "pid": os.getpid(), "ts": time.time()}), flush=True)
 
-            def semantic_pass():
+            def semantic_pass(wait_s=_SEMANTIC_LOCK_WAIT_S):
                 # One background semantic/QC pass, logged; it reports whether semantic work ran.
                 nonlocal semantic_has_worked, semantic_first_until
                 started = time.monotonic()
-                sem = _background_semantic(led, stop)
+                sem = _background_semantic(led, stop, wait_s)
                 llm_availability.record_semantic_turn(
                     os.path.join(HOME, "data", llm_availability.SEMANTIC_TURNS_NAME),
                     sem.get("skipped") == "lock_busy")
@@ -808,7 +811,11 @@ def _main() -> int:
                     carry = r.pop("carry", None) or []  # internal; never logged
                     if args.semantic and not jev_drain and not carry:
                         # Work with a local-model stage keeps one job per extraction.
-                        sem, ran_semantic = semantic_pass()
+                        # A pass that committed rows with more left goes straight
+                        # back to extraction: no long lock wait for semantic work.
+                        sem, ran_semantic = semantic_pass(
+                            _RESIDENT_WRITE_WAIT_S if r["done"] and r["left"]
+                            else _SEMANTIC_LOCK_WAIT_S)
                         if sem.get("run_lock_lost") in ("held", "updated"):
                             # an updater ran mid-transport: exit so launchd /
                             # the standalone host respawns this resident on
