@@ -39,6 +39,8 @@ SUPERSEDE_REASONS = frozenset({
                               # a length stop under the same output bound, a patient-context
                               # answer local validation rejected)
     "not_billed",             # a free attempt of a request ended by one of the above
+    "account_stopped",        # the provider's account stop latched the circuit until a person
+                              # resumes it (owner decision 2026-12-03)
 })
 # Routes whose unit local work replaces whole (owner decision 2026-12-03): a paid answer local
 # validation rejected is never sent again under the same prompt, whatever the output bound, model

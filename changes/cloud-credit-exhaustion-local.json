@@ -1,11 +1,23 @@
 {
   "category": "fixed",
-  "title": "Anthropic のクレジット残高不足を支払い停止として扱う",
-  "summary": "Anthropic のプリペイドクレジットが尽きると、すべての要求が HTTP 400（「Your credit balance is too low to access the Anthropic API」）で失敗します。これまでは個々の要求の誤りと扱っていたため、クラウドへの送信が止まらず、失敗が続いていました。今後はこの 400 を、利用上限の 400 と同じく支払い停止として扱います。クラウドの送信は止まり、クレジットを追加して解除するまでは再送しません。",
+  "title": "Anthropic のクレジットが尽きたらローカルモデルで処理を続ける",
+  "summary": "Anthropic のプリペイドクレジットが尽きると、すべての要求が HTTP 400（「Your credit balance is too low to access the Anthropic API」）で失敗します。これまでは個々の要求の誤りと扱っていたため、クラウドへの送信が止まらず、失敗が続いていました。今後はこの 400 を、利用上限の 400 と同じく支払い停止として扱い、クラウドの送信を止めます。止まっている間、患者文脈と意味解析の作業は人の再開を待たずにローカルモデルで続けます（所有者判断で変更）。途中までクラウドで処理していた作業も、その途中結果を使わずにローカルで最初から作り直します。クレジットを追加して解除したあとも、ローカルで置き換えた要求をクラウドへ送り直したり、その答えを採用したりしません。",
   "upgrade": "追加操作は不要です。クレジットを追加したあとの再開は、既存の支払い停止の解除手順に従います。",
   "details": [
-    "invalid_request_error の 400 のうち、本文が上の文で始まるものだけを支払い停止とし、結果行に anthropic_400_diagnostic=credit_balance を残す。",
-    "ほかの 400 はこれまでどおり個々の要求の誤り（contract_error）として扱う。"
+    "invalid_request_error の 400 のうち、本文が上の文で始まるものだけを支払い停止とし、結果行に anthropic_400_diagnostic=credit_balance を残す。ほかの 400 はこれまでどおり個々の要求の誤り（contract_error）として扱う。",
+    "所有者判断で変更: 支払い停止（payment_required）と認証停止（auth_error）で遮断が掛かっている間は、クラウドの途中結果を持つ作業単位も待機せずローカルへ回す。これまでは人の再開を待っていた。",
+    "ローカルへ回した作業単位のクラウド要求には superseded_local の記録（理由 account_stopped）を残す。この記録により、再開後も同じ要求は再送も採用もされない。",
+    "送信後に結果がまだ届いていない要求はこれまでどおり置き換えず、待つ。一時的な待機（クールダウン・日次上限など）の扱いは変えない。",
+    "費用の計上は変えない。支払い停止の 400 はこれまでどおり予約した上限額のまま計上する。",
+    "支払い停止で失敗した患者文脈のスキャン行を、クラウドで処理した行として記録しない。課金されなかったと提供元が示した拒否だけの作業単位がクラウドに固定されて止まらないようにする。"
   ],
-  "refs": ["mcs/llm/providers/anthropic_client.py"]
+  "refs": [
+    "mcs/llm/providers/anthropic_client.py",
+    "mcs/llm/admission/cloud_send_admission.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/llm/cloud_request_guard.py",
+    "mcs/llm/cloud_usage_record.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/semantic/semantic_transport.py"
+  ]
 }

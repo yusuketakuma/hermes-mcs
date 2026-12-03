@@ -406,7 +406,8 @@ def _result_stale(row, previous, now):
 
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
-                            supersede=None, supersede_reasons=None, already_ended=None, now=None):
+                            supersede=None, supersede_reasons=None, already_ended=None, now=None,
+                            account_stopped=False):
     """Keep an unresolved or already answered logical request from being sent again.
 
     With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
@@ -428,7 +429,12 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     refusal (``contract_error_detail``) is never resent or counted, nor is a length stop under
     an unchanged output bound or, on patient context, any answer local validation rejected; local fallback
     never passes a settled failure without a disposition. Everything else refuses exactly as
-    without it. Without ``local_fallback`` the clock is never read."""
+    without it. Without ``local_fallback`` the clock is never read.
+
+    ``account_stopped`` (the provider's account stop latched the circuit until a person
+    resumes it, owner decision of 2026-12-03) lets the strict replacement also end a request
+    the send path would send again: each own-unit row with a result, a paid answer included,
+    which is then never sent or adopted again. A result still missing refuses as before."""
     if supersede is not None and (type(supersede) is not list or not local_fallback
                                   or candidate.get('route') not in SUPERSEDE_ROUTES):
         raise ValueError('cloud_supersede_scope_invalid')
@@ -565,6 +571,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 raise ValueError('discarded')
             http_class = result.get('http_class')
             if strict and prompt_verified and own_unit:
+                if account_stopped:   # a result is in: the request is no longer in flight
+                    ended_rows.append((_accounting_meta(row['meta']), 'account_stopped'))
+                    continue
                 # Collected here and decided after the scan: whether the request can ever
                 # be sent again depends on all of its rows (the shared retry cap).
                 if (_never_sent(result, settled) or _confirmed_openai_quota(result, previous['model'])
@@ -758,7 +767,7 @@ def guard_local_fallback(ledger, *, route, project_id, message_id, unit_key, req
 
 
 def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
-                       ended=None):
+                       ended=None, account_stopped=False):
     """Record this unit key's verified paid requests as replaced by local work, in the caller's transaction.
 
     Appends one ``superseded_local`` disposition per replaced reservation and returns their
@@ -788,6 +797,7 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
         targets, reasons, earlier = [], {}, ([] if ended is not None else None)
         _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
                                 supersede=targets, supersede_reasons=reasons, now=now,
+                                account_stopped=account_stopped,
                                 **({'already_ended': earlier} if earlier is not None else {}))
         written, seen = [], set()
         ledger.db.execute('SAVEPOINT cloud_supersede_local')

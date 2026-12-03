@@ -571,6 +571,11 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # For an owned member the wait is bound to its own unit, not
                 # the job: stage it so one member's hold cannot stop siblings.
                 owned = target_owned(provider.message_id)
+                if (owned and local_fallback is not None
+                        and cloud_inference.supersede_refused(provider)):
+                    # An account stop holds the cloud until a person resumes it: the member's
+                    # own requests now carry superseded_local receipts and local work answers.
+                    return local(prompt, timeout, ended=True)
                 not_sent = runtime.LLMNotSent('cloud_unit_unresolved' if owned else 'cloud_not_sent')
                 # This process may not send this phase at all, so no retry of
                 # its own can settle the owned unit: only a process that may
