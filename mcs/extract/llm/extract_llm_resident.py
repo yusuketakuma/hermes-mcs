@@ -102,6 +102,21 @@ def _recent_arrivals(ledger) -> set:
         (time.time() - _ARRIVAL_CARRY_S,))}
 
 
+def _extraction_left(report: dict, limit: int) -> bool:
+    """Whether an extraction pass committed rows and may have more to commit.
+
+    A scoped or full selection reports no backlog count (left=None): a pass
+    that filled its limit may have more behind it, one that did not has
+    drained what it could see."""
+    if not report.get("done"):
+        return False
+    left = report.get("left")
+    if left is not None:
+        return left > 0
+    selected = report.get("selected")
+    return type(selected) is int and selected >= limit
+
+
 def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S):
     """Serve the oldest semantic/QC work: one job, or a bounded drain when it needs Jev alone."""
     import semantic_drain
@@ -777,7 +792,8 @@ def _main() -> int:
                     turn = ("oldest" if oldest_turn else "approved" if approved_turn
                             else "recent_only" if recent_window else "normal")
                     started = time.monotonic()
-                    r = run_pending(led, limit=extract_limit if args.semantic else 8,
+                    pass_limit = extract_limit if args.semantic else 8
+                    r = run_pending(led, limit=pass_limit,
                                     budget_s=min(budget, 900),
                                     oldest_first=oldest_turn,
                                     archived_first=oldest_turn and semantic_archive_turn and cloud_cfg["mode"] != "on",
@@ -814,7 +830,7 @@ def _main() -> int:
                         # A pass that committed rows with more left goes straight
                         # back to extraction: no long lock wait for semantic work.
                         sem, ran_semantic = semantic_pass(
-                            _RESIDENT_WRITE_WAIT_S if r["done"] and r["left"]
+                            _RESIDENT_WRITE_WAIT_S if _extraction_left(r, pass_limit)
                             else _SEMANTIC_LOCK_WAIT_S)
                         if sem.get("run_lock_lost") in ("held", "updated"):
                             # an updater ran mid-transport: exit so launchd /
