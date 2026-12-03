@@ -429,13 +429,15 @@ def finalize_provider_pending_tx(db, req, filesystem_changes):
     root = os.path.dirname(data_dir)
     try:
         lock_fd = filesystem_changes.enter_context(_edit_lock(os.path.join(root, "config.json")))
-        operation = provider_settings.committed_pending(root, lock_fd, cleanup_operation=req["operation"])
+        operation = provider_settings.committed_pending(root, lock_fd)
+        if operation != req["operation"]:
+            return "provider_pending_changed", {}
+        # Exits after the receipt commits, so a refused finalize keeps the staged originals.
+        filesystem_changes.enter_context(provider_settings.retire_staged_originals(root, lock_fd, operation))
     except ConfigConflict:
         return "config_busy", {}
     except (OSError, ValueError) as error:
         return (str(error) if str(error).startswith("provider_") else "provider_pending_unverified"), {}
-    if operation != req["operation"]:
-        return "provider_pending_changed", {}
     filesystem_changes.enter_context(_pending_aside(data_dir, operation))
     # A failing read raises out of the receipt transaction and puts the record back.
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}

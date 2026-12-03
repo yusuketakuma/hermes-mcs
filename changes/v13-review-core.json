@@ -7,12 +7,27 @@
     "アカウント不一致で収集を止めた回もスタンプ処理を実行し、受付済みの操作を送信せずに「アカウント不一致」で取り消して結果を残します。",
     "スタンプ設定（stamps）が検査で不正と判定された場合、チャットと同じく施設端末の画面でもスタンプ送信を止めます。重複・上限超え・未知のキー・不正なアカウント番号が対象です。",
     "配送停滞の警報で、記録は読めたが直近30分に配送がない場合の「直近の進捗」を「直近30分なし」と表示し、記録を読めなかった場合の「不明」と区別します。",
-    "提供元設定を1ファイル形式で保存する際、変更記録を権限記録より先に書きます。権限記録の更新直後に処理が止まっても、provider-pending-finalize（--confirm-human と理由が必要）で保留を確定できます。"
+    "提供元設定を1ファイル形式で保存する際、変更記録を権限記録より先に書きます。権限記録の更新直後に処理が止まっても、provider-pending-finalize（--confirm-human と理由が必要）で保留を確定できます。",
+    "提供元設定の保留を人の確認で確定する際、保存前の原本の削除を承認記録の確定後に行います。確定後の読み直しに失敗した場合は原本を残します。",
+    "削除済みのOCR原本の再取得で、一時的な失敗を繰り返す原本は未試行の原本の後に回し、3日分失敗したら再取得をやめます。",
+    "在宅ケア画面の1件ずつの患者紐付けでも、一括紐付けと同じくグループのチャットを紐付け先として受け付けません。",
+    "健康状態の記録を作る際、OCRの記録の読取りも全体の観測期限内で打ち切ります。",
+    "実行ロックを取れない状態が続く警報で、「収集は動いています」と表示しません。",
+    "意味解析の待機中ジョブに同じスレッドの対象が加わっても、常駐workerの待ち状態を保ち、最大1時間の遅れを防ぎます。",
+    "新しく一覧に現れた患者の登録に失敗した場合、データベースの書込み失敗と、それ以外の理由（登録済みのエラーコードまたは例外の種類）を区別して記録します。"
   ],
   "refs": [
     "mcs/ingest/run_check.py",
     "mcs/stamps/stamp_write.py",
     "mcs/ingest/health_alert_text.py",
-    "mcs/core/provider_settings.py"
+    "mcs/core/provider_settings.py",
+    "mcs/ops/setup/config_edit.py",
+    "mcs/ingest/attachment_refetch.py",
+    "mcs/ingest/collection_stages.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/ingest/ocr_health.py",
+    "mcs/ingest/health_report.py",
+    "mcs/core/ledger/ledger_semantic_sources.py",
+    "mcs/core/ledger.py"
   ]
 }

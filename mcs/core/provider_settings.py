@@ -825,7 +825,7 @@ def _drop_staged_originals(data_fd, stage_fd, operation, hashes, pruned):
     os.fsync(stage_fd)
 
 
-def committed_pending(root, lock_fd, *, cleanup_operation=None) -> str:
+def committed_pending(root, lock_fd) -> str:
     """Operation of a pending record whose files all reached their "after" state.
 
     A power loss or SIGKILL after the last file and the authority were
@@ -834,8 +834,8 @@ def committed_pending(root, lock_fd, *, cleanup_operation=None) -> str:
     each file's hash equals pending["after"] and the authority is the committed
     v2 or single-file (v3) record for those files; v3 also needs the stage's
     CHANGE_RECORD for this operation. Anything else raises and stays held for a
-    person. With ``cleanup_operation`` naming this operation, the single
-    format's staged originals are deleted here (their backups were verified)."""
+    person. Read-only; retire_staged_originals deletes the single format's
+    staged originals once the human finalize has committed."""
     import re
     root = Path(root)
     handle = _RootHandle(root)
@@ -897,9 +897,6 @@ def committed_pending(root, lock_fd, *, cleanup_operation=None) -> str:
                 if (record["files"] != {"before": pending.get("before"), "after": after}
                         or record["authority"]["after"] != _authority_state(authority)):
                     raise ValueError("provider_pending_not_committed")
-                if operation == cleanup_operation:
-                    _drop_staged_originals(data_fd, stage_fd, operation,
-                                           {**pending["before"], "authority": pending["authority_before"]}, set())
             finally:
                 os.close(stage_fd)
         return pending["operation"]
@@ -940,6 +937,52 @@ def _edit_lock_at(root, expected):
         if fd is not None:
             os.close(fd)
         handle.close()
+
+
+@contextmanager
+def retire_staged_originals(root, lock_fd, operation):
+    """Around a human finalize: on a clean exit (after its receipt committed) delete
+    the single format's staged originals whose independent backups verify.
+
+    Entered while the pending record is still live, under the held edit lock. A
+    failed finalize keeps the originals; a cleanup failure after the commit only
+    leaves them beside their backups, so it is not raised."""
+    root = Path(root)
+    handle = _RootHandle(root)
+    try:
+        _verify_lock(root, lock_fd, root_fd=handle.fd)
+        data_fd = _directory(handle.fd, "data")
+        try:
+            pending = _document(_read_file(data_fd, ".provider-settings-pending.json")[0])
+            single = _document(_read_file(data_fd, ".provider-settings-authority.json")[0]).get(
+                "version") == SINGLE_FILE_AUTHORITY_VERSION
+        finally:
+            os.close(data_fd)
+    finally:
+        handle.close()
+    if pending.get("operation") != operation:
+        raise ValueError("provider_pending_changed")
+    yield
+    if not single:
+        return
+    try:
+        handle = _RootHandle(root)
+        try:
+            _verify_lock(root, lock_fd, root_fd=handle.fd)
+            data_fd = _directory(handle.fd, "data")
+            try:
+                stage_fd = _directory(data_fd, ".provider-settings-stage-" + operation, private=True)
+                try:
+                    _drop_staged_originals(data_fd, stage_fd, operation,
+                                           {**pending["before"], "authority": pending["authority_before"]}, set())
+                finally:
+                    os.close(stage_fd)
+            finally:
+                os.close(data_fd)
+        finally:
+            handle.close()
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
 
 
 # Each save of a split installation leaves CHANGE_RECORD in its own stage
@@ -1111,8 +1154,9 @@ def change_records(root, limit) -> dict:
     malformed; neither is returned. ``current`` is the authority's state, which
     a record's ``authority.after`` equals when that save produced the current
     settings. The reader takes no lock: while a save is publishing
-    (``save_in_progress``) the authority can already be new and its record not
-    yet written, so a caller must not compare the two then."""
+    (``save_in_progress``) its record can already be written while the authority
+    is still the old one (a rollback then removes the record), so a caller must
+    not compare the two then."""
     if type(limit) is not int or not 1 <= limit <= CHANGE_RECORDS_MAX:
         raise ValueError("provider_record_limit_invalid")
     root = Path(root)
@@ -1258,7 +1302,10 @@ def consolidate_locked(root, expected_snapshot, *, model_owners, selected_provid
 
 
 def bootstrap_locked(root, expected_snapshot, common, *, model_owners, lock_fd, jev_model=None, single=False):
-    """Publish empty provider settings for a separately verified fresh installation."""
+    """Publish the initial provider settings for a separately verified fresh installation.
+
+    The split format publishes empty settings; the single format seeds the
+    initial cloud budgets (_initial_budgets)."""
     if not _bootstrap_common_valid(common):
         raise ValueError("provider_bootstrap_invalid")
     common = deepcopy(common)
