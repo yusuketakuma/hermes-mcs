@@ -153,8 +153,8 @@ def test_a_rate_after_an_absent_finding_with_no_label_keeps_the_model_key(body, 
     ('PVC 3/40回', {'hr': 40}),
     ('血圧 PVC 3/40回', {'sbp': 3, 'dbp': 40}),
     ('脈拍 PVC 2/60', {'hr': 60}),
-    # A label farther back than the number's own label window names nothing, so the number would be
-    # kept unlabelled under any key: 78 as a pulse, 72 as a respiration or a blood sugar.
+    # A label farther back than the number's own label window names nothing, and no unit names the
+    # model's vital: 78 as a pulse, 80 as a pulse, 72 as a blood sugar.
     ('BP 期外収縮多発あり 132/78', {'hr': 78}),
     ('血圧 不整脈なしPVCなし 120/80', {'hr': 80}),
     ('脈拍 不整脈なし 期外収縮なし 72', {'bs': 72}),
