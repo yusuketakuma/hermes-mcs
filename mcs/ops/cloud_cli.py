@@ -468,7 +468,8 @@ def _safe_log(row, meta):
             and row["model"] == meta.get("model")
             and policy._confirmed_openai_rate_diagnostic(meta, row["model"])):
         result["openai_429_diagnostic"] = meta["openai_429_diagnostic"]
-    if row["kind"] == "cloud_usage_result" and failure_scope.record_error(meta) is None:
+    if (row["kind"] == "cloud_usage_result" and row["model"] == meta.get("model")
+            and failure_scope.record_error(meta) is None):
         result.update({key: meta[key] for key in failure_scope.RECORD_KEYS if key in meta})
     http = meta.get("http_class")
     if http in ("transport", "timeout") or (isinstance(http, str) and len(http) == 8
@@ -643,12 +644,13 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                     continue
                 # Explicit projection: IDs, hashes, owner data and content never leave this query.
                 safe = _safe_log(row, meta)
-                if "openai_error_code" in safe or "openai_429_diagnostic" in safe:
+                provider_facts = ("openai_error_code", "openai_429_diagnostic", *failure_scope.RECORD_KEYS)
+                if any(key in safe for key in provider_facts):
                     try:
                         policy._accounting_meta(row["meta"])
                     except policy.AnthropicError:
-                        safe.pop("openai_error_code", None)
-                        safe.pop("openai_429_diagnostic", None)
+                        for key in provider_facts:
+                            safe.pop(key, None)
                 log.append(safe)
             _checkpoint(deadline)
             completed.append("artifact_log")

@@ -10,10 +10,8 @@ import cloud_client
 import failure_scope
 from anthropic_client import AnthropicError, MODEL
 from cloud_usage_accounting import (
-    KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _confirmed_anthropic_payment,
-    _confirmed_anthropic_spend_limit, _confirmed_anthropic_usage_limit, _confirmed_openai_quota,
-    _confirmed_openai_rate_diagnostic, _decimal, _loads, _matching_bound_rows, _matching_rows,
-    _price_definition, _receipt_binding, _receipt_meta, _reserve_valid, _settled, _stored_reservation,
+    KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _confirmed_payment_rejection,
+    _decimal, _loads, _matching_bound_rows, _matching_rows, _price_definition, _receipt_binding, _receipt_meta, _reserve_valid, _settled, _stored_reservation,
     _unbilled, reservation_evidence, result_evidence_error, usage_cost)
 from llm_retry import http_error
 from mcs_util import strict_json, valid_hash
@@ -165,8 +163,7 @@ def _confirmed_rejection(result, settled, model):
     # A known rejection permits another attempt while retaining its reserved cost.
     return (_never_sent(result, settled)
             or result.get('http_class') == 'http_429' and result.get('error_kind') == 'rate_limited'
-            and result.get('usage') is None or _confirmed_openai_quota(result, model)
-            or _confirmed_anthropic_payment(result, model))
+            and result.get('usage') is None or _confirmed_payment_rejection(result, model))
 
 
 def _answerless_transport_failure(result):
@@ -316,14 +313,6 @@ def record_result(ledger, reservation, metadata, *, answer=None):
         definition = _price_definition(model, reservation["price_version"])
         if metadata.get("model") != model or metadata.get("request_fp") != reservation["request_fp"]:
             raise AnthropicError("pricing_unverified", "result_mismatch")
-        if "openai_error_code" in metadata and not _confirmed_openai_quota(metadata, model):
-            raise AnthropicError("pricing_unverified", "result_mismatch")
-        if "openai_429_diagnostic" in metadata and not _confirmed_openai_rate_diagnostic(metadata, model):
-            raise AnthropicError("pricing_unverified", "result_mismatch")
-        if "anthropic_error_code" in metadata and not _confirmed_anthropic_spend_limit(metadata, model):
-            raise AnthropicError("pricing_unverified", "result_mismatch")
-        if "anthropic_400_diagnostic" in metadata and not _confirmed_anthropic_usage_limit(metadata, model):
-            raise AnthropicError("pricing_unverified", "result_mismatch")
         usage = definition["validate_usage"](metadata["usage"]) if metadata.get("usage") is not None else None
         evidence_error = result_evidence_error(metadata)
         if evidence_error is not None:
@@ -341,14 +330,6 @@ def record_result(ledger, reservation, metadata, *, answer=None):
             request_id = None
         result.update(usage=usage, cost_usd=str(cost), http_class=metadata.get("http_class"),
                       request_id=request_id, error_kind=error_kind)
-        if "openai_error_code" in metadata:
-            result["openai_error_code"] = metadata["openai_error_code"]
-        if "openai_429_diagnostic" in metadata:
-            result["openai_429_diagnostic"] = metadata["openai_429_diagnostic"]
-        if "anthropic_error_code" in metadata:
-            result["anthropic_error_code"] = metadata["anthropic_error_code"]
-        if "anthropic_400_diagnostic" in metadata:
-            result["anthropic_400_diagnostic"] = metadata["anthropic_400_diagnostic"]
         if "contract_error_detail" in metadata:
             result["contract_error_detail"] = metadata["contract_error_detail"]
         result.update({key: metadata[key] for key in failure_scope.RECORD_KEYS if key in metadata})

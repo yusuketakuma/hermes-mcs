@@ -14,7 +14,7 @@ import provider_registry
 from anthropic_client import AnthropicError
 from cloud_usage_accounting import (
     KINDS, PROFILE_MAX_TOKENS, PROVIDERS, _accounting_meta, model_provider, _accounting_snapshot,
-    _confirmed_anthropic_payment, _confirmed_openai_quota, _matching_bound_rows, _price_definition,
+    _confirmed_payment_rejection, _matching_bound_rows, _price_definition,
     _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
 from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS,
@@ -567,8 +567,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             if strict and prompt_verified and own_unit:
                 # Collected here and decided after the scan: whether the request can ever
                 # be sent again depends on all of its rows (the shared retry cap).
-                if (_never_sent(result, settled) or _confirmed_openai_quota(result, previous['model'])
-                        or _confirmed_anthropic_payment(result, previous['model'])
+                if (_never_sent(result, settled) or _confirmed_payment_rejection(result, previous['model'])
                         or (http_class == 'http_429' and result.get('error_kind') == 'rate_limited'
                             and result.get('usage') is None)):
                     free_rows.append((_accounting_meta(row['meta']), 'not_billed'))
@@ -595,8 +594,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                     and result.get('error_kind') == http_error(int(http_class[5:]))[0]
                     and result.get('usage') is None):
                 continue  # The failed HTTP result stays charged; this grants no new cloud send.
-            if (cloud_usage_record._never_sent(result, settled) or _confirmed_openai_quota(result, previous['model'])
-                    or _confirmed_anthropic_payment(result, previous['model'])
+            if (cloud_usage_record._never_sent(result, settled)
+                    or _confirmed_payment_rejection(result, previous['model'])
                     or (http_class == 'http_429' and result.get('error_kind') == 'rate_limited'
                         and result.get('usage') is None)):
                 # Never-sent attempts and provider-proven unbilled rate limits are free;

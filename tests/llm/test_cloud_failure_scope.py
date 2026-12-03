@@ -6,6 +6,7 @@ import time
 import pytest
 
 import anthropic_client
+import anthropic_errors
 import bounded_http
 import cloud_cli
 import cloud_policy
@@ -26,8 +27,8 @@ def _body(error):
 
 _SPEND = {"type": "rate_limit_error", "message": "synthetic", "details": {"error_code": "enforced_spend_limit_reached"}}
 _CREDIT = {"type": "invalid_request_error",
-           "message": anthropic_client.CREDIT_BALANCE_400_PREFIX + ". synthetic"}
-_USAGE = {"type": "invalid_request_error", "message": anthropic_client.USAGE_LIMIT_400_PREFIX + ". synthetic"}
+           "message": anthropic_errors.CREDIT_BALANCE_400_PREFIX + ". synthetic"}
+_USAGE = {"type": "invalid_request_error", "message": anthropic_errors.USAGE_LIMIT_400_PREFIX + ". synthetic"}
 
 # (status, body, headers) -> (kind, retryable) for the Anthropic Messages client.
 ANTHROPIC_DECISIONS = [

@@ -7,8 +7,7 @@ from types import MappingProxyType
 import bounded_http
 import openai_errors
 from cloud_client import CloudClient, CloudError, MAX_TOKENS, SYSTEM  # noqa: F401
-from failure_scope import OPENAI_QUOTA_CODES
-from mcs_util import payload_hash, strict_json
+from mcs_util import payload_hash
 
 AnthropicError = CloudError
 MODEL = "gpt-6-luna"
@@ -101,39 +100,6 @@ def request_contract_error(body, selection):
             or body.get("prompt_cache_options") != {"ttl": "30m"}):
         return "openai_price_contract_invalid"
     return None
-QUOTA_ERROR_CODES = OPENAI_QUOTA_CODES
-RATE_LIMIT_DIAGNOSTICS = frozenset({"rate_limit_exceeded", "slow_down", "rate_limit_error",
-    "missing_code", "unknown_code", "unknown_type", "conflicting_fields", "invalid_field_type",
-    "body_not_bytes", "body_too_large", "body_invalid_utf8", "body_invalid_json",
-    "body_duplicate_keys", "body_nonfinite", "body_too_deep", "body_not_object",
-    "error_missing", "error_not_object"})
-
-
-def _error_429(raw):
-    if not isinstance(raw, bytes):
-        return None, "body_not_bytes"
-    if len(raw) > bounded_http.MAX_RESPONSE_BYTES:
-        return None, "body_too_large"
-    try:
-        obj = strict_json(raw.decode("utf-8"))
-    except UnicodeError:
-        return None, "body_invalid_utf8"
-    except RecursionError:
-        return None, "body_too_deep"
-    except OverflowError:
-        return None, "body_nonfinite"
-    except (ValueError, TypeError) as error:
-        reason = {"duplicate_json_key": "body_duplicate_keys", "nonfinite_json_number": "body_nonfinite"}
-        return None, reason.get(str(error), "body_invalid_json")
-    if not isinstance(obj, dict):
-        return None, "body_not_object"
-    if "error" not in obj:
-        return None, "error_missing"
-    if not isinstance(obj["error"], dict):
-        return None, "error_not_object"
-    return obj["error"], None
-
-
 def _validate_usage_20261029(value):
     """Validate every billable counter, including automatic prompt-cache writes."""
     allowed = {"input_tokens", "input_tokens_details", "output_tokens", "output_tokens_details", "total_tokens"}
@@ -255,36 +221,6 @@ class OpenAIClient(CloudClient):
 
     def failure_facts(self, status, raw, headers):
         return openai_errors.failure(status, raw, headers)
-
-    def response_error(self, status, raw, headers=None):
-        if status != 429:
-            return super().response_error(status, raw, headers)
-        error, diagnostic = _error_429(raw)
-        if diagnostic is None:
-            code, kind = error.get("code"), error.get("type")
-            if (code is not None and not isinstance(code, str)
-                    or kind is not None and not isinstance(kind, str)):
-                diagnostic = "invalid_field_type"
-            elif kind is None or kind == "insufficient_quota":
-                if code in QUOTA_ERROR_CODES:
-                    return "payment_required", False, {"openai_error_code": code}
-                if code is None and kind == "insufficient_quota":
-                    return "payment_required", False, {"openai_error_code": "insufficient_quota"}
-            if diagnostic is None:
-                if code in QUOTA_ERROR_CODES or kind == "insufficient_quota":
-                    diagnostic = "conflicting_fields"
-                elif code in ("rate_limit_exceeded", "slow_down"):
-                    diagnostic = code
-                elif code is not None:
-                    diagnostic = "unknown_code"
-                elif kind in ("rate_limit_error", "slow_down"):
-                    diagnostic = kind
-                elif kind is not None:
-                    diagnostic = "unknown_type"
-                else:
-                    diagnostic = "missing_code"
-        kind, retryable, _ = super().response_error(status, raw, headers)
-        return kind, retryable, {"openai_429_diagnostic": diagnostic}
 
     def body(self, prompt, max_tokens, cache_prefix):
         if cache_prefix and (not isinstance(cache_prefix, str) or not prompt.startswith(cache_prefix)):

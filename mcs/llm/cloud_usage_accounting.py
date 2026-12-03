@@ -632,9 +632,20 @@ def _is_openai_model(model):
     return _priced_by(model, "openai")
 
 
+# Provider-specific markers of rows written before the failure_* fields (2026-12-03).
+# They are read and verified, never written again.
+_LEGACY_OPENAI_RATE_DIAGNOSTICS = frozenset({"rate_limit_exceeded", "slow_down", "rate_limit_error",
+    "missing_code", "unknown_code", "unknown_type", "conflicting_fields", "invalid_field_type",
+    "body_not_bytes", "body_too_large", "body_invalid_utf8", "body_invalid_json",
+    "body_duplicate_keys", "body_nonfinite", "body_too_deep", "body_not_object",
+    "error_missing", "error_not_object"})
+_LEGACY_ANTHROPIC_SPEND_CODES = frozenset({"enforced_spend_limit_reached"})
+_LEGACY_ANTHROPIC_400_DIAGNOSTICS = frozenset({"usage_limit", "credit_balance"})
+
+
 def _confirmed_openai_quota(result, model):
     code = result.get("openai_error_code")
-    return (isinstance(code, str) and code in openai_client.QUOTA_ERROR_CODES
+    return (isinstance(code, str) and code in failure_scope.OPENAI_QUOTA_CODES
             and _is_openai_model(model) and "openai_429_diagnostic" not in result
             and result.get("http_class") == "http_429"
             and result.get("error_kind") == "payment_required"
@@ -643,7 +654,7 @@ def _confirmed_openai_quota(result, model):
 
 def _confirmed_openai_rate_diagnostic(result, model):
     diagnostic = result.get("openai_429_diagnostic")
-    return (isinstance(diagnostic, str) and diagnostic in openai_client.RATE_LIMIT_DIAGNOSTICS
+    return (isinstance(diagnostic, str) and diagnostic in _LEGACY_OPENAI_RATE_DIAGNOSTICS
             and _is_openai_model(model) and "openai_error_code" not in result
             and result.get("http_class") == "http_429"
             and result.get("error_kind") == "rate_limited"
@@ -656,7 +667,7 @@ def _is_anthropic_model(model):
 
 def _confirmed_anthropic_spend_limit(result, model):
     code = result.get("anthropic_error_code")
-    return (isinstance(code, str) and code in anthropic_client.SPEND_LIMIT_ERROR_CODES
+    return (isinstance(code, str) and code in _LEGACY_ANTHROPIC_SPEND_CODES
             and _is_anthropic_model(model)
             and "anthropic_400_diagnostic" not in result
             and "openai_error_code" not in result and "openai_429_diagnostic" not in result
@@ -667,7 +678,7 @@ def _confirmed_anthropic_spend_limit(result, model):
 
 def _confirmed_anthropic_usage_limit(result, model):
     diagnostic = result.get("anthropic_400_diagnostic")
-    return (isinstance(diagnostic, str) and diagnostic in anthropic_client.USAGE_LIMIT_400_DIAGNOSTICS
+    return (isinstance(diagnostic, str) and diagnostic in _LEGACY_ANTHROPIC_400_DIAGNOSTICS
             and _is_anthropic_model(model) and "anthropic_error_code" not in result
             and "openai_error_code" not in result and "openai_429_diagnostic" not in result
             and result.get("http_class") == "http_400"
@@ -678,6 +689,23 @@ def _confirmed_anthropic_usage_limit(result, model):
 def _confirmed_anthropic_payment(result, model):
     return (_confirmed_anthropic_spend_limit(result, model)
             or _confirmed_anthropic_usage_limit(result, model))
+
+
+# Account refusals a provider names before doing any work, by the provider that names them.
+# Like the older markers, they are free to try again and reopen only through the human resume.
+_PAYMENT_REJECTION_CAUSES = MappingProxyType({"spend_limit": "anthropic", "credit_balance": "anthropic",
+                                              "usage_limit": "anthropic", "quota": "openai"})
+
+
+def _confirmed_payment_rejection(result, model):
+    """A stored result the provider refused for the account's spend, credit or quota."""
+    cause = result.get("failure_cause")
+    return (_confirmed_openai_quota(result, model) or _confirmed_anthropic_payment(result, model)
+            or (isinstance(cause, str) and _priced_by(model, _PAYMENT_REJECTION_CAUSES.get(cause))
+                and result.get("failure_scope") == "account"
+                and result.get("error_kind") == "payment_required"
+                and "usage" in result and result["usage"] is None
+                and failure_scope.record_error(result) is None))
 
 
 def result_evidence_error(meta):

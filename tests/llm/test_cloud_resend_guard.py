@@ -51,6 +51,26 @@ def _result(reservation, status, error):
             'usage': None, 'http_class': status, 'error_kind': error}
 
 
+def _failure(status, error_type, code, scope, cause):
+    return {'failure_status': status, 'failure_type': error_type, 'failure_code': code,
+            'failure_scope': scope, 'failure_cause': cause}
+
+
+_QUOTA_429 = _failure(429, 'insufficient_quota', 'project_spend_limit_exceeded', 'account', 'quota')
+_CREDIT_400 = _failure(400, 'invalid_request_error', None, 'account', 'credit_balance')
+_USAGE_LIMIT_400 = _failure(400, 'invalid_request_error', None, 'account', 'usage_limit')
+_SPEND_LIMIT_429 = _failure(429, 'rate_limit_error', 'enforced_spend_limit_reached', 'account', 'spend_limit')
+
+
+def _stamp_legacy(ledger, **marker):
+    """Rewrite the one result row as a row written before the failure fields: the provider's own marker."""
+    row = ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_result'").fetchone()
+    meta = {key: value for key, value in json.loads(row['meta']).items() if not key.startswith('failure_')}
+    meta.update(marker)
+    with ledger.db:
+        ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
+
+
 @pytest.mark.parametrize('provider', ['anthropic', 'openai'])
 def test_transport_failure_retries_same_logical_prompt_even_after_provider_switch(tmp_path, monkeypatch, provider):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
@@ -134,8 +154,7 @@ def test_openai_verified_quota_retries_only_after_receipted_human_resume(tmp_pat
     }))
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        result = {**_result(reservation, 'http_429', 'payment_required'),
-                  'openai_error_code': 'project_spend_limit_exceeded'}
+        result = {**_result(reservation, 'http_429', 'payment_required'), **_QUOTA_429}
         cloud_usage_record.record_result(ledger, reservation, result)
         usage = cloud_usage_tally.usage_report(ledger)
         assert usage['unresolved_requests'] == 1
@@ -176,9 +195,8 @@ def test_corrupt_quota_marker_cannot_prove_retry(tmp_path, monkeypatch, change):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        cloud_usage_record.record_result(ledger, reservation, {
-            **_result(reservation, 'http_429', 'payment_required'),
-            'openai_error_code': 'project_spend_limit_exceeded'})
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_429', 'payment_required'))
+        _stamp_legacy(ledger, openai_error_code='project_spend_limit_exceeded')
         expressions = {'marker_false': "'$.openai_error_code',json('false')",
                        'marker_integer': "'$.openai_error_code',1",
                        'marker_string': "'$.openai_error_code','synthetic_unknown'",
@@ -228,7 +246,7 @@ def test_a_confirmed_unbilled_payment_refusal_lets_another_provider_answer(tmp_p
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
         cloud_usage_record.record_result(ledger, reservation, {
-            **_result(reservation, 'http_400', 'payment_required'), 'anthropic_400_diagnostic': 'credit_balance'})
+            **_result(reservation, 'http_400', 'payment_required'), **_CREDIT_400})
         assert cloud_policy.global_block_reason(ledger, model=reservation['model']) == 'payment_required'
         _reserve(ledger, 'synthetic prompt', 'openai')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
@@ -615,13 +633,13 @@ def test_legacy_thread_root_reservation_blocks_same_reply_envelope(tmp_path, mon
     'body_too_large', 'body_invalid_utf8', 'body_invalid_json', 'body_duplicate_keys',
     'body_nonfinite', 'body_too_deep', 'body_not_object', 'error_missing', 'error_not_object',
 ])
-def test_openai_rate_diagnostic_keeps_reserved_maximum_and_existing_retry(tmp_path, monkeypatch, diagnostic):
+def test_an_older_openai_rate_diagnostic_row_keeps_reserved_maximum_and_existing_retry(tmp_path, monkeypatch, diagnostic):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        result = {**_result(reservation, 'http_429', 'rate_limited'),
-                  'openai_429_diagnostic': diagnostic, 'body': 'synthetic-secret-canary'}
+        result = {**_result(reservation, 'http_429', 'rate_limited'), 'body': 'synthetic-secret-canary'}
         cloud_usage_record.record_result(ledger, reservation, result)
+        _stamp_legacy(ledger, openai_429_diagnostic=diagnostic)
         stored = ledger.artifacts('cloud_usage_result')[0]
         meta = json.loads(stored['meta'])
         assert meta['openai_429_diagnostic'] == diagnostic
@@ -633,47 +651,13 @@ def test_openai_rate_diagnostic_keeps_reserved_maximum_and_existing_retry(tmp_pa
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
 
 
-@pytest.mark.parametrize('changes,remove', [
-    ({'openai_429_diagnostic': 'synthetic-secret-canary'}, ()),
-    ({'openai_429_diagnostic': ['slow_down']}, ()),
-    ({'openai_429_diagnostic': None}, ()),
-    ({'http_class': 'http_500'}, ()),
-    ({'error_kind': 'timeout'}, ()),
-    ({'model': anthropic_client.MODEL}, ()),
-    ({'usage': {'input_tokens': 1}}, ()),
-    ({}, ('usage',)),
-    ({'openai_error_code': 'insufficient_quota'}, ()),
-])
-def test_invalid_openai_rate_diagnostic_is_not_saved(tmp_path, monkeypatch, changes, remove):
-    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    with closing(_db(tmp_path)) as ledger:
-        reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        result = {**_result(reservation, 'http_429', 'rate_limited'), 'openai_429_diagnostic': 'slow_down'}
-        result.update(changes)
-        for key in remove:
-            result.pop(key)
-        with pytest.raises(cloud_policy.AnthropicError):
-            cloud_usage_record.record_result(ledger, reservation, result)
-        assert not ledger.artifacts('cloud_usage_result')
-
-
-def test_anthropic_result_cannot_carry_openai_rate_diagnostic(tmp_path, monkeypatch):
-    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    with closing(_db(tmp_path)) as ledger:
-        reservation = _reserve(ledger, 'synthetic prompt', 'anthropic')
-        result = {**_result(reservation, 'http_429', 'rate_limited'), 'openai_429_diagnostic': 'slow_down'}
-        with pytest.raises(cloud_policy.AnthropicError):
-            cloud_usage_record.record_result(ledger, reservation, result)
-        assert not ledger.artifacts('cloud_usage_result')
-
-
 @pytest.mark.parametrize('bad', ['synthetic-secret-canary', None, ['slow_down']])
 def test_corrupt_stored_openai_rate_diagnostic_cannot_authorize_retry(tmp_path, monkeypatch, bad):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt', 'openai')
-        cloud_usage_record.record_result(ledger, reservation, {
-            **_result(reservation, 'http_429', 'rate_limited'), 'openai_429_diagnostic': 'slow_down'})
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_429', 'rate_limited'))
+        _stamp_legacy(ledger, openai_429_diagnostic='slow_down')
         row = ledger.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='cloud_usage_result'").fetchone()
         meta = json.loads(row['meta'])
         meta['openai_429_diagnostic'] = bad
@@ -1046,9 +1030,7 @@ def test_inconsistent_receipt_is_classified_apart_from_a_repeat(tmp_path, monkey
         assert _refusal_of(ledger, 'synthetic prompt') == 'receipt_inconsistent'
 
 
-@pytest.mark.parametrize('status,marker', [
-    ('http_400', {'anthropic_400_diagnostic': 'usage_limit'}),
-    ('http_429', {'anthropic_error_code': 'enforced_spend_limit_reached'})])
+@pytest.mark.parametrize('status,marker', [('http_400', _USAGE_LIMIT_400), ('http_429', _SPEND_LIMIT_429)])
 def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tmp_path, monkeypatch, status, marker):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(cloud_policy, 'selected_key', lambda *args, **kwargs: 'synthetic')
@@ -1101,9 +1083,8 @@ def test_corrupt_anthropic_payment_marker_cannot_prove_retry(tmp_path, monkeypat
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_usage_record.record_result(ledger, reservation, {
-            **_result(reservation, 'http_429', 'payment_required'),
-            'anthropic_error_code': 'enforced_spend_limit_reached'})
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_429', 'payment_required'))
+        _stamp_legacy(ledger, anthropic_error_code='enforced_spend_limit_reached')
         expressions = {'marker_false': "'$.anthropic_error_code',json('false')",
                        'marker_integer': "'$.anthropic_error_code',1",
                        'marker_string': "'$.anthropic_error_code','synthetic_unknown'",
@@ -1134,9 +1115,8 @@ def test_stored_payment_marker_mixed_with_200_evidence_stays_held(tmp_path, monk
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
-        cloud_usage_record.record_result(ledger, reservation, {
-            **_result(reservation, 'http_429', 'payment_required'),
-            'anthropic_error_code': 'enforced_spend_limit_reached'})
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'http_429', 'payment_required'))
+        _stamp_legacy(ledger, anthropic_error_code='enforced_spend_limit_reached')
         field, value = next(iter(evidence.items()))
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,?,?) "
