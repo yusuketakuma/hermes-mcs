@@ -105,14 +105,10 @@ def test_loaded_helper_digest_change_changes_candidate_identity(monkeypatch, key
     assert candidate.candidate_fingerprint(CFG) != before
 
 
-def test_allergy_helper_is_bound_to_the_loaded_and_hold_contract(monkeypatch):
+def test_allergy_helper_is_a_loaded_source_whose_edits_are_classified_for_holds():
     import clinical_allergies
-    import extract_llm_qc as quality_control
+    import extract_llm_source_contract
 
     name = "clinical_allergies"
     assert extract_llm._LOADED_SOURCE_PATHS[name] == clinical_allergies.__file__
-    assert name in quality_control._HOLD_SOURCES
-    before = quality_control._upgrade_contract()
-    replacement = "a" * 64 if extract_llm._LOADED_SOURCE_DIGESTS[name] != "a" * 64 else "b" * 64
-    monkeypatch.setitem(extract_llm._LOADED_SOURCE_DIGESTS, name, replacement)
-    assert quality_control._upgrade_contract() != before
+    assert name in extract_llm_source_contract._HOLD_SOURCES

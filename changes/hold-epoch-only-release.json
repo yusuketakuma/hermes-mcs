@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "更新のたびに保留中の投稿をすべて再抽出していた問題を修正",
+  "summary": "以前の抽出結果を残して保留した投稿（held_prior）が、関係するソースを少しでも変更した更新のたびにすべて再抽出へ戻り、同じ保留で終わる処理を繰り返していました。保留は抽出世代・患者コンテキスト版・推論エンジン版と、手で上げる HOLD_EPOCH が変わったときだけ解除します。再抽出の枠とクラウドの費用が、まだ処理していない投稿に回ります。",
+  "upgrade": "追加操作は不要です。更新後、これまでに保存した保留は有効に戻り、更新で解除されて再抽出待ちになっていた投稿は待ち行列から外れます（以前の抽出結果を表示し続けます）。保留した投稿をまとめて再抽出したいときは、開発者が extract_llm_source_contract.HOLD_EPOCH を上げた版を配備します。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます。",
+  "details": [
+    "保留の有効条件から、ソースファイルの内容の hash を外しました。変更前に保存した保留（更新ごとの hash を持つ）は、現在の版と HOLD_EPOCH の間は有効として扱います。",
+    "抽出結果を決めるソースを変更すると、保留した投稿の結果が変わり得るかどうかの判断を tests/extract/test_attachment_contract_generation.py が求めます。",
+    "scripts/development/inference_freeze.py の B（保留の解除）は、HOLD_EPOCH と3つの版の変化だけを報告します。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_qc.py",
+    "mcs/extract/llm/extract_llm_source_contract.py",
+    "scripts/development/inference_freeze.py"
+  ]
+}

@@ -6,6 +6,7 @@ import extract_llm_qc
 import extract_llm_resident
 import extract_llm_runner
 import extract_llm_selection
+import extract_llm_source_contract
 import extract_llm_store
 import json
 
@@ -413,15 +414,14 @@ def test_prior_is_read_after_the_write_lock_including_a_concurrent_correction(tm
 def _patch_loaded_digests(monkeypatch, changed):
     monkeypatch.setattr(llm, "_LOADED_SOURCE_DIGESTS", {**llm._LOADED_SOURCE_DIGESTS, **changed})
     monkeypatch.setattr(extract_llm_context, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
-    monkeypatch.setattr(extract_llm_qc, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
     monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
 
 
-@pytest.mark.parametrize("source_label", ["mcs_queries", "mcs_util", "semantic_assembly", "llm_availability", "self_identity", "safe_io", "writer_lock", "semantic_store", "semantic_v4", "semantic_v4_cohort", "semantic_audit", "semantic_projection", "semantic_runtime", "semantic_jev", "patient_context_plan", "patient_context_selection", "patient_context_artifacts", "semantic_assessment", "semantic_loops", "semantic_transport", "semantic_notice", "semantic_render", "semantic_send_gate", "patient_context_schedule", "patient_readiness_witness", "cloud_backlog", "cloud_policy", "patient_context_refresh", "local_llm", "extract_llm_runner", "extract_llm_store"])
-def test_an_update_outside_the_hold_sources_keeps_the_hold_and_the_patient_complete(
+@pytest.mark.parametrize("source_label", sorted(llm._LOADED_SOURCE_DIGESTS))
+def test_an_update_of_any_loaded_source_keeps_the_hold_and_the_patient_complete(
         tmp_path, monkeypatch, source_label):
-    # Every production update used to release each hold and send the same
-    # post back through the local model, which un-completed its patient.
+    # Every production update that touched a hashed source used to release each hold and
+    # send the same post back through the model, which un-completed its patient.
     import semantic_candidate
     db, aid, row = seed(tmp_path)
     try:
@@ -441,21 +441,73 @@ def test_an_update_outside_the_hold_sources_keeps_the_hold_and_the_patient_compl
         db.close()
 
 
-def test_the_hold_epoch_releases_every_hold_on_request(tmp_path, monkeypatch):
+def test_the_hold_epoch_releases_every_hold_without_losing_protected_assertions(tmp_path, monkeypatch):
     db, aid, row = seed(tmp_path)
     try:
-        assert not llm._replace_current(db, row, '{"summary":"合成の候補"}')
+        weak = '{"summary":"合成の候補"}'
+        assert not llm._replace_current(db, row, weak)
         contract = llm._upgrade_contract()
         monkeypatch.setattr(extract_llm_qc, "HOLD_EPOCH", extract_llm_qc.HOLD_EPOCH + 1)
         assert llm._upgrade_contract() != contract
         assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
         assert not llm.patient_extraction_complete(db, 1)
+        assert not llm._replace_current(db, row, weak)
+        receipts = [json.loads(r["content"]) for r in db.artifacts(llm.UPGRADE_KIND)]
+        assert [r["contract"] for r in receipts] == [contract, llm._upgrade_contract()]
+        assert all(r["state"] == "held_prior" and r["prior_artifact_id"] == aid for r in receipts)
+        assert db.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()[0] == json.dumps(PRIOR, ensure_ascii=False)
+        assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
+    finally:
+        db.close()
+
+
+def _restamp(db, contract):
+    artifact = db.artifacts(llm.UPGRADE_KIND)[0]
+    with db.db:
+        db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                      (json.dumps({**json.loads(artifact["content"]), "contract": contract}), artifact["artifact_id"]))
+
+
+def test_a_hold_stored_under_a_source_hash_token_stays_valid_until_the_epoch_is_raised(tmp_path, monkeypatch):
+    # The stored holds carry one token per earlier production update.
+    db, _, row = seed(tmp_path)
+    try:
+        assert not llm._replace_current(db, row, '{"summary":"合成の候補"}')
+        _restamp(db, "0123456789abcdef" * 4)
+        assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
+        assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm._rehold_sql()).fetchone()
+        assert llm.patient_extraction_complete(db, 1)
+        monkeypatch.setattr(extract_llm_qc, "HOLD_EPOCH", extract_llm_qc.HOLD_EPOCH + 1)
+        assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
+        assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm._rehold_sql()).fetchone()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("contract", ["older-code", "0123456789ABCDEF" * 4, "0123456789abcdef" * 4 + "0", 7, None])
+def test_only_a_sha256_token_counts_as_a_source_hash_hold(tmp_path, contract):
+    db, _, row = seed(tmp_path)
+    try:
+        assert not llm._replace_current(db, row, '{"summary":"合成の候補"}')
+        _restamp(db, contract)
+        assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
+    finally:
+        db.close()
+
+
+def test_a_version_change_ends_the_source_hash_holds(tmp_path, monkeypatch):
+    db, _, row = seed(tmp_path)
+    try:
+        assert not llm._replace_current(db, row, '{"summary":"合成の候補"}')
+        _restamp(db, "0123456789abcdef" * 4)
+        monkeypatch.setattr(extract_llm_qc, "PATIENT_CONTEXT_VERSION", extract_llm_qc.PATIENT_CONTEXT_VERSION + 1)
+        assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
     finally:
         db.close()
 
 
 def test_every_hold_source_is_a_loaded_source():
-    assert extract_llm_qc._HOLD_SOURCES <= set(llm._LOADED_SOURCE_DIGESTS)
+    assert extract_llm_source_contract._HOLD_SOURCES <= set(llm._LOADED_SOURCE_DIGESTS)
 
 
 # First-party modules the candidate and comparison code import directly but
@@ -477,7 +529,7 @@ def test_a_new_import_in_the_deciding_code_must_be_classified():
     modules = {path.stem: name for name, path in paths.items()}
     first_party = {path.stem for path in Path(llm.__file__).resolve().parents[2].rglob("*.py")}
     unclassified = {}
-    for name in sorted(extract_llm_qc._HOLD_SOURCES):
+    for name in sorted(extract_llm_source_contract._HOLD_SOURCES):
         tree = ast.parse(paths[name].read_text(encoding="utf-8"))
         imported = set()
         for node in ast.walk(tree):
@@ -486,41 +538,11 @@ def test_a_new_import_in_the_deciding_code_must_be_classified():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.add(node.module.split(".")[0])
         missing = {module for module in imported & first_party
-                   if module != paths[name].stem and modules.get(module) not in extract_llm_qc._HOLD_SOURCES
+                   if module != paths[name].stem and modules.get(module) not in extract_llm_source_contract._HOLD_SOURCES
                    and module not in _REVIEWED_NOT_DECIDING}
         if missing:
             unclassified[name] = sorted(missing)
     assert unclassified == {}
-
-
-@pytest.mark.parametrize("source_label", ["clinical_urgency", "extract_schema", "extract_validation", "extract_quality", "clinical_scope", "patient_context", "clinical_values", "clinical_chunking", "clinical_events", "clinical_allergies", "inference_version", "extract", "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions", "patient_state_context", "intervention_schedule", "semantic_quantities", "semantic_facts"])
-def test_moved_source_contract_reopens_hold_without_losing_protected_assertions(tmp_path, monkeypatch, source_label):
-    import semantic_candidate
-    db, aid, row = seed(tmp_path)
-    try:
-        weak = '{"summary":"合成の候補"}'
-        assert not llm._replace_current(db, row, weak)
-        assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
-        contract = llm._upgrade_contract()
-        fingerprint = semantic_candidate.candidate_fingerprint({})
-        assert len(llm._LOADED_SOURCE_DIGESTS[source_label]) == 64
-        monkeypatch.setattr(llm, "_LOADED_SOURCE_DIGESTS", {
-            **llm._LOADED_SOURCE_DIGESTS, source_label: "synthetic-changed-loaded-source"})
-        monkeypatch.setattr(extract_llm_context, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
-        monkeypatch.setattr(extract_llm_qc, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
-        monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
-        assert llm._upgrade_contract() != contract
-        assert semantic_candidate.candidate_fingerprint({}) != fingerprint
-        assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
-        assert not llm._replace_current(db, row, weak)
-        receipts = [json.loads(r["content"]) for r in db.artifacts(llm.UPGRADE_KIND)]
-        assert len(receipts) == 2
-        assert all(r["state"] == "held_prior" and r["prior_artifact_id"] == aid for r in receipts)
-        assert receipts[-1]["contract"] == llm._upgrade_contract()
-        assert db.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()[0] == json.dumps(PRIOR, ensure_ascii=False)
-        assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
-    finally:
-        db.close()
 
 
 @pytest.mark.parametrize("module_name,member", [
