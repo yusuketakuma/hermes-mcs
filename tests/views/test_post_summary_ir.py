@@ -276,7 +276,8 @@ def test_patient_context_rows_use_verified_evidence_details_subject_time_and_neg
     assert by_category['nutrition'].evidence_refs[0].quote == '昼食は半分程度。食形態は刻み食。'
     text = '\n'.join(post_summary.render_post_summary(frame))
     assert 'ペニシリンアレルギーはない。' in text
-    assert '昼食は半分程度。食形態は刻み食。（食形態:刻み食）' in text
+    # food texture is not an owner-approved card detail: the quoted statement carries it
+    assert '昼食は半分程度。食形態は刻み食。' in text and '（食形態:刻み食）' not in text
 
 
 def test_reported_lab_date_without_sampling_date_is_not_measurement_time():
@@ -335,7 +336,7 @@ def test_cancelled_event_followup_and_family_medication_management_are_not_misst
     assert med.state['verification'] == 'confirmed'
     text = '\n'.join(post_summary.render_post_summary(frame))
     assert '入院(取消)' in text
-    assert '残薬は来週看護師が再確認。（確認担当:看護師、確認期限:来週）' in text
+    assert '残薬は来週看護師が再確認。（' not in text
 
 
 def test_event_record_keeps_validated_span_and_media_ref_is_not_dropped():

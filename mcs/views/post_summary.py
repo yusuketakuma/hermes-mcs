@@ -15,7 +15,7 @@ from mcs_util import locate_quote_span
 from structured_view import (
     RX_LABEL as _RX_LABEL, REQ_LABEL as _REQ_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL,
     _ROUTE_JP as _ROUTE_LABEL, _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL,
-    _empty_field, med_in_patient_scope, rx_action_shown)
+    _CARD_DETAIL_LABEL, _empty_field, med_in_patient_scope, rx_action_shown)
 
 
 DISPLAY_GROUPS = (
@@ -384,8 +384,9 @@ def _patient_context_rows(llm, context):
         details = []
         detail_quotes = []
         for detail in item.get('details') if isinstance(item.get('details'), list) else []:
-            # never a past or negated detail (the legacy card's noncurrent check)
-            if not isinstance(detail, dict) or detail.get('key') not in DETAIL_LABELS \
+            # owner 2026-10-14: only the pharmacy details approved for shared cards,
+            # and never a past or negated one (the legacy card's noncurrent check)
+            if not isinstance(detail, dict) or detail.get('key') not in _CARD_DETAIL_LABEL \
                     or not isinstance(detail.get('value'), str) or not detail['value'].strip() \
                     or noncurrent_detail(body, detail.get('evidence'), detail['value'],
                                          key=detail['key'], subject=item.get('subject')):
