@@ -36,14 +36,15 @@ def _db(tmp_path):
     return ledger
 
 
-def _reserve(ledger, prompt, provider='anthropic', *, max_tokens=100, cache_prefix=None, unit='synthetic-unit', owner=None, message_id=1, route='semantic_backlog', selection=None):
+def _reserve(ledger, prompt, provider='anthropic', *, max_tokens=100, cache_prefix=None, unit='synthetic-unit', owner=None, message_id=1, route='semantic_backlog', selection=None, answer_current=None):
     cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': provider}}
     client_type = anthropic_client.AnthropicClient if provider == 'anthropic' else openai_client.OpenAIClient
     client = client_type('synthetic', **({'model': selection['model'], 'effort': selection['effort']}
                                          if selection is not None else {}))
     body = client.body(prompt, max_tokens, cache_prefix)
     return cloud_policy.usage_reserver(ledger, cfg, route=route, project_id=1,
-                                      message_id=message_id, unit_key=unit, owner=owner, selection=selection)(body, 2)
+                                      message_id=message_id, unit_key=unit, owner=owner, selection=selection,
+                                      answer_current=answer_current)(body, 2)
 
 
 def _result(reservation, status, error):
@@ -219,6 +220,53 @@ def test_accounted_success_does_not_resend_an_identical_unit(tmp_path, monkeypat
         # whether a failover or a settings change chose it.
         with pytest.raises(anthropic_client.AnthropicError) as caught:
             _reserve(ledger, 'synthetic prompt', 'openai')
+        assert caught.value.detail == 'cloud_unit_unresolved'
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+
+
+def _success(ledger, reservation):
+    cloud_usage_record.record_result(ledger, reservation, {
+        **_result(reservation, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}})
+
+
+@pytest.mark.parametrize('judged,bought', [(False, True), (True, False), (None, False)])
+def test_another_provider_buys_a_success_again_only_once_its_contract_is_not_current(
+        tmp_path, monkeypatch, judged, bought):
+    """The live judgment (cloud_profile_contract.answer_current) decides: a changed profile of the
+    answering provider permits the purchase, a current or unverified one refuses it."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    medium = _anthropic_selection('semantic_backlog', 'backlog')
+    seen = []
+
+    def judge(contract):
+        seen.append(contract)
+        return judged
+    with closing(_db(tmp_path)) as ledger:
+        _success(ledger, _reserve(ledger, 'synthetic prompt', selection=medium, max_tokens=medium['max_tokens']))
+        if bought:
+            _reserve(ledger, 'synthetic prompt', 'openai', answer_current=judge)
+        else:
+            with pytest.raises(anthropic_client.AnthropicError) as caught:
+                _reserve(ledger, 'synthetic prompt', 'openai', answer_current=judge)
+            assert caught.value.detail == 'cloud_unit_unresolved'
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1 + bought
+    assert seen and set(map(json.dumps, seen)) == {json.dumps(cloud_profile_contract.request_contract(
+        'anthropic', medium['model'], medium['effort']))}
+
+
+@pytest.mark.parametrize('previous', ['identical', 'effort_unproven'])
+def test_an_identical_or_unproven_success_is_never_bought_again_even_when_judged_stale(
+        tmp_path, monkeypatch, previous):
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    medium = _anthropic_selection('semantic_backlog', 'backlog')
+    with closing(_db(tmp_path)) as ledger:
+        first = (_reserve(ledger, 'synthetic prompt', selection=medium, max_tokens=medium['max_tokens'])
+                 if previous == 'identical' else _reserve(ledger, 'synthetic prompt', max_tokens=medium['max_tokens']))
+        assert ('effort' in first) is (previous == 'identical')
+        _success(ledger, first)
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic prompt', selection=medium, max_tokens=medium['max_tokens'],
+                     answer_current=lambda contract: False)
         assert caught.value.detail == 'cloud_unit_unresolved'
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
 

@@ -249,14 +249,16 @@ def _selection_differs(previous, candidate, current_body):
 
 
 def _answer_stale(previous, candidate, current_body, answer_current):
-    """Whether a confirmed success may be bought again: the configuration no longer gives its
-    provider the contract it was bought under (``answer_current`` judges a request contract,
+    """Whether a confirmed success may be bought again: the candidate differs from it (another
+    model or a proven other effort) and the configuration no longer gives the answering provider
+    the contract it was bought under (``answer_current`` judges a request contract,
     cloud_profile_contract.answer_current under the live configuration). Without that judge only
-    the candidate's provider is known, and a different selection of it is the change. An unknown
-    contract or an unverified configuration never buys an answer again."""
+    the candidate's own provider is known. The identical request, one whose effort is unproven,
+    an unknown contract and an unverified configuration never buy an answer again."""
+    if not _selection_differs(previous, candidate, current_body):
+        return False
     if answer_current is None:
-        return (model_provider(previous['model']) == model_provider(candidate['model'])
-                and _selection_differs(previous, candidate, current_body))
+        return model_provider(previous['model']) == model_provider(candidate['model'])
     from cloud_profile_contract import request_contract
     effort = previous['effort'] if 'effort' in previous else _legacy_request_effort(previous, current_body)
     contract = request_contract(model_provider(previous['model']), previous['model'], effort)
