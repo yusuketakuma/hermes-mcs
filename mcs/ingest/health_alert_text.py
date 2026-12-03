@@ -57,6 +57,8 @@ _REASON_JA = {
     "attachment_ocr_processing_deferred": ("添付の文字起こしの保存・公開が保留されています", "次回のOCR実行結果と更新の保留状態を確認してください"),
     "attachment_ocr_original_retained": ("文字起こしの結果が無いまま長く残っている添付の原本があります",
                                          "OCRの設定・実行環境と直近の実行結果を確認してください"),
+    "attachment_ocr_original_refetch_failing": ("文字起こしの前に削除した添付の原本を再取得できない状態が続いています",
+                                                "再取得は打ち切らずに続けます。続く場合はMCSの画面で添付が開けるかと、ネットワークとディスクの状態を確認してください"),
     "attachment_ocr_original_retained_unverified": ("文字起こしの結果が無いまま長く残っている添付の原本を確認できませんでした",
                                                     "次回の確認を待ってください。続く場合は台帳の状態と負荷、添付の件数を確認してください"),
     "worker_start_unverified": ("通知workerの起動を確認できません",
@@ -424,19 +426,26 @@ _CLOUD_REASON_JA = {
 
 
 def _ocr_retained_text(ocr) -> str:
-    """Describe originals kept for OCR past the warning age by count and oldest age only."""
-    retained = ocr.get("retained_originals") if isinstance(ocr, dict) else None
+    """Describe originals kept for OCR past the warning age, and pruned originals whose
+    refetch keeps failing, by count and oldest age only."""
+    if not isinstance(ocr, dict):
+        return ""
+    retained = ocr.get("retained_originals")
+    failing = ocr.get("refetch_failing")
+    failing = (f"文字起こしの前に削除した原本のうち、再取得に失敗している原本が{failing}件あります"
+               "（再取得は打ち切らず、1日1件ずつ続けます）。"
+               if type(failing) is int and failing > 0 else "")
     if (retained == {"unverified": True}
             and ocr.get("reason") != "attachment_ocr_original_retained_unverified"):
         return "文字起こしの結果が無いまま長く残っている原本の件数は、確認できませんでした。"
     if not isinstance(retained, dict) or not all(
             type(retained.get(key)) is int and retained[key] > 0
             for key in ("count", "oldest_days", "warn_days")):
-        return ""
+        return failing
     more = "以上" if retained.get("lower_bound") is True else ""
     return (f"文字起こしの結果が無いまま取得から{retained['warn_days']}日を超えて残っている原本が"
             f"{retained['count']}件{more}あります（最も古いものは取得から{retained['oldest_days']}日）。"
-            "原本は自動では削除しません。")
+            "原本は自動では削除しません。" + failing)
 
 
 def _reason_rows(report: dict, reasons) -> list[str]:

@@ -12,6 +12,7 @@ from health_observation import _observation_failure
 from stats_math import finite_number
 from mcs_util import strict_json, valid_hash
 import safe_io
+import attachment_refetch
 import maintenance
 import sql_deadline
 
@@ -107,8 +108,10 @@ OCR_RETAINED_LIMIT = 256
 OCR_RETAINED_UNVERIFIED = {"unverified": True}
 
 
-def _ocr_retained(data, cfg, now, until=None):
-    """Count originals kept for OCR past the warning age; None when none were observed.
+def _ocr_originals(data, cfg, now, until=None):
+    """Count originals kept for OCR past the warning age (``retained_originals``) and
+    pruned originals whose refetch keeps failing (``refetch_failing``); None when
+    neither was observed.
 
     A budget spent before the read, a walk the deadline cut short, or a read that failed
     once the ledger was open returns OCR_RETAINED_UNVERIFIED, never a count or None."""
@@ -122,6 +125,7 @@ def _ocr_retained(data, cfg, now, until=None):
     try:
         with _ocr_ledger_snapshot(data, until) as db:
             opened = True
+            failing = attachment_refetch.failing_count(db)
             # The rows prune_attachments selects (a stored original only), oldest first.
             cursor = db.execute("SELECT attachment_id, state, downloaded_at FROM attachments "
                                 "WHERE state='downloaded' AND local_path IS NOT NULL AND downloaded_at < ? "
@@ -142,11 +146,13 @@ def _ocr_retained(data, cfg, now, until=None):
         # A ledger that cannot be opened is not observed; a failed read of an open ledger,
         # or a walk the deadline stopped, leaves retention unconfirmed.
         return OCR_RETAINED_UNVERIFIED if opened or time.monotonic() >= until else None
-    if not ages:
-        return None
     # Counts and the oldest age only: never an attachment, message or patient identifier.
-    return {"count": len(ages), "lower_bound": more,
-            "oldest_days": int(max(ages) // 86400), "warn_days": warn_days}
+    observed = {"refetch_failing": failing} if failing else {}
+    if ages:
+        observed["retained_originals"] = {"count": len(ages), "lower_bound": more,
+                                          "oldest_days": int(max(ages) // 86400),
+                                          "warn_days": warn_days}
+    return observed or None
 
 
 def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=None) -> dict:
@@ -159,16 +165,19 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
     if detail["state"] == "disabled" or detail.get("reason") in (
             "attachment_ocr_config_unavailable", "attachment_ocr_config_invalid"):
         return detail
-    retained = _ocr_retained(data, cfg, now, until)
-    if retained is None:
+    observed = _ocr_originals(data, cfg, now, until)
+    if observed is None:
         return detail
-    # One reason per observation: the warning, or an unconfirmed walk, replaces only
+    # One reason per observation: a warning, or an unconfirmed walk, replaces only
     # 'ok'; under any other reason the result rides along in the detail and its text.
-    detail = {**detail, "retained_originals": dict(retained)}
+    if observed == OCR_RETAINED_UNVERIFIED:
+        detail = {**detail, "retained_originals": dict(OCR_RETAINED_UNVERIFIED)}
+        state, reason = "unknown", "attachment_ocr_original_retained_unverified"
+    else:
+        detail = {**detail, **observed}
+        state, reason = "deferred", ("attachment_ocr_original_retained" if "retained_originals" in observed
+                                     else "attachment_ocr_original_refetch_failing")
     if detail["state"] == "ok":
-        state, reason = (("unknown", "attachment_ocr_original_retained_unverified")
-                         if retained == OCR_RETAINED_UNVERIFIED
-                         else ("deferred", "attachment_ocr_original_retained"))
         detail.update(state=state, reason=reason)
     return detail
 

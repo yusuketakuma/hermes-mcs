@@ -8,15 +8,27 @@ from pathlib import Path
 import time
 
 from mcs_contract import MCSError, SessionExpired
-from mcs_util import RETRY_LATER_4XX
 from safe_io import atomic_write, read_json_nofollow
 
 STATE_NAME = "attachment_refetch_state.json"
 TERMINAL_PREFIX = "refetch_terminal:"
 RETRY_PREFIX = "refetch_retry:"
-# Local days a transient failure may take before the original is retired.
-MAX_RETRY_DAYS = 3
-_PERMANENT = frozenset({"download_too_large", "url_not_allowed", "download_empty", "sha256_mismatch"})
+# Only failures that prove the recorded original gone retire it: MCS answers that the
+# file does not exist, or serves content whose hash differs from the recorded one.
+# Every other failure (network, session, permission, local I/O, size or URL limits)
+# keeps the original due, behind the ones never tried.
+_GONE = frozenset({"http_404", "http_410", "sha256_mismatch"})
+# Pruned originals a refetch could still restore: a recorded hash and size, no OCR
+# record and no terminal refetch evidence. Binds _eligible_params().
+_ELIGIBLE = """
+      FROM attachments a JOIN messages m ON m.message_id=a.message_id
+      WHERE a.state='pruned' AND a.local_path IS NULL AND a.url!=''
+        AND length(COALESCE(a.sha256,''))=64 AND COALESCE(a.bytes,0)>0
+        AND (a.error IS NULL OR substr(a.error,1,?) != ?)
+        AND NOT EXISTS(
+          SELECT 1 FROM artifacts x
+          WHERE x.kind=? AND x.project_id=m.project_id AND x.message_id=a.message_id
+            AND json_extract(CASE WHEN json_valid(x.meta) THEN x.meta END,'$.attachment_id')=a.attachment_id)"""
 
 
 def _state_path(attach_dir):
@@ -44,30 +56,25 @@ def _same_local_day(first, second):
     return (a.tm_year, a.tm_yday) == (b.tm_year, b.tm_yday)
 
 
-def due_candidate(db, *, now=None):
-    """The oldest pruned original with no OCR record and no terminal refetch evidence;
-    originals already retried wait behind ones never tried."""
+def _eligible_params():
     import attachment_ocr
-    return db.execute("""
-      SELECT a.attachment_id,a.message_id,a.file_id,a.name,a.url,a.sha256,a.bytes,
-             m.project_id
-      FROM attachments a JOIN messages m ON m.message_id=a.message_id
-      WHERE a.state='pruned' AND a.local_path IS NULL AND a.url!=''
-        AND length(COALESCE(a.sha256,''))=64 AND COALESCE(a.bytes,0)>0
-        AND (a.error IS NULL OR substr(a.error,1,?) != ?)
-        AND NOT EXISTS(
-          SELECT 1 FROM artifacts x
-          WHERE x.kind=? AND x.project_id=m.project_id AND x.message_id=a.message_id
-            AND json_extract(CASE WHEN json_valid(x.meta) THEN x.meta END,'$.attachment_id')=a.attachment_id)
-      ORDER BY a.error IS NOT NULL,a.downloaded_at,a.attachment_id LIMIT 1
-    """, (len(TERMINAL_PREFIX), TERMINAL_PREFIX, attachment_ocr.KIND)).fetchone()
+    return (len(TERMINAL_PREFIX), TERMINAL_PREFIX, attachment_ocr.KIND)
 
 
-def _permanent_kind(kind):
-    if kind in _PERMANENT:
-        return True
-    return (kind.startswith("http_") and kind[5:].isdigit()
-            and 400 <= int(kind[5:]) < 500 and int(kind[5:]) not in RETRY_LATER_4XX)
+def due_candidate(db, *, now=None):
+    """The oldest refetchable pruned original; originals already retried wait behind
+    ones never tried, and take turns by their recorded retry count."""
+    return db.execute(
+        "SELECT a.attachment_id,a.message_id,a.file_id,a.name,a.url,a.sha256,a.bytes,m.project_id"
+        + _ELIGIBLE + " ORDER BY a.error IS NOT NULL,CAST(substr(a.error,?) AS INTEGER),"
+        "a.downloaded_at,a.attachment_id LIMIT 1",
+        (*_eligible_params(), len(RETRY_PREFIX) + 1)).fetchone()
+
+
+def failing_count(db) -> int:
+    """Refetchable pruned originals whose last refetch failed and stays due."""
+    return db.execute("SELECT count(*)" + _ELIGIBLE + " AND substr(a.error,1,?)=?",
+                      (*_eligible_params(), len(RETRY_PREFIX), RETRY_PREFIX)).fetchone()[0]
 
 
 def _retries(error):
@@ -83,7 +90,7 @@ def _record_failure(db, attachment_id, kind):
     with db:
         row = db.execute("SELECT error FROM attachments WHERE attachment_id=?", (attachment_id,)).fetchone()
         retries = _retries(row[0] if row else None) + 1
-        if _permanent_kind(kind) or retries >= MAX_RETRY_DAYS:
+        if kind in _GONE:
             error = TERMINAL_PREFIX + kind
         else:
             error = f"{RETRY_PREFIX}{retries}:{kind}"

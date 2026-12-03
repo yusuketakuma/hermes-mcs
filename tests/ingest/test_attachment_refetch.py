@@ -142,8 +142,9 @@ def _unavailable(url, dest):
     raise mcs_contract.MCSError("http_error", status=503)
 
 
-def test_a_retrying_original_waits_behind_fresh_candidates_and_retires_after_its_last_day(tmp_path):
-    """One original that fails every day must not take every day's single download."""
+def test_a_retrying_original_waits_behind_fresh_candidates_and_is_never_retired(tmp_path):
+    """One original that fails every day must not take every day's single download,
+    and a failure that does not prove the original gone never ends its refetch."""
     led = make_ledger(tmp_path)
     attach = tmp_path / "attachments"
     attach.mkdir()
@@ -157,10 +158,75 @@ def test_a_retrying_original_waits_behind_fresh_candidates_and_retires_after_its
     assert attachment_refetch.due_candidate(led.db)["attachment_id"] == 2
     led.db.execute("DELETE FROM attachments WHERE attachment_id=2")
     led.db.commit()
-    for day in range(1, attachment_refetch.MAX_RETRY_DAYS):
+    for day in range(1, 30):
         assert attachment_refetch.run_one(flaky, led, str(attach), time.monotonic() + 60,
                                           now=day * 86400)["attachment_id"] == 1
     error = led.db.execute("SELECT error FROM attachments WHERE attachment_id=1").fetchone()[0]
-    assert error.startswith(attachment_refetch.TERMINAL_PREFIX) and error.endswith("http_503")
-    assert attachment_refetch.due_candidate(led.db) is None
+    assert error.startswith(attachment_refetch.RETRY_PREFIX) and error.endswith("http_503")
+    assert attachment_refetch.due_candidate(led.db)["attachment_id"] == 1
+    led.close()
+
+
+@pytest.mark.parametrize("failure", [
+    mcs_contract.MCSError("network_error"), mcs_contract.MCSError("http_error", status=401),
+    mcs_contract.MCSError("http_error", status=403), mcs_contract.MCSError("http_error", status=500),
+    mcs_contract.MCSError("download_too_large"), mcs_contract.MCSError("download_empty"),
+    PermissionError("synthetic permission failure"), OSError("synthetic I/O failure")])
+def test_failures_that_do_not_prove_the_original_gone_keep_it_due(tmp_path, failure):
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led)
+
+    def fail(url, dest):
+        raise failure
+    for day in range(10):
+        attachment_refetch.run_one(SimpleNamespace(download=fail), led, str(attach),
+                                   time.monotonic() + 60, now=day * 86400)
+    error = led.db.execute("SELECT error FROM attachments WHERE attachment_id=1").fetchone()[0]
+    assert error.startswith(attachment_refetch.RETRY_PREFIX)
+    assert attachment_refetch.due_candidate(led.db)["attachment_id"] == 1
+    led.close()
+
+
+def test_failing_originals_take_turns_for_the_daily_download(tmp_path):
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led)
+    _row(led, attachment_id=2)
+    led.db.execute("UPDATE attachments SET downloaded_at=downloaded_at+60 WHERE attachment_id=2")
+    led.db.commit()
+    flaky = SimpleNamespace(download=_unavailable)
+    tried = [attachment_refetch.run_one(flaky, led, str(attach), time.monotonic() + 60,
+                                        now=day * 86400)["attachment_id"] for day in range(6)]
+    assert tried == [1, 2, 1, 2, 1, 2]
+    led.close()
+
+
+def test_health_counts_failing_refetches_apart_from_untried_and_gone_originals(tmp_path):
+    import health_alert_text
+    import ocr_health
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    for attachment_id in (1, 2, 3, 4):
+        _row(led, attachment_id=attachment_id)
+    with led.db:
+        led.db.execute("UPDATE attachments SET error=? WHERE attachment_id IN (1,2)",
+                       (attachment_refetch.RETRY_PREFIX + "7:network_error",))
+        led.db.execute("UPDATE attachments SET error=? WHERE attachment_id=3",
+                       (attachment_refetch.TERMINAL_PREFIX + "http_404",))
+    status = tmp_path / "attachment_ocr_status.json"
+    status.write_text(json.dumps({"at": time.time(), "complete": 0, "empty": 0, "failed": 0,
+                                  "unsupported": 0, "deferred": 0, "pending_failed": 0,
+                                  "queue_status": "known"}))
+    status.chmod(0o600)
+    report = ocr_health.attachment_ocr_health(
+        str(tmp_path), {"attachment_ocr": {"enabled": True, "executable": "/synthetic/ocr"}}, time.time())
+    assert report["refetch_failing"] == 2
+    assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_original_refetch_failing")
+    text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+    assert "再取得に失敗している原本が2件" in text
+    assert "合成.pdf" not in text + json.dumps(report)
     led.close()
