@@ -1029,7 +1029,7 @@ def _quality_scope(st):
                         route, cfg=cfg, deadline=deadline)
                 elif isinstance(base_meta, dict) and base_meta.get('provider'):
                     cloud_request_guard.guard_context_origins(ledger, pid,
-                        [(None, 'summary', base_meta['provider']['model'], base_meta)])
+                        [(None, 'summary', base_meta['model'], base_meta)])
                 else:
                     _note("origin_unverified")
                     return "unknown", None

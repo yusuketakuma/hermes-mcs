@@ -414,9 +414,18 @@ class _Unit:
                                                       route_provider=self.snapshot["route"]["provider"])
 
     def cloud_route(self, unit):
-        """Record the unit under the cloud backend that answered it."""
+        """Record the unit under the cloud backend that answered it.
+
+        An answer from another provider standing in for a stopped one is recorded under the
+        route's provider, with the provider that answered beside it, so a switch never makes
+        the patient's context stale."""
+        route_provider = self.snapshot["route"]["provider"]
+        stood_in = (isinstance(route_provider, dict)
+                    and route_provider.get("backend") != unit.contract.get("backend"))
         patient_context_refresh_state._record_backend(self.meta, patient_context_refresh_state._cloud_provenance(
-            unit.contract, unit.model, self.cloud_selection), provider=unit.contract)
+            unit.contract, unit.model, self.cloud_selection),
+            provider=route_provider if stood_in else unit.contract,
+            sent_provider=unit.contract if stood_in else None)
 
     def saved_route(self, saved_meta):
         """Record the unit under the backend of the stored row it reuses."""

@@ -229,7 +229,7 @@ def _current_scans(db, pid, sources, route, *, cfg=None, check_quality=True):
 
 
 def _binding(meta):
-    return {key: meta.get(key) for key in context_artifacts.BINDING_KEYS}
+    return context_artifacts.backend_binding(meta)
 
 
 def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=True):
@@ -547,7 +547,7 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
                 continue
             selected += 1
             unit = 'scan:' + str(key)
-            binding = (source.get('message_id') or None, unit, origin['provider']['model'])
+            binding = (source.get('message_id') or None, unit, origin['model'])
             origins.append((*binding, origin))
         if not selected:
             raise ValueError('patient_context_cloud_source_unverified')

@@ -132,6 +132,18 @@ def test_an_explicit_provider_stays_pinned(world):
     assert selection["provider"] == "anthropic" and errors == ["payment_required"]
 
 
+@pytest.mark.parametrize("purpose", ["patient_context", "quality_repair"])
+def test_patient_context_also_moves_to_the_alternate(world, purpose):
+    root, db = world
+    cfg = _cfg(root)
+    _stop(db, "anthropic")
+    selection, errors = _choose(root, db, cfg, "patient_context", purpose)
+    assert errors == [] and selection["provider"] == "openai"
+    (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    selection, errors = _choose(root, db, cfg, "patient_context", purpose)
+    assert selection["provider"] == "anthropic" and errors == ["payment_required"]
+
+
 def _unit(db, cfg, route="reextract"):
     import cloud_inference
     return cloud_inference.CloudInferenceUnit(db, cfg, route=route, project_id=1, unit_key="synthetic",

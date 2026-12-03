@@ -44,7 +44,6 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
 # Only a provider's own account or key stop moves new work to another provider: caps,
 # cooldowns, prices and the owner's stop switch hold every provider alike.
 FAILOVER_REASONS = frozenset({"auth_error", "payment_required"})
-FAILOVER_ROUTES = frozenset({"reextract", "semantic_backlog"})
 
 
 def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):
@@ -53,7 +52,7 @@ def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):
     Only ``provider: auto`` fails over; an explicitly named provider stays pinned. Key,
     facility review, mode, stops and caps are judged by :func:`resolve_contract` alone."""
     configured = cloud_policy.cloud_config(cfg)[0]
-    if configured["provider"] != "auto" or route not in FAILOVER_ROUTES:
+    if configured["provider"] != "auto":
         return None
     for name in configured["provider_order"]:
         if name == stopped:

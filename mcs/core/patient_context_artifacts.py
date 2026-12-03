@@ -389,7 +389,7 @@ def original_rows(db, pid, source_key, scan_meta, scan_content, *, artifact_ids=
                     continue
                 if (payload_hash(member_occurrence) != payload_hash(occurrence)
                         or meta.get('source_sig') != scan_meta['source_sig']
-                        or any(payload_hash(meta.get(key)) != payload_hash(scan_meta.get(key)) for key in BINDING_KEYS)):
+                        or payload_hash(backend_binding(meta)) != payload_hash(backend_binding(scan_meta))):
                     continue
                 if (project_id != pid or message_id != (source_key if type(source_key) is int else 0)
                         and not (type(source_key) is str and message_id is None)
@@ -496,13 +496,13 @@ def original_quality_rows(db, pid, source_key, scan, source_sig, binding, occurr
     rows = original_rows(db, pid, source_key, meta, content, body_size=body_size,
                          source_occurrence=occurrence, current_only=True)
     proofs, units, selected = [], {}, []
-    header = {key: meta.get(key) for key in BINDING_KEYS}
+    header = backend_binding(meta)
     for row in rows:
         origin, doc = decode_document(row['meta'], metadata=True), decode_document(row['content'])
         if (provenance(origin) is None or quality_binding(origin) != binding
                 or origin.get('invalidated') not in (None,False,0) or origin.get('source_key') != source_key
                 or origin.get('source_sig') != source_sig
-                or {key: origin.get(key) for key in BINDING_KEYS} != header):
+                or backend_binding(origin) != header):
             continue
         marked = 'source_occurrence_version' in content or 'source_occurrence' in content
         candidate = 'source_occurrence_version' in origin or 'source_occurrence' in origin
@@ -545,6 +545,14 @@ def facts_signature(facts):
 BINDING_KEYS = ('contract', 'provider', 'route_provider', 'provenance')
 
 
+def backend_binding(meta):
+    """The backend identity of a row: BINDING_KEYS, plus the stand-in provider when one answered."""
+    binding = {key: meta.get(key) for key in BINDING_KEYS}
+    if meta.get('sent_provider') is not None:
+        binding['sent_provider'] = meta['sent_provider']
+    return binding
+
+
 def provenance(meta):
     """Validate and return the stored {backend, model, profile} of the producing backend."""
     value = meta.get('provenance') if isinstance(meta, dict) else None
@@ -553,12 +561,17 @@ def provenance(meta):
             or not isinstance(value['model'], str) or not value['model'] or meta.get('model') != value['model']):
         return None
     provider, route_provider = meta.get('provider'), meta.get('route_provider')
+    # A stand-in provider answered for the route's stopped one; it is the producing backend.
+    stand_in = meta.get('sent_provider')
+    sent = provider if stand_in is None else stand_in
     if provider is not None:
-        if (not isinstance(provider, dict) or 'route_provider' in meta or meta.get('local_fallback') is True
-                or value['backend'] != provider.get('backend') or value['backend'] == 'local'
+        if (not isinstance(provider, dict) or not isinstance(sent, dict) or 'route_provider' in meta
+                or meta.get('local_fallback') is True
+                or stand_in is not None and sent.get('backend') == provider.get('backend')
+                or value['backend'] != sent.get('backend') or value['backend'] == 'local'
                 or value['profile'] is not None and not isinstance(value['profile'], str)):
             return None
-    elif (value['backend'] != 'local' or value['profile'] is not None
+    elif (value['backend'] != 'local' or value['profile'] is not None or meta.get('sent_provider') is not None
             or 'route_provider' in meta and not isinstance(route_provider, dict)
             or (meta.get('local_fallback') is True) != isinstance(route_provider, dict)):
         return None
@@ -718,7 +731,7 @@ def verify_source_repair_rows(db, pid, source_key, origin, rows):
                     or _digest(meta.get('source_occurrence')) != _digest(occurrence)
                     or provenance(meta) is None or quality_binding(meta) != quality_binding(origin)):
                 continue
-            binding = {key: meta.get(key) for key in BINDING_KEYS}
+            binding = backend_binding(meta)
             bindings[_digest(binding)] = binding
         if len(bindings) != 1:
             raise ValueError('patient_context_source_repair_invalid')

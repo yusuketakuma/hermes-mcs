@@ -495,15 +495,20 @@ def _cloud_provenance(provider_contract, model, selection):
 
 
 # Backend identity of one artifact, copied as a whole whenever a row is reused.
-_BACKEND_KEYS = ("contract", "provider", "route_provider", "local_fallback", "model", "provenance")
+_BACKEND_KEYS = ("contract", "provider", "route_provider", "local_fallback", "model", "provenance", "sent_provider")
 
 
-def _record_backend(meta, provenance, *, provider=None, route_provider=None):
-    """Record which backend produced this artifact; a local result under a cloud route is a fallback."""
-    for key in ("provider", "route_provider", "local_fallback"):
+def _record_backend(meta, provenance, *, provider=None, route_provider=None, sent_provider=None):
+    """Record which backend produced this artifact; a local result under a cloud route is a fallback.
+
+    ``sent_provider`` is the contract that actually answered when another provider stood in
+    for a stopped one; ``provider`` stays the route's, so the artifact remains current."""
+    for key in ("provider", "route_provider", "local_fallback", "sent_provider"):
         meta.pop(key, None)
     if provider is not None:
         meta["provider"] = provider
+        if sent_provider is not None:
+            meta["sent_provider"] = sent_provider
     elif route_provider is not None:
         meta.update(route_provider=route_provider, local_fallback=True)
     meta.update(model=provenance["model"], provenance=provenance)
