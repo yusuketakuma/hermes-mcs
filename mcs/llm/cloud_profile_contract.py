@@ -254,6 +254,18 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     return judged("usable", None, selection)
 
 
+def serving_provider(cfg, ledger, root=None):
+    """The provider new work goes to while the configured one is stopped (:func:`resolve_profile`), or None."""
+    settings, errors = cloud_policy.resolve_settings(cfg, root)
+    if errors:
+        return None
+    selection, errors = resolve_profile(cfg, route="reextract", purpose="backlog", root=root,
+                                        ledger=ledger, ordered=True)
+    if errors or selection is None or selection["provider"] == settings["provider"]:
+        return None
+    return selection["provider"]
+
+
 def configured_models(cfg, settings):
     """Every model this configuration can send to: the default and each route purpose's profile."""
     models = {settings["model"]}

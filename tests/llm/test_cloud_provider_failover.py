@@ -195,3 +195,13 @@ def test_a_paid_attachment_answer_stays_current_across_a_provider_switch(world):
     # Withdrawing the alternate (its key removed) ends the answer bought there.
     (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
     assert attachment_paid_results._origin_withdrawn(cfg, on_alternate)
+
+
+def test_status_names_the_provider_serving_while_the_configured_one_is_stopped(world):
+    root, db = world
+    cfg = _cfg(root)
+    assert cloud_profile_contract.serving_provider(cfg, db, str(root)) is None
+    _stop(db, "anthropic")
+    assert cloud_profile_contract.serving_provider(cfg, db, str(root)) == "openai"
+    _stop(db, "openai")
+    assert cloud_profile_contract.serving_provider(cfg, db, str(root)) is None

@@ -268,6 +268,10 @@ def diagnostics(cfg, *, root=None, probe=False):
                     out[status_key].update(status="local", block_reason=reason)
                 elif reason:
                     out[status_key].update(status="blocked", block_reason=reason)
+                    if reason in cloud_profile_contract.FAILOVER_REASONS:
+                        # The configured provider is stopped; new work may already go to another.
+                        out[status_key]["serving_provider"] = cloud_profile_contract.serving_provider(
+                            cfg, borrowed, root)
         except (OSError, ValueError, sqlite3.Error):
             out[status_key]["status"] = "unknown"
     return out

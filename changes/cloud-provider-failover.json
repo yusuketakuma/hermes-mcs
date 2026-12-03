@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "停止した外部AIの提供元を飛ばして別の提供元で処理",
+  "summary": "cloud_llm.provider が auto のとき、Anthropic と OpenAI のどちらかが認証の失敗や支払いの停止で止まっても、キーがあり施設の確認で許可された別の提供元で抽出・意味解析・患者コンテキストを続けます。止まるのはその提供元だけです。使える提供元がなければ、従来どおり待つかローカルで処理します。提供元が切り替わっても、作成済みの患者コンテキストは作り直さず、成功した回答を別の提供元で買い直すこともありません。",
+  "upgrade": "自動の切替を使うには、所有者が config.json の cloud_llm.provider を \"auto\" にし（provider_order で優先順を指定）、切り替え先の提供元にも provider_budgets の日額・月額上限を設定します。provider を anthropic や openai と明示している間は切り替えません。提供元の停止は、原因を解消してから `mcs_setup.py cloud-llm resume --confirm-human --reason ...` で解除します（全提供元の停止をまとめて解除します）。更新前に記録された支払い・認証の停止は全提供元を止めたままなので、同じ resume で解除します。",
+  "details": [
+    "認証の失敗・支払いの停止は提供元ごとの停止（cloud_provider_stop）として記録し、ほかの提供元は止めません。件数・費用の上限、一時停止、cloud-llm stop、料金を確認できない状態では切り替えません。",
+    "別の提供元へ送る処理は、その提供元自身の設定・キー・契約で送ります。施設の確認と共有の上限は迂回しません。",
+    "別の提供元で答えた患者コンテキストは、設定上の先頭の提供元の記録として保存し、実際に答えた提供元を sent_provider に残します。署名は変わらないため、更新しても患者コンテキストは古くなりません。",
+    "成功した回答は、自動の切替でも設定の変更でも、別の提供元では再取得しません。同じ提供元でモデルや effort を変えた再処理は従来どおりです。",
+    "cloud-llm status は、停止中の提供元の理由（block_reason）と、代わりに処理している提供元（serving_provider）を表示します。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_circuit.py",
+    "mcs/llm/cloud_profile_contract.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/llm/cloud_request_guard.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/core/patient_context_artifacts.py"
+  ]
+}
