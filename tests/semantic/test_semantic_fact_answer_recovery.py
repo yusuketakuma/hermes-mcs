@@ -172,7 +172,7 @@ def test_stored_paid_answer_with_tab_completes_without_new_send(cloud, monkeypat
     ('{"facts": {"statement": "a"}}', "facts_not_list"),
     ('{"facts": [{"statement": ""}]}', "facts_item_dropped"),
 ])
-def test_rejected_paid_answer_is_not_recovered_and_next_attempt_sends_again(cloud, monkeypatch, bad, code):
+def test_rejected_paid_answer_is_not_recovered_nor_sent_again_and_local_answers(cloud, monkeypatch, bad, code):
     led, cfg, job, calls, member = _tab_cloud(cloud, monkeypatch)
     _answering(monkeypatch, led, calls, [bad, _fact_answer()])
     first = _paid_extract(led, cfg, job, member)
@@ -186,28 +186,38 @@ def test_rejected_paid_answer_is_not_recovered_and_next_attempt_sends_again(clou
     result, = rows(led, "cloud_usage_result")
     assert json.loads(result["meta"])["http_class"] == "http_200"
 
-    second = _paid_extract(led, cfg, job, member)
-    assert second["complete"] and len(calls) == 2
-    assert len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 2
+    # Owner decision 2026-12-03: the same request is never sent again for an answer local
+    # validation rejected; the next attempt ends it as replaced and local work answers.
+    local_prompts = []
+    second = _paid_extract(led, cfg, job, member,
+                           local_fallback=lambda prompt, *a, **kw: local_prompts.append(prompt) or _fact_answer())
+    assert second["complete"] and len(local_prompts) == 1 and len(calls) == 1
+    assert len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 1
     assert len(rows(led, "cloud_usage_validation_failure")) == 1
+    assert [json.loads(row["meta"]).get("supersede_reason")
+            for row in rows(led, "cloud_usage_disposition")] == ["resend_refused"]
 
 
-def test_repeatedly_rejected_paid_answer_stays_bounded(cloud, monkeypatch):
-    import cloud_request_guard
+def test_a_rejected_paid_answer_without_a_local_lane_is_handed_on_unsent(cloud, monkeypatch):
+    """The cloud-only lane (no local fallback) never sends the same request again either:
+    the request is recorded as replaced and the member is left to a local lane."""
     led, cfg, job, calls, member = _tab_cloud(cloud, monkeypatch)
     _answering(monkeypatch, led, calls, ["not json"])
-    for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT):
-        assert _paid_extract(led, cfg, job, member)["failure_reason"] == "model"
-    assert len(calls) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
-    # The paid unit that can never be sent again ends here: only the local
-    # lane answers, and nothing more is sent or billed.
+    assert _paid_extract(led, cfg, job, member)["failure_reason"] == "model"
+    assert len(calls) == 1
+    with pytest.raises(runtime.LLMNotSent) as caught:
+        _paid_extract(led, cfg, job, member, local_fallback=None)
+    assert getattr(caught.value, "stage", None) == "cloud_superseded_local"
+    assert len(calls) == 1
+    assert [json.loads(row["meta"]).get("supersede_reason")
+            for row in rows(led, "cloud_usage_disposition")] == ["resend_refused"]
+    # A local lane then answers it, and nothing more is sent or billed.
     local_prompts = []
     local_answer = json.dumps({"facts": [], "category_presence": {}})
     _paid_extract(led, cfg, job, member,
                   local_fallback=lambda prompt, *a, **kw: local_prompts.append(prompt) or local_answer)
-    assert len(local_prompts) == 1
-    assert len(calls) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
-    assert len(rows(led, "cloud_usage_validation_failure")) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+    assert len(local_prompts) == 1 and len(calls) == 1
+    assert len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_validation_failure")) == 1
 
 
 # --- legacy primary assessment rows -------------------------------------------

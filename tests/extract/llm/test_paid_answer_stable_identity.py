@@ -182,6 +182,22 @@ def test_an_answer_bound_before_the_era_is_not_adopted(routed, monkeypatch):
     assert _paid_rows(ledger) == before
 
 
+def test_a_validation_rejected_answer_is_neither_adopted_nor_sent_again(paid, monkeypatch):
+    """Owner decision 2026-12-03: the next local-lane pass meets the guard's refusal of the
+    same request and records it as replaced by local work, without a new paid send."""
+    ledger, _cfg, posts, replay, _prompt, _before = paid
+    reservation, = [json.loads(row['meta']) for row in _rows(ledger, ('cloud_usage_reserve',))]
+    ledger.db.execute('BEGIN IMMEDIATE')
+    cloud_usage_record.record_validation_failure_tx(ledger, reservation, failure_reason='cloud_validation_failed')
+    ledger.db.commit()
+    _next_pass(ledger)
+    assert replay == [False] and len(posts) == 1
+    assert len(_rows(ledger, ('cloud_usage_reserve',))) == len(_rows(ledger, ('cloud_usage_result',))) == 1
+    ended = [json.loads(row['meta']) for row in _rows(ledger, ('cloud_usage_disposition',))]
+    assert [(meta['reservation_id'], meta['disposition'], meta.get('supersede_reason')) for meta in ended] == [
+        (reservation['reservation_id'], 'superseded_local', 'resend_refused')]
+
+
 def test_a_stored_extraction_stays_current_after_the_sources_change(db, monkeypatch):
     """context_binding of a stored extraction follows the versions, not the bytes of the two sources."""
     body = '独居の合成本文です。'
