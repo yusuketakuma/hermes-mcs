@@ -430,8 +430,9 @@ class CloudInferenceUnit:
             if not not_sent:
                 billed = self._billed
                 self.possibly_sent = True
-                if unbilled:
-                    self._billed = billed   # the provider confirmed it billed nothing
+                if (cloud_usage_record._confirmed_anthropic_payment(metadata, self.model)
+                        or cloud_usage_record._confirmed_openai_quota(metadata, self.model)):
+                    self._billed = billed   # the provider's account stop billed nothing
                 # Named before the write: saving a 200 without usage raises.
                 refuse("after_send", _after_send_code(metadata))
             def write():
@@ -535,8 +536,8 @@ class CloudInferenceUnit:
 
     @property
     def possibly_billed(self):
-        """``possibly_sent``, unless every request the unit sent was a rejection the provider
-        confirmed billed nothing (a payment stop, say): such a unit holds no paid work."""
+        """``possibly_sent``, unless every request the unit sent met a payment or quota stop
+        the provider confirmed billed nothing: such a unit holds no paid work."""
         return self._billed or any(child.possibly_billed for child in self._children)
 
     @property

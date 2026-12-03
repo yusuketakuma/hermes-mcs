@@ -439,7 +439,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     if supersede is not None and (type(supersede) is not list or not local_fallback
                                   or candidate.get('route') not in SUPERSEDE_ROUTES):
         raise ValueError('cloud_supersede_scope_invalid')
-    # Semantic and reextract replace only a request that can never be sent again.
+    # Semantic and reextract replace only a request that can never be sent again, and
+    # semantic also one an account stop holds (``account_stopped``).
     strict = supersede is not None and candidate['route'] != 'patient_context'
     if strict and type(supersede_reasons) is not dict or already_ended is not None and (
             not strict or type(already_ended) is not list):
@@ -798,8 +799,8 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
     ``ended`` (a list; semantic and reextract only) receives the reservation ids of every
     same-prompt request of this unit that is now ended by local replacement, including ones an
     earlier call already recorded: empty means nothing proved the request ended. While the
-    provider's account stop holds the circuit (read in this transaction), semantic and
-    reextract also end such a request the send path would send again after a resume."""
+    provider's account stop holds the circuit (read in this transaction), semantic also ends
+    such a request the send path would send again after a resume."""
     if not ledger.db.in_transaction:
         raise RuntimeError('cloud_disposition_transaction_required')
     if route not in SUPERSEDE_ROUTES or route != 'patient_context' and message_id is None:
@@ -815,7 +816,7 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
         targets, reasons, earlier = [], {}, ([] if ended is not None else None)
         _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
                                 supersede=targets, supersede_reasons=reasons, now=now,
-                                account_stopped=route != 'patient_context' and _account_stopped(ledger),
+                                account_stopped=route == 'semantic_backlog' and _account_stopped(ledger),
                                 **({'already_ended': earlier} if earlier is not None else {}))
         written, seen = [], set()
         ledger.db.execute('SAVEPOINT cloud_supersede_local')
