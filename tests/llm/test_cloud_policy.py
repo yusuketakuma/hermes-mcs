@@ -502,7 +502,8 @@ def test_invalid_anthropic_payment_marker_is_held_not_saved(tmp_path, now, monke
                     if json.loads(row["meta"]).get("reservation_id") == reservation["reservation_id"]]
 
 
-def test_anthropic_payment_marker_survives_storage_and_validates_on_read(tmp_path, now, monkeypatch):
+@pytest.mark.parametrize("diagnostic", ["usage_limit", "credit_balance"])
+def test_anthropic_payment_marker_survives_storage_and_validates_on_read(tmp_path, now, monkeypatch, diagnostic):
     for module in (c, cloud_usage_accounting):
         monkeypatch.setattr(module, "pricing_valid", lambda *args, **kwargs: True)
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
@@ -510,9 +511,9 @@ def test_anthropic_payment_marker_survives_storage_and_validates_on_read(tmp_pat
         cloud_usage_record.record_result(ledger, reservation, {
             "model": MODEL, "request_fp": reservation["request_fp"], "usage": None,
             "http_class": "http_400", "error_kind": "payment_required",
-            "anthropic_400_diagnostic": "usage_limit"})
+            "anthropic_400_diagnostic": diagnostic})
         stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
-        assert stored["anthropic_400_diagnostic"] == "usage_limit"
+        assert stored["anthropic_400_diagnostic"] == diagnostic
         assert stored["cost_usd"] == str(reservation["max_cost_usd"]) or stored["cost_usd"] == reservation["max_cost_usd"]
         report = cloud_usage_tally.usage_report(ledger)
         assert report["unresolved_requests"] == 1 and not report["pricing_unverified"]

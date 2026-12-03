@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "Anthropic のクレジット残高不足を支払い停止として扱う",
+  "summary": "Anthropic のプリペイドクレジットが尽きると、すべての要求が HTTP 400（「Your credit balance is too low to access the Anthropic API」）で失敗します。これまでは個々の要求の誤りと扱っていたため、クラウドへの送信が止まらず、失敗が続いていました。今後はこの 400 を、利用上限の 400 と同じく支払い停止として扱います。クラウドの送信は止まり、クレジットを追加して解除するまでは再送しません。",
+  "upgrade": "追加操作は不要です。クレジットを追加したあとの再開は、既存の支払い停止の解除手順に従います。",
+  "details": [
+    "invalid_request_error の 400 のうち、本文が上の文で始まるものだけを支払い停止とし、結果行に anthropic_400_diagnostic=credit_balance を残す。",
+    "ほかの 400 はこれまでどおり個々の要求の誤り（contract_error）として扱う。"
+  ],
+  "refs": ["mcs/llm/providers/anthropic_client.py"]
+}
