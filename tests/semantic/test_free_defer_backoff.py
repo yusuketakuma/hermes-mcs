@@ -142,7 +142,7 @@ def test_multi_target_hold_of_every_target_waits_an_hour(jobs_db, monkeypatch, h
 def test_multi_target_hold_with_a_non_deterministic_target_keeps_minute(jobs_db, monkeypatch):
     held = _job(jobs_db, 100, targets=[100, 101])
     _processor(monkeypatch, code='empty_repair_candidate_binding',
-               held_codes='empty_repair_marker_binding')
+               held_codes='empty_repair_prior_unverified')
     _run(jobs_db)
     row = _row(jobs_db, held)
     assert row['next_try'] == row['updated_at'] + 60
@@ -233,7 +233,7 @@ def test_reseed_after_input_change_returns_hold_to_now(jobs_db, monkeypatch):
 
 
 @pytest.mark.parametrize('second_code', ['empty_repair_candidate_binding', 'empty_repair_marker_binding',
-                                         None])
+                                         'empty_repair_prior_unverified', None])
 def test_real_processor_reports_every_target_hold(tmp_path, monkeypatch, second_code):
     """Through the real summary loop: when both targets of a two-target job
     are held by the empty-repair gate, the hourly wait applies only if each
@@ -275,7 +275,7 @@ def test_real_processor_reports_every_target_hold(tmp_path, monkeypatch, second_
         assert json.loads(row['payload'])['targets'] == [1, 2]
         assert row['state'] == 'pending' and row['attempts'] == 0
         wait = (semantic_drain.NOT_SENT_BACKOFF_S
-                if second_code != 'empty_repair_marker_binding' else 60)
+                if second_code != 'empty_repair_prior_unverified' else 60)
         assert row['next_try'] == row['updated_at'] + wait
     finally:
         db.close()

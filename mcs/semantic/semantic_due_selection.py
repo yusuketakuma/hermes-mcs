@@ -721,6 +721,15 @@ _CLOUD_SELECTION_PAGE = 128
 _CLOUD_SELECTION_TTL_S = 900.0
 
 
+def _push_ranks(heap, rows):
+    """Rank (job_id, project_id, archived, latest activity) rows into the selection heap."""
+    for job_id, project_id, archived, latest in rows:
+        # SQLite orders NULL timestamps last for DESC and NULL
+        # project IDs first for ASC.
+        heapq.heappush(heap, (
+            *patient_priority.priority_key(project_id, latest, archived=bool(archived)), job_id))
+
+
 def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, excluded, deadline, binding):
     import cloud_policy
     global _cloud_selection_progress
@@ -731,8 +740,9 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
 
     check_deadline()
     progress = _cloud_selection_progress if binding is not None else None
-    # Rows below the cursor that return to pending (ON CONFLICT re-queue or
-    # automatic retry of a failed job) are only seen by a rebuild, so a
+    # While ranked rows or accepted candidates remain, rows below the cursor
+    # that return to pending (ON CONFLICT re-queue, automatic retry of a
+    # failed job, a defer that came due) are only seen by a rebuild, so a
     # retained progress expires a TTL after its full scan and eligibility
     # traversal finished; an unfinished one (including a scan of new
     # arrivals) never expires, so it always reaches selection.
@@ -744,6 +754,21 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                     'yield_early': False, 'scanned': None}
         if binding is not None:
             _cloud_selection_progress = progress
+    elif (progress['scanned'] is not None and not progress['collecting']
+          and not progress['rows'] and not progress['pending']):
+        # A finished traversal that left nothing eligible is kept until its
+        # TTL too, instead of walking every job again on each idle pass: one
+        # query on the pending-due index returns the rows below the cursor
+        # that are due now or left for the worker, as a rebuild would.
+        due = db.execute(
+            'SELECT j.job_id,j.project_id,COALESCE(p.is_archived,0), '
+            + patient_priority.latest_activity_sql('j.project_id') + ' '
+            'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
+            f"WHERE j.kind IN ({','.join('?' for _ in kinds)}) AND j.state='pending' "
+            'AND j.job_id<=? AND (j.next_try<=? OR j.reason_code IS ?)',
+            (*kinds, progress['cursor'], time.time(),
+             semantic_transport.WORKER_WAIT_REASON)).fetchall()
+        _push_ranks(progress['rows'], due)
     # Each pass also scans jobs added since the previous upper bound.
     upper = db.execute('SELECT COALESCE(MAX(job_id), 0) FROM fetch_jobs').fetchone()[0]
     if upper > progress['upper']:
@@ -771,11 +796,7 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
             'FROM fetch_jobs j NOT INDEXED LEFT JOIN patients p ON p.project_id=j.project_id '
             f"WHERE j.job_id>? AND j.job_id<=? AND j.state='pending' AND j.kind IN ({marks})",
             (progress['cursor'], bound, *kinds)).fetchall()
-        for job_id, project_id, archived, latest in rows:
-            # SQLite orders NULL timestamps last for DESC and NULL
-            # project IDs first for ASC.
-            heapq.heappush(progress['rows'], (
-                *patient_priority.priority_key(project_id, latest, archived=bool(archived)), job_id))
+        _push_ranks(progress['rows'], rows)
         progress['cursor'] = bound
         if bound >= progress['upper']:
             progress['collecting'] = False
@@ -848,8 +869,6 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
         # the TTL starts once every collected row has been ranked for
         # eligibility, so a long traversal is never discarded half-way
         progress['scanned'] = time.monotonic()
-    if not progress['rows'] and not pending and binding is not None:
-        _cloud_selection_progress = None
     semantic = [r for r in selected if r['kind'] == JOB_KIND]
     arrivals = [r for r in semantic if runtime.parse_payload(r).get('eligible')]
     backfill = [r for r in semantic if not runtime.parse_payload(r).get('eligible')]

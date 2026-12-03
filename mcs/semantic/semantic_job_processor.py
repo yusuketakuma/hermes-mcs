@@ -70,11 +70,12 @@ NOT_SENT_BACKOFF_S = 3600
 # Cloud refusals semantic_transport raises before any reservation or send
 # (CloudNotSent, or a send blocked before reservation). A refused call of
 # these stages is timed like any call but is not evidence that a model ran
-# or a request left; only one the transport marks ``settled_repeat`` is
-# known to wait on an input change, and one it marks ``worker_wait`` on a
-# send this process may not make. A refused local path
-# (semantic_transport.LOCAL_REFUSED_STAGE) counts the same way only when the
-# transport marks that refusal ``unsent``.
+# or a request left; only one the transport marks ``settled_repeat`` or
+# ``parked`` is known to wait on an input change, and one it marks
+# ``worker_wait`` on a send this process may not make. A refused local path
+# (semantic_transport.LOCAL_REFUSED_STAGE) and the cloud-only lane's
+# hand-over of an ended request (``cloud_superseded_local``) count the same
+# way only when the transport marks that refusal ``unsent``.
 UNSENT_HOLD_STAGES = frozenset({"cloud_unit_unresolved"})
 
 
@@ -156,11 +157,14 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                         return False
                     return True
 
+                # The cloud-only lane never runs the local model; it reads the
+                # same local-path check only to tell whether a member it hands
+                # over after an ended request could be taken by a local lane.
                 cloud = stack.enter_context(semantic_transport.backlog_inference(
                     ledger, load_config() if cfg_path is None else load_config(cfg_path),
                     job, runtime.job_deadline(scfg, deadline), current, cloud_transport,
                     local_fallback=local_llm_fn if not cloud_only else None,
-                    fallback_current=fallback_current if not cloud_only else None))
+                    fallback_current=fallback_current))
                 if cloud_only and cloud is None:
                     raise runtime.LLMNotSent("cloud_scope_or_budget")
                 if cloud is not None:
@@ -175,14 +179,19 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                                       or getattr(error, "unsent", False) is True)
                             if unsent:
                                 # The long wait needs every such refusal of
-                                # this pass proven a settled repeat or a send
-                                # only another process may make.
+                                # this pass proven a settled repeat, a parked
+                                # hand-over or a send only another process
+                                # may make.
                                 worker_wait = getattr(error, "worker_wait", False) is True
+                                parked = getattr(error, "parked", False) is True
                                 diagnostics["unsent_settled"] = (
                                     diagnostics.get("unsent_settled", True)
-                                    and (worker_wait or getattr(error, "settled_repeat", False) is True))
+                                    and (worker_wait or parked
+                                         or getattr(error, "settled_repeat", False) is True))
                                 if worker_wait:
                                     diagnostics["unsent_worker_wait"] = True
+                                if parked:
+                                    diagnostics["unsent_parked"] = True
                             raise
                         finally:
                             if llm_timing is not None:
@@ -205,6 +214,9 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
         return status
     except runtime.RuntimeOff as error:
         _why(diagnostics, 'permission_refused' if error.stage.endswith(':permission') else 'off_or_scope')
+        # The row itself is unchanged: the drain holds it like its own
+        # pause, off and scope checks instead of re-selecting it at once.
+        diagnostics["runtime_off"] = True
         return "stale"
     except runtime.RuntimeStale as error:
         _why(diagnostics, 'source_changed' if error.stage.endswith(':source') else 'generation_changed')
