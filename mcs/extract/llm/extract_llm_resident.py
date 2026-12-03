@@ -15,6 +15,8 @@ import semantic_policy
 import writer_lock
 import inference_version as inference
 import cloud_backlog
+import cloud_backlog_codes
+import cloud_backlog_pool
 import cloud_inference
 import cloud_policy
 import extract_validation
@@ -146,7 +148,7 @@ def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S):
 
 def _context_memory_available() -> bool:
     """Admit one more worker under the pool's shared memory reserve; unknown pressure defers."""
-    headroom = cloud_backlog.memory_headroom()
+    headroom = cloud_backlog_pool.memory_headroom()
     return headroom is not None and headroom >= 0
 
 
@@ -309,7 +311,7 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
                 # only a pass that found nothing but such patients waits, as briefly as a pass
                 # that found the selection busy.
                 delay = (_CHILD_WAIT_PAUSE_S if result.get("reason") == patient_context_refresh.CHILD_WAIT_REASON
-                         else cloud_backlog._context_retry_delay(result))
+                         else cloud_backlog_codes._context_retry_delay(result))
                 if delay > _IDLE_FLOOR_S:
                     ledger.__dict__[_CONTEXT_PAUSE] = (time.monotonic() + delay, result.get("reason"))
     except Exception as exc:
@@ -545,7 +547,7 @@ def _main() -> int:
             return legacy_admissions(led, cfg), extract_validation.vital_threshold_policy(cfg)
         except Exception:
             return set(), None
-    cloud_pool = cloud_backlog.CloudBacklogPool(HOME, context_only=True) if args.all and args.lane == 2 else None
+    cloud_pool = cloud_backlog_pool.CloudBacklogPool(HOME, context_only=True) if args.all and args.lane == 2 else None
     # This lane's ROLE_LOCAL hold while it serves patient context; context children read it.
     local_role = [None]
     try:
@@ -698,7 +700,7 @@ def _main() -> int:
                             if pool_error != type(error).__name__:
                                 pool_error = type(error).__name__
                                 print(json.dumps({"event": "cloud_pool_sync_error",
-                                                  **cloud_backlog._exception_observation(error),
+                                                  **cloud_backlog_codes._exception_observation(error),
                                                   "pid": os.getpid(), "ts": time.time()}),
                                       file=sys.stderr, flush=True)
                     if context_lane:
@@ -722,7 +724,7 @@ def _main() -> int:
                         if context_refresh.get("status") != "off":
                             # The same bounded record as a cloud child's pass: fixed codes and
                             # counts only, so no text a result may carry reaches the log.
-                            print(json.dumps({"patient_context": cloud_backlog._context_pass_observation(
+                            print(json.dumps({"patient_context": cloud_backlog_codes._context_pass_observation(
                                 context_refresh), "ts": time.time()}), flush=True)
                         if context_refresh.get("run_lock_lost") == "updated":
                             _settle_carry(led, carry, write=False)
@@ -828,7 +830,7 @@ def _main() -> int:
                     # a transient failure ('database is locked') must not
                     # kill the resident worker — log, back off, retry
                     print(json.dumps({"event": "extract_loop_error",
-                                      **cloud_backlog._exception_observation(e),
+                                      **cloud_backlog_codes._exception_observation(e),
                                       "error": type(e).__name__, "pid": os.getpid(),
                                       "ts": time.time()}),
                           file=sys.stderr, flush=True)

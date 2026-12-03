@@ -11,7 +11,7 @@ import threading
 import time
 import writer_lock
 import cloud_client
-import cloud_backlog
+import cloud_backlog_codes
 import cloud_inference
 import extract_schema
 import extract_validation
@@ -424,7 +424,7 @@ class _ExtractPass:
     def _defer_note(self, reason, settled=None, count=1):
         if count <= 0:
             return
-        if reason not in cloud_backlog._DEFER_REASONS:
+        if reason not in cloud_backlog_codes._DEFER_REASONS:
             reason = "other"
         target = self.defer_reasons if settled is None else settled.setdefault("defer_reasons", {})
         target[reason] = target.get(reason, 0) + count
@@ -478,17 +478,17 @@ class _ExtractPass:
             self.skipped += row_skipped
             self.context_blocked += row_blocked
             for refused_row, reason in refused:
-                if (reason in cloud_backlog._PREPARE_CONTEXT_REJECTION_CODES
-                        or reason in cloud_backlog._HOLD_DEFER_REASONS) \
+                if (reason in cloud_backlog_codes._PREPARE_CONTEXT_REJECTION_CODES
+                        or reason in cloud_backlog_codes._HOLD_DEFER_REASONS) \
                         and time.monotonic() < self.deadline and _writer_current(full=True):
                     # This CAS is a finite preparation wait, not a sent/failed unit.
                     # Never replace another owner's active claim or discard proof.
                     _claim(self.ledger, refused_row, _PREPARE_HOLD_S,
                            lease_for=lambda led, row=refused_row, why=(reason,): _prepare_hold_s(led, row, why),
-                           input_bound=reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS)
-            if self.jobs or not any(reason in cloud_backlog._PREPARE_CONTEXT_REJECTION_CODES
-                                    or reason in cloud_backlog._HOLD_DEFER_REASONS
-                                    or reason in cloud_backlog._SET_ASIDE_DEFER_REASONS
+                           input_bound=reason in cloud_backlog_codes._INPUT_STABLE_DEFER_REASONS)
+            if self.jobs or not any(reason in cloud_backlog_codes._PREPARE_CONTEXT_REJECTION_CODES
+                                    or reason in cloud_backlog_codes._HOLD_DEFER_REASONS
+                                    or reason in cloud_backlog_codes._SET_ASIDE_DEFER_REASONS
                                     for _, reason in refused) or time.monotonic() >= self.deadline:
                 break
             # A rejected head must not spend the healthy-job limit. Seeing a source
@@ -935,7 +935,7 @@ class _ExtractPass:
             elif outcome != "current":
                 self.deferred += 1
                 reason = r.get("_commit_reject_reason")
-                self._defer_note(reason if type(reason) is str and reason in cloud_backlog._COMMIT_REJECTION_CODES
+                self._defer_note(reason if type(reason) is str and reason in cloud_backlog_codes._COMMIT_REJECTION_CODES
                             else "commit_rejected", settled)
                 if settled is not None:
                     settled["deferred"] += 1
@@ -1026,13 +1026,13 @@ class _ExtractPass:
                     # Reuse the exact source/owner/lease CAS wait in _release;
                     # an unverified resident unit must also yield to later rows.
                     r["_commit_hold"] = True
-                elif not self.cloud_only and hold_reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS:
+                elif not self.cloud_only and hold_reason in cloud_backlog_codes._INPUT_STABLE_DEFER_REASONS:
                     # An input-stable rejection cannot produce a different result
                     # while the input stays the same; the bounded commit hold keeps
                     # the row off the head of the queue and, bound to the source
                     # binding, releases at the next selection once the source
                     # changes. No cloud fallback code is input-stable by itself
-                    # (cloud_backlog._FALLBACK_CODES), so a fallback holds long only
+                    # (cloud_backlog_codes._FALLBACK_CODES), so a fallback holds long only
                     # through such a recorded local refusal.
                     r["_commit_hold"] = REVIVE_COOLDOWN_S
                     r["_hold_input_bound"] = True
@@ -1050,7 +1050,7 @@ class _ExtractPass:
                 # bounded claim through _release's commit_hold CAS, so the next pass sees
                 # the tail; a provably changed source or owner still releases immediately.
                 if (self.cloud_only or r.get("_cloud_owned")) and (
-                        hold_reason in cloud_backlog._HOLD_DEFER_REASONS
+                        hold_reason in cloud_backlog_codes._HOLD_DEFER_REASONS
                         or hold_reason == "prepare_context_load_superseded"):
                     if hold_reason in ("cloud_unit_unresolved", "prepare_context_load_superseded"):
                         r["_commit_hold"] = REVIVE_COOLDOWN_S
@@ -1063,7 +1063,7 @@ class _ExtractPass:
                     r["_commit_hold"] = _SETTLED_REPEAT_HOLD_S
                 if r.get("_defer_reason") == "cloud_fallback":
                     code = r.get("_fallback_code")
-                    code = code if code in cloud_backlog._FALLBACK_CODES else "other"
+                    code = code if code in cloud_backlog_codes._FALLBACK_CODES else "other"
                     self.fallback_codes[code] = self.fallback_codes.get(code, 0) + 1
                     if self.cloud_only and self.prioritize_patients:
                         # It keeps no claim and frees no replacement, so the next priority pass
@@ -1279,7 +1279,7 @@ class _ExtractPass:
                     self._defer_note("prepare_blocked", count=row_blocked - sum(row_reasons.values()))
                     if not prepared:
                         for refused_row, reason in row_refused:
-                            if (reason in cloud_backlog._HOLD_DEFER_REASONS
+                            if (reason in cloud_backlog_codes._HOLD_DEFER_REASONS
                                     or reason == "prepare_context_load_superseded") \
                                     and time.monotonic() < self.deadline and _writer_current(full=True):
                                 # A refused head keeps a bounded claim — the next
@@ -1341,7 +1341,7 @@ class _ExtractPass:
                                 self.deferred += 1
                                 r["_commit_hold"] = True
                                 reason = r.get("_commit_reject_reason")
-                                self._defer_note(reason if reason in cloud_backlog._COMMIT_REJECTION_CODES
+                                self._defer_note(reason if reason in cloud_backlog_codes._COMMIT_REJECTION_CODES
                                             else "commit_rejected")
                         finally:
                             _release(self.ledger, r, lease)

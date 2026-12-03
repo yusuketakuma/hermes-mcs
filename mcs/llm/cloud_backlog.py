@@ -17,16 +17,9 @@ if __name__ == "__main__":
 
 import cloud_backlog_pool
 from cloud_backlog_codes import (
-    _FALLBACK_CODES, _PASS_MS_LIMIT, _REFILL_STOP_CODES, _WAIT_CODES, _context_pass_observation,
+    _DEFER_REASONS, _FALLBACK_CODES, _PASS_MS_LIMIT, _REFILL_STOP_CODES, _WAIT_CODES, _context_pass_observation,
     _context_retry_delay, _exception_observation, _pass_timing_observation)
 from cloud_backlog_locks import _lock, _open_lock_file
-# Compatibility for one release: the fixed codes and observations moved to cloud_backlog_codes;
-# long-running processes may still read them here.
-from cloud_backlog_codes import (  # noqa: F401
-    _COMMIT_REJECTION_CODES, _COMMIT_REJECTION_REASONS, _COMPLETENESS_REJECTION_REASONS,
-    _DEFER_REASONS, _HOLD_DEFER_REASONS, _INPUT_STABLE_DEFER_REASONS,
-    _PREPARE_CONTEXT_REJECTION_CODES, _SEMANTIC_STOP_REASONS, _SET_ASIDE_DEFER_REASONS,
-    deferral_delay)
 
 _parent = None
 
@@ -570,20 +563,6 @@ def main():
         return 2
     worker(args.parent, index=args.index, context_only=args.context_only)
     return 0
-
-
-
-# Compatibility for one release: the worker pool moved to cloud_backlog_pool; long-running
-# processes may still read these names here, looked up in that module when read.
-_MOVED_TO_POOL = frozenset({
-    "memory_headroom", "memory_workers", "CONTEXT_WORKERS_MAX", "SPAWN_PER_DECISION",
-    "context_workers", "backlog_admits", "capacity_reduced", "CloudBacklogPool"})
-
-
-def __getattr__(name):
-    if name in _MOVED_TO_POOL:
-        return getattr(cloud_backlog_pool, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

@@ -78,10 +78,10 @@ def _defer_result(counts, code):
 
 
 def _memory_defer_reason():
-    import cloud_backlog
+    import cloud_backlog_pool
     import extract_llm_resident
     if extract_llm._context_memory_available is extract_llm_resident._context_memory_available:
-        return attachment_inference_deferral.memory_reason(cloud_backlog.memory_headroom())
+        return attachment_inference_deferral.memory_reason(cloud_backlog_pool.memory_headroom())
     return None if extract_llm._context_memory_available() else attachment_inference_deferral.UNCLASSIFIED
 
 

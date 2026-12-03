@@ -1119,9 +1119,9 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if status is None:
                 continue
             if status in ("deferred", "deferred_short", "deferred_backoff", "retry", "stale"):
-                import cloud_backlog
+                import cloud_backlog_codes
                 reason = diagnostics.get("not_sent") or diagnostics.get("code")
-                if reason not in cloud_backlog._DEFER_REASONS:
+                if reason not in cloud_backlog_codes._DEFER_REASONS:
                     reason = "unclassified"
                 counts = out.setdefault("defer_reasons", {})
                 counts[reason] = counts.get(reason, 0) + 1

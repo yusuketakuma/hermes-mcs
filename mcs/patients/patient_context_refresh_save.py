@@ -2,7 +2,7 @@
 import copy
 import os
 import semantic_policy
-import cloud_backlog
+import cloud_backlog_codes
 import inference_dependency_loss as dependency_loss
 from inference_version import VERSION_KEY
 import patient_context_plan as context_plan
@@ -390,7 +390,7 @@ def _save_records(u):
                              **({"source_sig": snapshot["source_sig"], "source_scope": u.source_keys} if lane == "A" else {}),
                              **(retry if lane == "A" and deferred_reason is None else {})}
     if lane == "A" and deferred_reason is not None:
-        wait = cloud_backlog.deferral_delay(deferred_reason)
+        wait = cloud_backlog_codes.deferral_delay(deferred_reason)
         quality = patient_context_refresh_state.quality_state(
             deferred_reason, patient_context_refresh_state.SUMMARY_QUALITY)
         progress["next_try"] = ((u.generation_wait.get('next_at') or now + wait) if u.generation_wait is not None
