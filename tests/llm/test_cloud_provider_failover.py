@@ -151,3 +151,35 @@ def test_a_unit_on_the_alternate_sends_under_that_providers_own_contract_and_key
     assert unit.pin == cloud_profile_contract.route_contract(cfg, {"provider": "openai"}, route="reextract",
                                                              purpose="backlog", root=str(root))
     assert isinstance(unit.client, openai_client.OpenAIClient)
+
+
+def test_backlog_workers_take_new_work_on_the_alternate_while_the_primary_is_stopped(world):
+    import cloud_backlog_pool
+    root, db = world
+    cfg = _cfg(root)
+    settings = cloud_policy.resolve_settings(cfg, str(root))[0]
+    _stop(db, "anthropic")
+    assert cloud_backlog_pool._backlog_admission(str(root), cfg, settings, db, "reextract") == (None, None)
+    _stop(db, "openai")
+    assert cloud_backlog_pool._backlog_admission(str(root), cfg, settings, db, "reextract")[1] == "payment_required"
+
+
+def _origin(cfg, root, provider):
+    pin = cloud_profile_contract.route_contract(cfg, {"provider": provider}, route="reextract",
+                                                purpose="backlog", root=str(root))
+    state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog", root=str(root))
+    primary = cloud_policy.resolve_settings(cfg, str(root))[0]["provider"] == provider
+    scope = cloud_policy.scope_generation({"cloud_llm": state.settings}, None if primary else pin)
+    return {"selection": dict(state.selection), "purpose": "backlog", "scope": scope}
+
+
+def test_a_paid_attachment_answer_stays_current_across_a_provider_switch(world):
+    import attachment_paid_results
+    root, db = world
+    cfg = _cfg(root)
+    on_primary, on_alternate = _origin(cfg, root, "anthropic"), _origin(cfg, root, "openai")
+    assert not attachment_paid_results._origin_withdrawn(cfg, on_primary)
+    assert not attachment_paid_results._origin_withdrawn(cfg, on_alternate)
+    # Withdrawing the alternate (its key removed) ends the answer bought there.
+    (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    assert attachment_paid_results._origin_withdrawn(cfg, on_alternate)

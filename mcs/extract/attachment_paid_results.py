@@ -120,6 +120,24 @@ def pending(root):
     return result
 
 
+def _origin_withdrawn(cfg, origin):
+    """Whether the answer's own contract is no longer offered under its scope.
+
+    Another provider taking new work (a failover, or a changed preference) does not end
+    an answer whose provider, contract and scope still hold."""
+    pin = cloud_profile_contract.route_contract(cfg, origin['selection'], route='reextract',
+                                                purpose=origin['purpose'])
+    if pin is None:
+        return True
+    state = cloud_profile_contract.resolve_contract(cfg, pin, route='reextract',
+                                                    purpose=origin['purpose'], wait=False)
+    if state.state == 'gone' or state.settings is None:
+        return True
+    scope = {'cloud_llm': state.settings}
+    return origin['scope'] not in (cloud_policy.scope_generation(scope),
+                                   cloud_policy.scope_generation(scope, pin))
+
+
 def replay(ledger, paths, cfg):
     """Settle receipts under the caller's writer fence without adopting clinical results."""
     for path in paths:
@@ -165,8 +183,9 @@ def replay(ledger, paths, cfg):
             chosen, profile_errors = cloud_profile_contract.resolve_profile(
                 cfg, route='reextract', purpose=origin['purpose'], ledger=ledger, ordered=True)
             if not errors and not profile_errors and chosen is not None:
-                obsolete = (obsolete or cloud_policy.scope_generation({'cloud_llm': settings}) != origin['scope']
-                            or dict(chosen) != origin['selection'])
+                moved = (cloud_policy.scope_generation({'cloud_llm': settings}) != origin['scope']
+                         or dict(chosen) != origin['selection'])
+                obsolete = obsolete or moved and _origin_withdrawn(cfg, origin)
         if obsolete:
             with ledger.db:
                 ledger.db.execute('BEGIN IMMEDIATE')
