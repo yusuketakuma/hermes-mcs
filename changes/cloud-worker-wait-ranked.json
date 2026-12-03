@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "クラウド担当へ回した意味解析ジョブが長く待たされる問題を修正",
+  "summary": "送信できない処理がクラウド担当へ回した意味解析ジョブは、クラウド担当の選択が未処理の候補を多く抱えている間も、次の選択ですぐ選ばれます。これまでは、選択がそのジョブを一度通り過ぎていると、候補をすべて見終えてから15分後の作り直しまで選ばれず、待ちが数時間に及ぶことがありました。",
+  "upgrade": "意味解析の常駐処理（Hermes gateway または standalone）を更新後のコードで再起動すると反映されます。設定の変更は不要です。",
+  "details": [
+    "選択の保持中に更新された行のうち、すでに走査済みで reason_code が cloud_worker_wait の pending ジョブだけを順位付けし直す。",
+    "done・failed から pending に戻った行など、その他の走査済みの行は、これまでどおり TTL 後の作り直しで拾う。",
+    "コードの変更で意味解析の candidate fingerprint が変わる。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_due_selection.py"
+  ]
+}
