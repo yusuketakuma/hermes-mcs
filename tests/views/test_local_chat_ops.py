@@ -13,6 +13,7 @@ import pytest
 import ledger
 import local_chat_homecare as hc
 import mcs_local_chat as chat
+import stamp_contract
 import mcs_util
 import request_build
 
@@ -333,3 +334,11 @@ def test_an_id_beyond_the_integer_range_is_a_bad_request(env):
     for path in (f"/api/messages?project={huge}", f"/api/hc/patient?patient_id={huge}"):
         status, raw = call(env.server, "GET", path, cookie=env.cookie)
         assert (status, json.loads(raw)) == (400, {"error": "bad_request"}), path
+
+
+def test_stamp_kinds_match_the_stamp_contract():
+    """ops.js matches one's own stamp by its emoji, so its copy of STAMP_TYPES must stay identical."""
+    ops = (chat.ASSETS / "ops.js").read_text()
+    expected = "{" + ", ".join(f'{kind}: ["{label}", "{emoji}"]' for kind, (label, emoji) in
+                              stamp_contract.STAMP_TYPES.items()) + "}"
+    assert f"const stampKinds = {expected};" in ops
