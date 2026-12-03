@@ -50,7 +50,8 @@ def _state_path(attach_dir):
 
 def _read_state(path):
     """When the last refetch started and how many refetches in a row failed leaving
-    their original due (``failed_in_row``, 0 when an older state file lacks it)."""
+    their original due while some original stayed due (``failed_in_row``, 0 when an
+    older state file lacks it)."""
     try:
         value = read_json_nofollow(path, 1024)
     except FileNotFoundError:
@@ -128,7 +129,8 @@ def _record_failure(db, state_path, row, kind, started, in_row):
     """Retire the original when retrying its url can never fix the failure: the content
     differs from the recorded hash, or the normal attachment download gives up on the
     same url (attachment_failure_permanent). Any other failure keeps it due and extends
-    the run of failed refetches; a retirement leaves that run as it was."""
+    the run of failed refetches; a retirement leaves that run as it was, and run_one
+    starts a new run once no failing original stays due."""
     retire = kind == "sha256_mismatch" or attachment_failure_permanent(kind)
     attachment_id = row["attachment_id"]
     with db:
@@ -177,6 +179,10 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
     row = due_candidate(ledger.db, now=now)
     if row is None:
         return {"refetched": 0, "reason": "none"}
+    if not failing_counts(ledger.db)[0]:
+        # No original is left due by a failure (each was restored or retired), so the
+        # run of failed refetches has ended: the next failure starts a new one.
+        in_row = 0
     try:
         _write_state(state_path, now, in_row)
     except OSError:

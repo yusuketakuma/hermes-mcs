@@ -426,3 +426,26 @@ def test_a_retired_original_keeps_the_run_and_a_restore_ends_it(tmp_path):
     report = _ocr_report(tmp_path)
     assert report["state"] == "ok" and report.get("refetch_failing", {}).get("failed_in_row", 0) == 0
     led.close()
+
+
+def test_a_run_ends_once_no_original_stays_due(tmp_path):
+    """Retiring the last failing original ends the run of failed refetches: one later
+    transient failure on another original stays a count, not a warning."""
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led, attachment_id=1)
+    gone = SimpleNamespace(download=lambda url, dest: (_ for _ in ()).throw(
+        mcs_contract.MCSError("http_error", status=404)), _probe_session_ok=lambda: True)
+    flaky = SimpleNamespace(download=_unavailable)
+    days = [flaky] * attachment_refetch.WARN_RETRIES + [gone]
+    for day, adapter in enumerate(days):
+        attachment_refetch.run_one(adapter, led, str(attach), time.monotonic() + 60, now=day * 86400 + 1)
+    assert attachment_refetch.failing_counts(led.db) == (0, 0)
+    _row(led, attachment_id=2)
+    attachment_refetch.run_one(flaky, led, str(attach), time.monotonic() + 60, now=len(days) * 86400 + 1)
+    report = _ocr_report(tmp_path)
+    assert report["refetch_failing"]["count"] == 1
+    assert report["refetch_failing"]["failed_in_row"] == 1
+    assert report["state"] == "ok"
+    led.close()

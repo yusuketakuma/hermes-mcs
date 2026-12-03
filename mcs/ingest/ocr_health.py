@@ -185,8 +185,9 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
               >= attachment_refetch.WARN_RETRIES):
             state, reason = "deferred", "attachment_ocr_original_refetch_failing"
         else:
-            # Fewer than WARN_RETRIES failures, on one original or in a row, ride
-            # along as a count only: one transient failure must not alert for days.
+            # Fewer than WARN_RETRIES failures, on one original or in a row since no
+            # failing original stayed due, ride along as a count only: one transient
+            # failure must not alert for days.
             return detail
     if detail["state"] == "ok":
         detail.update(state=state, reason=reason)
