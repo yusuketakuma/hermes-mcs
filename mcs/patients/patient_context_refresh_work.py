@@ -125,6 +125,11 @@ def _work_overview(u):
             raise patient_context_refresh_state.Deferred(
                 "summary_quality_unavailable:" + (_quality_unavailable_detail(exc) or type(exc).__name__)) from None
         if quality_status not in ("passed", "skipped"):
+            if patient_context_refresh_state.quality_unsettled(quality_status):
+                # Read outside the run lock from the rows this unit read; the save's input recheck
+                # proves the scan rows, the overview row and the source signature unchanged.
+                u.summary_quality_key = patient_context_refresh_sources._summary_quality_state_key(
+                    cfg, snapshot, summary_scans, (old, old_meta), quality_status, u.workday_id)
             raise patient_context_refresh_state.Deferred("summary_quality_" + quality_status)
         u.quality_keys = quality_result.pop("_keys")
         u.quality_skipped = quality_status == "skipped"
