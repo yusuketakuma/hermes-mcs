@@ -170,7 +170,7 @@ def test_a_retrying_original_waits_behind_fresh_candidates_and_is_never_retired(
 
 
 @pytest.mark.parametrize("failure", [
-    mcs_contract.MCSError("network_error"), mcs_contract.MCSError("http_error", status=401),
+    mcs_contract.MCSError("network_error"), mcs_contract.MCSError("http_error", status=429),
     mcs_contract.MCSError("http_error", status=500),
     PermissionError("synthetic permission failure"), OSError("synthetic I/O failure")])
 def test_failures_that_do_not_prove_the_original_gone_keep_it_due(tmp_path, failure):
@@ -227,7 +227,7 @@ def test_health_counts_failing_refetches_apart_from_untried_and_gone_originals(t
     status.chmod(0o600)
     report = ocr_health.attachment_ocr_health(
         str(tmp_path), {"attachment_ocr": {"enabled": True, "executable": "/synthetic/ocr"}}, time.time())
-    assert report["refetch_failing"] == {"count": 3, "persistent": 2,
+    assert report["refetch_failing"] == {"count": 3, "persistent": 2, "failed_in_row": 0,
                                          "warn_retries": attachment_refetch.WARN_RETRIES}
     assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_original_refetch_failing")
     text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
@@ -256,7 +256,7 @@ def test_failures_below_the_warning_count_stay_ok_and_only_show_the_count(tmp_pa
     report = ocr_health.attachment_ocr_health(
         str(tmp_path), {"attachment_ocr": {"enabled": True, "executable": "/synthetic/ocr"}}, time.time())
     assert report["state"] == "ok" and "reason" not in report
-    assert report["refetch_failing"] == {"count": 3, "persistent": 0,
+    assert report["refetch_failing"] == {"count": 3, "persistent": 0, "failed_in_row": 0,
                                          "warn_retries": attachment_refetch.WARN_RETRIES}
     led.close()
 
@@ -330,14 +330,99 @@ def test_forbidden_with_a_live_session_retires_the_original(tmp_path):
     led.close()
 
 
-def test_forbidden_with_an_expired_session_is_a_session_expiry_and_keeps_the_original(tmp_path):
+@pytest.mark.parametrize("status", [401, 403])
+def test_refused_with_an_expired_session_is_a_session_expiry_and_keeps_the_original(tmp_path, status):
     led = make_ledger(tmp_path)
     attach = tmp_path / "attachments"
     attach.mkdir()
     _row(led)
-    adapter = SimpleNamespace(download=_forbidden, _probe_session_ok=lambda: False)
+
+    def refuse(url, dest):
+        raise mcs_contract.MCSError("http_error", status=status)
+    adapter = SimpleNamespace(download=refuse, _probe_session_ok=lambda: False)
     with pytest.raises(mcs_contract.SessionExpired):
         attachment_refetch.run_one(adapter, led, str(attach), time.monotonic() + 60, now=0)
     assert led.db.execute("SELECT error FROM attachments WHERE attachment_id=1").fetchone()[0] is None
     assert attachment_refetch.due_candidate(led.db, now=0)["attachment_id"] == 1
+    led.close()
+
+
+@pytest.mark.parametrize("failure", [
+    *(mcs_contract.MCSError("http_error", status=status)
+      for status in (400, 401, 403, 404, 405, 408, 410, 413, 425, 429, 500, 503)),
+    mcs_contract.MCSError("network_error"), mcs_contract.MCSError("download_too_large"),
+    mcs_contract.MCSError("download_empty"), mcs_contract.MCSError("url_not_allowed"),
+    OSError("synthetic I/O failure")])
+def test_refetch_retires_exactly_what_the_normal_download_gives_up_on(tmp_path, failure):
+    """With a live session, a failure the normal attachment download marks failed for
+    the same url at once retires the refetch, and any other failure keeps it due."""
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    _row(led, attachment_id=1)
+    _row(led, attachment_id=2, state="pending")
+
+    def fail(url, dest):
+        raise failure
+    adapter = SimpleNamespace(download=fail, _probe_session_ok=lambda: True)
+    outcome = attachment_refetch.run_one(adapter, led, str(attach), time.monotonic() + 60, now=0)
+    led.attachment_failed(2, outcome["reason"])
+    given_up = led.db.execute("SELECT state FROM attachments WHERE attachment_id=2").fetchone()[0] == "failed"
+    error = led.db.execute("SELECT error FROM attachments WHERE attachment_id=1").fetchone()[0]
+    assert error.startswith(attachment_refetch.TERMINAL_PREFIX) is given_up
+    assert (attachment_refetch.due_candidate(led.db, now=0) is None) is given_up
+    led.close()
+
+
+def _ocr_report(tmp_path):
+    import ocr_health
+    _ocr_status_file(tmp_path)
+    return ocr_health.attachment_ocr_health(
+        str(tmp_path), {"attachment_ocr": {"enabled": True, "executable": "/synthetic/ocr"}}, time.time())
+
+
+def test_daily_refetches_failing_in_a_row_warn_while_no_original_reaches_the_count(tmp_path):
+    """A long untried backlog spreads every failure over fresh originals, so no single
+    original reaches WARN_RETRIES; refetches that keep failing in a row still warn."""
+    import health_alert_text
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    for attachment_id in range(1, 21):
+        _row(led, attachment_id=attachment_id)
+    flaky = SimpleNamespace(download=_unavailable)
+    for day in range(attachment_refetch.WARN_RETRIES - 1):
+        attachment_refetch.run_one(flaky, led, str(attach), time.monotonic() + 60, now=day * 86400 + 1)
+    report = _ocr_report(tmp_path)
+    assert report["state"] == "ok"
+    assert report["refetch_failing"]["failed_in_row"] == attachment_refetch.WARN_RETRIES - 1
+
+    attachment_refetch.run_one(flaky, led, str(attach), time.monotonic() + 60,
+                               now=attachment_refetch.WARN_RETRIES * 86400 + 1)
+    report = _ocr_report(tmp_path)
+    assert report["refetch_failing"]["persistent"] == 0
+    assert report["refetch_failing"]["failed_in_row"] == attachment_refetch.WARN_RETRIES
+    assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_original_refetch_failing")
+    text = "\n".join(health_alert_text._reason_rows({"attachment_ocr": report}, [report["reason"]]))
+    assert f"{attachment_refetch.WARN_RETRIES}回続けて失敗" in text
+    led.close()
+
+
+def test_a_retired_original_keeps_the_run_and_a_restore_ends_it(tmp_path):
+    led = make_ledger(tmp_path)
+    attach = tmp_path / "attachments"
+    attach.mkdir()
+    blob = b"synthetic original"
+    sha = hashlib.sha256(blob).hexdigest()
+    for attachment_id in range(1, 6):
+        _row(led, attachment_id=attachment_id, sha256=sha)
+    gone = SimpleNamespace(download=lambda url, dest: (_ for _ in ()).throw(
+        mcs_contract.MCSError("http_error", status=404)), _probe_session_ok=lambda: True)
+    flaky = SimpleNamespace(download=_unavailable)
+    for day, adapter in enumerate((flaky, flaky, gone, flaky)):
+        attachment_refetch.run_one(adapter, led, str(attach), time.monotonic() + 60, now=day * 86400 + 1)
+    assert _ocr_report(tmp_path)["refetch_failing"]["failed_in_row"] == 3
+    attachment_refetch.run_one(_adapter(blob), led, str(attach), time.monotonic() + 60, now=4 * 86400 + 1)
+    report = _ocr_report(tmp_path)
+    assert report["state"] == "ok" and report.get("refetch_failing", {}).get("failed_in_row", 0) == 0
     led.close()

@@ -56,6 +56,17 @@ _ATTACH_PERMANENT = frozenset({
     "download_too_large", "url_not_allowed", "download_empty"})
 
 
+def attachment_failure_permanent(kind: str) -> bool:
+    """Whether a recorded download failure kind can never succeed on the same url:
+    _ATTACH_PERMANENT, or a 4xx other than RETRY_LATER_4XX."""
+    return (
+        kind in _ATTACH_PERMANENT
+        or (kind.startswith("http_")
+            and kind[5:].isdigit()
+            and 400 <= int(kind[5:]) < 500
+            and int(kind[5:]) not in RETRY_LATER_4XX))
+
+
 def message_write_failure_diagnostic(value):
     """Allow only fixed SQLite writer-reservation diagnostics, never exception text."""
     if type(value) is not dict or value.get("phase") != "message_write_reserve":
@@ -885,12 +896,7 @@ class LedgerCaptureMixin:
         same url -> 'failed' now; a fresh signed url on re-save revives
         the row (see _save_attachments). Transient kinds back off to the
         attempt cap as before."""
-        permanent = (
-            kind in _ATTACH_PERMANENT
-            or (kind.startswith("http_")
-                and kind[5:].isdigit()
-                and 400 <= int(kind[5:]) < 500
-                and int(kind[5:]) not in RETRY_LATER_4XX))
+        permanent = attachment_failure_permanent(kind)
         with self.db:
             import attachment_ocr
             self.db.execute("UPDATE attachments SET attachment_id=attachment_id WHERE 0")

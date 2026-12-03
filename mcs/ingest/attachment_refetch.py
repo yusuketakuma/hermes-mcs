@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import time
 
-from ledger_capture import _ATTACH_PERMANENT
+from ledger_capture import attachment_failure_permanent
 from mcs_contract import MCSError, SessionExpired
 import mcs_download
 from safe_io import atomic_write, read_json_nofollow
@@ -16,15 +16,11 @@ from safe_io import atomic_write, read_json_nofollow
 STATE_NAME = "attachment_refetch_state.json"
 TERMINAL_PREFIX = "refetch_terminal:"
 RETRY_PREFIX = "refetch_retry:"
-# Failures that retrying the stored url can never fix retire the original: MCS answers
-# that the file does not exist, or refuses it while the session probe succeeds (the
-# project was taken away), the content differs from the recorded hash, or one of the
-# kinds the normal download path already treats as permanent for the same url.
-# Every other failure (network, session, 5xx, local I/O) keeps the original due.
-_RETIRE = frozenset({"http_403", "http_404", "http_410", "sha256_mismatch"}) | _ATTACH_PERMANENT
-# Failures one original may take before health warns. One refetch runs per local day,
-# so this is also the least number of days the failure has lasted; it is the point
-# where the refetch used to give up before failures stopped retiring originals.
+# Failures one original may take before health warns, and daily refetches failing in
+# a row before health warns: a long untried backlog spreads failures over fresh
+# originals so that none reaches the count. One refetch runs per local day, so either
+# way the failure has lasted at least this many days; it is the point where the
+# refetch used to give up before failures stopped retiring originals.
 WARN_RETRIES = 3
 # Every this many local days, the daily refetch goes to the failing original with the
 # fewest failures before the ones never tried, so a single transient failure clears
@@ -52,20 +48,37 @@ def _state_path(attach_dir):
     return Path(attach_dir).parent / STATE_NAME
 
 
-def _last_started(attach_dir):
-    path = _state_path(attach_dir)
+def _read_state(path):
+    """When the last refetch started and how many refetches in a row failed leaving
+    their original due (``failed_in_row``, 0 when an older state file lacks it)."""
     try:
         value = read_json_nofollow(path, 1024)
     except FileNotFoundError:
-        return None
+        return None, 0
     except (OSError, ValueError):
         raise ValueError("refetch_state_invalid") from None
     if value is None:
-        return None
+        return None, 0
     started = value.get("last_started") if isinstance(value, dict) else None
-    if (type(started) not in (int, float) or not math.isfinite(started) or started < 0):
+    in_row = value.get("failed_in_row", 0) if isinstance(value, dict) else None
+    if (type(started) not in (int, float) or not math.isfinite(started) or started < 0
+            or type(in_row) is not int or in_row < 0):
         raise ValueError("refetch_state_invalid")
-    return float(started)
+    return float(started), in_row
+
+
+def _write_state(path, started, in_row):
+    atomic_write(str(path), lambda stream: json.dump(
+        {"version": 1, "last_started": started, "failed_in_row": in_row}, stream), mode=0o600)
+
+
+def failed_in_row(data) -> int:
+    """Daily refetches in a row whose failure left the original due; 0 when unrecorded
+    or unreadable (the refetch itself then stops with refetch_state_invalid)."""
+    try:
+        return _read_state(Path(data) / STATE_NAME)[1]
+    except ValueError:
+        return 0
 
 
 def _same_local_day(first, second):
@@ -102,16 +115,34 @@ def failing_counts(db) -> tuple[int, int]:
         (WARN_RETRIES, *_eligible_params())).fetchone())
 
 
-def _record_failure(db, attachment_id, kind):
+def _note_run(state_path, started, in_row):
+    """Record the run's outcome; the day was claimed before the download, so a failed
+    write costs only the count."""
+    try:
+        _write_state(state_path, started, in_row)
+    except OSError:
+        pass
+
+
+def _record_failure(db, state_path, row, kind, started, in_row):
+    """Retire the original when retrying its url can never fix the failure: the content
+    differs from the recorded hash, or the normal attachment download gives up on the
+    same url (attachment_failure_permanent). Any other failure keeps it due and extends
+    the run of failed refetches; a retirement leaves that run as it was."""
+    retire = kind == "sha256_mismatch" or attachment_failure_permanent(kind)
+    attachment_id = row["attachment_id"]
     with db:
-        row = db.execute(f"SELECT {_RETRIES} FROM attachments a WHERE attachment_id=?",
-                         (attachment_id,)).fetchone()
-        if kind in _RETIRE:
+        retries = db.execute(f"SELECT {_RETRIES} FROM attachments a WHERE attachment_id=?",
+                             (attachment_id,)).fetchone()
+        if retire:
             error = TERMINAL_PREFIX + kind
         else:
-            error = f"{RETRY_PREFIX}{(row[0] if row else 0) + 1}:{kind}"
+            error = f"{RETRY_PREFIX}{(retries[0] if retries else 0) + 1}:{kind}"
         db.execute("UPDATE attachments SET error=? WHERE attachment_id=? AND state='pruned'",
                    (error[:80], attachment_id))
+    if not retire:
+        _note_run(state_path, started, in_row + 1)
+    return {"refetched": 0, "reason": kind, "attachment_id": attachment_id}
 
 
 def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
@@ -136,8 +167,9 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
     ocr = cfg.get("attachment_ocr") if isinstance(cfg, dict) else None
     if not isinstance(ocr, dict) or ocr.get("enabled") is not True:
         return {"refetched": 0, "reason": "ocr_disabled"}
+    state_path = _state_path(attach_dir)
     try:
-        started = _last_started(attach_dir)
+        started, in_row = _read_state(state_path)
     except ValueError as error:
         return {"refetched": 0, "reason": str(error)}
     if started is not None and _same_local_day(started, now):
@@ -145,10 +177,8 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
     row = due_candidate(ledger.db, now=now)
     if row is None:
         return {"refetched": 0, "reason": "none"}
-    state_path = _state_path(attach_dir)
     try:
-        atomic_write(str(state_path), lambda stream: json.dump(
-            {"version": 1, "last_started": now}, stream), mode=0o600)
+        _write_state(state_path, now, in_row)
     except OSError:
         return {"refetched": 0, "reason": "state_unavailable"}
     dest = os.path.join(attach_dir, str(row["attachment_id"]))
@@ -157,16 +187,15 @@ def run_one(adapter, ledger, attach_dir, deadline, *, semantic=False, now=None):
     except SessionExpired:
         raise
     except (MCSError, OSError) as error:
-        kind = mcs_download.failure_kind(error, adapter)
-        _record_failure(ledger.db, row["attachment_id"], kind)
-        return {"refetched": 0, "reason": kind, "attachment_id": row["attachment_id"]}
+        return _record_failure(ledger.db, state_path, row,
+                               mcs_download.failure_kind(error, adapter), now, in_row)
     if not isinstance(info, dict) or info.get("sha256") != row["sha256"]:
         try:
             os.unlink(dest)
         except OSError:
             pass
-        _record_failure(ledger.db, row["attachment_id"], "sha256_mismatch")
-        return {"refetched": 0, "reason": "sha256_mismatch", "attachment_id": row["attachment_id"]}
+        return _record_failure(ledger.db, state_path, row, "sha256_mismatch", now, in_row)
     ledger.attachment_saved(row["attachment_id"], dest, info.get("bytes"), info["sha256"],
                             semantic=semantic, followup=False)
+    _note_run(state_path, now, 0)
     return {"refetched": 1, "attachment_id": row["attachment_id"]}

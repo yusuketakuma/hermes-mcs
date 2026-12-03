@@ -433,8 +433,11 @@ def _refetch_failing_text(failing) -> str:
         return ""
     persistent = (f"（うち{failing['persistent']}件は{failing['warn_retries']}回以上失敗）"
                   if failing["persistent"] else "")
+    in_row = failing.get("failed_in_row", 0)
+    in_row = (f"直近の再取得は{in_row}回続けて失敗しています。"
+              if type(in_row) is int and in_row >= failing["warn_retries"] else "")
     return (f"文字起こしの前に削除した原本のうち、再取得に失敗している原本が{failing['count']}件あります"
-            f"{persistent}。同じURLでは取得できないと確定するまで、1日1件ずつ再試行を続けます。")
+            f"{persistent}。{in_row}同じURLでは取得できないと確定するまで、1日1件ずつ再試行を続けます。")
 
 
 def _ocr_retained_text(ocr) -> str:

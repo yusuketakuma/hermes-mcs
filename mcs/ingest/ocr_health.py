@@ -110,8 +110,9 @@ OCR_RETAINED_UNVERIFIED = {"unverified": True}
 
 def _ocr_originals(data, cfg, now, until=None):
     """Count originals kept for OCR past the warning age (``retained_originals``) and
-    pruned originals whose refetch failed (``refetch_failing``: all of them and those
-    past the warning count); None when neither was observed.
+    pruned originals whose refetch failed (``refetch_failing``: all of them, those past
+    the warning count, and the daily refetches failing in a row); None when neither was
+    observed.
 
     A budget spent before the read, a walk the deadline cut short, or a read that failed
     once the ledger was open returns OCR_RETAINED_UNVERIFIED, never a count or None."""
@@ -147,8 +148,10 @@ def _ocr_originals(data, cfg, now, until=None):
         # or a walk the deadline stopped, leaves retention unconfirmed.
         return OCR_RETAINED_UNVERIFIED if opened or time.monotonic() >= until else None
     # Counts and the oldest age only: never an attachment, message or patient identifier.
-    observed = {"refetch_failing": {"count": failing, "persistent": persistent,
-                                    "warn_retries": attachment_refetch.WARN_RETRIES}} if failing else {}
+    observed = {"refetch_failing": {
+        "count": failing, "persistent": persistent,
+        "failed_in_row": attachment_refetch.failed_in_row(data),
+        "warn_retries": attachment_refetch.WARN_RETRIES}} if failing else {}
     if ages:
         observed["retained_originals"] = {"count": len(ages), "lower_bound": more,
                                           "oldest_days": int(max(ages) // 86400),
@@ -178,11 +181,12 @@ def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=N
         detail = {**detail, **observed}
         if "retained_originals" in observed:
             state, reason = "deferred", "attachment_ocr_original_retained"
-        elif observed["refetch_failing"]["persistent"]:
+        elif (observed["refetch_failing"]["persistent"] or observed["refetch_failing"]["failed_in_row"]
+              >= attachment_refetch.WARN_RETRIES):
             state, reason = "deferred", "attachment_ocr_original_refetch_failing"
         else:
-            # Refetches that failed fewer than WARN_RETRIES times ride along as a
-            # count only: one transient failure must not alert for days.
+            # Fewer than WARN_RETRIES failures, on one original or in a row, ride
+            # along as a count only: one transient failure must not alert for days.
             return detail
     if detail["state"] == "ok":
         detail.update(state=state, reason=reason)
