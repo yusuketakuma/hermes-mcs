@@ -1382,7 +1382,7 @@ def test_a_unitless_panel_needs_a_closed_lab_layout(tail, expected):
     assert lab["normalized"]["confirmation"] == expected, body
 
 
-@pytest.mark.parametrize("tail", ["、主治医に連絡済み", "未満なら連絡", "、分2", "が上限"])
+@pytest.mark.parametrize("tail", ["、主治医に連絡済み", "未満なら連絡", "、分2", "が上限", "、主治医に連絡済み。5.5を超えたら連絡"])
 def test_a_cropped_panel_quote_is_judged_on_its_source_rest(tail):
     reading = "採血結果 カリウム 4.0mEq/L"
     body = reading + "、クレアチニン 0.9mg/dL" + tail
@@ -1390,3 +1390,36 @@ def test_a_cropped_panel_quote_is_judged_on_its_source_rest(tail):
     lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
     expected = "quote_supported" if tail == "、主治医に連絡済み" else "unverified"
     assert lab["normalized"]["confirmation"] == expected
+
+
+# A report closing a panel is read once, as the last words of its line: chained with more words
+# (、次回採血は2週後に再検で上昇) or followed by another sentence (。5.5を超えたら連絡) it leaves the values
+# unread, with or without units (synthetic, from review).
+_UNCLOSED_REPORT_TAILS = (
+    "、経過観察中", "で経過観察中", "、経過観察とします", "、前回より上昇", "、前回より改善", "、次回採血は来週",
+    "、次回の検査は来月", "、次回の検査は1か月後", "、次回採血は2週後に再検で上昇", "、次回採血は1か月後に採血",
+    "、主治医に連絡済みで上昇", "、主治医に連絡済み。5.5を超えたら連絡", "とのこと。5.5以上で連絡")
+
+
+@pytest.mark.parametrize("tail", _UNCLOSED_REPORT_TAILS)
+@pytest.mark.parametrize("value,unit,rest", [("5.0", "mEq/L", "mEq/L、クレアチニン 1.5mg/dL"), ("4.0", None, "、クレアチニン 0.9")])
+def test_a_panel_report_is_read_only_at_the_end_of_its_line(tail, value, unit, rest):
+    body = f"採血結果 カリウム {value}{rest}{tail}"
+    assert _validated("カリウム", value, unit, body)["normalized"]["confirmation"] == "unverified", body
+
+
+@pytest.mark.parametrize("tail", ["、主治医に連絡済み。", "とのこと。"])
+def test_a_panel_report_may_end_its_sentence(tail):
+    body = f"採血結果 カリウム 4.0、クレアチニン 0.9{tail}"
+    assert _validated("カリウム", "4.0", None, body)["normalized"]["confirmation"] == "quote_supported"
+
+
+# Values without a unit are read before a closing report only under a lab heading (採血結果): a list with
+# no heading may be doses (カリウム 2、マグネシウム 3). Units prove readings with or without a heading.
+@pytest.mark.parametrize("tail", [t for t in _REPORTING_TAILS if t != "、医師に報告済み"])
+def test_a_unitless_list_needs_a_lab_heading_before_a_closing_report(tail):
+    for value, rest in (("4.0", "、クレアチニン 0.9"), ("2", "、マグネシウム 3")):
+        body = f"カリウム {value}{rest}{tail}"
+        assert _validated("カリウム", value, None, body)["normalized"]["confirmation"] == "unverified", body
+    body = f"カリウム 5.0mEq/L、クレアチニン 1.5mg/dL{tail}"
+    assert _validated("カリウム", "5.0", "mEq/L", body)["normalized"]["confirmation"] == "quote_supported", body
