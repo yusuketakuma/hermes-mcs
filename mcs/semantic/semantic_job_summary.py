@@ -67,6 +67,12 @@ def _summary_built_over_current(db, scfg, pid, mid, fp, policy, revision, summar
         db, _fact_kind(scfg), mid, fp, semantic_store.current_row_id(db, KIND_SUMMARY, mid, fp, policy))
 
 
+# Failures a format repair cannot help: a length stop has its own bounded retry, and a
+# cloud request that failed returned no answer whose format could be repaired; another
+# paid send of the same summary would only fail the same way.
+_NO_FORMAT_REPAIR_FAILURES = frozenset({"length_stop", "long_ceiling", "cloud_failed"})
+
+
 def _output_overlong_failure(error: dict) -> bool:
     """Whether this length failure already exhausted the backend's bounded output retry."""
     failure = error.get("llm_failure")
@@ -117,7 +123,7 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                     error_out=summary_error)
                 if summary is None and summary_reason == "model" \
                         and summary_error.get("code") \
-                        and summary_error.get("llm_failure") not in ("length_stop", "long_ceiling") \
+                        and summary_error.get("llm_failure") not in _NO_FORMAT_REPAIR_FAILURES \
                         and current_artifact(ledger.db, KIND_SUMMARY_FORMAT_REPAIR,
                                      mid, fp, policy) is None:
                     if diagnostics.get("summary_validation_error") is None:

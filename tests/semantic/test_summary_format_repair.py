@@ -80,6 +80,27 @@ def test_a_failed_format_repair_cannot_repeat_after_another_pass(tmp_path):
         db.close()
 
 
+def test_a_failed_cloud_summary_is_not_sent_again_as_a_format_repair(tmp_path, monkeypatch):
+    """A cloud request that failed left no answer to repair: no second paid send."""
+    db = _db(tmp_path)
+    calls = []
+
+    def summary(*args, **kwargs):
+        calls.append(bool(kwargs.get('format_repair')))
+        kwargs['error_out']['code'] = 'json_object_invalid'
+        kwargs['error_out']['llm_failure'] = 'cloud_failed'
+        return None, 'model'
+
+    monkeypatch.setattr(semantic_drain, 'summarize', summary)
+    monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
+    try:
+        _run(db, _llm)
+        assert calls == [False]
+        assert not db.artifacts('semantic_summary_format_repair', message_id=1)
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize('failure', ['not_sent', 'short', 'post_dispatch'])
 def test_format_reservation_is_refunded_only_before_dispatch(tmp_path, monkeypatch, failure):
     db = _db(tmp_path)
