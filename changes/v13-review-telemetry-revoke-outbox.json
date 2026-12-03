@@ -5,10 +5,12 @@
   "upgrade": "追加操作は不要です。既に停止している端末に残っている未送信の報告は、次に disable または同意済みの enable を実行したときに破棄されます。",
   "details": [
     "同意の変更は従来どおり状態監視の排他ロック内で行い、新しい許可設定を書く前に送信待ちの記録を空にします。",
-    "enable で中止（番号「2」・空入力）を選んだ場合は、現在の同意の送信待ちを保持します。"
+    "enable で中止（番号「2」・空入力）を選んだ場合は、現在の同意の送信待ちを保持します。",
+    "送信待ちの記録が壊れて読めない場合は、その記録を破棄して次の周期から新しい報告を送ります。以前は手で削除するまで送信が止まり続けました。"
   ],
   "refs": [
     "mcs/ops/sdc/sdc_telemetry_cli.py",
-    "tests/ops/test_sdc_telemetry_cli.py"
+    "tests/ops/test_sdc_telemetry_cli.py",
+    "adapters/sdc/telemetry_sender.py"
   ]
 }

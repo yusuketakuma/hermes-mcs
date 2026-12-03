@@ -284,3 +284,21 @@ def test_validate_policy_rejects_bad_sections():
         pass
     else:
         raise AssertionError('accepted wrong consent')
+
+
+def test_invalid_outbox_is_discarded_so_later_reports_still_send(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    outbox = store.read('telemetry-outbox.json')
+    del outbox['entries'][0]['priority']
+    store.write('telemetry-outbox.json', outbox)
+    advance(store, clock, 1800)
+
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert store.read('telemetry-outbox.json')['entries'] == []
+
+    peer.error = None
+    advance(store, clock, INTERVAL)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert len(peer.calls) == 2

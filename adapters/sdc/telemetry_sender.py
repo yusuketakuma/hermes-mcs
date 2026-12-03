@@ -160,6 +160,7 @@ class TelemetrySender:
         try:
             outbox = telemetry_outbox.prune(self.store, now_ms=int(now * 1000), allowed_sections=allowed)
         except ValueError:
+            telemetry_outbox.clear(self.store)
             status['next_due'] = now + INTERVAL
             return self._save(status, 'SDC_TELEMETRY_UNAVAILABLE')
         result = None
