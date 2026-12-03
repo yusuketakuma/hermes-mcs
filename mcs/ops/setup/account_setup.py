@@ -38,6 +38,16 @@ def flow_lines(mode: str) -> list[str]:
             "Slack・Discord・LINE WORKSだけの構成では管理者・スタッフのローカルアカウントは作らない"]
 
 
+def overview(cfg: dict, mode: str | None = None) -> list[str]:
+    """The account path this configuration takes, as printed after init and by `mcs setup accounts`."""
+    lines = ["\nアカウント初期設定の分岐:"]
+    lines += [f"  {index}. {line}" for index, line in enumerate(flow_lines(mode or branch(cfg or {})), 1)]
+    guidance = stamp_actor_guidance(cfg)
+    if guidance is not None:
+        lines.append("  " + guidance)
+    return lines
+
+
 def staff_count(path) -> int | None:
     """Number of registered staff, or None before the ledger exists."""
     path = Path(path)
@@ -65,20 +75,13 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
     import homecare_store
 
     mode = branch(cfg or {}, getattr(args, "account_mode", None))
-    out("\nアカウント初期設定の分岐:")
-    for index, line in enumerate(flow_lines(mode), 1):
-        out(f"  {index}. {line}")
-    guidance = stamp_actor_guidance(cfg)
-    if guidance is not None:
-        out(guidance)
+    for line in overview(cfg, mode):
+        out(line)
     result = 0
     mcs_result = 0
     if not getattr(args, "skip_mcs", False):
         if mcs_account.account_user_id(cfg or {}) is not None:
             out("MCSアカウントは設定済みです。必要な場合は mcs setup browser でログイン中アカウントを再確認できます。")
-        elif getattr(args, "yes", False):
-            out("MCSアカウントのログイン確認は対話操作が必要なため省略します。後で `mcs setup browser` を実行してください。")
-            mcs_result = 1
         elif _confirm(ask, "続けて専用Chromeを開き、薬局共有のMCSアカウントでログインしますか？"):
             mcs_result = browser()
             if mcs_result:
@@ -100,7 +103,7 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
 
     current = cfg or {}
     out("職員が開けることを確認するため、常駐画面の公開と応答を先に確認します。")
-    if not getattr(args, "yes", False) and not _confirm(ask, "続けて `mcs setup remote` で公開を確認しますか？"):
+    if not _confirm(ask, "続けて `mcs setup remote` で公開を確認しますか？"):
         out("後で `mcs setup remote` を実行し、正常に公開できてから `mcs setup accounts --local-staff` を再実行してください。")
         return 1
     result = remote()
@@ -124,7 +127,7 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
         return 1
     if count == 0:
         out("管理者アカウントは未登録です。最初に使う端末で開く登録リンクを発行します。")
-        if getattr(args, "yes", False) or _confirm(ask, "最初の管理者の登録リンクを発行しますか？"):
+        if _confirm(ask, "最初の管理者の登録リンクを発行しますか？"):
             result = enroll(first_admin=True, staff_id=None)
             if result == 0:
                 out("表示されたURLを最初の管理者の端末で開き、名前を登録してください。"
@@ -135,8 +138,11 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
 
     out(f"職員は{count}人登録されています。スタッフの追加は管理者画面で行います。")
     staff_id = getattr(args, "staff_id", None)
-    if staff_id is None and not getattr(args, "yes", False):
-        raw = ask("ログインリンクを発行する職員ID（空欄=発行しない）: ").strip()
+    if staff_id is None:
+        try:
+            raw = ask("ログインリンクを発行する職員ID（空欄=発行しない）: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            raw = ""
         staff_id = int(raw) if raw.isdecimal() else None
     if staff_id is not None:
         result = enroll(first_admin=False, staff_id=staff_id)

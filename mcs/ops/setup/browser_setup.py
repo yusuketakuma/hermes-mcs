@@ -42,7 +42,10 @@ def _verify_account(adapter, ask) -> bool:
     cfg = mcs_util.load_config(mcs_util.CONF_PATH)
     bound = mcs_account.account_user_id(cfg) if isinstance(cfg, dict) else None
     if bound is not None:
-        if sid is not None and sid != bound:
+        if sid is None:
+            print("  注意: アカウントのユーザーIDを読み取れず、設定済みのMCSアカウントと照合できませんでした。"
+                  "\n  収集は始まりますが、スタンプ送信はアカウントを証明できるまで動きません。")
+        elif sid != bound:
             print("  停止: ログイン中のアカウントが設定済みのMCSアカウントと一致しません。"
                   "\n  対処: 薬局共有のMCSアカウントでログインし直してから、もう一度実行してください。")
             return False
@@ -68,6 +71,8 @@ def _verify_account(adapter, ask) -> bool:
     except config_edit.ConfigConflict:
         print("  停止: 設定が他の処理で更新されました。もう一度実行してください。")
         return False
+    except (OSError, ValueError) as exc:
+        problems = [str(exc) or type(exc).__name__]
     if problems:
         print(f"  停止: 設定を保存できませんでした（{problems[0]}）。")
         return False

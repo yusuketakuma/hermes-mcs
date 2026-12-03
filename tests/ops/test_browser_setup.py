@@ -184,3 +184,41 @@ def test_profile_unreadable_still_finishes_unbound(tmp_path, monkeypatch):
     adapter = _ProfileAdapter("ok", profile=RuntimeError("synthetic"))
     result, _ = _run(tmp_path, adapter)
     assert result == 0
+
+
+def test_config_changed_during_the_shared_account_question_is_not_overwritten(tmp_path, monkeypatch, capsys):
+    import json
+    path = _patch_config(tmp_path, monkeypatch, {"mcs_login_id": "x", "notify_target": "y"})
+    adapter = _ProfileAdapter("ok", profile={"sender_id": 42, "name": "shared", "organizations": []})
+    chrome = tmp_path / "chrome"
+    chrome.write_text("")
+
+    def ask(prompt):
+        path.write_text(json.dumps({"mcs_login_id": "x", "notify_target": "changed"}))
+        return "y"
+
+    result = browser_setup.run(adapter=adapter, ask=ask, platform="darwin", chrome_bin=str(chrome),
+                               profile_dir=str(tmp_path / "profile"))
+    assert result == 1 and "他の処理で更新" in capsys.readouterr().out
+    assert json.loads(path.read_text()) == {"mcs_login_id": "x", "notify_target": "changed"}
+
+
+@pytest.mark.parametrize("failure", [ValueError("provider_settings_unverified"), OSError("synthetic")])
+def test_binding_save_failure_stops_with_a_message(tmp_path, monkeypatch, capsys, failure):
+    import config_edit
+    _patch_config(tmp_path, monkeypatch, {"mcs_login_id": "x", "notify_target": "y"})
+
+    def apply(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(config_edit, "apply", apply)
+    adapter = _ProfileAdapter("ok", profile={"sender_id": 42, "name": "shared", "organizations": []})
+    result, _ = _run(tmp_path, adapter, ["y"])
+    assert result == 1 and "保存できませんでした" in capsys.readouterr().out
+
+
+def test_bound_account_with_an_unreadable_user_id_says_it_was_not_checked(tmp_path, monkeypatch, capsys):
+    _patch_config(tmp_path, monkeypatch, {"mcs_account_user_id": 42})
+    adapter = _ProfileAdapter("ok", profile={"sender_id": None, "name": "shared", "organizations": []})
+    result, _ = _run(tmp_path, adapter)
+    assert result == 0 and "照合できませんでした" in capsys.readouterr().out

@@ -451,14 +451,9 @@ def cmd_accounts(args) -> int:
 def _offer_account_flow(cfg: dict) -> None:
     """Show which account path the completed configuration takes."""
     import account_setup
-    mode = account_setup.branch(cfg or {})
-    print("\nアカウント初期設定の分岐:")
-    for index, line in enumerate(account_setup.flow_lines(mode), 1):
-        print(f"  {index}. {line}")
-    guidance = account_setup.stamp_actor_guidance(cfg)
-    if guidance is not None:
-        print("  " + guidance)
-    if mode == "local-staff":
+    for line in account_setup.overview(cfg):
+        print(line)
+    if account_setup.branch(cfg or {}) == "local-staff":
         print("  職員アカウントは常駐画面の公開後すぐに登録できます。MCSの閲覧は初回収集のsnapshot後に使えます。"
               "\n  コマンド: mcs setup accounts --local-staff")
     else:

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "アカウント初期設定・専用Chrome・遠隔接続の停止の誤りを修正",
+  "summary": "`mcs setup accounts` で職員IDの入力中に Ctrl+C や入力終了をしてもエラー表示にならず、リンクを発行せずに終わります。`mcs setup browser` で共有アカウントの保存に失敗したときも理由を示して止まり、設定済みアカウントとユーザーIDを照合できなかったときはその旨を表示します。`mcs setup remote --off` は保存済みのホスト名がなくてもこのMacの公開状況を確かめ、公開が消えたと確認できないときは停止済みにしません。`mcs setup remote-enroll` は台帳を開けないとき案内を表示して終わります。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["初期設定後のアカウント案内と `mcs setup accounts` の案内を同じ処理から表示します。"],
+  "refs": ["mcs/ops/setup/account_setup.py", "mcs/ops/setup/browser_setup.py", "mcs/ops/setup/remote_access_setup.py", "mcs/ops/mcs_setup.py"]
+}
