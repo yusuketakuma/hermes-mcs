@@ -53,11 +53,9 @@ async function sendLocalStamp(row, op, kind, label, button) {
   status.textContent = "";
   const body = {project_id: row.project_id, message_id: row.message_id, op, reason: reason.trim()};
   if (op === "add") body.reaction_type = kind;
-  let answer;
-  try {
-    answer = await csrfPost("api/hc/stamp", body, hc.csrf);
-  } catch {
-    // The request may have reached the server: the stamp could be queued, so the button stays pressed.
+  const answer = await csrfPost("api/hc/stamp", body, hc.csrf);
+  if (answer.unknown) {
+    // The stamp could be queued, so the button stays pressed.
     status.textContent = `${stampOutcomes.unknown}（送信されたか確認できません。投稿のスタンプ状態は更新で確認できます）`;
     return;
   }
@@ -129,22 +127,11 @@ function opsAvailable() {
   return typeof hc !== "undefined" && hc.resident && hc.user;
 }
 
-// A refusal the server answered is definite: a code, or a bare 4xx from its gate.  No connection, a
-// bare 5xx (a proxy in between) or an unreadable success leaves the outcome open: it may have acted.
+// csrfPost decides what is definite; an `unknown` answer is thrown with `unknown` set.
 async function opsPost(route, body) {
-  let response;
-  try {
-    response = await fetch(route, {
-      method: "POST", credentials: "same-origin",
-      headers: {"Content-Type": "application/json", "X-MCS-CSRF": hc.csrf},
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw Object.assign(new Error("connection_lost"), {unknown: true});
-  }
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw Object.assign(new Error(data?.error || `error_${response.status}`), {unknown: !data?.error && response.status >= 500});
-  if (!data) throw Object.assign(new Error("reply_unreadable"), {unknown: true});
+  const {ok, unknown, status, data} = await csrfPost(route, body, hc.csrf);
+  if (unknown) throw Object.assign(new Error("connection_lost"), {unknown: true});
+  if (!ok) throw new Error(data.error || `error_${status}`);
   return data;
 }
 
@@ -332,8 +319,10 @@ async function submitRequest(request) {
     }
     receipt = null;
     if (!error.unknown) {
-      // The earlier send may already have created it: a refusal of the resend does not settle that.
+      // The earlier send may already have created it: a refusal of the resend does not settle that, and the same
+      // command id stays safe to send again.
       outcome.textContent = `${requestOutcomes.unknown}。再送は受け付けられませんでした（${requestErrorText(error)}）依頼一覧で確かめてください。`;
+      submit.disabled = false;
       return;
     }
   }

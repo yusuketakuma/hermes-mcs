@@ -33,12 +33,10 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。"};
-// No answer at all leaves the write's outcome open (outcome_unknown): it may have been stored.
+// A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body) {
-  let answer;
-  try {answer = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);}
-  catch {throw Object.assign(new Error("サーバーから応答がなく、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});}
-  const {ok, data} = answer;
+  const {ok, unknown, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
+  if (unknown) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
   if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
   return data;
 }
