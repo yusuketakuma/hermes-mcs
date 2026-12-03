@@ -86,3 +86,98 @@ def test_a_page_answered_before_an_explicit_provider_change_stays_ready(two_prov
         cfg['cloud_llm']['provider'] = 'openai'
         _kept_without_a_send(ledger, cfg, key, artifact_id, [anthropic_calls, openai_calls])
     assert len(anthropic_calls) == 1 and not openai_calls
+
+
+def _origins(monkeypatch):
+    """The journal origin of every paid page answer, as replay later judges it."""
+    import attachment_paid_results
+    seen, real = [], attachment_paid_results.preserve
+
+    def preserve(root, origin, reservation, metadata, answer):
+        seen.append(origin)
+        return real(root, origin, reservation, metadata, answer)
+    monkeypatch.setattr(attachment_paid_results, 'preserve', preserve)
+    return seen
+
+
+def _echo_anthropic_model(monkeypatch, answers, calls):
+    from anthropic_client import AnthropicClient
+
+    def request(self, method, body, timeout, **kwargs):
+        calls.append(body)
+        return 200, {}, json.dumps({'model': body['model'], 'stop_reason': 'end_turn',
+            'content': [{'type': 'text', 'text': json.dumps(answers['cloud'], ensure_ascii=False)}],
+            'usage': {'input_tokens': 10, 'output_tokens': 2}}).encode()
+    monkeypatch.setattr(AnthropicClient, 'request', request)
+
+
+def _on_anthropic(ledger, cfg):
+    cfg['cloud_llm'].update(provider='auto', provider_order=['anthropic', 'openai'])
+
+
+def _on_the_alternate(ledger, cfg):
+    cfg['cloud_llm'].update(provider='auto', provider_order=['anthropic', 'openai'])
+    _stop(ledger, 'anthropic')
+
+
+def _reorder(ledger, cfg):
+    cfg['cloud_llm']['provider_order'] = ['openai', 'anthropic']
+
+
+def _anthropic_profile(ledger, cfg):
+    cfg['cloud_llm']['provider_profiles'] = {'anthropic': {'backlog': 'sonnet-high'}}
+
+
+def _alternate_profile_then_resume(ledger, cfg):
+    cfg['cloud_llm']['provider_profiles'] = {'openai': {'backlog': 'sol-medium'}}
+    _resume(ledger)
+
+
+def _explicit_openai(ledger, cfg):
+    cfg['cloud_llm']['provider'] = 'openai'
+
+
+def _back_to_anthropic(ledger, cfg):
+    _resume(ledger)
+    cfg['cloud_llm']['provider'] = 'anthropic'
+
+
+# scene: (how the first answer is bought, the change afterwards, who buys again or None when kept)
+SCENES = {
+    'provider order reversed': (_on_anthropic, _reorder, None),
+    'same provider, new profile': (_on_anthropic, _anthropic_profile, 'anthropic'),
+    'alternate profile changed, primary back': (_on_the_alternate, _alternate_profile_then_resume, 'anthropic'),
+    'stop lifted': (_on_the_alternate, lambda ledger, cfg: _resume(ledger), None),
+    'explicit provider changed': (_on_anthropic, _explicit_openai, None),
+    'back to the original provider': (_on_the_alternate, _back_to_anthropic, None),
+}
+
+
+@pytest.mark.parametrize('scene', list(SCENES))
+def test_a_page_answer_is_current_by_its_providers_contract_alone(two_providers, monkeypatch, scene):
+    """Order and failover never make an answer stale; a changed profile of its provider does, and the
+    page is then bought again on whichever provider takes new work. Replay judges the same."""
+    import attachment_paid_results
+    ledger, cfg, key, anthropic_calls, openai_calls = two_providers
+    answers = {'cloud': {'symptoms': []}}
+    _echo_anthropic_model(monkeypatch, answers, anthropic_calls)
+    origins = _origins(monkeypatch)
+    first, change, buyer = SCENES[scene]
+    first(ledger, cfg)
+    with legacy_cloud_routes():
+        assert run(ledger, cfg, 'cloud')['done'] == 1
+        artifact_id = _answered(ledger, cfg, key)
+        origin, = origins
+        change(ledger, cfg)
+        assert attachment_paid_results._origin_withdrawn(cfg, origin) is (buyer is not None)
+        calls = {'anthropic': anthropic_calls, 'openai': openai_calls}
+        if buyer is None:
+            _kept_without_a_send(ledger, cfg, key, artifact_id, list(calls.values()))
+            return
+        sent = {name: len(each) for name, each in calls.items()}
+        assert worker.current(ledger.db, 1, key, cfg=cfg)['ready'] is False
+        result = run(ledger, cfg, 'cloud')
+        assert result['done'] == 1 and result['deferred'] == 0
+        assert {name: len(each) - sent[name] for name, each in calls.items()} == {
+            name: int(name == buyer) for name in calls}
+        assert _answered(ledger, cfg, key) > artifact_id
