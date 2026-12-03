@@ -348,3 +348,47 @@ def test_tick_deadline_during_outbox_recovery_propagates(world, monkeypatch):
     monkeypatch.setattr(telemetry_outbox, 'clear', deadline)
     with pytest.raises(TimeoutError):
         sender.tick(FACTS)
+
+
+def test_transient_outbox_read_error_keeps_unsent_reports(world, monkeypatch):
+    import errno
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    queued = store.read('telemetry-outbox.json')['entries']
+
+    def transient(*args, **kwargs):
+        raise OSError(errno.EIO, 'synthetic transient read failure')
+    monkeypatch.setattr(telemetry_outbox, 'prune', transient)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert store.read('telemetry-outbox.json')['entries'] == queued
+    status = store.read('telemetry-status.json')
+    assert status['last_result'] == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert status['next_due'] == clock[0] + INTERVAL
+
+
+def _deadline(*args, **kwargs):
+    raise TimeoutError('SDC_TICK_DEADLINE')
+
+
+def test_tick_deadline_while_pruning_propagates(world, monkeypatch):
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    monkeypatch.setattr(telemetry_outbox, 'prune', _deadline)
+    with pytest.raises(TimeoutError):
+        sender.tick(FACTS)
+
+
+def test_tick_deadline_while_counting_outbox_for_status_propagates(world, monkeypatch):
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+
+    def corrupt(*args, **kwargs):
+        raise ValueError('SDC_TELEMETRY_OUTBOX_INVALID')
+    monkeypatch.setattr(telemetry_outbox, 'prune', corrupt)
+    monkeypatch.setattr(telemetry_outbox, 'clear', lambda store: None)
+    monkeypatch.setattr(telemetry_outbox, 'read', _deadline)
+    with pytest.raises(TimeoutError):
+        sender.tick(FACTS)

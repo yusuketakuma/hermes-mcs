@@ -167,13 +167,16 @@ class TelemetrySender:
             outbox = telemetry_outbox.prune(self.store, now_ms=int(now * 1000), allowed_sections=allowed)
         except TimeoutError:
             raise
-        except (OSError, ValueError):
-            try:
-                telemetry_outbox.clear(self.store)
-            except TimeoutError:
-                raise
-            except (OSError, ValueError):
-                pass   # unusable outbox: the result below is still recorded
+        except (OSError, ValueError) as error:
+            # Only corrupt content is discarded; an OSError may be transient and the
+            # reports stay queued until accepted.
+            if isinstance(error, ValueError):
+                try:
+                    telemetry_outbox.clear(self.store)
+                except TimeoutError:
+                    raise
+                except (OSError, ValueError):
+                    pass   # unusable outbox: the result below is still recorded
             status['next_due'] = now + INTERVAL
             return self._save(status, 'SDC_TELEMETRY_UNAVAILABLE')
         result = None
