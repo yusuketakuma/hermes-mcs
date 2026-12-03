@@ -77,6 +77,9 @@ def test_a_pass_that_drained_its_selection_or_committed_nothing_waits_long(db, m
     assert drained["done"] == 3 and drained["left"] is None
     assert not extract_llm_resident._extraction_left(drained, 5)
     assert not extract_llm_resident._extraction_left({**drained, "done": 0}, 3)
+    # A counted backlog decides by its count.
+    assert extract_llm_resident._extraction_left({"done": 2, "left": 3, "selected": 2}, 8)
+    assert not extract_llm_resident._extraction_left({"done": 2, "left": 0, "selected": 2}, 8)
     # An early return reports no selection at all.
     assert not extract_llm_resident._extraction_left({"done": 1, "left": None, "selected": None}, 1)
 

@@ -95,6 +95,29 @@ def test_an_arrhythmia_count_stays_no_reading(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == {}
 
 
+# A denied absence still asserts the finding, and a count, a run or a per-minute rate after a
+# finding name is the finding's, also after a finding written as absent (synthetic).
+@pytest.mark.parametrize('body, value', [
+    ('脈拍 不整脈ないとは言えず 20回', 20),
+    ('不整脈なし、PVC 20回', 20),
+    ('HR 不整脈あり PVC 12/分', 12),
+    ('脈拍 不整脈 3連発', 3),
+    ('脈拍 不整脈多発 50発/分', 50),
+    ('脈拍 不整脈なし 期外収縮 8回', 8),
+])
+def test_a_finding_count_never_becomes_a_validated_pulse(body, value):
+    out = extract_validation.validate({'vitals': {'hr': value}, 'summary': 's'}, body)
+    assert 'hr' not in (out.get('vitals') or {})
+
+
+@pytest.mark.parametrize('body, vit', [
+    ('脈拍：不整脈なし、72回/分', {'hr': 72}),
+    ('脈拍 不整脈は認めず 70', {'hr': 70}),
+])
+def test_a_validated_pulse_beside_an_absent_finding_is_kept(body, vit):
+    assert extract_validation.validate({'vitals': dict(vit), 'summary': 's'}, body).get('vitals') == vit
+
+
 def test_reply_counts_as_fact_in_sql_thin_check(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     try:

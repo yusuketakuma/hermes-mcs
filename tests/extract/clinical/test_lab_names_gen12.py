@@ -1334,31 +1334,36 @@ def test_fullwidth_cropped_result_is_unverified_while_a_complete_fullwidth_resul
     assert lab["normalized"]["confirmation"] == "quote_supported"
 
 
-# A panel ends in an open report as often as in a known word; only a condition, a threshold, a
-# request or a dose after its readings can make the listed values thresholds or a prescription.
+_REPORTING_TAILS = ("、主治医に連絡済み", "、経過観察となりました", "、前回と著変なし", "、次回採血は1か月後", "とのこと")
+_PREDICATE_TAILS = (
+    "、130未満なら連絡", "未満なら連絡", "以下で連絡", "を超えたら連絡", "の場合は再検", "で連絡ください",
+    "を超えたときは連絡", "を上回る際は再検", "≧で連絡", "を超えないように調整", "を越える時", "程度で管理",
+    "を超えると危険", "、分2", "、1日2回", "、1錠", "、頓用")
+
+
+# A panel with its units ends in an open report as often as in a known word; only a condition, a
+# comparison, a request or a dose anywhere after its readings can make the listed values thresholds,
+# targets or a prescription.
 @pytest.mark.parametrize("tail,expected", [
-    ("、主治医に連絡済み", "quote_supported"),
-    ("、経過観察となりました", "quote_supported"),
-    ("、前回と著変なし", "quote_supported"),
-    ("、次回採血は1か月後", "quote_supported"),
-    ("とのこと", "quote_supported"),
-    ("、医師に報告済み", "quote_supported"),
-    ("、130未満なら連絡", "unverified"),
-    ("未満なら連絡", "unverified"),
-    ("以下で連絡", "unverified"),
-    ("を超えたら連絡", "unverified"),
-    ("の場合は再検", "unverified"),
-    ("で連絡ください", "unverified"),
-    ("、分2", "unverified"),
-    ("、1日2回", "unverified"),
-    ("、1錠", "unverified"),
-    ("、頓用", "unverified"),
+    *((tail, "quote_supported") for tail in (*_REPORTING_TAILS, "、医師に報告済み")),
+    *((tail, "unverified") for tail in _PREDICATE_TAILS),
 ])
-@pytest.mark.parametrize("unit", ["", "mEq/L"])
-def test_a_panel_is_read_unless_its_rest_conditions_or_doses_it(tail, expected, unit):
-    second = "クレアチニン 0.9" + ("mg/dL" if unit else "")
-    body = f"採血結果 カリウム 4.0{unit}、{second}{tail}"
-    lab = _validated("カリウム", "4.0", unit or None, body)
+def test_a_panel_with_units_is_read_unless_its_rest_conditions_or_doses_it(tail, expected):
+    body = f"採血結果 カリウム 4.0mEq/L、クレアチニン 0.9mg/dL{tail}"
+    lab = _validated("カリウム", "4.0", "mEq/L", body)
+    assert lab["value"] == "4.0"
+    assert lab["normalized"]["confirmation"] == expected, body
+
+
+# A unitless number is a lab reading only in a closed lab layout: an open comment after the panel
+# cannot tell it from a dose, so it stays a candidate (a known lab comment still closes it).
+@pytest.mark.parametrize("tail,expected", [
+    *((tail, "unverified") for tail in (*_REPORTING_TAILS, *_PREDICATE_TAILS)),
+    ("、医師に報告済み", "quote_supported"),
+])
+def test_a_unitless_panel_needs_a_closed_lab_layout(tail, expected):
+    body = f"採血結果 カリウム 4.0、クレアチニン 0.9{tail}"
+    lab = _validated("カリウム", "4.0", None, body)
     assert lab["value"] == "4.0"
     assert lab["normalized"]["confirmation"] == expected, body
 
