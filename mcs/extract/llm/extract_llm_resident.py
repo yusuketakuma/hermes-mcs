@@ -613,9 +613,12 @@ def _main() -> int:
                                   "elapsed_s": round(time.monotonic() - started, 1),
                                   "ts": time.time()},
                                  ensure_ascii=False), flush=True)
-                ran = any(m.get("kind") == "semantic" and m.get("status") in _SEMANTIC_WORK
-                          for m in sem.get("job_metrics") or [])
-                if ran:
+                jobs = [m for m in sem.get("job_metrics") or [] if m.get("kind") == "semantic"]
+                ran = any(m.get("status") in _SEMANTIC_WORK for m in jobs)
+                # Only a finished job or a saved stage (``progressed``) opens or extends the
+                # semantic-first window; a short, failed or erroring job and a busy lock did
+                # no semantic work, and narrowing extraction for them only idles it.
+                if jobs and (sem.get("progressed") or any(m.get("status") == "done" for m in jobs)):
                     semantic_has_worked = True
                     semantic_first_until = time.monotonic() + SEMANTIC_FIRST_S
                 return sem, ran

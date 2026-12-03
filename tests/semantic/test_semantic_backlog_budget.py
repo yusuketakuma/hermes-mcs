@@ -612,12 +612,27 @@ def test_semantic_work_goes_first_while_semantic_jobs_run(monkeypatch, base):
 def test_semantic_passes_that_only_wait_do_not_hold_re_extraction(monkeypatch):
     """Review condition: a semantic job that keeps deferring without work
     (a resource wait, an LLM that was never sent) must not extend the
-    window forever — re-extraction resumes SEMANTIC_FIRST_S after the last
-    pass that did semantic work."""
+    window forever. Only a pass that finished a job or saved a stage counts:
+    a short or failed job (the drain records an unsaved short defer as
+    retry), an error and a busy lock leave re-extraction unrestricted."""
     admitted = _admitted_per_pass(monkeypatch, [
-        {"job_metrics": [{"kind": "semantic", "status": "retry"}]},
+        {"job_metrics": [{"kind": "semantic", "status": "retry"}], "progressed": 0},
+        {"job_metrics": [{"kind": "semantic", "status": "deferred_short"}]},
+        {"job_metrics": [{"kind": "semantic", "status": "error"}]},
+        {"job_metrics": [{"kind": "semantic", "status": "failed"}]},
+        {"skipped": "lock_busy"},
         {"job_metrics": [{"kind": "semantic", "status": "deferred"}]},
         {"job_metrics": [{"kind": "semantic", "status": "deferred_backoff"}]}])
+    assert admitted == [None] * 8
+
+
+def test_semantic_pass_that_saved_a_stage_holds_re_extraction(monkeypatch):
+    """A job that saved a stage before it ran short did semantic work; a QC
+    pass that saved one does not open or extend the window."""
+    admitted = _admitted_per_pass(monkeypatch, [
+        {"job_metrics": [{"kind": "semantic", "status": "retry"}], "progressed": 1},
+        {"job_metrics": [{"kind": "extract_qc", "status": "retry"}], "progressed": 1},
+        {"job_metrics": [{"kind": "extract_qc", "status": "done"}], "progressed": 1}])
     assert admitted == [None, {7}, {7}, None]
 
 
