@@ -159,7 +159,7 @@ def test_source_drift_refuses_old_worker_lock_even_while_its_candidate_identity_
     ("clinical_events", b"\nSUBJECTS = SUBJECTS + ('synthetic_subject',)\n"),
     ("extraction_context", b"\nSTATE_MAX = STATE_MAX - 1\n"),
 ])
-def test_new_loaded_interpretation_reopens_old_hold_but_keeps_its_legacy_source_facts(
+def test_the_hold_epoch_reopens_an_old_hold_but_keeps_its_legacy_source_facts(
         tmp_path, monkeypatch, owner, change):
     body = "本人に息切れはありません。"
     ledger = _ledger(tmp_path)
@@ -186,10 +186,12 @@ def test_new_loaded_interpretation_reopens_old_hold_but_keeps_its_legacy_source_
         assert digest != llm._LOADED_SOURCE_DIGESTS[source_label]
         monkeypatch.setattr(llm, "_LOADED_SOURCE_DIGESTS", {**llm._LOADED_SOURCE_DIGESTS, source_label: digest})
         monkeypatch.setattr(extract_llm_context, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
-        monkeypatch.setattr(extract_llm_qc, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
         monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
-        assert llm._upgrade_contract() != before
-        # A changed rule contract releases only the old hold's suppression, not the source protection.
+        # A changed interpretation source alone keeps the hold; the hand-raised epoch releases
+        # only its suppression, not the source protection.
+        assert llm._upgrade_contract() == before
+        assert not ledger.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(ledger.db)).fetchone()
+        monkeypatch.setattr(extract_llm_qc, 'HOLD_EPOCH', extract_llm_qc.HOLD_EPOCH + 1)
         assert ledger.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(ledger.db)).fetchone()
         assert not llm._replace_current(ledger, row, weak)
         assert not llm._current(ledger, 1, row["content_hash"])

@@ -71,7 +71,12 @@ UNBOUND = frozenset({
 #   REVIEWED_GENERATION, and record the new digest. Every stored page is then extracted again;
 # - the edit keeps that output (comments, renames, refactors, scheduling, speed): record the new
 #   digest only. Stored page results stay current after the release.
+#
+# The shared part (extract_llm_source_contract._HOLD_SOURCES) also decides whether a held post can
+# end differently when it is run again. An edit of it that can raise HOLD_EPOCH and
+# REVIEWED_HOLD_EPOCH too: every held post is then run again once. Holds no longer follow file bytes.
 REVIEWED_GENERATION = 1
+REVIEWED_HOLD_EPOCH = 1
 REVIEWED = {
     'attachment_extraction': '4d04309d17958f4b72b8eb9ec97a6cc72eab2690e49226887efae96b2af51ea2',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
@@ -143,11 +148,13 @@ def test_every_loaded_source_is_classified():
 
 def test_every_edit_of_a_bound_source_is_classified():
     assert REVIEWED_GENERATION == attachment_extraction.GENERATION
+    assert REVIEWED_HOLD_EPOCH == extract_llm_source_contract.HOLD_EPOCH
     assert set(REVIEWED) == BOUND
     changed = sorted(name for name in BOUND if extract_llm._LOADED_SOURCE_DIGESTS[name] != REVIEWED[name])
     assert not changed, (
         f'page extraction sources changed: {changed}. Raise attachment_extraction.GENERATION if the stored '
-        'result changes, otherwise record the new digest for the current generation')
+        'result changes and extract_llm_source_contract.HOLD_EPOCH if a held post can end differently, '
+        'otherwise record the new digest for the current generation')
 
 
 def test_every_edit_of_a_pinned_definition_is_classified():

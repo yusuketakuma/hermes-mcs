@@ -69,8 +69,11 @@ def _defer_note(out: dict, reason: str) -> None:
 # Holds that consumed nothing and do not wait on an unavailable LLM. A cloud
 # refusal of UNSENT_HOLD_STAGES arrives as the job's code: the processor
 # holds it per member target and never lets it reach not_sent.
+# A refused local path joins them: without it a local lane re-ran the same
+# cloud-owned jobs every minute and they kept the whole max_jobs window.
+_UNSENT_CODES = (*sorted(UNSENT_HOLD_STAGES), semantic_transport.LOCAL_REFUSED_STAGE)
 _FREE_HOLD_CODES = ('empty_repair_candidate_binding', 'audit_empty_unverified',
-                    *sorted(UNSENT_HOLD_STAGES))
+                    *_UNSENT_CODES)
 
 
 def _free_hold(job, lane, status, diagnostics: dict,
@@ -99,7 +102,7 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
     carries a deterministic cause of its own (``held_target_codes``)."""
     settled = diagnostics.get('unsent_settled')
     if settled is False or (settled is None
-                            and diagnostics.get('code') in UNSENT_HOLD_STAGES):
+                            and diagnostics.get('code') in _UNSENT_CODES):
         return False
     targets = runtime.parse_payload(job).get('targets')
     if not isinstance(targets, list) or not targets:
