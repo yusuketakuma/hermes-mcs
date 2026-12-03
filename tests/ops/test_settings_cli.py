@@ -362,7 +362,7 @@ def test_plan_does_not_offer_apply_for_a_runtime_mode_switch(conf, capsys):
 
 @pytest.mark.parametrize("values", [
     {"preview_privacy": "full"},
-    {"card_thread": "on"},
+    {"card_thread": "off"},
     {"semantic_mode": "auto"},
     {"set": ["notify.interactive=\"slack\""]},
 ])
@@ -372,6 +372,39 @@ def test_options_equal_to_the_current_value_are_not_changes(conf, monkeypatch, c
     assert settings_cli.apply_settings(_args(**values)) == 0
     assert "変更はありません" in capsys.readouterr().out
     assert not called
+
+
+def test_scope_change_keeps_lineworks_user_ids_that_look_like_secret_names(conf):
+    cfg = json.loads(conf.read_text())
+    cfg["notify"]["lineworks"] = {
+        "profile": "synthetic", "application_id": "123", "team_id": "456", "channel_id": "room1",
+        "allowed_user_ids": ["secretary@example.jp"], "project_ids_auto": True,
+        "user_names": {"secretary@example.jp": "合成 秘書"}}
+    conf.write_text(json.dumps(cfg))
+    assert settings_cli.apply_settings(_args(slack_channel="C22222222")) == 0
+    saved = json.loads(conf.read_text())["notify"]
+    assert saved["slack"]["channel_id"] == "C22222222"
+    assert saved["lineworks"]["user_names"] == {"secretary@example.jp": "合成 秘書"}
+
+
+def test_forbidden_setting_message_names_the_item_without_its_value(conf, capsys):
+    args = _args(set=['notify.lineworks={"user_names":{"u1":{"client_secret":"SYNTHETIC-PRIVATE-MARKER"}}}'])
+    assert settings_cli.apply_settings(args) != 0
+    out = capsys.readouterr()
+    assert "notify.lineworks.user_names.u1.client_secret" in out.out + out.err
+    assert "SYNTHETIC-PRIVATE-MARKER" not in out.out + out.err
+
+
+def test_card_thread_on_is_saved_when_the_key_is_absent(conf, capsys):
+    # The notification runtime treats a missing notify.card_thread as off.
+    assert "card_thread" not in json.loads(conf.read_text())["notify"]
+    assert settings_cli.apply_settings(_args(card_thread="on")) == 0
+    assert json.loads(conf.read_text())["notify"]["card_thread"] is True
+    assert settings_cli.state(json.loads(conf.read_text()))["notification"]["card_thread"] is True
+
+
+def test_state_reports_an_absent_card_thread_as_off(conf):
+    assert settings_cli.state(json.loads(conf.read_text()))["notification"]["card_thread"] is False
 
 
 def test_doctor_accepts_standalone_tokens_from_private_env(conf, capsys):

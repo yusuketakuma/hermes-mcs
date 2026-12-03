@@ -13,6 +13,8 @@ from mcs_config import remote_access, validate_config
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
 _MISSING = object()
+# What the notification runtime does when a notify key is absent (it reads card_thread with `is True`).
+NOTIFY_ABSENT = {"interactive": "off", "preview_privacy": "full", "card_thread": False}
 
 
 def _json_default(value):
@@ -72,12 +74,12 @@ def state(cfg, *, root=None):
     return {
         "runtime_mode": cfg.get("runtime_mode", "hermes"),
         "notification": {
-            "card": notify.get("interactive", "off"),
+            "card": notify.get("interactive", NOTIFY_ABSENT["interactive"]),
             "patient_target": cfg.get("notify_target"),
             "system_target": cfg.get("notify_system_target"),
             "route_epoch": notify.get("route_epoch", 1),
-            "preview_privacy": notify.get("preview_privacy", "full"),
-            "card_thread": notify.get("card_thread", True),
+            "preview_privacy": notify.get("preview_privacy", NOTIFY_ABSENT["preview_privacy"]),
+            "card_thread": notify.get("card_thread", NOTIFY_ABSENT["card_thread"]),
             "scopes": {name: "configured" if isinstance(notify.get(name), dict) else "not_configured"
                        for name in ("slack", "discord", "lineworks")},
         },
@@ -236,7 +238,8 @@ def _validate(changes):
     import settings_ops
     error = settings_ops.validate_changes(changes)
     if error == "settings_key_forbidden":
-        raise ValueError("認証情報や実行方式の項目は mcs settings では変更できません。値は表示・保存していません")
+        raise ValueError(f"{settings_ops.forbidden_setting(changes)} は認証情報か実行方式の項目のため、"
+                         "mcs settings では保存できません。値は表示・保存していません")
     if error:
         raise ValueError(error)
 
@@ -244,7 +247,8 @@ def _validate(changes):
 def collect_changes(args, cfg):
     changes = {}
     effects = []
-    if args.notify_card is not None and args.notify_card != (cfg.get("notify") or {}).get("interactive", "off"):
+    if args.notify_card is not None \
+            and args.notify_card != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
         changes["notify.interactive"] = args.notify_card
         effects.extend(["route_epoch", "notification_worker"])
     if args.notify_text is not None:
@@ -258,10 +262,12 @@ def collect_changes(args, cfg):
             changes["notify_system_target"] = new
             effects.extend(["route_epoch", "notification_worker"])
     if args.preview_privacy is not None \
-            and _put(changes, cfg, "notify.preview_privacy", args.preview_privacy, "full"):
+            and _put(changes, cfg, "notify.preview_privacy", args.preview_privacy,
+                    NOTIFY_ABSENT["preview_privacy"]):
         effects.append("notification_cards")
     if args.card_thread is not None \
-            and _put(changes, cfg, "notify.card_thread", _on_off(args.card_thread, "--card-thread"), True):
+            and _put(changes, cfg, "notify.card_thread", _on_off(args.card_thread, "--card-thread"),
+                    NOTIFY_ABSENT["card_thread"]):
         effects.append("notification_cards")
     if args.semantic_mode is not None and _put(
             changes, cfg, "semantic.mode", None if args.semantic_mode == "auto" else args.semantic_mode):
@@ -302,7 +308,8 @@ def collect_changes(args, cfg):
         if not _put(changes, cfg, key, value):
             continue
         effects.append("config")
-        if key == "notify.interactive" and value != (cfg.get("notify") or {}).get("interactive", "off"):
+        if key == "notify.interactive" \
+                and value != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
             effects.extend(["route_epoch", "notification_worker", "notification_cards"])
         elif key.startswith("notify.") or key == "notify":
             effects.extend(["notification_worker", "notification_cards"])

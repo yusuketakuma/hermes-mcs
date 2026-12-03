@@ -1,8 +1,8 @@
 {
   "category": "fixed",
   "title": "自動更新の取消・同意撤回・再導入の容量見積りを修正",
-  "summary": "自動更新の準備中に取消や期限切れが起きたとき、同じ版の常駐処理を起動し直せたことを確かめてから終了扱いにします。起動し直せなかった場合は準備中の記録を残して再試行します。`mcs update auto-disable` でこのMacの同意撤回を保存できたのに中央への撤回通知が送れなかった場合、エラー終了ではなく成功として扱い、送れなかったことを `central_error` で示します。再導入の空き容量は install.sh が実際にダウンロードするローカルAIモデル（`MCS_LOCAL_MODEL` の指定を含む）で見積もり、install.sh が受け付けないモデル名が指定されているときは `reinstall_model_budget_unverified` で計画を止めます。",
+  "summary": "自動更新の取消・期限切れ時は、同じ版の常駐処理を起動し直せたことを確かめてから終了扱いにします。`mcs update auto-disable` は同意撤回を保存できれば、中央への撤回通知が送れなくても成功とし、`central_error` で示します。再導入の空き容量は install.sh が実際にダウンロードするローカルAIモデルで見積もります。",
   "upgrade": "追加操作は不要です。`reinstall_model_budget_unverified` が出た場合は `MCS_LOCAL_MODEL` の指定を直します（docs/guides/UPGRADE_AGENT.md）。",
-  "details": ["中央への撤回通知は、受付記録の状態と同意の世代が一致したときだけ送信済みとします。", "停止した常駐処理の記録は所有者だけが読めるファイルへ原子的に書きます。", "release_trust・release_scope の配線は段階導入のため未配線のままで、自動更新の無効な端末で自動更新を有効にする変更はありません。"],
+  "details": ["起動し直せなかった場合は準備中の記録を残して再試行します。", "容量の見積りは `MCS_LOCAL_MODEL` の指定を含めます。空の指定は install.sh と同じく auto として扱い、install.sh が受け付けないモデル名のときは `reinstall_model_budget_unverified` で計画を止めます。", "中央への撤回通知は、受付記録の状態と同意の世代が一致したときだけ送信済みとします。", "停止した常駐処理の記録は所有者だけが読めるファイルへ原子的に書きます。", "release_trust・release_scope の配線は段階導入のため未配線のままで、自動更新の無効な端末で自動更新を有効にする変更はありません。"],
   "refs": ["mcs/ops/update/release_auto_abort.py", "mcs/ops/update/release_auto_consent.py", "mcs/ops/update/update_cli.py", "mcs/ops/update/update_preflight.py", "mcs/ops/update/update_planning.py", "mcs/ops/update/release_auto_drain.py"]
 }

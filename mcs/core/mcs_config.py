@@ -295,6 +295,10 @@ def _project_scope_errors(transport: str, scope: dict) -> list[str]:
     return errors
 
 
+# Objects whose keys are data (an ID mapped to a value), not setting names; validate_notify checks their shape.
+DATA_KEYED_OBJECTS = frozenset({"notify.lineworks.user_names"})
+
+
 def validate_notify(ntf: dict) -> list[str]:
     """Subkey checks for the notify block — mirrors notify_cards'
     contracts: interactive is a closed enum, discord delivery scope is

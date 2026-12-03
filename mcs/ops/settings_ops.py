@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 import mcs_util
+from mcs_config import DATA_KEYED_OBJECTS
 from mcs_util import canonical, payload_hash, valid_hash, valid_text
 
 CMD = "ops.settings_apply"
@@ -22,13 +23,31 @@ def _forbidden_key(key) -> bool:
     return lowered in _BLOCKED_EXACT or any(part in lowered for part in _BLOCKED_PARTS)
 
 
-def _holds_forbidden_key(value) -> bool:
-    """Whether a changed value carries a secret-like key at any depth."""
+def _forbidden_path(path: str, value, name: str | None) -> str | None:
+    """The first setting key at or under ``path`` that names a secret or runtime item.
+
+    ``name`` is the key to judge (None for a list item). Keys of the schema's data-keyed objects
+    (IDs such as LINE WORKS user ids) are data, not setting names, so only their values are searched.
+    """
+    if name is not None and _forbidden_key(name):
+        return path
     if isinstance(value, dict):
-        return any(_forbidden_key(key) or _holds_forbidden_key(item) for key, item in value.items())
-    if isinstance(value, list):
-        return any(_holds_forbidden_key(item) for item in value)
-    return False
+        data_keyed = path in DATA_KEYED_OBJECTS
+        items = ((f"{path}.{key}", item, None if data_keyed else str(key)) for key, item in value.items())
+    elif isinstance(value, list):
+        items = ((path, item, None) for item in value)
+    else:
+        return None
+    return next((found for found in (_forbidden_path(*item) for item in items) if found), None)
+
+
+def forbidden_setting(changes: dict) -> str | None:
+    """The dotted path of the first secret or runtime setting key in ``changes``, if any."""
+    for key, value in changes.items():
+        found = _forbidden_path(str(key), value, str(key))
+        if found:
+            return found
+    return None
 
 
 def _jsonable(value) -> bool:
@@ -56,7 +75,7 @@ def validate_changes(changes) -> str | None:
     for key, value in changes.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             return "bad_settings_key"
-        if _forbidden_key(key) or _holds_forbidden_key(value):
+        if _forbidden_path(key, value, key):
             return "settings_key_forbidden"
         if not _jsonable(value):
             return "bad_settings_value"

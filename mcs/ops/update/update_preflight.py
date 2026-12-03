@@ -129,7 +129,7 @@ def _complete_model_set(model_dir: str, specs: list[tuple[str, int]]) -> bool:
 
 def _requested_model_profile() -> str | None:
     """The profile MCS_LOCAL_MODEL names for install.sh (None = auto), as install.sh reads it."""
-    request = os.environ.get("MCS_LOCAL_MODEL", "auto").lower()
+    request = (os.environ.get("MCS_LOCAL_MODEL") or "auto").lower()
     if request == "auto":
         return None
     for key, marker in _MODEL_BLOCK_RE.items():

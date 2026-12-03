@@ -154,6 +154,17 @@ def test_secret_keys_nested_in_values_are_rejected(conf, tmp_path, changes):
     assert "synthetic-secret" not in conf.read_text()
 
 
+def test_lineworks_user_ids_are_data_not_setting_keys():
+    names = {"secretary@example.jp": "合成 秘書", "token-desk@example.jp": "合成 窓口"}
+    assert settings_ops.validate_changes({"notify": {"lineworks": {"user_names": names}}}) is None
+    assert settings_ops.validate_changes({"notify.lineworks": {"user_names": names}}) is None
+    # A secret-like setting key next to (or inside) the data map is still refused.
+    assert settings_ops.validate_changes(
+        {"notify.lineworks": {"user_names": names, "client_secret": "x"}}) == "settings_key_forbidden"
+    assert settings_ops.validate_changes(
+        {"notify.lineworks": {"user_names": {"u1": {"bot_token": "x"}}}}) == "settings_key_forbidden"
+
+
 def test_settings_reason_limit_matches_the_cli_contract(conf, tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     cfg = json.loads(conf.read_text())

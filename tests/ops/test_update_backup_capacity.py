@@ -269,3 +269,19 @@ def test_reinstall_plan_blocks_when_the_installer_is_told_an_unknown_model(capac
     result = capacity.updater.plan("v1.0.1")
     assert "reinstall_model_budget_unverified" in result["blockers"]
     assert result["route"] == "blocked"
+
+
+def test_reinstall_plan_treats_an_empty_model_name_as_auto_like_install_sh(capacity, monkeypatch):
+    import update_preflight
+    capacity.free = 10 ** 15
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setenv("MCS_LOCAL_MODEL", "")
+
+    def refused(*args, **kwargs):
+        raise ConnectionRefusedError("no synthetic local model server")
+
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", refused)
+    monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
+    monkeypatch.setattr(update_planning, "recorded_install_args", lambda: [])
+    result = capacity.updater.plan("v1.0.1")
+    assert "reinstall_model_budget_unverified" not in result["blockers"]
