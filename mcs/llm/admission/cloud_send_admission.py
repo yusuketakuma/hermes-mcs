@@ -56,7 +56,9 @@ FRESH_DEFER = frozenset({
     "http_402", "contract_error",
 })
 # A circuit the provider's account stop latched (owner decision of 2026-12-03): it opens only
-# when a person resumes it, so even paid progress is rebuilt locally meanwhile.
+# when a person resumes it. Meanwhile patient context rebuilds even paid progress locally;
+# semantic replaces only the members local work takes over, and holds the rest (such as a unit
+# that already stores a cloud answer) to continue on the cloud after the resume.
 ACCOUNT_STOPS = frozenset({"auth_error", "payment_required"})
 PRE_SEND_LOCAL = frozenset({
     # definitive: the period, the month, the owner's stop, mode off, scope, facility review, prices
