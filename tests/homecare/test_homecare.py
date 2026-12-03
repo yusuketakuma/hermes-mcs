@@ -336,6 +336,28 @@ def test_bulk_link_audit_subject_reads_the_ui_project_key():
     assert hc.mcs_subject("POST", "link.bulk", None, body, None) == (None, [11, 12])
 
 
+def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    one = patient(db, me["staff_id"])
+    two = patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
+    db.close()
+    monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [
+        {"project_id": 11, "patient_name": "合成 花子"}, {"project_id": 12, "patient_name": "合成 太郎"}])
+    server.allowed = {11, 12}
+    body = {"project": 1, "reason": "導入時の確認", "rows": [
+        {"patient": one["patient_id"], "project": 11}, {"patient": two["patient_id"], "project": 12}]}
+    status, data = resident_request(server, "POST", "/api/hc/link.bulk", body, cookie=cookie)
+    assert status == 200, data
+    entries = list(access_log.read(tmp_path))
+    assert [(entry["kind"], entry["patients"], entry["outcome"]) for entry in entries] == [
+        ("homecare.link.bulk", [11, 12], "submit")]
+
+
 def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(db):
     me = first_staff(db)
     one = patient(db, me["staff_id"])
@@ -796,7 +818,8 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
                                     {"patient": second["patient_id"], "project": 2, "reason": "合成確認"}, cookie=cookie)
     assert status == 400 and json.loads(data)["error"] == "project_not_allowed"
     entries = list(access_log.read(tmp_path))
-    assert [(entry["project_id"], entry["outcome"]) for entry in entries] == [(1, "submit"), (1, "submit"), (2, "submit")]
+    assert [(entry["project_id"], entry["outcome"]) for entry in entries] == [
+        (1, "submit"), (1, "submit"), (2, "submit"), (2, "rejected")]
 
 
 def test_register_script_is_served_and_never_builds_html():
@@ -1283,6 +1306,8 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
                             cookie=cookie)[0] == 400
     assert resident_request(server, "POST", "/api/hc/stamp", {**body, "project_id": 2}, cookie=cookie)[0] == 400
     assert resident_request(server, "POST", "/api/hc/stamp", {**body, "reason": "  "}, cookie=cookie)[0] == 400
+    for oversized in ({**body, "project_id": 2**63}, {**body, "message_id": 2**63}):
+        assert resident_request(server, "POST", "/api/hc/stamp", oversized, cookie=cookie)[0] == 400
     # A valid operation queues exactly one validated local command in the explicit intake.
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 200, data

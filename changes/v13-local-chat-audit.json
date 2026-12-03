@@ -1,0 +1,8 @@
+{
+  "category": "security",
+  "title": "常駐画面の操作記録の対象と受付記録の照会範囲を修正",
+  "summary": "常駐画面で受付記録（receipt）を照会するときも、ほかの画面と同じく閲覧できる患者の範囲を確かめ、アクセス記録へ照会した患者を残すようになりました。照会への回答は結果・エラー・受付ID・版の固定項目だけに絞ります。訪問記録の一括紐付けでは、本文の上位にある患者IDではなく各行の対象部屋をアクセス記録の対象にします。",
+  "upgrade": "常駐画面（local chat）の再起動で反映されます。設定変更は不要です。",
+  "details": ["患者に紐付かない操作の受付記録は常駐画面からは照会できません。", "紐付け・解除が失敗したときも、拒否・競合・保存不可の結果をアクセス記録へ残します。", "不正な形式やNaNを含む入力は、内部エラーではなく固定の400応答で断ります。", "スタンプ操作の投稿IDとプレビューの受付IDは、台帳と同じ正の整数（2^63未満）として確かめます。"],
+  "refs": ["mcs/ops/local_chat/local_chat_requests.py", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/ops/local_chat/local_chat_stamps.py", "mcs/ops/commands/request_build.py", "mcs/ops/mcs_local_chat.py"]
+}

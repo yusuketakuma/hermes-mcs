@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 from mcs_config import TAILNET_HOST, remote_access
-from mcs_util import ProviderSettingsUnreadable
+from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
 import local_chat_homecare as hc
@@ -499,7 +499,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._send(413)
             return _NO_BODY
         try:
-            return json.loads(self.rfile.read(int(length)) or b"null")
+            return strict_json(self.rfile.read(int(length)) or b"null")
         except (ValueError, RecursionError):
             self._error(400, "bad_request")
             return _NO_BODY
@@ -598,7 +598,7 @@ def main(argv=None):
                               or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
         parser.error("--tailnet-host needs --homecare-db, --socket, a *.ts.net name and --access-log-dir")
     if (args.access_log_dir or args.socket or args.cmd_int or args.command_inbox or args.live_ledger) and not args.tailnet_host:
-        parser.error("--access-log-dir, --socket and --cmd-int are for --tailnet-host")
+        parser.error("--access-log-dir, --socket, --cmd-int, --command-inbox and --live-ledger are for --tailnet-host")
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.error("invalid project or port")
     snapshot_ready = True

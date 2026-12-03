@@ -234,8 +234,9 @@ def test_receipt_endpoint_uses_only_the_live_ledger(env):
     command_id = "42345678-1234-4234-8234-123456789abc"
     digest = "ef" * 32
     db = sqlite3.connect(env.live)
-    db.execute("INSERT INTO command_receipts VALUES(?,?,NULL,NULL,'rejected',?,?)",
-               (command_id, digest, json.dumps({"outcome": "rejected", "error": "source_changed"}), time.time()))
+    db.execute("INSERT INTO command_receipts VALUES(?,?,1,NULL,'rejected',?,?)",
+               (command_id, digest, json.dumps({"outcome": "rejected", "error": "source_changed", "project_id": 1}),
+                time.time()))
     db.commit()
     db.close()
     status, raw = call(env.server, "GET", f"/api/ops/receipt?command_id={command_id}&payload_hash={digest}",
@@ -333,3 +334,56 @@ def test_an_id_beyond_the_integer_range_is_a_bad_request(env):
     for path in (f"/api/messages?project={huge}", f"/api/hc/patient?patient_id={huge}"):
         status, raw = call(env.server, "GET", path, cookie=env.cookie)
         assert (status, json.loads(raw)) == (400, {"error": "bad_request"}), path
+
+
+def _stored_receipt(env, command_id, receipt):
+    digest = "ef" * 32
+    db = sqlite3.connect(env.live)
+    db.execute("INSERT INTO command_receipts VALUES(?,?,?,NULL,?,?,?)",
+               (command_id, digest, receipt.get("project_id"), receipt["outcome"], json.dumps(receipt), time.time()))
+    db.commit()
+    db.close()
+    return f"/api/ops/receipt?command_id={command_id}&payload_hash={digest}"
+
+
+def test_receipt_answer_is_scoped_to_its_project_and_logged_with_it(env):
+    import access_log
+    path = _stored_receipt(env, "52345678-1234-4234-8234-123456789abc", {
+        "outcome": "applied", "error": None, "project_id": 1, "request_id": 1, "revision": 2,
+        "reason": "合成の理由", "before": {"title": "合成の件名"}, "after": {"title": "合成の件名2"}})
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 200
+    assert json.loads(raw)["receipt"] == {"outcome": "applied", "error": None, "request_id": 1, "revision": 2}
+    entries = [entry for entry in access_log.read(env.server.access_log_dir) if entry.get("kind") == "ops_receipt"]
+    assert [(entry["project_id"], entry["patients"]) for entry in entries] == [(1, [1])]
+    env.server.allowed = {2}
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "project_not_allowed"
+
+
+def test_receipt_endpoint_does_not_answer_project_less_operation_receipts(env):
+    path = _stored_receipt(env, "62345678-1234-4234-8234-123456789abc", {
+        "outcome": "applied", "error": None, "project_id": None, "backup": "/synthetic/backup/path"})
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 400 and b"synthetic/backup" not in raw
+
+
+@pytest.mark.parametrize("body", [
+    {k: v for k, v in CREATE.items() if k != "title"},
+    {"action": "update", "project_id": 1, "request_id": 1, "reason": "合成の理由"},
+    {**CREATE, "project_id": 2**63},
+    {**CREATE, "source_message_id": 2**63},
+    {"action": "update", "project_id": 1, "request_id": 2**63, "patch": {"status": "done"}, "reason": "合成の理由"},
+])
+def test_preview_answers_malformed_input_with_a_fixed_400(env, body):
+    status, raw = preview(env, body)
+    assert status == 400 and json.loads(raw)["error"].isidentifier()
+
+
+def test_nonfinite_json_numbers_are_refused_as_bad_request(env):
+    _status, raw = preview(env)
+    answer = json.loads(raw)
+    status, raw = call(env.server, "POST", "/api/ops/request.confirm",
+                       {"payload": {**answer["payload"], "due_date": float("nan")}, "payload_hash": answer["payload_hash"]},
+                       cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "bad_request"

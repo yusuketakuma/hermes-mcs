@@ -139,21 +139,21 @@ def new_command(actor: str, fields: dict, project_id: int, command: str,
     payload = command_base(actor, fields, project_id, command)
     if command == "request.create":
         payload.update({
-            "source_message_id": fields["source_message_id"],
+            "source_message_id": fields.get("source_message_id"),
             "source_hash": source_hash,
-            "title": fields["title"],
-            "reason": fields["reason"],
+            "title": fields.get("title"),
+            "reason": fields.get("reason"),
         })
         for key in ("assignee", "due_date"):
             if key in fields:
                 payload[key] = fields[key]
     else:
         payload.update({
-            "request_id": fields["request_id"],
+            "request_id": fields.get("request_id"),
             "expected_revision": revision,
             "expected_source_hash": source_hash,
-            "patch": fields["patch"],
-            "reason": fields["reason"],
+            "patch": fields.get("patch"),
+            "reason": fields.get("reason"),
         })
     if loop_ref_value is not None:
         payload["loop_ref"] = loop_ref_value
@@ -185,6 +185,9 @@ def verify_request_state(payload: dict, view, project_id: int) -> str | None:
     return verify_loop_ref(payload, view, project_id, current["source_message_id"])
 
 
+RECEIPT_FIELDS = ("outcome", "error", "request_id", "revision", "project_id")
+
+
 def lookup_command_receipt(ledger_path, command_id: str, digest: str) -> dict:
     """The authoritative outcome of one enqueued command, read from the LIVE ledger's
     command_receipts over a read-only connection — never from the snapshot, which lags.
@@ -193,7 +196,9 @@ def lookup_command_receipt(ledger_path, command_id: str, digest: str) -> dict:
     ``not_processed`` (no row yet — never a success), ``command_id_conflict`` (the id
     was used for a different payload), ``receipt_corrupt`` (unparseable stored JSON),
     ``result_unavailable`` (the ledger cannot be opened or its schema is not the
-    request schema)."""
+    request schema).  A stored receipt is answered with its outcome fields and its
+    ``project_id`` only, so the caller can scope and record the read; its request
+    content (reason, before/after) never leaves the ledger here."""
     from mcs_util import valid_hash, valid_uuid
     if not valid_uuid(command_id) or not valid_hash(digest):
         return {"outcome": "unknown", "error": "bad_request"}
@@ -226,6 +231,6 @@ def lookup_command_receipt(ledger_path, command_id: str, digest: str) -> dict:
             return {"outcome": "unknown", "error": "receipt_corrupt"}
         if not isinstance(stored, dict) or "outcome" not in stored:
             return {"outcome": "unknown", "error": "receipt_corrupt"}
-        return stored
+        return {key: stored.get(key) for key in RECEIPT_FIELDS}
     finally:
         db.close()
