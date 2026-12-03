@@ -431,3 +431,13 @@ def context_progress_text(value):
     if reason is None and value['held']:
         reason = STATUS_ICONS['paused']
     return '👤 ' + percent + (' ' + reason if reason else '')
+
+
+def context_progress_texts(value, display_version=PROCESSING_DISPLAY_VERSION):
+    """Every context-progress text a card sealed at ``display_version`` may carry.
+    Version 3 cards sealed before the icons show a reasonless hold as ``保留``."""
+    texts = [context_progress_text(value)]
+    if display_version == 3 and value['held'] and value.get('reason') is None:
+        percent = '—' if value['percent'] is None else str(value['percent']) + '%'
+        texts.append('👤 ' + percent + ' 保留')
+    return texts

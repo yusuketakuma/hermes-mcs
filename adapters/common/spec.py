@@ -548,24 +548,19 @@ def validate(spec) -> dict:
             fallback_parts.extend(f"{names[key]} {header_labels[values[key]]}" for key in remaining)
             fallback = " · ".join(fallback_parts)
             provider_fallback = fallback
-            legacy_fallback = None
+            fallbacks = [fallback]
             if version == 4:
                 order = " → ".join(names[key] for key in sequence) if sequence else "不明"
                 if (parts.get('processing_display_version') in (3, 4)
                         and 'context_progress' in header):
-                    from processing_route import context_progress_text
-                    progress_text = context_progress_text(header['context_progress'])
-                    fallback = ' · '.join(value for value in (status_labels[status],
-                        progress_text, provider_fallback) if value)
-                    progress = header['context_progress']
-                    if progress.get('held') and progress.get('reason') is None:
-                        legacy = '👤 ' + ('—' if progress['percent'] is None else str(progress['percent']) + '%') + ' 保留'
-                        legacy_fallback = ' · '.join(value for value in (status_labels[status], legacy,
-                            provider_fallback) if value)
+                    from processing_route import context_progress_texts
+                    fallbacks = [' · '.join(value for value in (status_labels[status], progress_text,
+                                                                provider_fallback) if value)
+                                 for progress_text in context_progress_texts(
+                                     header['context_progress'], parts['processing_display_version'])]
                 else:
-                    fallback = status_labels[status] + " · 採用結果の処理順: " + order + " · " + fallback
+                    fallbacks = [status_labels[status] + " · 採用結果の処理順: " + order + " · " + fallback]
             text = header.get("text")
-            fallbacks = [fallback] + ([legacy_fallback] if legacy_fallback else [])
             if (not isinstance(text, str) or len(text.splitlines()) != 1
                     or all(text != candidate and not (text.endswith(" · " + candidate)
                                                   and len(text) > len(candidate) + 3)

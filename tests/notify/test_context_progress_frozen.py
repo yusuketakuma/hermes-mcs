@@ -176,16 +176,22 @@ def test_creation_resolves_implicit_cloud_mode_from_existing_provider_probe(led,
     assert led.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='cloud_usage_reserve'").fetchone()[0] == 0
 
 
-def test_pre_icon_hold_text_remains_deliverable(led, monkeypatch):
+@pytest.mark.parametrize('display_version, accepted', [(3, True), (4, False)])
+def test_pre_icon_hold_text_is_deliverable_only_on_the_version_that_sealed_it(
+        led, monkeypatch, display_version, accepted):
     monkeypatch.setattr(progress, 'read', lambda *args: value(73, held=True))
     _seed_thread(led, mids=(100,))
     _dispatch(led, _intent(led, payload={'message_ids': [100]}))
     spec = json.loads(_latest_render(led)['spec_json'])
     head = header(spec)
     head['text'] = head['text'].replace('👤 73% ⏸', '👤 73% 保留')
-    from adapters.common import spec as spec_module
+    spec['parts']['processing_display_version'] = display_version
     import hashlib
     from mcs_util import canonical
     spec['parts']['manifest'][0]['sha256'] = hashlib.sha256(
         canonical(spec_module.card_part_payload(spec['parts']))).hexdigest()
-    spec_module.validate(spec)
+    if accepted:
+        spec_module.validate(spec)
+    else:
+        with pytest.raises(ValueError, match='bad_provider_states'):
+            spec_module.validate(spec)
