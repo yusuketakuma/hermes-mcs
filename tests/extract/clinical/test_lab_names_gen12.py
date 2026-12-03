@@ -1332,3 +1332,42 @@ def test_fullwidth_cropped_result_is_unverified_while_a_complete_fullwidth_resul
     lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
     assert not lab.get("unverified")
     assert lab["normalized"]["confirmation"] == "quote_supported"
+
+
+# A panel ends in an open report as often as in a known word; only a condition, a threshold, a
+# request or a dose after its readings can make the listed values thresholds or a prescription.
+@pytest.mark.parametrize("tail,expected", [
+    ("、主治医に連絡済み", "quote_supported"),
+    ("、経過観察となりました", "quote_supported"),
+    ("、前回と著変なし", "quote_supported"),
+    ("、次回採血は1か月後", "quote_supported"),
+    ("とのこと", "quote_supported"),
+    ("、医師に報告済み", "quote_supported"),
+    ("、130未満なら連絡", "unverified"),
+    ("未満なら連絡", "unverified"),
+    ("以下で連絡", "unverified"),
+    ("を超えたら連絡", "unverified"),
+    ("の場合は再検", "unverified"),
+    ("で連絡ください", "unverified"),
+    ("、分2", "unverified"),
+    ("、1日2回", "unverified"),
+    ("、1錠", "unverified"),
+    ("、頓用", "unverified"),
+])
+@pytest.mark.parametrize("unit", ["", "mEq/L"])
+def test_a_panel_is_read_unless_its_rest_conditions_or_doses_it(tail, expected, unit):
+    second = "クレアチニン 0.9" + ("mg/dL" if unit else "")
+    body = f"採血結果 カリウム 4.0{unit}、{second}{tail}"
+    lab = _validated("カリウム", "4.0", unit or None, body)
+    assert lab["value"] == "4.0"
+    assert lab["normalized"]["confirmation"] == expected, body
+
+
+@pytest.mark.parametrize("tail", ["、主治医に連絡済み", "未満なら連絡", "、分2"])
+def test_a_cropped_panel_quote_is_judged_on_its_source_rest(tail):
+    reading = "採血結果 カリウム 4.0mEq/L"
+    body = reading + "、クレアチニン 0.9mg/dL" + tail
+    raw = {"name": "カリウム", "value": "4.0", "unit": "mEq/L", "evidence": reading}
+    lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+    expected = "quote_supported" if tail == "、主治医に連絡済み" else "unverified"
+    assert lab["normalized"]["confirmation"] == expected

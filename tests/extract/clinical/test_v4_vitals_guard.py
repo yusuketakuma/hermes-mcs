@@ -66,6 +66,35 @@ def test_arrhythmia_count_is_not_pulse_rate():
     assert clinical_values.grounded_vitals('不整脈あり、120/80mmHg', {'sbp': 120, 'dbp': 80}) == {'sbp': 120, 'dbp': 80}
 
 
+# A negated finding names no count, and a vital label that names the number across the
+# finding (脈拍 不整脈あり 88) is the reading's label (synthetic).
+@pytest.mark.parametrize('body, vit', [
+    ('脈拍：不整脈なし、72回/分', {'hr': 72}),
+    ('P 不整脈(-) 72', {'hr': 72}),
+    ('HR:不整脈なし 64', {'hr': 64}),
+    ('脈拍は不整脈なく72', {'hr': 72}),
+    ('脈拍 不整脈あり 88', {'hr': 88}),
+    ('脈拍 不整脈は認めず 70', {'hr': 70}),
+    ('血圧130/80。現在不整脈なし、120/70', {'sbp': 120, 'dbp': 70}),
+])
+def test_a_reading_beside_a_negated_or_crossed_arrhythmia_is_kept(body, vit):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == vit
+
+
+@pytest.mark.parametrize('body, vit', [
+    ('不整脈は20回程度', {'hr': 20}),
+    ('不整脈が60～70回', {'hr': 60}),
+    ('不整脈:\n60回', {'hr': 60}),
+    # A label already followed by its own value does not name the later count.
+    ('脈拍72、不整脈20回', {'hr': 20}),
+    # A count or a duration after the number stays the finding's, even after a label.
+    ('脈拍：不整脈が20回', {'hr': 20}),
+    ('脈拍 不整脈あり 20秒持続', {'hr': 20}),
+])
+def test_an_arrhythmia_count_stays_no_reading(body, vit):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == {}
+
+
 def test_reply_counts_as_fact_in_sql_thin_check(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     try:
