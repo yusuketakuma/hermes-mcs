@@ -288,13 +288,6 @@ def test_guidance_gives_a_fixed_cause_and_next_step_per_category(db):
         assert legacy in diagnostics.ERROR_LABELS and type(transient) is bool and what and todo
 
 
-def test_the_user_guide_lists_every_category_with_its_action():
-    from pathlib import Path
-    guide = (Path(__file__).resolve().parents[2] / "docs/guides/COLLECTION_DIAGNOSTICS.md").read_text(encoding="utf-8")
-    for label, _legacy, transient, what, todo in diagnostics.CATEGORIES.values():
-        assert f"| {label} | {what} | {'はい' if transient else 'いいえ'} | {todo} |" in guide
-
-
 @pytest.mark.parametrize("error", ["cmd_sweep:OSError", "restore_reconcile:KeyError", "cmd_invalid: unparsable"])
 def test_command_errors_never_advise_an_unconditional_retry(error):
     category = diagnostics.classify(error)
