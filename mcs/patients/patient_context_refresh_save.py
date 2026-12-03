@@ -397,6 +397,7 @@ def _save_records(u):
             else now if quality == "pending" else now + wait)
         progress["quality_state"] = quality
         progress["wait_reason"] = deferred_reason.partition(":")[0]
+        _save_summary_quality_wait(u, quality, wait)
         if (patient_context_refresh_state.quality_refused(quality)
                 and patient_context_refresh_state._drop_kept_tx(ledger.db, pid)):
             # The quality check refused the newer overview: the published one kept beside it is no
@@ -405,6 +406,9 @@ def _save_records(u):
     elif lane == "A":
         progress.pop("quality_state", None)
         progress.pop("wait_reason", None)
+        if not failure:
+            for key in _SUMMARY_QUALITY_WAIT_KEYS:
+                progress.pop(key, None)
     if failure and chosen:
         # A scan's retry is bound to the occurrence it ran for, like its checkpoint: a cloud
         # attempt that started from the original keeps no cursor, and its attempts still count.
@@ -458,6 +462,32 @@ def _save_records(u):
             ledger.db.rollback()
             return {"status": "source_changed", "done": 0}
     return None
+
+
+_SUMMARY_QUALITY_WAIT_KEYS = ("quality_hold_key", "quality_repeats", "quality_wait_until")
+
+
+def _save_summary_quality_wait(u, quality, wait):
+    """Lane A: bind an unsettled overview check to the input it was given on, with how long it waits.
+
+    The key was read before the run lock (``u.summary_quality_key``); nothing is read here. A
+    failure is held until that input changes (``readiness._summary_quality_wait``). A hold or an
+    unknown may also pass by itself, so it waits ``wait`` seconds, doubled each time the same
+    verdict repeats on the same input, up to ``SUMMARY_QUALITY_WAIT_MAX_S``. Any other deferral
+    keeps the binding and its count; a saved overview drops them (``_save_records``)."""
+    progress, key = u.progress, u.summary_quality_key
+    if not patient_context_refresh_state.quality_unsettled(quality):
+        return
+    if key is None:
+        for name in _SUMMARY_QUALITY_WAIT_KEYS:
+            progress.pop(name, None)
+        return
+    repeats = progress.get("quality_repeats")
+    repeats = (repeats + 1 if progress.get("quality_hold_key") == key and type(repeats) is int and repeats >= 0
+               else 0)
+    progress.update(quality_hold_key=key, quality_repeats=repeats, quality_wait_until=(
+        None if quality == "failed"
+        else u.now + min(wait * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)))
 
 
 def _save_audit_hold(u):

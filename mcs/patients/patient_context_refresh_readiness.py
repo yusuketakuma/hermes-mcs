@@ -506,6 +506,25 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
             and record.get('source_sig') == bound['source_sig'])
 
 
+def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
+    """Lane A's progress with the wait of an unsettled overview check applied while its input is unchanged.
+
+    While the input is the one the verdict was given on (``quality_hold_key``), a failure is held
+    and a hold or an unknown waits until ``quality_wait_until``; once the input changed, only the
+    stored retry time applies. A row without the key waits by its retry time alone."""
+    state, key = progress.get("quality_state"), progress.get("quality_hold_key")
+    if (now is None or key is None or not patient_context_refresh_state.quality_unsettled(state)
+            or key != patient_context_refresh_sources._summary_quality_state_key(
+                cfg, snapshot, scans, overview, state, patient_context_refresh_state.workday_window(now)[0])):
+        return progress
+    if state == "failed":
+        return {**progress, "_quality_held": True}
+    wait, next_try = progress.get("quality_wait_until"), progress.get("next_try")
+    if type(wait) in (int, float) and math.isfinite(wait) and type(next_try) in (int, float) and next_try < wait:
+        return {**progress, "next_try": wait}
+    return progress
+
+
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
              observed_out=None, read=None):
     """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
@@ -526,6 +545,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or block.get("fact_source", "legacy") != "legacy") else cfg)
     proof = proof_for(snapshot, estimate_cfg) if proof_for is not None else None
     stored = patient_context_refresh_sources._scans_from_read(db, pid, snapshot["sources"], snapshot["route"], estimate_cfg, proof)
+    progress = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
     if observed_out is not None:
         observed_out["scans"] = stored
     scans, required_scans = [], []
