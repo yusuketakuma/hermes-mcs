@@ -162,7 +162,9 @@ def test_a_refused_registration_reports_its_own_code_not_a_write_failure(db, mon
         raise ValueError("initial_import_boundary_invalid")
     monkeypatch.setattr(db, "job_add_tx", refuse)
     errors = _capture(db, [_unread_patient(1)])["errors"]
-    assert errors[0] == "project 1: initial_import_boundary_invalid"
+    assert errors[0] == "project 1: patient_write_failed:initial_import_boundary_invalid"
+    import collection_diagnostics
+    assert collection_diagnostics.classify(errors[0]) == "storage"
     assert db.db.execute("SELECT count(*) FROM patients").fetchone()[0] == 0
 
 

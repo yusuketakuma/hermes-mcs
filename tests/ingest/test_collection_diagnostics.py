@@ -210,6 +210,7 @@ PRODUCER_CODES = [
     ("import 7: window_stalled", "incomplete"), ("reconcile 7: bootstrap_error: cdp", "browser"),
     ("discovery: schema_error: projects: page invalid", "schema"),
     ("discovery: patient_write_failed:OSError archived:none", "storage"),
+    ("project 7: patient_write_failed:TypeError", "storage"),
     ("health_write_failed: OSError", "storage"), ("code_changed", "runtime"),
     ("extract: ValueError", "postprocess"), ("extract_llm: TimeoutError", "postprocess"),
     ("drug_map: no_progress", "postprocess"), ("rollup: KeyError", "postprocess"),

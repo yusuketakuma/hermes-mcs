@@ -259,7 +259,8 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
         """Reserve each newly listed live project's cohort and job in one snapshot commit.
 
         Returns ``(project_id, code)`` per project left unregistered: ``db_write_failed``
-        for a database error, else the registered error code or the exception type name."""
+        for a database error, else ``patient_write_failed:`` followed by the registered
+        error code or the exception type name (both codes collection_diagnostics knows)."""
         failures = []
         if not projects:
             return failures
@@ -273,7 +274,7 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
                 except Exception as error:
                     self.db.execute("ROLLBACK TO listed_project")
                     failures.append((p.project_id, "db_write_failed" if isinstance(error, sqlite3.Error)
-                                     else safe_error_code(error)))
+                                     else f"patient_write_failed:{safe_error_code(error)}"))
                 self.db.execute("RELEASE listed_project")
         return failures
 
