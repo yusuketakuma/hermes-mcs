@@ -39,7 +39,7 @@ def test_the_current_value_keeps_its_threshold_flag_on_the_card(monkeypatch):
                         lambda *a, **k: {"source": None, "reasons": [], "held": False, "kind": "clinical"})
     monkeypatch.setattr(structured_view, "_source_row", lambda db, mid: ((body, "full", None, None), True))
     monkeypatch.setattr(structured_view, "_drug_refs", lambda db, mid: [])
-    monkeypatch.setattr(structured_view, "_pharmacy_detail_lines", lambda db, mid: [])
+    monkeypatch.setattr(structured_view, "_pharmacy_detail_lines", lambda db, mid, context: [])
     lines = structured_view.structured_lines(object(), 1)
     assert "バイタル: SpO2 88" in lines and "閾値超過の測定値: SpO2 88" in lines
 

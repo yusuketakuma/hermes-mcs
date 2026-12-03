@@ -575,15 +575,16 @@ _CARD_DETAIL_LABEL = {"storage_status": "保管状況", "storage_place": "保管
 _CONTEXT_SUBJECT_JP = {**_SUBJECT_JP, "unspecified": "対象者の記載なし"}
 
 
-def _pharmacy_detail_lines(db, mid: int) -> list[str]:
-    """One short line per allowed current detail, quoting only its own source value."""
+def _pharmacy_detail_lines(db, mid: int, context) -> list[str]:
+    """One short line per allowed current detail, quoting only its own source value.
+
+    ``context`` is the caller's (body, patient name, room default) source read."""
     import patient_context
     from read_model import message_patient_context, reference_text
     row = db.execute("SELECT project_id,message_id,content_hash,body_state,body_text,posted_at_ts "
                      "FROM messages WHERE message_id=?", (mid,)).fetchone()
     if row is None:
         return []
-    context = _source_context(db, mid)
     lines = []
     for item in message_patient_context(db, dict(row)):
         scope = _CONTEXT_SUBJECT_JP.get(room_subject(item, context, item.get("evidence"), item.get("subject")))
@@ -714,7 +715,7 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
     lines.extend(_med_lines(llm, v1, _drug_refs(db, mid) if drug_candidates else (),
                             context=context, multiline=plain))
     if db is not None:
-        lines.extend(_pharmacy_detail_lines(db, mid))
+        lines.extend(_pharmacy_detail_lines(db, mid, context))
     lines.extend(_request_lines(llm, v1, multiline=plain))
     for mp in _items(v1, "med_periods"):
         if isinstance(mp, dict) and mp.get("start") and item_scope(mp, context, mp.get("raw")) == "patient":

@@ -79,7 +79,7 @@ def test_other_details_and_identity_categories_in_the_same_parent_never_leak(led
 def test_a_post_without_the_allowed_details_renders_as_before(led, monkeypatch):
     _seed(led, [_item("living", "本人の薬は冷蔵保管です。")])
     after = structured_view.structured_lines(led.db, 100, plain=True)
-    monkeypatch.setattr(structured_view, "_pharmacy_detail_lines", lambda db, mid: [])
+    monkeypatch.setattr(structured_view, "_pharmacy_detail_lines", lambda db, mid, context: [])
     assert structured_view.structured_lines(led.db, 100, plain=True) == after
 
 
