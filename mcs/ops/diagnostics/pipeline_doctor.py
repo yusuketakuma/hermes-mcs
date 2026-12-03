@@ -43,6 +43,7 @@ REASONS = frozenset({
     "remaining_decreased", "nothing_left", "no_completions", "not_decreasing",
     "too_few_observations", "no_activity", "remaining_not_counted", "failures_not_fewer",
     "retry_waiting_only", "sends_succeeding", "sends_failing", "no_sends", "deferrals_exceed_completions",
+    "counts_not_comparable",
     "cloud_off", "cloud_paused", "semantic_off", "context_off", "config_unreadable", "config_invalid",
     "read_deadline", "read_limit", "read_failed", "log_unavailable", "log_window_truncated",
     *_CLOUD_STOPS,
@@ -70,11 +71,13 @@ def judge_series(points, completions):
     return "stalled", "not_decreasing"
 
 
-def judge_jev(points, done, due, waiting, circuit_open):
+def judge_jev(points, done, due, waiting, circuit_open, excluded=0):
     """Jev from the drain passes' due counts (``points``), the window's completions and the queue now.
 
     A pass's ``left`` counts only jobs due at its end, so a pass that defers every job records 0;
-    only an empty queue (``due`` and ``waiting`` both 0) is drained."""
+    only an empty queue (``due`` and ``waiting`` both 0) is drained. ``excluded`` jobs (deferred for a
+    reason) are left out of the queue now but not out of a recorded ``left``, so with any of them the
+    two counts are not compared."""
     if circuit_open:
         return "stalled", "circuit_open"
     if due == 0 and waiting == 0:
@@ -83,6 +86,8 @@ def judge_jev(points, done, due, waiting, circuit_open):
         return "stalled", "no_completions"
     if due == 0:
         return "progressing", "retry_waiting_only"
+    if excluded:
+        return "unknown", "counts_not_comparable"
     return judge_series([*points, due], done)
 
 
@@ -340,7 +345,7 @@ def _jev(ledger, cfg, start, now):
         # mcs_queries.paused reads a patient's latest control; a patient with none is never paused
         controlled = {pid for (pid,) in ledger.rows("SELECT DISTINCT project_id FROM artifacts WHERE kind=?",
                                                     (mcs_queries.SEMANTIC_CONTROL_KIND,))}
-        due = waiting = 0
+        due = waiting = excluded = 0
         for project_id, pending, now_due in ledger.each(ledger.rows(
                 f"SELECT project_id, count(*), COALESCE(SUM(next_try<=?),0) FROM fetch_jobs "
                 f"WHERE kind IN ({','.join('?' * len(kinds))}) AND state='pending' GROUP BY project_id",
@@ -348,14 +353,15 @@ def _jev(ledger, cfg, start, now):
             # the drain defers these with no attempt limit, so they never leave the queue on their own
             if (scfg["project_ids"] is not None and project_id not in scfg["project_ids"]
                     or project_id in controlled and mcs_queries.paused(ledger.db, project_id)):
+                excluded += pending
                 continue
             due, waiting = due + now_due, waiting + pending - now_due
-        return points, done, due, waiting, ledger.circuit_open("semantic_circuit", now)
+        return points, done, due, waiting, excluded, ledger.circuit_open("semantic_circuit", now)
     value, stop = ledger.step(read)
     if stop:
         return _row("unknown", stop)
-    points, done, due, waiting, circuit = value
-    return _row(*judge_jev(points, done, due, waiting, circuit), points=[*points, due], completions=done)
+    points, done, due, waiting, excluded, circuit = value
+    return _row(*judge_jev(points, done, due, waiting, circuit, excluded), points=[*points, due], completions=done)
 
 
 def _context(cfg, records, log_stop):

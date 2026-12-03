@@ -175,6 +175,17 @@ def test_jev_leaves_out_jobs_its_drain_only_defers_for_a_reason(home):
     assert (*verdict(row), row["remaining_last"]) == ("stalled", "no_completions", 1)
 
 
+def test_jev_does_not_compare_recorded_counts_with_a_queue_it_filtered(home):
+    # a recorded left still holds the out-of-scope jobs that were due then; the queue now leaves them out
+    scoped = {**CFG, "semantic": {**JEV_ON, "project_ids": [1]}}
+    add(home, "semantic_drain_run", ago=50, content={"left": 40, "done": 1})
+    for _ in range(30):
+        job(home, project_id=1)
+    for _ in range(15):
+        job(home, project_id=2)
+    assert verdict(run(home, scoped)["jev"]) == ("unknown", "counts_not_comparable")
+
+
 def test_jev_switched_off_is_disabled(home):
     result = report(home, {"semantic": {"mode": "off"}})
     assert verdict(result["pipelines"]["jev"]) == ("disabled", "semantic_off")
