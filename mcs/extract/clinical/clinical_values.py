@@ -122,12 +122,15 @@ _FINDING = re.compile(r"不整脈|期外収縮|pvc|pac|vpc|apc|short ?run|ショ
 _FINDING_ABSENT = re.compile(
     r"[ \t]*(?:[はも:][ \t]*)?(?:な[しく]|ない|無[しく]|認め(?:ず|ない|ません)|[み見]られ(?:ず|ない|ません)|ありません|\([ \t]*[-−ー][ \t]*\))[ \t、,:]*")
 _PAIR_FIRST = re.compile(r"(?<![0-9.])[0-9]+(?:\.[0-9]+)?[ \t]*/[ \t]*$")
+_PAIR_SECOND = re.compile(r"[ \t]*/[ \t]*[0-9]+(?:\.[0-9]+)?")
 _FINDING_PRESENT = re.compile(r"[ \t]*(?:[はが:][ \t]*)?(?:あり|有り|\([ \t]*\+[ \t]*\))[ \t、,:]*")
 # A count, a run, a rate, a range or a duration after the number (20回, 40個, 40拍/分, 3連発, 50発/分,
 # 40/h, 60～70回, 20秒) is a finding's. After an absent finding a pulse rate (72/分, 72回/分, 72bpm) is not.
 _FINDING_COUNT_AFTER = re.compile(
     r"[ \t]*(?:回|個|拍|連発|発|beats?|/[ \t]*(?:分|min|h|hr|時)|[~〜\-]|秒|分間)")
 _PULSE_RATE_AFTER = re.compile(r"[ \t]*(?:(?:回|拍)?[ \t]*/[ \t]*(?:分|min)|bpm)")
+# The finding's own count before the number (PVC 2回 72): the later number is not the finding's.
+_FINDING_OWN_COUNT = re.compile(r"[ \t]*(?:[がは:][ \t]*)?[0-9]+[ \t]*(?:回|個|連発|発|拍)[ \t、,:]*")
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
                 "sbp": "bp", "dbp": "bp", "spo2": "spo2", "bs": "bs"}
 _VITAL_WIN_BACK = 14
@@ -245,11 +248,14 @@ def _fold_chars(text: str) -> str:
 
 def _non_measure_hit(body: str, s: int, e: int) -> bool:
     """Whether the number is a clinical finding's count rather than the reading of a vital label."""
-    folded = _fold_chars(body[:e + _VITAL_WIN_FWD])
-    # The second number of a pair (120/80) is judged where its pair starts.
-    pair = _PAIR_FIRST.search(folded, max(0, s - _VITAL_WIN_BACK), s)
-    if pair is not None:
-        s = pair.start()
+    folded = _fold_chars(body[:e + 2 * _VITAL_WIN_FWD])
+    # A pair (120/80) is judged as one reading, from where it starts to where it ends.
+    first = _PAIR_FIRST.search(folded, max(0, s - _VITAL_WIN_BACK), s)
+    second = None if first else _PAIR_SECOND.match(folded, e)
+    if first is not None:
+        s = first.start()
+    elif second is not None:
+        e = second.end()
     start = max(0, s - _VITAL_WIN_BACK)
     findings = list(_FINDING.finditer(folded, start, s))
     if not findings:
@@ -266,17 +272,27 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
     absent = _FINDING_ABSENT.fullmatch(folded, finding.end(), s) is not None
     if (not absent or not _PULSE_RATE_AFTER.match(folded, e)) and _FINDING_COUNT_AFTER.match(folded, e):
         return True
-    labels = [m for rx in _VITAL_LABELS.values() for m in rx.finditer(body, start, s)
+    # A label is looked for before the first finding too (脈拍 PVCなし、PACなし、72/分).
+    labels = [(cls, m) for cls, rx in _VITAL_LABELS.items()
+              for m in rx.finditer(body, max(0, findings[0].start() - _VITAL_WIN_BACK), s)
               if not any(f.start() <= m.start() < f.end() for f in findings)]
-    # A vital label still waiting for its value names the number across an absent or present finding
-    # (脈拍：不整脈なし、72/分, 脈拍 不整脈あり 88); a label with its own value (脈拍72、不整脈なし 20) does not.
-    before = [m.end() for m in labels if m.end() <= finding.start()]
-    if before and not re.search(r"[0-9]", folded[max(before):s]):
-        return not (absent or _FINDING_PRESENT.fullmatch(folded, finding.end(), s))
-    if any(m.end() > finding.end() for m in labels):
+    # A label written after the finding names the number (不整脈あり、HR 88).
+    if any(m.end() > finding.end() for _, m in labels):
         return False
-    # Without a label, only an absent finding leaves the number to its context (現在不整脈なし、120/70).
-    return not (absent and not before)
+    label_end, label_cls = max(((m.end(), cls) for cls, m in labels if m.end() <= finding.start()),
+                               default=(None, None))
+    # Without a label still waiting for its value (脈拍72、不整脈なし 20 has its own) no vital is named:
+    # 回/分 is shared between pulse and respiration, and a pair is a blood pressure only after its
+    # label (不整脈なし 72/分, PVC 120/80).
+    if label_end is None or re.search(r"[0-9]", folded[label_end:finding.start()]):
+        return True
+    # The waiting label names a pair after a blood-pressure label whatever the finding's words (BP
+    # 期外収縮多発 132/78), and a number after an absent or present finding or after the finding's own
+    # count (脈拍：不整脈なし、72/分, 脈拍 不整脈あり 88, 脈拍 PVC 2回 72).
+    own_count = _FINDING_OWN_COUNT.fullmatch(folded, finding.end(), s) is not None
+    if (first or second) and label_cls == "bp" and (own_count or not re.search(r"[0-9]", folded[finding.end():s])):
+        return False
+    return not (absent or own_count or _FINDING_PRESENT.fullmatch(folded, finding.end(), s))
 
 
 def _vital_superseded(body: str, cls: str, spans, patient_name=None) -> bool:
