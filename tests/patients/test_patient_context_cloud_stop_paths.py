@@ -1834,8 +1834,10 @@ def _unusable_scan(runtime, cfg, monkeypatch, failure):
 
 
 @pytest.mark.parametrize('failure', sorted(_UNUSABLE_SCANS))
-def test_paid_scan_answer_that_fails_validation_ends_in_bounded_resends_then_local_replacement(
+def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replaces_it(
         runtime, real_cloud, monkeypatch, failure):
+    """Owner decision 2026-12-03: the same request is not sent again for a paid answer local
+    validation rejected; the next pass's history stop hands the source to local work."""
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     sent = _unusable_scan(runtime, cfg, monkeypatch, failure)
@@ -1848,21 +1850,16 @@ def test_paid_scan_answer_that_fails_validation_ends_in_bounded_resends_then_loc
             break
     deferred, last = outcomes[:-1], outcomes[-1]
     observed = [(o['status'], o.get('reason'), o.get('cloud_refusal'), o.get('history_stop')) for o in outcomes]
-    # Every pass that met the unusable paid answer recorded it, so the next one did not take it up
-    # again: it asked once more, within the bounded billed resends of the same request.
-    assert len(deferred) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT, observed
-    # Within a pass the answer it just paid for is recorded only with the pass's save, so the strict
-    # check before local work still refuses its prompt and nothing is replaced yet.
-    assert all((o['reason'], o['history_stop']) == ('patient_context_cloud_not_sent', 'no_stop')
-               and o['cloud_refusal'] in ('repeat_success', 'repeat_failed') for o in deferred), observed
-    assert deferred[0]['cloud_refusal'] == 'repeat_success', observed
+    # Within the pass that paid for the unusable answer, it is recorded only with the pass's save, so
+    # the strict check before local work still refuses its prompt and nothing is replaced yet.
+    assert len(deferred) == 1, observed
+    assert (deferred[0]['reason'], deferred[0]['history_stop'], deferred[0]['cloud_refusal']) == (
+        'patient_context_cloud_not_sent', 'no_stop', 'repeat_success'), observed
     failures = _validation_failures(ledger)
-    assert {meta['failure_reason'] for meta in failures} == {failure}
-    assert len(failures) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
-    asked = prompts + cloud_request_guard.FAILED_SEND_BILLED_LIMIT - 1
-    assert len([payload for payload in sent if 'source' in payload]) == asked
-    # At the cap the history stop is definitive: local work answers the source and records each
-    # paid request of the prompt it replaced, once.
+    assert [meta['failure_reason'] for meta in failures] == [failure]
+    # The next pass sends nothing: the send guard refuses the same request at once, and that
+    # definitive history stop lets local work answer the source and record the requests it replaced.
+    assert len([payload for payload in sent if 'source' in payload]) == prompts
     assert last['status'] == 'progressed' and last['cloud_refusal'] == 'repeat_failed', observed
     assert _local_sources(local_calls) and _local_fallback_scans(ledger)
     replaced = sorted(rid for rid, _ in _dispositions(ledger))
@@ -1873,11 +1870,11 @@ def test_paid_scan_answer_that_fails_validation_ends_in_bounded_resends_then_loc
     paid = _usage(ledger)
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == asked
+    assert len([payload for payload in sent if 'source' in payload]) == prompts
     assert _usage(ledger)[:len(paid)] == paid
 
 
-def test_paid_scan_answer_that_fails_validation_without_local_capacity_keeps_the_scan_retry(
+def test_paid_scan_answer_that_fails_validation_without_local_capacity_waits_for_local_work(
         runtime, real_cloud, monkeypatch):
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
@@ -1895,7 +1892,17 @@ def test_paid_scan_answer_that_fails_validation_without_local_capacity_keeps_the
     assert len(sent) == 1 and not local_calls
     clock.wall = content['next_try'] + 1
     clock.mono += refresh.HISTORY_WAIT_S + 1
+    # When it is due the same request is not sent again (owner decision 2026-12-03): the history
+    # stop goes to local work, which waits for capacity without a new failure or paid attempt.
     outcome = step(runtime, cfg=cfg, local_admit=lambda: False)
-    assert (outcome['status'], outcome['reason']) == ('failed', failure), outcome
-    assert len(sent) == 2 and _scan_rows(ledger)[-1][0]['attempts'] == 2
-    assert len(_validation_failures(ledger)) == 2 and not local_calls
+    assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
+        'deferred', 'patient_context_local_capacity', 'repeat_failed'), outcome
+    assert len(sent) == 1 and _scan_rows(ledger)[-1][0]['attempts'] == 1
+    assert len(_validation_failures(ledger)) == 1 and not local_calls and not _dispositions(ledger)
+    # Once local work may run, it answers the source and replaces the paid request.
+    clock.mono += refresh.HISTORY_WAIT_S + 1
+    outcome = step(runtime, cfg=cfg)
+    assert (outcome['status'], outcome['cloud_refusal']) == ('progressed', 'repeat_failed'), outcome
+    assert _local_sources(local_calls) and _local_fallback_scans(ledger)
+    assert _dispositions(ledger) == [(rid, 'superseded_local') for rid in _reservations(ledger, 'scan:1')]
+    assert len(sent) == 1

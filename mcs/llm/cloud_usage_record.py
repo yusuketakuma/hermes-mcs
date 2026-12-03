@@ -35,9 +35,16 @@ SUPERSEDE_ROUTES = frozenset({"patient_context", "semantic_backlog", "reextract"
 SUPERSEDE_REASONS = frozenset({
     "result_missing_stale",   # no result past RESULT_STALE_MARGIN_S
     "retry_cap_reached",      # FAILED_SEND_BILLED_LIMIT retryable failures of the same request
-    "resend_refused",         # a failure the send path never resends (4xx, provider refusal, length stop)
+    "resend_refused",         # a failure the send path never resends (4xx, provider refusal,
+                              # a length stop under the same output bound, a patient-context
+                              # answer local validation rejected)
     "not_billed",             # a free attempt of a request ended by one of the above
 })
+# Routes whose unit local work replaces whole (owner decision 2026-12-03): a paid answer local
+# validation rejected is never sent again under the same prompt, whatever the output bound, model
+# or effort. Elsewhere a unit with saved cloud parts may have no local path, so such a failure
+# keeps the bounded resend (FAILED_SEND_BILLED_LIMIT).
+NO_RESEND_AFTER_VALIDATION_ROUTES = frozenset({"patient_context"})
 # A paid answer cut at its output bound fails the same way under the same bound.
 LENGTH_STOP_FAILURE = "length_stop"
 # A provider answer can be financially successful yet unusable after local
@@ -68,7 +75,10 @@ def _resendable_failure(previous, candidate, result, settled, validation_rows):
     Retryable transport loss, a 5xx/429 and a paid contract or protocol failure are; a 4xx,
     a provider refusal, a success and a never-sent attempt are not. A paid answer rejected by
     local validation is, except one cut at its output bound (``length_stop``): the same bound
-    would cut it again, so only a larger ``max_tokens`` may resend it."""
+    would cut it again, so only a larger ``max_tokens`` may resend it. On a
+    :data:`NO_RESEND_AFTER_VALIDATION_ROUTES` route no other rejected answer is resent at all:
+    the same prompt passes only by chance and is billed each time, so local work replaces it.
+    The route is the candidate's, the one the guard's history scan is keyed on."""
     if (result.get('http_class') == 'not_sent'
             or result.get('contract_error_detail') in cloud_client.CONTRACT_ERROR_DETAILS):
         return False
@@ -77,7 +87,7 @@ def _resendable_failure(previous, candidate, result, settled, validation_rows):
                for row in validation_rows):
             old, new = previous.get('max_tokens'), candidate.get('max_tokens')
             return (type(old) is int and type(new) is int and new > old)
-        return True
+        return candidate.get('route') not in NO_RESEND_AFTER_VALIDATION_ROUTES
     if result.get('usage') is not None and result.get('http_class') == 'http_200' \
             and result.get('error_kind') is None:
         return False

@@ -796,14 +796,54 @@ def test_a_length_stop_is_never_resent_under_the_same_output_bound(ledger, stric
     assert _reasons(ledger) == [("superseded_local", "resend_refused")]
 
 
-def test_other_validation_failures_keep_the_bounded_resend(ledger, strict):
-    reservation = _reserve(ledger, route="semantic_backlog")
+def _validation_failed(ledger, route, reason="invalid_json"):
+    reservation = _reserve(ledger, route=route)
     _settle(ledger, reservation, "http_200", None, USAGE)
     ledger.db.execute("BEGIN IMMEDIATE")
-    cloud_usage_record.record_validation_failure_tx(ledger, reservation, failure_reason="invalid_json")
+    cloud_usage_record.record_validation_failure_tx(ledger, reservation, failure_reason=reason)
     ledger.db.commit()
-    _reserve(ledger, route="semantic_backlog")
-    assert len(ledger.artifacts("cloud_usage_reserve")) == 2
+    return reservation
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_other_validation_failures_keep_the_bounded_resend(ledger, strict, route):
+    """Reextract and semantic: an answer local validation rejected stays resendable, since a
+    unit with saved cloud parts may have no local path. Local work replaces it only at the
+    retry cap, like any retryable failure."""
+    limit = cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+    for count in range(1, limit + 1):
+        _validation_failed(ledger, route)
+        if count < limit:
+            assert _refusal(lambda: _supersede(ledger, route=route)).history_refusal == "repeat_failed"
+            assert _dispositions(ledger) == []
+    assert len(ledger.artifacts("cloud_usage_reserve")) == limit
+    refused = _send_refusal(ledger, route)
+    assert refused.history_refusal == "repeat_failed" and refused.retry_cap_reached is True
+    assert len(_supersede(ledger, route=route)) == limit
+    assert _reasons(ledger) == [("superseded_local", "retry_cap_reached")] * limit
+
+
+@pytest.mark.parametrize("reason", [
+    "invalid_json", "patient_context_unsupported_items", "patient_context_length_stop",
+    "patient_context_invalid_response"])
+def test_a_patient_context_validation_failure_is_refused_and_replaced(ledger, reason):
+    """Patient context (owner decision 2026-12-03): the send path refuses the same prompt at
+    once under any output bound, without using the retry cap; the local check with a
+    definitive stop passes it and the commit records it as replaced."""
+    reservation = _validation_failed(ledger, "patient_context", reason)
+    before = _financial(ledger)
+    refused = _send_refusal(ledger, "patient_context")
+    assert refused.history_refusal == "repeat_failed" and getattr(refused, "retry_cap_reached", False) is False
+    assert _send_refusal(ledger, "patient_context", max_tokens=200).history_refusal == "repeat_failed"
+    _refusal(lambda: _reserve(ledger))
+    assert len(ledger.artifacts("cloud_usage_reserve")) == 1
+    # without a definitive stop local work still never passes a settled paid failure
+    assert _refusal(lambda: _guard(ledger)).history_refusal == "repeat_failed"
+    assert _guard(ledger, allow=True) == [reservation["reservation_id"]]
+    assert len(_supersede(ledger)) == 1
+    assert [row["disposition"] for row in _dispositions(ledger)] == ["superseded_local"]
+    assert _financial(ledger) == before
+    assert _send_refusal(ledger, "patient_context").history_refusal == "disposition"
 
 
 def _member_owner(generation="generation"):
