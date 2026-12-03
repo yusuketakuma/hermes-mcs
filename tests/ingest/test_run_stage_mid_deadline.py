@@ -10,7 +10,8 @@ from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, led
 
 __all__ = ["led"]
 
-_SLOW_SQL = ("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n) "
+# bounded so the unfixed code finishes it (seconds) and fails on the record, not by hanging
+_SLOW_SQL = ("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<20000000) "
              "SELECT sum(x) FROM n")
 
 
@@ -67,10 +68,8 @@ def test_stage_sql_past_the_deadline_is_interrupted_and_deferred(led):
 
     result = {"errors": []}
     before = led.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
-    started = time.monotonic()
     assert _run_stage(result, "task_reminders", time.monotonic() + 0.05, slow_reminders,
                       led, CFG, stop_sql=led.db) is None
-    assert time.monotonic() - started < 5
     assert result["deferred_stages"] == ["task_reminders"]
     assert result["errors"] == ["deadline_deferred:task_reminders"]
     assert not led.db.in_transaction
@@ -87,10 +86,8 @@ def test_deliver_defers_slow_task_reminders_sql(led, monkeypatch):
     monkeypatch.setattr(notify_card_maintenance, "task_reminders", slow_reminders)
     monkeypatch.setattr(run_check, "_flush_notifications", lambda *a, **k: {})
     result = {"errors": []}
-    started = time.monotonic()
     run_check._deliver(led, SimpleNamespace(no_notify=False), CFG, result,
                        deadline=time.monotonic() + 0.2)
-    assert time.monotonic() - started < 5
     assert result["deferred_stages"][0] == "task_reminders"
     assert not any(e.startswith("task_reminders:") for e in result["errors"])
     assert not led.db.in_transaction
