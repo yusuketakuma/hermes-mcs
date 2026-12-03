@@ -1,4 +1,4 @@
-"""mcs doctor pipelines judges each pipeline by its remaining work in the window, read-only and bounded."""
+"""mcs doctor pipelines judges each pipeline by what certainly happened in the window, read-only and bounded."""
 import json
 import sqlite3
 from contextlib import closing
@@ -29,7 +29,7 @@ def provider(monkeypatch):
 def home(tmp_path):
     (tmp_path / "data").mkdir()
     Ledger(str(tmp_path / "data" / "ledger.db")).close()
-    # a line older than the window: the log covers the whole window
+    # a line older than the window and than SILENT_S: the log covers both
     (tmp_path / "data" / "mcs.log").write_text(json.dumps({"event": "synthetic", "ts": NOW - 90 * MIN}) + "\n")
     return tmp_path
 
@@ -78,18 +78,21 @@ OVERVIEW = "patient_context_v1"
 CHUNK = "patient_context_scan_chunk_v1"
 
 
-def context_pass(worker, status, reason=None, unit=None):
+def context_pass(worker, status, reason=None, unit=None, **fields):
     """One pass record as a cloud child (``event``) or a local lane (``patient_context``) logs it."""
-    record = {"status": status, **({"reason": reason} if reason else {}), **({"lane": unit} if unit else {})}
+    record = {"status": status, **({"reason": reason} if reason else {}), **({"lane": unit} if unit else {}),
+              **fields}
     return {"event": "patient_context_pass", **record} if worker == "cloud" else {"patient_context": record}
 
 
-def output(home, kind=SCAN, *, ago, cloud=False, unit="u1", **content):
-    """A stored context row (a scan row is an audited checkpoint unless told otherwise); a cloud-route
-    patient's row names its provider."""
+def output(home, kind=SCAN, *, ago, meta=None, unit="u1", **content):
+    """A stored context row (a scan row is an audited checkpoint unless told otherwise)."""
     add(home, kind, ago=ago, project_id=1, content={"failure": None, "held": False, "audited": True, **content},
-        meta={"unit_key": unit, **({"provider": "anthropic", "model": "claude-synthetic"} if cloud
-                                   else {"model": "local-synthetic"})})
+        meta={"unit_key": unit, "model": "local-synthetic", **(meta or {})})
+
+
+def codes(row):
+    return [tuple(pair) for pair in row["codes"]]
 
 
 def test_local_llm_passes_only_when_the_real_pending_count_falls(home):
@@ -195,15 +198,20 @@ def test_jev_leaves_out_jobs_its_drain_only_defers_for_a_reason(home):
     assert (*verdict(row), row["remaining_last"]) == ("stalled", "no_completions", 1)
 
 
-def test_jev_does_not_compare_recorded_counts_with_a_queue_it_filtered(home):
-    # a recorded left still holds the out-of-scope jobs that were due then; the queue now leaves them out
+@pytest.mark.parametrize("done, expected", [
+    ((5, 10), ("progressing", "completions_only")), ((0, 0), ("stalled", "no_completions"))])
+def test_jev_with_excluded_jobs_below_the_record_is_judged_by_its_completions(home, done, expected):
+    # a recorded left still holds the out-of-scope jobs that were due then; the queue now leaves them out,
+    # so a scoped queue below the record is not a measured fall: the window's completions decide
     scoped = {**CFG, "semantic": {**JEV_ON, "project_ids": [1]}}
-    add(home, "semantic_drain_run", ago=50, content={"left": 40, "done": 1})
-    for _ in range(30):
+    add(home, "semantic_drain_run", ago=50, content={"left": 40, "done": done[0]})
+    add(home, "semantic_drain_run", ago=10, content={"left": 25, "done": done[1]})
+    for _ in range(20):
         job(home, project_id=1)
     for _ in range(15):
         job(home, project_id=2)
-    assert verdict(run(home, scoped)["jev"]) == ("unknown", "counts_not_comparable")
+    row = run(home, scoped)["jev"]
+    assert (*verdict(row), row["completions"]) == (*expected, sum(done))
 
 
 def test_jev_with_excluded_jobs_is_stalled_when_its_scoped_queue_alone_is_not_below_the_record(home):
@@ -224,10 +232,11 @@ def test_jev_switched_off_is_disabled(home):
 
 
 @pytest.mark.parametrize("classes, expected", [
-    ([], ("idle", "no_sends")),
-    (["not_sent"], ("unknown", "no_activity")),
+    ([], ("unknown", "no_sends")),
+    (["not_sent"], ("unknown", "no_sends")),
     (["http_200", "http_200", "http_200", "timeout"], ("progressing", "sends_succeeding")),
-    (["http_200", "http_529", "timeout"], ("stalled", "sends_failing")),
+    # sends that succeed but fail more often are degraded; sends with no 200 at all are stalled
+    (["http_200", "http_529", "timeout"], ("degraded", "sends_failing")),
     (["http_429", "transport"], ("stalled", "no_completions")),
 ])
 def test_cloud_is_judged_by_its_sends_in_the_window(home, classes, expected):
@@ -254,43 +263,35 @@ def test_a_sending_cloud_held_by_a_latched_stop_is_stalled_with_its_code(home, f
     assert (home / "data" / "ledger.db").read_bytes() == before
 
 
-def test_a_sending_cloud_with_nothing_to_send_is_idle_and_left_out_of_the_overall(home):
-    log(home, (50, lane(120)), (10, lane(90)), (5, context_pass("local", "complete", NOTHING_DUE)),
-        (4, context_pass("cloud", "deferred", NOTHING_DUE)))
-    add(home, "extract_llm", ago=20, model="local-synthetic")
-    result = report(home, {**CFG, "cloud_llm": CLOUD_ON})
-    assert verdict(result["pipelines"]["cloud_llm"]) == ("idle", "no_sends")
-    assert result["overall"] == "ok"
-
-
-@pytest.mark.parametrize("records, expected", [
+@pytest.mark.parametrize("records, expected_codes", [
+    # a child that found nothing due: nothing records what is left to send, so it is not idle
+    ([context_pass("cloud", "complete", NOTHING_DUE)], [(NOTHING_DUE, 1)]),
+    # a unit the daily cap kept from the cloud after its claim is held back, not stuck
+    ([context_pass("cloud", "deferred", "patient_context_cloud_deferred", unit="A", cloud_refusal="daily_cap"),
+      context_pass("cloud", "deferred", "patient_context_waiting")],
+     [("daily_cap", 1), ("patient_context_waiting", 1)]),
     # no child reported: a stopped child and a quiet one look alike
-    ([], ("unknown", "queue_not_counted")),
-    ([context_pass("cloud", "deferred", "patient_context_cloud_deferred", unit="B")], ("stalled", "work_not_sent")),
-    ([context_pass("cloud", "deferred", "patient_context_waiting")], ("unknown", "queue_not_counted")),
-    # a local lane's empty queue says nothing about the cloud's patients
-    ([context_pass("local", "complete", NOTHING_DUE)], ("unknown", "queue_not_counted")),
+    ([], []),
+    # a local lane's passes say nothing about the cloud
+    ([context_pass("local", "complete", NOTHING_DUE)], []),
 ])
-def test_a_sending_cloud_with_nothing_sent_is_judged_by_its_queue(home, records, expected):
+def test_a_sending_cloud_with_nothing_sent_is_unknown_with_the_child_codes(home, records, expected_codes):
     log(home, *((10 - i, r) for i, r in enumerate(records)))
-    assert verdict(run(home, {**CFG, "cloud_llm": CLOUD_ON})["cloud_llm"]) == expected
+    result = report(home, {**CFG, "cloud_llm": CLOUD_ON})
+    row = result["pipelines"]["cloud_llm"]
+    assert (*verdict(row), codes(row)) == ("unknown", "no_sends", expected_codes)
+    assert result["overall"] != "ok"
 
 
-def test_an_empty_queue_from_a_child_that_stopped_reporting_is_not_idle(home):
-    # a child passes at least every pass deadline plus its longest wait; an older reading may be a dead child's
-    log(home, (30, context_pass("cloud", "complete", NOTHING_DUE)))
-    assert verdict(run(home, {**CFG, "cloud_llm": CLOUD_ON})["cloud_llm"]) == ("unknown", "queue_not_counted")
-    assert verdict(run(home, {**CFG, "cloud_llm": CLOUD_ON})["patient_context"]) == \
-        ("unknown", "remaining_not_counted")
-
-
-def test_a_cloud_with_a_stored_message_window_open_is_not_idle(home):
-    # the reextract backlog keeps no count the doctor can read by index
-    log(home, (5, context_pass("cloud", "complete", NOTHING_DUE)))
-    window = {**CLOUD_ON, "provider": "anthropic", "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
-              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}},
-              "reextract_backlog_until": "2999-01-01T00:00:00+09:00"}
-    assert verdict(run(home, {**CFG, "cloud_llm": window})["cloud_llm"]) == ("unknown", "queue_not_counted")
+def test_a_child_that_writes_without_sending_is_not_stalled(home):
+    # a lane C audit is done without a send; the cloud reports what it cannot know, the context progresses
+    log(home, (10, context_pass("cloud", "progressed", unit="C", done=1)))
+    output(home, ago=10, meta={"provider": "anthropic"})
+    add(home, "cloud_usage_result", ago=12, meta={"http_class": "not_sent"})
+    pipelines = run(home, {**CFG, "cloud_llm": CLOUD_ON})
+    assert (*verdict(pipelines["cloud_llm"]), codes(pipelines["cloud_llm"])) == \
+        ("unknown", "no_sends", [("not_sent", 1)])
+    assert verdict(pipelines["patient_context"]) == ("progressing", "outputs_written")
 
 
 def test_parsing_the_fetched_rows_stays_inside_the_deadline(home, monkeypatch):
@@ -313,14 +314,19 @@ def test_cloud_switched_on_without_its_key_is_stalled(home, provider):
 
 
 @pytest.mark.parametrize("cloud", [{"mode": "off"}, {}])
-def test_the_cloud_kept_off_on_purpose_is_disabled_and_the_overall_stays_ok(home, provider, cloud):
-    # the production state until the cloud resumes: mode off (or no mode and no key), a payment stop latched
+def test_the_production_shape_progresses_locally_with_the_cloud_disabled(home, provider, cloud):
+    # until the cloud resumes: mode off (or no mode and no key), a payment stop latched, the local lanes
+    # extracting and writing patient context, Jev with an empty queue
     provider.clear()
     add(home, "cloud_circuit", ago=5, content=PAYMENT_STOP)
-    log(home, (50, lane(120)), (10, lane(90)), (5, context_pass("local", "complete", NOTHING_DUE)))
+    log(home, (50, lane(120)), (10, lane(90)), (30, context_pass("local", "progressed", unit="A", done=1)),
+        (5, context_pass("local", "complete", NOTHING_DUE)))
     add(home, "extract_llm", ago=20, model="local-synthetic")
+    output(home, OVERVIEW, ago=30)
     result = report(home, {**CFG, "cloud_llm": cloud})
-    assert verdict(result["pipelines"]["cloud_llm"]) == ("disabled", "cloud_off")
+    assert {name: verdict(row) for name, row in result["pipelines"].items()} == {
+        "cloud_llm": ("disabled", "cloud_off"), "local_llm": ("progressing", "remaining_decreased"),
+        "jev": ("drained", "nothing_left"), "patient_context": ("progressing", "outputs_written")}
     assert result["overall"] == "ok"
 
 
@@ -338,13 +344,22 @@ def test_an_unreadable_or_invalid_config_is_unknown_never_disabled(home):
     assert verdict(pipelines["cloud_llm"]) == verdict(pipelines["jev"]) == ("unknown", "config_invalid")
 
 
-def test_a_resting_lane_with_nothing_due_is_drained_whichever_pass_is_last(home):
-    # a lane that found nothing due rests a minute; each resting pass logs deferred with the same reason,
-    # and a lane past 08:00 or refused admission logs a deferred pass with no reason at all
+def test_a_resting_lane_with_nothing_due_is_unknown_with_its_codes(home):
+    # a lane that found nothing due rests a minute and logs each resting pass with the same reason; nothing
+    # records how much is left, so a quiet system is not proven drained
     log(home, *((50 - i, context_pass("local", "complete" if i % 2 == 0 else "deferred", NOTHING_DUE))
                 for i in range(6)), (40, context_pass("local", "deferred")))
+    result = report(home)
+    row = result["pipelines"]["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"], codes(row)) == \
+        ("unknown", "remaining_not_counted", 0, 0, [(NOTHING_DUE, 6), ("deferred", 1)])
+    assert result["overall"] == "unknown"
+
+
+def test_patients_waiting_for_their_extraction_are_unknown_not_stalled(home):
+    log(home, *((50 - 5 * i, context_pass("local", "deferred", "patient_context_waiting")) for i in range(10)))
     row = run(home)["patient_context"]
-    assert (*verdict(row), row["completions"], row["failures"]) == ("drained", "nothing_left", 0, 0)
+    assert (*verdict(row), codes(row)) == ("unknown", "remaining_not_counted", [("patient_context_waiting", 10)])
 
 
 def test_a_failure_recovered_by_a_retry_is_progressing(home):
@@ -356,6 +371,17 @@ def test_a_failure_recovered_by_a_retry_is_progressing(home):
     assert (*verdict(row), row["completions"], row["failures"]) == ("progressing", "outputs_written", 1, 1)
 
 
+def test_outputs_with_more_failures_than_outputs_are_degraded(home):
+    log(home, *((50 - i, context_pass("local", "failed", "patient_context_length_stop", unit="B")) for i in range(24)),
+        (20, context_pass("local", "progressed", unit="A", done=1)))
+    output(home, OVERVIEW, ago=20)
+    result = report(home)
+    row = result["pipelines"]["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("degraded", "outputs_failing", 1, 24)
+    assert result["overall"] == "degraded"
+    assert "総合: 失敗の多い処理があります" in "\n".join(pipeline_doctor._lines(result))
+
+
 def test_resting_deferrals_do_not_outweigh_written_outputs(home):
     log(home, *((50 - i, context_pass("local", "progressed", unit="A")) for i in range(3)),
         *((40 - i, context_pass("local", "deferred", "patient_context_waiting")) for i in range(5)))
@@ -365,23 +391,42 @@ def test_resting_deferrals_do_not_outweigh_written_outputs(home):
     assert (*verdict(row), row["completions"]) == ("progressing", "outputs_written", 3)
 
 
-@pytest.mark.parametrize("records, expected", [
-    ([], ("unknown", "no_activity")),
-    # a pass that claimed a unit and wrote nothing: due work that is not done
-    ([context_pass("local", "deferred", "patient_context_cloud_deferred", unit="B")], ("stalled", "no_completions")),
-    ([context_pass("local", "failed", "patient_context_length_stop", unit="B")], ("stalled", "no_completions")),
-    # patients that wait (a generation quota, a backoff, an unready source) are paced, not proven stuck
-    ([context_pass("local", "deferred", "patient_context_waiting")], ("unknown", "waiting_only")),
-    ([context_pass("local", "deferred", "patient_context_selection_busy"), context_pass("local", "deferred")],
-     ("unknown", "remaining_not_counted")),
-    ([context_pass("local", "deferred", "patient_context_other_role")], ("drained", "nothing_left")),
-    # a later pass that says nothing about the queue does not hide the last one that did
-    ([context_pass("local", "failed", unit="A"), context_pass("local", "deferred", "patient_context_selection_busy")],
-     ("stalled", "no_completions")),
+@pytest.mark.parametrize("records", [
+    # a completed pass that names the lane of its unit, its output saved before the window
+    [context_pass("local", "complete", unit="A", done=1)],
+    # a unit the daily cap kept from the cloud after its claim
+    [context_pass("local", "deferred", "patient_context_cloud_deferred", unit="B", cloud_refusal="daily_cap")],
+    # a summary waiting for its quality check writes no output on every pass
+    [context_pass("local", "deferred", "summary_quality_pending", unit="A") for _ in range(10)],
+    [context_pass("local", "failed", "patient_context_length_stop", unit="B")],
+    [context_pass("local", "deferred", "patient_context_other_role")],
 ])
-def test_patient_context_without_outputs_is_judged_by_its_latest_queue_reading(home, records, expected):
+def test_patient_context_without_outputs_from_a_live_worker_is_unknown(home, records):
     log(home, *((40 - i, r) for i, r in enumerate(records)))
-    assert verdict(run(home)["patient_context"]) == expected
+    assert verdict(run(home)["patient_context"]) == ("unknown", "remaining_not_counted")
+
+
+@pytest.mark.parametrize("last_pass_min, window, expected", [
+    # a worker that passed within SILENT_S is alive, whatever the window
+    (30, 5, ("unknown", "remaining_not_counted")),
+    (58, 60, ("unknown", "remaining_not_counted")),
+    # a claim that hung after the last pass: silent past SILENT_S is stalled
+    (85, 60, ("stalled", "no_activity")),
+    (None, 60, ("stalled", "no_activity")),
+])
+def test_patient_context_without_outputs_is_stalled_only_when_every_worker_went_silent(
+        home, last_pass_min, window, expected):
+    if last_pass_min is not None:
+        log(home, (last_pass_min, context_pass("local", "complete", NOTHING_DUE)))
+    row = pipeline_doctor.diagnose(home, window, CFG, now=NOW)["pipelines"]["patient_context"]
+    assert verdict(row) == expected
+
+
+def test_a_silence_the_log_does_not_reach_back_over_is_unknown(home):
+    # rotated 60 minutes ago: the window is covered, SILENT_S is not
+    (home / "data" / "mcs.log").write_text(json.dumps({"event": "synthetic", "ts": NOW - 60 * MIN}) + "\n")
+    row = pipeline_doctor.diagnose(home, 30, CFG, now=NOW)["pipelines"]["patient_context"]
+    assert verdict(row) == ("unknown", "log_window_truncated")
 
 
 def test_failed_or_held_rows_are_not_outputs(home):
@@ -390,7 +435,8 @@ def test_failed_or_held_rows_are_not_outputs(home):
     output(home, ago=9, held=True)
     output(home, ago=8, audited=False, quality_state="held")
     output(home, ago=90)  # before the window
-    assert verdict(run(home)["patient_context"]) == ("stalled", "no_completions")
+    row = run(home)["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("unknown", "remaining_not_counted", 0, 1)
 
 
 def test_a_scanned_unit_counts_once_even_after_a_later_hold_replaced_its_checkpoint(home):
@@ -407,21 +453,22 @@ def test_a_scanned_unit_counts_once_even_after_a_later_hold_replaced_its_checkpo
     assert run(home)["patient_context"]["completions"] == 1
 
 
-def test_patient_context_judges_the_cloud_child_and_the_local_lane_apart(home):
-    # the child writes for the cloud's patients; the lane claims a unit of its own and writes nothing
-    log(home, (40, context_pass("cloud", "progressed", unit="B")), (30, context_pass("local", "failed", unit="B")))
-    output(home, ago=40, cloud=True)
-    row = run(home)["patient_context"]
-    assert (*verdict(row), row["completions"], row["failures"]) == ("stalled", "no_completions", 1, 1)
-    output(home, ago=20)  # a local output: both workers progress
-    assert verdict(run(home)["patient_context"]) == ("progressing", "outputs_written")
+@pytest.mark.parametrize("meta", [{"provider": "anthropic"}, {"route_provider": "anthropic", "local_fallback": True},
+                                  {}])
+def test_patient_context_counts_outputs_whichever_worker_wrote_them(home, meta):
+    # a local lane that took over the cloud's patients, or serves every patient, writes rows that name
+    # the cloud route; a child that failed does not outweigh them
+    log(home, (40, context_pass("local", "progressed", unit="B")), (30, context_pass("cloud", "failed", unit="B")))
+    output(home, CHUNK, ago=40, meta=meta)
+    row = run(home, {**CFG, "cloud_llm": CLOUD_ON})["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("progressing", "outputs_written", 1, 1)
 
 
 def test_patient_context_switched_off_is_disabled(home):
     off = {**CFG, "extract": {"patient_context": {"enabled": False}}}
     result = report(home, off)
     assert verdict(result["pipelines"]["patient_context"]) == ("disabled", "context_off")
-    assert verdict(run(home, None)["patient_context"]) == ("unknown", "no_activity")  # unreadable is never off
+    assert verdict(run(home, None)["patient_context"]) == ("unknown", "config_unreadable")  # never off
 
 
 def test_a_log_rotated_inside_the_window_is_unknown_whatever_its_size(home):
@@ -474,16 +521,20 @@ def test_cli_prints_counts_and_codes_only(home, monkeypatch, capsys):
         (5, {**context_pass("cloud", "complete", NOTHING_DUE), "patient": "SYNTHETIC-PRIVATE"}))
     add(home, "extract_llm", ago=20, model="local-synthetic", project_id=424242)
     add(home, "semantic_drain_run", ago=30, content={"left": 0, "done": 1})
+    output(home, OVERVIEW, ago=20)
     assert pipeline_doctor.main(["--json"]) == 0
     out = capsys.readouterr().out
     result = json.loads(out)
     assert result["overall"] == "ok"
     assert verdict(result["pipelines"]["cloud_llm"]) == ("disabled", "cloud_off")
+    # a reason the log carries that is not a fixed code is reported as unclassified
+    assert codes(result["pipelines"]["patient_context"]) == [(NOTHING_DUE, 1), ("unclassified", 1)]
     for secret in ("SYNTHETIC-PRIVATE", "424242", "synthetic"):
         assert secret not in out
     assert pipeline_doctor.main([]) == 0
     out = capsys.readouterr().out
     assert "ローカルLLM: 残りなし" in out and "クラウドLLM: 設定で停止中（cloud_off）" in out
+    assert "作業しなかった回の理由 patient_context_nothing_due 1回・unclassified 1回" in out
     monkeypatch.setattr(pipeline_doctor.mcs_util, "config_read_state", lambda: ({}, "unreadable"))
     assert pipeline_doctor.main([]) == 1
     capsys.readouterr()

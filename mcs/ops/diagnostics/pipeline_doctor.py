@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -11,7 +12,8 @@ import time
 from types import SimpleNamespace
 
 import backlog_health
-import cloud_policy
+import cloud_backlog_codes
+import cloud_send_admission
 import mcs_queries
 import mcs_util
 import patient_context_refresh_state
@@ -32,33 +34,31 @@ WINDOW_MIN = (5, 1440)
 PIPELINES = ("cloud_llm", "local_llm", "jev", "patient_context")
 LABELS = {"cloud_llm": "クラウドLLM", "local_llm": "ローカルLLM", "jev": "Jev（意味解析）",
           "patient_context": "患者コンテキスト"}
-# "disabled" is a pipeline the configuration keeps off on purpose and "idle" a sending route with nothing
-# to send that sent nothing in the window; both are left out of the overall verdict.
-VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "unknown": "未確定",
-            "disabled": "設定で停止中", "idle": "待機中"}
-_OUT_OF_OVERALL = frozenset({"disabled", "idle"})
+# "disabled" is a pipeline the configuration keeps off on purpose; it is left out of the overall verdict.
+# "degraded" is work that is done in the window but fails more often than it succeeds.
+VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "degraded": "失敗が多い",
+            "unknown": "未確定", "disabled": "設定で停止中"}
 # The cloud route's unintended stops, as backlog_health.cloud_route_state names them.
 _CLOUD_STOPS = frozenset({"auth_error", "payment_required", "pricing_unverified", "circuit_open",
                           "restore_paused", "no_api_key"})
 REASONS = frozenset({
-    "remaining_decreased", "nothing_left", "no_completions", "not_decreasing",
-    "too_few_observations", "no_activity", "remaining_not_counted", "outputs_written", "waiting_only",
-    "retry_waiting_only", "sends_succeeding", "sends_failing", "no_sends", "work_not_sent", "queue_not_counted",
-    "counts_not_comparable",
+    "remaining_decreased", "nothing_left", "no_completions", "not_decreasing", "completions_only",
+    "too_few_observations", "no_activity", "remaining_not_counted", "outputs_written", "outputs_failing",
+    "retry_waiting_only", "sends_succeeding", "sends_failing", "no_sends",
     "cloud_off", "cloud_paused", "semantic_off", "context_off", "config_unreadable", "config_invalid",
     "read_deadline", "read_limit", "read_failed", "log_unavailable", "log_window_truncated",
     *_CLOUD_STOPS,
 })
 _CLOUD_MODEL_PREFIXES = ("claude-", "gpt-")
-# What one pass record says about its worker's queue (cloud_backlog_codes._context_pass_observation).
-# A resting lane repeats the reason of the pass before it (extract_llm_resident._background_context_refresh),
-# so the status is not read: a reason, or a claimed unit's lane, is. Any other record says nothing.
-_EMPTY_REASONS = frozenset({"patient_context_nothing_due", "patient_context_other_role"})
-_WAITING_REASONS = frozenset({"patient_context_waiting"})
-# How old a worker's last queue reading may be before it no longer speaks for now: a child passes at
-# least every pass deadline (900 s) plus its longest wait (60 s); a local lane may spend a 3600 s
-# extraction batch between context passes.
-_READING_MAX_AGE_S = {"cloud": 1200, "local": 4800}
+# The fixed codes a context pass record may carry (cloud_backlog_codes._context_pass_observation); any
+# other value in the log is reported as "unclassified", so no free text reaches the report.
+_PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.REFUSAL_CODES
+_PASS_STATUSES = frozenset({"complete", "deferred", "source_changed"})
+TOP_CODES = 3
+# A context worker that logged no pass for this long has stopped: the longest gap a working one leaves.
+# A local lane may spend a 3600 s extraction batch between its passes; a cloud child passes at least every
+# pass deadline (900 s) plus its longest wait (60 s). Every worker resting or waiting still logs each pass.
+SILENT_S = 4800
 
 
 class _Stopped(Exception):
@@ -87,8 +87,8 @@ def judge_jev(points, done, due, waiting, circuit_open, excluded=0):
     A pass's ``left`` counts only jobs due at its end, so a pass that defers every job records 0;
     only an empty queue (``due`` and ``waiting`` both 0) is drained. ``excluded`` jobs (deferred for a
     reason) are left out of the queue now but may be in a recorded ``left``, which then only bounds the
-    scoped jobs from above: a scoped queue at or past the first record did not fall, and a smaller one
-    is not compared."""
+    scoped jobs from above: a scoped queue at or past the first record did not fall, and below it the
+    window's completions alone decide."""
     if circuit_open:
         return "stalled", "circuit_open"
     if due == 0 and waiting == 0:
@@ -97,53 +97,49 @@ def judge_jev(points, done, due, waiting, circuit_open, excluded=0):
         return "stalled", "no_completions"
     if due == 0:
         return "progressing", "retry_waiting_only"
-    if excluded and (not points or due < points[0]):
-        return "unknown", "counts_not_comparable"
+    if excluded and points and due < points[0]:
+        return "progressing", "completions_only"
     return judge_series([*points, due], done)
 
 
-# One worker's verdict when it wrote nothing in the window, by its last queue reading.
-_WITHOUT_OUTPUTS = {"empty": ("drained", "nothing_left"), "due": ("stalled", "no_completions"),
-                    "waiting": ("unknown", "waiting_only"), None: ("unknown", "remaining_not_counted")}
-# the worst verdict of the workers is the pipeline's
-_CONTEXT_ORDER = ("stalled", "unknown", "progressing", "drained")
+def _by_failures(done, failed, reasons):
+    """Work done in the window that fails more often than it succeeds is degraded."""
+    return ("degraded", reasons[1]) if failed > done else ("progressing", reasons[0])
 
 
-def judge_context(workers):
-    """Patient context by worker (a cloud child, a local lane): ``workers`` maps each worker seen in the
-    window to its outputs written in the window and its last queue reading ("empty", "due", "waiting"
-    or None). An output is progress; without one the reading decides."""
-    judged = [("progressing", "outputs_written") if outputs else _WITHOUT_OUTPUTS[reading]
-              for outputs, reading in workers.values()]
-    if not judged:
-        return "unknown", "no_activity"
-    return min(judged, key=lambda pair: _CONTEXT_ORDER.index(pair[0]))
+def judge_context(outputs, failures, silent):
+    """Patient context from its outputs and failed passes in the window, and whether its workers went
+    ``silent`` (True: no pass for SILENT_S; False: one passed since; None: the log does not reach back).
+
+    Nothing records how much is left, so without an output it is never drained: only a silence is
+    certain."""
+    if outputs:
+        return _by_failures(outputs, failures, ("outputs_written", "outputs_failing"))
+    if silent is None:
+        return "unknown", "log_window_truncated"
+    return ("stalled", "no_activity") if silent else ("unknown", "remaining_not_counted")
 
 
-def judge_cloud(succeeded, failed, not_sent, queue):
-    """A sending route is judged by whether its sends in the window succeed, and a window that sent
-    nothing by what it had to send (``queue``: "empty", "due", "waiting" or None).
-
-    Only an empty queue is idle; a reservation that was never sent is not idle either."""
+def judge_cloud(succeeded, failed):
+    """A sending route by its sends in the window. Nothing records what it has left to send, so a
+    window without a send is never idle."""
     if not succeeded and not failed:
-        if not_sent:
-            return "unknown", "no_activity"
-        return {"empty": ("idle", "no_sends"), "due": ("stalled", "work_not_sent")}.get(
-            queue, ("unknown", "queue_not_counted"))
+        return "unknown", "no_sends"
     if not succeeded:
         return "stalled", "no_completions"
-    if succeeded < failed:
-        return "stalled", "sends_failing"
-    return "progressing", "sends_succeeding"
+    return _by_failures(succeeded, failed, ("sends_succeeding", "sends_failing"))
 
 
-def _row(verdict, reason, *, points=None, completions=None, failures=None):
+def _row(verdict, reason, *, points=None, completions=None, failures=None, codes=None):
     assert verdict in VERDICTS and reason in REASONS
     return {"verdict": verdict, "reason": reason,
             "remaining_first": points[0] if points else None,
             "remaining_last": points[-1] if points else None,
             "observations": len(points) if points is not None else None,
-            "completions": completions, "failures": failures}
+            "completions": completions, "failures": failures,
+            # the most frequent fixed codes of the window's passes that did no work, as [code, passes]
+            "codes": sorted(codes.items(), key=lambda item: (-item[1], item[0]))[:TOP_CODES]
+            if codes is not None else None}
 
 
 class _Ledger:
@@ -208,10 +204,10 @@ def _count(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def _read_log(path, start, deadline, clock):
-    """Records with a finite ts inside the window from the log's bounded tail, and whether the lines
-    read began after the window start: a tail cut at the byte limit, or a log rotated inside the
-    window (maintenance rotates it past 5 MiB). Then log-based series do not cover the window."""
+def _read_log(path, since, deadline, clock):
+    """Records with a finite ts from ``since`` on, from the log's bounded tail, and the ts of the first
+    line read. A tail cut at the byte limit, or a log rotated since (maintenance rotates it past 5 MiB),
+    begins later than ``since``; then the records do not cover the time from ``since``."""
     if path.is_symlink() or not path.is_file():
         raise FileNotFoundError(path)
     with open(path, "rb") as handle:
@@ -233,9 +229,9 @@ def _read_log(path, start, deadline, clock):
         if type(ts) not in (int, float) or not math.isfinite(ts):
             continue
         first_ts = ts if first_ts is None else first_ts
-        if ts >= start:
+        if ts >= since:
             records.append(record)
-    return records, first_ts is None or first_ts > start
+    return records, first_ts
 
 
 def _extract_points(records):
@@ -255,18 +251,13 @@ def _extract_points(records):
     return points
 
 
-def _queue_reading(record):
-    if record.get("lane") in ("A", "B", "C"):
-        return "due"   # the pass claimed a unit
-    reason = record.get("reason")
-    return "empty" if reason in _EMPTY_REASONS else "waiting" if reason in _WAITING_REASONS else None
-
-
-def _context_readings(records, now):
-    """Per worker seen in the window: its last queue reading and its failed passes. A child (``event``)
-    serves the cloud's patients and a lane (a ``patient_context`` record) the others
-    (extract_llm_resident._context_role); a reading older than the worker's pass gap is None."""
-    workers = {}
+def _context_passes(records, start, now, reaches_back):
+    """The context passes of both workers (a cloud child logs an ``event``, a local lane a
+    ``patient_context`` record; extract_llm_resident._context_role): the window's failed passes, the
+    fixed codes of the window's other passes that did no work, by worker, and whether every worker went
+    silent (judge_context). A resting worker repeats the reason of the pass before it, so a code counts
+    passes, not patients."""
+    last, failures, codes = None, 0, {"cloud": Counter(), "local": Counter()}
     for record in records:
         if record.get("event") == "patient_context_pass":
             worker, observed = "cloud", record
@@ -274,60 +265,40 @@ def _context_readings(records, now):
             worker, observed = "local", record["patient_context"]
         else:
             continue
-        seen = workers.setdefault(worker, {"reading": None, "at": None, "failures": 0})
-        seen["failures"] += observed.get("status") in ("failed", "error")
-        reading = _queue_reading(observed)
-        if reading is not None:
-            seen["reading"], seen["at"] = reading, record["ts"]
-    for worker, seen in workers.items():
-        if seen["at"] is not None and now - seen["at"] > _READING_MAX_AGE_S[worker]:
-            seen["reading"] = None
-    return workers
+        last = record["ts"] if last is None else max(last, record["ts"])
+        status = observed.get("status")
+        if record["ts"] < start or status == "progressed" or observed.get("done") == 1:
+            continue
+        if status in ("failed", "error"):
+            failures += 1
+            continue
+        # the refusal that kept a unit from the cloud names it best; a pass without a reason, its status
+        code = observed.get("cloud_refusal") or observed.get("reason") or status
+        codes[worker][code if type(code) is str and code in _PASS_CODES | _PASS_STATUSES else "unclassified"] += 1
+    silent = False if last is not None and now - last <= SILENT_S else True if reaches_back else None
+    return {"failures": failures, "codes": codes, "silent": silent}
 
 
 def _context_outputs(ledger, start):
-    """Work a successful unit saved in the window (patient_context_refresh_save), per worker: an overview
-    (lane A), a scanned source unit's chunks (lane B, counted once per unit) and an audited scan
+    """Work a successful unit saved in the window (patient_context_refresh_save) by any worker: an
+    overview (lane A), a scanned source unit's chunks (lane B, counted once per unit) and an audited scan
     checkpoint (lane C). The progress row and a scan row are also written for a claim, a failure or a
-    hold, and a later hold of the same source replaces lane B's checkpoint, so neither is read as one.
-    A row of a patient on the cloud route names its provider or route provider (_record_backend)."""
+    hold, and a later hold of the same source replaces lane B's checkpoint, so neither is read as one."""
     state = patient_context_refresh_state
-    outputs, units = {"cloud": 0, "local": 0}, set()
-
-    def count(raw_meta):
-        meta = _json_object(raw_meta) or {}
-        outputs["cloud" if meta.get("provider") or meta.get("route_provider") else "local"] += 1
-    for (raw_meta,) in ledger.each(ledger.window("meta", state.KIND, start)):
-        count(raw_meta)
+    outputs = len(ledger.window("meta", state.KIND, start))
+    units = set()
     for (raw_meta,) in ledger.each(ledger.window("meta", state.CHUNK, start)):
-        unit = (_json_object(raw_meta) or {}).get("unit_key")
-        if unit not in units:
-            units.add(unit)
-            count(raw_meta)
+        units.add((_json_object(raw_meta) or {}).get("unit_key"))
     # a scan row carries its facts: only its flags are read, on the rows the kind and time index select
     flag = "CASE WHEN json_valid(content) AND json_type(content)='object' THEN json_extract(content,'$.{}') END"
-    for raw_meta, audited, failure, held, quality in ledger.each(ledger.rows(
-            "SELECT meta, " + ", ".join(flag.format(key) for key in ("audited", "failure", "held", "quality_state"))
+    for audited, failure, held, quality in ledger.each(ledger.rows(
+            "SELECT " + ", ".join(flag.format(key) for key in ("audited", "failure", "held", "quality_state"))
             + " FROM artifacts WHERE kind=? AND created_at>=? ORDER BY created_at", (state.SCAN, start))):
-        if audited == 1 and not failure and not held and quality is None:
-            count(raw_meta)
-    return outputs
+        outputs += audited == 1 and not failure and not held and quality is None
+    return outputs + len(units)
 
 
-def _cloud_queue(cfg, readings, log_stop):
-    """What the cloud has to send: "empty", "due", "waiting", or None when it cannot be told."""
-    settings, _ = cloud_policy.resolve_settings(cfg)
-    if settings["mode"] != "on":
-        return None   # no child reports what a shadow route would send
-    if cloud_policy.reextract_planned(cfg) or (
-            "semantic_backlog" in settings["routes"] and cloud_policy.semantic_backlog_window(cfg)):
-        return None   # a stored-message window keeps no count the doctor can read by index
-    if "patient_context" not in settings["routes"] or not patient_context_refresh_state.options(cfg)["enabled"]:
-        return "empty"
-    return None if log_stop else readings.get("cloud", {}).get("reading")
-
-
-def _cloud(ledger, cfg, start, readings, log_stop):
+def _cloud(ledger, cfg, start, passes, log_stop):
     if cfg is None:
         return _row("unknown", "config_unreadable")
     state, stop = ledger.step(lambda: backlog_health.cloud_route_state(ledger.db, cfg))
@@ -352,8 +323,11 @@ def _cloud(ledger, cfg, start, readings, log_stop):
     if stop:
         return _row("unknown", stop)
     succeeded, failed, not_sent = value
-    return _row(*judge_cloud(succeeded, failed, not_sent, _cloud_queue(cfg, readings, log_stop)),
-                completions=succeeded, failures=failed)
+    # what the child's passes did instead of sending, and the reservations that were never sent
+    codes = None if log_stop else Counter(passes["codes"]["cloud"])
+    if not_sent:
+        codes = (codes or Counter()) + Counter(not_sent=not_sent)
+    return _row(*judge_cloud(succeeded, failed), completions=succeeded, failures=failed, codes=codes)
 
 
 def _local(ledger, start, records, log_stop):
@@ -427,19 +401,19 @@ def _jev(ledger, cfg, start, now):
     return _row(*judge_jev(points, done, due, waiting, circuit, excluded), points=[*points, due], completions=done)
 
 
-def _context(ledger, cfg, start, readings, log_stop):
-    # an unreadable config is never read as switched off
-    if cfg is not None and not patient_context_refresh_state.options(cfg)["enabled"]:
+def _context(ledger, cfg, start, passes, log_stop):
+    if cfg is None:
+        return _row("unknown", "config_unreadable")
+    if not patient_context_refresh_state.options(cfg)["enabled"]:
         return _row("disabled", "context_off")
     if log_stop:
         return _row("unknown", log_stop)
     outputs, stop = ledger.step(lambda: _context_outputs(ledger, start))
     if stop:
         return _row("unknown", stop)
-    workers = {worker: (outputs[worker], readings.get(worker, {}).get("reading"))
-               for worker in outputs if outputs[worker] or worker in readings}
-    return _row(*judge_context(workers), completions=sum(outputs.values()),
-                failures=sum(seen["failures"] for seen in readings.values()))
+    failures = passes["failures"]
+    return _row(*judge_context(outputs, failures, passes["silent"]), completions=outputs, failures=failures,
+                codes=passes["codes"]["cloud"] + passes["codes"]["local"])
 
 
 def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=READ_SECONDS, steps=1000):
@@ -451,12 +425,15 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
     deadline = clock() + seconds
     data = Path(home) / "data"
     try:
-        records, truncated = _read_log(data / "mcs.log", start, deadline, clock)
-        log_stop = "log_window_truncated" if truncated else None
+        # the tail from the window start, or SILENT_S back when the window is shorter
+        records, first_ts = _read_log(data / "mcs.log", min(start, now - SILENT_S), deadline, clock)
+        log_stop = "log_window_truncated" if first_ts is None or first_ts > start else None
     except _Stopped as stopped:
-        records, log_stop = [], stopped.args[0]
+        records, first_ts, log_stop = [], None, stopped.args[0]
     except (OSError, ValueError):
-        records, log_stop = [], "log_unavailable"
+        records, first_ts, log_stop = [], None, "log_unavailable"
+    passes = _context_passes(records, start, now, first_ts is not None and first_ts <= now - SILENT_S)
+    records = [record for record in records if record["ts"] >= start]
     path = data / "ledger.db"
     pipelines = {}
     try:
@@ -472,16 +449,15 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
             db.row_factory = sqlite3.Row
             sql_deadline.stop_at(db, deadline, steps=steps, clock=clock)
             ledger = _Ledger(db, deadline, clock)
-            readings = _context_readings(records, now)
-            pipelines = {"cloud_llm": _cloud(ledger, cfg, start, readings, log_stop),
+            pipelines = {"cloud_llm": _cloud(ledger, cfg, start, passes, log_stop),
                          "local_llm": _local(ledger, start, records, log_stop),
                          "jev": _jev(ledger, cfg, start, now),
-                         "patient_context": _context(ledger, cfg, start, readings, log_stop)}
+                         "patient_context": _context(ledger, cfg, start, passes, log_stop)}
         finally:
             sql_deadline.release(db)
             db.close()
-    verdicts = {row["verdict"] for row in pipelines.values()} - _OUT_OF_OVERALL
-    overall = "stalled" if "stalled" in verdicts else "unknown" if "unknown" in verdicts else "ok"
+    verdicts = {row["verdict"] for row in pipelines.values()}
+    overall = next((verdict for verdict in ("stalled", "degraded", "unknown") if verdict in verdicts), "ok")
     return {"window_min": window_min, "overall": overall, "pipelines": pipelines}
 
 
@@ -495,9 +471,12 @@ def _lines(report):
             parts.append(f"完了{row['completions']}件")
         if row["failures"] is not None:
             parts.append(f"失敗{row['failures']}件")
+        if row["codes"]:
+            parts.append("作業しなかった回の理由 " + "・".join(f"{code} {count}回" for code, count in row["codes"]))
         yield "  " + "、".join(parts)
-    yield {"ok": "総合: 設定で止めたものと待機中のものを除き、すべて進んでいるか、残りがありません",
+    yield {"ok": "総合: 設定で止めたものを除き、すべて進んでいるか、残りがありません",
            "stalled": "総合: 停滞している処理があります",
+           "degraded": "総合: 失敗の多い処理があります",
            "unknown": "総合: 確かめられない処理があります（正常とは扱いません）"}[report["overall"]]
 
 
