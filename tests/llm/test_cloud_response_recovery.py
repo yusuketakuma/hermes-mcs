@@ -252,11 +252,13 @@ def test_restart_reuses_atomic_paid_answer_without_capacity_reservation_or_new_b
         assert len(calls) == len(locks) == 1
 
 
-def test_validation_failed_paid_answer_is_not_reused_and_allows_bounded_retry(paid):
+def test_validation_failed_paid_answer_is_not_reused_nor_sent_again(paid):
+    """Owner decision 2026-12-03: the rejected answer is not taken up, the same request is
+    refused without a new paid send, and local work may replace it at once."""
     path, _cfg, calls, _locks, _state, unit, _restart = paid
     with closing(Ledger(path)) as ledger:
         with legacy_cloud_routes():
-            first = _ask(unit(ledger))
+            _ask(unit(ledger))
         reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
         ledger.db.execute('BEGIN')
         with ledger.db:
@@ -264,11 +266,16 @@ def test_validation_failed_paid_answer_is_not_reused_and_allows_bounded_retry(pa
                 ledger, reservation, failure_reason='validation', repair_issues={'evidence': 2})
             assert artifact_id == cloud_usage_record.record_validation_failure_tx(
                 ledger, reservation, failure_reason='validation', repair_issues={'evidence': 2})
-        with legacy_cloud_routes():
-            second = _ask(unit(ledger, owner='retry-after-validation'))
-        assert second['text'] == first['text'] and 'reused_response' not in second
-        assert len(calls) == 2
-        assert len(ledger.artifacts('cloud_usage_reserve')) == 2
+        provider = unit(ledger, owner='retry-after-validation')
+        with legacy_cloud_routes(), pytest.raises(cloud_client.CloudNotSent):
+            _ask(provider)
+        assert provider.refusal == ('history', 'repeat_failed')
+        assert len(calls) == 1
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+        assert cloud_inference.supersede_refused(provider) is True
+        ended, = ledger.artifacts('cloud_usage_disposition')
+        assert json.loads(ended['meta'])['disposition'] == 'superseded_local'
+        assert json.loads(ended['meta'])['supersede_reason'] == 'resend_refused'
         failure = ledger.artifacts(cloud_usage_record.VALIDATION_FAILURE_KIND)[0]
         failure_meta = json.loads(failure['meta'])
         assert failure_meta['validation_failure'] is True

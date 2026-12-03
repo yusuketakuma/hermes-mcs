@@ -125,8 +125,8 @@ def _persist_manifest(ledger, project_id, message_id, model, source_fp,
 def _reject_answer(code: str) -> str:
     """Mark the chunk answer just received as failing local validation.
 
-    A paid cloud answer is then never recovered for the same request again;
-    the next attempt is a new send under the existing guards. A local answer
+    A paid cloud answer is then never recovered for the same request again,
+    and the send guard never resends that request: local work replaces it. A local answer
     has no paid result and records nothing. Returns the chunk failure reason."""
     semantic_transport.record_cloud_validation_failure(code)
     return "model"

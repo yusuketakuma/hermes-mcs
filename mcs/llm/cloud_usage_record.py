@@ -35,7 +35,9 @@ SUPERSEDE_ROUTES = frozenset({"patient_context", "semantic_backlog", "reextract"
 SUPERSEDE_REASONS = frozenset({
     "result_missing_stale",   # no result past RESULT_STALE_MARGIN_S
     "retry_cap_reached",      # FAILED_SEND_BILLED_LIMIT retryable failures of the same request
-    "resend_refused",         # a failure the send path never resends (4xx, provider refusal, length stop)
+    "resend_refused",         # a failure the send path never resends (4xx, provider refusal,
+                              # an answer local validation rejected; a length stop only
+                              # under the same output bound)
     "not_billed",             # a free attempt of a request ended by one of the above
 })
 # A paid answer cut at its output bound fails the same way under the same bound.
@@ -66,9 +68,11 @@ def _resendable_failure(previous, candidate, result, settled, validation_rows):
     """Whether the send path may send this same request again as a new billed attempt.
 
     Retryable transport loss, a 5xx/429 and a paid contract or protocol failure are; a 4xx,
-    a provider refusal, a success and a never-sent attempt are not. A paid answer rejected by
-    local validation is, except one cut at its output bound (``length_stop``): the same bound
-    would cut it again, so only a larger ``max_tokens`` may resend it."""
+    a provider refusal, a success and a never-sent attempt are not. Nor is a paid answer
+    rejected by local validation (owner decision 2026-12-03): the identical request under the
+    identical bound would pass only by chance and is billed each time, so local work replaces
+    it. One cut at its output bound (``length_stop``) may be resent only with a larger
+    ``max_tokens``."""
     if (result.get('http_class') == 'not_sent'
             or result.get('contract_error_detail') in cloud_client.CONTRACT_ERROR_DETAILS):
         return False
@@ -77,7 +81,7 @@ def _resendable_failure(previous, candidate, result, settled, validation_rows):
                for row in validation_rows):
             old, new = previous.get('max_tokens'), candidate.get('max_tokens')
             return (type(old) is int and type(new) is int and new > old)
-        return True
+        return False
     if result.get('usage') is not None and result.get('http_class') == 'http_200' \
             and result.get('error_kind') is None:
         return False

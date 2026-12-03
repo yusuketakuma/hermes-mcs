@@ -13,8 +13,8 @@ import patient_context_quality_controller
 
 
 # Why a paid answer was unusable after the unit's own validation: recorded against that answer's
-# reservation (cloud_usage_record.VALIDATION_FAILURE_KIND), so it is never taken up again and the same
-# request is resent only within the send guard's billed limit, after which local work replaces it.
+# reservation (cloud_usage_record.VALIDATION_FAILURE_KIND), so it is never taken up again and the send
+# guard never resends the same request (owner decision 2026-12-03): local work replaces it.
 _VALIDATION_FAILURES = frozenset({
     'patient_context_length_stop',
     'patient_context_invalid_response',
