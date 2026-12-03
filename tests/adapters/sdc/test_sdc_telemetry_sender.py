@@ -315,3 +315,36 @@ def test_unwritable_outbox_still_records_unavailable_and_backs_off(world):
     status = store.read('telemetry-status.json')
     assert status['last_result'] == 'SDC_TELEMETRY_UNAVAILABLE'
     assert status['next_due'] == clock[0] + INTERVAL
+
+
+def _queue_and_wait(store, peer, clock, sender):
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    advance(store, clock, 1800)
+
+
+def test_linked_outbox_still_records_unavailable_and_backs_off(world):
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    outbox = store.root / 'telemetry-outbox.json'
+    target = store.root.parent / 'synthetic-outbox-target.json'
+    os.replace(outbox, target)
+    os.symlink(target, outbox)
+
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    status = store.read('telemetry-status.json')
+    assert status['last_result'] == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert status['next_due'] == clock[0] + INTERVAL
+
+
+def test_tick_deadline_during_outbox_recovery_propagates(world, monkeypatch):
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    os.chmod(store.root / 'telemetry-outbox.json', 0o644)
+
+    def deadline(*args, **kwargs):
+        raise TimeoutError('SDC_TICK_DEADLINE')
+    monkeypatch.setattr(telemetry_outbox, 'clear', deadline)
+    with pytest.raises(TimeoutError):
+        sender.tick(FACTS)
