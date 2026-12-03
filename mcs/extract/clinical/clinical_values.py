@@ -114,7 +114,7 @@ def _outside_words(pattern: str, words=_NOT_LABEL_WORDS) -> str:
 # A vital's label is written before its value (脈は48 / 血圧120/80); a unit after it (98℃, 120/80mmHg) is no
 # label, see _VITAL_UNITS. sbp/dbp share the 血圧 class — position inside the N/M pair decides which.
 _LABEL_GRAMMAR = {
-    "bt":   r"体温|BT|Bt|bt",
+    "bt":   r"体温|BT|Bt|bt|KT",
     # Bare P (BT36.5 P72) — not the P of BP/SpO2/PM.
     "hr":   r"脈拍|脈|心拍|HR|Hr|hr|(?<![A-Za-z])P(?![A-Za-z])",
     "rr":   r"呼吸|RR|Rr|rr",
@@ -127,11 +127,21 @@ _VITAL_LABELS = {cls: re.compile(_outside_words(pattern)) for cls, pattern in _L
 # 脈 of a vein, an artery or a rhythm (静脈, 動脈, 不整脈) mentions no pulse.
 _VITAL_MENTIONS = {cls: re.compile(_outside_words(pattern, ("静脈", "動脈", "整脈")))
                    for cls, pattern in _LABEL_GRAMMAR.items()}
-# Units right after a value (98℃, 120/80mmHg): the vital of an unlabelled number for _nearest_vital_label. Validation
-# never keeps a value on its unit; a unit there only contradicts a key of another vital (_UNIT_AFTER).
+# A symptom of one vital written right before a value, with only the separators rules reads (頻脈 120,
+# 発熱:38.5, 低血糖54), names that vital when no label does; with other words between (脈拍 発熱あり 72) it
+# names nothing. Findings (段脈, 不整脈) and symptoms of no one vital (呼吸困難) are not here.
+_VITAL_SYMPTOMS = {"bt": ("発熱", "高熱"), "hr": ("頻脈", "徐脈"), "rr": ("頻呼吸",), "spo2": ("低酸素",),
+                   "bs": ("低血糖",)}
+_SYMPTOM_BEFORE = re.compile(
+    "(?:" + "|".join(rf"(?P<{cls}>{'|'.join(words)})" for cls, words in _VITAL_SYMPTOMS.items()) + r")[:：は]?\s*$")
+# Units right after a value (98℃, 120/80mmHg): the vital of an unlabelled number for _nearest_vital_label.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
-_UNIT_AFTER = re.compile(r"[ \t]*(?:(?P<bt>℃)|(?P<bp>mmHg)|(?P<rate>(?:回|拍)?[ \t]*[/／][ \t]*分|bpm))")
-_UNIT_CLASSES = {"bt": {"bt"}, "bp": {"bp"}, "rate": {"hr", "rr"}}
+# The unit written right after a reading in validation (_written_as): it confirms a key of its own vital where no
+# label precedes the reading, and contradicts a key of another vital wherever it is. 回/分 is a pulse's or a
+# respiration's alike: the model's key decides which.
+_UNIT_AFTER = re.compile(
+    r"[ \t]*(?:(?P<bt>℃)|(?P<bp>mmHg)|(?P<rate>(?:回|拍)?[ \t]*[/／][ \t]*分|bpm)|(?P<spo2>[%％]))")
+_UNIT_CLASSES = {"bt": {"bt"}, "bp": {"bp"}, "rate": {"hr", "rr"}, "spo2": {"spo2"}}
 # The only words that may sit between a finding and a number for the number to be another label's
 # reading (脈拍 不整脈なし 72, 脈拍 不整脈あり 88). Anything else, including nothing (PVC 40) and a
 # denied or questioned absence (不整脈なしではない 20, 不整脈なしか 40), keeps the number the finding's.
@@ -185,11 +195,20 @@ def _label_before(body: str, s: int):
     return best[1]
 
 
-def _nearest_vital_label(body: str, s: int, e: int):
-    """Label class of the number — the label before its reading, else a unit right after it (a label
-    after the number belongs to the NEXT reading: 血圧120/80 脈60)."""
-    s, e = _reading_span(body, s, e)
+def _named_before(body: str, s: int):
+    """Class of the label before the reading starting at s, else of a symptom right before it (頻脈 120)."""
     label = _label_before(body, s)
+    if label is not None:
+        return label
+    symptom = _SYMPTOM_BEFORE.search(body, max(0, s - _VITAL_WIN_BACK), s)
+    return symptom.lastgroup if symptom is not None else None
+
+
+def _nearest_vital_label(body: str, s: int, e: int):
+    """Label class of the number — the label or symptom before its reading, else a unit right after it (a
+    label after the number belongs to the NEXT reading: 血圧120/80 脈60)."""
+    s, e = _reading_span(body, s, e)
+    label = _named_before(body, s)
     if label is not None:
         return label
     best = None
@@ -400,9 +419,10 @@ def grounded_vitals(body: str | None, vit: dict,
 def _written_as(body: str, s: int, e: int, key: str) -> bool:
     """Whether the number at s:e is written as a reading of vital key.
 
-    The label nearest before its reading must name key's vital, a 120/80 pair must follow a
-    blood-pressure label with the number on key's side, a unit after it must not name another vital,
-    and it must not be a clinical finding's count (PVC 40)."""
+    The label (or the symptom, 頻脈 120) nearest before its reading must name key's vital or, with no label
+    before it at all, the unit right after it must (36.8℃, 120/80mmHg, 72/分, 92%). A 120/80 pair is
+    key's only on key's side, a unit after it must not name another vital, and it must not be a clinical
+    finding's count (PVC 40)."""
     cls = _VITAL_CLASS[key]
     start, end = _reading_span(body, s, e)
     if (start, end) != (s, e) and (cls != "bp" or _bp_side(body, s, e) != key):
@@ -410,7 +430,11 @@ def _written_as(body: str, s: int, e: int, key: str) -> bool:
     unit = _UNIT_AFTER.match(body, end)
     if unit is not None and cls not in _UNIT_CLASSES[unit.lastgroup]:
         return False
-    return _label_before(body, start) == cls and not _non_measure_hit(body, s, e)
+    named = _named_before(body, start)
+    if named is None and unit is not None and not any(
+            rx.search(body, max(0, start - _VITAL_WIN_BACK), start) for rx in _VITAL_LABELS.values()):
+        named = cls
+    return named == cls and not _non_measure_hit(body, s, e)
 
 
 def patient_vitals(values, body, *, patient_name=None):

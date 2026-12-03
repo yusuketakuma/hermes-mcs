@@ -31,16 +31,26 @@ def test_following_label_does_not_relabel(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == vit
 
 
-# A value with no label before it is dropped: a unit after it (36.5℃, 120/80mmHg) and a following label
-# never decide its vital (synthetic).
+# KT names a temperature, and a value with no label before it is kept on a unit of its own vital right
+# after it (36.5℃, 120/80mmHg) (synthetic).
 @pytest.mark.parametrize('body, vit', [
     ('KT36.5 SpO2 97', {'bt': 36.5}),
     ('KT36.5 BP120/80', {'bt': 36.5}),
     ('36.5℃', {'bt': 36.5}),
     ('120/80mmHg', {'sbp': 120, 'dbp': 80}),
-    ('36.5℃', {'hr': 36.5}),
 ])
-def test_an_unlabelled_value_is_dropped_whatever_its_unit(body, vit):
+def test_a_temperature_label_or_an_own_unit_keeps_the_value(body, vit):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == vit
+
+
+# Without a label or a unit of its own vital, a value is dropped: a unit of another vital and a following
+# label never decide its vital (synthetic).
+@pytest.mark.parametrize('body, vit', [
+    ('36.5 SpO2 97', {'bt': 36.5}),
+    ('36.5℃', {'hr': 36.5}),
+    ('120/80', {'sbp': 120, 'dbp': 80}),
+])
+def test_an_unlabelled_value_without_its_own_unit_is_dropped(body, vit):
     assert clinical_values.grounded_vitals(body, dict(vit)) == {}
 
 
@@ -68,7 +78,7 @@ def test_arrhythmia_count_is_not_pulse_rate():
     assert clinical_values.grounded_vitals('不整脈が60～70回', {'hr': 60}) == {}
     assert clinical_values.grounded_vitals('脈拍72。現在、不整脈が20秒持続', {'hr': 72}) == {'hr': 72}
     assert clinical_values.grounded_vitals('不整脈:\n60回', {'hr': 60}) == {}
-    assert clinical_values.grounded_vitals('不整脈あり、120/80mmHg', {'sbp': 120, 'dbp': 80}) == {}
+    assert clinical_values.grounded_vitals('不整脈あり、120/80mmHg', {'sbp': 120, 'dbp': 80}) == {'sbp': 120, 'dbp': 80}
 
 
 # A finding written as absent names no count, so a pulse rate after it (72/分, 72回/分, 72bpm) is the
@@ -114,15 +124,26 @@ def test_a_reading_after_a_finding_with_other_words_or_its_own_count_is_kept(bod
     assert extract_validation.validate({'vitals': dict(vit), 'summary': 's'}, body).get('vitals') == vit
 
 
-# With no label waiting for it, a number after a finding is never a reading, whatever its form: a bare
-# 回/分 is shared between pulse and respiration, and a pair is a blood pressure only after its label.
-# A count after a pair, or another label before it, keeps the pair the finding's (synthetic, from review).
+# With no label before it, a pulse or respiration rate after an absent finding (72/分, 40回/分) is kept under
+# the model's key: 回/分 is either vital's, and the key decides which (synthetic).
 @pytest.mark.parametrize('body, vit', [
     ('不整脈なし 72/分', {'hr': 72}),
-    ('不整脈なし 72', {'hr': 72}),
     ('不整脈は認めず 40回/分', {'hr': 40}),
     ('PVC(-) 40/分', {'hr': 40}),
     ('PVCなし 40/分', {'hr': 40}),
+    ('血圧 不整脈なし、PVCなし、72/分', {'hr': 72}),
+    ('脈拍 PVCなし、PACなし、72/分', {'rr': 72}),
+])
+def test_a_rate_after_an_absent_finding_with_no_label_keeps_the_model_key(body, vit):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == vit
+    assert extract_validation.validate({'vitals': dict(vit), 'summary': 's'}, body).get('vitals') == vit
+
+
+# With no label waiting for it and no unit of the model's vital, a number after a finding is never a
+# reading: a pair is a blood pressure only after its label or with mmHg.
+# A count after a pair, or another label before it, keeps the pair the finding's (synthetic, from review).
+@pytest.mark.parametrize('body, vit', [
+    ('不整脈なし 72', {'hr': 72}),
     ('PVC 2回 72', {'hr': 72}),
     ('PVC 120/80', {'sbp': 120, 'dbp': 80}),
     ('PVC 120/80', {'hr': 80}),
@@ -136,8 +157,6 @@ def test_a_reading_after_a_finding_with_other_words_or_its_own_count_is_kept(bod
     # kept unlabelled under any key: 78 as a pulse, 72 as a respiration or a blood sugar.
     ('BP 期外収縮多発あり 132/78', {'hr': 78}),
     ('血圧 不整脈なしPVCなし 120/80', {'hr': 80}),
-    ('血圧 不整脈なし、PVCなし、72/分', {'hr': 72}),
-    ('脈拍 PVCなし、PACなし、72/分', {'rr': 72}),
     ('脈拍 不整脈なし 期外収縮なし 72', {'bs': 72}),
 ])
 def test_a_number_after_a_finding_without_a_waiting_label_is_no_reading(body, vit):
