@@ -2,7 +2,9 @@
 
 ## 結論
 
-主因は、ファイル hash が偶然変わる事故ではなく、**inference v1 / canonical semantic への移行と、意味解釈 generation の変更が、全履歴を一度だけ再評価する入力として設計されている**ことです。`execution_generation` は public inference version、semantic schema、Jev policy fingerprint、canonical extraction generation を束ねた値で、extraction generation はローカルモデル名・`_FACT_V2_PROMPT`・chunk plan version・chunk sizeを含みます。古い public version、未採用 source、または古い execution generation の job は、過去投稿を含む bounded walk で `reprocess_only` の新しい pending job へ作り直されます。逆に、同じ入力と同じ generation で waiting/complete に入った pass は bookmark になり、運用設定の変更や単なる再実行では全件を巻き戻しません。したがって観測された大半が reprocess という状態は、繰り返し壊れ続けているというより、全履歴を新しい解釈へ移す backlog が大きいこと自体が主因です。
+主因は2層あります。semantic 側は、**inference v1 / canonical semantic への移行と、意味解釈 generation の変更が、全履歴を一度だけ再評価する入力として設計されている**ことです。`execution_generation` は public inference version、semantic schema、Jev policy fingerprint、canonical extraction generation を束ねた値で、extraction generation はローカルモデル名・`_FACT_V2_PROMPT`・chunk plan version・chunk sizeを含みます。古い public version、未採用 source、または古い execution generation の job は、過去投稿を含む bounded walk で `reprocess_only` の新しい pending job へ作り直されます。逆に、同じ入力と同じ generation で waiting/complete に入った pass は bookmark になり、運用設定の変更や単なる再実行では全件を巻き戻しません。したがって semantic で観測された大半が reprocess という状態は、繰り返し壊れ続けているというより、全履歴を新しい解釈へ移す backlog が大きいこと自体が主因です。
+
+抽出側では、調査時点の第一仮説どおりファイル hash 起因の再処理が確認されました。`92c94517e` より前は、自動保留 `held_prior` の有効契約に対象ソースファイルの digest が入っていたため、抽出ロジックを触る更新のたびに保留中の投稿が解放され、同じ保留に戻る再抽出を繰り返していました。これは semantic の全履歴移行とは別の、抽出側の増幅要因です。`92c94517e` で保留契約は抽出世代・患者コンテキスト版・推論エンジン版・手動の `HOLD_EPOCH` だけへ修正済みです。
 
 合成再現では、3件の完全合成投稿に対して extraction generation を1つ差し替えただけで、3件すべてが attempts 0・pending の `reprocess_only` job へ更新されました（`tests/semantic/test_reprocess_generation_research.py`）。既存テストでも、運用設定変更では新しい attempt budget が出ないこと、同じ入力・同じ意味 generation は再開されないことが固定されています。全件更新は意図された安全性ですが、患者数と履歴が増えると1回の移行または世代変更が全履歴分の推論需要になります。
 
@@ -21,11 +23,13 @@
 
 `execution_generation` の構成は `semantic_runtime.execution_generation` にあります。運用時間・費用上限・`max_jobs` などの運用設定は入らず、既存テストでもそれらが新しい attempt budget を与えないことが固定されています。反対に、Jev model、閾値、calibration version、追加命題、fact source、canonical extraction generation、schema version は入ります。
 
-`semantic_extraction.v2_generation` はローカルモデル名・`_FACT_V2_PROMPT`・chunk plan version・chunk sizeから作られます。rawなファイル hash ではありませんが、プロンプト文字列そのものの hash なので、出力意味を変えない整形や前置き最適化でも、文字列が変われば全件再処理の入力になり得ます。2026-12-01 の cloud prompt cache 変更（`3e7a02cba`）は `_FACT_V2_PROMPT` 本文を変えず、cache head を参照するだけなので、この commit 自体は全件再処理の引き金ではありません。調査対象 revision は `origin/main` `8e6c1c09f`、つまり #606 系の cache 変更後です。
+`semantic_extraction.v2_generation` はローカルモデル名・`_FACT_V2_PROMPT`・chunk plan version・chunk sizeから作られます。rawなファイル hash ではありませんが、プロンプト文字列そのものの hash なので、出力意味を変えない整形や前置き最適化でも、文字列が変われば全件再処理の入力になり得ます。2026-12-01 の cloud prompt cache 変更（`3e7a02cba`）は `_FACT_V2_PROMPT` 本文を変えず、cache head を参照するだけなので、この commit 自体は全件再処理の引き金ではありません。調査の初期対象 revision は `8e6c1c09f`、つまり #606 系の cache 変更後です。調査中に main へ入った修正は `92c94517e`・`1be6b4b77`・#734 として分けて記載します。
 
 ### 抽出側
 
 `extract_llm` は `LLM_EXTRACT_VERSION` と public inference version、本文 hash の組で現行判定します。`extract_llm_historical_contracts.json` は古い checkpoint を認識するための有限集合で、現行処理の generation を勝手に変えるものではありません。抽出の全件再処理は、明示的な `LLM_EXTRACT_VERSION` または public inference version の更新で起きます。こちらは semantic の実行世代と別に数える必要があります。
+
+なお `92c94517e` より前は、全件現行判定とは別に、`held_prior` の自動保留契約が対象ソースの digest を含んでいました。対象ソースを変える更新で保留だけが一括解放され、保留中の投稿が再抽出されても多くは同じ保留に戻るため、更新のたびに同じ古い投稿の費用が繰り返し発生しました。これは「全件」ではなく「保留中の古い投稿」の再処理ですが、30日より前の投稿に集中しやすい点で観測と一致します。現行 main ではこの契約は世代版と `HOLD_EPOCH` だけです。
 
 抽出の再処理には世代不一致だけでなく、品質監査の NO_MATCH/urgency不一致、薄い抽出の再確認、人の失敗報告、protected loss の保留があります。`pending_pred` がこれらを合成しますが、選択理由は1つの永続化された reason code ではありません。件数は次の層に分けます。
 
@@ -117,7 +121,9 @@ GROUP BY execution_cause;
 
 ローカル選択では、通知意図のある arrival が先、`reprocess_only` は `ORDER BY` で最後です。continuous arrival があっても backfill に最小 share を残す fairness があり、空き capacity は backfill に流れます。このため「再処理が多数を占める」こと自体は、新着が終わった後の空き枠を使っているだけなら正常です。
 
-一方で cloud backlog の `_select_cloud_due` は patient priority・最新活動・job idで heap に積み、`_REPROCESS_LAST_SQL` を使いません。選択後に arrival/backfill へ分類はしますが、順位付けには反映されません。したがって cloud route が有効だと、reprocess job が arrival と同じ順位で選ばれ得ます。ここは新着遅延に直結する設計差です。
+一方で cloud backlog の `_select_cloud_due` は patient priority・最新活動・job idで heap に積み、調査時点では `_REPROCESS_LAST_SQL` を使いませんでした。選択後に arrival/backfill へ分類はしますが、順位付けには反映されません。したがって cloud route が有効だと、reprocess job が arrival と同じ順位で選ばれ得ます。ここは新着遅延に直結する設計差で、#734 で heap key に reprocess フラグを入れる修正を分けています。
+
+`1be6b4b77` では、cloud backlog の job をローカル枠が処理できず毎分やり直す停滞も修正されています。これは再処理件数そのものではなく、滞留と遅延を増やす要因です。
 
 また `run_due` の preamble で `reprocess_step` が走ります。ここは推論を呼ばず DB 走査と seed だけですが、corpus全体を進めるため、大量時にはジョブ実行前の時間とI/Oを使います。`REPROCESS_STEP_BUDGET_S` と backlog lane の maintenance間隔で上限はありますが、推論枠とは別に計測が必要です。
 
@@ -125,7 +131,7 @@ GROUP BY execution_cause;
 
 | 案 | 内容 | 品質への影響 | 費用・遅延への影響 | 判断 |
 |---|---|---|---|---|
-| A. cloudでもreprocess-last | `_select_cloud_due` の heap key に reprocess フラグを入れ、arrivalと非reprocess backfillを先にする | なし | 新着のcloud遅延を直接減らす | 最優先の修正候補 |
+| A. cloudでもreprocess-last | `_select_cloud_due` の heap key に reprocess フラグを入れ、arrivalと非reprocess backfillを先にする | なし | 新着のcloud遅延を直接減らす | 修正PR #734 に分離 |
 | B. 再処理の日次上限 | 1日あたりの reprocess job 数か推論request数を別枠化する | 古い履歴の更新が遅れる | 世代変更直後の急増を止められる | ownerが上限値を決める |
 | C. 患者あたり上限 | active患者優先、1患者あたり1日N件まで | 活動の無い過去患者が遅れる | 患者数に比例した暴走を防ぐ | Bと併用 |
 | D. 直近優先 | 直近30日→90日→それ以前の順で層化 | 古い患者状態が長く旧世代のまま残る | 新しい業務に効く部分を先に終わらせる | ownerが層を決める |
@@ -138,7 +144,7 @@ GROUP BY execution_cause;
 ## 修正issue案
 
 1. `fix: cloud backlog selection must order reprocess-only jobs after arrivals`
-   - `_select_cloud_due` に `_REPROCESS_LAST_SQL` 相当の ordering を入れ、合成 job で arrival が先になることを固定する。
+   - #734 として実装済み。`_select_cloud_due` に reprocess-last ordering を入れ、持ち越し候補とも順位比較する合成テストを追加した。
 2. `feat: persist semantic reprocess reason codes`
    - adoption時に `reprocess_reasons`（例 `stale_execution_generation`,`stale_source_generation`,`legacy_registry`,`target_missing`,`initial_adoption`）を payloadへ保存し、読取り専用SQLで原因別件数を出せるようにする。
 3. `design: split semantic meaning generation from implementation identity`
