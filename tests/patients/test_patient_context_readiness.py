@@ -19,6 +19,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 import patient_context_refresh as refresh
 import semantic_policy
 import semantic_drain
+import semantic_job_assessment
 import semantic_store
 from semantic_testkit import _cfg, _FakeJev, _llm
 from test_patient_context_refresh import runtime as runtime
@@ -443,7 +444,7 @@ def test_classification_only_reuses_current_assessment_from_summary_mode(runtime
     seed(led, 1, proof=False)
     _raw_proof(led, 1, 1)
     bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
-    result, flag = semantic_drain._assess_target(
+    result, flag = semantic_job_assessment._assess_target(
         led, on, bundle, _FakeJev(), 1, 1, bundle['source_fingerprint'],
         semantic_policy.policy_fingerprint(on), None, time.monotonic() + 60, diagnostics={})
     assert result and flag is None
@@ -580,7 +581,7 @@ def test_classification_only_reuses_real_summary_on_assessment_and_pass(runtime,
     _raw_proof(led, 1, 1)
     _semantic_proof(led, 1, 1, cfg_on)
     bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
-    verdicts, flag = semantic_drain._assess_target(
+    verdicts, flag = semantic_job_assessment._assess_target(
         led, policy, bundle, _FakeJev(), 1, 1, bundle['source_fingerprint'],
         semantic_policy.policy_fingerprint(policy), None, time.monotonic() + 60, diagnostics={})
     assert verdicts and flag is None
@@ -597,7 +598,7 @@ def test_classification_only_holds_corrupt_summary_audit_pair(runtime, damage):
     _raw_proof(led, 1, 1)
     _semantic_proof(led, 1, 1, cfg_on)
     bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
-    result, flag = semantic_drain._assess_target(
+    result, flag = semantic_job_assessment._assess_target(
         led, policy, bundle, _FakeJev(), 1, 1, bundle['source_fingerprint'],
         semantic_policy.policy_fingerprint(policy), None, time.monotonic() + 60, diagnostics={})
     assert result and flag is None and _classified(runtime, cfg_off)

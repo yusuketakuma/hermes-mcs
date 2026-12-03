@@ -30,6 +30,7 @@ import extract_llm
 import cloud_inference
 import inference_dependency_loss
 import semantic_drain
+import semantic_job_summary
 import semantic_transport as transport
 import writer_lock
 from semantic_testkit import _message, _patient, wire_prompt_text
@@ -280,7 +281,7 @@ def test_completed_cloud_summary_is_reused_from_receipt_without_new_send(cloud, 
             monkeypatch.setattr(transport, "LLM_MODEL", "synthetic-next-model")
         before = len(calls)
         scfg = semantic_drain.runtime_config(cfg)[0]
-        summary, reason, error, sent_error, producer = semantic_drain._obtain_summary(
+        summary, reason, error, sent_error, producer = semantic_job_summary._obtain_summary(
             led, scfg, bundle, lambda *a, **kw: pytest.fail("summary model repeated"),
             lambda *args: None, 1, 1, fp, existing["meta"]["policy_fingerprint"],
             [], {}, existing, time.monotonic() + 120, diagnostics={})
@@ -308,7 +309,7 @@ def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud,
     with legacy_cloud_routes():
         with transport.backlog_inference(led, cfg, job, deadline, lambda: True, direct,
                                          local_fallback=lambda *a, **kw: pytest.fail("paid local fallback")) as chat:
-            summary, reason, error, sent_error, _ = semantic_drain._obtain_summary(
+            summary, reason, error, sent_error, _ = semantic_job_summary._obtain_summary(
                 led, scfg, bundle, chat, lambda *args: None, 1, 1, bundle["source_fingerprint"],
                 "synthetic-policy", [], {}, None, deadline, diagnostics={})
             assert summary is not None and summary["_output_overlong"] is True
@@ -355,7 +356,7 @@ def test_invalid_json_paid_answer_is_annotated_and_retried(cloud, monkeypatch):
     with legacy_cloud_routes():
         with transport.backlog_inference(led, cfg, job, deadline, lambda: True, direct,
                                          local_fallback=lambda *a, **kw: pytest.fail("paid local fallback")) as chat:
-            summary, reason, error, sent_error, _ = semantic_drain._obtain_summary(
+            summary, reason, error, sent_error, _ = semantic_job_summary._obtain_summary(
                 led, scfg, bundle, chat, lambda *args: None, 1, 1, bundle["source_fingerprint"],
                 "synthetic-policy", [], {}, None, deadline, diagnostics={})
             assert summary is None and reason == "model" and sent_error is None

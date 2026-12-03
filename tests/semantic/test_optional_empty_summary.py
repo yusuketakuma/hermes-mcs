@@ -515,7 +515,7 @@ def test_empty_repair_candidate_survives_interrupted_audit(
     from semantic_testkit import _FakeJev
 
     db = _seeded(tmp_path)
-    original_obtain = semantic_drain._obtain_summary
+    original_obtain = semantic_job_summary._obtain_summary
     original_summary = semantic_drain.summarize
     original_audit = semantic_audit.audit_claims
     phase = ["negative"]
@@ -582,8 +582,7 @@ def test_empty_repair_candidate_survives_interrupted_audit(
 
     monkeypatch.setattr(semantic_drain, "summarize", summarize)
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
-    monkeypatch.setattr(semantic_drain, "_obtain_summary", obtain)
-    monkeypatch.setattr(semantic_job_summary, '_obtain_summary', semantic_drain._obtain_summary)
+    monkeypatch.setattr(semantic_job_summary, '_obtain_summary', obtain)
     monkeypatch.setattr(semantic_audit, "audit_claims", audit)
     try:
         cfg = _cfg("enforce", budget=100, loop_mode="off")
@@ -658,7 +657,7 @@ def interrupted_empty_repair(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     state = SimpleNamespace(db=_seeded(tmp_path), phase="negative", summaries=[], audits=[], llm_calls=0)
-    original_obtain = semantic_drain._obtain_summary
+    original_obtain = semantic_job_summary._obtain_summary
     original_summary = semantic_drain.summarize
     original_audit = semantic_audit.audit_claims
     injected = []
@@ -766,8 +765,7 @@ def interrupted_empty_repair(tmp_path, monkeypatch):
     state.run, state.retry, state.restart = run, retry, restart
     monkeypatch.setattr(semantic_drain, "summarize", summarize)
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
-    monkeypatch.setattr(semantic_drain, "_obtain_summary", obtain)
-    monkeypatch.setattr(semantic_job_summary, '_obtain_summary', semantic_drain._obtain_summary)
+    monkeypatch.setattr(semantic_job_summary, '_obtain_summary', obtain)
     monkeypatch.setattr(semantic_audit, "audit_claims", audit)
     try:
         run()
