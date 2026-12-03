@@ -280,17 +280,25 @@ def admission_enabled() -> bool:
     staged rollout proves direct-connection rejection on the deployed
     topology. ``MCS_LLM_ADMISSION`` carries the broker SQLite path (or
     ``1`` for the default location)."""
-    configured = _configured_admission()
+    return admission_setting()[0]
+
+
+def admission_setting(cfg: dict | None = None) -> tuple[bool, str]:
+    """(enabled, source): config.json local_llm.admission overrides the legacy
+    env; ``source`` is "config", "env" or "default"."""
+    configured = _configured_admission() if cfg is None else _configured_admission(cfg)
     if configured is not None:
-        return configured
+        return configured, "config"
     v = os.environ.get("MCS_LLM_ADMISSION")
-    return bool(v and v != "0")
+    return (bool(v and v != "0"), "env") if v is not None else (False, "default")
 
 
-def _configured_admission() -> bool | None:
+def _configured_admission(cfg: dict | None = None) -> bool | None:
     """config.json local_llm.admission (bool) when set; it overrides the legacy env."""
-    from mcs_util import load_config
-    ll = load_config().get("local_llm")
+    if cfg is None:
+        from mcs_util import load_config
+        cfg = load_config()
+    ll = cfg.get("local_llm") if isinstance(cfg, dict) else None
     value = ll.get("admission") if isinstance(ll, dict) else None
     return value if type(value) is bool else None
 

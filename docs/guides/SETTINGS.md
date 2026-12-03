@@ -10,6 +10,8 @@ mcs settings list --json
 mcs settings doctor
 ```
 
+`list` は、ローカルAI・Jev・Anthropic/OpenAIの設定を、実際に使われる値と、その値が設定に書かれたもの（設定）か既定か（環境変数で決まるものは環境変数）の組で表示します。Anthropic/OpenAIは mode・対象患者（件数か全患者。IDは表示しません）・処理経路・利用先・優先順位・同時送信数・日次と月次の費用上限・各期限を出します。ローカルAIは接続先（ホストとポートだけ）・モデル・admission・ディスク残量の下限を出します。`cloud_llm.mode` が設定に書かれていない場合は、キーの有無で決まった値と、設定に明示する案内を表示します。設定とは別に、手動の停止（`cloud-llm stop`）などの実行時の停止状態も1行で表示します。`--json` では、各項目が `{"value": ..., "source": "config" | "default" | "env"}` の形になり、停止状態は `cloud_runtime.stop` に入ります。
+
 `list` は秘密値を表示しません。Slack・Discord・LINE WORKSの認証情報は、登録ファイルがあるかだけを示します。`doctor` は設定JSONの誤り、選択した通知サービスに必要な接続設定、ローカル常駐画面とTailscale導入設定の差分をJSONで示します。
 
 ## 変更前の確認

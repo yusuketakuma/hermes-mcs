@@ -343,3 +343,70 @@ def test_config_changed_conflict_requires_new_command_id(conf, monkeypatch, caps
     out = capsys.readouterr().out
     assert "新しい command_id" in out
     assert "同じ command_id" not in out
+
+
+def _cloud(cfg, root, keys=()):
+    return settings_cli.state(cfg, root=root, available_providers=tuple(keys))["cloud"]
+
+
+def test_omitted_cloud_mode_shows_the_value_the_runtime_resolves(conf):
+    cfg = json.loads(conf.read_text())
+    with_key = _cloud(cfg, conf.parent, ("anthropic",))
+    assert with_key["mode"] == {"value": "on", "source": "default"}
+    assert with_key["project_ids"] == {"value": "all", "source": "default"}
+    assert with_key["provider"] == {"value": "anthropic", "source": "default"}
+    assert _cloud(cfg, conf.parent)["mode"] == {"value": "off", "source": "default"}
+
+
+def test_explicit_all_patient_scope_matches_the_omitted_on(conf):
+    import cloud_policy
+    implicit = json.loads(conf.read_text())
+    explicit = {**implicit, "cloud_llm": {"mode": "on", "project_ids": None}}
+    shown = _cloud(explicit, conf.parent, ("anthropic",))
+    assert shown["mode"] == {"value": "on", "source": "config"}
+    assert shown["project_ids"] == {"value": "all", "source": "config"}
+    decided = [cloud_policy.resolve_selection(c, str(conf.parent), available_providers=("anthropic",))
+               for c in (implicit, explicit)]
+    assert decided[0] == decided[1]
+    assert cloud_policy.scope_generation(decided[0][0]) == cloud_policy.scope_generation(decided[1][0])
+
+
+def test_cloud_fields_report_config_or_default_without_patient_ids(conf):
+    cfg = {**json.loads(conf.read_text()),
+           "cloud_llm": {"mode": "on", "project_ids": [101, 102], "max_concurrency": 2,
+                         "daily_cost_limit_usd": 10}}
+    shown = _cloud(cfg, conf.parent, ("anthropic",))
+    assert shown["project_ids"] == {"value": 2, "source": "config"}
+    assert shown["max_concurrency"] == {"value": 2, "source": "config"}
+    assert shown["daily_cost_limit_usd"] == {"value": 10, "source": "config"}
+    assert shown["monthly_cost_limit_usd"]["source"] == "default"
+    assert "101" not in json.dumps(shown)
+
+
+def test_semantic_mode_is_never_reported_as_auto(conf):
+    semantic = settings_cli.state(json.loads(conf.read_text()), root=conf.parent)["semantic"]
+    assert semantic["mode"] == {"value": "off", "source": "default"}
+
+
+def test_local_ai_shows_effective_values_and_their_source(conf, monkeypatch):
+    monkeypatch.delenv("MCS_LLM_ADMISSION", raising=False)
+    monkeypatch.setenv("MCS_DISK_GUARD_MB", "256")
+    cfg = {**json.loads(conf.read_text()),
+           "local_llm": {"url": "http://127.0.0.1:9090/v1/chat/completions", "admission": True}}
+    ai = settings_cli.state(cfg, root=conf.parent)["local_ai"]
+    assert ai["address"] == {"value": "127.0.0.1:9090", "source": "config"}
+    assert ai["model"]["source"] == "default" and ai["model"]["value"]
+    assert ai["admission"] == {"value": True, "source": "config"}
+    assert ai["disk_guard_mb"] == {"value": 256.0, "source": "env"}
+
+
+def test_list_guides_an_omitted_cloud_mode_and_reports_runtime_stop(conf, capsys):
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "cloud_llm.mode が設定に書かれていない" in out
+    assert "実行時の停止: 台帳を読み取れないため確認できません" in out
+    assert "auto" not in out
+    assert settings_cli.main(["list", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["cloud_runtime"] == {"stop": "unknown"}
+    assert report["cloud"]["mode"]["source"] == "default"
