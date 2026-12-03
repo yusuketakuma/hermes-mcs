@@ -506,15 +506,15 @@ def _measure_state(*, git, repo, store, digests, local):
         # stage時にactiveへ耐久保存されたdigestを優先し、apply後の観測で
         # networkへ再取得しない。無ければ従来どおりdeps経由で解決する。
         persisted = active.get('contract_digests') if isinstance(active, dict) else None
-        if isinstance(persisted, dict)                 and type(persisted.get('config_contract_sha256')) is str                 and type(persisted.get('data_contract_sha256')) is str:
+        if isinstance(persisted, dict) \
+                and type(persisted.get('config_contract_sha256')) is str \
+                and type(persisted.get('data_contract_sha256')) is str:
             values = persisted
         else:
             values = digests(target, profile)
         if not isinstance(values, dict):
             raise OwnerError('MEASURE_MISSING')
-        profile = owner.get('profile')
-        profile_sha = profile.get('profile_sha256') \
-            if isinstance(profile, dict) else None
+        profile_sha = profile.get('profile_sha256')
         return {'head': head,
                 'control_closure_sha256': owner.get('control_closure_sha256'),
                 'config_contract_sha256': values.get('config_contract_sha256'),

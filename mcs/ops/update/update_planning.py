@@ -155,13 +155,17 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
                 backup_reserve += os.path.getsize(path)
             except OSError:
                 pass
-        need = reinstall_disk_requirement(cfg, recorded_install_args(), install_sh,
-                                          backup_reserve=backup_reserve)
-        free = shutil.disk_usage(DATA).free
-        reinstall_disk = {"required_bytes": need, "free_bytes": free,
-                          "backup_reserve_bytes": backup_reserve}
-        if free < need:
-            blockers.append("insufficient_disk")
+        try:
+            need = reinstall_disk_requirement(cfg, recorded_install_args(), install_sh,
+                                              backup_reserve=backup_reserve)
+        except ValueError as exc:
+            blockers.append(str(exc))
+        else:
+            free = shutil.disk_usage(DATA).free
+            reinstall_disk = {"required_bytes": need, "free_bytes": free,
+                              "backup_reserve_bytes": backup_reserve}
+            if free < need:
+                blockers.append("insufficient_disk")
     bridge_needed = False
     if not noop:
         # The same refusal apply makes before writers stop (IA-110): report it here.
@@ -184,8 +188,8 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         migration_status = "unverified"
         blockers.append("settings_migration_unverified")
     route = decision["route"]
-    if "insufficient_disk" in blockers \
-            or {"provider_settings_unverified", "provider_update_bridge_required"} & set(blockers):
+    if {"insufficient_disk", "reinstall_model_budget_unverified", "provider_settings_unverified",
+            "provider_update_bridge_required"} & set(blockers):
         route = "blocked"
     if noop and migration_status == "required" and not blockers:
         if reinstall:

@@ -184,6 +184,34 @@ def test_cmd_auto_disable_revokes_consent(control_root, capsys):
     assert owner['consent']['local_consent_epoch'] == 2
 
 
+def test_cmd_auto_disable_reports_unsent_central_revoke_as_a_warning(control_root, capsys, monkeypatch):
+    with Store(control_root, create=True) as store:
+        value = _owner_value(store)
+        value['consent'] = _consent_value()
+        store.write(state.OWNER_NAME, value)
+
+    class SyntheticSendFailure(Exception):
+        code = 'WIRE_SEND_FAILED'
+
+    class FailingWire:
+        def signed_send(self, path, raw):
+            # The local revocation is already durable and the store is free while the send waits.
+            with Store(control_root) as store:
+                assert state.load(store)['consent']['enabled'] is False
+            raise SyntheticSendFailure()
+
+        def verify(self, path, envelope):
+            raise AssertionError('a failed send has no receipt to verify')
+
+    monkeypatch.setattr(update_cli, '_v3_consent_wire', lambda: FailingWire())
+    assert update_cli.cmd_auto_disable(None) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out['status'] == 'ok' and out['action'] == 'disabled'
+    assert out['central_notified'] is False and out['central_error'] == 'WIRE_SEND_FAILED'
+    with Store(control_root) as store:
+        assert state.load(store)['consent']['enabled'] is False
+
+
 def test_cmd_auto_disable_noop_without_consent(control_root, capsys):
     with Store(control_root, create=True) as store:
         store.write(state.OWNER_NAME, _owner_value(store))

@@ -1,5 +1,6 @@
 """v3 launchd drain実装: inventory/stop/probe/RetiredProcess写像の検証。"""
 import os
+import stat
 import sys
 import tempfile
 import types
@@ -388,3 +389,12 @@ def test_native_restart_fail_closed():
         drain, agents_dir=str(agents), run=bad_run)
     with pytest.raises(ServiceError):
         restart2()
+
+
+def test_stop_record_is_a_private_file_with_no_staging_left_behind(tmp_path):
+    state_path = tmp_path / 'drain-state.json'
+    drain, state = make_drain(state_path=str(state_path))
+    running(state, LABELS[0], 101, 1000.5)
+    drain.stopper(drain.services()[0])
+    assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['drain-state.json']

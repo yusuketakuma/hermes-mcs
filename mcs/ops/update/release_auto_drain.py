@@ -23,6 +23,7 @@ import os
 import re
 import uuid
 
+import safe_io
 from release_auto_services import ServiceError
 
 
@@ -164,13 +165,8 @@ class LaunchdDrain:
         if not self._state_path:
             return
         labels = sorted(self._persistent_stopped() | set(self._captured) | {label})
-        directory = os.path.dirname(self._state_path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-        tmp = self._state_path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(labels, f, separators=(',', ':'))
-        os.replace(tmp, self._state_path)
+        safe_io.atomic_write(self._state_path,
+                             lambda f: json.dump(labels, f, separators=(',', ':')), mode=0o600)
 
     def clear_stopped_labels(self):
         self._captured.clear()

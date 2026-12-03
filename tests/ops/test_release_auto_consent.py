@@ -240,7 +240,7 @@ def test_disable_auto_local_only(store):
     consent['expires_at'] = NOW_MS + 30 * 86_400_000
     seed(store, consent=consent)
     before = state.load(store)
-    result = consent_mod.disable_auto(store)
+    result, _request = consent_mod.disable_auto(store)
     assert result['action'] == 'disabled'
     assert result['local_consent_epoch'] == consent['local_consent_epoch'] + 1
     assert result['central_notified'] is False
@@ -276,26 +276,26 @@ def test_disable_auto_notifies_central_and_is_idempotent(store):
             }
 
     wire = RevokeWire()
-    result = consent_mod.disable_auto(store, wire)
-    assert result['central_notified'] is True
-    path, request = wire.sent[0]
+    result, request = consent_mod.disable_auto(store)
+    consent_mod.send_revoke(wire, request)
+    path, sent = wire.sent[0]
+    assert sent == request
     assert path == '/v3/mcs/releases/consent-revoke'
     assert request['new_local_consent_epoch'] == consent['local_consent_epoch'] + 1
     assert request['previous_local_consent_epoch'] == consent['local_consent_epoch']
 
     # 2回目: localは既にdisabledなので書換えず、同じ冪等requestで中央へ再送
     wire2 = RevokeWire()
-    result2 = consent_mod.disable_auto(store, wire2)
+    result2, request2 = consent_mod.disable_auto(store)
+    consent_mod.send_revoke(wire2, request2)
     assert result2['action'] == 'disabled'
     assert result2['local_consent_epoch'] == result['local_consent_epoch']
-    _, request2 = wire2.sent[0]
-    assert request2 == request
+    assert wire2.sent[0][1] == request
 
 
 def test_disable_auto_no_consent_is_noop(store):
     seed(store, consent=None)
-    result = consent_mod.disable_auto(store)
-    assert result == {'action': 'noop', 'reason': 'no_consent'}
+    assert consent_mod.disable_auto(store) == ({'action': 'noop', 'reason': 'no_consent'}, None)
 
 
 def test_disable_auto_wire_failure_keeps_local_revoked(store):
@@ -303,8 +303,9 @@ def test_disable_auto_wire_failure_keeps_local_revoked(store):
     consent['confirmed_at'] = NOW_MS - 1000
     consent['expires_at'] = NOW_MS + 30 * 86_400_000
     seed(store, consent=consent)
+    _result, request = consent_mod.disable_auto(store)
     with pytest.raises(RuntimeError):
-        consent_mod.disable_auto(store, FakeWire(fail=True))
+        consent_mod.send_revoke(FakeWire(fail=True), request)
     owner = state.load(store)
     assert owner['consent']['enabled'] is False
     assert owner['consent']['local_consent_epoch'] == consent['local_consent_epoch'] + 1

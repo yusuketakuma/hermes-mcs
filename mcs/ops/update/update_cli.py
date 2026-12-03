@@ -298,8 +298,9 @@ def cmd_auto_disable(_args) -> int:
     """v3 auto-updateのlocal撤回(spec 02 §revocationのauto-disable)。
 
     consentをenabled=false・local_consent_epoch増分でowner stateへ先に
-    耐久保存する。wireが組み立てられる場合は中央consent-revokeも
-    冪等requestで送り、組み立てられない/送信失敗でもlocal撤回は維持する。
+    耐久保存する。wireが組み立てられる場合はStoreを閉じてから中央
+    consent-revokeを冪等requestで送る。送信失敗でもlocal撤回は維持し、
+    status=ok・central_notified=false・central_errorで失敗を示す。
     """
     root = _v3_state_root()
     if root is None or not os.path.isdir(root):
@@ -310,14 +311,21 @@ def cmd_auto_disable(_args) -> int:
     try:
         from adapters.sdc.storage import Store
         import release_auto_consent as v3_consent
-        wire = _v3_consent_wire()
         with Store(root) as store:
-            result = v3_consent.disable_auto(store, wire=wire)
+            result, request = v3_consent.disable_auto(store)
     except Exception as e:
         print(json.dumps({"status": "error",
                           "code": getattr(e, "code", "AUTO_DISABLE_FAILED")},
                          ensure_ascii=False))
         return 2
+    if request is not None:
+        try:
+            wire = _v3_consent_wire()
+            if wire is not None:
+                v3_consent.send_revoke(wire, request)
+                result["central_notified"] = True
+        except Exception as e:
+            result["central_error"] = getattr(e, "code", "CENTRAL_REVOKE_FAILED")
     print(json.dumps({"status": "ok", **result}, ensure_ascii=False))
     return 0
 

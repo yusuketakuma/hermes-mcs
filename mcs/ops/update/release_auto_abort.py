@@ -150,6 +150,9 @@ def cancel_prestart(store, deps, operation_id, reason='PREPARE_DEFERRED',
         raise OwnerError('PHASE_MISMATCH')
 
     if active['phase'] != 'PREPARED':
+        if active['phase'] == 'PREPARING':
+            # prepareが停止済みのserviceを先に戻す。失敗時はactiveを残し次tickで再試行する。
+            deps.restart_same_version()
         with deps.acquire_locks(('G', 'U', 'Q', 'R', 'C', 'A', 'M')):
             release_auto_owner._defer_active(store, deps, operation_id, 'DEFERRED')
         return {'action': 'deferred', 'notified': False}
@@ -208,19 +211,22 @@ def cancel_prestart(store, deps, operation_id, reason='PREPARE_DEFERRED',
         except Exception as exc:
             raise OwnerError('ABORT_PENDING') from exc
         if central_state == 'not_found':
-            with deps.acquire_locks(('G', 'U', 'Q', 'R', 'C', 'A', 'M')):
-                release_auto_owner._defer_active(store, deps, operation_id, 'DEFERRED')
-            deps.restart_same_version()
+            _restart_then_terminate(store, deps, operation_id, 'DEFERRED')
             return {'action': 'deferred', 'notified': False}
         if central_state == 'cancelled_prestart':
-            with deps.acquire_locks(('G', 'U', 'Q', 'R', 'C', 'A', 'M')):
-                release_auto_owner._defer_active(store, deps, operation_id,
-                              'CANCELLED_NO_EFFECT')
-            deps.restart_same_version()
+            _restart_then_terminate(store, deps, operation_id, 'CANCELLED_NO_EFFECT')
             return {'action': 'cancelled', 'notified': True}
         raise OwnerError('ABORT_PENDING')
 
-    with deps.acquire_locks(('G', 'U', 'Q', 'R', 'C', 'A', 'M')):
-        release_auto_owner._defer_active(store, deps, operation_id, 'CANCELLED_NO_EFFECT')
-    deps.restart_same_version()
+    _restart_then_terminate(store, deps, operation_id, 'CANCELLED_NO_EFFECT')
     return {'action': 'cancelled', 'notified': True}
+
+
+def _restart_then_terminate(store, deps, operation_id, state):
+    """同版復帰を確定してからPREPAREDを終端する(owner側PREPARING期限切れと同順)。
+
+    復帰に失敗したらactiveはPREPAREDのまま残り、次のresumeが保存済みabort証拠の
+    同bytes再送→status観測→ここを再実行する。"""
+    deps.restart_same_version()
+    with deps.acquire_locks(('G', 'U', 'Q', 'R', 'C', 'A', 'M')):
+        release_auto_owner._defer_active(store, deps, operation_id, state)

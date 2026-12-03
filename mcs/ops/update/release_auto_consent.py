@@ -8,8 +8,10 @@
   consentへ耐久保存する。consentの全policy項目はpreviewと完全一致させ、
   人確認の実施は呼出側(表示→人の確認→私有receipt)の責務とする。
 - disable_auto: trusted CLI `auto-disable`相当のlocal撤回。consentを
-  enabled=false・local_consent_epoch増分で先に耐久保存し、その後中央の
-  consent-revokeを送る。通信失敗してもlocal撤回は戻さない(02 §revocation)。
+  enabled=false・local_consent_epoch増分で耐久保存し、中央へ送る
+  ConsentRevokeRequestを返す。
+- send_revoke: そのrequestを中央consent-revokeへ送り受領を検証する。
+  呼出側はStoreを閉じてから送る。通信失敗してもlocal撤回は戻さない(02 §revocation)。
 
 request_id/request_nonce/各種IDは論理内容から決定論的に導出し、retry時に
 中央のrequest hash冪等(replay)へ乗せる。confirmed_atはpreview.issued_atを
@@ -243,18 +245,18 @@ def _revoke_request(consent, new_epoch):
             'observed_at': consent['confirmed_at']}
 
 
-def disable_auto(store, wire=None):
-    """auto-disable相当のlocal撤回。戻り値は結果dict。
+def disable_auto(store):
+    """auto-disable相当のlocal撤回。``(結果dict, 中央へ送るrevoke request|None)``を返す。
 
-    consentが無い/既にdisabledならlocal書換えはせず、中央revokeだけを
-    冪等requestで再試行する(wire指定時)。local撤回が先・中央通知は後で、
-    通信失敗してもlocal状態は戻さない。観測時刻はconsent.confirmed_atを
-    使いretryでrequest bytesを固定する(常に過去時刻で<=nowを満たす)。
+    consentが無ければrequestはNone。既にdisabledならlocal書換えはせず、
+    同じ冪等requestを返して中央revokeだけを再試行できるようにする。
+    観測時刻はconsent.confirmed_atを使いretryでrequest bytesを固定する
+    (常に過去時刻で<=nowを満たす)。
     """
     owner = auto_state.load(store)
     consent = owner.get('consent')
     if not isinstance(consent, dict):
-        return {'action': 'noop', 'reason': 'no_consent'}
+        return {'action': 'noop', 'reason': 'no_consent'}, None
     _require(type(consent.get('local_consent_epoch')) is int,
              'CONSENT_EPOCH')
     if consent.get('enabled') is True:
@@ -275,14 +277,15 @@ def disable_auto(store, wire=None):
         new_epoch = consent['local_consent_epoch']
     result = {'action': 'disabled', 'local_consent_epoch': new_epoch,
               'central_notified': False}
-    if wire is not None:
-        request = _revoke_request(consent, new_epoch)
-        receipt = wire.verify(CONSENT_REVOKE_PATH, wire.signed_send(
-            CONSENT_REVOKE_PATH,
-            contract.canonical_typed(request, 'ConsentRevokeRequest')))
-        _require(isinstance(receipt, dict)
-                 and receipt.get('status') == 'revoked'
-                 and receipt.get('local_consent_epoch') == new_epoch,
-                 'CONSENT_RECEIPT')
-        result['central_notified'] = True
-    return result
+    return result, _revoke_request(consent, new_epoch)
+
+
+def send_revoke(wire, request):
+    """disable_autoが返したrevoke requestを中央へ送り、受領を検証する。失敗は例外。"""
+    receipt = wire.verify(CONSENT_REVOKE_PATH, wire.signed_send(
+        CONSENT_REVOKE_PATH,
+        contract.canonical_typed(request, 'ConsentRevokeRequest')))
+    _require(isinstance(receipt, dict)
+             and receipt.get('status') == 'revoked'
+             and receipt.get('local_consent_epoch') == request['new_local_consent_epoch'],
+             'CONSENT_RECEIPT')
