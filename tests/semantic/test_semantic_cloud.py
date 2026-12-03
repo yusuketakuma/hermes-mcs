@@ -338,7 +338,7 @@ def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud,
     assert semantic_circuit._circuit_state(led, kind="cloud_circuit")["consecutive_failures"] == 0
 
 
-def test_invalid_json_paid_answer_is_annotated_and_never_resent(cloud, monkeypatch):
+def test_invalid_json_paid_answer_is_annotated_and_retried(cloud, monkeypatch):
     import semantic_store
     led, cfg, job, calls = cloud
 
@@ -365,14 +365,8 @@ def test_invalid_json_paid_answer_is_annotated_and_never_resent(cloud, monkeypat
             assert [json.loads(row["meta"])["failure_reason"] for row in validation_failures] == [
                 "json_object_invalid", "json_object_invalid"]
             prompt = wire_prompt_text(calls[0]["messages"][0]["content"])
-            # Owner decision 2026-12-03: like a length stop, a paid answer local validation
-            # rejected is never sent again as the same request; it is recorded as replaced by
-            # local work (the unproven member keeps its hold).
-            with pytest.raises(transport.runtime.LLMNotSent, match="cloud_unit_unresolved"):
-                chat(prompt)
-    assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 2
-    assert [json.loads(row["meta"])["supersede_reason"]
-            for row in rows(led, "cloud_usage_disposition")] == ["resend_refused"]
+            assert chat(prompt) == "not json"
+    assert len(calls) == len(rows(led, "cloud_usage_reserve")) == len(rows(led, "cloud_usage_result")) == 3
 
 
 @pytest.mark.parametrize("detail,stage", [

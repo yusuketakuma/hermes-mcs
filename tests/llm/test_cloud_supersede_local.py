@@ -806,49 +806,43 @@ def _validation_failed(ledger, route, reason="invalid_json"):
 
 
 @pytest.mark.parametrize("route", STRICT_ROUTES)
-@pytest.mark.parametrize("reason", ["invalid_json", "patient_context_unsupported_items"])
-def test_a_validation_rejected_answer_is_replaced_by_local_work_at_once(ledger, strict, route, reason):
-    """Owner decision 2026-12-03: an answer local validation rejected is never resent, so
-    local work replaces it after the first paid attempt instead of at the retry cap."""
-    reservation = _validation_failed(ledger, route, reason)
-    before = _financial(ledger)
+def test_other_validation_failures_keep_the_bounded_resend(ledger, strict, route):
+    """Reextract and semantic: an answer local validation rejected stays resendable, since a
+    unit with saved cloud parts may have no local path. Local work replaces it only at the
+    retry cap, like any retryable failure."""
+    limit = cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+    for count in range(1, limit + 1):
+        _validation_failed(ledger, route)
+        if count < limit:
+            assert _refusal(lambda: _supersede(ledger, route=route)).history_refusal == "repeat_failed"
+            assert _dispositions(ledger) == []
+    assert len(ledger.artifacts("cloud_usage_reserve")) == limit
     refused = _send_refusal(ledger, route)
-    assert refused.history_refusal == "repeat_failed" and getattr(refused, "retry_cap_reached", False) is False
-    # a larger output bound is the same request too: only a length stop may use one
-    assert _send_refusal(ledger, route, max_tokens=200).history_refusal == "repeat_failed"
-    _refusal(lambda: _reserve(ledger, route=route))
-    assert len(ledger.artifacts("cloud_usage_reserve")) == 1
-    assert _guard_route(ledger, route, allow=True) == [reservation["reservation_id"]]
-    assert len(_supersede(ledger, route=route)) == 1
-    assert _reasons(ledger) == [("superseded_local", "resend_refused")]
-    assert _financial(ledger) == before
-    assert _send_refusal(ledger, route).history_refusal == "disposition"
-    assert _supersede(ledger, route=route) == []        # ended once
+    assert refused.history_refusal == "repeat_failed" and refused.retry_cap_reached is True
+    assert len(_supersede(ledger, route=route)) == limit
+    assert _reasons(ledger) == [("superseded_local", "retry_cap_reached")] * limit
 
 
-@pytest.mark.parametrize("route", STRICT_ROUTES)
-def test_a_validation_failure_ends_earlier_retryable_failures_with_it(ledger, strict, route):
-    """Every own-unit row of a request a validation failure ended is replaced together:
-    the retryable ones below the cap carry resend_refused, not retry_cap_reached."""
-    _settle(ledger, _reserve(ledger, route=route), "http_200", "contract_error", USAGE)
-    _validation_failed(ledger, route)
-    assert len(_supersede(ledger, route=route)) == 2
-    assert _reasons(ledger) == [("superseded_local", "resend_refused")] * 2
-    assert len(ledger.artifacts("cloud_usage_reserve")) == 2
-
-
-def test_a_patient_context_validation_failure_is_refused_and_replaced(ledger):
-    """Patient context: the send path refuses the same request at once; the local check
-    with a definitive stop passes it and the commit records it as replaced."""
-    reservation = _validation_failed(ledger, "patient_context")
+@pytest.mark.parametrize("reason", [
+    "invalid_json", "patient_context_unsupported_items", "patient_context_length_stop",
+    "patient_context_invalid_response"])
+def test_a_patient_context_validation_failure_is_refused_and_replaced(ledger, reason):
+    """Patient context (owner decision 2026-12-03): the send path refuses the same prompt at
+    once under any output bound, without using the retry cap; the local check with a
+    definitive stop passes it and the commit records it as replaced."""
+    reservation = _validation_failed(ledger, "patient_context", reason)
+    before = _financial(ledger)
     refused = _send_refusal(ledger, "patient_context")
     assert refused.history_refusal == "repeat_failed" and getattr(refused, "retry_cap_reached", False) is False
+    assert _send_refusal(ledger, "patient_context", max_tokens=200).history_refusal == "repeat_failed"
+    _refusal(lambda: _reserve(ledger))
     assert len(ledger.artifacts("cloud_usage_reserve")) == 1
     # without a definitive stop local work still never passes a settled paid failure
     assert _refusal(lambda: _guard(ledger)).history_refusal == "repeat_failed"
     assert _guard(ledger, allow=True) == [reservation["reservation_id"]]
     assert len(_supersede(ledger)) == 1
     assert [row["disposition"] for row in _dispositions(ledger)] == ["superseded_local"]
+    assert _financial(ledger) == before
     assert _send_refusal(ledger, "patient_context").history_refusal == "disposition"
 
 
