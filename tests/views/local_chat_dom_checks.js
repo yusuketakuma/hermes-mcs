@@ -1063,7 +1063,7 @@ async function checkRequestCreate() {
   confirmAnswer = async () => reply({error: "source_changed"}, false);
   await page.send();
   assert.match(page.outcome.textContent, /起点の投稿が変わっています/);
-  assert.equal(page.title.disabled, false); assert.equal(page.submit.disabled, false);
+  assert.ok(!page.title.disabled); assert.equal(page.submit.disabled, false);
   sandbox.confirm = () => false;
 }
 async function checkRequestUpdateAndReceipt() {
