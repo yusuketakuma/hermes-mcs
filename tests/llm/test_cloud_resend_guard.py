@@ -902,6 +902,8 @@ def test_a_refusal_in_the_history_blocks_later_resends(tmp_path, monkeypatch):
 
 
 ROUTES = ['reextract', 'semantic_backlog', 'patient_context']
+# Routes on which a validation-rejected paid answer keeps the bounded resend.
+RESEND_ROUTES = ['reextract', 'semantic_backlog']
 
 
 def _route_owner(route):
@@ -927,26 +929,45 @@ def _route_refusal(ledger, route, max_tokens=100):
     return caught.value
 
 
-@pytest.mark.parametrize('route', ROUTES)
-@pytest.mark.parametrize('reason', ['invalid_json', 'patient_context_invalid_items', None])
-def test_a_validation_rejected_answer_is_never_resent_nor_counted(tmp_path, monkeypatch, route, reason):
-    """Owner decision 2026-12-03: the identical request would pass only by chance and is
-    billed every time, so a paid answer local validation rejected is refused at once
-    (repeat_failed), under any output bound, without using the retry cap."""
+@pytest.mark.parametrize('reason', [
+    'invalid_json', 'patient_context_invalid_items', 'patient_context_length_stop',
+    'patient_context_unsupported_items', 'patient_context_invalid_response', None])
+def test_a_patient_context_validation_rejected_answer_is_never_resent_nor_counted(
+        tmp_path, monkeypatch, reason):
+    """Owner decision 2026-12-03: on patient context the identical prompt would pass only by
+    chance and is billed every time, so a paid answer local validation rejected is refused at
+    once (repeat_failed), under any output bound, without using the retry cap."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
-        _validation_failed(ledger, route, reason)
+        _validation_failed(ledger, 'patient_context', reason)
         for max_tokens in (100, 200):
-            refused = _route_refusal(ledger, route, max_tokens)
+            refused = _route_refusal(ledger, 'patient_context', max_tokens)
             assert refused.history_refusal == 'repeat_failed' and refused.verified_repeat is True
             assert getattr(refused, 'retry_cap_reached', False) is False
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
 
 
-@pytest.mark.parametrize('route', ROUTES)
-def test_a_validation_failure_ends_resends_before_the_cap(tmp_path, monkeypatch, route):
+@pytest.mark.parametrize('route', RESEND_ROUTES)
+@pytest.mark.parametrize('reason', ['invalid_json', 'patient_context_length_stop', None])
+def test_other_routes_resend_a_validation_rejected_answer_up_to_the_cap(tmp_path, monkeypatch, route, reason):
+    """Reextract and semantic keep the bounded resend: a unit with saved cloud parts may have
+    no local path. Each rejected answer is resent and counted until FAILED_SEND_BILLED_LIMIT,
+    and the next verified repeat refuses at the cap."""
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    monkeypatch.setattr(semantic_runtime, 'circuit_open', lambda *args, **kwargs: False)
+    with closing(_db(tmp_path)) as ledger:
+        for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT):
+            _validation_failed(ledger, route, reason)
+        assert len(ledger.artifacts('cloud_usage_reserve')) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+        refused = _route_refusal(ledger, route)
+        assert refused.history_refusal == 'repeat_failed' and refused.retry_cap_reached is True
+        assert len(ledger.artifacts('cloud_usage_reserve')) == cloud_request_guard.FAILED_SEND_BILLED_LIMIT
+
+
+def test_a_patient_context_validation_failure_ends_resends_before_the_cap(tmp_path, monkeypatch):
     """Retryable failures before it keep their resends; the validation-rejected answer
-    then stops the request below FAILED_SEND_BILLED_LIMIT."""
+    then stops the patient-context request below FAILED_SEND_BILLED_LIMIT."""
+    route = 'patient_context'
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         first = _reserve(ledger, 'synthetic prompt', route=route, owner=_route_owner(route))

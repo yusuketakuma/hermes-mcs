@@ -252,13 +252,11 @@ def test_restart_reuses_atomic_paid_answer_without_capacity_reservation_or_new_b
         assert len(calls) == len(locks) == 1
 
 
-def test_validation_failed_paid_answer_is_not_reused_nor_sent_again(paid):
-    """Owner decision 2026-12-03: the rejected answer is not taken up, the same request is
-    refused without a new paid send, and local work may replace it at once."""
+def test_validation_failed_paid_answer_is_not_reused_and_allows_bounded_retry(paid):
     path, _cfg, calls, _locks, _state, unit, _restart = paid
     with closing(Ledger(path)) as ledger:
         with legacy_cloud_routes():
-            _ask(unit(ledger))
+            first = _ask(unit(ledger))
         reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
         ledger.db.execute('BEGIN')
         with ledger.db:
@@ -266,21 +264,39 @@ def test_validation_failed_paid_answer_is_not_reused_nor_sent_again(paid):
                 ledger, reservation, failure_reason='validation', repair_issues={'evidence': 2})
             assert artifact_id == cloud_usage_record.record_validation_failure_tx(
                 ledger, reservation, failure_reason='validation', repair_issues={'evidence': 2})
-        provider = unit(ledger, owner='retry-after-validation')
-        with legacy_cloud_routes(), pytest.raises(cloud_client.CloudNotSent):
-            _ask(provider)
-        assert provider.refusal == ('history', 'repeat_failed')
-        assert len(calls) == 1
-        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
-        assert cloud_inference.supersede_refused(provider) is True
-        ended, = ledger.artifacts('cloud_usage_disposition')
-        assert json.loads(ended['meta'])['disposition'] == 'superseded_local'
-        assert json.loads(ended['meta'])['supersede_reason'] == 'resend_refused'
+        with legacy_cloud_routes():
+            second = _ask(unit(ledger, owner='retry-after-validation'))
+        assert second['text'] == first['text'] and 'reused_response' not in second
+        assert len(calls) == 2
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 2
         failure = ledger.artifacts(cloud_usage_record.VALIDATION_FAILURE_KIND)[0]
         failure_meta = json.loads(failure['meta'])
         assert failure_meta['validation_failure'] is True
         assert failure_meta['failure_reason'] == 'validation'
         assert failure_meta['repair_issues'] == {'evidence': 2}
+
+
+def test_patient_context_validation_failed_paid_answer_is_not_reused_nor_sent_again(paid):
+    """Owner decision 2026-12-03: on patient context the rejected answer is not taken up and
+    the same request is refused without a new paid send; the unit's local path replaces it."""
+    path, _cfg, calls, _locks, _state, unit, _restart = paid
+    with closing(Ledger(path)) as ledger:
+        with legacy_cloud_routes():
+            _ask(unit(ledger, route='patient_context', purpose='patient_context'))
+        reservation = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])
+        ledger.db.execute('BEGIN')
+        with ledger.db:
+            cloud_usage_record.record_validation_failure_tx(
+                ledger, reservation, failure_reason='patient_context_invalid_response')
+        provider = unit(ledger, owner='retry-after-validation', route='patient_context',
+                        purpose='patient_context')
+        with legacy_cloud_routes(), pytest.raises(cloud_client.CloudNotSent) as caught:
+            _ask(provider)
+        assert provider.refusal == ('history', 'repeat_failed')
+        assert caught.value.retry_cap_reached is False
+        assert len(calls) == 1
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+        assert ledger.artifacts('cloud_usage_disposition') == []
 
 
 def test_patient_context_validation_failure_follows_the_recovered_answer(paid):
