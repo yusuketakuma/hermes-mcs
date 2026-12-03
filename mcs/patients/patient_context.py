@@ -287,7 +287,7 @@ _DETAIL_NEGATIVE = re.compile(r"して(?:いない|いません|おりません|
 _DETAIL_UNCERTAIN = re.compile(r"未確認|未確定|不明|疑い|可能性|かもしれ|予定|検討")
 _DETAIL_CLAUSE_BREAK = re.compile(r"[、，,]")
 _STORAGE_OBSERVATION = re.compile(
-    rf"(?:(?P<past>(?:{clinical_scope.HISTORICAL_MARK}|{clinical_scope.PAST_MARK}|前は)(?!から|より))"
+    rf"(?:(?P<past>(?:{clinical_scope.HISTORICAL_MARK}|{clinical_scope.PAST_MARK}|前は|[0-9０-９]+(?:日|週間|か月|ヶ月|年)前|[0-9０-９]{{1,2}}/[0-9０-９]{{1,2}}日?)(?!から|より))"
     rf"|(?P<planned>明日|翌日|来週|来月|予定|計画)|今(?=[はも])|{clinical_scope.NOW_MARK}|今の)"
     r"(?P<occasion>(?:の[一-龥々]*)?(?:時点|時|際))?"
     r"(?:(?P<topic>(?:に|で)?[はも])|に)?")
@@ -295,18 +295,35 @@ _STORAGE_ONSET = r"(?:以前|昨[日年]|先[日週月])(?:から|より)"
 _STORAGE_ARGUMENT = re.compile(
     rf"(?:{_STORAGE_ONSET})?(?:(?:{'|'.join(_PATIENT_OWNERS)})[がは])?(?:(?:{_DRUG_OWNER.pattern}|{_DRUG_NOUN})[はをがも])?")
 _ATTRIBUTIVE_ARGUMENT = re.compile(r"[^、，,。！？!?]*た[一-龥々ァ-ヶーA-Za-z0-9]+[はをがも]")
-_STORAGE_LABEL = re.compile(r"(?:保管|保存)(?:場所|先|状況)は\s*$")
+_STORAGE_LABEL = re.compile(r"(?:保管|保存)(?:場所|先|状況)(?:は|[:：])\s*$")
 _PLACE_NOUN = r"[一-龥々ァ-ヶーA-Za-z0-9]{0,20}(?:庫|棚|箱|室|台所|居間|引き出し|ボックス|カレンダー)"
 _HEADING_PLACE = re.compile(rf"{_PLACE_NOUN}(?:の{_PLACE_NOUN})*")
 _ADVERSE_SYMPTOM = (r"眠気|ふらつき|めまい|発疹|薬疹|蕁麻疹|湿疹|かゆみ|嘔気|吐き気|嘔吐|下痢|便秘|頭痛|胃痛"
                     r"|腹痛|口渇|倦怠感|だるさ|むくみ|浮腫|動悸|低血圧|低血糖|食欲低下|食欲不振|肝障害|腎障害"
                     r"|せん妄|不眠|振戦|発熱")
 _NEXT_REPORT = re.compile(r"\s*(?:(?:が|けれど(?:も)?|ものの)\s*[、，,;；]?|[、，,;；])\s*")
+# The completed form of a する act (中止しました, 中止し); whether its sentence states
+# it as a fact (not a condition, question or plan) is read by _stated_as_fact.
+_DONE = rf"(?:しました|した(?!い|ら)|済み|して?(?=$|[一-龥々]|{_NEXT_REPORT.pattern}))"
 _STORAGE_ACTION = re.compile(
-    r"(?:(?:内|の中)?[でに](?:の)?)?(?:冷蔵|冷凍|常温)?(?:保管|保存)"
+    r"(?:(?:内|の中)?[でに](?:の)?)?(?:入れて|置いて)?(?:冷蔵|冷凍|常温)?(?:保管|保存)"
     rf"(?:(?P<former>して(?:いました|おりました|いた))(?=$|{_NEXT_REPORT.pattern})"
-    rf"|(?P<stopped>[はをも]?(?:中止|終了)(?:しました|した(?!い|ら)|済み|して?(?=$|[一-龥々]|{_NEXT_REPORT.pattern})))"
-    rf"|(?P<negative>{_DETAIL_NEGATIVE.pattern})|(?P<active>して(?:います|おります|いる|いて|おり)|です)?)")
+    rf"|(?P<stopped>[はをも]?(?:中止|終了){_DONE})"
+    rf"|(?P<negative>{_DETAIL_NEGATIVE.pattern})|(?P<active>(?:(?:して|されて)(?:います|おります|いる|いて|おり)|です))?)")
+_STORAGE_MODE_CHANGE = re.compile(
+    rf"(?P<mode>常温|冷蔵|冷凍)(?:で|の|での)?(?:保管|保存)(?:に|へ)"
+    rf"(?:(?:変更|移行){_DONE}|切り?替え(?:ました|た(?!い|ら))|(?:変更|移行|切り?替え)(?=[。！!\n]|$))")
+# Medication management is named by its object (服薬管理, 薬の管理); within the manager's
+# own sentence also by the manager (家族の管理, 家族による管理) or by none (、管理を中止).
+# 血糖管理 or 食事についての管理 is another topic.
+_MEDICATION_OBJECT = re.compile(r"(?:服薬|内服|与薬|配薬|お?薬剤?)")
+_MANAGEMENT_END = re.compile(
+    r"(?:(?P<object>[一-龥々ァ-ヶーA-Za-z0-9]+?)の?)?管理(?:者)?[はをも]?(?:[^。！？!?\n、，,]*?[にへ])?"
+    rf"(?:中止|終了|交代|変更|移行){_DONE}")
+_MANAGER = r"[一-龥々ァ-ヶーA-Za-z0-9]+(?:さん|様)?"
+_MANAGER_ASSERTION = re.compile(
+    rf"(?:(?P<who>{_MANAGER})[がは]{_MEDICATION_OBJECT.pattern}[をの]|{_MEDICATION_OBJECT.pattern}[はを](?P<holder>{_MANAGER})[がは])"
+    r"管理(?:して(?:います|いる|おります|おり)|中)")
 _STORAGE_RESTART = re.compile(
     r"(?:が|後に?)?[、，, ]*(?:その後|(?P<now>現在は|今は))?[、，, ]*(?:(?:保管|保存)を)?再開(?:しました|しています|した|済み)(?:です)?")
 _OTHER_PHARMACY_REPORT = re.compile(
@@ -357,7 +374,11 @@ def _storage_observation_period(before: str) -> str:
                     if not other or (other.end() != len(preceding) and not _NEXT_REPORT.fullmatch(preceding, other.end())):
                         ambiguous = True
                 break
-    if ambiguous:
+    attributive_frame = any(
+        (mark['past'] or mark['planned']) and _ATTRIBUTIVE_ARGUMENT.fullmatch(local, mark.end())
+        for mark in _STORAGE_OBSERVATION.finditer(local))
+    if ambiguous or (frame is None and not attributive_frame
+                     and re.search(r"(?:訪問|確認|観察|来院|受診)(?:の)?(?:時点|時|際)", before)):
         return 'unknown'
     if frame and frame['planned']:
         return 'planned'
@@ -423,6 +444,71 @@ def _storage_heading_key(body: str, at: int):
     return None
 
 
+def _written_medication_names(text: str) -> set[str]:
+    """Specific medication names in one clause, folded like withdrawal arguments."""
+    names = set()
+    for match in clinical_values.written_medication_mentions(text):
+        name = match[0]
+        if (re.fullmatch(_THING, name)
+                and not clinical_values.GENERIC_MEDICATION_FORM.fullmatch(name)):
+            names.add(clinical_values.medication_surface(name)["base"])
+    return names
+
+
+def _stated_as_fact(body: str, start: int, end: int, *, past=True) -> bool:
+    """Whether the predicate at body[start:end] states a fact, not a condition, question, plan or quotation."""
+    sentence = max(body.rfind(mark, 0, start) for mark in "。！？!?\n") + 1
+    before = body[sentence:start]
+    if before.count("「") + before.count("『") > before.count("」") + before.count("』"):
+        return False
+    clause = _DETAIL_CLAUSE_BREAK.split(re.split(r"[。！？!?\n]", body[start:], maxsplit=1)[0], maxsplit=1)[0]
+    if _DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause):
+        return False
+    period = clinical_scope.source_axes(body, start, end)[1]
+    return period == "current" or (past and period == "past")
+
+
+def _storage_change_applies(body: str, change, who, drug) -> bool:
+    """Whether a mode-change sentence withdraws this holder's current storage."""
+    start = max(body.rfind(mark, 0, change.start()) for mark in "。！？!?\n") + 1
+    end = min((i for i in (body.find(mark, change.end()) for mark in "。！？!?\n") if i >= 0),
+              default=len(body))
+    sentence = body[start:end]
+    if not _stated_as_fact(body, change.start(), change.end()):
+        return False
+    owner = _DRUG_OWNER.search(sentence)
+    if owner is not None:
+        holder = owner["who"]
+        if holder in _PATIENT_OWNERS:
+            holder = "patient"
+        if holder != who:
+            return False
+    names = _written_medication_names(sentence)
+    if names:
+        return drug is not None and names == {drug}
+    return True
+
+
+def _medication_management_ended(body: str, start: int, at: int, sentence_end: int, manager: str) -> bool:
+    """Whether, from the manager's sentence on, the same medication management is stated to end or change hands."""
+    for end in _MANAGEMENT_END.finditer(body, start):
+        target = end["object"]
+        if end.start() < sentence_end:   # the manager's own sentence names it implicitly
+            lead = re.split(r"[、，,]", body[start:end.start()])[-1]
+            same = (_MEDICATION_OBJECT.fullmatch(target) or manager in target if target
+                    else not lead or lead.endswith(manager + "による"))
+        else:
+            same = bool(target and _MEDICATION_OBJECT.fullmatch(target))
+        if end.end() > at and same and _stated_as_fact(body, end.start(), end.end()):
+            return True
+    for other in _MANAGER_ASSERTION.finditer(body, start):
+        who = other["who"] or other["holder"]
+        if (other.start() > at and who not in manager and manager not in who
+                and _stated_as_fact(body, other.start(), other.end(), past=False)):
+            return True
+    return False
+
+
 def _current_storage_in_quote(body: str, span, value: str, subject, key) -> bool:
     """Only quoted evidence establishes storage; a later assertion about the same subject can withdraw it."""
     if not isinstance(value, str) or not value or value not in body[span[0]:span[1]]:
@@ -434,6 +520,9 @@ def _current_storage_in_quote(body: str, span, value: str, subject, key) -> bool
     for start, at, end in _quoted_value_positions(body, (span[0], len(body)), value):
         before = body[start:at]
         heading_key = _storage_heading_key(body, at)
+        value_mark = _STORAGE_OBSERVATION.search(value)
+        if (value_mark and (value_mark['past'] or value_mark['planned'])) or re.search(r"(?:中止|終了)", value):
+            continue
         state = _storage_assertion(before, value, body[at + len(value):end],
                                    heading_key if heading_key == key else None)
         if state in ('unrelated', 'historical', 'planned'):
@@ -449,6 +538,10 @@ def _current_storage_in_quote(body: str, span, value: str, subject, key) -> bool
         drug = _storage_drug_argument(before)
         if state == 'current' and at + len(value) <= span[1]:
             active.add((who, drug))
+            changes = _STORAGE_MODE_CHANGE.finditer(body, end)
+            if any(change['mode'] not in value
+                   and _storage_change_applies(body, change, who, drug) for change in changes):
+                active.discard((who, drug))
         elif state != 'current':
             active = {(holder, name) for holder, name in active
                       if holder != who or (drug is not None and name is not None and drug != name)}
@@ -468,9 +561,14 @@ def noncurrent_detail(body: str, evidence: str, value: str, *, key=None, subject
     for start, at, end in _quoted_value_positions(body, span, value):
         before, tail = body[start:at], body[at + len(value):end]
         clause = _DETAIL_CLAUSE_BREAK.split(tail, maxsplit=1)[0]
-        past_only = (re.search(r"以前|過去|前は", before) is not None
+        sentence = before + value + tail
+        past_only = (re.search(r"以前(?!から|より)|過去(?!から|より)|前は|(?:先月|先週|昨日|去年)まで", before) is not None
                      and not any(mark in before for mark in ("現在", "今は", "今の")))
-        verdicts.append(bool(_DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause) or past_only))
+        former = re.search(r"(?:管理し|行っ)て(?:いました|おりました)", clause) is not None
+        stopped = (_medication_management_ended(body, start, at, end, value) if key == "medication_manager"
+                   else re.search(r"(?:管理|支援)?(?:を)?(?:中止|終了)(?:しました|した|し(?!ない|ません|なかった))", sentence) is not None)
+        verdicts.append(bool(_DETAIL_NEGATIVE.search(clause) or _DETAIL_UNCERTAIN.search(clause)
+                             or past_only or former or stopped))
     return bool(verdicts) and all(verdicts)
 
 
