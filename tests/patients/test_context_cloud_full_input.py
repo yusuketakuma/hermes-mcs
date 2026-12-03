@@ -108,7 +108,14 @@ def test_no_signal_scan_skips_model_call(runtime, monkeypatch):
     monkeypatch.setattr(controller, "_ask", answer)
     result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,
                               lambda: True, replay=None, local_guard=guarded.append)
-    assert len(guarded) == 1 and "おはようございます。" in guarded[0]
+    # The guard checks the exact prompt an unskipped scan of this source would send, so a
+    # paid request for the same unit matches it.
+    import json
+    import patient_context_scan as scan
+    sent = []
+    scan.scan_source(source, {}, "synthetic", answer_for=lambda payload: sent.append(payload) or {"patient_context": []},
+                     clock=lambda: clock.wall)
+    assert guarded == [json.dumps(sent[0], ensure_ascii=False)]
     assert result["complete"] and result["facts"] == [] and result["chunk_span"] == [0, len(source["body_text"])]
 
 

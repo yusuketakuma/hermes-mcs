@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "無信号の投稿でも、課金済みの同じ患者背景スキャンを待ち、置き換えを記録する",
+  "summary": "挨拶だけの投稿の患者背景スキャンをクラウドへ送った後、結果が未着のままローカルへ移ると、結果を待たずに空の結果で進み、課金済みの依頼の置き換えも記録されませんでした。ローカルでモデルを呼ばずに済ませる経路も、実際に送るプロンプトと同じ内容で課金履歴を照合するようにしたため、結果の待機（result_pending）と置き換え（superseded_local）の記録が通常の投稿と同じになります。保存される患者背景の内容と入力の署名は変わりません。",
+  "upgrade": "追加操作は不要です。反映には Hermes gateway（standalone では MCS のジョブ）の再起動が必要です。",
+  "details": ["mcs/patients/patient_context_scan.py の無信号の省略経路が、通常経路と同じ payload（span・content_hash を含む）を課金履歴の照合へ渡す。"],
+  "refs": ["mcs/patients/patient_context_scan.py"]
+}
