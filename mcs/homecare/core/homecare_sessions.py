@@ -46,7 +46,7 @@ def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, now=No
 
 
 def create_session(db, staff_id: int, login: str, now=None) -> str:
-    """A new session token for one staff member; only its hash is stored."""
+    """A new session token for one staff member; only its hash is stored. The caller owns the transaction."""
     now = _now(now)
     raw = secrets.token_urlsafe(TOKEN_BYTES)
     db.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at)"
@@ -138,9 +138,7 @@ def redeem(db, raw, login, *, registry, name=None, now=None):
                                (staff_id, login)).fetchone()
             if staff is None:
                 raise ValueError("enrollment_staff_invalid")
-        raw_session = secrets.token_urlsafe(TOKEN_BYTES)
-        db.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at)"
-                   " VALUES(?,?,?,?,?)", (_digest(raw_session), staff_id, login, now, now + SESSION_TTL))
+        raw_session = create_session(db, staff_id, login, now)
         audit(db, staff_id, "session.enroll", staff_id, None, {"login": login})
     staff = db.execute("SELECT staff_id, name, admin FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
     return raw_session, {"staff_id": staff["staff_id"], "name": staff["name"], "admin": bool(staff["admin"])}

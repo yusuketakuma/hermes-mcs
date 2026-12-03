@@ -362,6 +362,10 @@ def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(d
     assert links.project_of(db, one["patient_id"]) == 11
     assert links.project_of(db, two["patient_id"]) is None
     assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
+    with pytest.raises(ValueError, match="project_not_allowed"):  # the single link refuses a group room too
+        homecare_api.write(db, "link", {"patient": two["patient_id"], "project": 13, "actor": me["staff_id"]},
+                           registry=REGISTRY, allowed=None, mcs_patients=scope)
+    assert links.project_of(db, two["patient_id"]) is None
     read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
     assert [row["project_id"] for row in read["rooms"]] == [12, 14]
     assert all(row["patient_id"] != one["patient_id"] for row in read["patients"])
