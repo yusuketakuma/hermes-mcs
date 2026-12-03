@@ -42,9 +42,6 @@ from signal_policy import (
     resolved_policy,
 )
 from signal_detectors import (
-    # compatibility for one release: public names that lived here before the split
-    ADHERENCE_PATTERNS, ADHERENCE_TERMINAL, INQUIRY_DRUG_WORDS, NON_DRUG_TERMS,  # noqa: F401
-    PHARM_TARGET_SQL, PHYSICIAN_TARGETS, REQ_ACTIONABLE_SQL,  # noqa: F401
     _request_overdue, _request_aging, _med_followup, _pharmacist_request,
     _rx_request_visibility, _pharmacist_inquiry, _adherence_concern,
     _discharge_notice, _inquiry_replied, _symptom_after_med, _comm_concentration,
@@ -52,13 +49,6 @@ from signal_detectors import (
 from signal_notices import _notify_opened
 from signal_store import (ARTIFACT_KIND, _insert, _signal_tier,
                           latest_signal_states, signal_message_ids)
-# Compatibility for one release: a running Hermes gateway keeps the old notify
-# modules until it restarts and may import these names from here on first use.
-from signal_notices import (evidence_fp, med_followup_group_notice,  # noqa: E402,F401
-                            med_group_key, rescue_digest_members, sig_units,
-                            signal_notice_text)
-from signal_store import (DIGEST_INTERVAL_H, SIGNAL_TIERS,  # noqa: E402,F401
-                          open_signal_rows, signal_content)
 
 FEEDBACK_KIND = "signal_feedback_v1"
 EVAL_KIND = "signal_eval_v1"

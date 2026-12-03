@@ -111,7 +111,7 @@ REVIEWED = {
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
     'extract_schema': '0aca914f3778978094542aaebbf8d7c943f70aaab1fc5eb0d6bd10ea04c2a8bd',
     'extract_validation': '30643f0c3376675362387810d074672bfc64d745e1ead36c6d9f253406c4a2b3',
-    'extract_validation_vocab': 'a2da0480305966dce3d2487942948f978bbab1288f49f073e006d8c4f272448a',
+    'extract_validation_vocab': '563e2ddf40c6daa4db60c3d37bbd0c443dbfe844a09c681d12d9d3d5fb1029ad',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
     'inference_version': '11642404f30a83d2162a9e1f8203b4f1442aa8b09558e8e54ebe308970fc1068',
     'intervention_schedule': '76501f6393b5d6406078a66c82a74270c18e3cded5d5904b01b2e7c1fc844c4a',
