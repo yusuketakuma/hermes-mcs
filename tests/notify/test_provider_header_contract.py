@@ -133,3 +133,30 @@ def test_writer_displays_only_proven_visible_single_post_sequence(led, monkeypat
     assert "👤 0%" in header["text"]
     assert "採用結果の処理順" not in header["text"]
     assert "OpenAI" not in header["text"] and "Anthropic" not in header["text"]
+
+
+def _render_slack(spec):
+    from adapters.slack.presentation import render_parts
+    return str(render_parts(spec["parts"], card_kind="thread"))
+
+
+def _render_lineworks(spec):
+    from adapters.lineworks import cards as lineworks
+    return str(lineworks._face_nodes(spec["parts"], []))
+
+
+def _render_discord(spec):
+    from adapters.discord.cards import _zones
+    return str(_zones(spec, str))
+
+
+@pytest.mark.parametrize("render", [_render_slack, _render_lineworks, _render_discord],
+                         ids=["slack", "lineworks", "discord"])
+@pytest.mark.parametrize("display_version,shown,hidden", [(3, "…", "⏳"), (4, "⏳", "…")])
+def test_each_transport_renders_the_pending_mark_of_the_sealed_display_version(
+        render, display_version, shown, hidden):
+    spec = _v4()
+    spec["parts"]["processing_display_version"] = display_version
+    spec["parts"]["containers"][1]["provider_states"]["jev"] = "pending"
+    rendered = render(spec)
+    assert shown in rendered and hidden not in rendered
