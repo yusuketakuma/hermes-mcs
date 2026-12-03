@@ -133,7 +133,8 @@ def test_an_unrelated_deferral_keeps_the_doubling(runtime, cloud, monkeypatch):
     assert calls[:2] == ['held', 'held'] and isinstance(calls[2], state.Deferred) and calls[3:] == ['held']
 
 
-def test_the_wait_doubles_up_to_three_hours_and_restarts_on_another_input():
+def test_the_wait_doubles_up_to_three_hours_and_restarts_on_another_input(monkeypatch):
+    monkeypatch.setattr(state, 'time', SimpleNamespace(time=lambda: 1000.0))
     u = SimpleNamespace(progress={}, summary_quality_key='k' * 64, now=1000.0)
     waits = []
     for _ in range(10):
@@ -155,6 +156,27 @@ def test_the_wait_doubles_up_to_three_hours_and_restarts_on_another_input():
     u.summary_quality_key = None
     save._save_summary_quality_wait(u, 'held', 60)
     assert not {'quality_hold_key', 'quality_repeats', 'quality_wait_until'} & set(u.progress)
+
+
+def test_a_check_longer_than_the_wait_still_waits_after_its_save(runtime, cloud, monkeypatch):
+    led, clock, _ = runtime
+    calls, _ = _overview_with_verdict(runtime, monkeypatch, 'held')
+    _past_wait(runtime)
+    answer = patient_context_quality_controller._quality_step
+
+    def slow_step(*args, **kwargs):
+        clock.wall += 300
+        return answer(*args, **kwargs)
+
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', slow_step)
+    assert step(runtime)['reason'] == 'summary_quality_held' and len(calls) == 2
+    progress = _progress(led)
+    # The second verdict waits 120 s from its save; counted from the unit's start it would be over.
+    assert progress['quality_wait_until'] - progress['last_attempt'] == pytest.approx(420)
+    _advance(runtime, progress['quality_wait_until'] - clock.wall - 10)
+    assert step(runtime).get('reason') != 'summary_quality_held' and len(calls) == 2
+    _past_wait(runtime)
+    assert step(runtime)['reason'] == 'summary_quality_held' and len(calls) == 3
 
 
 def test_the_save_reads_nothing_for_the_wait_inside_its_transaction(runtime, cloud, monkeypatch):

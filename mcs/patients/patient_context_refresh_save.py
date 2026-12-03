@@ -473,8 +473,10 @@ def _save_summary_quality_wait(u, quality, wait):
     The key was read before the run lock (``u.summary_quality_key``); nothing is read here. A
     failure is held until that input changes (``readiness._summary_quality_wait``). A hold or an
     unknown may also pass by itself, so it waits ``wait`` seconds, doubled each time the same
-    verdict repeats on the same input, up to ``SUMMARY_QUALITY_WAIT_MAX_S``. Any other deferral
-    keeps the binding and its count; a saved overview drops them (``_save_records``)."""
+    verdict repeats on the same input, up to ``SUMMARY_QUALITY_WAIT_MAX_S``. The wait counts from
+    this save, not from the start of the unit: a check that ran longer than the wait would
+    otherwise leave none. Any other deferral keeps the binding and its count; a saved overview
+    drops them (``_save_records``)."""
     progress, key = u.progress, u.summary_quality_key
     if not patient_context_refresh_state.quality_unsettled(quality):
         return
@@ -487,7 +489,8 @@ def _save_summary_quality_wait(u, quality, wait):
                else 0)
     progress.update(quality_hold_key=key, quality_repeats=repeats, quality_wait_until=(
         None if quality == "failed"
-        else u.now + min(wait * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)))
+        else max(u.now, patient_context_refresh_state.time.time())
+        + min(wait * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)))
 
 
 def _save_audit_hold(u):
