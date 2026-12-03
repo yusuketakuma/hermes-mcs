@@ -34,7 +34,9 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 
 **LINE WORKS を使う場合:** 独自接続アダプターの
 [導入・接続手順](LINEWORKS.md)へ進んでください。本体の依存導入後に
-`mcs_setup.py init` と `python -m lineworks_adapter init/check/run` で設定します。
+`mcs_setup.py init` と `python -m lineworks_adapter init/check` で設定し、
+Hermesアドオン形態でカード・操作を使う場合は `run` で起動します。
+スタンドアローンでは独立hostがアダプターを起動するため、`run` は使いません。
 LINE WORKS 通知には Hermes の通知 plugin・gateway は不要です。
 
 ## 最短手順（Path A・初めての方向け）
@@ -183,8 +185,8 @@ Jev・Anthropic・OpenAIには患者名を含み得る本文・文脈を匿名�
 ```bash
 git clone https://github.com/yusuketakuma/hermes-mcs.git
 cd hermes-mcs
-./install.sh --preflight   # 読取り専用の事前チェック（正常 / 注意 / 要対処 と 対処: を表示）
-./install.sh               # 冪等: 何度実行しても既存分は skip、中断分は再開
+./install.sh --mode hermes --preflight   # 読取り専用の事前チェック（正常 / 注意 / 要対処 と 対処: を表示）
+./install.sh --mode hermes               # 冪等: 何度実行しても既存分は skip、中断分は再開
 ```
 
 `./install.sh -h` が全オプションを表示する。主なもの:
@@ -235,7 +237,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 実導入の6ステージは、`install.sh`がhashを確認した`deployment/install/runtime.sh`の私有コピーから実行します。補助スクリプトを含む完全な配布版を使ってください。
 
 `install.sh` が行うこと（6 ステージ）。**失敗したステージで install は
-止まり**（非 0 終了・`エラー: 導入を中断しました。失敗した段階の原因を解消し、install.sh を再実行してください`）、後続ステージは実行されない。原因を直して
+止まり**（非 0 終了・`エラー: 導入を中断しました。失敗した段階の原因を確認してください。<段階名>の段階で止まっていました。同じコマンドを再実行すると途中から再開します。`）、後続ステージは実行されない。原因を直して
 再実行すると、既存の状態を確認して必要な段階を進める:
 
 | # | 内容 | 再実行・失敗時 |
@@ -364,7 +366,7 @@ Slack・Discordとも、指定profileの所有者を確認できる接続だけ�
 ~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py doctor     # 範囲別の件数だけの読取り診断（不具合報告用）
 ```
 
-- `services` — 取込監視2本、抽出ワーカー3本、ヘルス監視をlaunchdへ登録。SDCを有効にしている場合は `local.mcs-sdc` も登録し、hermes cronの定期8件を登録（冪等・
+- `services` — 取込監視2本、抽出ワーカー3本、ヘルス監視と、`sdc.enabled` を省略または `true` にしたときの `local.mcs-sdc` をlaunchdへ登録（既定は7件、`sdc.enabled=false` なら6件）。hermes cronの定期8件も登録（冪等・
   `--dry-run` で確認可。内容差分は reconcile）。`backup.enabled=true`の場合は
   offsite backupを追加してcron 9件になる。`notify.interactive`
   が `discord`/`slack` のとき `hermes gateway install` + `start` で
@@ -624,7 +626,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 
 ## 6. スケジュール構成（Path A 導入後）
 
-Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は外部バックアップを加えた9件です。launchdでは `local.mcs-cmd`・`local.mcs-int` が取込み、`ai.mcs.extract-drainer`・`ai.mcs.extract-drainer-2`・`ai.mcs.extract-drainer-night` が抽出、`local.mcs-health` がヘルス監視を担当します。SDCが有効なら `local.mcs-sdc` も登録します。復旧監視 `org.mcs.recovery` とLLMサーバーは導入時の選択に応じて別に登録します。
+Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は外部バックアップを加えた9件です。launchdでは `local.mcs-cmd`・`local.mcs-int` が取込み、`ai.mcs.extract-drainer`・`ai.mcs.extract-drainer-2`・`ai.mcs.extract-drainer-night` が抽出、`local.mcs-health` がヘルス監視を担当します。`sdc.enabled` は省略すると有効なので、`sdc.enabled=false` でなければ `local.mcs-sdc` も登録し、既定は7件です（`false` なら6件）。復旧監視 `org.mcs.recovery` とLLMサーバーは導入時の選択に応じて別に登録します。
 
 ジョブ・スケジュール・実行スクリプトの一覧表は
 [deployment/launchagents/README.md](../../deployment/launchagents/README.md)
@@ -666,7 +668,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | `Git の作業用フォルダ（<パス>）から実行しています` | worktree から実行している | main checkout から実行する |
 | Google Chrome が未導入です | Chrome 未導入（brew があれば stage 1 が入れる） | `brew install --cask google-chrome` |
 | `未対応のオプションです: <指定値>` | 存在しないオプション | `./install.sh -h` で確認 |
-| 導入を中断しました。失敗した段階の原因を解消し、install.sh を再実行してください | 直前の `エラー:` 行のステージで停止した | その `エラー:` の指示に従って直し、`./install.sh` を再実行（完了分は skip） |
+| 導入を中断しました。失敗した段階の原因を確認してください。<段階名>の段階で止まっていました。同じコマンドを再実行すると途中から再開します | 表示された段階で停止した | 直前の `エラー:` 行の指示に従って直し、同じフラグで `./install.sh` を再実行（完了分は skip） |
 | `モデル取得に失敗しました` | モデル DL が途中で失敗 | そのまま `./install.sh` を再実行（`.part` から再開） |
 | `モデルの整合性が確認できません（SHA256: <検証値>）` | DL 結果が `install.sh` 記録の sha256（`MCS_ALLOW_MODEL_SHA_OVERRIDE=1` 指定時は `MCS_MODEL_SHA256`）と不一致 | 通信経路を確認し、上書きしている場合は値を確認して再実行（`.part` は削除済みで最初から DL） |
 | Hermes 導入に失敗しました | Hermesのcheckout内での `uv pip install` の失敗（通信・コンパイラ等） | 上に出たエラーを直して同じフラグで `install.sh` を再実行する（依存導入をやり直す）。Hermes経路では `pip` への自動切替えは行わない |

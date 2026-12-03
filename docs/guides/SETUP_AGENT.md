@@ -15,12 +15,15 @@ URLだけを渡されても、新規か導入途中か既存更新かを確認�
 **LINE WORKS が指定された場合:** [LINEWORKS.md](LINEWORKS.md)を併読し、
 本体の依存導入後に MCS の `notify.interactive=lineworks` と明示した操作範囲を
 設定します。`lineworks_adapter init` は秘密値をユーザー自身の端末で入力し、
-`check`（ローカル診断）→`run`（独自プロセス）の順に進めます。
+`check`（ローカル診断）で終えます。Hermes連携でカード・操作を使う場合だけ、続けて`run`（独自プロセス）へ進みます。テキストだけなら`run`は不要です。
 公開 HTTPS Callback の配備・テナントへの試験送信は、その範囲の承認を使います。
 Hermes の plugin 設定・gateway を LINE WORKS 用に追加しません。
-常駐させる場合は `python -m lineworks_adapter service` で候補を生成し、
+Hermes連携（Path A）でカード・操作を使い、常駐させる場合は
+`python -m lineworks_adapter service` で候補を生成し、
 [常駐サービス手順](LINEWORKS.md#常駐サービスの候補を作る)に従って
 plist/unit を検証します。サービス配置・起動は既存承認の範囲で行います。
+スタンドアローン（Path B）では独立hostがアダプターを起動するため、
+候補を作らず、`run` も別に起動しません。
 候補生成だけでは常駐開始と報告しません。checkout と Python の絶対パスを
 確認し、手動 `run` との二重起動を避けます。設定・dataの既定保存先は
 本体と同じ `~/.mcs` で、checkoutと分離できます。`--root`を使う場合は
@@ -66,13 +69,13 @@ TYPESAFE_API_KEY・LINE WORKS の Client Secret / Bot Secret / Private Key**。
 - **禁止:** ユーザーにチャットへ平文で貼らせること。自分で生成した
   値を入れること。argv（`ps` に残る）に直接渡すこと。
 - **方法 X（ユーザーが直接入力できる安全な tty がある場合）:**
-  ユーザーの端末の bash 内で `read -rs` で受け取り、同じシェルプロセス内で
+  ユーザーの端末のシェル（macOS 標準の zsh でも bash でも動く書き方）で `read -rs` により受け取り、同じシェルプロセス内で
   `export` して使う。`init` の非対話実行が secrets を env で
   読む（`MCS_SETUP_PASSWORD`・`TYPESAFE_API_KEY`・`DISCORD_BOT_TOKEN`・
   `SLACK_BOT_TOKEN`・`SLACK_APP_TOKEN`）。
 
   ```bash
-  read -rs -p "MCS パスワード: " MCS_SETUP_PASSWORD; echo; export MCS_SETUP_PASSWORD
+  printf 'MCS パスワード: '; read -rs MCS_SETUP_PASSWORD; echo; export MCS_SETUP_PASSWORD
   ```
 
 - **方法 Y（tty が無い/ユーザーに任せたい場合）:** secrets を含む
@@ -98,7 +101,8 @@ TYPESAFE_API_KEY・LINE WORKS の Client Secret / Bot Secret / Private Key**。
 - 外部Jev APIへ本文を送る追加解析は、`auto`が既定です。このMCSの`.env`に
   キーが登録され、modeが未指定なら`assist`を使います。対象範囲と上限も
   未指定なら全対象・1日10000要求です。明示した`off`・対象範囲・低い上限は
-  保持し、キーがない場合は送信しません。
+  保持し、キーがない場合は送信しません。ただし新規導入では施設の確認記録（Phase 7 の
+  7-2）を済ませるまで、キーがあっても Jev・Anthropic・OpenAI へは送信しません。
 
 OpenAI・Anthropicへの新規クラウド送信は、患者コンテキストの作成・更新と同じコンテキストの品質修復、およびownerが開いた`semantic_backlog` window内の意味解析backlog送信に限ります。意味解析ではrealtime laneと、対象threadのいずれかのmemberが新着・通知・編集から10分以内のものはcloudへ送らず、facts抽出は専用backlog worker、summary生成はwindow内のbacklog処理が送ります。添付OCRへの新規送信は行わず、過去の課金済み回答と送信結果不明の回復・保留は維持します。保存前に対象・モデル・予算と送る情報を確認します。AnthropicとOpenAIを合わせた費用上限の既定値は1日80ドル・1か月350ドルです。
 
@@ -140,13 +144,13 @@ github.com / huggingface.co への疎通・既存 hermes-agent checkout・
   （Homebrew 公式インストーラ・`xcode-select --install`・
   `brew install ...`）はユーザー承認のうえで実行、または GUI 操作が
   要るのでユーザー自身に実行してもらう。次は必ず【ユーザー確認】:
-  - 「既存の導入先は別のフォルダです」 → 旧 checkout を使うか、
+  - 「既存の導入先は別のフォルダです: <パス>」 → 旧 checkout を使うか、
     `--force-repo` でこの checkout に切り替えるか（既存導入の張替え）
-  - 「ポート8080を別のプロセスが使用しています」 →
+  - 「ポート8080が AI サーバー以外の処理に使用されています」 →
     そのプロセスを止めるか、`--no-llm` で自前サーバを使うか
-  - 「常駐サービスは独自の HERMES_HOME に対応していません」 → 既定 `~/.hermes` にするか `--no-services` か
+  - 「常駐サービスは独自の HERMES_HOME（<パス>）に対応していません」 → 既定 `~/.hermes` にするか `--no-services` か
   - 「管理者 root で実行されています」 → エージェント自身が sudo/root で動いていないか確認
-  注意は続行可。内容はユーザーに伝える（例: 「Google Chrome が未導入です」 は
+  注意は続行可。内容はユーザーに伝える（例: 「Google Chrome が未導入です（MCS ログインに必要）」 は
   stage 1 が入れない構成なら `brew install --cask google-chrome`）
 - 4: 初回インストールが作った空の設定ファイル、または実行方法・復旧用 Python の選択だけが入った設定ファイルは、初期設定の完了を意味しない。保存された選択を保持し、ソフトの準備が完了していれば同じ checkout の初期設定から再開する。値をチャットに出さない。不正・読取不能な場合は削除や上書きをせず調査する。
 - 4: それ以外の既存 `~/.mcs/config.json` がある → 指示・回答から維持/再設定が
@@ -197,8 +201,10 @@ curl -sf -m 3 http://127.0.0.1:8080/v1/models    # llama-server 応答（--no-ll
 cat ~/.mcs-recovery/repo_path                    # この checkout の絶対パス（--no-recovery 以外）
 ```
 
-導入結果に続いて表示される `init`・`services`・`check` のコマンド
-（venv インタプリタと `mcs_setup.py` のフルパス付き）を Phase 5 で使う。
+導入結果に続いて表示される初期設定の再開コマンド（`~/.local/bin/mcs setup` と、
+同じ設定を開く venv インタプリタ＋`mcs_setup.py` のフルパス付きの `init`）を Phase 5 で使う。
+設定がすでにそろっていれば `check` のコマンドが、`--no-services` を付けたときは
+`services` のコマンドが表示される。
 
 【失敗時】install.sh は失敗したステージで止まり、`エラー: <原因と直し方>`
 と `エラー: 導入を中断しました。失敗した段階の原因を確認してください。<段階名>の段階で止まっていました。同じコマンドを再実行すると途中から再開します` を出す（後続ステージは実行されない。更新処理の一部として動いた導入では `mcs recover` の確認を案内する）。止まった段階は `~/.mcs/data/install_progress.json` にも記録され（初回導入で bootstrap 検査が data/ を厳密に確認する区間の brew・runtime 段階は記録対象外）、`mcs setup check` の注意にも残った記録が出る（診断の注意であり、初期設定や実接続の完了を意味しない）。`エラー:` 行の指示を
@@ -360,8 +366,16 @@ gateway を同期するため、この操作は不要。`--no-services` を使�
 
 ```bash
 hermes cron list --all | grep -iE "mcs|llamacpp"   # 定期8件登録（backup.enabled=trueなら9件）
-launchctl print gui/$(id -u) 2>/dev/null | grep -E "mcs|llamaserver" | head
+launchctl print gui/$(id -u) 2>/dev/null | grep -E "mcs|llamaserver" | head   # 抜粋のみ（MCS以外のLLM・復旧用の項目も出るため件数の確認には使わない）
 hermes gateway status                # "supervised" が含まれる
+```
+
+MCSが所有するlaunchdの正確な範囲と件数は `mcs setup check` で確認する（Path Aの既定は7件、`sdc.enabled=false` なら `local.mcs-sdc` を除く6件）。ラベルを個別に確かめる場合:
+
+```bash
+for l in local.mcs-cmd local.mcs-int local.mcs-health ai.mcs.extract-drainer ai.mcs.extract-drainer-2 ai.mcs.extract-drainer-night local.mcs-sdc; do
+  launchctl print "gui/$(id -u)/$l" >/dev/null 2>&1 && echo "読込済み: $l" || echo "未読込: $l"
+done
 ```
 
 LINE WORKSにはgateway状態の検証を適用せず、独立プロセスと公開Callback経路を
@@ -406,8 +420,9 @@ blocker 一覧と launchd agent の状態は `check` で確認する:
 - 必須設定が不足している → `init` で再登録
 - Keychainの登録内容を読み取れない → `security unlock-keychain` を
   ユーザーに依頼
-- 常駐処理の設定はあるが起動していない → 表示の
-  `launchctl bootstrap ...`（MCS 5件なら `services` 再実行）
+- 常駐処理が導入済みなのに読み込まれていない → 表示の
+  `mcs_setup.py services` を実行（1件だけ起動するときは、表示の個別の起動方法
+  `launchctl bootstrap ...`）
 - 配置済みのスクリプトが配布版と異なる → `services` 再実行
 - 復旧監視が別の保存先を参照している → 正しい
   checkout で `./install.sh`（移動した場合。別 checkout が残っていれば
@@ -492,7 +507,35 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 
 短く確認するときは `--once`、待つ時間や間隔は `--duration`・`--interval`・`--stable` で変えられる。exit 0 になるまでセットアップ完了とは報告しない。
 
-### 7-2. 完了報告
+### 7-2. 外部AI送信の施設確認
+
+新規導入で Jev・Anthropic・OpenAI を使う場合に行う。新しく導入した環境は確認待ちで始まり、キーを登録しても、この確認を記録するまで外部AIへ送信しない。外部AIを使わない場合や、確認記録の目印を作る前に導入した既存環境では不要。`status` の `external_transfer.state` が `pending` なら確認待ち、`acknowledged` なら記録済み、`not_required` なら不要、`unreadable` なら確認記録が読めない状態:
+
+```bash
+"$PY" mcs/ops/mcs_compliance.py status   # PY は導入形態の Python（Path A は Hermes の venv、Path B は ~/.mcs/venv/bin/python3）
+```
+
+確認は初回収集（`run_check`）の後に行う。保存記録 `data/ledger.db` が無いうちは記録されず、その旨が表示される。
+
+【ユーザー確認】施設の責任者に、次を確認してもらう。確認者の氏名・根拠・対象サービスは責任者本人の回答だけを使い、エージェントが作らない。
+
+1. 送信先との契約で、入力が学習に使われず、保存期間と削除が定められていること
+2. 外国にある第三者への提供の根拠（同意、または契約による体制整備）
+3. 患者・利用者への周知
+
+【実行】責任者が3点を確認したと回答した場合だけ、その回答の値で実行する（`--confirm-human` は人の確認を表す）。
+
+```bash
+"$PY" mcs/ops/mcs_compliance.py acknowledge --by "<確認者の氏名・役職>" \
+  --reason "<確認した根拠>" --services "<サービス名>" --confirm-human
+"$PY" mcs/ops/mcs_compliance.py status
+```
+
+`--services` は引用符付きの1つの引数として渡す。`<サービス名>` は、使う外部AIを `anthropic`・`openai`・`jev` から選んでカンマで区切った文字列（例: `anthropic,jev`）に置き換える。`<...>` の記号のまま実行するとシェルがリダイレクトとして解釈する。
+
+【検証】`acknowledge` が終了コード0で、`outcome` が `applied`、`file_check` が `matched` の1行JSONを返す。記録に含めたサービスだけが施設確認のゲートを通る。実際の送信は、送信先・予算・設定の条件がそろった場合に限り行われる。`outcome` が `unknown`（終了コード1）か `busy`（終了コード3）のときは、表示された `command_id` を `--command-id` に指定して同じ内容で再実行する。それ以外（`rejected`、`file_check` が `matched` 以外など）は、同じ内容の再実行では解消しないことがあるため、表示を確かめて次の文書の条件に従う。詳細は[COMPLIANCE.md](COMPLIANCE.md#4-外部ai送信の施設確認新規導入)。責任者の回答が得られない間は記録せず、完了報告に未実施と書く。
+
+### 7-3. 完了報告
 
 セットアップ完了時に次の形式で報告する:
 
@@ -503,10 +546,11 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 - install.sh: 導入完了（runtime_modeと使用フラグ: …）
 - 設定: ~/.mcs/config.json（notify_target=…、interactive=…）
 - 秘密情報: Keychain mcs-adapter=登録済み / .env=設定済み
-- LINE WORKS利用時: 認証ファイル=権限確認済み、独立プロセス=稼働/不要/未起動
+- LINE WORKS利用時: 認証ファイル=権限確認済み、独立プロセス=稼働/不要/未起動（standalone は host が起動）
 - スケジュール: hermes cron=N件 / launchd=N件 / standalone host=稼働・未起動
 - 検証: mcs_setup check = exit 0 / 警告N件（内容: …）
 - 導入後の継続確認: mcs setup postinstall = exit 0（連続正常N回）/ 未完了（原因: …）
+- 外部AI送信の施設確認: 記録済み（対象サービス: …）/ 外部AIを使わないため不要 / 未実施（責任者の回答待ち。確認までJev・Anthropic・OpenAIへは送信されない）
 - 初回 run: 成功（messages=N, patients=N）/ 失敗（原因: …）
 - 通知先: discord:… / slack:… / lineworks:… / なし
 - 次の注意: Slack/Discord plugin更新はgateway、LINE WORKS更新は独立プロセスへ反映

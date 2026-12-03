@@ -335,7 +335,7 @@ PY="$HOME/.mcs/venv/bin/python3"                   # 以後のMCS用Python
 共通入口の`sh scripts/mcs install`は既存の`install.sh`を実行します。方式を省略した初回はHermes経由かHermesなし（[スタンドアローン](docs/guides/STANDALONE.md)）かを尋ね、新規導入の推奨とEnterの既定はstandalone（MCS単独）です。既存の接続方法は維持します。Hermes連携を選ぶ場合は、上の2コマンドを`--mode hermes`で実行します。 Hermes連携では、以後の`PY`を`"<Hermesホーム>/hermes-agent/venv/bin/python"`（既定は`$HOME/.hermes`）に読み替えます。
 導入後は、そのまま初期設定へ進むか、後で行うかを選べます。後で行う場合は、完了画面に表示される設定コマンドを使います。
 初期設定の推奨コースは必要な項目を順番に案内し、詳細コースでは全項目を確認できます。分からない必須情報は中止して確認できます。HermesモードのSlack/DiscordではHermesとの同期も行います。[初めての導入・更新・復旧](docs/guides/EASY_SETUP.md)に操作の流れをまとめています。
-本体の初回設定後は、`mcs setup browser`の案内に沿って専用ChromeでMCSへ本人がログインし、診断に残った項目を解消します。新規導入で外部AI（Anthropic・OpenAI・Jev）を使う場合は、初回収集の後に、施設の責任者が契約と患者への周知を確認し、`"$PY" mcs/ops/mcs_compliance.py acknowledge --by 氏名 --reason 根拠 --services サービス --confirm-human`で確認を記録すると、記録に含めたサービスにだけ送信が始まります。LINE WORKSは[接続ガイド](docs/guides/LINEWORKS.md)で接続を確認し、カード・操作を使う場合はCallback・常駐設定と再診断も続けます。
+本体の初回設定後は、`mcs setup browser`の案内に沿って専用ChromeでMCSへ本人がログインし、診断に残った項目を解消します。新規導入で外部AI（Anthropic・OpenAI・Jev）を使う場合は、初回収集の後に、施設の責任者が契約と患者への周知を確認し、`"$PY" mcs/ops/mcs_compliance.py acknowledge --by 氏名 --reason 根拠 --services サービス --confirm-human`で確認を記録すると、記録に含めたサービスにだけ送信が始まります。LINE WORKSは[接続ガイド](docs/guides/LINEWORKS.md)で接続を確認し、カード・操作を使う場合はCallbackと再診断も続けます（Hermes連携では独立アダプターの常駐設定も行います。スタンドアローンでは独立hostがアダプターを起動するため、別に常駐させません）。
 既存環境を更新する場合は[更新エージェント手順](docs/guides/UPGRADE_AGENT.md)を使います。移行先版の更新コードで計画・バックアップ・適用を行い、再導入は必要な場合に明示指定します。
 
 **AIに導入を任せる場合**は、リポジトリを開いたエージェントに次のように依頼できます。デスクトップ版のClaude・Codexが一時フォルダへ取得した場合は、`python3 scripts/install_local.py` で恒久的な置き場所へ導入します（[手順](docs/guides/LOCAL_AGENT_INSTALL.md)）。
