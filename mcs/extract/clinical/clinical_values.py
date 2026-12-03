@@ -94,28 +94,51 @@ def request_action_key(value):
     return re.sub(r"してください|して下さい|ください|下さい|を?お願いします|を?お願い|します$|する$|[、,]", "", text)
 
 
+# Explicit clinical findings whose counts are not measurements, matched on case- and width-folded
+# text (PVC, pvc, ＰＶＣ).
+_FINDING_WORDS = ("不整脈", "期外収縮", "pvc", "pac", "vpc", "apc", "short run", "shortrun",
+                  "ショートラン", "結滞", "欠滞", "段脈")
+_FINDING = re.compile("|".join(map(re.escape, _FINDING_WORDS)))
+# Words that only contain a label (期外収縮's 収縮, 二段脈's 脈) never name a reading.
+_NOT_LABEL_WORDS = (*_FINDING_WORDS, "静脈", "動脈", "整脈")
+
+
+def _vital_labels(pattern: str):
+    """The label grammar outside the words that only contain it, and the symptoms written with it.
+
+    A symptom written with a vital's label (頻脈, 低血糖, 呼吸困難) is no label of its own: it names that
+    vital only as a weaker label, see _nearest_vital_label."""
+    plain = re.compile(pattern)
+    inside = sorted({(rf"(?<={re.escape(word[:m.start()])})" if m.start() else "") + re.escape(word[m.start():])
+                     for word in (*_NOT_LABEL_WORDS, *clinical_scope.SYMPTOMS) for m in plain.finditer(word)})
+    symptoms = [word for word in clinical_scope.SYMPTOMS
+                if plain.search(word) and not any(other in word for other in _NOT_LABEL_WORDS)]
+    return (re.compile(rf"(?!{'|'.join(inside)})(?:{pattern})" if inside else pattern),
+            re.compile("|".join(map(re.escape, symptoms))) if symptoms else None)
+
+
 # Vital keys anchor to the measurement label NEAREST their value in the
 # body — labels precede the number (脈は48 / 血圧120/80), units follow
 # (48回／分, 98℃). A bare 回/分 or % is shared between vitals, so it is
 # not a distinguishing label. sbp/dbp share the 血圧 class — position
 # inside the N/M pair decides which.
-_VITAL_LABELS = {
-    "bt":   re.compile(r"体温|BT|Bt|bt|℃"),
+_VITAL_LABELS, _SYMPTOM_LABELS = {}, {}
+for _cls, _pattern in {
+    "bt":   r"体温|BT|Bt|bt|℃",
     # Bare P (BT36.5 P72) — not the P of BP/SpO2/PM.
-    "hr":   re.compile(r"脈拍|(?<!静)(?<!動)(?<!整)脈|心拍|HR|Hr|hr"
-                       r"|(?<![A-Za-z])P(?![A-Za-z])"),
-    "rr":   re.compile(r"呼吸|RR|Rr|rr"),
-    # 期外収縮 is a finding, not a systolic pressure.
-    "bp":   re.compile(r"血圧|BP|Bp|bp|(?<!期外)収縮|拡張|mmHg"),
-    "spo2": re.compile(r"SpO2|Spo2|SPO2|spo2|酸素飽和|酸素"),
-    "bs":   re.compile(r"血糖|BS|Bs|bs|Glu|glu|血糖値"),
-}
+    "hr":   r"脈拍|脈|心拍|HR|Hr|hr|(?<![A-Za-z])P(?![A-Za-z])",
+    "rr":   r"呼吸|RR|Rr|rr",
+    "bp":   r"血圧|BP|Bp|bp|収縮|拡張|mmHg",
+    "spo2": r"SpO2|Spo2|SPO2|spo2|酸素飽和|酸素",
+    "bs":   r"血糖|BS|Bs|bs|Glu|glu|血糖値",
+}.items():
+    _VITAL_LABELS[_cls], _symptoms = _vital_labels(_pattern)
+    if _symptoms is not None:
+        _SYMPTOM_LABELS[_cls] = _symptoms
+del _cls, _pattern, _symptoms
 # Forward window: only units that sit right after the number. A label
 # word after it (P72 SpO2…) names the NEXT reading, not this one.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
-# Explicit clinical findings whose counts are not measurements, matched on case- and width-folded
-# text (PVC, pvc, ＰＶＣ). 段脈's 脈 is no pulse label.
-_FINDING = re.compile(r"不整脈|期外収縮|pvc|pac|vpc|apc|short ?run|ショートラン|結滞|欠滞|段脈")
 # The only words that may sit between a finding and a number for the number to be another label's
 # reading (脈拍 不整脈なし 72, 脈拍 不整脈あり 88). Anything else, including nothing (PVC 40) and a
 # denied or questioned absence (不整脈なしではない 20, 不整脈なしか 40), keeps the number the finding's.
@@ -153,6 +176,15 @@ def _nearest_vital_label(body: str, s: int, e: int):
             dist = s - m_end
             if best is None or dist < best[0]:
                 best = (dist, cls)
+    # A symptom nearer than every label names its own vital (頻脈 120, BP 130/80 頻脈 120), unless the
+    # label before it still waits for its value (血圧 頻脈なし 120/80).
+    for cls, rx in _SYMPTOM_LABELS.items():
+        m = None
+        for m in rx.finditer(body, start, s):
+            pass
+        if m is not None and (best is None or (s - m.end() < best[0]
+                                               and re.search(r"[0-9]", body[s - best[0]:m.start()]))):
+            best = (s - m.end(), cls)
     for cls, rx in _VITAL_UNITS.items():
         fm = rx.search(body[e:e + _VITAL_WIN_FWD])
         if fm is not None:
@@ -275,8 +307,7 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
     absent = _FINDING_ABSENT.fullmatch(folded, finding.end(), s) is not None
     if (not absent or not _PULSE_RATE_AFTER.match(folded, e)) and _FINDING_COUNT_AFTER.match(folded, e):
         return True
-    labels = [(cls, m) for cls, rx in _VITAL_LABELS.items() for m in rx.finditer(body, label_start, s)
-              if not any(f.start() <= m.start() < f.end() for f in findings)]
+    labels = [(cls, m) for cls, rx in _VITAL_LABELS.items() for m in rx.finditer(body, label_start, s)]
     # A label written after the finding names the number (不整脈あり、HR 88).
     if any(m.end() > finding.end() for _, m in labels):
         return False

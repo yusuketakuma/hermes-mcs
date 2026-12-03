@@ -235,6 +235,25 @@ def test_the_contraction_of_an_extrasystole_names_no_blood_pressure(body):
     assert clinical_values.grounded_vitals(body, {'sbp': 68}) == {'hr': 68}
 
 
+# A label written inside a finding's word (二段脈's 脈, 頻脈's 脈, 低血糖's 血糖, 呼吸困難's 呼吸) names no
+# reading: the value after it stays the waiting label's and is never shown as another vital (synthetic).
+@pytest.mark.parametrize('body, vit, wrong', [
+    ('血圧 二段脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'hr': 120}),
+    ('血圧 三段脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'hr': 120}),
+    ('血圧 頻脈なし 120/80', {'sbp': 120, 'dbp': 80}, {'hr': 120}),
+    ('血圧 徐脈なし 130/70', {'sbp': 130, 'dbp': 70}, {'hr': 130}),
+    ('脈拍 低血糖なし 72', {'hr': 72}, {'bs': 72}),
+    ('SpO2 呼吸困難なし 95', {'spo2': 95}, {'rr': 95}),
+    ('SpO2 呼吸停止なし 96', {'spo2': 96}, {'rr': 96}),
+])
+def test_a_label_inside_a_finding_word_names_no_reading(body, vit, wrong):
+    assert clinical_values.grounded_vitals(body, dict(vit)) == vit
+    first = next(iter(vit))
+    assert clinical_values.grounded_vitals(body, dict(wrong)) == {first: vit[first]}
+    out = extract_validation.validate({'vitals': dict(wrong), 'summary': 's'}, body).get('vitals') or {}
+    assert not set(out) & set(wrong)
+
+
 def test_reply_counts_as_fact_in_sql_thin_check(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     try:
