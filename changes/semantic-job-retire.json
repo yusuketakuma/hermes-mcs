@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "古い未実行semanticジョブを承認付きで退役できます",
+  "summary": "mcs jobs retirable / retire を追加し、指定した年齢を満たし一度も実行されていないsemanticジョブを確認したうえで、payload照合と人の確認付きでfailed/semantic_retiredへ移せるようにしました。退役後も既存のjobs retry経路で再試行できます。",
+  "upgrade": "追加操作は不要です。必要なときに mcs jobs retirable で対象とpayload hashを確認し、mcs jobs retire を実行してください。",
+  "details": [
+    "退役できるのはpending・attempts=0・指定年齢を満たすsemanticジョブだけです。payloadが変わったジョブは変更せず拒否します。",
+    "操作は --confirm-human と理由を必須とし、既存のcommand receiptへ記録します。"
+  ],
+  "refs": [
+    "mcs/ops/commands/job_cli.py",
+    "mcs/ops/commands/mcs_operations.py",
+    "mcs/ops/commands/operation_contract.py"
+  ]
+}
