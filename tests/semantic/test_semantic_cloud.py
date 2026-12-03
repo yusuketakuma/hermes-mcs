@@ -35,7 +35,7 @@ import writer_lock
 from semantic_testkit import _message, _patient, wire_prompt_text
 from semantic_cloud_testkit import cloud as cloud, direct as direct, rows as rows, snapshot as snapshot
 from test_cloud_response_recovery import legacy_cloud_routes
-import semantic_circuit
+import cloud_circuit
 
 
 def test_qc_purpose_uses_separate_fixed_provider_and_restores_context(cloud, monkeypatch):
@@ -335,7 +335,7 @@ def test_thinking_only_length_becomes_output_overlong_without_paid_repair(cloud,
         result = json.loads(row["meta"])
         assert result["error_kind"] is None and result["usage"]["output_tokens"] == 10
         assert float(result["cost_usd"]) > 0 and "synthetic-hidden" not in json.dumps(result)
-    assert semantic_circuit._circuit_state(led, kind="cloud_circuit")["consecutive_failures"] == 0
+    assert cloud_circuit._circuit_state(led, kind="cloud_circuit")["consecutive_failures"] == 0
 
 
 def test_invalid_json_paid_answer_is_annotated_and_retried(cloud, monkeypatch):

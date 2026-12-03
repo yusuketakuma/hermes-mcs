@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 from ledger import Ledger
-import semantic_circuit
+import cloud_circuit
 
 
 def _error(kind, *, retryable=True, status=None):
@@ -28,21 +28,21 @@ def test_circuit_persists_the_shared_failure_limit_and_expires_after_restart(tmp
     path = tmp_path / "ledger.db"
     db = Ledger(str(path))
 
-    assert not semantic_circuit.circuit_open(db, now=1000.0)
-    assert not semantic_circuit.record_circuit_result(
+    assert not cloud_circuit.circuit_open(db, now=1000.0)
+    assert not cloud_circuit.record_circuit_result(
         db, _error("transport"), now=1000.0)
-    assert not semantic_circuit.record_circuit_result(
+    assert not cloud_circuit.record_circuit_result(
         db, _error("timeout"), now=1001.0)
-    assert not semantic_circuit.record_circuit_result(
+    assert not cloud_circuit.record_circuit_result(
         db, _error("transport"), now=1001.5)
-    assert not semantic_circuit.record_circuit_result(
+    assert not cloud_circuit.record_circuit_result(
         db, _error("timeout"), now=1001.8)
-    assert not semantic_circuit.record_circuit_result(
+    assert not cloud_circuit.record_circuit_result(
         db, _error("transport"), now=1001.9)
-    assert not semantic_circuit.circuit_open(db, now=1001.95)
-    assert semantic_circuit.record_circuit_result(
+    assert not cloud_circuit.circuit_open(db, now=1001.95)
+    assert cloud_circuit.record_circuit_result(
         db, _error("rate_limited", status=429), now=1002.0)
-    assert semantic_circuit.circuit_open(db, now=1002.1)
+    assert cloud_circuit.circuit_open(db, now=1002.1)
 
     state = _state(db)
     assert state["consecutive_failures"] == 6
@@ -51,10 +51,10 @@ def test_circuit_persists_the_shared_failure_limit_and_expires_after_restart(tmp
     db.close()
 
     reopened = Ledger(str(path))
-    assert semantic_circuit.circuit_open(reopened, now=1301.9)
-    assert not semantic_circuit.circuit_open(reopened, now=1302.0)
+    assert cloud_circuit.circuit_open(reopened, now=1301.9)
+    assert not cloud_circuit.circuit_open(reopened, now=1302.0)
     # The first post-cooldown failure starts a fresh finite sequence.
-    assert not semantic_circuit.record_circuit_result(
+    assert not cloud_circuit.record_circuit_result(
         reopened, _error("transport"), now=1302.0)
     assert _state(reopened)["consecutive_failures"] == 1
     reopened.close()
@@ -71,7 +71,7 @@ def test_only_retryable_jev_classes_count_and_success_resets(tmp_path):
         _error("transport", retryable=True, status=400),
     )
     for error in ignored:
-        assert not semantic_circuit.record_circuit_result(db, error, now=2000.0)
+        assert not cloud_circuit.record_circuit_result(db, error, now=2000.0)
     assert _state(db) is None
 
     failures = (
@@ -82,14 +82,14 @@ def test_only_retryable_jev_classes_count_and_success_resets(tmp_path):
         _error("timeout"),
     )
     for offset, error in enumerate(failures):
-        assert not semantic_circuit.record_circuit_result(db, error, now=2001.0 + offset)
-    assert semantic_circuit.record_circuit_result(
+        assert not cloud_circuit.record_circuit_result(db, error, now=2001.0 + offset)
+    assert cloud_circuit.record_circuit_result(
         db, _error("transport", status=500), now=2006.0)
-    assert semantic_circuit.circuit_open(db, now=2006.1)
+    assert cloud_circuit.circuit_open(db, now=2006.1)
 
     # A successful Jev result clears both the open state and the count.
-    assert not semantic_circuit.record_circuit_result(db, None, now=2307.0)
-    assert not semantic_circuit.circuit_open(db, now=2307.0)
+    assert not cloud_circuit.record_circuit_result(db, None, now=2307.0)
+    assert not cloud_circuit.circuit_open(db, now=2307.0)
     assert _state(db)["consecutive_failures"] == 0
     db.close()
 
@@ -107,10 +107,10 @@ def test_malformed_latest_record_has_bounded_fail_closed_window(tmp_path):
     )
     db.db.commit()
 
-    assert semantic_circuit.circuit_open(db, now=3299.9)
-    assert not semantic_circuit.circuit_open(db, now=3300.0)
+    assert cloud_circuit.circuit_open(db, now=3299.9)
+    assert not cloud_circuit.circuit_open(db, now=3300.0)
     # A valid success after expiry heals the malformed latest record.
-    assert not semantic_circuit.record_circuit_result(db, None, now=3300.0)
+    assert not cloud_circuit.record_circuit_result(db, None, now=3300.0)
     state = _state(db)
     assert state["consecutive_failures"] == 0
     assert state["open_until"] == 0.0
@@ -125,13 +125,13 @@ def test_payment_required_opens_and_reads_back_as_a_valid_state(tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     err = jev.JevError("payment_required", "http_402", status=402)
     for offset in range(5):
-        assert not semantic_circuit.record_circuit_result(db, err, now=1000.0 + offset)
-    assert semantic_circuit.record_circuit_result(db, err, now=1005.0)
-    assert semantic_circuit.circuit_open(db, now=1005.1)
+        assert not cloud_circuit.record_circuit_result(db, err, now=1000.0 + offset)
+    assert cloud_circuit.record_circuit_result(db, err, now=1005.0)
+    assert cloud_circuit.circuit_open(db, now=1005.1)
     state = _state(db)
     assert state["failure_class"] == "http_402"
     assert state["consecutive_failures"] == 6 and state["open_until"] == 1305.0
     # a success closes it again
-    assert not semantic_circuit.record_circuit_result(db, None, now=1500.0)
-    assert not semantic_circuit.circuit_open(db, now=1500.0)
+    assert not cloud_circuit.record_circuit_result(db, None, now=1500.0)
+    assert not cloud_circuit.circuit_open(db, now=1500.0)
     db.close()

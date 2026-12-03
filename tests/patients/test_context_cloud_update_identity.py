@@ -30,7 +30,7 @@ from test_patient_context_refresh import _raw_proof, _semantic_proof, document, 
 import ledger_cloud_usage_guard
 import ledger_jobs
 import ledger_outbox
-import semantic_circuit
+import cloud_circuit
 import semantic_jev_window
 import semantic_job_assessment
 import semantic_job_summary
@@ -78,7 +78,7 @@ def real_cloud(runtime, cloud, monkeypatch):
     for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard,
                    cloud_usage_tally, anthropic_client,
                    ledger_module, ledger_cloud_usage_guard, ledger_jobs, ledger_outbox,
-                   semantic_circuit, semantic_jev_window, semantic_job_assessment, semantic_job_summary,
+                   cloud_circuit, semantic_jev_window, semantic_job_assessment, semantic_job_summary,
                    semantic_jev, semantic_runtime, semantic_store, state):
         monkeypatch.setattr(module, 'time', fake_time)
     posts = []

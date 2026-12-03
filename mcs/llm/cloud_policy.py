@@ -630,8 +630,7 @@ def global_block_reason(ledger, *, model=MODEL):
     """Return a fixed global stop/pricing code without evaluating patient scope."""
     if stopped(ledger):
         return "paused"
-    from semantic_runtime import circuit_open, _circuit_state
-    from semantic_circuit import provider_stop_reason
+    from cloud_circuit import circuit_open, _circuit_state, provider_stop_reason
     if circuit_open(ledger, kind="cloud_circuit"):
         return _circuit_state(ledger, kind="cloud_circuit").get("failure_class") or "circuit_open"
     provider = model_provider(model)
@@ -771,7 +770,7 @@ def restore_paused(db) -> bool:
 def resume(ledger):
     if ledger.db.in_transaction:
         raise RuntimeError("cloud_circuit_transaction_active")
-    from semantic_circuit import reset_cloud_circuits_tx
+    from cloud_circuit import reset_cloud_circuits_tx
     ledger.db.execute("BEGIN IMMEDIATE")
     with ledger.db:
         reset_cloud_circuits_tx(ledger.db, PROVIDERS, time.time())

@@ -421,27 +421,27 @@ def test_terminal_circuit_only_resume_clears(tmp_path, now, kind, monkeypatch):
 
 
 def _observe_provider_stops(monkeypatch):
-    import semantic_circuit
+    import cloud_circuit
     seen = []
-    original = semantic_circuit._write_provider_stop_tx
+    original = cloud_circuit._write_provider_stop_tx
     def observe(ledger, provider, failure_class, *args, **kwargs):
         assert ledger.db.in_transaction
         assert len(ledger.artifacts("cloud_usage_result")) == 1
         seen.append((provider, failure_class))
         return original(ledger, provider, failure_class, *args, **kwargs)
-    monkeypatch.setattr(semantic_circuit, "_write_provider_stop_tx", observe)
+    monkeypatch.setattr(cloud_circuit, "_write_provider_stop_tx", observe)
     return seen
 
 
 @pytest.mark.parametrize("kind", ["auth_error", "payment_required"])
 def test_provider_stop_holds_one_provider_through_success_until_resume(tmp_path, now, kind, monkeypatch):
     import openai_client
-    import semantic_circuit
+    import cloud_circuit
     monkeypatch.setattr(c, "pricing_valid", lambda *args, **kwargs: True)
     with closing(Ledger(str(tmp_path / "l.db"))) as db:
         db.db.execute("BEGIN IMMEDIATE")
         with db.db:
-            semantic_circuit._write_provider_stop_tx(db, "anthropic", kind)
+            cloud_circuit._write_provider_stop_tx(db, "anthropic", kind)
         cloud_usage_record._circuit_result(db, None)
         assert c.global_block_reason(db, model=MODEL) == kind
         assert c.global_block_reason(db, model=openai_client.MODEL) is None
@@ -557,15 +557,15 @@ def test_an_older_anthropic_payment_marker_row_still_validates_on_read(tmp_path,
 
 
 def test_a_200_refusal_detail_reaches_the_circuit_without_opening_it(tmp_path, now, monkeypatch):
-    import semantic_runtime
+    import cloud_circuit
     for module in (c, cloud_usage_accounting):
         monkeypatch.setattr(module, "pricing_valid", lambda *args, **kwargs: True)
     seen = []
-    original = semantic_runtime._record_cloud_circuit_result_tx
+    original = cloud_circuit._record_cloud_circuit_result_tx
     def observe(ledger, error, *args, **kwargs):
         seen.append(error)
         return original(ledger, error, *args, **kwargs)
-    monkeypatch.setattr(semantic_runtime, "_record_cloud_circuit_result_tx", observe)
+    monkeypatch.setattr(cloud_circuit, "_record_cloud_circuit_result_tx", observe)
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         for index in range(5):
             reservation = _reserve(ledger, unit=f"refusal-{index}")

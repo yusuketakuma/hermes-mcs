@@ -14,7 +14,7 @@ import semantic_policy
 import semantic_runtime
 from semantic_jev import JevError
 from ledger import Ledger
-import semantic_circuit
+import cloud_circuit
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=c.JST).timestamp()
 
@@ -504,7 +504,7 @@ def test_cloud_result_and_circuit_roll_back_together_on_interruption(tmp_path, n
             {"model": c.MODEL, "max_tokens": 100}, 2)
         cloud_usage_record._circuit_result(ledger, c.AnthropicError("timeout", retryable=True))
         before = [dict(row) for row in ledger.artifacts("cloud_circuit")]
-        original = semantic_circuit._write_circuit_state
+        original = cloud_circuit._write_circuit_state
 
         def fail_after_circuit_write(db, state, when, *, kind):
             assert db.db.in_transaction and len(db.artifacts("cloud_usage_result")) == 1
@@ -512,7 +512,7 @@ def test_cloud_result_and_circuit_roll_back_together_on_interruption(tmp_path, n
             assert len(db.artifacts("cloud_circuit")) == len(before) + 1
             raise failure("synthetic interruption")
 
-        monkeypatch.setattr(semantic_circuit, "_write_circuit_state", fail_after_circuit_write)
+        monkeypatch.setattr(cloud_circuit, "_write_circuit_state", fail_after_circuit_write)
         metadata = {"model": c.MODEL, "request_fp": reservation["request_fp"], "usage": None,
                     "http_class": "timeout", "error_kind": "timeout"}
         with pytest.raises(failure, match="synthetic interruption"):
@@ -532,10 +532,10 @@ def test_replayed_cloud_result_does_not_increment_circuit_twice(tmp_path, now):
         metadata = {"model": c.MODEL, "request_fp": reservation["request_fp"], "usage": None,
                     "http_class": "timeout", "error_kind": "timeout"}
         cloud_usage_record.record_result(ledger, reservation, metadata)
-        first = semantic_circuit._circuit_state(ledger, kind="cloud_circuit")
+        first = cloud_circuit._circuit_state(ledger, kind="cloud_circuit")
         circuit_rows = [dict(row) for row in ledger.artifacts("cloud_circuit")]
         cloud_usage_record.record_result(ledger, reservation, metadata)
         assert first["consecutive_failures"] == 1 and first["failure_class"] == "timeout"
-        assert semantic_circuit._circuit_state(ledger, kind="cloud_circuit") == first
+        assert cloud_circuit._circuit_state(ledger, kind="cloud_circuit") == first
         assert [dict(row) for row in ledger.artifacts("cloud_circuit")] == circuit_rows
         assert len(ledger.artifacts("cloud_usage_result")) == 1

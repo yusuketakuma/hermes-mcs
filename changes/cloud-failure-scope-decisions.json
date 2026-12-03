@@ -11,7 +11,7 @@
     "Anthropic の x-should-retry: false を受け取った失敗は再試行しない。",
     "健康状態の警告に cloud_llm_account_suspected を出す。"
   ],
-  "refs": ["mcs/semantic/semantic_circuit.py", "mcs/llm/cloud_usage_record.py", "mcs/llm/cloud_usage_accounting.py",
+  "refs": ["mcs/llm/admission/cloud_circuit.py", "mcs/llm/cloud_usage_record.py", "mcs/llm/cloud_usage_accounting.py",
            "mcs/llm/transport/failure_scope.py", "mcs/llm/cloud_profile_contract.py",
            "mcs/llm/admission/cloud_send_admission.py", "mcs/ingest/backlog_health.py"]
 }

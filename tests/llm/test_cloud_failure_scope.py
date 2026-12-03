@@ -14,7 +14,7 @@ import cloud_usage_accounting
 import cloud_usage_record
 import cloud_usage_tally
 import openai_client
-import semantic_circuit
+import cloud_circuit
 from anthropic_client import AnthropicError, MODEL
 from ledger import Ledger
 from test_cloud_policy import _reserve, now
@@ -217,7 +217,7 @@ def _priced(monkeypatch):
 def test_unknown_failures_across_distinct_units_stop_only_that_provider_for_a_while(tmp_path, now, monkeypatch):
     _priced(monkeypatch)
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
-        reservations = [_reserve(ledger, unit=f"u{n}") for n in range(semantic_circuit._CIRCUIT_FAILURE_LIMIT)]
+        reservations = [_reserve(ledger, unit=f"u{n}") for n in range(cloud_circuit._CIRCUIT_FAILURE_LIMIT)]
         for n, reservation in enumerate(reservations, 1):
             assert cloud_policy.global_block_reason(ledger, model=MODEL) is None
             cloud_usage_record.record_result(ledger, reservation, _failed(reservation))
@@ -240,31 +240,31 @@ def _result_row(ledger, model, request_fp, http_class, **meta):
 
 def test_retries_of_one_request_are_not_evidence_but_a_200_before_is(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
-        for _ in range(semantic_circuit._CIRCUIT_FAILURE_LIMIT + 2):
+        for _ in range(cloud_circuit._CIRCUIT_FAILURE_LIMIT + 2):
             _result_row(ledger, MODEL, "fp-same", "http_400", failure_scope="unknown")
-        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-same") is None
+        assert cloud_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-same") is None
         _result_row(ledger, MODEL, "fp-answered", "http_200")
         _result_row(ledger, MODEL, "fp-answered", "http_400", failure_scope="unknown")
-        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-answered") == "same_request_after_200"
+        assert cloud_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-answered") == "same_request_after_200"
         # The other provider's answers are not this provider's evidence.
-        assert semantic_circuit.unknown_failure_evidence(ledger, "openai", "fp-answered") is None
+        assert cloud_circuit.unknown_failure_evidence(ledger, "openai", "fp-answered") is None
 
 
 def test_a_200_between_breaks_the_distinct_unit_streak(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
-        for n in range(semantic_circuit._CIRCUIT_FAILURE_LIMIT - 1):
+        for n in range(cloud_circuit._CIRCUIT_FAILURE_LIMIT - 1):
             _result_row(ledger, MODEL, f"fp-{n}", "http_400", failure_scope="unknown")
         _result_row(ledger, MODEL, "fp-ok", "http_200")
         _result_row(ledger, MODEL, "fp-last", "http_400", failure_scope="unknown")
-        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-last") is None
+        assert cloud_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-last") is None
         _result_row(ledger, openai_client.MODEL, "fp-other", "http_400", failure_scope="unknown")
-        assert semantic_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-last") is None
+        assert cloud_circuit.unknown_failure_evidence(ledger, "anthropic", "fp-last") is None
 
 
 def _suspect(ledger, at):
     ledger.db.execute("BEGIN IMMEDIATE")
     with ledger.db:
-        semantic_circuit.write_provider_suspect_tx(ledger, "anthropic", "distinct_units", now=at)
+        cloud_circuit.write_provider_suspect_tx(ledger, "anthropic", "distinct_units", now=at)
     return json.loads(ledger.artifacts("cloud_provider_stop")[-1]["content"])
 
 
@@ -287,27 +287,27 @@ def test_a_suspected_stop_never_replaces_a_latched_one(tmp_path, now):
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         ledger.db.execute("BEGIN IMMEDIATE")
         with ledger.db:
-            semantic_circuit._write_provider_stop_tx(ledger, "anthropic", "payment_required")
+            cloud_circuit._write_provider_stop_tx(ledger, "anthropic", "payment_required")
         _suspect(ledger, now)
-        assert semantic_circuit.provider_stop_reason(ledger, "anthropic") == "payment_required"
+        assert cloud_circuit.provider_stop_reason(ledger, "anthropic") == "payment_required"
 
 
 def test_the_cloud_circuit_waits_longer_each_time_it_reopens(tmp_path):
-    limit = semantic_circuit._CIRCUIT_FAILURE_LIMIT
+    limit = cloud_circuit._CIRCUIT_FAILURE_LIMIT
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
         at = 1000.0
         for expected in (300.0, 900.0, 3600.0, 3600.0):
             for _ in range(limit):
-                semantic_circuit.record_circuit_result(ledger, AnthropicError("transport", retryable=True),
+                cloud_circuit.record_circuit_result(ledger, AnthropicError("transport", retryable=True),
                                                        now=at, kind="cloud_circuit")
-            state = semantic_circuit._circuit_state(ledger, at, kind="cloud_circuit")
+            state = cloud_circuit._circuit_state(ledger, at, kind="cloud_circuit")
             assert state["open_until"] == at + expected
             at = state["open_until"] + 1
-        semantic_circuit.record_circuit_result(ledger, None, now=at, kind="cloud_circuit")
+        cloud_circuit.record_circuit_result(ledger, None, now=at, kind="cloud_circuit")
         for _ in range(limit):
-            semantic_circuit.record_circuit_result(ledger, AnthropicError("transport", retryable=True),
+            cloud_circuit.record_circuit_result(ledger, AnthropicError("transport", retryable=True),
                                                    now=at, kind="cloud_circuit")
-        assert semantic_circuit._circuit_state(ledger, at, kind="cloud_circuit")["open_until"] == at + 300.0
+        assert cloud_circuit._circuit_state(ledger, at, kind="cloud_circuit")["open_until"] == at + 300.0
 
 
 def _account_failure(reservation, status, error_type, code, cause, kind="payment_required"):

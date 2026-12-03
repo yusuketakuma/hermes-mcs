@@ -75,7 +75,7 @@ _MODULES += (
     'semantic_job_summary',
     'semantic_job_audit',
     'semantic_job_promotion',
-    'semantic_circuit',
+    'cloud_circuit',
     'semantic_jev_window',
     'semantic_chunk_cache',
     'semantic_v1_hints',

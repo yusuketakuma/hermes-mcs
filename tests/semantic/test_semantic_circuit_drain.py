@@ -7,7 +7,7 @@ from ledger import Ledger
 import semantic_jev as jev
 import semantic_runtime as runtime
 from semantic_testkit import _cfg, _FakeJev, _llm, _message, _seeded
-import semantic_circuit
+import cloud_circuit
 
 
 def test_drain_circuit_preserves_jobs_and_resumes_after_cooldown(tmp_path, monkeypatch):
@@ -25,7 +25,7 @@ def test_drain_circuit_preserves_jobs_and_resumes_after_cooldown(tmp_path, monke
                 db, _cfg(), {"errors": []}, time.monotonic() + 300,
                 jev_client=failing, llm_fn=_llm, max_jobs=1)
             assert completed["done"] == 1
-        assert semantic_circuit.circuit_open(db)
+        assert cloud_circuit.circuit_open(db)
         assert db.db.execute("SELECT COUNT(*) FROM fetch_jobs WHERE kind='semantic' AND state!='done'").fetchone()[0] == 0
         db.close()
         db = Ledger(str(tmp_path / 'ledger.db'))
@@ -43,6 +43,6 @@ def test_drain_circuit_preserves_jobs_and_resumes_after_cooldown(tmp_path, monke
         resumed = semantic_drain.run_due(db, _cfg(), {"errors": []}, time.monotonic() + 300,
                                    jev_client=healthy, llm_fn=_llm, max_jobs=1)
         assert resumed['done'] == 1 and healthy.requests_made > 0
-        assert not semantic_circuit.circuit_open(db)
+        assert not cloud_circuit.circuit_open(db)
     finally:
         db.close()

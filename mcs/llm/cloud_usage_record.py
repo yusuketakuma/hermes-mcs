@@ -11,8 +11,9 @@ import failure_scope
 from anthropic_client import AnthropicError, MODEL
 from cloud_usage_accounting import (
     KINDS, ROUTES, _BINDING_KEYS, _accounting_meta, _accounting_snapshot, _confirmed_account_rejection,
-    _decimal, _loads, _matching_bound_rows, _matching_rows, _price_definition, _receipt_binding, _receipt_meta, _reserve_valid, _settled, _stored_reservation,
-    _unbilled, _unbilled_refusal, reservation_evidence, result_evidence_error, usage_cost)
+    _decimal, _loads, _matching_bound_rows, _matching_rows, _price_definition, _receipt_binding, _receipt_meta,
+    _reserve_valid, _settled, _stored_reservation, _unbilled, _unbilled_refusal, reservation_evidence,
+    result_evidence_error, usage_cost)
 from llm_retry import http_error
 from mcs_util import strict_json, valid_hash
 
@@ -151,7 +152,7 @@ def record_validation_failure_tx(ledger, reservation, *, failure_reason=None, re
 
 
 def _circuit_result(ledger, error, *, reset=False):
-    from semantic_runtime import record_circuit_result
+    from cloud_circuit import record_circuit_result
     return record_circuit_result(ledger, error, kind="cloud_circuit", reset=reset)
 
 
@@ -286,9 +287,9 @@ def record_result(ledger, reservation, metadata, *, answer=None):
     # run while a caller's transaction is open; do not commit or roll it back.
     if ledger.db.in_transaction:
         raise RuntimeError("cloud_result_owner_transaction_active")
-    from semantic_runtime import reserve_artifact, _record_cloud_circuit_result_tx
-    from semantic_circuit import (PROVIDER_STOP_CLASSES, _write_provider_stop_tx, unknown_failure_evidence,
-                                  write_provider_suspect_tx)
+    from semantic_runtime import reserve_artifact
+    from cloud_circuit import (PROVIDER_STOP_CLASSES, _record_cloud_circuit_result_tx, _write_provider_stop_tx,
+                               unknown_failure_evidence, write_provider_suspect_tx)
     error_kind = metadata.get("error_kind")
     http_class = metadata.get("http_class")
     if (http_class == "http_200" and metadata.get("usage") is None

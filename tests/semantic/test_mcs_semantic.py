@@ -17,7 +17,7 @@ import pytest
 import semantic_jev as jev
 from semantic_testkit import BODY, _FakeJev, _cfg as _cfg, _ledger, _llm, _message, _patient, _seeded
 from mcs_semantic_testkit import ROOT as ROOT
-import semantic_circuit
+import cloud_circuit
 
 
 # ---------- Jev client contract ----------
@@ -186,7 +186,7 @@ def test_payment_required_is_a_resource_wait_not_a_contract_error():
     assert (err.kind, err.status, err.retryable) == ("payment_required", 402, False)
     assert len(calls) == 1                       # never blind-retried
     assert semantic_jev.failure_class(err) == "resource"   # jobs wait
-    assert semantic_circuit._circuit_failure_class(err) == "http_402"
+    assert cloud_circuit._circuit_failure_class(err) == "http_402"
 
 
 def test_nonretryable_fail_fast():

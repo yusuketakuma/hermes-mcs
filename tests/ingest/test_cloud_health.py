@@ -10,7 +10,7 @@ import backlog_health
 import health_alert_text
 from anthropic_client import AnthropicError
 from common_testkit import ledger_fixture
-import semantic_circuit
+import cloud_circuit
 
 db = ledger_fixture(name="db")
 CFG = {"cloud_llm": {"daily_cost_limit_usd": 2}}   # no mode: on with a key and a spending cap
@@ -48,11 +48,11 @@ def test_cloud_stop_uses_the_passed_provider_snapshot(db, monkeypatch, provider,
 def test_cloud_stop_is_visible_and_human_reset_clears_it(db, monkeypatch, kind):
     monkeypatch.setattr(cloud_policy, "api_key", lambda root=None: "synthetic-key")
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
-    semantic_circuit.record_circuit_result(db, AnthropicError(kind), kind="cloud_circuit")
+    cloud_circuit.record_circuit_result(db, AnthropicError(kind), kind="cloud_circuit")
     reason = "cloud_llm_" + kind
     assert health_report.backlog_stalls(db.db, CFG, time.time()) == [reason]
     assert all(health_alert_text._REASON_JA.get(reason) or health_alert_text._CLOUD_REASON_JA.get(reason))
-    semantic_circuit.record_circuit_result(db, None, kind="cloud_circuit")
+    cloud_circuit.record_circuit_result(db, None, kind="cloud_circuit")
     assert backlog_health.cloud_stop_reason(db.db, CFG) == kind
     assert backlog_health.cloud_stop_reason(db.db, {}) is None   # unreadable config: the route is off
     cloud_policy.resume(db)
@@ -62,7 +62,7 @@ def test_cloud_stop_is_visible_and_human_reset_clears_it(db, monkeypatch, kind):
 def test_disabled_scope_and_intentional_pause_do_not_raise_alarm(db, monkeypatch):
     monkeypatch.setattr(cloud_policy, "api_key", lambda root=None: "synthetic-key")
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
-    semantic_circuit.record_circuit_result(db, AnthropicError("auth_error"), kind="cloud_circuit")
+    cloud_circuit.record_circuit_result(db, AnthropicError("auth_error"), kind="cloud_circuit")
     for block in ({"mode": "off"}, {"mode": "dry_run", "project_ids": None},
                   {"project_ids": []}, {"routes": []}):
         assert backlog_health.cloud_stop_reason(db.db, {"cloud_llm": block}) is None
@@ -79,10 +79,10 @@ def test_repeated_failure_is_bounded_and_error_text_never_enters_reason(db, monk
     # failures reach CLOUD_MAX_ATTEMPTS, never below it
     from llm_retry import CLOUD_MAX_ATTEMPTS
     for _ in range(CLOUD_MAX_ATTEMPTS - 1):
-        semantic_circuit.record_circuit_result(db, AnthropicError("timeout", "synthetic-private-detail", retryable=True),
+        cloud_circuit.record_circuit_result(db, AnthropicError("timeout", "synthetic-private-detail", retryable=True),
                                               kind="cloud_circuit")
     assert backlog_health.cloud_stop_reason(db.db, CFG) is None
-    semantic_circuit.record_circuit_result(db, AnthropicError("timeout", "synthetic-private-detail", retryable=True),
+    cloud_circuit.record_circuit_result(db, AnthropicError("timeout", "synthetic-private-detail", retryable=True),
                                           kind="cloud_circuit")
     assert backlog_health.cloud_stop_reason(db.db, CFG) == "circuit_open"
     db.artifact_add("cloud_circuit", json.dumps({"failure_class": "synthetic-private-detail"}))
@@ -125,7 +125,7 @@ def test_intentional_pause_suppresses_keyless_warning_without_clearing_stop(db, 
 
 def test_keyless_warning_never_resets_terminal_cloud_failure(db, monkeypatch):
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
-    semantic_circuit.record_circuit_result(db, AnthropicError("auth_error"), kind="cloud_circuit")
+    cloud_circuit.record_circuit_result(db, AnthropicError("auth_error"), kind="cloud_circuit")
     before = [dict(row) for row in db.artifacts("cloud_circuit")]
     cfg = {"cloud_llm": {"mode": "on", "project_ids": None}}
     monkeypatch.setattr(cloud_policy, "api_key", lambda root=None: None)

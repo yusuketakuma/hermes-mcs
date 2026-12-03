@@ -15,7 +15,7 @@ import cloud_usage_tally
 import mcs_requests
 import mcs_util
 import openai_client
-import semantic_runtime
+import cloud_circuit
 from semantic_testkit import _ledger, _message, _patient
 
 
@@ -817,7 +817,7 @@ def test_cloud_send_failures_share_the_first_plus_five_retry_cap(tmp_path, monke
 def test_unbilled_rate_limit_does_not_consume_the_retry_cap(tmp_path, monkeypatch):
     """A provider-proven 429 with no usage is a free rejection, not a billed failed send."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    monkeypatch.setattr(semantic_runtime, 'circuit_open', lambda *args, **kwargs: False)
+    monkeypatch.setattr(cloud_circuit, 'circuit_open', lambda *args, **kwargs: False)
     with closing(_db(tmp_path)) as ledger:
         for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 1):
             reservation = _reserve(ledger, 'synthetic prompt')
@@ -963,7 +963,7 @@ def test_other_routes_resend_a_validation_rejected_answer_up_to_the_cap(tmp_path
     no local path. Each rejected answer is resent and counted until FAILED_SEND_BILLED_LIMIT,
     and the next verified repeat refuses at the cap."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    monkeypatch.setattr(semantic_runtime, 'circuit_open', lambda *args, **kwargs: False)
+    monkeypatch.setattr(cloud_circuit, 'circuit_open', lambda *args, **kwargs: False)
     with closing(_db(tmp_path)) as ledger:
         for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT):
             _validation_failed(ledger, route, reason)
