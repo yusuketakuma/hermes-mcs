@@ -175,6 +175,9 @@ def test_saved_model_name_follows_the_model_the_server_runs(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "Qwen3.8-27B-UD-Q4_K_M.gguf" in plist.read_text()
     assert json.loads(config.read_text())["local_llm"] == {"model": "Qwen3.5-9B"}
+    # A bootstrapped fixture keeps answering /v1/models; stop it so the deferred
+    # reload runs, as the serving request would have finished by now.
+    (tmp_path / "stub" / "state" / "llm-serving").unlink()
     r = _run(switched, hermes_home)
     assert r.returncode == 0, r.stderr
     saved = json.loads(config.read_text())

@@ -100,8 +100,8 @@ def _first_run_doctor(tmp_path, monkeypatch, errors, *, incomplete_projects=3):
     health.parent.mkdir(parents=True, exist_ok=True)
     health.write_text(json.dumps({"at": at, "unread_at": at, "overall": "degraded", "collection_diagnostics": {
         "observed_at": at, "errors": error_counts(errors), "incomplete": incomplete}}))
-    monkeypatch.setattr(mcs_setup, "HOME", str(tmp_path))
-    collection = mcs_setup._doctor_collection({}, probe=True)
+    import setup_doctor
+    collection = setup_doctor._doctor_collection({}, probe=True, home=str(tmp_path))
     healthy = {"status": "healthy", "errors": 0, "warnings": 0}
     return shared_report({"mode": "standalone", "collection": collection,
                           "checks": dict.fromkeys(("services", "card_worker", "restore_delivery"), healthy)})
