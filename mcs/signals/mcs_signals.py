@@ -262,7 +262,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
              deadline: float | None = None) -> dict:
     """Recompute candidates; append lifecycle transitions; enqueue
     notify intents for newly opened signals only when
-    signals.notify===true. Returns counts for the run log."""
+    signals.notify===true. Returns counts and timings for the run log."""
     now = now if now is not None else time.time()
     th, policy_warnings = resolved_policy(ledger.db)
     sig_cfg = cfg.get("signals")
@@ -273,8 +273,10 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
     eval_id, eval_state = _eval_state(ledger.db)
     order = _detector_order(eval_state.get("next_start"), sig_cfg)
     remaining = set()
+    detector_s = {}
     for index, (stype, det) in enumerate(order):
-        if deadline is not None and time.monotonic() >= deadline:
+        started = time.monotonic()
+        if deadline is not None and started >= deadline:
             remaining = {name for name, _ in order[index:]}
             break
         try:
@@ -282,6 +284,8 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
         except Exception as e:
             errors.append(f"{stype}:{type(e).__name__}")
             continue
+        finally:
+            detector_s[stype] = round(max(0, time.monotonic() - started), 3)
         # merge only on full success: a half-scanned type must neither
         # open partial candidates nor resolve its existing signals
         found_by[stype] = found
@@ -291,6 +295,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
         current.update(found_by.get(name, {}))
     ran_types = set(found_by)
     deferred_types = [name for name, _ in DETECTORS if name in remaining]
+    apply_started = time.monotonic()
 
     existing = latest_signal_states(ledger.db)
     if any(value is None for value in existing.values()):
@@ -436,6 +441,10 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
             "notify_enabled": notify,
             "detectors_ran": sorted(ran_types), "errors": errors,
             "detectors_deferred": deferred_types,
+            # seconds per attempted detector (failed ones too) and for the
+            # lifecycle writes: where an evaluation's time went
+            "detector_s": {name: detector_s[name] for name, _ in DETECTORS if name in detector_s},
+            "apply_s": round(max(0, time.monotonic() - apply_started), 3),
             "warnings": policy_warnings}
 
 
