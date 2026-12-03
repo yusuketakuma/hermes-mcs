@@ -1,8 +1,8 @@
 {
   "category": "fixed",
   "title": "無信号の投稿でも、課金済みの同じ患者背景スキャンを待ち、置き換えを記録する",
-  "summary": "挨拶だけの投稿の患者背景スキャンをクラウドへ送った後、結果が未着のままローカルへ移ると、結果を待たずに空の結果で進み、課金済みの依頼の置き換えも記録されませんでした。ローカルでモデルを呼ばずに済ませる経路も、実際に送るプロンプトと同じ内容で課金履歴を照合するようにしたため、結果の待機（result_pending）と置き換え（superseded_local）の記録が通常の投稿と同じになります。保存される患者背景の内容と入力の署名は変わりません。",
-  "upgrade": "追加操作は不要です。反映には Hermes gateway（standalone では MCS のジョブ）の再起動が必要です。",
-  "details": ["mcs/patients/patient_context_scan.py の無信号の省略経路が、通常経路と同じ payload（span・content_hash を含む）を課金履歴の照合へ渡す。"],
+  "summary": "挨拶だけの投稿の患者背景スキャンをクラウドへ送った後、結果が未着のままローカルへ引き継ぐ（takeover）と、通常の投稿と違って結果を待たずに空の結果で進み、課金済みの依頼の置き換えも記録されませんでした。ローカルでモデルを呼ばずに済ませる経路も、実際に送るプロンプトと同じ内容で課金履歴を照合するようにしたため、結果の待機（result_pending）と置き換え（superseded_local）の記録が通常の投稿と同じになります。保存される患者背景の内容と入力の署名は変わりません。",
+  "upgrade": "設定の変更は不要です。反映には Hermes gateway（standalone では MCS のジョブ）の再起動が必要です。変更した patient_context_scan.py は意味解析の候補指紋（candidate_fingerprint）に含まれるため、指紋が変わります。semantic.fact_source を canonical にして承認済みの環境では、更新後の候補で評価・承認をやり直してください（やり直すまで意味解析は設定不一致として止まります）。shadow の場合は新しい条件で意味解析と品質確認をやり直します。既定の legacy 構成では影響はありません。",
+  "details": ["mcs/patients/patient_context_scan.py の無信号の省略経路が、通常経路と同じ payload（span・content_hash を含む）を課金履歴の照合へ渡す。", "takeover 中の無信号の source も、結果が未着なら通常の投稿と同じく待つ（main では待たずに先へ進んでいた）。"],
   "refs": ["mcs/patients/patient_context_scan.py"]
 }
