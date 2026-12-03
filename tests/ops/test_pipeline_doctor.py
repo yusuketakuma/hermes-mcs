@@ -75,6 +75,7 @@ def lane(left=None, *, estimate=None, age=None):
 NOTHING_DUE = "patient_context_nothing_due"
 SCAN = "patient_context_scan_v1"
 OVERVIEW = "patient_context_v1"
+CHUNK = "patient_context_scan_chunk_v1"
 
 
 def context_pass(worker, status, reason=None, unit=None):
@@ -83,10 +84,12 @@ def context_pass(worker, status, reason=None, unit=None):
     return {"event": "patient_context_pass", **record} if worker == "cloud" else {"patient_context": record}
 
 
-def output(home, kind=SCAN, *, ago, cloud=False, **content):
-    """A stored context row; a cloud-route patient's row names its provider (or route provider)."""
-    add(home, kind, ago=ago, project_id=1, content={"failure": None, "held": False, **content},
-        meta={"provider": "anthropic", "model": "claude-synthetic"} if cloud else {"model": "local-synthetic"})
+def output(home, kind=SCAN, *, ago, cloud=False, unit="u1", **content):
+    """A stored context row (a scan row is an audited checkpoint unless told otherwise); a cloud-route
+    patient's row names its provider."""
+    add(home, kind, ago=ago, project_id=1, content={"failure": None, "held": False, "audited": True, **content},
+        meta={"unit_key": unit, **({"provider": "anthropic", "model": "claude-synthetic"} if cloud
+                                   else {"model": "local-synthetic"})})
 
 
 def test_local_llm_passes_only_when_the_real_pending_count_falls(home):
@@ -347,7 +350,7 @@ def test_a_resting_lane_with_nothing_due_is_drained_whichever_pass_is_last(home)
 def test_a_failure_recovered_by_a_retry_is_progressing(home):
     log(home, (40, context_pass("local", "error")), (30, context_pass("local", "progressed", unit="B")),
         (20, context_pass("local", "complete", NOTHING_DUE)))
-    output(home, ago=30)
+    output(home, CHUNK, ago=30)
     output(home, ago=40, failure="patient_context_length_stop")  # the failed attempt's row is no output
     row = run(home)["patient_context"]
     assert (*verdict(row), row["completions"], row["failures"]) == ("progressing", "outputs_written", 1, 1)
@@ -388,6 +391,20 @@ def test_failed_or_held_rows_are_not_outputs(home):
     output(home, ago=8, audited=False, quality_state="held")
     output(home, ago=90)  # before the window
     assert verdict(run(home)["patient_context"]) == ("stalled", "no_completions")
+
+
+def test_a_scanned_unit_counts_once_even_after_a_later_hold_replaced_its_checkpoint(home):
+    # lane B saves the unit's chunks and its checkpoint; a lane C hold of the same source then replaces
+    # the checkpoint in its slot, leaving the chunks
+    log(home, (30, context_pass("local", "progressed", unit="B")),
+        (20, context_pass("local", "deferred", "source_quality_pending", unit="C")))
+    output(home, CHUNK, ago=30, unit="u1")
+    output(home, CHUNK, ago=30, unit="u1")  # a second part of the same unit
+    output(home, ago=20, audited=False, quality_state="pending")
+    row = run(home)["patient_context"]
+    assert (*verdict(row), row["completions"]) == ("progressing", "outputs_written", 1)
+    output(home, ago=10, audited=False)  # a checkpoint not yet audited is lane B's, counted by its chunks
+    assert run(home)["patient_context"]["completions"] == 1
 
 
 def test_patient_context_judges_the_cloud_child_and_the_local_lane_apart(home):

@@ -1,4 +1,4 @@
-"""クラウドLLM・ローカルLLM・Jev・患者コンテキストの残りが直近の窓で減っているかを、読取り専用で件数と理由コードだけ診断する。"""
+"""クラウドLLM・ローカルLLM・Jev・患者コンテキストが直近の窓で進んでいるかを、読取り専用で件数と理由コードだけ診断する。"""
 from __future__ import annotations
 
 import argparse
@@ -32,8 +32,8 @@ WINDOW_MIN = (5, 1440)
 PIPELINES = ("cloud_llm", "local_llm", "jev", "patient_context")
 LABELS = {"cloud_llm": "クラウドLLM", "local_llm": "ローカルLLM", "jev": "Jev（意味解析）",
           "patient_context": "患者コンテキスト"}
-# "disabled" is a pipeline the configuration keeps off on purpose and "idle" a sending route that sent
-# nothing in the window; both are left out of the overall verdict.
+# "disabled" is a pipeline the configuration keeps off on purpose and "idle" a sending route with nothing
+# to send that sent nothing in the window; both are left out of the overall verdict.
 VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "unknown": "未確定",
             "disabled": "設定で停止中", "idle": "待機中"}
 _OUT_OF_OVERALL = frozenset({"disabled", "idle"})
@@ -50,10 +50,6 @@ REASONS = frozenset({
     *_CLOUD_STOPS,
 })
 _CLOUD_MODEL_PREFIXES = ("claude-", "gpt-")
-# Patient context rows written by a successful unit (patient_context_refresh_save): an overview (lane A)
-# and a source's scan checkpoint (lanes B/C). The patient progress row is also written when a unit is
-# claimed or fails, so it is never an output.
-_CONTEXT_OUTPUT_KINDS = (patient_context_refresh_state.KIND, patient_context_refresh_state.SCAN)
 # What one pass record says about its worker's queue (cloud_backlog_codes._context_pass_observation).
 # A resting lane repeats the reason of the pass before it (extract_llm_resident._background_context_refresh),
 # so the status is not read: a reason, or a claimed unit's lane, is. Any other record says nothing.
@@ -290,21 +286,31 @@ def _context_readings(records, now):
 
 
 def _context_outputs(ledger, start):
-    """Rows a successful unit wrote in the window, per worker: a row of a patient on the cloud route
-    names its provider or route provider (patient_context_refresh_state._record_backend). A scan row
-    that failed or holds its audit is no output."""
-    outputs = {"cloud": 0, "local": 0}
-    for kind in _CONTEXT_OUTPUT_KINDS:
-        scan = kind == patient_context_refresh_state.SCAN
-        # the overview's content is its summary text: only a scan's content is read
-        for raw_meta, raw_content in ledger.each(ledger.window("meta, content" if scan else "meta, NULL", kind, start)):
-            if scan:
-                content = _json_object(raw_content)
-                if content is None or content.get("failure") or content.get("held") \
-                        or content.get("quality_state") is not None:
-                    continue
-            meta = _json_object(raw_meta) or {}
-            outputs["cloud" if meta.get("provider") or meta.get("route_provider") else "local"] += 1
+    """Work a successful unit saved in the window (patient_context_refresh_save), per worker: an overview
+    (lane A), a scanned source unit's chunks (lane B, counted once per unit) and an audited scan
+    checkpoint (lane C). The progress row and a scan row are also written for a claim, a failure or a
+    hold, and a later hold of the same source replaces lane B's checkpoint, so neither is read as one.
+    A row of a patient on the cloud route names its provider or route provider (_record_backend)."""
+    state = patient_context_refresh_state
+    outputs, units = {"cloud": 0, "local": 0}, set()
+
+    def count(raw_meta):
+        meta = _json_object(raw_meta) or {}
+        outputs["cloud" if meta.get("provider") or meta.get("route_provider") else "local"] += 1
+    for (raw_meta,) in ledger.each(ledger.window("meta", state.KIND, start)):
+        count(raw_meta)
+    for (raw_meta,) in ledger.each(ledger.window("meta", state.CHUNK, start)):
+        unit = (_json_object(raw_meta) or {}).get("unit_key")
+        if unit not in units:
+            units.add(unit)
+            count(raw_meta)
+    # a scan row carries its facts: only its flags are read, on the rows the kind and time index select
+    flag = "CASE WHEN json_valid(content) AND json_type(content)='object' THEN json_extract(content,'$.{}') END"
+    for raw_meta, audited, failure, held, quality in ledger.each(ledger.rows(
+            "SELECT meta, " + ", ".join(flag.format(key) for key in ("audited", "failure", "held", "quality_state"))
+            + " FROM artifacts WHERE kind=? AND created_at>=? ORDER BY created_at", (state.SCAN, start))):
+        if audited == 1 and not failure and not held and quality is None:
+            count(raw_meta)
     return outputs
 
 
@@ -508,7 +514,7 @@ def _window(value):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="mcs doctor pipelines",
-        description="4つの処理の残りが直近の窓で減っているかを読取り専用で診断します（上限10秒、本番の処理を止めません）")
+        description="4つの処理が直近の窓で進んでいるかを読取り専用で診断します（上限10秒、本番の処理を止めません）")
     parser.add_argument("--window-min", type=_window, default=60.0,
                         help=f"診断する直近の分数（{WINDOW_MIN[0]}〜{WINDOW_MIN[1]}、既定60）")
     parser.add_argument("--json", action="store_true", help="結果を機械処理用のJSONで表示します")
