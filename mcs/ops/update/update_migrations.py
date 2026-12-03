@@ -108,3 +108,48 @@ def migrate_provider_settings(root, *, before_publication=None, allow_legacy_ret
         raise
     except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
         raise MigrationError("provider_settings_unverified") from None
+
+
+CLOUD_MODE_BACKUP_SUFFIX = ".pre-cloud-mode-"
+
+
+def pin_cloud_mode(root):
+    """Write an omitted cloud_llm.mode as the value it resolves to now, through the settings writer.
+
+    The writer validates the whole config, saves it atomically under the edit lock and, in a
+    split installation, commits the provider settings and their authority record together.
+    The saved file is first copied aside (owner-only) beside config.json. Returns a fixed
+    code: "written", "unchanged" (already explicit, or a written mode would change what
+    is sent), "deferred" (a Slack setup is in progress), "invalid" (the config does not
+    validate) or "conflict"; any other failure
+    raises MigrationError and saves nothing."""
+    import time
+
+    import cloud_policy
+    import config_edit
+    import safe_io
+
+    import slack_channel_setup
+
+    try:
+        pending = slack_channel_setup.read(str(root))
+        if pending is not None and pending.get("state") != "applied":
+            # a prepared Slack setup is bound to this config's hash; leave it for the next update
+            return "deferred"
+        cfg = config_edit.read_strict()
+        fields = cloud_policy.explicit_mode(cfg, cloud_policy.key_states(str(root)))
+        if not fields:
+            return "unchanged"
+
+        def keep_copy(path, raw_before, _stamp):
+            stamp = time.strftime("%Y%m%dT%H%M%S")
+            safe_io.publish_new_bytes(f"{path}{CLOUD_MODE_BACKUP_SUFFIX}{stamp}", raw_before)
+
+        _saved, errors = config_edit.apply(
+            {}, {"cloud_llm." + key: value for key, value in fields.items()},
+            expected=cfg, admission=keep_copy, origin="update_migration")
+        return "invalid" if errors else "written"
+    except config_edit.ConfigConflict:
+        return "conflict"
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        raise MigrationError("cloud_mode_unverified") from error

@@ -434,6 +434,42 @@ def _profile_map_valid(module, mapping):
                     for role, value in mapping.items()))
 
 
+# external_transfer.status() without a record: the review allows every service
+_REVIEW_ALLOWS_ALL = {"state": "not_required", "auto_enable": True}
+_KEY_ABSENT = ("env_file_missing", "key_missing")
+
+
+def key_states(root=None):
+    """Per provider: True when its key is usable, False when it is not registered,
+    None when the MCS dotenv cannot be read (permissions, format); never the value."""
+    out = {}
+    for name in PROVIDERS:
+        problem = private_env_problem(provider_registry.provider_module(name).KEY_ENV, root)
+        out[name] = True if problem is None else False if problem in _KEY_ABSENT else None
+    return out
+
+
+def explicit_mode(cfg, key_states):
+    """The cloud_llm fields that write an omitted mode as the value it resolves to now.
+
+    That is on when the provider the runtime would pick has a key and off otherwise,
+    with the all-patient scope (null) an omitted project_ids means beside on. The
+    facility review is left out: it holds an explicit on the same way. Returns {} when
+    the mode is already written, the config has an error (a missing spending cap
+    included) or a key cannot be read, since a written mode would then change what is sent."""
+    block = cfg.get("cloud_llm", {}) if isinstance(cfg, dict) else None
+    if not isinstance(block, dict) or "mode" in block or None in key_states.values():
+        return {}
+    settings, errors, _held = select_settings(cfg, lambda name: key_states.get(name) is True,
+                                              lambda: _REVIEW_ALLOWS_ALL)
+    if errors:
+        return {}
+    fields = {"mode": settings["mode"]}
+    if settings["mode"] != "off" and "project_ids" not in block:
+        fields["project_ids"] = None
+    return fields
+
+
 def selected_key(root=None, cfg=None):
     if cfg is None:
         from mcs_util import load_config

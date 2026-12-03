@@ -322,6 +322,24 @@ def _overlay_paths(base, override, paths):
     return result
 
 
+def _init_pin_cloud_mode(cfg, initial, root):
+    """Write the cloud mode the keys resolve to (keys this init will save included) into a
+    new config, so it never leaves cloud_llm.mode to the key check. An existing config
+    gets it from the update migration instead, which keeps a pending Slack setup's base."""
+    import cloud_cli
+    import cloud_policy
+    fresh = initial[0] in ('missing', 'invalid_backup') or (
+        initial[0] == 'split' and initial[1]['state'].get('configuration_state') == 'bootstrap')
+    if not fresh:
+        return
+    pending = cloud_cli.pending_key_presence(root)
+    states = {name: True if pending.get(name) else state
+              for name, state in cloud_policy.key_states(root).items()}
+    fields = cloud_policy.explicit_mode(cfg, states)
+    if fields:
+        cfg['cloud_llm'] = {**cfg.get('cloud_llm', {}), **fields}
+
+
 def _init_reselect_provider(cfg, initial, set_args):
     if initial[0] != 'split':
         return

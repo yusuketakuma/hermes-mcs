@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "クラウドAIのmodeを設定に明示し、実際の値と出所を表示する",
+  "summary": "mcs settings list が、mode未記載のときに実際とは違う「auto」を表示していた問題を直しました。Anthropic・OpenAI・Jev・ローカルAIの実際の値と、設定か既定かを表示します。新規導入と更新では、cloud_llm.mode を今の値（キーがあればon、なければoff）で設定に明示します。明示後は、キーを登録してもmodeは変わりません。",
+  "upgrade": "更新時に config.json へ cloud_llm.mode を書き足します（onのときは全患者を表す project_ids: null も）。元の設定は config.json.pre-cloud-mode-（日時） に残します。費用上限がない設定・設定の誤り・.envを読めない環境では書き足しません。offの環境で後からキーを登録した場合は mode を on にしてください。",
+  "details": [
+    "書き足しは設定の保存と同じ検証・ロック・提供元設定の整合記録の更新を通し、失敗しても更新は続けて元の設定を保ちます。",
+    "mcs settings list に、手動の停止などの実行時の停止状態を1行で表示します。台帳は時間の上限つきで読みます。"
+  ],
+  "refs": ["mcs/llm/cloud_policy.py", "mcs/ops/update/update_migrations.py", "mcs/ops/settings_cli.py", "mcs/ops/setup/setup_config_snapshot.py"]
+}

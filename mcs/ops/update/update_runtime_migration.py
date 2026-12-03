@@ -414,6 +414,16 @@ def _legacy_provider_migration_guard(state, *, recovery_fds=None, expected_mode=
         raise update_migrations.MigrationError("provider_update_evidence_unverified") from error
 
 
+def _pin_cloud_mode():
+    """Write an omitted cloud_llm.mode once; a failure keeps the update and the old setting."""
+    try:
+        code = update_migrations.pin_cloud_mode(HOME)
+    except update_migrations.MigrationError as error:
+        code = str(error)
+    if code != "unchanged":
+        print(f"cloud_llm.mode の書き足し: {code}", file=sys.stderr)
+
+
 def _post_merge(state: dict, *, native_provider_migration: bool = False,
                 legacy_provider_migration: bool = False) -> int:
     """Post-merge stages, run as a NEW-code subprocess while the parent
@@ -464,6 +474,7 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
                     before_effect=mark_provider_migration_started)
     except update_migrations.MigrationError as error:
         raise UpdateError("provider_settings_migration_unverified") from error
+    _pin_cloud_mode()
     _prepare_run_log(promote=True)
     _services_reconcile()
     journal(state, "services")
