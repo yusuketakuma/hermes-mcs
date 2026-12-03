@@ -164,6 +164,14 @@ def _row(index, domain, kind, fields, body, quotes, *, subject='patient', time=N
                       evidence_refs=_refs(body, *quotes), priority=priority)
 
 
+def _room_subject(item, context, surface=None, subject='patient'):
+    """A group room never proves the patient by default: an unattributed record reads as its source scope."""
+    if subject == 'patient' and context[2] != 'patient' \
+            and (scope := item_scope(item, context, surface)) in ('family', 'other', 'unknown'):
+        return scope
+    return subject
+
+
 def _request_rows(llm, v1, body):
     rows = []
     for index, item in enumerate(_items(llm, 'requests')):
@@ -319,7 +327,8 @@ def _med_rows(llm, v1, context):
     return rows
 
 
-def _event_rows(llm, v1, body, selected_facts=False):
+def _event_rows(llm, v1, context, selected_facts=False):
+    body = context[0]
     rows = []
     records = _items(llm, 'event_records')
     for index, item in enumerate(records):
@@ -338,7 +347,7 @@ def _event_rows(llm, v1, body, selected_facts=False):
                 fields['date_text' if key == 'date_text' else key] = detail[key]
         verification = 'candidate' if item_unverified(item) else 'confirmed'
         row = _row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
-                   subject=item.get('subject') or 'patient',
+                   subject=_room_subject(item, context, subject=item.get('subject') or 'patient'),
                    time=item.get('date_text') or detail.get('date_text'),
                    state=_state(item.get('status'), item.get('negated') is True, None, verification),
                    priority=60)
@@ -354,7 +363,8 @@ def _event_rows(llm, v1, body, selected_facts=False):
                 and not any(row.fields.get('event') == 'media_ref' for row in rows):
             rows.append(_row(999, 'life_family_intention_contact_document', 'event',
                              {'event': 'media_ref', 'label': _EVENT_LABEL['media_ref']}, body,
-                             (_EVENT_LABEL['media_ref'],), state=_state('mentioned'), priority=45))
+                             (_EVENT_LABEL['media_ref'],), subject=_room_subject({}, context),
+                             state=_state('mentioned'), priority=45))
         return rows
     events = list(_items(llm, 'events'))
     if selected_facts:
@@ -366,7 +376,8 @@ def _event_rows(llm, v1, body, selected_facts=False):
             continue
         domain = _EVENT_DOMAIN.get(event, 'appointment_schedule_transition')
         rows.append(_row(index, domain, 'event', {'event': event, 'label': _EVENT_LABEL[event]}, body,
-                         (_EVENT_LABEL[event],), state=_state('mentioned'), priority=45))
+                         (_EVENT_LABEL[event],), subject=_room_subject({}, context),
+                         state=_state('mentioned'), priority=45))
     return rows
 
 
@@ -400,10 +411,8 @@ def _patient_context_rows(llm, context):
             detail_quotes.append(detail.get('evidence'))
         if noncurrent:
             continue
-        subject = item.get('subject') if item.get('subject') in ('patient', 'family', 'other') else 'patient'
-        if subject == 'patient' and context[2] != 'patient' \
-                and (scope := item_scope(item, context, text)) in ('family', 'other', 'unknown'):
-            subject = scope  # a group room never proves the patient by default
+        subject = _room_subject(item, context, text, item.get('subject')
+                                if item.get('subject') in ('patient', 'family', 'other') else 'patient')
         status, negated = 'unknown', False
         if span is not None:
             source_subject, source_status = source_axes(body, span[0], span[1], default='unknown')
@@ -486,7 +495,7 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None
         selected_facts = bool(llm)
     context = (body or '', patient_name, default_subject)
     rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
-            *_symptom_rows(llm, v1, context), *_med_rows(llm, v1, context), *_event_rows(llm, v1, body, selected_facts),
+            *_symptom_rows(llm, v1, context), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts),
             *_plan_rows(v1, context), *_canonical_rows(llm, context), *_patient_context_rows(llm, context)]
     if isinstance(sender, str) and sender.strip():
         sender = sender.strip()

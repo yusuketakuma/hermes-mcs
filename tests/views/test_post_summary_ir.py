@@ -490,3 +490,17 @@ def test_grouped_card_keeps_contacts_demographics_and_noncurrent_storage_private
     assert 'バイタル・測定:' in text
     assert '連絡先' not in text and '合成歳' not in text
     assert '冷蔵庫' not in text
+
+
+def test_grouped_card_in_a_group_room_marks_an_event_without_a_named_subject(tmp_path):
+    body = '昨日転倒されました。'
+    llm = {'event_records': [{'kind': 'fall', 'date_text': '昨日', 'evidence': body}],
+           'events': ['fall']}
+    (tmp_path / 'group').mkdir()
+    (tmp_path / 'patient').mkdir()
+    group = _grouped_lines(tmp_path / 'group', body, llm, project_type='group')
+    fall = [line for line in group if '転倒' in line]
+    assert fall and all('(対象:未確認)' in line for line in fall)
+    patient = _grouped_lines(tmp_path / 'patient', body, llm, project_type='patient')
+    assert any('転倒' in line for line in patient)
+    assert not any('(対象:' in line for line in patient)
