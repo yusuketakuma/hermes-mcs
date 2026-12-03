@@ -590,6 +590,26 @@ def test_launcher_and_update_git_strip_environment_config_overrides(tmp_path, mo
     assert 'GIT_CONFIG_KEY_0' not in captured['env']
 
 
+def test_launcher_and_update_git_read_the_named_repository(tmp_path, monkeypatch):
+    (tmp_path / "mcs").mkdir()
+    (tmp_path / "other").mkdir()
+    repo, _ = _make_repo(tmp_path / "mcs")
+    other, _ = _make_repo(tmp_path / "other")
+    _git(other, "commit", "-q", "--allow-empty", "-m", "synthetic other")
+    _git(other, "tag", "-f", "v1.1.0")
+    expected = _git(repo, "rev-parse", "refs/tags/v1.1.0^{commit}").stdout.strip()
+    assert _git(other, "rev-parse", "refs/tags/v1.1.0^{commit}").stdout.strip() != expected
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(other / ".git" / "objects"))
+
+    launcher = _launcher()
+    assert launcher._git(str(repo), "rev-parse", "refs/tags/v1.1.0^{commit}").strip() == expected
+    found = update_discovery.git(["rev-parse", "refs/tags/v1.1.0^{commit}"],
+                                 checkout=str(repo), environment=dict(os.environ))
+    assert found.stdout.strip() == expected
+
+
 def test_launcher_refuses_target_without_updater(tmp_path):
     repo, _ = _make_repo(tmp_path)
     with pytest.raises(SystemExit, match="v1.1.0 に必要な更新プログラムがありません"):
