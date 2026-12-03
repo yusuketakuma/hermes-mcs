@@ -1146,7 +1146,8 @@ def build_health(db, result: dict, status: str,
     backup = _backup_section(cfg, now)
     backup_bad = backup["state"] not in ("ok", "disabled")
     import notify_spool
-    ocr = ocr_health.attachment_ocr_health(notify_spool.data_root(db), cfg if checked else None, now)
+    ocr = ocr_health.attachment_ocr_health(notify_spool.data_root(db), cfg if checked else None, now,
+                                           deadline=observation_end)
     watch = watcher_health(notify_spool.data_root(db), cfg if checked else None, now)
     access = access_log_health(notify_spool.data_root(db))
     access_bad = access["state"] != "ok"
