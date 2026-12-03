@@ -75,6 +75,13 @@ UNBOUND = frozenset({
 # The shared part (extract_llm_source_contract._HOLD_SOURCES) also decides whether a held post can
 # end differently when it is run again. An edit of it that can raise HOLD_EPOCH and
 # REVIEWED_HOLD_EPOCH too: every held post is then run again once. Holds no longer follow file bytes.
+#
+# No binding of a post follows these bytes either (inference_version and patient_state_context
+# included): its stored result, checkpoints, frozen context and paid cloud answers are bound by
+# extract_llm_context._chunk_context and _context_contract to the versions, the prompt head and
+# schema, the model and the source. An edit that changes what a post stores raises
+# inference_version.CURRENT_VERSION, EXTRACT_VERSION, PATIENT_CONTEXT_VERSION or PLAN_VERSION;
+# recording the new digest alone keeps every stored post result and paid answer current.
 REVIEWED_GENERATION = 1
 REVIEWED_HOLD_EPOCH = 1
 REVIEWED = {
@@ -153,8 +160,9 @@ def test_every_edit_of_a_bound_source_is_classified():
     changed = sorted(name for name in BOUND if extract_llm._LOADED_SOURCE_DIGESTS[name] != REVIEWED[name])
     assert not changed, (
         f'page extraction sources changed: {changed}. Raise attachment_extraction.GENERATION if the stored '
-        'result changes and extract_llm_source_contract.HOLD_EPOCH if a held post can end differently, '
-        'otherwise record the new digest for the current generation')
+        'result changes, extract_llm_source_contract.HOLD_EPOCH if a held post can end differently, and '
+        'one of the four versions if what a post stores changes; otherwise record the new digest for '
+        'the current generation')
 
 
 def test_every_edit_of_a_pinned_definition_is_classified():

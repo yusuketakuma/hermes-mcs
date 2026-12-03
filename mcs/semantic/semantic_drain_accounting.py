@@ -71,9 +71,28 @@ def _defer_note(out: dict, reason: str) -> None:
 # holds it per member target and never lets it reach not_sent.
 # A refused local path joins them: without it a local lane re-ran the same
 # cloud-owned jobs every minute and they kept the whole max_jobs window.
-_UNSENT_CODES = (*sorted(UNSENT_HOLD_STAGES), semantic_transport.LOCAL_REFUSED_STAGE)
-_FREE_HOLD_CODES = ('empty_repair_candidate_binding', 'audit_empty_unverified',
-                    *_UNSENT_CODES)
+# So does the cloud-only lane's hand-over of an ended request: it kept the
+# worker's only slot every minute while no send could follow.
+_UNSENT_CODES = (*sorted(UNSENT_HOLD_STAGES), semantic_transport.LOCAL_REFUSED_STAGE,
+                 'cloud_superseded_local')
+# Empty-summary repair verdicts over the target's own stored marker and
+# candidate rows: a retry alone never changes them; a re-seed, or a policy,
+# summary-mode or local-model change, may (the wait is at most an hour).
+# Left out: verdicts that also read rows other writers change (the prior
+# summary/audit pair, the producer's provenance evidence, the audit state)
+# and validation_unavailable, which also covers a failed read.
+_EMPTY_REPAIR_HOLD_CODES = (
+    'empty_repair_candidate_binding', 'empty_repair_candidate_currentness',
+    'empty_repair_candidate_invalid', 'empty_repair_candidate_missing',
+    'empty_repair_claim_binding', 'empty_repair_claims_invalid',
+    'empty_repair_marker_binding', 'empty_repair_marker_currentness',
+    'empty_repair_marker_invalid', 'empty_repair_marker_link',
+    'empty_repair_marker_missing')
+_FREE_HOLD_CODES = (*_EMPTY_REPAIR_HOLD_CODES, 'audit_empty_unverified', *_UNSENT_CODES)
+
+
+# The drain's own pause, mode-off and rollout-scope holds wait this long.
+_OFF_HOLD_S = 300
 
 
 def _free_hold(job, lane, status, diagnostics: dict,
@@ -93,8 +112,9 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
     an input change, or on a send only another process may make.
 
     A pre-send cloud refusal qualifies only when every one of the pass was
-    proven a settled repeat or such a send (``unsent_settled``): a history
-    read failure or an owner's send wait may clear without any input change.
+    proven a settled repeat, a parked hand-over or such a send
+    (``unsent_settled``): a history read failure or an owner's send wait may
+    clear without any input change.
 
     ``code`` keeps just the first cause, so for a multi-target job a later
     target might wait on a resource without a code. Such a job qualifies
@@ -117,26 +137,37 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
 def _apply_job_status(ledger, token, limit: int, status: str,
                       budget_short: bool, out: dict,
                       free_hold: bool = False, worker_wait: bool = False, *,
-                      reason_code: str | None = None) -> bool:
+                      parked: bool = False, arrival: bool = False,
+                      runtime_off: bool = False, reason_code: str | None = None) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
-    ``free_hold`` marks a deterministic hold that spent nothing: its
-    answer cannot change until a re-seed (which resets next_try), so it
-    waits NOT_SENT_BACKOFF_S instead of being re-selected every minute.
+    ``free_hold`` marks a hold that spent nothing and that no retry alone
+    can change (a re-seed resets next_try; a config or local-model change
+    waits at most this hour), so it waits NOT_SENT_BACKOFF_S instead of
+    being re-selected every minute.
     ``worker_wait`` names the free hold whose unit only the backlog worker
     may send: the wait keeps this process away while the recorded reason
-    lets the worker select the job at once.
+    lets the worker select the job at once. ``parked`` names one whose
+    member's cloud request ended while its local path stays refused; a new
+    arrival (``arrival``) is never parked: the realtime lane, which no
+    member hold binds, keeps retrying it every minute.
+    ``runtime_off`` marks a ``stale`` outcome of a pause, off, scope,
+    permission or unverifiable Jev-skip refusal: the row is unchanged, so it
+    waits like the drain's own checks for those causes.
     ``reason_code`` (a ``failure_reason_code`` label) is written by a
     charged retry or a failure, so a job that ends failed names its cause."""
     if status == "done":
         out["done"] += 1
     elif status in ("deferred", "deferred_short"):
         out["deferred"] += 1
+        if parked and arrival and not worker_wait:
+            free_hold = parked = False
         runtime.transition(ledger, token, "defer",
                            retry_in=NOT_SENT_BACKOFF_S if free_hold else 60,
-                           reason_code=semantic_transport.WORKER_WAIT_REASON
-                           if free_hold and worker_wait else None)
+                           reason_code=(semantic_transport.WORKER_WAIT_REASON if worker_wait
+                                        else semantic_transport.HANDOVER_REFUSED_REASON if parked
+                                        else None) if free_hold else None)
         if status == "deferred_short":
             # less than one call reserve is left: the next job's
             # first call is exempt from the reserve gate and would
@@ -157,8 +188,12 @@ def _apply_job_status(ledger, token, limit: int, status: str,
                            reason_code=reason_code)
         out["failed"] += 1
     elif status == "stale":
-        # The worker that observed this row no longer owns it.  Do not
-        # defer/retry/done the replacement generation by ID alone.
+        # A changed row belongs to its replacement generation: never
+        # defer/retry/done it by ID alone. An off refusal holds the same
+        # row through the generation-fenced defer, which writes nothing
+        # when the row did change.
+        if runtime_off:
+            runtime.transition(ledger, token, "defer", retry_in=_OFF_HOLD_S)
         out["deferred"] += 1
     else:
         out["failed"] += 1

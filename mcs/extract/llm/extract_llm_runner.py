@@ -140,6 +140,15 @@ _CLOUD_ATTEMPT_ENDING = frozenset({
     "cloud_validation_failed", "cloud_invalid_response", "cloud_incomplete_response",
     "cloud_repair_invalid", "cloud_unit_failed"})
 
+# Reservation refusals (cloud_client.not_sent_reason) the cloud-only lane holds for the short
+# prepare wait, so its next pass reaches the rows behind the refused head.
+_CLOUD_LANE_SHORT_HOLDS = frozenset({"cloud_budget_blocked", "cloud_pricing_unverified"})
+# The guard's refusals of a same request whose earlier result is settled (as
+# semantic_transport._SETTLED_REPEAT_REFUSALS); ``repeat_unsettled`` may settle by itself.
+_SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
+# How long a local lane holds such a settled repeat.
+_SETTLED_REPEAT_HOLD_S = 3600
+
 def _run_batch_call(tups, target, deadline: float,
                     vital_policy: dict | None) -> tuple:
     """One shared call for context-free single-chunk rows ->
@@ -220,7 +229,9 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                 approved_first: bool = False, approved_fill: bool = False,
                 approved_adm_ids=_INHERIT_ADM) -> dict:
     """Extract up to `limit` pending/stale messages with bounded inference.
-    Returns {'done': n, 'left': n, 'failed': n}.
+    Returns the pass report: at least 'done', 'failed', 'left' (None when
+    unknown), 'deferred' and 'carry', plus the counters, defer reasons and
+    backlog estimate of the phase the pass ended in.
 
     ``write_wait_s`` bounds each per-write lock wait. With ``carry`` (a
     list from the previous call's ``result["carry"]``) a finished result
@@ -672,6 +683,12 @@ class _ExtractPass:
                     r["_replacement_eligible"] = (provider.replacement_eligible is True
                                                   and not saved and not chunks_out and not r.get("_splits")
                                                   and not r.get("_work_seen"))
+                    # Of those, the guard's refusal of a same request whose earlier result is
+                    # settled; an unsettled one may still settle without any input change.
+                    refusal = provider.refusal
+                    r["_settled_repeat"] = (r["_replacement_eligible"] and type(refusal) is tuple
+                                            and len(refusal) == 2 and refusal[0] == "history"
+                                            and refusal[1] in _SETTLED_REPEAT_REFUSALS)
                     if (not self.cloud_only and not saved and not chunks_out and not r.get("_splits")
                             and not r.get("_work_seen") and not provider.effect_started
                             and cloud_inference.supersede_refused(provider)):
@@ -941,11 +958,26 @@ class _ExtractPass:
             self.unwritten += not held
             yield held
 
+    def _hold_refused_resume(self, r, lease):
+        """Defer a job whose saved resume evidence was refused and hold its unit for the short prepare wait.
+
+        Without a lease the wait is written as the prepare path writes its refusals; with one
+        it is _release's exact-owner CAS. A changed body ends it at the next selection."""
+        self.deferred += 1
+        self._defer_note("quality_checkpoint_unverified")
+        if lease is None:
+            if time.monotonic() < self.deadline and _writer_current(full=True):
+                _claim(self.ledger, r, _PREPARE_HOLD_S)
+            return
+        r["_commit_hold"] = True
+        _release(self.ledger, r, lease)
+
     def _handle(self, r, ctx, d, integrity, lease, chunks_out, qc=None):
         ctx = r.get("_context", ctx)
         keep_lease = False
         # The terminal outcome decides a freed slot: only the plain deferral below may set it.
         eligible = r.pop("_replacement_eligible", False) is True
+        settled = r.pop("_settled_repeat", False) is True
         r["_replacement_freed"] = False
         try:
             if not _owns_current_source(self.ledger, r, lease):
@@ -985,6 +1017,11 @@ class _ExtractPass:
                 # A refused local switch defers for its recorded local refusal;
                 # the cloud reason and code stay on the row for the attempt close.
                 hold_reason = r.get("_local_reason") or r.get("_defer_reason")
+                # The guard's verified refusal of a repeated same request, in a unit that
+                # began no work: it alone frees the slot (``_replacement_freed`` below).
+                verified_repeat = (eligible and r.get("_defer_reason") == "cloud_unit_unresolved"
+                                   and not r.get("_cloud_failed") and transport is None
+                                   and not r.get("_work_seen"))
                 if r.pop("_quality_hold", False) is True:
                     # Reuse the exact source/owner/lease CAS wait in _release;
                     # an unverified resident unit must also yield to later rows.
@@ -999,7 +1036,11 @@ class _ExtractPass:
                     # through such a recorded local refusal.
                     r["_commit_hold"] = REVIVE_COOLDOWN_S
                     r["_hold_input_bound"] = True
-                elif not self.cloud_only and hold_reason in ("cloud_unit_unresolved", "cloud_guard"):
+                elif (hold_reason in ("cloud_unit_unresolved", "cloud_guard")
+                      or (self.cloud_only and hold_reason in _CLOUD_LANE_SHORT_HOLDS)):
+                    # An unresolved or unverifiable cloud unit, and in the cloud lane a
+                    # reservation refusal, waits the short hold instead of re-heading the
+                    # next pass (a longer one is decided below).
                     r["_commit_hold"] = True
                 self.deferred += 1
                 self._defer_note(hold_reason or "other")
@@ -1016,6 +1057,10 @@ class _ExtractPass:
                     else:
                         keep_lease = True
                         self.keep_claims.add(id(r))
+                elif verified_repeat and settled and hold_reason == "cloud_unit_unresolved":
+                    # A local lane holds the refusal of a settled same request longer: the
+                    # same input meets it again. Unbound, so a changed body ends it.
+                    r["_commit_hold"] = _SETTLED_REPEAT_HOLD_S
                 if r.get("_defer_reason") == "cloud_fallback":
                     code = r.get("_fallback_code")
                     code = code if code in cloud_backlog._FALLBACK_CODES else "other"
@@ -1032,9 +1077,7 @@ class _ExtractPass:
                 # the health marker the stall alert reads
                 if transport in ("answered", "unreachable", "unavailable"):
                     self._observe(transport, at)
-                r["_replacement_freed"] = (eligible and r.get("_defer_reason") == "cloud_unit_unresolved"
-                                           and not r.get("_cloud_failed") and transport is None
-                                           and not r.get("_work_seen"))
+                r["_replacement_freed"] = verified_repeat
                 return  # budget ran out mid-message — stays pending
             if d is None:
                 self.failed += 1
@@ -1263,9 +1306,8 @@ class _ExtractPass:
                     continue
                 if _resume_admission_refused(r, saved, hints):
                     # Prepare already proved this job's saved resume evidence
-                    # cannot be admitted; defer before any claim or side effect.
-                    self.deferred += 1
-                    self._defer_note("quality_checkpoint_unverified")
+                    # cannot be admitted; defer before any side effect but the hold.
+                    self._hold_refused_resume(r, None)
                     continue
                 lease = _claim(self.ledger, r, max(_EXTRACT_LEASE_S,
                                                    self.deadline - time.monotonic() + TIMEOUT + 30))
@@ -1284,9 +1326,7 @@ class _ExtractPass:
                         # itself may already have written, so this is not a
                         # zero-write guarantee — only a pre-side-effect stop.
                         self.claimed.pop()
-                        _release(self.ledger, r, lease)
-                        self.deferred += 1
-                        self._defer_note("quality_checkpoint_unverified")
+                        self._hold_refused_resume(r, lease)
                         continue
                     if prefiltered:
                         self.claimed.pop()

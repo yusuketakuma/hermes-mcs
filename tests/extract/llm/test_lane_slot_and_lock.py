@@ -457,7 +457,7 @@ def _resident_jev_harness(monkeypatch, events, now, settle):
     monkeypatch.delenv("MCS_LLM_SLOT", raising=False)
     monkeypatch.delenv(extract_llm.local_llm.TURN_LOCK_ENV, raising=False)
 
-    def semantic(led, stop=None):
+    def semantic(led, stop=None, wait_s=None):
         events.append(("semantic",))
         now[0] += 1300   # a long drain: an unrenewed 1230s carry lease lapses inside it
         return {"job_metrics": []}

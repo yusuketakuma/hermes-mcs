@@ -120,8 +120,9 @@ def test_saved_ocr_refreshes_snapshot_under_writer_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_ocr.attachment_ocr, "run_pending", lambda *args, **kwargs: next(pending))
     calls = []
 
-    def refresh(path, *, force, deadline):
-        assert path == str(database) and force and deadline > 0
+    def refresh(path, *, dirty, deadline):
+        # the saved pages' dirty mark follows the shared publish interval (no force)
+        assert path == str(database) and dirty and deadline > 0
         assert mcs_ocr.acquire_run_lock(str(tmp_path / "run.lock")) is None
         calls.append(path)
         return "published"
@@ -802,3 +803,42 @@ def test_a_refusal_after_the_drain_started_still_replaces_the_aggregate(tmp_path
                                                      "reason": "restart_yield"})
     mcs_ocr.main()
     assert mcs_ocr.json.loads(status.read_text())["local_done"] == 1
+
+
+@pytest.mark.parametrize("timing,deferred", [({}, False), ({"defer_reason": "disk_low"}, True)])
+def test_saved_ocr_snapshot_waits_out_the_publish_interval(tmp_path, monkeypatch, timing, deferred):
+    """An interval wait (deferred with no recorded reason) is the normal outcome: the
+    pages' dirty mark stays for the next tick or commands run. Any recorded reason
+    is still reported as snapshot_deferred."""
+    import maintenance
+    database = tmp_path / "synthetic.db"
+    database.touch()
+    cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
+    monkeypatch.setattr(mcs_ocr, "DB", str(database))
+    monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
+    monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: (False, 1))
+    monkeypatch.setattr(mcs_ocr.writer_lock, "wait_run_lock", lambda *args, **kwargs:
+                        mcs_ocr.acquire_run_lock(str(tmp_path / "run.lock")))
+    monkeypatch.setattr(mcs_ocr, "Ledger", lambda path: SimpleNamespace(close=lambda: None))
+    pending = iter(({"complete": 1}, {"complete": 0}))
+    monkeypatch.setattr(mcs_ocr.attachment_ocr, "run_pending", lambda *args, **kwargs: next(pending))
+    calls = []
+
+    def refresh(path, **kwargs):
+        calls.append(kwargs)
+        snapshots._reset_status()
+        snapshots._record_timing(**timing)
+        return "deferred"
+
+    monkeypatch.setattr(maintenance, "refresh_snapshot", refresh)
+    result = mcs_ocr.run(cfg)
+    assert [sorted(call) for call in calls] == [["deadline", "dirty"]] and calls[0]["dirty"] is True
+    assert (result.get("reason") == "snapshot_deferred") is deferred
+    assert result["complete"] == 1
+
+
+def test_start_wait_fits_inside_the_minute_cadence():
+    """The start wait covers most of the minute but ends before the next cron run."""
+    import scheduled_jobs
+    assert ("MCS attachment OCR", "* * * * *", "mcs_ocr.sh") in scheduled_jobs.CRON_JOBS
+    assert 30 <= mcs_ocr.START_WAIT_S < 60

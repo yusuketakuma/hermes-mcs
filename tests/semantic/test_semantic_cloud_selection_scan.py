@@ -212,3 +212,53 @@ def test_cloud_selection_unfinished_arrival_scan_does_not_expire(cloud, monkeypa
     assert {row['job_id'] for row in selected} == {job['job_id'], _job_id(led, 2), _job_id(led, 3)}
     assert semantic_due_selection._cloud_selection_progress in (None, progress)
     assert not calls
+
+
+def test_an_interrupted_due_re_read_never_delays_a_new_arrival(cloud, monkeypatch):
+    """A finished traversal that left nothing due re-reads the due rows on
+    each idle pass. When that re-read is too slow for the deadline on every
+    tick (the isolated reader interrupts it and keeps nothing), a job that
+    arrived meanwhile is still collected first and selected on the next tick."""
+    import sqlite3
+    led, _, job, calls = cloud
+    _seed(led, [2])
+    snapshot(led)
+    with led.db:
+        led.db.execute("DELETE FROM fetch_jobs WHERE job_id=?", (_job_id(led, 2),))
+        led.db.execute("UPDATE fetch_jobs SET next_try=? WHERE kind='semantic'", (time.time() + 3600,))
+    clock = _clock(monkeypatch)
+    re_reads = []
+
+    class Reader(sqlite3.Connection):
+        def set_progress_handler(self, handler, n):
+            super().set_progress_handler(handler, 1)
+
+    def connect(*args, **kwargs):
+        reader = sqlite3.connect(*args, factory=Reader, **kwargs)
+
+        def trace(sql):
+            # the due re-read takes longer than any tick's deadline
+            if sql.startswith(_PAGE_SQL) and 'reason_code IS' in sql:
+                re_reads.append(sql)
+                clock[0] += 100.0
+        reader.set_trace_callback(trace)
+        return reader
+
+    monkeypatch.setattr(semantic_due_selection, 'sqlite3', SimpleNamespace(
+        connect=connect, Row=sqlite3.Row, Error=sqlite3.Error, OperationalError=sqlite3.OperationalError))
+
+    def select():
+        with legacy_cloud_routes():
+            return [row['job_id'] for row in semantic_drain._select_cloud_due(
+                led, 'backlog', ('semantic',), False, 1, deadline=clock[0] + 10.0, isolated=True)[0]]
+
+    assert select() == [] and not re_reads
+    assert semantic_due_selection._cloud_selection_progress['rows'] == []
+    led.semantic_seed(1, [2], {'source': 'history_import'})
+    arrival = _job_id(led, 2)
+    assert arrival > job['job_id']
+    with pytest.raises(semantic_drain._CloudSelectionIncomplete, match='deadline'):
+        select()
+    assert re_reads
+    assert select() == [arrival]
+    assert not calls

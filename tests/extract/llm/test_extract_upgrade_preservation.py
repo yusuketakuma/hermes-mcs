@@ -413,7 +413,6 @@ def test_prior_is_read_after_the_write_lock_including_a_concurrent_correction(tm
 
 def _patch_loaded_digests(monkeypatch, changed):
     monkeypatch.setattr(llm, "_LOADED_SOURCE_DIGESTS", {**llm._LOADED_SOURCE_DIGESTS, **changed})
-    monkeypatch.setattr(extract_llm_context, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
     monkeypatch.setattr(extract_llm_resident, '_LOADED_SOURCE_DIGESTS', llm._LOADED_SOURCE_DIGESTS)
 
 
