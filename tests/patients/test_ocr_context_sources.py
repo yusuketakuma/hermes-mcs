@@ -146,6 +146,44 @@ def test_patient_context_status_shows_the_original_pruned_count(source_store):
     assert '添付 1件（内容の点検完了・OCR文字起こし完了 0件・原本未取得 1件）' in lines
 
 
+def _table_only_page(led, key, monkeypatch=None):
+    """Store the attachment as one page whose only table could not be placed (empty text)."""
+    import attachment_ocr
+    pages = [{'page': 1, 'engine': 'yomitoku', 'text': '', 'text_hash': attachment_ocr._hash(''),
+              'tables_unrecovered': 1}]
+    artifact_id = original_source_keys.parse(key)[1]
+    doc = json.loads(led.db.execute('SELECT content FROM artifacts WHERE artifact_id=?', (artifact_id,)).fetchone()[0])
+    doc.update(state='empty', pages=pages,
+               text_hash=attachment_ocr._hash(json.dumps(pages, ensure_ascii=False, sort_keys=True)))
+    with led.db:
+        led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), artifact_id))
+
+
+def test_patient_context_status_shows_the_unrecovered_table_count(source_store):
+    import notify_views
+    led, key, _ = source_store
+    _table_only_page(led, key)
+    processing = mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+    assert processing['complete'] and processing['tables_unrecovered'] == 1
+    ev = {'coverage': {'context': {'attachments': {'count': 1, 'analysis': 'complete', 'processing': processing}}}}
+    lines = notify_views.context_status_lines(led.db, 1, ev, history=False)
+    # A table-only page has no text to review: the unread table is shown beside the completion.
+    assert '添付 1件（内容の点検完了・OCR文字起こし完了 1件・読み取れなかった表 1件）' in lines
+
+
+def test_the_unrecovered_table_count_leaves_the_scan_signature_alone(source_store, monkeypatch):
+    import attachment_ocr
+    led, key, _ = source_store
+    _table_only_page(led, key)
+    counted = mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+    monkeypatch.setattr(attachment_ocr, 'tables_unrecovered', lambda pages: 0)
+    uncounted = mcs_queries.attachment_ocr_coverage(led.db, 1, OCR_CFG)
+    # The count follows from the stored OCR document the signature already binds, so showing it
+    # never reopens a patient's context scan.
+    assert 'tables_unrecovered' not in uncounted
+    assert counted['signature'] == uncounted['signature']
+
+
 @pytest.mark.parametrize(('state', 'pruned', 'complete', 'excluded'), [
     # A due retry on a retained original is still OCR work, whatever the record calls it.
     ('unavailable', False, False, 0),
