@@ -110,13 +110,14 @@ OCR_RETAINED_UNVERIFIED = {"unverified": True}
 def _ocr_retained(data, cfg, now, until=None):
     """Count originals kept for OCR past the warning age; None when none were observed.
 
-    A walk the deadline cut short, or a read that failed once the ledger was open,
-    returns OCR_RETAINED_UNVERIFIED, never a count or None."""
+    A budget spent before the read, a walk the deadline cut short, or a read that failed
+    once the ledger was open returns OCR_RETAINED_UNVERIFIED, never a count or None."""
     warn_days = ocr_retained_warn_days(cfg)
     until = _until(None) if until is None else until
-    if (not finite_number(now) or time.monotonic() >= until
-            or any(os.path.lexists(path) for path in _ocr_markers(data))):
-        return None     # a spent observation budget leaves the ledger unopened, like a missing one
+    if time.monotonic() >= until:
+        return OCR_RETAINED_UNVERIFIED  # the ledger stays unopened, and unobserved is not fine
+    if not finite_number(now) or any(os.path.lexists(path) for path in _ocr_markers(data)):
+        return None
     ages, more, opened = [], False, False
     try:
         with _ocr_ledger_snapshot(data, until) as db:

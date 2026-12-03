@@ -607,12 +607,15 @@ def test_policy_with_superseded_but_missing_ack_counts_is_corrupt_not_keyerror(t
 
 
 def test_ocr_reads_stop_at_the_callers_deadline_without_opening_the_ledger(tmp_path, monkeypatch):
-    """build_health's spent observation budget is not extended by the OCR reads."""
+    """build_health's spent observation budget is not extended by the OCR reads, and the
+    originals it could not look at are reported as unobserved, never as fine."""
     import time
     _status(tmp_path)
     opened = []
     monkeypatch.setattr(ocr_health, "_ocr_ledger_snapshot", lambda *a: opened.append(a) or pytest.fail("opened"))
     report = ocr_health.attachment_ocr_health(str(tmp_path), CFG, 1000, deadline=time.monotonic() - 1)
-    assert opened == [] and report["state"] == "ok" and "retained_originals" not in report
+    assert opened == []
+    assert (report["state"], report["reason"]) == ("unknown", "attachment_ocr_original_retained_unverified")
+    assert report["retained_originals"] == ocr_health.OCR_RETAINED_UNVERIFIED
     assert ocr_health._ocr_ack_current(tmp_path, {}, None, time.monotonic() - 1) == \
         "attachment_ocr_ack_recheck_incomplete"
