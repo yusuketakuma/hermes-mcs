@@ -105,8 +105,10 @@ def test_patient_settled_success_allows_distinct_model_and_different_prompt(tmp_
                             owner={'workday_id': 'old', 'source_sig': 'old'})
         cloud_usage_record.record_result(ledger, previous, {
             **_result(previous, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}})
-        _reserve(ledger, 'synthetic prompt', 'openai', route='patient_context', unit='new',
-                 owner={'workday_id': 'new', 'source_sig': 'new'})
+        sonnet = _anthropic_selection('patient_context', 'patient_context')
+        assert sonnet['model'] != previous['model']
+        _reserve(ledger, 'synthetic prompt', route='patient_context', unit='new',
+                 owner={'workday_id': 'new', 'source_sig': 'new'}, selection=sonnet, max_tokens=sonnet['max_tokens'])
         _reserve(ledger, 'another synthetic prompt', 'openai', route='patient_context', unit='third')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 3
 
@@ -213,7 +215,21 @@ def test_accounted_success_does_not_resend_an_identical_unit(tmp_path, monkeypat
         with pytest.raises(anthropic_client.AnthropicError) as caught:
             _reserve(ledger, 'synthetic prompt')
         assert caught.value.detail == 'cloud_unit_unresolved'
-        # A verified success may be deliberately reprocessed by another model.
+        # Another provider never buys a verified success again (owner decision 2026-12-03),
+        # whether a failover or a settings change chose it.
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic prompt', 'openai')
+        assert caught.value.detail == 'cloud_unit_unresolved'
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+
+
+def test_a_confirmed_unbilled_payment_refusal_lets_another_provider_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    with closing(_db(tmp_path)) as ledger:
+        reservation = _reserve(ledger, 'synthetic prompt')
+        cloud_usage_record.record_result(ledger, reservation, {
+            **_result(reservation, 'http_400', 'payment_required'), 'anthropic_400_diagnostic': 'credit_balance'})
+        assert cloud_policy.global_block_reason(ledger, model=reservation['model']) == 'payment_required'
         _reserve(ledger, 'synthetic prompt', 'openai')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
 
@@ -311,15 +327,24 @@ def test_distinct_semantic_unit_is_not_a_duplicate(tmp_path, monkeypatch, change
                  'semantic_generation': 'generation', 'semantic_phase': 'facts'}
         previous = _reserve(ledger, 'synthetic prompt', unit='older-job', owner=owner)
         changed = dict(owner)
-        provider = 'anthropic'
+        selected = {}
         if change == 'model':
             cloud_usage_record.record_result(ledger, previous, {**_result(previous, 'http_200', None),
                                        'usage': {'input_tokens': 10, 'output_tokens': 2}})
-            provider = 'openai'
+            # Another model of the same provider; another provider never buys a success again.
+            sonnet = _anthropic_selection('semantic_backlog', 'quality_repair')
+            selected = {'selection': sonnet, 'max_tokens': sonnet['max_tokens']}
         else:
             changed['semantic_' + change] = 'b' * 64 if change == 'source' else 'summary'
-        _reserve(ledger, 'synthetic prompt', provider, unit='newer-job', owner=changed)
+        _reserve(ledger, 'synthetic prompt', unit='newer-job', owner=changed, **selected)
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
+
+
+def _anthropic_selection(route, purpose):
+    cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic'}}
+    selected, errors = cloud_profile_contract.resolve_profile(cfg, route=route, purpose=purpose)
+    assert not errors
+    return selected
 
 
 def _medium_selection(route):

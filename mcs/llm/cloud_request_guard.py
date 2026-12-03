@@ -13,7 +13,7 @@ import cloud_client
 import provider_registry
 from anthropic_client import AnthropicError
 from cloud_usage_accounting import (
-    KINDS, PROFILE_MAX_TOKENS, PROVIDERS, _accounting_meta, _accounting_snapshot,
+    KINDS, PROFILE_MAX_TOKENS, PROVIDERS, _accounting_meta, model_provider, _accounting_snapshot,
     _confirmed_anthropic_payment, _confirmed_openai_quota, _matching_bound_rows, _price_definition,
     _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
@@ -603,11 +603,14 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 # account/payment refusals reopen only through their explicit human-resume contract.
                 continue
             # A confirmed successful result may be deliberately reprocessed
-            # with a different selection (model, output bound or effort).
+            # with a different selection (model, output bound or effort) of the
+            # same provider; another provider never buys the answer again.
             # An ambiguous send never grants that retry.
             if (not local_fallback and prompt_verified and settled and not validation_failed
                     and result.get('usage') is not None and result.get('http_class') == 'http_200'
-                    and result.get('error_kind') is None and _selection_differs(previous, candidate, current_body)):
+                    and result.get('error_kind') is None
+                    and model_provider(previous['model']) == model_provider(candidate['model'])
+                    and _selection_differs(previous, candidate, current_body)):
                 continue
             # The one validated result of the same request: a proven success, a settled
             # failure, or an unsettled one. A verified settled failure permits a resend on
