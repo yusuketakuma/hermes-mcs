@@ -223,6 +223,21 @@ def test_snapshot_read_preview_confirm_and_receipt_pipeline(tmp_path):
         assert ledger.publish_snapshot(
             str(tmp_path / "source.db"), str(tmp_path / "snapshots"))
 
+        missing_preview = _call(handler, {
+            "op": "request", "phase": "preview", "action": "create",
+            "project_id": 1, "source_message_id": 999,
+            "title": "synthetic confirmed request", "reason": "synthetic human reason",
+        }, context)
+        missing_payload = {**preview["payload"], "source_message_id": 999}
+        missing_confirm = _call(handler, {
+            "op": "request", "phase": "confirm", "payload": missing_payload,
+            "payload_hash": mcs_requests.payload_hash({
+                "payload": missing_payload, "origin": preview["origin"]}),
+            "origin": preview["origin"],
+        }, context)
+        assert missing_preview == missing_confirm == {"ok": False, "error": "source_missing"}
+        assert sorted(inbox.iterdir()) == before
+
         ctx.settings["allowed_user_ids"] = ["other-user"]
         revoked = _call(handler, {
             "op": "request", "phase": "confirm",

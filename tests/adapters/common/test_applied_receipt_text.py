@@ -13,3 +13,10 @@ def test_applied_text_names_the_change():
     # a notification receipt's uuid request_id is not a task number
     assert text.ja({"outcome": "applied", "request_id": "0b7c-uuid"}) == "反映しました。"
     assert text.ja({"applied": True}) == "反映しました。"
+
+
+def test_every_request_state_denial_has_its_own_text():
+    for code in ("source_missing", "source_incomplete", "source_hash_missing", "request_not_found",
+                 "source_changed", "snapshot_changed", "loop_candidate_stale", "loop_policy_stale",
+                 "loop_source_stale"):
+        assert text.ja({"error": code}) != text.UNKNOWN_ERROR_TEXT, code

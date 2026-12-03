@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "依頼確認の拒否理由をチャットで具体的に表示",
+  "summary": "Slack・Discord・LINE WORKS で依頼の作成・更新を確定するとき、元の投稿を照合できない場合や、タスク・元の投稿・対応待ち候補・判定基準が確認後に更新された場合に、汎用の失敗文ではなく理由とやり直し方を表示します。",
+  "upgrade": "追加操作は不要です。Hermes モードでは gateway の再起動後、LINE WORKS では独立アダプターの再起動後に反映されます。",
+  "details": [
+    "対象の拒否理由は source_hash_missing・snapshot_changed・loop_candidate_stale・loop_policy_stale・loop_source_stale です。確認画面と確定時は同じ拒否理由を返します。"
+  ],
+  "refs": [
+    "adapters/common/text.py",
+    "tests/adapters/common/test_applied_receipt_text.py",
+    "tests/plugin/test_hermes_plugin_mcs.py"
+  ]
+}
