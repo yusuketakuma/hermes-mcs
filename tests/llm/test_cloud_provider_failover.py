@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import datetime
 import json
+import time
 
 import pytest
 
@@ -129,3 +130,24 @@ def test_an_explicit_provider_stays_pinned(world):
     _stop(db, "anthropic")
     selection, errors = _choose(root, db, cfg)
     assert selection["provider"] == "anthropic" and errors == ["payment_required"]
+
+
+def _unit(db, cfg, route="reextract"):
+    import cloud_inference
+    return cloud_inference.CloudInferenceUnit(db, cfg, route=route, project_id=1, unit_key="synthetic",
+                                              deadline=time.monotonic() + 60, current=lambda: True,
+                                              dispatch=lambda fn, **_kw: fn())
+
+
+def test_a_unit_on_the_alternate_sends_under_that_providers_own_contract_and_key(world):
+    import openai_client
+    root, db = world
+    cfg = _cfg(root)
+    first = _unit(db, cfg)
+    assert first.pin is None and first.selection["provider"] == "anthropic"
+    _stop(db, "anthropic")
+    unit = _unit(db, cfg)
+    assert unit.selection["provider"] == "openai" and unit.model == openai_client.MODEL
+    assert unit.pin == cloud_profile_contract.route_contract(cfg, {"provider": "openai"}, route="reextract",
+                                                             purpose="backlog", root=str(root))
+    assert isinstance(unit.client, openai_client.OpenAIClient)

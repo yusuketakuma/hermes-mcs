@@ -218,19 +218,26 @@ class CloudInferenceUnit:
             except Exception:
                 raise CloudObservationIncomplete("cloud_config_unverified") from None
         self._current_settings = current_settings
-        if pin is not None:
-            state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose, root=HOME)
-            # Not usable now: the guard refuses before any recovery or send.
-            settings, key, resolved = state.settings, state.key, state.selection or selection
-        else:
+        if pin is None:
             settings = resolve_cloud_settings(cfg)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
             if resolved is None:
                 resolved, _ = cloud_profile_contract.resolve_profile(
                     cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True)
+            if resolved is not None and resolved["provider"] != settings["provider"]:
+                # Another provider took over for a stopped one (resolve_profile): the unit sends
+                # under that provider's own contract, settings and key, as a pinned unit does.
+                pin = cloud_profile_contract.route_contract(raw_cfg, resolved, route=route, purpose=purpose, root=HOME)
+                if pin is None:
+                    raise CloudFallback("cloud_profile_invalid")
+        if pin is not None:
+            state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose, root=HOME)
+            # Not usable now: the guard refuses before any recovery or send.
+            settings, key, resolved = state.settings, state.key, state.selection or selection
         if resolved is None or settings is None:
             raise CloudFallback("cloud_profile_invalid")
+        self.pin = pin
         self.selection = resolved
         self.purpose = purpose
         self._profile_cfg = raw_cfg
@@ -322,9 +329,10 @@ class CloudInferenceUnit:
                     raise CloudObservationIncomplete('cloud_key_unverified')
                 # The run window gates each new POST (retries included); a result that
                 # already arrived is still judged only by scope, not by the clock.
-                # Provider/model is the executor, not the generation: a resolved
-                # fallback provider is adopted below rather than denied (a pinned
-                # unit's live selection differs at most in its price table).
+                # The unit keeps its provider: a changed profile of the same provider is
+                # adopted below; another provider's selection never is (that provider's key
+                # and contract are not this unit's). A pinned unit's live selection differs
+                # at most in its price table.
                 changed_scope = (live_key != key
                                  or cloud_policy.scope_generation({"cloud_llm": now}, pin) != scope
                                  # A paid result is kept while its scope holds, even if the send window closes.
@@ -337,7 +345,8 @@ class CloudInferenceUnit:
                             refuse('pre_send', self._blocked_code('scope', live))
                     except Exception:
                         pass   # naming the stop never changes the refusal
-                if not denied and dict(chosen) != dict(self.selection):
+                if (not denied and dict(chosen) != dict(self.selection)
+                        and chosen["provider"] == self.selection["provider"]):
                     self.selection = chosen
                     self.model = chosen["model"]
                     self.contract = cloud_provider_contract(selection=chosen)
