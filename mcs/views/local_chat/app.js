@@ -477,7 +477,7 @@ function attachmentChip(groups = [], ocr = []) {
   if (!total) return null;
   const ocrFailed = sum(ocr, ["failed"]), ocrPending = sum(ocr, ["unprocessed"]);
   const ocrTables = (ocr || []).reduce((total, item) => total + (item.tables_unrecovered || 0), 0);
-  const missing = [failed && `取得失敗 ${failed}`, pending && `未取得 ${pending}`, ocrFailed && `OCR失敗 ${ocrFailed}`, ocrPending && `OCR未作成 ${ocrPending}`, ocrTables && `読み取れなかった表 ${ocrTables}`].filter(Boolean);
+  const missing = [failed && `${acquisitionLabel("fetch_failed")} ${failed}`, pending && `${acquisitionLabel("not_fetched")} ${pending}`, ocrFailed && `OCR失敗 ${ocrFailed}`, ocrPending && `OCR未作成 ${ocrPending}`, ocrTables && `読み取れなかった表 ${ocrTables}`].filter(Boolean);
   return chip(`添付 ${total}件${missing.length ? `（${missing.join("・")}）` : ""}`, missing.length ? "warn" : "muted");
 }
 const viewedReasons = {care_team_not_current: "ケアチーム情報が最新ではありません", reactors_not_current: "スタンプを押した人の情報が最新ではありません", care_team_profession_unknown: "職種の分からない担当者がいます"};

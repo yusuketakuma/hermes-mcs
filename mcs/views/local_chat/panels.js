@@ -272,7 +272,7 @@ const registeredReasons = {
   definition_mapping_changed: "検査項目の定義が変わりました", run_lock_busy: "別の取得処理が実行中でした", restore_in_progress: "復元処理の実行中でした",
 };
 function unfetchedValues(datasets) {
-  const box = card("観測値（未取得の項目）", [], {wide: true, actions: [chip(`未取得 ${datasets.length}項目`, "warn")]});
+  const box = card(`観測値（${acquisitionLabel("not_fetched")}の項目）`, [], {wide: true, actions: [chip(`${acquisitionLabel("not_fetched")} ${datasets.length}項目`, "warn")]});
   box.append(el("p", "観測項目の一覧にありますが、値をまだ取得していません。", "panel-head"));
   const table = el("table", null, "rows"), thead = el("thead"), head = el("tr"), body = el("tbody");
   head.append(...["項目", "単位", "基準", "値"].map(title => el("th", title))); thead.append(head);
