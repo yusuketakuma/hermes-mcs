@@ -512,6 +512,8 @@ class LedgerSemanticSourcesMixin:
                     # Enumeration is not a request to obtain a different
                     # answer from this already evaluated input generation.
                     continue
+                if input_changed and execution is None:
+                    pl.pop('reprocess_reasons', None)
                 pl[VERSION_KEY] = CURRENT_VERSION
                 if execution is not None:
                     pl['execution_generation'] = execution
