@@ -40,7 +40,9 @@ def test_attachment_destination_uses_ledger_identity(tmp_path, monkeypatch):
         attachment_saved=lambda *a, **kw: None,
         attachment_failed=lambda *a, **kw: None,
         pending_notify_message_ids=lambda: [],
+        db=None,
     )
+    monkeypatch.setattr(collection_stages.attachment_refetch, 'due_candidate', lambda conn: None)
     monkeypatch.setattr(collection_stages, 'ATTACH_DIR', str(tmp_path))
     collection_stages.stage_attachments(adapter, db, {"errors": []},
                                 time.monotonic() + 60)

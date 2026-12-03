@@ -565,17 +565,18 @@ class LedgerSemanticSourcesMixin:
                         # Re-seeding the same exhausted input must not revive
                         # a job that only an explicit human retry may extend.
                         state = "failed"
-                from semantic_transport import WORKER_WAIT_REASON
                 # A re-seed that makes the job pending again clears a retry
-                # cause, except a wait for the resident worker: that reason is
-                # what keeps the job selectable before its next_try.
+                # cause. Target growth over the same input keeps both the
+                # wait (next_try above) and its cause, so a job waiting for
+                # the resident worker stays selectable before its next_try.
+                keep_reason = state == "failed" or (target_growth and not input_changed)
                 self.db.execute(
                     "UPDATE fetch_jobs SET state=?,payload=?,"
                     "attempts=?,next_try=?,updated_at=?,"
-                    "reason_code=CASE WHEN ?='failed' OR reason_code=? THEN reason_code END "
+                    "reason_code=CASE WHEN ? THEN reason_code END "
                     "WHERE job_id=?",
                     (state, json.dumps(pl, ensure_ascii=False, sort_keys=True),
-                     attempts, next_try, now, state, WORKER_WAIT_REASON, existing["job_id"]))
+                     attempts, next_try, now, int(keep_reason), existing["job_id"]))
             else:
                 payload = {"targets": sorted(set(ids)),
                            VERSION_KEY: CURRENT_VERSION,
