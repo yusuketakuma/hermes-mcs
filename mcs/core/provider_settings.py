@@ -832,7 +832,10 @@ def committed_pending(root, lock_fd, *, cleanup_operation=None) -> str:
     published, but before the pending record was unlinked, leaves every reader
     held (GA-provider-settings-writer-1). Only that exact state is accepted:
     each file's hash equals pending["after"] and the authority is the committed
-    v2 record for those files. Anything else raises and stays held for a person."""
+    v2 or single-file (v3) record for those files; v3 also needs the stage's
+    CHANGE_RECORD for this operation. Anything else raises and stays held for a
+    person. With ``cleanup_operation`` naming this operation, the single
+    format's staged originals are deleted here (their backups were verified)."""
     import re
     root = Path(root)
     handle = _RootHandle(root)
@@ -1550,7 +1553,10 @@ class _SettingsPublication:
                 raise ValueError("provider_snapshot_changed")
 
     def publish(self, common, configuration_state):
-        """Replace each file and the authority, write the change record, then remove pending."""
+        """Replace each file, write the change record, replace the authority, then remove pending.
+
+        The record (fixed at plan time) lands before the authority, so a process
+        death at any later point leaves a state committed_pending accepts."""
         data_fd, single, pending = self.data_fd, self.single, self.pending
         for key in self._published_keys():
             self.check()
@@ -1558,6 +1564,9 @@ class _SettingsPublication:
             content = None if single and key != "config" else self.new_bytes[key]
             self.expected[key] = _replace(parent, name, content, self.stage_fd, self.expected[key], key, self.moved,
                                           key != "config", self._limit(key))
+        self.check()
+        # Written while pending still holds readers; see _commit for its failures.
+        _write_new(self.stage_fd, CHANGE_RECORD, self.record_raw, limit=_CHANGE_RECORD_MAX_BYTES)
         self.check()
         authority = {"version": SINGLE_FILE_AUTHORITY_VERSION if single else 2, "state": "committed",
                      "common_policy_sha256": common_policy_digest(common),
@@ -1568,9 +1577,6 @@ class _SettingsPublication:
         self.authority_snapshot = _replace(data_fd, ".provider-settings-authority.json", self.authority_raw,
                                            self.stage_fd, self.authority_snapshot, "authority", self.moved, True,
                                            CONFIG_MAX_BYTES)
-        self.check()
-        # Written while pending still holds readers; see _commit for its failures.
-        _write_new(self.stage_fd, CHANGE_RECORD, self.record_raw, limit=_CHANGE_RECORD_MAX_BYTES)
         self.check()
         if single:
             _drop_staged_originals(data_fd, self.stage_fd, self.operation,
@@ -1609,7 +1615,8 @@ def _commit(root, expected_snapshot, common, providers, *, selected_provider, mo
     the restored files' ctime, so callers must re-read before retrying; a stale
     snapshot or identity proof is refused as a change.
 
-    The last write before pending is removed is the stage's CHANGE_RECORD:
+    The stage's CHANGE_RECORD is written after the files and before the
+    authority (the single format then retires the staged originals):
     ``origin``, ``command_id``, the authority states and the operating limits
     before (from the verified old bytes) and after, built before the first
     write. Its exclusive create is handled like the other writes: an OSError or
