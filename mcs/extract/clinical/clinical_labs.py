@@ -222,10 +222,20 @@ def _in_a_lab_layout(quote: str, at: int, value_end: int, lines: list[int]) -> b
     return bool(_LAB_PREFIX.fullmatch(quote, start, at)) and _closed_lab_tail(quote, value_end, last)
 
 
-def _closed_lab_tail(quote: str, start: int, line_end: int) -> bool:
+def _tail_end(quote: str, start: int, line_end: int) -> int:
     stop = _LAB_TAIL_END.search(quote, start, min(line_end, start + _LAYOUT_REACH))
-    end = stop.start() if stop else line_end
+    return stop.start() if stop else line_end
+
+
+def _closed_lab_tail(quote: str, start: int, line_end: int) -> bool:
+    end = _tail_end(quote, start, line_end)
     return end - start <= _LAYOUT_REACH and _LAB_TAIL.fullmatch(quote, start, end) is not None
+
+
+def _panel_predicate(quote: str, start: int, line_end: int) -> bool:
+    """Whether the rest of a panel after a reading can make its listed values thresholds or a dose."""
+    end = _tail_end(quote, start, line_end)
+    return end - start > _LAYOUT_REACH or _PANEL_PREDICATE.search(quote, start, end) is not None
 
 
 def _glued_to_a_word(quote: str, at: int, evidence, starts: list, ends: list) -> bool:
@@ -471,9 +481,12 @@ _SECTION_RESULT = re.compile(fold_surface(
     rf"({_LAB_SPELLINGS}|(?<![a-z0-9])[a-z][a-z0-9]*|(?<![ァ-ヺー])[ァ-ヺー]++|[一-龥]{{1,6}})") + _RESULT_NUMBER)
 # After a bare specimen word (尿 WBC 30) only a lab item is a result: 尿 量 500ml is a note.
 _LAB_RESULT = re.compile(f"({fold_surface(_LAB_SPELLINGS)})" + _RESULT_NUMBER)
-# A comma can separate another labelled reading or a separate prescription (アスパラK 分3).
-# A dose direction or dosage form alone has no such label (カリウム 4、分2).
-_NAMED_PRESCRIPTION = (rf"(?:(?:[一-龥]*{_SALT_ENDING})?[ァ-ヺー]++|[一-龥]+薬)[a-z]*(?:{_MED_STRENGTH})?"
+# A comma can separate another labelled reading or a separate prescription: a drug name, with a salt
+# stem (アスパラギン酸カリウム, 塩化カリウム), a dosage form (ラシックス錠, 徐放錠) or a strength after it, and
+# then its dose (アスパラK 分3, ラシックス錠20mg 1錠, KCL 分3). A dose direction or dosage form alone
+# has no such name (カリウム 4、分2).
+_NAMED_PRESCRIPTION = (rf"(?:(?:[ァ-ヺー]*+|[一-龥]*){_SALT_ENDING}[ァ-ヺー]++|[ァ-ヺー]++|[一-龥]+薬|[a-z]{{2,}}+)"
+                       rf"[a-z]*(?:(?:徐放)?(?:{MED_FORMS}))?(?:{_MED_STRENGTH})?"
                        rf"(?:分[0-9]|[0-9]+(?:{MED_FORMS}|包))")
 _AFTER_COMMA = rf"[、,](?!(?:ドライシロップ|{MED_FORMS}))"
 _PANEL_ITEM = re.compile(fold_surface(
@@ -490,6 +503,13 @@ _LAB_TAIL = re.compile(fold_surface(
 _LAB_TAIL_END = re.compile(fold_surface(
     rf"[。;]|の?ため|により|{_LAB_COPULA}(?={_PANEL_ITEM.pattern})|{_AFTER_COMMA}(?={_NAMED_PRESCRIPTION})"))
 _LAYOUT_REACH = 256   # characters read on each side of a reading; longer lines are no layout
+# What can make the rest of a panel its predicate, so that every listed value may be a threshold or
+# a dose: a condition, a comparator after a number, a request (補正カルシウム 8.5未満なら連絡, 130以下で
+# 連絡, 5.5で連絡ください), or a dose direction (カリウム 4.0、クレアチニン 0.9、分2). Any other rest
+# reports the readings (主治医に連絡済み, 前回と著変なし, とのこと).
+_PANEL_PREDICATE = re.compile(fold_surface(
+    rf"なら|たら|れば|場合|[0-9][a-zμ%/.0-9]*(?:未満|以上|以下|超|を下回|を切)|{clinical_scope.URGENT_REQUEST.pattern}"
+    rf"|分[0-9]|日[0-9]回|[0-9]回/日|[0-9]+(?:{MED_FORMS}|包)|ドライシロップ|頓用|頓服|必要時|食[前後間]|就寝前"))
 
 
 class LabDetails(TypedDict, total=False):
@@ -607,7 +627,7 @@ def lab_candidate(name: str, value: str | int | float, unit: str | None,
                 panel_end = len(panel_quote) if line_end == len(quote) else line_end
                 panel_break = _LAB_RESULT_END.search(panel_quote, result.end(), panel_end)
                 if (panel_break and _PANEL_ITEM.match(panel_quote, panel_break.start(), panel_end)
-                        and not _closed_lab_tail(panel_quote, result.end(), panel_end)):
+                        and _panel_predicate(panel_quote, result.end(), panel_end)):
                     continue
                 if unit_matches and _LAB_NUMBER_CLOSED_TAIL.fullmatch(quote, result.end(), row_end):
                     readings.append((match, row_end))

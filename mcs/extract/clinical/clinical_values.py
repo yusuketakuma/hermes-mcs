@@ -112,8 +112,13 @@ _VITAL_LABELS = {
 # Forward window: only units that sit right after the number. A label
 # word after it (P72 SpO2…) names the NEXT reading, not this one.
 _VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
-# Explicit clinical findings whose counts are not measurements.
-_NON_MEASURE_LABEL = re.compile(r"不整脈")
+# Explicit clinical findings whose counts are not measurements. A negated finding
+# (不整脈なし, 不整脈(-), 不整脈は認めず) names no count.
+_NON_MEASURE_LABEL = re.compile(
+    r"不整脈(?![ \t　]*(?:[はも:：][ \t　]*)?(?:な[しく]|無[しく]|ない|認め(?:ず|ない|ません)|ありません"
+    r"|[み見]られ(?:ず|ない|ません)|[(（][ \t　]*[-−－ー][ \t　]*[)）]))")
+# A count, a range or a duration after the number keeps it the finding's (20回, 60～70回, 20秒).
+_FINDING_COUNT_AFTER = re.compile(r"[ \t　]*(?:回(?![ \t　]*[/／][ \t　]*分)|[～〜~]|秒|分間)")
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
                 "sbp": "bp", "dbp": "bp", "spo2": "spo2", "bs": "bs"}
 _VITAL_WIN_BACK = 14
@@ -228,10 +233,10 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
     """Whether a clinical finding count label is nearer than any vital label."""
     start = max(0, s - _VITAL_WIN_BACK)
     finding = None
-    finding_end = None
+    finding_start = finding_end = None
     for m in _NON_MEASURE_LABEL.finditer(body, start, s):
         finding = s - m.end()
-        finding_end = m.end()
+        finding_start, finding_end = m.span()
     if finding is None:
         return False
     # An explicit measurement unit after the number is stronger evidence than
@@ -243,11 +248,19 @@ def _non_measure_hit(body: str, s: int, e: int) -> bool:
     if re.search(r"[。！？!?]", body[finding_end:s]):
         return False
     vital = None
+    label_before = None
     for rx in _VITAL_LABELS.values():
         for m in rx.finditer(body, start, s):
             dist = s - m.end()
             if vital is None or dist < vital:
                 vital = dist
+            if m.end() <= finding_start:
+                label_before = max(label_before or 0, m.end())
+    # A vital label still waiting for its value names the number across the finding
+    # (脈拍 不整脈あり 88); a label with its own value (脈拍72、不整脈20回) does not.
+    if (label_before is not None and not re.search(r"[0-9０-９]", body[label_before:s])
+            and not _FINDING_COUNT_AFTER.match(body, e)):
+        return False
     return vital is None or finding < vital
 
 
