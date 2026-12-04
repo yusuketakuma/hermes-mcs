@@ -47,12 +47,17 @@ def _chunk_generation(model: str, prompt_template: str, *, chunk_size: int = 300
 
 
 def v2_generation(model: str | None = None) -> str:
-    """Identity of the default v2 extraction (model + prompt + chunk plan);
-    a change means an earlier attempt says nothing about a new one.
-    ``model`` defaults to the configured local model."""
-    import semantic_llm
-    return _chunk_generation(semantic_transport.llm_model() if model is None else model,
-                             semantic_llm._FACT_V2_PROMPT)
+    """Meaning identity of the default v2 extraction for one producer model.
+
+    Generation 1 keeps its original spelling byte-for-byte; the prompt digest
+    in that spelling is a compatibility token, not live prompt evidence."""
+    selected = semantic_transport.llm_model() if model is None else model
+    meaning = v2_meaning_generation()
+    digests = _FACT_V2_MEANING_ONE_PROMPT_DIGESTS.get(meaning)
+    if digests:
+        return _legacy_chunk_generation(selected, digests[0], 3000)
+    return (f'inference:{CURRENT_VERSION}|{selected}|meaning:{meaning}'
+            f'|plan:{clinical_chunking.PLAN_VERSION}|size:3000')
 
 
 def _row_generation(prompt_template: str, chunk_size: int = 3000):
@@ -64,6 +69,38 @@ def v2_meaning_generation(*, request_following: bool = False) -> str:
     """Hand-raised output contract of one v2 extraction prompt family."""
     kind = 'request-following' if request_following else 'facts'
     return f'semantic-extraction/v2/{kind}/1'
+
+
+_FACT_V2_MEANING_ONE_PROMPT_DIGESTS = {
+    'semantic-extraction/v2/facts/1': ('84cb8504dca4d861',),
+    'semantic-extraction/v2/request-following/1': ('151df97fe9e2062a',),
+}
+
+
+def _legacy_chunk_generation(model: str, prompt_digest: str, chunk_size: int) -> str:
+    return (f'inference:{CURRENT_VERSION}|{model}|{prompt_digest}'
+            f'|plan:{clinical_chunking.PLAN_VERSION}|size:{chunk_size}')
+
+
+def _row_v2_generation_match(prompt_template: str, chunk_size: int = 3000, *,
+                             request_following: bool = False):
+    """Match a v2 row by meaning, accepting generation-1 legacy spellings."""
+    meaning = v2_meaning_generation(request_following=request_following)
+    digests = set(_FACT_V2_MEANING_ONE_PROMPT_DIGESTS.get(meaning, ()))
+    digests.add(sf.text_sha256(prompt_template)[:16])
+
+    def matches(meta: dict, row_model: str | None) -> bool:
+        generation = meta.get('generation')
+        layout = f'|plan:{clinical_chunking.PLAN_VERSION}|size:{chunk_size}'
+        if not isinstance(generation, str) or not generation.endswith(layout):
+            return False
+        stored_meaning = meta.get('meaning_generation')
+        if stored_meaning is not None:
+            return stored_meaning == meaning
+        return generation in {
+            _legacy_chunk_generation(row_model, digest, chunk_size) for digest in digests}
+
+    return matches
 
 
 def chunk_implementation_identity(prompt_template: str, *, chunk_size: int = 3000) -> str:
@@ -210,7 +247,8 @@ def _cached_chunks(db, project_id, message_id, source_fp, body_hash,
                    kind: str = KIND_CHUNK,
                    schema: str = SCHEMA_VERSION,
                    extra=None, generation=None, expected_model=None,
-                   expected_provider=None, expected_contract=None, local_model=None) -> dict[int, dict]:
+                   expected_provider=None, expected_contract=None, local_model=None,
+                   generation_match=None) -> dict[int, dict]:
     """Reuse persisted chunks. ``generation`` maps a row's model to the
     generation it must carry; a row not claimed by a cloud producer is
     reused only when written for ``local_model`` (default ``expected_model``;
@@ -220,7 +258,8 @@ def _cached_chunks(db, project_id, message_id, source_fp, body_hash,
     options = dict(kind=kind, schema=schema, extra=extra, generation=generation,
                    expected_model=expected_model, expected_provider=expected_provider,
                    expected_contract=expected_contract,
-                   local_model=expected_model if local_model is None else local_model)
+                   local_model=expected_model if local_model is None else local_model,
+                   generation_match=generation_match)
     if expected_model is not None and hasattr(db, "execute"):
         # Candidate rows, reservation references and every financial page
         # share one view. No proof survives this read or commits a caller TX.
@@ -372,6 +411,7 @@ def progress_for_message(db, row, *, model, policy_fingerprint, chunk_size=3000)
                             kind=KIND_CHUNK_V2, schema=SCHEMA_VERSION_V2,
                             extra=assembly.v2_chunk_ok,
                             generation=_row_generation(semantic_llm._FACT_V2_PROMPT, chunk_size),
+                            generation_match=_row_v2_generation_match(semantic_llm._FACT_V2_PROMPT, chunk_size),
                             local_model=model)
     completed = len(cached)
     return {**out, "completed": completed,
@@ -632,6 +672,8 @@ def extract_facts_v2(llm_fn, member: dict,
                             body_hash, revision, specs, source,
                             kind=KIND_CHUNK_V2, schema=cache_schema,
                             extra=assembly.v2_chunk_ok, generation=_row_generation(prompt_template, chunk_size),
+                            generation_match=_row_v2_generation_match(
+                                prompt_template, chunk_size, request_following=request_following),
                             expected_model=model,
                             expected_provider=semantic_transport.inference_provider(),
                             expected_contract=semantic_transport.inference_contract())
@@ -816,6 +858,7 @@ def rebuild_facts_v2_cached(member: dict, db, source_fingerprint: str,
                             schema=SCHEMA_VERSION_V2 + ("/coverage-retry" if retry else ""),
                             extra=assembly.v2_chunk_ok,
                             generation=_row_generation(semantic_llm._FACT_V2_PROMPT),
+                            generation_match=_row_v2_generation_match(semantic_llm._FACT_V2_PROMPT),
                             expected_model=semantic_transport.llm_model(),
                             expected_provider=expected_provider)
     if any(spec["index"] not in cached for spec in specs):

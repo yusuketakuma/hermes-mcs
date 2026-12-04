@@ -68,7 +68,7 @@ def test_default_and_explicit_false_share_the_current_plan_generation(source):
     assert facts.CONTRACT_VERSION == "semantic-facts/v2"
 
 
-def test_rows_before_generation_dual_write_still_reuse(source):
+def test_rows_before_generation_dual_write_still_reuse(source, monkeypatch):
     extract(source, lambda _: reply())
     db, _, _ = source
     row = db.artifacts(extraction.KIND_CHUNK_V2)[0]
@@ -78,6 +78,7 @@ def test_rows_before_generation_dual_write_still_reuse(source):
     with db.db:
         db.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
                       (json.dumps(meta), row["artifact_id"]))
+    monkeypatch.setattr(prompts, "_FACT_V2_PROMPT", prompts._FACT_V2_PROMPT + "\n")
     reused = extract(source, lambda _: pytest.fail("legacy row was not reused"))
     assert reused["reused_chunks"] == [0]
 
@@ -111,20 +112,28 @@ def test_default_and_candidate_cache_do_not_cross_generations(source, first):
     assert {json.loads(row["meta"])["schema"] for row in rows} == {extraction.SCHEMA_VERSION_V2}
 
 
-def test_candidate_prompt_hash_change_reextracts_without_invalidating_default(source, monkeypatch):
+def test_candidate_prompt_formatting_reuses_without_invalidating_default(source, monkeypatch):
     # Given
     extract(source, lambda _: reply())
     candidate = extract(source, lambda _: reply(details=DETAILS), request_following=True)
     monkeypatch.setattr(prompts, "_FACT_V2_REQUEST_FOLLOWING_PROMPT",
                         prompts._FACT_V2_REQUEST_FOLLOWING_PROMPT + "\n")
-    calls = []
     # When
-    changed = extract(source, lambda _: calls.append(1) or reply(details=DETAILS),
+    changed = extract(source, lambda _: pytest.fail("formatting invalidated candidate cache"),
                       request_following=True)
     old = extract(source, lambda _: pytest.fail("candidate invalidated old cache"))
     # Then
-    assert calls == [1] and changed["generation"] != candidate["generation"]
-    assert changed["reused_chunks"] == [] and old["reused_chunks"] == [0]
+    assert changed["doc"] == candidate["doc"]
+    assert changed["reused_chunks"] == [0] and old["reused_chunks"] == [0]
+
+
+def test_v2_meaning_generation_bump_reextracts(source, monkeypatch):
+    extract(source, lambda _: reply())
+    monkeypatch.setattr(extraction, "v2_meaning_generation",
+                        lambda *, request_following=False: "semantic-extraction/v2/facts/2")
+    calls = []
+    changed = extract(source, lambda _: calls.append(1) or reply())
+    assert calls == [1] and changed["reused_chunks"] == []
 
 
 @pytest.mark.parametrize("retry_coverage", [False, True])
