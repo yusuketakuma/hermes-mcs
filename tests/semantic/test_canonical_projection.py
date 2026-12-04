@@ -455,7 +455,7 @@ def test_current_fact_pred_resolves_one_generation(tmp_path):
         db.close()
 
 
-@pytest.mark.parametrize("change", ["context", "policy", "off", "legacy", "meaning"])
+@pytest.mark.parametrize("change", ["context", "policy", "off", "legacy", "meaning", "formatting"])
 def test_projection_expiry_releases_legacy_and_invalidates_rollup(tmp_path, monkeypatch, change):
     import semantic_extraction
     import semantic_llm
