@@ -319,5 +319,6 @@ def _work_audit(u):
         result.pop("source_quality_state", None)
     result.pop("quality_state", None)
     result.pop("quality_hold_key", None)
+    result.pop("quality_repeats", None)
     result.pop("quality_reask_at", None)
     result.pop("quality_refused_sig", None)

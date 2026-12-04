@@ -504,17 +504,24 @@ def _save_audit_hold(u):
     refused = patient_context_refresh_sources._current_scans(
         ledger.db, pid, [source], u.snapshot["route"], cfg=cfg).get(
             context_plan.source_key(source), {}).get("_quality_block") == "rejected"
+    key = patient_context_refresh_sources._source_quality_state_key(
+        ledger.db, pid, cfg, source, saved["_chunks_sig"],
+        unknown=quality == "unknown" and u.source_quality_unknown_held)
+    prior = saved.get("quality_repeats")
+    repeats = (0 if quality == "pending" else
+               prior + 1 if saved.get("quality_hold_key") == key and saved.get("quality_state") == quality
+               and type(prior) is int and prior >= 0 else 0)
+    wait = min(60 * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
         {**{k: v for k, v in saved.items() if not k.startswith("_")},
          "audited": False, "quality_state": quality,
          "quality_refused_sig": (saved["_chunks_sig"] if refused
                                  or patient_context_refresh_state.quality_refused(quality) else None),
-         "quality_hold_key": patient_context_refresh_sources._source_quality_state_key(
-             ledger.db, pid, cfg, source, saved["_chunks_sig"],
-             unknown=quality == "unknown" and u.source_quality_unknown_held),
+         "quality_hold_key": key,
+         "quality_repeats": repeats,
          "quality_reask_at": (u.source_quality_reask_at
                               if quality == "unknown" and u.source_quality_unknown_held else None),
-         "next_try": u.now + (0 if quality == "pending" else 60)},
+         "next_try": u.now + (0 if quality == "pending" else wait)},
         u.meta, source["message_id"])
 
 

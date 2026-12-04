@@ -375,3 +375,36 @@ def test_an_unreleased_claim_another_owner_now_holds_is_left_alone(tmp_path, mon
         assert [row[0] for row in _claims(led)] == [1, 2]
     finally:
         led.close()
+
+def test_a_repeated_source_quality_deferral_waits_longer_on_the_same_input(monkeypatch):
+    written = []
+    monkeypatch.setattr(sources, '_source_quality_state_key', lambda *args, **kwargs: 'source-key')
+    monkeypatch.setattr(sources, '_current_scans', lambda *args, **kwargs: {})
+    monkeypatch.setattr(state, '_replace', lambda ledger, kind, pid, content, meta, mid=None: written.append(content) or 1)
+    source = {'message_id': 1}
+    saved = {'complete': True, '_chunks_sig': 'chunks'}
+
+    def call(row, now):
+        u = SimpleNamespace(ledger=SimpleNamespace(db=None), cfg={}, pid=1, saved=row, source=source,
+                            snapshot={'route': {}}, deferred_reason='source_quality_deferred',
+                            source_quality_unknown_held=False, source_quality_reask_at=None,
+                            now=now, meta={})
+        save._save_audit_hold(u)
+        return written[-1]
+
+    first = call(saved, 1000.0)
+    assert first['quality_repeats'] == 0 and first['next_try'] - 1000.0 == 60
+    second = call({**first, '_chunks_sig': 'chunks'}, 1060.0)
+    assert second['quality_repeats'] == 1 and second['next_try'] - 1060.0 == 120
+    third = call({**second, '_chunks_sig': 'chunks'}, 1180.0)
+    assert third['quality_repeats'] == 2 and third['next_try'] - 1180.0 == 240
+    changed = call({**third, '_chunks_sig': 'chunks', 'quality_hold_key': 'other'}, 1420.0)
+    assert changed['quality_repeats'] == 0 and changed['next_try'] - 1420.0 == 60
+
+    u = SimpleNamespace(ledger=SimpleNamespace(db=None), cfg={}, pid=1,
+                        saved={**third, '_chunks_sig': 'chunks'}, source=source,
+                        snapshot={'route': {}}, deferred_reason='source_quality_pending',
+                        source_quality_unknown_held=False, source_quality_reask_at=None,
+                        now=1500.0, meta={})
+    save._save_audit_hold(u)
+    assert written[-1]['quality_repeats'] == 0 and written[-1]['next_try'] == 1500.0
