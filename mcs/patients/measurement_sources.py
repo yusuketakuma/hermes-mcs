@@ -310,21 +310,23 @@ def _vitals(message, doc, ref, verified):
     if not isinstance(raw, dict):
         return [], 1
     body = message["body_text"] or ""
+    # The person and the label are read on the width-folded body, as validation reads them; quotes are the original's.
+    folded = clinical_values.fold_width(body)
     out, invalid = [], 0
     for key, value in raw.items():
         if key not in clinical_values._VITAL_CLASS or type(value) not in (int, float):
             invalid += 1
             continue
-        matches = [m for m in clinical_values._vital_numbers(body)
+        matches = [m for m in clinical_values._vital_numbers(folded)
                    if clinical_values._bp_number(m[0]) == value
-                   and clinical_values._nearest_vital_label(body, *m.span()) == clinical_values._VITAL_CLASS[key]]
+                   and clinical_values._nearest_vital_label(folded, *m.span()) == clinical_values._VITAL_CLASS[key]]
         match = matches[0] if len(matches) == 1 else None
         if match:
             left = max((m.end() for m in _SENTENCE.finditer(body, 0, match.start())), default=0)
             right = _SENTENCE.search(body, match.end())
             span = (left, right.end() if right else len(body))
             quote = body[slice(*span)]
-            subject, period = source_axes(body, *match.span())
+            subject, period = source_axes(folded, *match.span())
             date_value = clinical_dates.measurement_day(quote)
             measured = date_value[1].isoformat() if date_value and date_value[0] == "ymd" else None
             suffix = _UNIT.match(body[match.end():].lstrip())
@@ -334,8 +336,8 @@ def _vitals(message, doc, ref, verified):
             subject = period = "unknown"
         source_ok = bool(verified and match and subject == "patient" and period in ("current", "past")
                          and quote and not _UNCERTAIN.search(quote) and not _correction_candidate(quote)
-                         and not _adjacent_measurement_retraction(body, span, target=key)
-                         and not ambiguous_patient_context(body, match.start()))
+                         and not _adjacent_measurement_retraction(folded, span, target=key)
+                         and not ambiguous_patient_context(folded, match.start()))
         out.append(_source_record(message, ref, "vital", key, value, unit, quote, span,
                                   measured_on=measured, status=period, subject=subject, verified=source_ok))
     return out, invalid

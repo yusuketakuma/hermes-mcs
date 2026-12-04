@@ -97,7 +97,7 @@ REVIEWED = {
     'clinical_medication_text': 'c34407901d8aca1b5b4003221811dad8a3b3e2d2ddaac7457b19e51c1ad3cb43',
     'clinical_scope': '38d945e1be68f497de7be115dc1294dafd5de6dabed1d3acc3684c61451b1e35',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
-    'clinical_values': '35a242c86e852e7a9bbfa4673dbd1c15ca685b52ca928b4ead1e5d3faa6d52c8',
+    'clinical_values': 'bb4058c70a55feeade5f1bfcb6ac523cb5f369b88f1a0af8201452179e839a2d',
     'drug_mentions': 'b50e22333e2bc05c49e73afb2ef62d9647013a38768f0e94ffee965899806870',
     'extract': 'be5cf27c4cb957190036235be962df91a8f66437fd00e310441490869596ea70',
     'extract_evidence_checks': 'be01bb9ca3054380fa511c23e9e883bfc8adda7d9720a675afb17b49f1afa6e3',

@@ -3,7 +3,7 @@ from datetime import datetime
 import math
 import re
 
-from clinical_values import _FLOW_AFTER, _nearest_vital_label, _vital_numbers, grounded_vitals
+from clinical_values import _FLOW_AFTER, _nearest_vital_label, _vital_numbers, fold_width, grounded_vitals
 from clinical_labs import lab_candidate
 from clinical_dates import measurement_day, written_day
 from patient_context_projection import paired_date_conflict
@@ -146,9 +146,10 @@ def _supported_vital_list(quote, wanted, condition, date_kind):
             or target["condition"] != condition):
         return False
     value = float(target["value"].replace("．", "."))
-    hits = [m for m in _vital_numbers(quote) if _nearest_vital_label(quote, *m.span()) == key
-            and not _FLOW_AFTER.match(quote, m.end())]
-    return (len(hits) == 1 and float(hits[0][0].replace("．", ".")) == value
+    folded = fold_width(quote)  # labels read as validation reads them
+    hits = [m for m in _vital_numbers(folded) if _nearest_vital_label(folded, *m.span()) == key
+            and not _FLOW_AFTER.match(folded, m.end())]
+    return (len(hits) == 1 and float(hits[0][0]) == value
             and grounded_vitals(quote, {key: value}) == {key: value})
 
 
@@ -218,9 +219,10 @@ def _supported_item(item, values, date_kind):
     number = float(value.replace("．", "."))
     if not math.isfinite(number) or number > 1e20:
         return False
-    hits = [m for m in _vital_numbers(clause) if _nearest_vital_label(clause, *m.span()) == key
-            and not _FLOW_AFTER.match(clause, m.end())]
-    return (len(hits) == 1 and float(hits[0][0].replace("．", ".")) == number
+    folded = fold_width(clause)  # labels read as validation reads them; the unit is compared as written
+    hits = [m for m in _vital_numbers(folded) if _nearest_vital_label(folded, *m.span()) == key
+            and not _FLOW_AFTER.match(folded, m.end())]
+    return (len(hits) == 1 and float(hits[0][0]) == number
             and clause[hits[0].end():].lstrip().startswith(unit)
             and grounded_vitals(clause, {key: number}) == {key: number})
 
