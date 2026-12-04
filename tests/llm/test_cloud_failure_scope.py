@@ -143,7 +143,8 @@ def test_a_provider_module_that_cannot_read_the_body_still_records_the_status(mo
     monkeypatch.setattr(anthropic_errors, "failure", lambda *args: 1 / 0)
     recorded = []
     provider = anthropic_client.AnthropicClient("synthetic", post_fn=lambda *args: (400, {}, _body(_CREDIT)))
-    with pytest.raises(AnthropicError, match="payment_required"):
+    # Only the status is left, so the shared rules see a bare 400.
+    with pytest.raises(AnthropicError, match="contract_error"):
         provider.complete("synthetic", deadline=time.monotonic() + 10, reserve_fn=lambda *args: None,
                           after_result=lambda _reservation, meta, **_answer: recorded.append(meta))
     assert recorded[0]["failure_status"] == 400 and recorded[0]["failure_scope"] == "unknown"
@@ -280,7 +281,11 @@ def test_a_suspected_stop_waits_longer_each_time_until_the_provider_answers(tmp_
         assert (third["trips"], third["open_until"]) == (3, now + 2000 + 3600.0)
         fourth = _suspect(ledger, now + 6000)
         assert (fourth["trips"], fourth["open_until"]) == (4, now + 6000 + 3600.0)
+        # The provider answers after the fourth suspicion began (the clock is frozen at ``now``).
         _result_row(ledger, MODEL, "fp-ok", "http_200")
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=(SELECT MAX(artifact_id) "
+                              "FROM artifacts WHERE kind='cloud_usage_result')", (now + 6500,))
         assert _suspect(ledger, now + 10000)["trips"] == 1
 
 

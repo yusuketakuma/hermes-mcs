@@ -235,6 +235,7 @@ def test_assessment_without_policy_binding_is_reevaluated(tmp_path, monkeypatch)
         # the legacy row never stands for the current policy
         assert semantic_store._primary_assessment_history(db.db, 1, 1, fp, policy) == (None, [])
         monkeypatch.setattr(semantic_drain, "primary_verdicts_consumed", lambda scfg: True)
+        monkeypatch.setattr(semantic_policy, "primary_verdicts_consumed", lambda scfg: True)
         client = _FakeJev()
         result = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
                                         jev_client=client, llm_fn=lambda _: None)
@@ -261,6 +262,7 @@ def test_corrupt_assessment_binding_still_fails_the_job(tmp_path, monkeypatch, c
         with pytest.raises(ValueError, match="semantic_assessment_binding_invalid"):
             semantic_store._primary_assessment_history(db.db, 1, 1, fp, semantic_policy.policy_fingerprint(scfg))
         monkeypatch.setattr(semantic_drain, "primary_verdicts_consumed", lambda scfg: True)
+        monkeypatch.setattr(semantic_policy, "primary_verdicts_consumed", lambda scfg: True)
         client = _FakeJev()
         result = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
                                         jev_client=client, llm_fn=lambda _: pytest.fail("must not call LLM"))
@@ -328,6 +330,7 @@ def test_explicit_failed_transition_writes_reason(tmp_path):
 @pytest.fixture
 def drain_cfg(monkeypatch):
     monkeypatch.setattr(semantic_drain, "primary_verdicts_consumed", lambda scfg: True)
+    monkeypatch.setattr(semantic_policy, "primary_verdicts_consumed", lambda scfg: True)
     return _cfg("shadow", summary_mode="off", loop_mode="off")
 
 

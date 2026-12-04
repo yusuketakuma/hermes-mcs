@@ -53,8 +53,8 @@ def test_contracts_hold_code_and_versions_but_no_backend_name():
 BOUND = {'scan': (context_plan, patient_context_scan),
          'summary': (patient_context_selection, context_projection, dependency_loss)}
 REVIEWED = {
-    'scan': {1: '3d06eb0d290299cd4e4ce1b681c45dc417d1664dc71eec6a4f5ef467629b6269'},
-    'summary': {1: '455671b0f0ea8a11db61c5cc1364b38403ebf784d787b673c97071f24f9bd334'},
+    'scan': {1: '0371295d8df8ee183081620ed095804630416d9b940e2fbaf77a3a5e24777c74'},
+    'summary': {1: 'e1ab8d1137a4351b857ba395f0585be15bad84c59b23b680a7590ab29bd953ba'},
 }
 
 

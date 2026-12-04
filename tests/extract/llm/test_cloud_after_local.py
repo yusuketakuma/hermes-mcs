@@ -278,6 +278,9 @@ def test_quality_attention_is_not_cloud_complete_and_is_not_rebilled(local_then_
     answers['local'] = answers['cloud'] = {'symptoms': [], 'meds': [{'name': '合成薬A', 'dose': None,
         'status': 'current', 'subject': 'patient', 'action': 'stop', 'negated': False, 'evidence': body}]}
     assert _local_pass(ledger)['done'] == 1
+    # The unresolved local result takes its one local completeness retry
+    # before the cloud lane may follow it up (#425).
+    assert _local_pass(ledger)['done'] == 1
     cfg['cloud_llm']['mode'] = 'on'
     with legacy_cloud_routes():
         assert _cloud_pass(ledger)['done'] == 1

@@ -158,8 +158,9 @@ def test_openai_verified_quota_retries_only_after_receipted_human_resume(tmp_pat
         result = {**_result(reservation, 'http_429', 'payment_required'), **_QUOTA_429}
         cloud_usage_record.record_result(ledger, reservation, result)
         usage = cloud_usage_tally.usage_report(ledger)
-        assert usage['unresolved_requests'] == 1
-        assert usage['max_reserved_cost_usd'] == reservation['max_cost_usd']
+        # The quota refusal is named by its code, so it is settled at $0 and is not unresolved.
+        assert usage['unresolved_requests'] == 0
+        assert usage['max_reserved_cost_usd'] == '0'
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt', 'openai')
         req = {'version': 1, 'cmd': 'ops.cloud_resume', 'command_id': str(uuid.uuid4()),
@@ -174,7 +175,7 @@ def test_openai_verified_quota_retries_only_after_receipted_human_resume(tmp_pat
         assert receipt['outcome'] == 'applied'
         _reserve(ledger, 'synthetic prompt', 'openai')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
-        assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == 2
+        assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == 1
 
 
 @pytest.mark.parametrize('status,error', [('http_429', 'payment_required'),
@@ -1078,8 +1079,10 @@ def test_inconsistent_receipt_is_classified_apart_from_a_repeat(tmp_path, monkey
         assert _refusal_of(ledger, 'synthetic prompt') == 'receipt_inconsistent'
 
 
-@pytest.mark.parametrize('status,marker', [('http_400', _USAGE_LIMIT_400), ('http_429', _SPEND_LIMIT_429)])
-def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tmp_path, monkeypatch, status, marker):
+# A refusal named by its type or code settles at $0; one known only from its text keeps its maximum.
+@pytest.mark.parametrize('status,marker,free', [('http_400', _USAGE_LIMIT_400, False),
+                                               ('http_429', _SPEND_LIMIT_429, True)])
+def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tmp_path, monkeypatch, status, marker, free):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(cloud_policy, 'selected_key', lambda *args, **kwargs: 'synthetic')
     monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
@@ -1092,8 +1095,8 @@ def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tm
         cloud_usage_record.record_result(ledger, reservation, {
             **_result(reservation, status, 'payment_required'), **marker})
         usage = cloud_usage_tally.usage_report(ledger)
-        assert usage['unresolved_requests'] == 1
-        assert usage['max_reserved_cost_usd'] == reservation['max_cost_usd']
+        assert usage['unresolved_requests'] == (0 if free else 1)
+        assert usage['max_reserved_cost_usd'] == ('0' if free else reservation['max_cost_usd'])
         with pytest.raises(anthropic_client.AnthropicError):
             _reserve(ledger, 'synthetic prompt')
         req = {'version': 1, 'cmd': 'ops.cloud_resume', 'command_id': str(uuid.uuid4()),
@@ -1108,7 +1111,7 @@ def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tm
         assert receipt['outcome'] == 'applied'
         _reserve(ledger, 'synthetic prompt')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
-        assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == 2
+        assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == (1 if free else 2)
 
 
 @pytest.mark.parametrize('status,error', [('http_400', 'payment_required'),

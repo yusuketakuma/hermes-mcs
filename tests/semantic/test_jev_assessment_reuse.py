@@ -58,6 +58,7 @@ def test_corrupt_complete_assessment_never_reaches_following_stage(tmp_path, mon
     monkeypatch.setattr(semantic_store, '_primary_assessment_history', artifact)
     # the assessment stage as a reader of its results (summary/loop) runs it
     monkeypatch.setattr(drain, 'primary_verdicts_consumed', lambda scfg: True)
+    monkeypatch.setattr(semantic_policy, 'primary_verdicts_consumed', lambda scfg: True)
     client = _FakeJev()
     try:
         result = drain.run_due(db, cfg, {'errors': []}, time.monotonic() + 300,
@@ -243,6 +244,7 @@ def test_job_does_not_reuse_older_valid_row_after_invalidation(tmp_path, monkeyp
     db = _seeded(tmp_path)
     # the assessment stage as a reader of its results (summary/loop) runs it
     monkeypatch.setattr(drain, 'primary_verdicts_consumed', lambda scfg: True)
+    monkeypatch.setattr(semantic_policy, 'primary_verdicts_consumed', lambda scfg: True)
     cfg = _cfg('shadow', summary_mode='off', loop_mode='off', extra_propositions=['E01'])
     scfg = semantic_policy.runtime_config(cfg)[0]
     try:

@@ -483,7 +483,8 @@ def test_openai_quota_429_is_reconstructed_as_terminal(tmp_path, now, monkeypatc
         assert not ledger.db.in_transaction and ledger.artifacts("cloud_circuit") == []
         assert c.global_block_reason(ledger, model=openai_client.MODEL) == "payment_required"
         assert c.global_block_reason(ledger, model=MODEL) is None
-        assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
+        # A refusal named by its code is settled at $0 (account-scope taxonomy).
+        assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == "0"
 
 
 def _failure(status, error_type, code, scope, cause):
@@ -495,8 +496,10 @@ _USAGE_LIMIT_400 = _failure(400, "invalid_request_error", None, "account", "usag
 _SPEND_LIMIT_429 = _failure(429, "rate_limit_error", "enforced_spend_limit_reached", "account", "spend_limit")
 
 
-@pytest.mark.parametrize('status,marker', [('http_400', _USAGE_LIMIT_400), ('http_429', _SPEND_LIMIT_429)])
-def test_anthropic_payment_limit_is_reconstructed_as_terminal(tmp_path, now, monkeypatch, status, marker):
+# A refusal named by its type or code settles at $0; one known only from its text keeps its maximum.
+@pytest.mark.parametrize('status,marker,free', [('http_400', _USAGE_LIMIT_400, False),
+                                               ('http_429', _SPEND_LIMIT_429, True)])
+def test_anthropic_payment_limit_is_reconstructed_as_terminal(tmp_path, now, monkeypatch, status, marker, free):
     import openai_client
 
     for module in (c, cloud_usage_accounting):
@@ -509,12 +512,13 @@ def test_anthropic_payment_limit_is_reconstructed_as_terminal(tmp_path, now, mon
             "usage": None, "http_class": status, "error_kind": "payment_required", **marker})
         assert seen == [("anthropic", "payment_required")]
         stored = json.loads(ledger.artifacts("cloud_usage_result")[0]["meta"])
-        assert stored["cost_usd"] == reservation["max_cost_usd"] or stored["cost_usd"] == str(reservation["max_cost_usd"])
+        assert stored["cost_usd"] == ("0" if free else str(reservation["max_cost_usd"]))
         assert stored["usage"] is None
         assert not ledger.db.in_transaction and ledger.artifacts("cloud_circuit") == []
         assert c.global_block_reason(ledger, model=MODEL) == "payment_required"
         assert c.global_block_reason(ledger, model=openai_client.MODEL) is None
-        assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == reservation["max_cost_usd"]
+        assert cloud_usage_tally.usage_report(ledger)["max_reserved_cost_usd"] == (
+            "0" if free else reservation["max_cost_usd"])
 
 
 @pytest.mark.parametrize('changes', [
