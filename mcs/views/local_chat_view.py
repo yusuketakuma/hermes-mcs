@@ -558,8 +558,13 @@ def _build_replies(view, project, cfg):
     else:
         try:
             talk = pcv.replies(view.db, project)
-        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+        except sqlite3.OperationalError:
+            # Possibly transient (busy/locked): retry on the next read instead of caching.
             return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False
+        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+            # Deterministic on one immutable snapshot: cache the failure instead of
+            # rescanning every message of a broken patient on every list redraw.
+            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, True
         waiting = pcv._open_requests(talk)
         requests_total, not_found, unknown = len(talk["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"])
     # While analysis is unfinished a request may not be recognised yet: the counts are a lower bound,
@@ -571,8 +576,11 @@ def _build_replies(view, project, cfg):
             import patient_context_refresh
             inference = patient_context_refresh.inference_coverage(view.db, project, cfg)
             pending, kept = notify_views.analysis_incomplete({"coverage": {"inference": inference}}), True
-    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+    except sqlite3.OperationalError:
         pending, kept = True, False
+    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+        # Deterministic on one immutable snapshot: cache the lower-bound state.
+        pending, kept = True, True
     return {"requests": requests_total, "not_found": not_found,
             "unknown": unknown, "state": "partial" if pending else "observed"}, kept
 

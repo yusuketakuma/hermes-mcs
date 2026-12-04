@@ -1,5 +1,6 @@
 """Synthetic-only contracts for the MCS data the local patient workspace shows beyond the chat text."""
 import hashlib
+import sqlite3
 import json
 from pathlib import Path
 import time
@@ -226,13 +227,20 @@ def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch,
     assert chat.response(snapshot, {1, 2}, "counts", "project=1") == first and builds == [1]
     chat.response(snapshot, {1, 2}, "counts", "project=2")
     assert builds == [1, 2]
-    # A failed read is not kept: the next selection tries again.
+    # A deterministic failure is kept for the generation: the next selection does not rescan.
     monkeypatch.setattr(patient_context_view, "replies", lambda *a: builds.append("x") or (_ for _ in ()).throw(
         KeyError("x")))
     local_chat_view._CACHE.clear()
     for _ in range(2):
         assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
-    assert builds[-2:] == ["x", "x"]
+    assert builds[-1:] == ["x"]
+    # A possibly-transient sqlite error is not kept: the next selection tries again.
+    monkeypatch.setattr(patient_context_view, "replies", lambda *a: builds.append("y") or (_ for _ in ()).throw(
+        sqlite3.OperationalError("database is locked")))
+    local_chat_view._CACHE.clear()
+    for _ in range(2):
+        assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
+    assert builds[-2:] == ["y", "y"]
 
 
 def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monkeypatch, tmp_path):
@@ -276,6 +284,7 @@ def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):
     monkeypatch.setattr(patient_context_refresh, "inference_coverage",
                         lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "partial"
+    local_chat_view._CACHE.clear()
     monkeypatch.setattr(patient_context_view, "replies", lambda *a: (_ for _ in ()).throw(KeyError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
     for query in ("project=2", "project=1&q=x", "project=1&message=10"):
