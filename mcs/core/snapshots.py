@@ -26,19 +26,22 @@ SNAPSHOT_VERIFY_TIMEOUT_S = 30.0
 # out past 34 s under heavier load while the copy took 2 s, so the rate
 # leaves several times the measured read speed as headroom.
 SNAPSHOT_VERIFY_RATE_BPS = 4 * 1024 * 1024
-# Cap recalibrated for ~1.2 GB snapshots: quick_check was observed needing
-# ~200 s under writer contention + cold cache, so 150 s refused every publish.
+# Cap recalibrated when snapshots were ~1.2 GB (the ledger has since passed
+# 2 GB): quick_check was observed needing ~200 s under writer contention +
+# cold cache, so 150 s refused every publish.
 SNAPSHOT_VERIFY_EXTRA_MAX_S = 300.0
 # Fixed room every caller keeps after the size-based verify budget: the
 # copy, the marker write and the caller's own tail all draw from it.
 SNAPSHOT_WORK_TAIL_S = 30.0
 # Room the verification window must leave untouched so the gate can wait
 # out a competing writer during reacquire and still publish inside the
-# caller's deadline. A commands run can hold the released lock for well
-# over SNAPSHOT_WORK_TAIL_S; reserving only the tail let reacquire_s hit
-# the bound and convert every run into gate-unverified (no terminal
-# writes, health.json frozen). RUN_LOCK_REACQUIRE_S is the lock's own
-# designed wait budget, so the reserve reuses it.
+# caller's deadline. Another run (a commands run or a collection tick) can
+# take the released lock and hold it for well over SNAPSHOT_WORK_TAIL_S;
+# reserving only the tail let reacquire_s hit the bound and convert every
+# run into gate-unverified (no terminal writes, health.json frozen).
+# RUN_LOCK_REACQUIRE_S is the lock's own designed wait budget, so the
+# reserve reuses it. A tick can hold the lock past even that wait, which
+# is why the commands worker copies only urgent changes.
 SNAPSHOT_GATE_RESERVE_S = RUN_LOCK_REACQUIRE_S + SNAPSHOT_WORK_TAIL_S
 # Minimum window a publish attempt needs before its copy may start:
 # copy plus verify plus the tail. Sized from observed runs (copy ~60 s

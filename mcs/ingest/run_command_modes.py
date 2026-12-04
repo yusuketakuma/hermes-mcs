@@ -226,8 +226,8 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
         dirty = notify_cards.snapshot_dirty(ledger)
         if dirty:
-            # same interval/urgent-key decision as the tick: a background
-            # mark waits out SNAPSHOT_MIN_INTERVAL_S ('deferred' keeps it)
+            # only an urgent change is published here; a background mark is
+            # 'deferred' (kept) for the tick's finish_snapshot to publish
             gate_state = {"allowed": False, "attempted": False}
             state = _run_stage(result, "cmd_snapshot", deadline, lambda: maintenance.refresh_snapshot(
                 DB, dirty=True, deadline=deadline, commands_retry=True,
@@ -253,6 +253,15 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         return 0 if result["ok"] else 1
     except run_snapshot_gate._SnapshotGateUnverified:
         run_snapshot_gate._record_gate_failure(result, gate_state)
+        if gate_state.get("reason") == "run_lock_timeout":
+            # A tick took the released lock and outlasted the bounded
+            # reacquire: lock contention, not a broken gate. Writes stay
+            # forbidden, the dirty mark stays, and that tick's own
+            # finish_snapshot publishes the change.
+            result["snapshot_state"] = "deferred"
+            result["snapshot_deferred"] = "run_lock_contention"
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result["ok"] else 1
         result["ok"] = False
         result["errors"].append("snapshot_gate_unverified")
         print(json.dumps(result, ensure_ascii=False))
