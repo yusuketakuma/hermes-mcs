@@ -5,9 +5,10 @@ import subprocess
 import owned_process
 import update_policy
 
+# Every inherited GIT_* variable is dropped: GIT_DIR, object paths and config
+# overrides would otherwise redirect or rewrite what the named checkout reads.
 _GIT_ENV_DENIED = {
-    "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS",
-    "GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER",
+    "SSH_ASKPASS", "PAGER",
     "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
 }
 
@@ -27,10 +28,16 @@ class DiscoveryError(Exception):
     """Git discovery failure with the existing sanitized diagnostic token."""
 
 
+def drop_git_variables(environment) -> None:
+    """Remove inherited GIT_* variables; scripts/mcs_upgrade.py keeps its own stdlib copy."""
+    for key in [key for key in environment if key.startswith("GIT_")]:
+        del environment[key]
+
+
 def git(args: list[str], timeout: int = LOCAL_TIMEOUT_S, *,
         checkout, environment) -> subprocess.CompletedProcess:
-    env = {key: value for key, value in environment.items()
-           if key not in _GIT_ENV_DENIED and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    env = {key: value for key, value in environment.items() if key not in _GIT_ENV_DENIED}
+    drop_git_variables(env)
     env.update(GIT_ENV)
     try:
         result = owned_process.run_owned(["/usr/bin/git", "-C", checkout, *args], timeout, env)

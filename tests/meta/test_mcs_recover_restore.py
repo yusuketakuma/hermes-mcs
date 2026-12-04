@@ -635,3 +635,33 @@ def test_existing_same_version_awaiting_consent_promotion_keeps_legacy_flow(rec,
     promoted = json.loads(marker.read_text())
     assert promoted["phase"] == "restored" and marker.read_bytes() != before
     assert rec.mcs_recovery_database._restored_writer_compatible() is True and rec.mcs_recovery_database._db_version(str(live)) == 7
+
+
+def test_rollback_resume_holds_when_notice_cancellation_is_unverifiable(rec, tmp_path, monkeypatch):
+    import sqlite3
+    live, back = tmp_path / "data" / "ledger.db", tmp_path / "data" / "backup.db"
+    _mk_db(live, 7)
+    _mk_db(back, 7)
+    connection = sqlite3.connect(str(live))
+    try:
+        connection.executescript(
+            "CREATE TABLE notification_renders(delivery_id TEXT, card_id TEXT, intent_event_id TEXT,"
+            " state TEXT, updated_at REAL);"
+            "CREATE TABLE notification_delivery_attempts(delivery_id TEXT, state TEXT);"
+            "INSERT INTO notification_renders VALUES('synthetic-delivery', NULL, NULL, 'queued', 0);")
+    finally:
+        connection.close()
+    _rollback_state(rec, tmp_path, str(back))
+    monkeypatch.setattr(rec.mcs_recovery_core, "LEDGER", str(live))
+    restarts = []
+    monkeypatch.setattr(rec.mcs_recovery_services, "_reconcile_membership",
+                        lambda _snapshot: restarts.append("membership") or [])
+    monkeypatch.setattr(rec.mcs_recovery_services, "_restart_drainers", lambda **kw: restarts.append("drainers") or [])
+    monkeypatch.setattr(rec.mcs_recovery_services, "_restart_services", lambda *args: restarts.append("services") or 0)
+    Path(rec.mcs_recovery_core.MARKER_PATH).write_text("synthetic update in progress")
+
+    assert rec.recover() == 1
+
+    assert json.loads(Path(rec.mcs_recovery_core.REPORT_PATH).read_text())["result"] == "notice_cancel_failed"
+    assert restarts == []
+    assert rec.mcs_recovery_core._load_state()["applying"]["rollback"] is True

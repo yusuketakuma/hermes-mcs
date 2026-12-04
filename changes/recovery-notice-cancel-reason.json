@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "復旧の見張りが通知取消の失敗を別の原因として表示する問題を修正",
+  "summary": "中断した更新を戻すときに未送信の通知を取り消せなかった場合、独立した復旧の見張りは「導入先フォルダーまたは復旧に使うファイルを確認できない」と表示し、復旧結果を記録していませんでした。更新プログラムと同じく notice_cancel_failed として data/recovery_report.json に記録し、再起動を保留します。",
+  "upgrade": "この修正は復旧の見張り（~/.mcs-recovery/mcs_recover.py）に入ります。install.sh を再実行する更新（reinstall 経路）では、--no-recovery を付けなければ自動で反映されます。通常の更新（apply 経路）では mcs update plan の recovery_tool_changed が真になるので、適用後に承認を得て ./install.sh を plan の install_args の省略指定と --no-services を付けて再実行してください。~/.mcs-recovery/ があるときは、install_args に --no-recovery があっても外します（docs/guides/UPGRADE_AGENT.md）。再起動を保留する動作は変わりません。",
+  "details": [
+    "巻戻しの再開と post_merge 後の旧版への戻しの両方で、通知取消の失敗を notice_cancel_failed として記録する。",
+    "記録後は終了コード1で止まり、常駐処理を再起動しない。"
+  ],
+  "refs": [
+    "deployment/recovery/mcs_recover.py"
+  ]
+}

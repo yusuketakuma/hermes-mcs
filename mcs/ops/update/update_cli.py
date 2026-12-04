@@ -663,6 +663,9 @@ def main(argv: list[str] | None = None) -> int:
     # services children reload the launchd job running this updater only
     # after THIS process ends (service_management.agent_reconcile waits on it)
     os.environ.setdefault("MCS_JOB_PID", str(os.getpid()))
+    # Every git child (preflight, repository, runtime migration) inherits
+    # os.environ; GIT_DIR and friends would point it at another repository.
+    update_discovery.drop_git_variables(os.environ)
     args = _build_parser().parse_args(argv)
     if args.post_merge:
         return cmd_post_merge()

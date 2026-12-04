@@ -897,6 +897,32 @@ def test_previous_head_after_post_merge_reconciles_old_services(rec, tmp_path, m
     assert calls == [state["applying"]["manifest_snapshot"]]
 
 
+def test_unverifiable_notice_cancellation_holds_with_its_own_reason(rec, tmp_path, monkeypatch):
+    import sqlite3
+    repo = _make_repo(tmp_path)
+    prev = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    state = _applying(prev, sha="f" * 40, stage="post_merge")
+    Path(rec.mcs_recovery_core.STATE_PATH).write_text(json.dumps(state))
+    os.makedirs(os.path.dirname(rec.mcs_recovery_core.LEDGER), exist_ok=True)
+    con = sqlite3.connect(rec.mcs_recovery_core.LEDGER)
+    con.executescript(
+        "CREATE TABLE notification_renders(delivery_id TEXT, card_id TEXT, intent_event_id TEXT,"
+        " state TEXT, updated_at REAL);"
+        "CREATE TABLE notification_delivery_attempts(delivery_id TEXT, state TEXT);"
+        "INSERT INTO notification_renders VALUES('synthetic-delivery', NULL, NULL, 'queued', 0);")
+    con.close()
+    restarts = []
+    monkeypatch.setattr(rec.mcs_recovery_services, "_reconcile_membership",
+                        lambda snapshot: restarts.append(snapshot) or [])
+
+    assert rec.recover() == 1
+
+    report = json.loads(Path(rec.mcs_recovery_core.REPORT_PATH).read_text())
+    assert report["result"] == "notice_cancel_failed"
+    assert restarts == []
+    assert json.loads(Path(rec.mcs_recovery_core.STATE_PATH).read_text())["applying"] == state["applying"]
+
+
 @pytest.mark.parametrize("failed_during_this_apply", [True, False])
 def test_failed_apply_at_target_is_not_promoted_without_postcheck(
         rec, tmp_path, monkeypatch, failed_during_this_apply):

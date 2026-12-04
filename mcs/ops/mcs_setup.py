@@ -727,10 +727,7 @@ class _SetupParser(JapaneseArgumentParser):
         self.exit(2, f"指定内容に誤りがあります。--helpでコマンドと入力形式を確認してください。詳細: {message}\n")
 
 
-def main(argv: list[str] | None = None) -> int:
-    if sys.version_info < (3, 14):
-        print("設定ツールにはPython 3.14以上が必要です。install.shで導入したPythonを使ってください", file=sys.stderr)
-        return 1
+def build_parser() -> argparse.ArgumentParser:
     ap = _SetupParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser(
@@ -870,7 +867,21 @@ def main(argv: list[str] | None = None) -> int:
     jev_model_setup.add_parser(sub)
     import remote_access_setup
     remote_access_setup.add_parser(sub, cmd_services)
-    args = ap.parse_args(argv)
+    return ap
+
+
+def subcommands() -> frozenset[str]:
+    """Return every subcommand name the setup parser registers."""
+    action = next(a for a in build_parser()._actions
+                  if isinstance(a, argparse._SubParsersAction))
+    return frozenset(action.choices)
+
+
+def main(argv: list[str] | None = None) -> int:
+    if sys.version_info < (3, 14):
+        print("設定ツールにはPython 3.14以上が必要です。install.shで導入したPythonを使ってください", file=sys.stderr)
+        return 1
+    args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
     except (KeyboardInterrupt, EOFError):
