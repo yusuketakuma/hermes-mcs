@@ -50,12 +50,22 @@ def _match_request_replies(db, project_id, req_thread, requests, messages, now, 
             continue
         key = (row["mid"], row["ctx"])
         matched = candidates.get(key, [])
+        # A post the request itself replies to is structurally prior: it cannot
+        # be an answer to the request even when the request's own date is unknown.
+        ancestors = set()
+        node = by_id.get(row["mid"])
+        steps = 0
+        while node is not None and node.get("parent_id") and steps < len(messages):
+            ancestors.add(node["parent_id"])
+            node = by_id.get(node["parent_id"])
+            steps += 1
         # Later posts by someone else in the thread: the replies a relation evaluation must cover.
         # An undated request cannot be ordered against thread replies: a dated
         # reply may answer it, so the reply evaluation is unknown rather than
         # a false "no reply recorded".
         later = {m["message_id"] for m in threads.get(root, ())
-                 if m["message_id"] != row["mid"] and m["body_state"] != "deleted"
+                 if m["message_id"] != row["mid"] and m["message_id"] not in ancestors
+                 and m["body_state"] != "deleted"
                  and m["posted_at_ts"] is not None
                  and (0 < ts < m["posted_at_ts"] <= now or (not ts and m["posted_at_ts"] <= now))
                  and (sender is None or normalize_sender_id(m["sender_id"]) != sender)}

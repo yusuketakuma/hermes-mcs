@@ -53,3 +53,24 @@ def test_undated_request_with_dated_thread_reply_reads_unknown_not_unanswered(tm
         assert "返信の記録を確認できない" in item["reply"]
     finally:
         db.close()
+
+
+def test_undated_request_reply_does_not_mistake_the_thread_root_for_an_answer(tmp_path):
+    # A request posted as a thread reply without posted_at_ts: the root it replies to
+    # is structurally prior and can never be its answer — a thread of only root +
+    # request must not read 評価未取得 because of the root alone.
+    db = _db(tmp_path, ())
+    try:
+        db.save_messages([_message(1, body="今週の記録を共有します。")], project_id=1)
+        db.save_messages([_message(2, parent=1, body="残数確認をお願いします。")], project_id=1)
+        db.db.execute("UPDATE messages SET sender_id=2 WHERE message_id=1")
+        db.db.execute("UPDATE messages SET posted_at_ts=NULL WHERE message_id=2")
+        db.db.commit()
+        _artifact(db, "extract_llm", 2, {"requests": [{"to": "pharmacy", "action": "残数確認"}]},
+                  {"hash": _hash_of(db, 2)})
+        item = pcv.replies(db.db, 1)["items"][0]
+        assert item["reply_state"] is None
+        assert item["reply_evaluation"] != "unavailable"
+        assert "返信の記録なし" in item["reply"]
+    finally:
+        db.close()
