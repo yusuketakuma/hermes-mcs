@@ -142,33 +142,46 @@ CLOUD_USAGE_ORDER_DDL = (f"CREATE INDEX {CLOUD_USAGE_ORDER_INDEX} ON artifacts(a
                          f"WHERE {CLOUD_USAGE_ORDER_KINDS_SQL}")
 
 
-def cloud_usage_order_index_state(db) -> str:
-    """'present' only for the exact index on artifacts; 'absent' or 'schema_mismatch' otherwise."""
-    row = db.execute("SELECT type,tbl_name,sql FROM sqlite_master WHERE name=?",
-                     (CLOUD_USAGE_ORDER_INDEX,)).fetchone()
+# A second performance-only index (same lifecycle as the order index): the
+# attachment send guard asks whether one project already reserved a unit_key,
+# and without it every reservation of that project is read and parsed.
+CLOUD_USAGE_UNIT_INDEX = "idx_cloud_usage_unit"
+CLOUD_USAGE_UNIT_KEY_SQL = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END"
+CLOUD_USAGE_UNIT_DDL = (f"CREATE INDEX {CLOUD_USAGE_UNIT_INDEX} ON artifacts(project_id, {CLOUD_USAGE_UNIT_KEY_SQL}) "
+                        "WHERE kind='cloud_usage_reserve'")
+
+
+def _index_state(db, name: str, ddl: str) -> str:
+    row = db.execute("SELECT type,tbl_name,sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
     if row is None:
         return "absent"
-    return "present" if tuple(row) == ("index", "artifacts", CLOUD_USAGE_ORDER_DDL) else "schema_mismatch"
+    return "present" if tuple(row) == ("index", "artifacts", ddl) else "schema_mismatch"
 
 
-def install_cloud_usage_order_index(db, *, deadline: float) -> str:
-    """Create the order index on this connection unless it exists or the deadline passes.
+def cloud_usage_order_index_state(db) -> str:
+    """'present' only for the exact index on artifacts; 'absent' or 'schema_mismatch' otherwise."""
+    return _index_state(db, CLOUD_USAGE_ORDER_INDEX, CLOUD_USAGE_ORDER_DDL)
 
-    Returns 'created', 'present', 'schema_mismatch' or 'deadline'. A same-named object of
-    another shape is kept as it is. BUSY and other database errors propagate to the
-    caller, which owns the connection, its busy wait and its progress handler."""
-    state = cloud_usage_order_index_state(db)
-    if state != "absent":
-        return state
+
+def cloud_usage_unit_index_state(db) -> str:
+    """'present' only for the exact unit index on artifacts; 'absent' or 'schema_mismatch' otherwise."""
+    return _index_state(db, CLOUD_USAGE_UNIT_INDEX, CLOUD_USAGE_UNIT_DDL)
+
+
+def _install_index(db, ddl: str, state, *, deadline: float) -> str:
+    """Create one optional index unless it exists or the deadline passes (see install_cloud_usage_order_index)."""
+    current = state(db)
+    if current != "absent":
+        return current
     if time.monotonic() >= deadline:
         return "deadline"
     db.execute("BEGIN IMMEDIATE")
     try:
-        state = cloud_usage_order_index_state(db)
-        if state != "absent":
+        current = state(db)
+        if current != "absent":
             db.rollback()
-            return state
-        db.execute(CLOUD_USAGE_ORDER_DDL)
+            return current
+        db.execute(ddl)
         if time.monotonic() >= deadline:
             db.rollback()
             return "deadline"
@@ -177,3 +190,19 @@ def install_cloud_usage_order_index(db, *, deadline: float) -> str:
         db.rollback()
         raise
     return "created"
+
+
+def install_cloud_usage_order_index(db, *, deadline: float) -> str:
+    """Create the order index on this connection unless it exists or the deadline passes.
+
+    Returns 'created', 'present', 'schema_mismatch' or 'deadline'. A same-named object of
+    another shape is kept as it is. BUSY and other database errors propagate to the
+    caller, which owns the connection, its busy wait and its progress handler."""
+    return _install_index(db, CLOUD_USAGE_ORDER_DDL, lambda con: cloud_usage_order_index_state(con),
+                          deadline=deadline)
+
+
+def install_cloud_usage_unit_index(db, *, deadline: float) -> str:
+    """Create the unit index with the same contract as install_cloud_usage_order_index."""
+    return _install_index(db, CLOUD_USAGE_UNIT_DDL, lambda con: cloud_usage_unit_index_state(con),
+                          deadline=deadline)

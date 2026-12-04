@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "収集の tick で添付のクラウド予約確認を速くする",
+  "summary": "添付の読み取りをクラウドへ送る前の確認で、その患者のクラウド予約記録をすべて読むことをやめ、新しい索引で該当する記録だけを探します。収集の tick で添付を確かめる処理が速くなります。判定の結果は変わりません。",
+  "upgrade": "追加操作は不要です。索引は更新後の次の日次 maintenance で作られます。作られるまでは従来と同じ方法で同じ結果を返します。",
+  "details": [
+    "クラウド予約記録の患者と unit_key に部分式索引 idx_cloud_usage_unit を追加し、既存の順序索引と同じ日次 maintenance の経路で期限つきで作ります。",
+    "日次の最適化の結果に cloud_usage_unit_index として、created・present・schema_mismatch・busy・deadline・state_unpersisted のどれかが残ります。同じ名前で形の違うものは作り直さず、そのまま残します。",
+    "meta が不正な予約記録はこれまでどおりどの unit_key とも一致しません。"
+  ],
+  "refs": [
+    "mcs/core/ledger_cloud_usage_guard.py",
+    "mcs/core/maintenance.py",
+    "mcs/llm/cloud_request_guard.py",
+    "tests/llm/test_cloud_usage_unit_index.py"
+  ]
+}

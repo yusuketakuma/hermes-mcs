@@ -20,6 +20,7 @@ import cloud_usage_record
 from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS,
                                _never_sent, _resendable_failure, _superseded_local_ended)
 import cloud_usage_tally
+from ledger_schema import CLOUD_USAGE_UNIT_KEY_SQL
 from llm_retry import CLOUD_MAX_ATTEMPTS, http_error
 from mcs_util import payload_hash, strict_json, valid_hash
 
@@ -36,11 +37,14 @@ def owns_unit_request(db, *, route, project_id, unit_key):
     """owns_request keyed on a durable unit_key for targets without a message id —
     attachment pages reserve `attachment_ocr:<id>:<page>:cloud`. A reservation
     whose meta binds the key but cannot prove a different route stays a
-    conservative hold."""
-    return db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? "
-        "AND json_valid(meta) AND json_extract(meta,'$.unit_key')=? "
+    conservative hold.
+
+    The literal kind and the shared unit-key expression let the optional
+    CLOUD_USAGE_UNIT_INDEX answer this; without it the plan is unchanged."""
+    return db.execute(f"SELECT 1 FROM artifacts WHERE kind='{KINDS[0]}' AND project_id=? "
+        f"AND {CLOUD_USAGE_UNIT_KEY_SQL}=? AND json_valid(meta) "
         "AND (json_extract(meta,'$.route')=? OR json_extract(meta,'$.route') IS NULL) "
-        "LIMIT 1", (KINDS[0], project_id, unit_key, route)).fetchone() is not None
+        "LIMIT 1", (project_id, unit_key, route)).fetchone() is not None
 
 
 def owns_member_request(db, *, route, project_id, target_id, identity=None):

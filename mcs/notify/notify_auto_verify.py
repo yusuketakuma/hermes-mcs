@@ -24,6 +24,7 @@ import time
 import uuid
 
 from mcs_util import canonical, payload_hash, strict_json
+import notify_attachment_confirm
 import notify_cards as cards
 import notify_journal
 import notify_recovery as recovery
@@ -132,20 +133,24 @@ def _digest(receipt) -> str:
     return payload_hash({key: receipt.get(key) for key in ("kind", "card_id", "targets", "plans", "scope")})
 
 
-def _tried(db, kind, card_id, targets) -> bool:
-    """True when an earlier automatic receipt of ``kind`` covered any target."""
-    wanted = {tuple(target) for target in targets}
+def _tried_targets(db, kind, card_id):
+    """Targets earlier automatic receipts of ``kind`` covered for the card, or
+    None when one is unreadable (which never licenses a retry)."""
+    seen = set()
     for (raw,) in db.execute(
             "SELECT json_extract(receipt_json,'$.targets') FROM command_receipts "
             "WHERE CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json,'$.kind')=? "
             "AND json_extract(receipt_json,'$.card_id')=? ELSE 0 END", (kind, card_id)):
         try:
-            seen = {tuple(target) for target in json.loads(raw)}
+            seen.update(tuple(target) for target in json.loads(raw))
         except (TypeError, ValueError):
-            return True  # an unreadable earlier receipt never licenses a retry
-        if seen & wanted:
-            return True
-    return False
+            return None
+    return seen
+
+
+def _covers(seen, targets) -> bool:
+    """True when ``seen`` (from _tried_targets) covers any target."""
+    return seen is None or bool(seen & {tuple(target) for target in targets})
 
 
 def _record(db, kind, card_id, targets, now, receipt) -> None:
@@ -189,7 +194,7 @@ def _preflight_candidates(db, limit, scope) -> list:
             continue
         targets = sorted([item["part_id"], item["prior_remote_id"]]
                          for item in [plan, *plan.get("related_plans", ())])
-        if not _tried(db, PART_KIND, row["card_id"], targets):
+        if not _covers(_tried_targets(db, PART_KIND, row["card_id"]), targets):
             plans.append({**plan, "_card_id": row["card_id"], "_targets": targets})
     return plans
 
@@ -266,8 +271,12 @@ def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: Fals
         if (latest is None or latest["delivery_id"] != row["delivery_id"]
                 or not _card_open(db, row["card_id"], scope) or recovery.identity_confirm_blocked(db, card)):
             continue
+        # an unreadable earlier receipt settles the card before any planning
+        seen = _tried_targets(db, PROBE_KIND, row["card_id"])
+        if seen is None:
+            continue
         plans = _probe_plans(db, row["delivery_id"])
-        if plans and not journal_blocked(row["delivery_id"]) and not _tried(db, PROBE_KIND, row["card_id"], _probe_targets(plans)):
+        if plans and not journal_blocked(row["delivery_id"]) and not _covers(seen, _probe_targets(plans)):
             found.append((row["delivery_id"], plans))
     return found
 
@@ -278,7 +287,8 @@ def _probe_plans(db, delivery_id):
     Every part must be held for this reason alone. A grouped render verifies
     each reused file by files.info (owner, name, size, Slack's hash when it has
     one) before attaching it; an ungrouped one by the thread's own post before
-    editing its caption, so it needs one."""
+    editing its caption, so it needs one. Only the collected identity is read:
+    no approval request is built, so the card's source fingerprint is not."""
     from mcs_util import loads_dict
     render = render_row(db, delivery_id)
     spec = loads_dict(render["spec_json"])
@@ -297,7 +307,7 @@ def _probe_plans(db, delivery_id):
         if (part.get("unavailable") is True or part.get("broadcast") is True
                 or not grouped and not part.get("caption")):
             return None
-        plan = recovery.attachment_identity_confirm_plan(db, delivery_id, part.get("part_id"))
+        plan = notify_attachment_confirm.held_attachment_identity(db, delivery_id, part.get("part_id"))
         if "error" in plan:
             return None
         plans.append(plan)

@@ -895,3 +895,234 @@ def test_commands_copy_allows_writer_and_rechecks_before_publication(tmp_path, m
         assert notify_cards.snapshot_dirty(db) == 2
     finally:
         db.close()
+
+
+def _commands_env(tmp_path, monkeypatch):
+    """Commands worker past the publish interval: a published copy exists and
+    SNAPSHOT_MIN_INTERVAL_S no longer holds anything back."""
+    db, updater, fd, _ = _finish_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(run_command_modes, 'HOME', str(tmp_path))
+    monkeypatch.setattr(run_command_modes, 'load_config', lambda *a: {})
+    monkeypatch.setattr(command_drain, 'drain_commands', lambda *a, **kw: None)
+    monkeypatch.setattr(notify_spool, 'recover', lambda *a, **kw: None)
+    monkeypatch.setattr(notify_card_maintenance, 'gc', lambda *a, **kw: None)
+    monkeypatch.setattr(writer_lock, 'wait_run_lock', lambda path, **kw: writer_lock.acquire_run_lock(path))
+    assert maintenance.refresh_snapshot(run_check.DB) == 'published'
+    monkeypatch.setattr(maintenance, 'SNAPSHOT_MIN_INTERVAL_S', 0)
+    copies = []
+    prepare = snapshots._prepare_in_child
+
+    def counting(*args, **kwargs):
+        copies.append(True)
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(snapshots, '_prepare_in_child', counting)
+    return db, fd, copies
+
+
+def _commands_run(fd, capsys, window=None):
+    deadline = time.monotonic() + (run_stage_budget.RUN_DEADLINE_S - 60 if window is None else window)
+    code = run_command_modes._commands_only(fd, deadline, run_check._CODE_STAMP)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_commands_background_dirty_mark_starts_no_gated_copy(tmp_path, monkeypatch, capsys):
+    """A background dirty mark (appended rows, card redraw) is left to the
+    tick: the commands worker never releases the run lock for a full copy."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        db.save_messages([_message(2, body="合成の追記")])
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+        # enough window for the gate path: only the urgency decision holds the copy back
+        code, out = _commands_run(fd, capsys, window=snapshots.SNAPSHOT_MIN_WINDOW_GATE_S + 120)
+        assert code == 0 and out["ok"] is True
+        assert copies == []                                # no copy, no lock release
+        assert out["snapshot_state"] == "deferred"
+        assert snapshots.last_timing()["defer_reason"] == "commands_background"
+        assert notify_cards.snapshot_dirty(db) == 1        # kept for the tick
+    finally:
+        db.close()
+
+
+def test_commands_urgent_change_still_publishes_through_the_gate(tmp_path, monkeypatch, capsys):
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True]
+        with closing(sqlite3.connect(_dest())) as published:
+            assert published.execute(
+                "SELECT COUNT(*) FROM command_receipts WHERE command_id='urgent'").fetchone()[0] == 1
+        assert notify_cards.snapshot_dirty(db) == 0
+    finally:
+        db.close()
+
+
+def test_commands_urgent_publish_losing_the_lock_to_a_tick_is_a_deferral(
+        tmp_path, monkeypatch, capsys):
+    """A tick holding the released lock past the bounded reacquire: no write,
+    the dirty mark stays, the result is a deferral and not a failure."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    probe = _probe(tmp_path)
+    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+    original = snapshots._valid_snapshot_candidate
+
+    def validating(*args, **kwargs):
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the tick holds it
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", validating)
+    try:
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        before = os.stat(_dest()).st_ino
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and out["ok"] is True and out["errors"] == []
+        assert out["snapshot_gate"]["reason"] == "run_lock_timeout"
+        assert out["snapshot_deferred"] == "run_lock_contention"
+        assert copies == [True]
+        assert os.stat(_dest()).st_ino == before           # nothing published
+        assert notify_cards.snapshot_dirty(db) == 1
+    finally:
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        os.close(probe)
+        db.close()
+
+
+def _age_published_marker(seconds):
+    sig_path = maintenance._snapshot_sig_path()
+    with open(sig_path) as marker:
+        state = json.load(marker)
+    state["published_at"] = time.time() - seconds
+    with open(sig_path, "w") as marker:
+        json.dump(state, marker)
+
+
+@pytest.mark.parametrize("copy_state", ["missing", "stale"])
+def test_commands_publishes_a_background_mark_without_a_fresh_copy(
+        tmp_path, monkeypatch, capsys, copy_state):
+    """A tick that never reaches finish_snapshot must not leave readers on no
+    copy or an hour-old one: the commands worker then publishes even a
+    background mark through the gate."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        if copy_state == "missing":
+            os.unlink(_dest())
+        else:
+            _age_published_marker(maintenance.SNAPSHOT_MAX_AGE_S + 1)
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True]
+        assert os.path.isfile(_dest())
+        assert notify_cards.snapshot_dirty(db) == 0
+    finally:
+        db.close()
+
+
+def test_commands_copy_failure_that_also_loses_the_lock_stays_an_error(
+        tmp_path, monkeypatch, capsys):
+    """A failed copy followed by a reacquire timeout is not plain contention:
+    the run fails, reports the copy failure and writes nothing."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    probe = _probe(tmp_path)
+    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+
+    def failing_copy(*args, **kwargs):
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another run holds it
+        snapshots._fail("copy_timeout")
+        return False
+
+    monkeypatch.setattr(snapshots, "_prepare_in_child", failing_copy)
+    try:
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        before = os.stat(_dest()).st_ino
+        code, out = _commands_run(fd, capsys)
+        assert code == 1 and out["ok"] is False
+        assert "snapshot_gate_unverified" in out["errors"]
+        assert out["snapshot_gate"]["reason"] == "run_lock_timeout"
+        assert out["snapshot_failure"]["reason"] == "copy_timeout"
+        assert "snapshot_deferred" not in out
+        assert os.stat(_dest()).st_ino == before           # nothing published
+        assert notify_cards.snapshot_dirty(db) == 1
+    finally:
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        os.close(probe)
+        db.close()
+
+
+def _urgent_publish_losing_the_lock(tmp_path, monkeypatch, capsys, validating):
+    """Run an urgent commands publish whose validation step is ``validating``
+    while another run holds the released lock past the bounded reacquire."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    probe = _probe(tmp_path)
+    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+    original = snapshots._valid_snapshot_candidate
+
+    def holding(*args, **kwargs):
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another run holds it
+        return validating(original, *args, **kwargs)
+
+    monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", holding)
+    try:
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        before = os.stat(_dest()).st_ino
+        code, out = _commands_run(fd, capsys)
+        assert out["snapshot_gate"]["reason"] == "run_lock_timeout"
+        assert copies == [True]
+        assert os.stat(_dest()).st_ino == before           # nothing published
+        assert notify_cards.snapshot_dirty(db) == 1
+        return code, out
+    finally:
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        os.close(probe)
+        db.close()
+
+
+def test_commands_lock_contention_with_a_pending_cleanup_is_a_deferral(
+        tmp_path, monkeypatch, capsys):
+    """A clean copy whose temp-file cleanup outlives its 1 s wait leaves only
+    cleanup_pending: still lock contention, not a copy failure."""
+    cleanup = snapshots._cleanup_candidate
+
+    def slow_cleanup(*args, **kwargs):
+        cleanup(*args, **kwargs)
+        snapshots._status.failure["cleanup_pending"] = True
+
+    monkeypatch.setattr(snapshots, "_cleanup_candidate", slow_cleanup)
+    code, out = _urgent_publish_losing_the_lock(
+        tmp_path, monkeypatch, capsys,
+        lambda original, *args, **kwargs: original(*args, **kwargs))
+    assert code == 0 and out["ok"] is True and out["errors"] == []
+    assert out["snapshot_deferred"] == "run_lock_contention"
+    assert snapshots.last_failure() == {"cleanup_pending": True}
+
+
+def test_commands_validation_error_that_also_loses_the_lock_stays_an_error(
+        tmp_path, monkeypatch, capsys):
+    """A validator that raises (re-raised with child_unreaped and no reason)
+    and then loses the lock is not plain contention: the error is the cause."""
+    def raising(original, *args, **kwargs):
+        snapshots._status.failure["child_unreaped"] = True
+        raise RuntimeError("synthetic validator error")
+
+    code, out = _urgent_publish_losing_the_lock(tmp_path, monkeypatch, capsys, raising)
+    assert code == 1 and out["ok"] is False
+    assert "snapshot_gate_unverified" in out["errors"]
+    assert out["snapshot_failure"]["child_unreaped"] is True
+    assert "reason" not in out["snapshot_failure"]
+    assert "snapshot_deferred" not in out
