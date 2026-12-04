@@ -589,6 +589,18 @@ def test_list_shows_every_cloud_setting_without_patient_ids(conf, capsys):
         assert cloud[key] == {"value": counted.get(key, value),
                               "source": "config" if key in cfg["cloud_llm"] else "default"}
     assert "903" not in json.dumps(cloud) and "903" not in out
+    assert all(f"  {settings_cli._CLOUD_LABELS.get(key, key)}: " in out for key in settings)
+
+
+def test_a_config_error_that_leaves_the_resolved_mode_on_is_shown_off(conf, capsys, decide):
+    import openai_client
+    # an OpenAI model while only the Anthropic key exists: the selection keeps "on", the scope check closes it
+    cfg = _with_cloud(conf, {"model": sorted(openai_client.CONFIG_MODELS)[0]})
+    _key(conf.parent)
+    assert decide(cfg) == ("off", "scope")
+    cloud, out = _listed(capsys)
+    assert cloud["decision"] == {"mode": "off", "stops": ["config_invalid"]}
+    assert "実際の動作: off" in out and "cloud_llm_model_invalid" in out
 
 
 def test_list_prints_the_jev_config_errors(conf, capsys):

@@ -188,9 +188,9 @@ def _print_cloud(cloud, runtime, root):
     import environment_diagnostics
     import provider_registry
     print("外部AI（Anthropic・OpenAI）:")
-    for key, label in _CLOUD_LABELS.items():
-        if key in cloud:
-            print(f"  {label}: {_shown(cloud[key], key)}")
+    for key, item in cloud.items():
+        if key not in ("decision", "config_errors"):
+            print(f"  {_CLOUD_LABELS.get(key, key)}: {_shown(item, key)}")
     provider = provider_registry.display_name(cloud["provider"]["value"], "外部AI")
     stops = cloud["decision"]["stops"]
     print(f"  実際の動作: {cloud['decision']['mode']}")

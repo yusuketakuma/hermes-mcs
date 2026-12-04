@@ -483,7 +483,9 @@ def send_stops(cfg, root=None, *, now=None):
         stops.append("cost_limit_required")
     window = setting_block_reason(settings, now=now) if sends else None
     stops += [window] if window else []
-    return settings, errors, "off" if key else settings["mode"], stops
+    # in_scope reads the resolved settings again, and the key follows it, as _cloud_route_state orders them
+    mode = _cfg(settings)["mode"]
+    return settings, errors, "off" if key and mode in ("on", "shadow") else mode, stops
 
 
 # The send-block codes refusal_code names more precisely; every other code is already final.
