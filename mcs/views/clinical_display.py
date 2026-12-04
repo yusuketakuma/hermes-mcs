@@ -31,6 +31,14 @@ def item_scope(item, context, surface=None):
     return clinical_values.patient_item_scope(item, body, patient_name=name, surface=surface, default=default)
 
 
+def room_subject(item, context, surface=None, subject="patient"):
+    """A group room never proves the patient by default: an unattributed record reads as its source scope."""
+    if subject == "patient" and context[2] != "patient" \
+            and (scope := item_scope(item, context, surface)) in ("family", "other", "unknown"):
+        return scope
+    return subject
+
+
 def scoped_vitals(values, context):
     """The rollup's current-reading filter, so a changed value (98%から88%) shows its current side."""
     body, name, default = context

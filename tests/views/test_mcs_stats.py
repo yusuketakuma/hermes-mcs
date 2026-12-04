@@ -3,6 +3,7 @@ subset): period semantics, denominator honesty, read-only boundary,
 capability-gated statuses. No live DB, network, or real patient data."""
 import json
 import sqlite3
+from datetime import datetime, timezone
 
 import pytest
 
@@ -587,7 +588,9 @@ def test_inflow_stat_counts_volume_confirmation_and_delivery_without_names(db):
     assert st["posts"]["uncountable_posts"] == 1
     assert st["posts"]["per_day"]["max"] == 2
     assert st["patients"]["rooms_with_posts"] == 3
-    assert st["patients"]["zero_post_rooms"] == 7
+    # room 3 has only a partial post: unavailable, not a room with zero posts
+    assert st["patients"]["zero_post_rooms"] == 6
+    assert st["patients"]["uncountable_only_rooms"] == 1
     assert st["senders"]["by_profession"] == {"看護師": 3, "医師": 1}
     assert st["senders"]["own_station_posts"]["numerator"] == 3
     assert st["urgency"]["normal"] == 1 and st["urgency"]["unextracted"] == 3, st["urgency"]
@@ -653,6 +656,74 @@ def test_inflow_empty_denominators_are_null_and_unknown_is_not_zero(db):
     assert st["requests"]["assignee_recorded"]["value"] is None
     assert st["confirmation"]["card_confirmed"]["value"] is None
     assert st["confirmation"]["posts_without_confirmation"] == 0
+
+
+def test_inflow_zero_post_rooms_exclude_unavailable_and_incompletely_fetched_rooms(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, ts=base)
+    _msg(db, 2, pid=2, ts=base, state="partial")
+    patients = run(db, stat="inflow")["inflow"]["patients"]
+    # rooms 1 (posts), 2 (partial only) and 4 (fetch pending) are not verified zero
+    assert patients["zero_post_rooms"] == 7
+    assert patients["uncountable_only_rooms"] == 1
+    assert patients["incomplete_fetch_rooms_excluded_from_confirmation"] == 1
+
+
+def test_inflow_unknown_own_station_leaves_unanswered_posts_uncounted(db):
+    _inflow_schema(db)
+    db.execute("DELETE FROM artifacts WHERE kind='station_staff_v1'")
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, sender=9, ts=base)
+    _msg(db, 2, pid=1, sender=7, ts=base + 600)
+    db.execute("UPDATE messages SET parent_id=1 WHERE message_id=2")
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (1,'capture',?,?)",
+               (json.dumps({"reactions": {"value": [], "observed_at": base + 100}}), base + 100))
+    confirmation = run(db, stat="inflow")["inflow"]["confirmation"]
+    assert confirmation["own_response_observation"]["state"] == "unknown"
+    assert confirmation["posts_without_confirmation"] == 0
+    assert confirmation["unconfirmed_over_24h"] == 0
+    assert confirmation["uncountable_confirmation_posts"] == 2
+
+
+def test_inflow_extracted_request_posts_count_each_post_once_from_current_extracts(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 2 * 86400
+    _msg(db, 1, pid=1, ts=base)
+    doc = json.dumps({"requests": [{"action": "合成確認"}]})
+    for kind, chash in (("extract_v1", "h1"), ("extract_llm", "h1"), ("extract_llm", "old-hash")):
+        db.execute("INSERT INTO artifacts(kind,message_id,content,meta) VALUES (?,1,?,?)",
+                   (kind, doc, json.dumps({"hash": chash, VERSION_KEY: CURRENT_VERSION})))
+    requests = run(db, stat="inflow")["inflow"]["requests"]
+    assert requests["extracted_posts"] == 1
+
+
+def test_inflow_card_confirmation_is_bounded_at_the_period_end(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 3 * 86400
+    until = base + 86400
+    _msg(db, 1, pid=1, sender=9, ts=base)
+    _msg(db, 2, pid=1, sender=9, ts=base + 60)
+    for mid in (1, 2):
+        db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES (?,'capture',?,?)",
+                   (mid, json.dumps({"reactions": {"value": [], "observed_at": base + 100}}), base + 100))
+    for card_id, root in ((1, 1), (2, 2)):
+        db.execute("INSERT INTO notification_cards(card_id,card_key,kind,project_id,root_message_id,created_at,updated_at) "
+                   "VALUES (?,?,'thread',1,?,?,?)", (card_id, f"card-{card_id}", root, base + 10, base + 10))
+    # card 1: acknowledged and assigned only after the period end
+    db.execute("INSERT INTO notification_acknowledgements(card_id,manifest_id,actor,command_id,created_at) "
+               "VALUES (1,1,'actor','cmd-late',?)", (until + 100,))
+    db.execute("INSERT INTO notification_triage(card_id,state,revision,updated_at) VALUES (1,'assigned',1,?)",
+               (until + 200,))
+    # card 2: assigned inside the period; the stored time is the last update, not the first
+    db.execute("INSERT INTO notification_triage(card_id,state,revision,updated_at) VALUES (2,'assigned',1,?)",
+               (base + 7200,))
+    until_text = datetime.fromtimestamp(until, timezone.utc).isoformat()
+    confirmation = run(db, stat="inflow", until=until_text)["inflow"]["confirmation"]
+    assert confirmation["card_confirmed"]["numerator"] == 1
+    assert confirmation["posts_with_any_confirmation"] == 1
+    assert confirmation["posts_without_confirmation"] == 1
+    assert confirmation["first_confirmation_seconds"]["observed"] == 0
 
 
 def test_inflow_stamp_metadata_observed_after_period_end_is_uncounted(db):

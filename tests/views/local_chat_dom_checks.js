@@ -22,6 +22,8 @@ class Element {
   querySelector(selector) {return this.querySelectorAll(selector)[0] || null;}
   querySelectorAll(selector) {const out = []; const walk = node => {for (const child of node.children) {if (child.matches && child.matches(selector)) out.push(child); walk(child);}}; walk(this); return out;}
   addEventListener(type, handler) {(this.listeners ||= {})[type] = handler;}
+  // patient text reaches the page only as textContent, never parsed as HTML
+  set innerHTML(value) {throw new Error("innerHTML is not allowed in the local chat UI");}
 }
 const nodes = new Map();
 const listeners = {};
@@ -31,6 +33,12 @@ const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
 const sandbox = {document, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step),
   prompt: () => null, confirm: () => false, alert: () => {}};
+// the page keeps no patient data in browser storage; a swallowed throw is still recorded
+const storageUses = [];
+for (const name of ["localStorage", "sessionStorage"]) {
+  const deny = (use, key) => {storageUses.push(`${name} ${use} ${String(key)}`); throw new Error(`${name} is not allowed in the local chat UI`);};
+  sandbox[name] = new Proxy({}, {get: (_, key) => deny("get", key), set: (_, key) => deny("set", key), has: (_, key) => deny("has", key)});
+}
 vm.createContext(sandbox);
 const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")
   .replace(/loadPatients\(\);\s*$/, "").replace(/initHomecare\(\);\s*$/, "")).join("\n");
@@ -1246,8 +1254,24 @@ async function checkOpenMcsMissingKeepsTarget() {
   assert.equal(new URLSearchParams(sandbox.location.hash.slice(1)).get("project"), "22");
 }
 
-async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
+function checkVocabularyFallbacks() {
+  // A pre-restart server sends no vocabulary; the fallback labels must be the Python table.
+  const vocabulary = JSON.parse(process.env.MCS_LOCAL_CHAT_VOCABULARY || "null");
+  if (vocabulary === null) return;
+  vm.runInContext("hc.vocabulary = {}", sandbox);
+  for (const [fn, fallback, table] of [["followupKindLabel", "followupKindFallback", vocabulary.followup_kinds], ["acquisitionLabel", "acquisitionFallback", vocabulary.acquisition_states], ["requestStatusLabel", "requestStatusFallback", vocabulary.request_statuses]]) {
+    const label = vm.runInContext(fn, sandbox);
+    for (const [key, expected] of Object.entries(table)) assert.equal(label(key), expected, `${fn}(${key})`);
+    // no fallback label the Python table lacks (objects from the vm realm compare as JSON)
+    assert.deepEqual(JSON.parse(vm.runInContext(`JSON.stringify(${fallback})`, sandbox)), table, fallback);
+  }
+  vm.runInContext("hc.vocabulary = undefined", sandbox);
+}
+
+
+async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget();
+  assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

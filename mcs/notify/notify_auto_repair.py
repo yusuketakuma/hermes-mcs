@@ -132,10 +132,7 @@ def _drain(db, cfg, now, state, *, scan_limit=SCAN_LIMIT, close_limit=CLOSE_LIMI
     start = state["cursor"] % len(rows)
     ordered = list(rows[start:]) + list(rows[:start])
     deadline = time.monotonic() + budget_s
-    try:
-        receipts = notify_tracking_ack.receipt_targets(db)
-    except ValueError:
-        raise
+    receipts = notify_tracking_ack.receipt_targets(db)
     targets = []
     scanned = 0
     for row in ordered:

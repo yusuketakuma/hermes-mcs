@@ -23,7 +23,11 @@ from notify_scope import (card_projects, card_row, render_row, stored_scope,
                           scope_fields, scope_matches, retired_transports,
                           SUPPORTED_TRANSPORTS,
                           RESTORE_BEYOND_JOURNAL_HORIZON as BEYOND_HORIZON)
-from notify_recovery_guidance import PART_HOLD_REASONS as PART_HOLD_REASONS, RECOVERY_PART_KINDS as RECOVERY_PART_KINDS, UNKNOWN_ATTEMPT_BEYOND_HORIZON as UNKNOWN_ATTEMPT_BEYOND_HORIZON, _DEPENDENCY_ERROR, _DEPENDENCY_PROOF, PREFLIGHT_ERRORS, PREFLIGHT_PROOF, fixed_error_code as fixed_error_code, part_hold_report as part_hold_report, preflight_proof_applies as preflight_proof_applies, recovery_guidance as recovery_guidance
+# The ``name as name`` re-exports below keep a running gateway that still holds
+# v1.3.3 code working: its function-level ``import notify_recovery`` reads these
+# names from their old home. New code imports the owning module directly.
+# Remove them in v1.4.0, with notify_scope._MOVED.
+from notify_recovery_guidance import RECOVERY_PART_KINDS as RECOVERY_PART_KINDS, UNKNOWN_ATTEMPT_BEYOND_HORIZON as UNKNOWN_ATTEMPT_BEYOND_HORIZON, _DEPENDENCY_ERROR, _DEPENDENCY_PROOF, PREFLIGHT_ERRORS, PREFLIGHT_PROOF, fixed_error_code as fixed_error_code, part_hold_report as part_hold_report, preflight_proof_applies as preflight_proof_applies, recovery_guidance as recovery_guidance
 from notify_card_resolve import _LINEWORKS_ABSENT_LIMIT, _RESOLVE_RESULTS, apply_card_resolve as apply_card_resolve, hold_events as hold_events, validate_card_resolve as validate_card_resolve
 from notify_attachment_confirm import _confirmed_history_digest as _confirmed_history_digest, _confirmed_history_rows as _confirmed_history_rows, apply_attachment_identity_confirm as apply_attachment_identity_confirm, attachment_identity_confirm_plan as attachment_identity_confirm_plan, validate_attachment_identity_confirm as validate_attachment_identity_confirm, identity_confirm_blocked as identity_confirm_blocked, identity_journal_error as identity_journal_error, seal_identity_update as seal_identity_update
 

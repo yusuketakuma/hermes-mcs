@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime
 
 import clinical_urgency
+import mcs_queries
 import self_identity
 import stats_contract
 from mcs_queries import DAY_S, JST
@@ -80,15 +81,15 @@ def _request_rows(db, mids):
         return {"extracted_posts": 0, "loop_candidates": 0,
                 "assignee_recorded": stats_contract.ratio(0, 0, "loop_candidates")}
     marks = ",".join("?" for _ in mids)
+    # one per post, from the extracts the summary shows: the selected facts, and
+    # the rule extract only where the facts carry no request field
     extracted = 0
-    for (content,) in db.execute(
-            f"SELECT content FROM artifacts WHERE kind IN ('extract_llm','extract_v1')"
-            f" AND message_id IN ({marks})", mids):
-        try:
-            doc = json.loads(content or "{}")
-        except (TypeError, json.JSONDecodeError):
-            continue
-        if isinstance(doc.get("requests"), list) and doc["requests"]:
+    for mid in mids:
+        facts = mcs_queries.current_message_facts(db, mid) or {}
+        requests = facts.get("requests")
+        if requests in (None, []):
+            requests = (mcs_queries.current_message_extract(db, "extract_v1", mid) or {}).get("requests")
+        if isinstance(requests, list) and requests:
             extracted += 1
     loops = []
     try:
@@ -112,33 +113,37 @@ def _request_rows(db, mids):
 
 
 def _card_confirmation(db, scope, start, end):
+    # Both are bounded at the period end. notification_triage keeps one row per
+    # card, so its time is the last change: it proves confirmation, not its time.
     try:
         rows = db.execute(
             """SELECT c.card_id,c.kind,c.project_id,c.root_message_id,c.created_at,
                       (SELECT MIN(a.created_at) FROM notification_acknowledgements a
-                       WHERE a.card_id=c.card_id AND a.withdrawn_at IS NULL) ack_at,
-                      (SELECT MIN(t.updated_at) FROM notification_triage t
-                       WHERE t.card_id=c.card_id AND t.state IN ('assigned','deferred')) triage_at
+                       WHERE a.card_id=c.card_id AND a.withdrawn_at IS NULL AND a.created_at < ?) ack_at,
+                      EXISTS(SELECT 1 FROM notification_triage t
+                       WHERE t.card_id=c.card_id AND t.state IN ('assigned','deferred')
+                       AND t.updated_at < ?) triaged
                FROM notification_cards c WHERE c.created_at >= ? AND c.created_at < ?""",
-            (start, end)).fetchall()
+            (end, end, start, end)).fetchall()
     except sqlite3.Error:
         return {"cards": 0, "by_kind": {}, "confirmed": stats_contract.ratio(0, 0, "cards"), "events": {}}
     rows = [dict(zip(("card_id", "kind", "project_id", "root_message_id", "created_at",
-                      "ack_at", "triage_at"), r)) for r in rows]
+                      "ack_at", "triaged"), r)) for r in rows]
     if scope["project_id"] is not None:
         rows = [r for r in rows if r["project_id"] == scope["project_id"]]
     by_kind = Counter(r["kind"] or "unknown" for r in rows)
-    confirmed = [r for r in rows if r["ack_at"] is not None or r["triage_at"] is not None]
+    confirmed = [r for r in rows if r["ack_at"] is not None or r["triaged"]]
     return {"cards": len(rows), "by_kind": dict(by_kind),
             "confirmed": stats_contract.ratio(len(confirmed), len(rows), "cards"),
             "rows": rows}
 
 
 def _own_response_times(db, rows, own_ids, end):
+    """(response lag by post, observation state, posts whose own response could not be read)."""
     if not own_ids:
-        return {}, {"state": "unknown", "reason": "self_identity_unknown"}
+        return {}, {"state": "unknown", "reason": "self_identity_unknown"}, {r["message_id"] for r in rows}
     response_at = {}
-    incomplete = 0
+    unreadable = set()
     for row in rows:
         mid, pid, root = row["message_id"], row["project_id"], row["parent_id"] or row["message_id"]
         posted = row["posted_at_ts"]
@@ -159,12 +164,12 @@ def _own_response_times(db, rows, own_ids, end):
                 if at is not None:
                     candidates.append(at)
         except sqlite3.Error:
-            incomplete += 1
+            unreadable.add(mid)
             continue
         if candidates:
             response_at[mid] = min(candidates) - posted
-    state = {"state": "ok"} if not incomplete else {"state": "partial", "unreadable_posts": incomplete}
-    return response_at, state
+    state = {"state": "ok"} if not unreadable else {"state": "partial", "unreadable_posts": len(unreadable)}
+    return response_at, state, unreadable
 
 
 def _delivery_destinations(db, scope, start, end):
@@ -224,15 +229,17 @@ def _st_inflow_impl(db, scope):
     total = len(countable)
     daily_values = list(days.values())
     by_patient = Counter(r["project_id"] for r in countable)
+    rooms_with_any_post = {r["project_id"] for r in rows}
     try:
         pw = " WHERE is_archived=0" + (" AND project_id=?" if scope["project_id"] is not None else "")
         pp = [scope["project_id"]] if scope["project_id"] is not None else []
-        rooms = db.execute(f"SELECT COUNT(*) FROM patients{pw}", pp).fetchone()[0]
-        incomplete_rooms = db.execute(
-            f"SELECT COUNT(*) FROM patients{pw} AND COALESCE(fetch_state,'')!='complete'", pp).fetchone()[0]
+        room_states = db.execute(f"SELECT project_id,COALESCE(fetch_state,'') FROM patients{pw}", pp).fetchall()
     except sqlite3.Error:
-        rooms = len(by_patient)
-        incomplete_rooms = 0
+        room_states = []
+    incomplete_rooms = sum(1 for _, state in room_states if state != "complete")
+    # zero only where the room is fully fetched and has no post at all in the window;
+    # a room with only unavailable posts or an incomplete fetch is not a verified zero
+    zero_rooms = sum(1 for pid, state in room_states if state == "complete" and pid not in rooms_with_any_post)
     active_rooms = len(by_patient)
     top_n = max(1, (active_rooms + 9) // 10) if active_rooms else 0
     top_posts = sum(n for _, n in by_patient.most_common(top_n))
@@ -251,14 +258,18 @@ def _st_inflow_impl(db, scope):
         else:
             urgency["unextracted"] += 1
     cards = _card_confirmation(db, scope, start, end)
-    response_times, response_state = _own_response_times(db, countable, own_ids, end)
+    response_times, response_state, response_unknown = _own_response_times(db, countable, own_ids, end)
     confirmation_times = dict(response_times)
     posted_by_id = {r["message_id"]: r["posted_at_ts"] for r in countable}
+    triage_confirmed = set()
     for card in cards.get("rows", []):
         root = card["root_message_id"]
-        confirmed_at = min(x for x in (card["ack_at"], card["triage_at"]) if x is not None)             if card["ack_at"] is not None or card["triage_at"] is not None else None
-        if root in posted_by_id and confirmed_at is not None and confirmed_at < end:
-            lag = confirmed_at - posted_by_id[root]
+        if root not in posted_by_id:
+            continue
+        if card["triaged"]:
+            triage_confirmed.add(root)
+        if card["ack_at"] is not None:
+            lag = card["ack_at"] - posted_by_id[root]
             if lag >= 0 and (root not in confirmation_times or lag < confirmation_times[root]):
                 confirmation_times[root] = lag
     try:
@@ -288,11 +299,13 @@ def _st_inflow_impl(db, scope):
                 metadata_unknown.add(row["message_id"])
     except sqlite3.Error:
         metadata_unknown = {r["message_id"] for r in countable if r["message_id"] not in confirmation_times}
-    confirmable = [r for r in countable if r["project_id"] in complete_rooms and r["message_id"] not in metadata_unknown]
+    proven = set(confirmation_times) | metadata_confirmed | triage_confirmed
+    # without a readable own-station response, only a post proven confirmed is counted
+    unknown = (metadata_unknown | response_unknown) - proven
+    confirmable = [r for r in countable if r["project_id"] in complete_rooms and r["message_id"] not in unknown]
     uncounted_confirmation = len(countable) - len(confirmable)
     confirmable_ids = {row["message_id"] for row in confirmable}
-    confirmed_ids = ({mid for mid in confirmable_ids if mid in confirmation_times}
-                     | (metadata_confirmed & confirmable_ids))
+    confirmed_ids = proven & confirmable_ids
     all_times = [confirmation_times[mid] for mid in confirmable_ids if mid in confirmation_times]
     confirmed_countable = len(confirmed_ids)
     none_count = len(confirmable) - confirmed_countable
@@ -312,7 +325,8 @@ def _st_inflow_impl(db, scope):
             "outside_weekday_8_20": stats_contract.ratio(outside, timed, "posts")},
         "patients": {
             "rooms_with_posts": active_rooms,
-            "zero_post_rooms": max(0, rooms - active_rooms),
+            "zero_post_rooms": zero_rooms,
+            "uncountable_only_rooms": len(rooms_with_any_post - set(by_patient)),
             "top10_share": stats_contract.ratio(top_posts, total, "posts"),
             "incomplete_fetch_rooms_excluded_from_confirmation": incomplete_rooms},
         "senders": {
@@ -338,7 +352,8 @@ def _st_inflow_impl(db, scope):
             "counts are volume/flow measurements, never proof of no care",
             "body-unavailable posts and incompletely fetched rooms are separate from zero",
             "confirmation is bounded at the period end; missing or failed reaction acquisition is uncounted, never unconfirmed",
-            "reaction aggregate self_reacted proves confirmation but not its first time; aggregate-only confirmations are excluded from timing percentiles"]}
+            "reaction aggregate self_reacted and card assignment prove confirmation but not its first time; they are excluded from timing percentiles",
+            "without a readable own-station roster, a post with no other confirmation evidence is uncounted, never unconfirmed"]}
     return stats_contract.stat_result("ok", scope, result)
 
 

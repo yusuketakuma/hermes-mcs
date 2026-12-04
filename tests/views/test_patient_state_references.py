@@ -51,7 +51,7 @@ def test_shared_and_private_lines_annotate_the_exact_frozen_reference(tmp_path):
         detail = items[0]["details"][-1]
         assert detail["value"] == "前と同じ場所" and detail["refers_to"]["state"] == "current"
         assert detail["refers_to"]["value"] == "冷蔵庫"
-        assert "（参照: 10-01「冷蔵庫」）" in structured_view._pharmacy_detail_lines(led.db, 2)[0]
+        assert "（参照: 10-01「冷蔵庫」）" in structured_view._pharmacy_detail_lines(led.db, 2, structured_view._source_context(led.db, 2))[0]
         assert any("（参照: 10-01「冷蔵庫」）" in line
                    for line in notify_patient_summary._pharmacy_state_lines(led.db, 1, cached))
         aggregate = read_model.message_patient_context(led.db, row, "aggregate")
@@ -81,7 +81,7 @@ def test_updated_references_do_not_show_the_frozen_value_or_substitute_a_new_one
         items = read_model.message_patient_context(led.db, row)
         ref = items[0]["details"][-1]["refers_to"]
         assert ref == {"state": "updated"}
-        line = structured_view._pharmacy_detail_lines(led.db, 2)[0]
+        line = structured_view._pharmacy_detail_lines(led.db, 2, structured_view._source_context(led.db, 2))[0]
         assert "前と同じ場所" in line and "参照先は更新済み" in line
         assert "冷蔵庫" not in line and "新しい薬品庫" not in line
         private = next(line for line in notify_patient_summary._pharmacy_state_lines(led.db, 1, cached)

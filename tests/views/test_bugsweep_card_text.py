@@ -44,7 +44,7 @@ def test_urgency_reason_is_not_cut_before_its_negating_tail(monkeypatch):
     monkeypatch.setattr(structured_view, "urgency_qc_suffix", lambda db, mid: "")
     monkeypatch.setattr(structured_view, "_source_row", lambda db, mid: ((reason, "full", None, None), True))
     monkeypatch.setattr(structured_view, "_drug_refs", lambda db, mid: [])
-    monkeypatch.setattr(structured_view, "_pharmacy_detail_lines", lambda db, mid: [])
+    monkeypatch.setattr(structured_view, "_pharmacy_detail_lines", lambda db, mid, context: [])
     lines = structured_view.structured_lines(object(), 1)
     assert f"🚨 緊急度高 — 根拠:「{reason}」" in lines
 
@@ -61,7 +61,7 @@ def test_negated_storage_keeps_its_whole_quote_in_private_detail(led, store):
     row = dict(led.db.execute("SELECT * FROM messages WHERE message_id=100").fetchone())
     assert read_model.message_patient_context(led.db, row)[0]["details"] == [
         {"key": "storage_place", "value": value, "evidence": value}]
-    assert structured_view._pharmacy_detail_lines(led.db, 100) == []
+    assert structured_view._pharmacy_detail_lines(led.db, 100, structured_view._source_context(led.db, 100)) == []
 
 
 def test_pharmacy_detail_without_source_quote_is_not_shown(led, monkeypatch):
@@ -71,10 +71,10 @@ def test_pharmacy_detail_without_source_quote_is_not_shown(led, monkeypatch):
     item = {"category": "medication_management", "text": body, "evidence": body, "subject": "patient",
             "details": [{"key": "storage_place", "value": "冷蔵庫"}]}
     _extract(led, 100, {"patient_context": [item]})
-    assert structured_view._pharmacy_detail_lines(led.db, 100) == []
+    assert structured_view._pharmacy_detail_lines(led.db, 100, structured_view._source_context(led.db, 100)) == []
     # A reader returning the old detail verbatim must still fail the same display check.
     monkeypatch.setattr(read_model, "message_patient_context", lambda db, row: [item])
-    assert structured_view._pharmacy_detail_lines(led.db, 100) == []
+    assert structured_view._pharmacy_detail_lines(led.db, 100, structured_view._source_context(led.db, 100)) == []
 
 
 def test_attachment_medication_matched_now_is_shown_as_current(led, tmp_path, monkeypatch):

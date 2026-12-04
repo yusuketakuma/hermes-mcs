@@ -4,6 +4,7 @@ from __future__ import annotations
 from notify_card_state import LIVE_RENDER as LIVE_RENDER, MAX_RESEND as MAX_RESEND, RESEAT_S as RESEAT_S, _REAL_FAILURE as _REAL_FAILURE, _cancel_render as _cancel_render, _reseat as _reseat, connection as connection, mark_snapshot_dirty as mark_snapshot_dirty
 from notify_card_threads import SIGNAL_SOURCE_HOLD_MAX_S as SIGNAL_SOURCE_HOLD_MAX_S, _clear_thread_hold as _clear_thread_hold, urgent_thread_target as urgent_thread_target
 import notify_scope
+import notify_sender
 import notify_spool
 import hashlib
 import json
@@ -197,8 +198,7 @@ def _dispatch_notice(ledger, ev, cfg, now) -> dict:
                 mark_snapshot_dirty(db)
                 return {"suppressed": True}
         elif not notify_scope.interactive_enabled(cfg) and _notice_unsent(db, renders):
-            target = cfg.get("notify_target")
-            if not (isinstance(target, str) and target.strip() and target.strip() != "off"):
+            if notify_sender.target(cfg, row["kind"]) is None:
                 # no text destination to fall back to — never send late
                 _close_notice(db, event_id, renders, now)
                 mark_snapshot_dirty(db)

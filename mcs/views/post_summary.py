@@ -7,15 +7,15 @@ import re
 
 import clinical_dates
 import clinical_labs
-from clinical_display import item_scope, medication_display_name, scoped_vitals
+from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals
 from clinical_scope import source_axes, source_polarity
-from patient_context import DETAIL_LABELS
-from mcs_queries import current_message_extract, current_message_facts
-from medication_queries import med_is_patient_current
+from patient_context import noncurrent_detail
+from medication_queries import item_unverified
 from mcs_util import locate_quote_span
 from structured_view import (
     RX_LABEL as _RX_LABEL, REQ_LABEL as _REQ_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL,
-    _ROUTE_JP as _ROUTE_LABEL, _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL)
+    _ROUTE_JP as _ROUTE_LABEL, _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL,
+    _CARD_DETAIL_LABEL, _empty_field, med_in_patient_scope, rx_action_shown)
 
 
 DISPLAY_GROUPS = (
@@ -71,14 +71,15 @@ _CARE_DETAIL_LABEL = {
     'facility_entry': '施設入所', 'facility_exit': '施設退所', 'death': '死亡',
     'acp_discussion': 'ACP・意向確認', 'care_policy_change': 'ケア方針変更',
 }
+# Categories shared cards may show. owner 2026-10-14: 基本情報 (demographics)
+# and 連絡先 (contacts) stay in the private summary and detail reads.
 _CONTEXT_DOMAIN = {
-    'demographics': 'life_family_intention_contact_document',
     'diagnoses': 'diagnosis_history_allergy', 'history': 'diagnosis_history_allergy',
     'course': 'symptom_condition_pain', 'services_provided': 'care_service_plan',
     'incidents': 'skin_wound_accident', 'adl': 'adl_iadl_rehabilitation',
     'living': 'life_family_intention_contact_document', 'care_level': 'care_service_plan',
     'care_services': 'care_service_plan', 'care_team': 'life_family_intention_contact_document',
-    'contacts': 'life_family_intention_contact_document', 'allergies': 'diagnosis_history_allergy',
+    'allergies': 'diagnosis_history_allergy',
     'devices': 'medical_device_procedure', 'preferences': 'life_family_intention_contact_document',
     'medication_management': 'medication_adherence_adverse_effect',
     'nutrition': 'nutrition_hydration_swallowing_oral', 'excretion': 'excretion',
@@ -168,7 +169,7 @@ def _request_rows(llm, v1, body):
     for index, item in enumerate(_items(llm, 'requests')):
         if not isinstance(item, dict) or not (item.get('to') or item.get('action')):
             continue
-        verification = 'candidate' if item.get('unverified') is not False and 'unverified' in item else 'confirmed'
+        verification = 'candidate' if item_unverified(item) else 'confirmed'
         fields = {key: item.get(key) for key in ('to', 'from', 'action', 'due', 'due_text', 'condition')
                   if item.get(key) not in (None, '')}
         rows.append(_row(index, 'request_instruction_progress', str(item.get('kind') or 'request'),
@@ -187,10 +188,11 @@ def _request_rows(llm, v1, body):
     return rows
 
 
-def _vital_rows(llm, v1, body, selected_facts=False):
+def _vital_rows(llm, v1, context, selected_facts=False):
+    body = context[0]
     source = llm if selected_facts or isinstance(llm.get('vitals'), dict) else v1
     vitals = source.get('vitals') if isinstance(source.get('vitals'), dict) else {}
-    vitals = scoped_vitals(vitals, (body, None, 'patient'))
+    vitals = scoped_vitals(vitals, context)
     rows = []
     for index, (key, value) in enumerate(vitals.items()):
         if key not in _VITAL_LABEL or type(value) not in (int, float):
@@ -201,29 +203,37 @@ def _vital_rows(llm, v1, body, selected_facts=False):
     return rows
 
 
-def _lab_rows(llm, body):
+def _lab_rows(llm, context):
+    body, patient_name, _ = context
     rows = []
     for index, item in enumerate(_items(llm, 'labs')):
         if not isinstance(item, dict) or not item.get('name') or type(item.get('value')) not in (int, float, str):
             continue
-        scope = item_scope(item, (body, None, 'patient'), item['name'])
-        subject = item.get('subject') or (scope if scope in ('family', 'other', 'unknown') else 'patient')
+        scope = item_scope(item, context, item['name'])
+        subject = room_subject(item, context, item['name'], item.get('subject')
+                               or (scope if scope in ('family', 'other', 'unknown') else 'patient'))
         status = item.get('status') or (scope if scope in _TIME_SCOPE_LABEL else None)
         contextual = (subject in ('family', 'other') or status in ('planned', 'conditional')
                       or scope not in ('patient', 'past') or bool(item.get('condition')))
-        verification = 'candidate' if item.get('unverified') or contextual else 'confirmed'
+        evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else None
+        located = evidence is not None and locate_quote_span(body, evidence) is not None
         fields = {'name': item['name'], 'value': item['value']}
         if isinstance(item.get('unit'), str) and item['unit']:
             fields['unit'] = item['unit']
         if item.get('flag') in _LAB_FLAG_LABEL:
             fields['flag'] = item['flag']
+        # the legacy card's judgment: a quote cut from a longer source value,
+        # a unit or flag mismatch, or a salt stem never reads as a confirmed result
         normalized = clinical_labs.lab_candidate(
             item['name'], item['value'], item.get('unit') if isinstance(item.get('unit'), str) else None,
-            item.get('evidence') if isinstance(item.get('evidence'), str) else None,
-            unverified=verification == 'candidate', flag=item.get('flag') if item.get('flag') in _LAB_FLAG_LABEL else None,
+            evidence if located else None,
+            unverified=item_unverified(item) or contextual,
+            flag=item.get('flag') if item.get('flag') in _LAB_FLAG_LABEL else None,
             subject=subject if subject in ('patient', 'family', 'other') else None,
             status=status if status in ('current', 'past', 'planned') else None,
-            measured_on=item.get('measured_on'), condition=item.get('condition'), source_body=body)
+            measured_on=item.get('measured_on'), condition=item.get('condition'),
+            patient_name=patient_name, source_body=body)
+        verification = 'candidate' if normalized['confirmation'] == 'unverified' else 'confirmed'
         measured_on = normalized.get('measured_on')
         raw_measured_on = item.get('measured_on')
         evidence_text = item.get('evidence') or ''
@@ -242,20 +252,21 @@ def _lab_rows(llm, body):
     return rows
 
 
-def _symptom_rows(llm, v1, body):
+def _symptom_rows(llm, v1, context):
+    body = context[0]
     rows = []
     if not _items(llm, 'symptoms'):
         for index, text in enumerate(_items(v1, 'symptoms')):
             if isinstance(text, str) and text \
-                    and item_scope({}, (body, None, 'patient'), text) == 'patient':
+                    and item_scope({}, context, text) == 'patient':
                 rows.append(_row(1000 + index, 'symptom_condition_pain', 'symptom', {'text': text},
                                  body, (text,), state=_state('mentioned'), priority=45))
     for index, item in enumerate(_items(llm, 'symptoms')):
         if not isinstance(item, dict) or not isinstance(item.get('text'), str) or not item['text']:
             continue
-        if item.get('subject') in ('family', 'other') or item_scope(item, (body, None, 'patient'), item['text']) != 'patient':
+        if item.get('subject') in ('family', 'other') or item_scope(item, context, item['text']) != 'patient':
             continue
-        verification = 'candidate' if item.get('unverified') else 'confirmed'
+        verification = 'candidate' if item_unverified(item) else 'confirmed'
         fields = {'text': item['text']}
         for key in ('severity', 'onset', 'duration'):
             if isinstance(item.get(key), str) and item[key]:
@@ -271,14 +282,12 @@ def _medication_display(item, body):
     return medication_display_name(item, body=body)
 
 
-def _med_rows(llm, v1, body):
+def _med_rows(llm, v1, context):
+    body = context[0]
     rows = []
     for index, item in enumerate(_items(llm, 'meds')):
-        if not isinstance(item, dict) or not item.get('name') or not med_is_patient_current(item):
+        if not isinstance(item, dict) or not item.get('name') or not med_in_patient_scope(item, context):
             continue
-        if item_scope(item, (body, None, 'patient'), str(item['name'])) not in ('patient', 'planned'):
-            continue
-        verification = 'candidate' if item.get('unverified') else 'confirmed'
         fields = {key: item[key] for key in ('name', 'dose', 'route', 'freq', 'form', 'timing', 'days', 'period')
                   if item.get(key) not in (None, '')}
         if item.get('prn') is True:
@@ -290,12 +299,12 @@ def _med_rows(llm, v1, body):
         rows.append(_row(index, 'medication_adherence_adverse_effect', 'medication', fields, body,
                          (item.get('evidence'), item.get('name')), subject=item.get('subject') or 'patient',
                          state=_state(item.get('status') or action, bool(item.get('negated')),
-                                      item.get('condition'), verification),
+                                      item.get('condition')),
                          priority=75))
-    if not _items(llm, 'meds'):
+    if _empty_field(llm, 'meds'):
         for offset, item in enumerate(_items(v1, 'medications')):
             if not isinstance(item, dict) or not item.get('name') \
-                    or item_scope(item, (body, None, 'patient'), str(item['name'])) != 'patient':
+                    or item_scope(item, context, str(item['name'])) != 'patient':
                 continue
             rows.append(_row(1000 + offset, 'medication_adherence_adverse_effect', 'medication',
                              {**{key: item[key] for key in ('name', 'dose') if item.get(key)},
@@ -303,7 +312,7 @@ def _med_rows(llm, v1, body):
                              body, (item.get('name'),), state=_state('candidate', verification='candidate'),
                              priority=40))
         for offset, item in enumerate(_items(v1, 'rx_actions')):
-            if not isinstance(item, dict) or not isinstance(item.get('ctx'), str) or not item['ctx']:
+            if not rx_action_shown(item, context):
                 continue
             rows.append(_row(1100 + offset, 'medication_adherence_adverse_effect', 'medication_action',
                              {'action': item.get('action'), 'text': item['ctx']}, body, (item['ctx'],),
@@ -311,7 +320,8 @@ def _med_rows(llm, v1, body):
     return rows
 
 
-def _event_rows(llm, v1, body, selected_facts=False):
+def _event_rows(llm, v1, context, selected_facts=False):
+    body = context[0]
     rows = []
     records = _items(llm, 'event_records')
     for index, item in enumerate(records):
@@ -328,9 +338,9 @@ def _event_rows(llm, v1, body, selected_facts=False):
         for key in ('workflow_status', 'date_text', 'service_actor'):
             if isinstance(detail.get(key), str) and detail[key] and key not in fields:
                 fields['date_text' if key == 'date_text' else key] = detail[key]
-        verification = 'candidate' if item.get('unverified') else 'confirmed'
+        verification = 'candidate' if item_unverified(item) else 'confirmed'
         row = _row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
-                   subject=item.get('subject') or 'patient',
+                   subject=room_subject(item, context, subject=item.get('subject') or 'patient'),
                    time=item.get('date_text') or detail.get('date_text'),
                    state=_state(item.get('status'), item.get('negated') is True, None, verification),
                    priority=60)
@@ -346,7 +356,8 @@ def _event_rows(llm, v1, body, selected_facts=False):
                 and not any(row.fields.get('event') == 'media_ref' for row in rows):
             rows.append(_row(999, 'life_family_intention_contact_document', 'event',
                              {'event': 'media_ref', 'label': _EVENT_LABEL['media_ref']}, body,
-                             (_EVENT_LABEL['media_ref'],), state=_state('mentioned'), priority=45))
+                             (_EVENT_LABEL['media_ref'],), subject=room_subject({}, context),
+                             state=_state('mentioned'), priority=45))
         return rows
     events = list(_items(llm, 'events'))
     if selected_facts:
@@ -358,11 +369,13 @@ def _event_rows(llm, v1, body, selected_facts=False):
             continue
         domain = _EVENT_DOMAIN.get(event, 'appointment_schedule_transition')
         rows.append(_row(index, domain, 'event', {'event': event, 'label': _EVENT_LABEL[event]}, body,
-                         (_EVENT_LABEL[event],), state=_state('mentioned'), priority=45))
+                         (_EVENT_LABEL[event],), subject=room_subject({}, context),
+                         state=_state('mentioned'), priority=45))
     return rows
 
 
-def _patient_context_rows(llm, body):
+def _patient_context_rows(llm, context):
+    body = context[0]
     rows = []
     for index, item in enumerate(_items(llm, 'patient_context')):
         if not isinstance(item, dict) or item.get('category') not in _CONTEXT_DOMAIN:
@@ -372,21 +385,21 @@ def _patient_context_rows(llm, body):
         text = evidence.strip() or (item.get('text') if isinstance(item.get('text'), str) else '')
         if not text:
             continue
-        details = []
-        detail_quotes = []
-        for detail in item.get('details') if isinstance(item.get('details'), list) else []:
-            if not isinstance(detail, dict) or detail.get('key') not in DETAIL_LABELS \
-                    or not isinstance(detail.get('value'), str) or not detail['value'].strip():
-                continue
-            labels = DETAIL_LABELS[detail['key']]
-            details.append(f"{labels[0]}:{detail['value'].strip()}")
-            detail_quotes.append(detail.get('evidence'))
-        subject = item.get('subject') if item.get('subject') in ('patient', 'family', 'other') else 'patient'
+        # A current approved detail puts the post on the legacy card, which shows it on its own line.
+        # A past or negated one withholds the whole statement, which quotes the same source.
+        if any(isinstance(detail, dict) and detail.get('key') in _CARD_DETAIL_LABEL
+               and isinstance(detail.get('value'), str) and detail['value'].strip()
+               and noncurrent_detail(body, detail.get('evidence'), detail['value'],
+                                     key=detail['key'], subject=item.get('subject'))
+               for detail in (item.get('details') if isinstance(item.get('details'), list) else [])):
+            continue
+        subject = room_subject(item, context, text, item.get('subject')
+                               if item.get('subject') in ('patient', 'family', 'other') else 'patient')
         status, negated = 'unknown', False
         if span is not None:
             source_subject, source_status = source_axes(body, span[0], span[1], default='unknown')
             if subject != source_subject and source_subject in ('patient', 'family', 'other') \
-                    and item.get('category') not in ('medication_management', 'care_team', 'contacts'):
+                    and item.get('category') not in ('medication_management', 'care_team'):
                 item = {**item, 'unverified': True}
             status = source_status
             surface = item.get('text') if isinstance(item.get('text'), str) else ''
@@ -395,20 +408,19 @@ def _patient_context_rows(llm, body):
                 polarity = source_polarity(body, span[0], span[1], target_end=span[0] + inner[1])
                 negated = polarity is True
         fields = {'statement': text, 'category': item['category']}
-        if details:
-            fields['details'] = details
-        verification = 'candidate' if item.get('unverified') or span is None else 'confirmed'
+        verification = 'candidate' if item_unverified(item) or span is None else 'confirmed'
         rows.append(_row(2000 + index, _CONTEXT_DOMAIN[item['category']], 'patient_context', fields, body,
-                         (evidence, *detail_quotes), subject=subject,
+                         (evidence,), subject=subject,
                          state=_state(status, negated, None, verification), priority=42))
     return rows
 
 
-def _plan_rows(v1, body):
+def _plan_rows(v1, context):
+    body = context[0]
     rows = []
     for index, item in enumerate(_items(v1, 'med_periods')):
         if not isinstance(item, dict) or not item.get('raw') \
-                or item_scope(item, (body, None, 'patient'), item['raw']) != 'patient':
+                or item_scope(item, context, item['raw']) != 'patient':
             continue
         rows.append(_row(index, 'medication_adherence_adverse_effect', 'medication_period',
                          {'start': item.get('start'), 'end': item.get('end'), 'text': item['raw']},
@@ -421,15 +433,19 @@ def _plan_rows(v1, body):
     return rows
 
 
-def _canonical_rows(llm, body):
+def _canonical_rows(llm, context):
+    body = context[0]
     rows = []
+    seen = set()
     for index, fact in enumerate(_items(llm, 'canonical_facts')):
         if not isinstance(fact, dict) or fact.get('kind') not in _CANONICAL_DOMAIN:
             continue
         statement, fid = fact.get('statement'), fact.get('fact_id')
-        if not isinstance(statement, str) or not statement.strip() or not isinstance(fid, str) or not fid:
+        if not isinstance(statement, str) or not statement.strip() or not isinstance(fid, str) \
+                or not fid.strip() or fid in seen:
             continue
-        scope = item_scope({'evidence': fact.get('evidence_quote')}, (body, None, 'patient'), statement)
+        seen.add(fid)
+        scope = item_scope({'evidence': fact.get('evidence_quote')}, context, statement)
         scoped_subject = scope if scope in ('family', 'other', 'unknown') else 'patient'
         fields = {'statement': statement.strip(), 'finding_label': _FINDING_LABEL[fact['kind']]}
         if isinstance(fact.get('subject'), str) and fact['subject'].strip():
@@ -451,14 +467,16 @@ def _canonical_rows(llm, body):
     return rows
 
 
-def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), selected_facts=None, sender=None):
+def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None, default_subject='patient',
+                                legacy_lines=(), selected_facts=None, sender=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
     if selected_facts is None:
         selected_facts = bool(llm)
-    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, body, selected_facts), *_lab_rows(llm, body),
-            *_symptom_rows(llm, v1, body), *_med_rows(llm, v1, body), *_event_rows(llm, v1, body, selected_facts),
-            *_plan_rows(v1, body), *_canonical_rows(llm, body), *_patient_context_rows(llm, body)]
+    context = (body or '', patient_name, default_subject)
+    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
+            *_symptom_rows(llm, v1, context), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts),
+            *_plan_rows(v1, context), *_canonical_rows(llm, context), *_patient_context_rows(llm, context)]
     if isinstance(sender, str) and sender.strip():
         sender = sender.strip()
         attributed = []
@@ -479,18 +497,6 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', legacy_lines=(), 
         if selected:
             groups.append(SummaryGroup(key, label, selected))
     return PostSummary(tuple(groups), tuple(legacy_lines), fits=bool(groups))
-
-
-def build_post_summary(db, mid, *, legacy_lines=()):
-    """Build the IR for one message from the same current artifacts as the legacy view."""
-    v1 = current_message_extract(db, 'extract_v1', mid) or {}
-    selected = current_message_facts(db, mid)
-    llm = selected or {}
-    row = db.execute('SELECT * FROM messages WHERE message_id=?', (mid,)).fetchone()
-    body = row['body_text'] if row and row['body_state'] in (None, 'full') else ''
-    sender = ((row['profession'] if 'profession' in row.keys() else None) or (row['sender_name'] if 'sender_name' in row.keys() else None)) if row else None
-    return post_summary_from_documents(v1, llm, body=body or '', legacy_lines=legacy_lines,
-                                         selected_facts=selected is not None, sender=sender)
 
 
 def _field_text(row):
@@ -583,8 +589,6 @@ def _field_text(row):
         return str(fields.get('label') or '')
     if row.kind == 'patient_context':
         value = str(fields.get('statement') or '')
-        if fields.get('details'):
-            value += '（' + '、'.join(fields['details']) + '）'
         if row.state.get('status') in _TIME_SCOPE_LABEL:
             value += f"({_TIME_SCOPE_LABEL[row.state['status']]})"
         return value

@@ -36,7 +36,7 @@ import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
 from mcs_util import loads_dict
-from clinical_display import item_scope, medication_display_name, scoped_vitals, vital_line
+from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals, vital_line
 from semantic_render import FACT_ATTRIBUTE_LABELS
 import clinical_urgency
 import mcs_queries
@@ -236,7 +236,7 @@ _VFLAG_LABEL = {"spo2": "SpO2", "sbp": "収縮期BP", "bs": "BS"}
 
 
 def _head_ranked(llm: dict | None, v1: dict, urgency: str | None = None,
-                 urgency_suffix: str = "") -> list[tuple[int, str]]:
+                 urgency_suffix: str = "", *, context=(None, None, "patient")) -> list[tuple[int, str]]:
     """Head lines with their plain-surface rank, fixed where each line is built.
 
     The free-text summary and 要点 never go through prefix matching, so a
@@ -261,7 +261,10 @@ def _head_ranked(llm: dict | None, v1: dict, urgency: str | None = None,
     evs = list(dict.fromkeys(event for event in events
                              if _label(EVT_LABEL, event)))
     if evs:
-        lines.append((7, "区分: " + "・".join(EVT_LABEL[e] for e in evs)))
+        # an event names no subject of its own: a group room cannot prove it the patient's
+        subject = room_subject({}, context)
+        mark = f"(対象:{_SUBJECT_JP[subject]})" if subject in _SUBJECT_JP else ""
+        lines.append((7, "区分: " + "・".join(EVT_LABEL[e] + mark for e in evs)))
     return lines
 
 
@@ -382,6 +385,22 @@ def dictionary_unmatched(ref) -> bool:
     return isinstance(ref, dict) and ref.get("status") == NOT_DICTIONARY_MATCHED["status"]
 
 
+def med_in_patient_scope(m: dict, context) -> bool:
+    """A selected med reads as the patient's own: current, or explicitly planned
+    where the source says planned (shown as [予定])."""
+    if not med_is_patient_current(m):
+        return False
+    scope = item_scope(m, context, str(m["name"]))
+    return scope == "patient" or (scope == "planned" and m.get("status") == "planned")
+
+
+def rx_action_shown(a, context) -> bool:
+    """A rule rx_action with a known label whose own context is the patient's."""
+    return (isinstance(a, dict) and _label(RX_LABEL, a.get("action")) is not None
+            and isinstance(a.get("ctx"), str) and bool(a["ctx"])
+            and item_scope({}, context, a["ctx"]) == "patient")
+
+
 def _med_entries(llm: dict, v1: dict, refs=(), *, context=(None, None, "patient")) -> tuple[list, list]:
     """(confirmed, unverified) medication entries as ``(text, ref)`` —
     ``ref`` is the current dictionary annotation of exactly that mention
@@ -400,10 +419,7 @@ def _med_entries(llm: dict, v1: dict, refs=(), *, context=(None, None, "patient"
             continue
         # negated / other-person / historical meds must not read as the
         # patient's own medication (planned survives — shown as [予定])
-        if not med_is_patient_current(m):
-            continue
-        scope = item_scope(m, context, str(m["name"]))
-        if scope != "patient" and not (scope == "planned" and m.get("status") == "planned"):
+        if not med_in_patient_scope(m, context):
             continue
         d = _med_display_name(m, body=context[0])
         if (action := _label(RX_LABEL, m.get("action"))):
@@ -435,10 +451,7 @@ def _med_entries(llm: dict, v1: dict, refs=(), *, context=(None, None, "patient"
             and item_scope(m, context, str(m["name"])) == "patient")
         unverified.extend(
             (f"{RX_LABEL[a['action']]}:{a['ctx']}", NOT_DICTIONARY_MATCHED)
-            for a in _items(v1, "rx_actions")
-            if isinstance(a, dict) and _label(RX_LABEL, a.get("action"))
-            and isinstance(a.get("ctx"), str) and a["ctx"]
-            and item_scope({}, context, a["ctx"]) == "patient")
+            for a in _items(v1, "rx_actions") if rx_action_shown(a, context))
     return meds, unverified
 
 
@@ -559,11 +572,13 @@ _REQ_KIND_PREFIX = {"self_plan": "予定:", "question": "確認依頼:"}
 _CARD_DETAIL_LABEL = {"storage_status": "保管状況", "storage_place": "保管場所",
                       "medication_manager": "管理者", "inquiry_result": "照会・提案の結果",
                       "interaction_check": "重複・相互作用の確認"}
-_CONTEXT_SUBJECT_JP = {"family": "家族", "other": "本人以外", "unspecified": "対象者の記載なし"}
+_CONTEXT_SUBJECT_JP = {**_SUBJECT_JP, "unspecified": "対象者の記載なし"}
 
 
-def _pharmacy_detail_lines(db, mid: int) -> list[str]:
-    """One short line per allowed current detail, quoting only its own source value."""
+def _pharmacy_detail_lines(db, mid: int, context) -> list[str]:
+    """One short line per allowed current detail, quoting only its own source value.
+
+    ``context`` is the caller's (body, patient name, room default) source read."""
     import patient_context
     from read_model import message_patient_context, reference_text
     row = db.execute("SELECT project_id,message_id,content_hash,body_state,body_text,posted_at_ts "
@@ -572,7 +587,7 @@ def _pharmacy_detail_lines(db, mid: int) -> list[str]:
         return []
     lines = []
     for item in message_patient_context(db, dict(row)):
-        scope = _CONTEXT_SUBJECT_JP.get(item.get("subject"))
+        scope = _CONTEXT_SUBJECT_JP.get(room_subject(item, context, item.get("evidence"), item.get("subject")))
         for detail in item.get("details") or []:
             label = _CARD_DETAIL_LABEL.get(detail.get("key"))
             if label is None or patient_context.noncurrent_detail(
@@ -670,14 +685,14 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         if details["reasons"]:
             suffix = f" — 根拠:「{details['reasons'][0]}」"  # uncut: the tail may negate or qualify
         suffix += details["qc_note"]
-    head = _head_ranked(selected, v1, urgency, suffix)
+    context = (None, None, "patient") if db is None else _source_context_row(source)
+    head = _head_ranked(selected, v1, urgency, suffix, context=context)
     lines: list[str] = [line for _, line in head]
     if details["held"]:
         lines.append(URGENT_REQUEST_LINE if details["kind"] == "request" else
                      URGENCY_REVIEW_LINE if plain else URGENCY_REVIEW_RAISED_LINE)
     elif details["kind"] == "request":
         lines.append(URGENT_REQUEST_LINE)
-    context = (None, None, "patient") if db is None else _source_context_row(source)
     body, patient_name, default = context
     # Public source-less views cannot prove a measurement. Direct helpers and
     # nullable-body legacy rows retain their parsed-only compatibility.
@@ -700,7 +715,7 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
     lines.extend(_med_lines(llm, v1, _drug_refs(db, mid) if drug_candidates else (),
                             context=context, multiline=plain))
     if db is not None:
-        lines.extend(_pharmacy_detail_lines(db, mid))
+        lines.extend(_pharmacy_detail_lines(db, mid, context))
     lines.extend(_request_lines(llm, v1, multiline=plain))
     for mp in _items(v1, "med_periods"):
         if isinstance(mp, dict) and mp.get("start") and item_scope(mp, context, mp.get("raw")) == "patient":
@@ -727,7 +742,9 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         urgent = [line for line in lines
                   if line not in free_text and line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
-        frame = post_summary.build_post_summary(db, mid, legacy_lines=lines)
+        frame = post_summary.post_summary_from_documents(
+            v1, llm, body=body or "", patient_name=patient_name, default_subject=default,
+            legacy_lines=lines, selected_facts=selected is not None)
         unsupported = unsupported or any(
             group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
             for group in frame.groups)

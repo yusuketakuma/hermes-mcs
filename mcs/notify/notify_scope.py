@@ -179,8 +179,9 @@ def retired_transports(cfg) -> tuple[str, ...]:
     return tuple(t for t in SUPPORTED_TRANSPORTS if t != active)
 
 
-# One-release compatibility for a running gateway that lazily imports these
-# names from their old home; new code imports the owning module directly.
+# Compatibility for a running gateway that still holds v1.3.3 code and lazily
+# imports these names from their old home (added in v1.3.4); new code imports
+# the owning module directly. Remove in v1.4.0.
 _MOVED = {
     **dict.fromkeys((
         "OUTBOX_PENDING_WHERE", "PENDING_ATTENTION_S", "RESEAT_REASONS",

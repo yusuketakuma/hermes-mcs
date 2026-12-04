@@ -3,16 +3,14 @@ and the interval state must survive a restart (it lives in the ledger).
 All fixtures synthetic."""
 from __future__ import annotations
 
-import sys
+import json
+import os
 import time
-from pathlib import Path
 
 import pytest
 
 import notify_spool
 from notify_testkit import CFG, led as led  # noqa: F401  (fixture)
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
 def _last_run(led):
@@ -46,6 +44,26 @@ def test_cadence_state_survives_a_restart(led):
         assert fixed["deferred"] == "interval"
     finally:
         reopened.close()
+
+
+def test_deferred_run_still_publishes_the_send_policy_and_restore_holds(led):
+    notify_spool.recover(led, CFG, {})
+    flags = notify_spool.notify_dirs(notify_spool.data_root(led))["flags"]
+
+    def published(name):
+        with open(os.path.join(flags, name), encoding="utf-8") as f:
+            return json.load(f)
+
+    before = published("notify.json")
+    with led.db:
+        led.db.execute("INSERT INTO notification_restore_holds(delivery_id,reason,held_at) "
+                       "VALUES ('syn-delivery','synthetic',?)", (time.time(),))
+    killed = {**CFG, "notify": {**CFG["notify"], "interactive": None}}
+    fixed = notify_spool.recover(led, killed, {})
+    assert fixed["deferred"] == "interval"
+    assert {k: v for k, v in published("notify.json").items() if k != "at"} \
+        != {k: v for k, v in before.items() if k != "at"}
+    assert published("restore_holds.json")["held_delivery_ids"] == ["syn-delivery"]
 
 
 @pytest.mark.parametrize("offset", [-1, 1])
