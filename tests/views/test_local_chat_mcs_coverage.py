@@ -251,7 +251,9 @@ def test_reply_counts_and_their_failed_state(snapshot, monkeypatch):
         "requests": 3, "not_found": 1, "unknown": 1, "state": "observed"}
     assert seen and all("inference" in coverage for coverage in seen)   # the context card's own reading
     local_chat_view._CACHE.clear()
-    monkeypatch.setattr(patient_context_view, "evidence", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
+    import patient_context_refresh
+    monkeypatch.setattr(patient_context_refresh, "context_view_read",
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "partial"
     monkeypatch.setattr(patient_context_view, "replies", lambda *a: (_ for _ in ()).throw(KeyError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
@@ -693,18 +695,17 @@ def test_sender_search_reaches_posts_past_the_body_matches(tmp_path):
 def test_reply_checks_follow_the_settings_the_tab_reads(snapshot, monkeypatch):
     # Within one snapshot a settings change re-judges completeness: list, heading and the 連絡・返答の確認 tab agree.
     import mcs_util
-    import patient_context_view
+    import patient_context_refresh
     settings = {"extract": {"patient_context": {"enabled": False}}}
     monkeypatch.setattr(mcs_util, "config_read_state", lambda: (settings, "read"))
     monkeypatch.setattr(mcs_util, "load_config", lambda: settings)
-    real = patient_context_view.evidence
+    real = patient_context_refresh.context_view_read
 
-    def evidence(db, pid, *, cfg=None):
-        ev = real(db, pid, cfg=cfg)
+    def context_view_read(db, pid, *, cfg=None):
+        context, inference = real(db, pid, cfg=cfg)
         done = cfg["extract"]["patient_context"]["enabled"]        # a synthetic stand-in for the real judgment
-        return {**ev, "coverage": {**ev["coverage"], "inference": {
-            "complete": done, "status": "complete" if done else "pending", "sources": {}}}}
-    monkeypatch.setattr(patient_context_view, "evidence", evidence)
+        return context, {**inference, "complete": done, "status": "complete" if done else "pending"}
+    monkeypatch.setattr(patient_context_refresh, "context_view_read", context_view_read)
 
     def readings():
         listed = next(i for i in chat.response(snapshot, None, "patients", "")["items"] if i["project_id"] == 1)

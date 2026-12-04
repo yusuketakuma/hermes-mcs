@@ -23,6 +23,21 @@ CREATE TABLE IF NOT EXISTS snapshot_meta(
 """
 
 
+PATIENT_LIST_STATS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS patient_list_stats(
+  project_id INTEGER PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  rollup_artifact_id INTEGER NOT NULL,
+  settings_digest TEXT NOT NULL,
+  message_count INTEGER NOT NULL,
+  latest_at INTEGER,
+  requests INTEGER NOT NULL,
+  not_found INTEGER NOT NULL,
+  unknown INTEGER NOT NULL,
+  built_at REAL NOT NULL);
+"""
+
+
 NOTIFICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS notification_cards(
   card_id INTEGER PRIMARY KEY AUTOINCREMENT,

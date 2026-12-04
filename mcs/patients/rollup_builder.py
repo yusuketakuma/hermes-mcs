@@ -162,14 +162,16 @@ def _close_rollup_cursor(cursor):
             raise
 
 
-def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, deadline=None) -> dict:
+def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, deadline=None,
+                 count_all_requests=False) -> dict:
     # All source, artifact and progress checks must observe the same snapshot.
     # Releasing a nested savepoint leaves the caller's transaction untouched.
     _check_deadline(deadline)
     db.execute('SAVEPOINT rollup_build_read')
     try:
         with contextlib.ExitStack() as resources:
-            result = _build_rollup(db, project_id, request_limit=request_limit, cfg=cfg, resources=resources, deadline=deadline)
+            result = _build_rollup(db, project_id, request_limit=request_limit, cfg=cfg, resources=resources, deadline=deadline,
+                                count_all_requests=count_all_requests)
             _check_deadline(deadline)
     except BaseException as error:
         try:
@@ -184,7 +186,8 @@ def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIM
         return result
 
 
-def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, resources, deadline=None) -> dict:
+def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, resources, deadline=None,
+                  count_all_requests=False) -> dict:
     patient = db.execute("SELECT patient_name FROM patients WHERE project_id=?", (project_id,)).fetchone()
     patient_name = patient[0] if patient else None
     measurement_complete, fetch_status, history_status, pending_jobs = _acquisition_state(db, project_id)
@@ -252,6 +255,8 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                                        "attachment_count": attachments,
                                        "undated_vital_panels": 0, "unverified_lab_reports": 0}
         out["measurement_reports"] = {"items": [], "total": 0, "truncated": False}
+        if count_all_requests:
+            out["_request_reply_counts"] = {"requests": 0, "not_found": 0, "unknown": 0}
         return out
     out["last_activity"] = newest_at
     out["last_activity_ts"] = newest_ts
@@ -438,7 +443,8 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             _symptom_ts(m, v1, lm, symptom_facts, patient_name=patient_name,
                         source_kind=source_kind, artifact_refs=artifact_refs)
             root = m["parent_id"] or m["message_id"]
-            _collect_requests(m, v1, lm, root, ts, sender_id, requests, req_thread, request_limit)
+            _collect_requests(m, v1, lm, root, ts, sender_id, requests, req_thread,
+                              None if count_all_requests else request_limit)
             for f in _dicts(lm.get("canonical_facts")):
                 fid = f.get("fact_id")
                 if isinstance(fid, str) and fid and fid not in canonical:
@@ -526,6 +532,14 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
     if symptoms:
         out["recent_symptoms"] = symptoms[:20]
     _match_request_replies(db, project_id, req_thread, requests, msgs, out["generated_at"], cfg=cfg)
+    if count_all_requests:
+        live = {m["message_id"] for m in msgs if m["body_state"] == "full"}
+        visible = [r for r in requests if r.get("mid") in live]
+        open_rows = [r for r in visible if r.get("reply_state") is None and not item_unverified(r)]
+        out["_request_reply_counts"] = {
+            "requests": len(visible),
+            "not_found": sum(1 for r in open_rows if r.get("reply_evaluation") != "unavailable"),
+            "unknown": sum(1 for r in open_rows if r.get("reply_evaluation") == "unavailable")}
     if requests:
         out["recent_requests"] = requests[:request_limit]
     if canonical:

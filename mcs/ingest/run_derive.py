@@ -171,7 +171,10 @@ def stage_derive(ledger, result, deadline, cfg=None,
             except Exception:
                 pass  # Observation must not replace a scan failure.
         touched.difference_update(scan.unknown)
-        rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched)]))
+        import patient_list_stats
+        missing_stats = patient_list_stats.projects_missing_current_rows(
+            ledger.db, patient_list_stats.settings_digest(cfg))
+        rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *missing_stats]))
         result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
                                  "unknown_observed": len(scan.unknown),
                                  "unknown_reasons": dict(scan.unknown_reasons),
