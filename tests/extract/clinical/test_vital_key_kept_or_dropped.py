@@ -62,7 +62,6 @@ VALIDATED = [
     ('呼吸困難 SpO2 88%', {'rr': 88}, {}),
     ('低血糖 54', {'bs': 54}, {'bs': 54}),
     ('低血糖 54', {'hr': 54}, {}),
-    ('徐脈傾向 48', {'hr': 48}, {}),
     ('頻脈なし 72', {'hr': 72}, {}),
     ('頻脈 血圧 100/60', {'sbp': 100, 'dbp': 60}, {'sbp': 100, 'dbp': 60}),
     ('頻脈 血圧 100/60', {'hr': 100}, {}),
@@ -153,7 +152,7 @@ def test_validation_keeps_or_drops_each_vital_and_never_moves_it(body, given, ke
 # A body that confirms the model's own vital keeps it: a unit of that vital right after the value with no
 # label before it (36.8℃, 120/80mmHg, 72/分, 92%), a symptom of that vital right before it (頻脈 120,
 # 発熱 38.5, 低血糖 54), and KT, the temperature label (KT36.5). A label or a symptom of another vital
-# before the value, or a finding's count, still drops it. (body, the model's vitals, what validation keeps)
+# before the value (脈拍 発熱あり 72 is neither a pulse nor a temperature), or a finding's count, still drops it. (body, the model's vitals, what validation keeps)
 CONFIRMED = [
     ('36.8℃', {'bt': 36.8}, {'bt': 36.8}),
     ('36.8 ℃', {'bt': 36.8}, {'bt': 36.8}),
@@ -179,7 +178,7 @@ CONFIRMED = [
     ('頻呼吸 28', {'rr': 28}, {'rr': 28}),
     ('頻脈 120', {'bs': 120}, {}),
     ('発熱 38.5', {'hr': 38.5}, {}),
-    ('脈拍 発熱あり 72', {'hr': 72}, {'hr': 72}),
+    ('脈拍 発熱あり 72', {'hr': 72}, {}),
     ('脈拍 発熱あり 72', {'bt': 72}, {}),
     ('脈拍 低血糖なし 72', {'bs': 72}, {}),
     ('頻脈なし 72/分', {'hr': 72}, {'hr': 72}),
@@ -232,3 +231,62 @@ def test_current_vitals_keep_only_stored_values(body, stored, kept):
     out = clinical_values.patient_current_vitals(dict(stored), body)
     assert out == kept
     assert out.items() <= stored.items()
+
+
+# The fifth review's reproductions (synthetic). Full-width labels, units and numbers read as their half-width
+# forms (ＨＲ 72, ＢＰ １３２／７８, SpO₂ 95, 36.8°C); a temperature symptom names another vital for a value
+# after another label (SpO2 90%台 発熱38.5 is no SpO2); a finding's count on its own line, a trend after a
+# symptom (徐脈傾向 48) and the T/P/R notation keep the model's own vital. (body, the model's vitals, what
+# validation keeps)
+FIFTH_REVIEW = [
+    ('ＢＴ36.8 Ｐ72 ＢＰ120/80', {'bt': 36.8, 'hr': 72, 'sbp': 120, 'dbp': 80},
+     {'bt': 36.8, 'hr': 72, 'sbp': 120, 'dbp': 80}),
+    ('ＨＲ 72', {'hr': 72}, {'hr': 72}),
+    ('ＨＲ 72', {'bt': 72}, {}),
+    ('ＢＰ 期外収縮多発 １３２／７８', {'sbp': 132, 'dbp': 78}, {'sbp': 132, 'dbp': 78}),
+    ('SpO₂ 95', {'spo2': 95}, {'spo2': 95}),
+    ('36.8°C', {'bt': 36.8}, {'bt': 36.8}),
+    ('36.8°C', {'hr': 36.8}, {}),
+    ('ｐ 72', {'hr': 72}, {}),
+    ('脈拍、発熱38.5', {'hr': 38.5}, {}),
+    ('脈拍、発熱38.5', {'bt': 38.5}, {'bt': 38.5}),
+    ('SpO2 90%台 発熱38.5', {'spo2': 38.5}, {}),
+    ('SpO2 95% 発熱38.5℃', {'spo2': 95, 'bt': 38.5}, {'spo2': 95, 'bt': 38.5}),
+    ('微熱 37.4', {'bt': 37.4}, {'bt': 37.4}),
+    ('脈拍\nPVC 2回\n72', {'hr': 72}, {'hr': 72}),
+    ('徐脈傾向 48', {'hr': 48}, {'hr': 48}),
+    ('頻脈傾向 120', {'hr': 120}, {'hr': 120}),
+    ('徐脈傾向 48', {'bt': 48}, {}),
+    ('T36.8 P72 R18', {'bt': 36.8, 'hr': 72, 'rr': 18}, {'bt': 36.8, 'hr': 72, 'rr': 18}),
+    ('T 36.8 P 72 R 18 BP 120/80', {'bt': 36.8, 'hr': 72, 'rr': 18, 'sbp': 120, 'dbp': 80},
+     {'bt': 36.8, 'hr': 72, 'rr': 18, 'sbp': 120, 'dbp': 80}),
+    ('T36.8/P72/R18', {'bt': 36.8, 'rr': 18}, {'bt': 36.8, 'rr': 18}),
+    ('T36.8・P72・R18', {'bt': 36.8, 'rr': 18}, {'bt': 36.8, 'rr': 18}),
+    ('T36.8 P72 R18', {'hr': 18}, {}),
+    # T and R are labels only right before a reading of their own: not T-Bil, T4 or a right arm's pair.
+    ('T-Bil 36.8', {'bt': 36.8}, {}),
+    ('T4 1.2', {'bt': 1.2}, {}),
+    ('BP R132/78', {'sbp': 132, 'dbp': 78}, {'sbp': 132, 'dbp': 78}),
+    ('BP(R)132/78', {'sbp': 132, 'dbp': 78}, {'sbp': 132, 'dbp': 78}),
+]
+
+
+@pytest.mark.parametrize('body, given, kept', FIFTH_REVIEW)
+def test_width_temperature_symptoms_newlines_trends_and_tpr_keep_or_drop_the_model_s_vital(body, given, kept):
+    out = extract_validation.validate({'vitals': dict(given), 'summary': 's'}, body).get('vitals') or {}
+    assert out == kept
+    assert out.items() <= given.items()
+
+
+def test_a_full_width_label_confirms_a_reading_s_name():
+    reading = {'name': 'HR', 'value': 72, 'evidence': 'ＨＲ 72'}
+    out = extract_validation.validate({'vital_readings': [reading], 'summary': 's'}, 'ＨＲ 72').get('vitals')
+    assert out == {'hr': 72}
+
+
+# A temperature after an SpO2 label is no SpO2 reading, so it raises no low-SpO2 alert (synthetic).
+def test_a_temperature_after_an_spo2_label_raises_no_spo2_alert():
+    body = 'SpO2 90%台 発熱38.5'
+    assert clinical_values.vital_threshold_flags({'spo2': 38.5}, body, {'spo2_lte': 90}) == []
+    flags = clinical_values.vital_threshold_flags({'spo2': 88}, 'ＳｐＯ２ 88％', {'spo2_lte': 90})
+    assert [(f['key'], f['rule'], f['evidence']) for f in flags] == [('spo2', 'spo2_lte_90', 'ＳｐＯ２ 88％')]

@@ -126,6 +126,9 @@ def test_a_reading_after_a_finding_with_other_words_or_its_own_count_is_kept(bod
 
 # With no label before it, a pulse or respiration rate after an absent finding (72/分, 40回/分) is kept under
 # the model's key: 回/分 is either vital's, and the key decides which (synthetic).
+# Known limitation, the same as main: 脈拍 PVCなし、PACなし、72/分 given as a respiration rate is kept, because
+# 脈拍 is too far from 72 to name it and /分 is a respiration's unit too. It pins current behavior, not a
+# correct reading.
 @pytest.mark.parametrize('body, vit', [
     ('不整脈なし 72/分', {'hr': 72}),
     ('不整脈は認めず 40回/分', {'hr': 40}),

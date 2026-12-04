@@ -114,10 +114,11 @@ def _outside_words(pattern: str, words=_NOT_LABEL_WORDS) -> str:
 # A vital's label is written before its value (脈は48 / 血圧120/80); a unit after it (98℃, 120/80mmHg) is no
 # label, see _VITAL_UNITS. sbp/dbp share the 血圧 class — position inside the N/M pair decides which.
 _LABEL_GRAMMAR = {
-    "bt":   r"体温|BT|Bt|bt|KT",
+    # Bare T and R (T36.8 P72 R18) only right before a reading of their own: not T-Bil, T4 or a right arm's R132/78.
+    "bt":   r"体温|BT|Bt|bt|KT|(?<![A-Za-z])T(?=[ \t:：]?\d{2}(?:[.．]\d)?(?![\d.．]|[/／]\d))",
     # Bare P (BT36.5 P72) — not the P of BP/SpO2/PM.
     "hr":   r"脈拍|脈|心拍|HR|Hr|hr|(?<![A-Za-z])P(?![A-Za-z])",
-    "rr":   r"呼吸|RR|Rr|rr",
+    "rr":   r"呼吸|RR|Rr|rr|(?<![A-Za-z])R(?=[ \t:：]?\d{1,2}(?![\d.．]|[/／]\d))",
     "bp":   r"血圧|BP|Bp|bp|収縮|拡張",
     "spo2": r"SpO2|Spo2|SPO2|spo2|酸素飽和|酸素",
     "bs":   r"血糖|BS|Bs|bs|Glu|glu|血糖値",
@@ -130,31 +131,32 @@ _VITAL_MENTIONS = {cls: re.compile(_outside_words(pattern, ("静脈", "動脈", 
 # A symptom of one vital written right before a value, with only the separators rules reads (頻脈 120,
 # 発熱:38.5, 低血糖54), names that vital when no label does; with other words between (脈拍 発熱あり 72) it
 # names nothing. Findings (段脈, 不整脈) and symptoms of no one vital (呼吸困難) are not here.
-_VITAL_SYMPTOMS = {"bt": ("発熱", "高熱"), "hr": ("頻脈", "徐脈"), "rr": ("頻呼吸",), "spo2": ("低酸素",),
+_VITAL_SYMPTOMS = {"bt": ("発熱", "高熱", "微熱"), "hr": ("頻脈", "徐脈", "頻脈傾向", "徐脈傾向"), "rr": ("頻呼吸",),
+                   "spo2": ("低酸素",),
                    "bs": ("低血糖",)}
 _SYMPTOM_BEFORE = re.compile(
     "(?:" + "|".join(rf"(?P<{cls}>{'|'.join(words)})" for cls, words in _VITAL_SYMPTOMS.items()) + r")[:：は]?\s*$")
 # Units right after a value (98℃, 120/80mmHg): the vital of an unlabelled number for _nearest_vital_label.
-_VITAL_UNITS = {"bt": re.compile(r"℃"), "bp": re.compile(r"mmHg")}
+_VITAL_UNITS = {"bt": re.compile(r"℃|°C"), "bp": re.compile(r"mmHg")}
 # The unit written right after a reading in validation (_written_as): it confirms a key of its own vital where no
 # label precedes the reading, and contradicts a key of another vital wherever it is. 回/分 is a pulse's or a
 # respiration's alike: the model's key decides which.
 _UNIT_AFTER = re.compile(
-    r"[ \t]*(?:(?P<bt>℃)|(?P<bp>mmHg)|(?P<rate>(?:回|拍)?[ \t]*[/／][ \t]*分|bpm)|(?P<spo2>[%％]))")
+    r"[ \t]*(?:(?P<bt>℃|°C)|(?P<bp>mmHg)|(?P<rate>(?:回|拍)?[ \t]*[/／][ \t]*分|bpm)|(?P<spo2>[%％]))")
 _UNIT_CLASSES = {"bt": {"bt"}, "bp": {"bp"}, "rate": {"hr", "rr"}, "spo2": {"spo2"}}
 # The only words that may sit between a finding and a number for the number to be another label's
 # reading (脈拍 不整脈なし 72, 脈拍 不整脈あり 88). Anything else, including nothing (PVC 40) and a
 # denied or questioned absence (不整脈なしではない 20, 不整脈なしか 40), keeps the number the finding's.
 _FINDING_ABSENT = re.compile(
-    r"[ \t]*(?:[はも:][ \t]*)?(?:な[しく]|ない|無[しく]|認め(?:ず|ない|ません)|[み見]られ(?:ず|ない|ません)|ありません|\([ \t]*[-−ー][ \t]*\))[ \t、,:]*")
-_FINDING_PRESENT = re.compile(r"[ \t]*(?:[はが:][ \t]*)?(?:あり|有り|\([ \t]*\+[ \t]*\))[ \t、,:]*")
+    r"\s*(?:[はも:][ \t]*)?(?:な[しく]|ない|無[しく]|認め(?:ず|ない|ません)|[み見]られ(?:ず|ない|ません)|ありません|\([ \t]*[-−ー][ \t]*\))[\s、,:]*")
+_FINDING_PRESENT = re.compile(r"\s*(?:[はが:][ \t]*)?(?:あり|有り|\([ \t]*\+[ \t]*\))[\s、,:]*")
 # A count, a run, a rate, a range or a duration after the number (20回, 40個, 40拍/分, 3連発, 50発/分,
 # 40/h, 60～70回, 20秒) is a finding's. After an absent finding a pulse rate (72/分, 72回/分, 72bpm) is not.
 _FINDING_COUNT_AFTER = re.compile(
     r"[ \t]*(?:回|個|拍|連発|発|beats?|/[ \t]*(?:分|min|h|hr|時)|[~〜\-]|秒|分間)")
 _PULSE_RATE_AFTER = re.compile(r"[ \t]*(?:(?:回|拍)?[ \t]*/[ \t]*(?:分|min)|bpm)")
 # The finding's own count before the number (PVC 2回 72): the later number is not the finding's.
-_FINDING_OWN_COUNT = re.compile(r"[ \t]*(?:[がは:][ \t]*)?[0-9]+[ \t]*(?:回|個|連発|発|拍)[ \t、,:]*")
+_FINDING_OWN_COUNT = re.compile(r"\s*(?:[がは:][ \t]*)?[0-9]+[ \t]*(?:回|個|連発|発|拍)[\s、,:]*")
 # A finding and its own count between a label and its value (脈拍 PVC 2回 72) leave the label the value's.
 _FINDING_WITH_COUNT = re.compile(rf"(?:{_FINDING.pattern})(?:{_FINDING_OWN_COUNT.pattern})?")
 _VITAL_CLASS = {"bt": "bt", "hr": "hr", "rr": "rr",
@@ -176,21 +178,23 @@ def _label_before(body: str, s: int):
 
     A finding and its own count may stand between them (脈拍 PVC 2回 72), and so may the label's earlier
     values (SpO2 98%から88%, 朝BP180/100、夕120/80). A value written before a finding there has taken the
-    label (脈拍72、不整脈なし 20), and a word naming another vital (血圧低下 頻脈 130) leaves the reading's
-    vital undecided: either way this reading has none."""
+    label (脈拍72、不整脈なし 20), and a word naming another vital (血圧低下 頻脈 130, SpO2 90%台 発熱38.5)
+    leaves the reading's vital undecided: either way this reading has none."""
     best = None
     # search the window inside the body, not a slice of it: a slice cuts
-    # 'BP' to a bare 'P' whose look-behind can no longer see the 'B'
+    # 'BP' to a bare 'P' whose look-behind can no longer see the 'B', and
+    # a bare 'T' whose look-ahead can no longer see its reading (T36.8)
     for cls, rx in _VITAL_LABELS.items():
-        for m in rx.finditer(body, max(0, s - _VITAL_WIN_BACK), s):
-            if best is None or m.end() > best[0]:
+        for m in rx.finditer(body, max(0, s - _VITAL_WIN_BACK), s + _VITAL_WIN_FWD):
+            if m.end() <= s and (best is None or m.end() > best[0]):
                 best = (m.end(), cls)
     if best is None:
         return None
     findings = list(_FINDING_WITH_COUNT.finditer(_fold_chars(body[best[0]:s])))
     gap = _FINDING_WITH_COUNT.sub(lambda m: " " * len(m[0]), _fold_chars(body[best[0]:s]))
     if (findings and next(_vital_numbers(gap[:findings[-1].start()]), None)
-            or any(rx.search(gap) for cls, rx in _VITAL_MENTIONS.items() if cls != best[1])):
+            or any(rx.search(gap) or any(word in gap for word in _VITAL_SYMPTOMS.get(cls, ()))
+                   for cls, rx in _VITAL_MENTIONS.items() if cls != best[1])):
         return None
     return best[1]
 
@@ -298,9 +302,12 @@ def _vital_current(body: str, pos: int) -> bool:
     return last is not None and clinical_scope.CURRENT_MARK.fullmatch(last[0]) is not None
 
 
-def _fold_chars(text: str) -> str:
-    """Case- and width-folded text with the same character positions."""
-    return "".join(c if len(f := unicodedata.normalize("NFKC", c).casefold()) != 1 else f for c in text)
+def _fold_chars(text: str, case: bool = True) -> str:
+    """Width-folded (and, unless case is False, case-folded) text with the same character positions."""
+    def fold(c):
+        f = unicodedata.normalize("NFKC", c)
+        return f.casefold() if case else f
+    return "".join(c if len(f := fold(c)) != 1 else f for c in text)
 
 
 def _non_measure_hit(body: str, s: int, e: int) -> bool:
@@ -370,6 +377,8 @@ def grounded_vitals(body: str | None, vit: dict,
     body does not decide is left out. See _written_as for what decides it."""
     if not body or not vit:
         return vit
+    # Labels, units and numbers are read width-folded (ＨＲ 72, １３２／７８, SpO₂); positions stay the body's.
+    source, body = body, _fold_chars(body, case=False)
     toks = [(m.start(), m.end(), float(m.group().replace("．", ".")))
             for m in _vital_numbers(body)]
     issues = drops.setdefault("vitals", []) if drops is not None else []
@@ -387,7 +396,7 @@ def grounded_vitals(body: str | None, vit: dict,
         # 酸素2L: a number followed by a flow unit is oxygen delivery, never a vital
         hits = [(s, e) for s, e in hits if not _FLOW_AFTER.match(body, e)]
         hits = [(s, e) for s, e in hits
-                if clinical_scope.patient_source_scope(body, s, e) not in _NOT_PATIENT_CURRENT]
+                if clinical_scope.patient_source_scope(source, s, e) not in _NOT_PATIENT_CURRENT]
         if not hits:
             note(f"vitals.{k}={val:g} は本文では本人以外・条件付き・予定・過去の記述です")
             continue
@@ -520,8 +529,9 @@ def vital_threshold_flags(vit: dict, body: str | None,
     clause, does not flag."""
     if not body or not vit:
         return []
+    folded = _fold_chars(body, case=False)  # the labels grounded_vitals reads (ＳｐＯ２ 88)
     toks = [(m.start(), m.end(), float(m.group().replace("．", ".")))
-            for m in re.finditer(r"\d+(?:[.．]\d+)?", body)]
+            for m in re.finditer(r"\d+(?:[.．]\d+)?", folded)]
     rules = (("spo2", "lte", thresholds.get("spo2_lte")),
              ("sbp", "lte", thresholds.get("sbp_lte")),
              ("sbp", "gte", thresholds.get("sbp_gte")),
@@ -538,9 +548,9 @@ def vital_threshold_flags(vit: dict, body: str | None,
         for s, e, num in toks:
             if num != val:
                 continue
-            cls = _nearest_vital_label(body, s, e)
+            cls = _nearest_vital_label(folded, s, e)
             if cls == "bp":
-                cls = _bp_side(body, s, e) or cls
+                cls = _bp_side(folded, s, e) or cls
             if cls == key:
                 span = (s, e)
                 break
