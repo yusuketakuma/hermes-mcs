@@ -379,7 +379,8 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
     fields (a digest of the small patients table) move it too; other
     in-place updates reach readers through the snapshot_dirty flag
     (notification state) or the SNAPSHOT_MAX_AGE_S forced republish. None when unreadable —
-    the caller then publishes (fail toward fresh)."""
+    the tick then publishes (fail toward fresh); the commands worker leaves
+    it to the tick."""
     def check_deadline():
         if deadline is not None and monotonic() >= deadline:
             raise _SnapshotSignatureDeadline
