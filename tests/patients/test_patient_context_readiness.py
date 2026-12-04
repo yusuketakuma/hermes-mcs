@@ -48,6 +48,7 @@ def _run_classification(led, cfg, *args, **kwargs):
     builds on (semantic_store._loop_only_state)."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(semantic_drain, 'primary_verdicts_consumed', lambda scfg: True)
+        patch.setattr(semantic_policy, 'primary_verdicts_consumed', lambda scfg: True)
         return semantic_drain.run_due(led, cfg, *args, **kwargs)
 
 

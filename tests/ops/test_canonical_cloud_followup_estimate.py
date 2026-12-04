@@ -38,6 +38,10 @@ def _canonical_source(local_then_cloud, monkeypatch, tmp_path, *, local_raw, att
             'status': 'current', 'subject': 'patient', 'action': 'stop', 'negated': False, 'evidence': body}]}
     if local_raw:
         assert _local_pass(ledger)['done'] == 1 and local_calls
+        if attention:
+            # The unresolved local result takes its one local completeness retry
+            # before the cloud lane may follow it up (#425).
+            assert _local_pass(ledger)['done'] == 1
     else:
         assert not ledger.artifacts(worker.KIND) and not local_calls
     # Shared canonical-seal fixture is supplied by the canonical worker fix;

@@ -114,6 +114,9 @@ def test_estimate_skips_attested_attention_without_promoting_quality(local_then_
     answers['local'] = answers['cloud'] = {'symptoms': [], 'meds': [{'name': '合成薬A', 'dose': None,
         'status': 'current', 'subject': 'patient', 'action': 'stop', 'negated': False, 'evidence': body}]}
     assert _local_pass(ledger)['done'] == 1
+    # The unresolved local result takes its one local completeness retry
+    # before the cloud lane may follow it up (#425).
+    assert _local_pass(ledger)['done'] == 1
     cfg['cloud_llm']['mode'] = 'on'
     assert _cloud_pass(ledger)['done'] == 0 and not cloud_calls
     with legacy_cloud_routes():

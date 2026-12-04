@@ -654,22 +654,25 @@ def test_repair_prompt_sanitizes_prior_output():
 
 # ---------- vitals label anchoring ----------
 
-def test_vitals_guard_relabels_mislabelled_key():
-    """Regression: '脈は48回／分' extracted as bs:48 must relabel to
-    hr — a pulse shown as blood sugar reads as severe hypoglycemia."""
+def test_vitals_guard_drops_mislabelled_key():
+    """Regression: '脈は48回／分' extracted as bs:48 must not stay blood
+    sugar (it reads as severe hypoglycemia) and is never relabelled to hr:
+    a value whose item the text does not confirm is dropped."""
+    drops = {}
     out = extract_validation.validate({"vitals": {"bs": 48}},
-                                "SpO2は98。脈は48回／分です。")
-    assert out["vitals"] == {"hr": 48.0}
+                                "SpO2は98。脈は48回／分です。", drops)
+    assert "vitals" not in out
+    assert any("vitals.bs" in s for s in drops["vitals"])
 
 
-def test_vitals_guard_keeps_labelled_and_unlabelled():
+def test_vitals_guard_keeps_labelled_and_drops_unlabelled():
     out = extract_validation.validate({"vitals": {"bs": 48, "hr": 72}},
                                 "血糖値48。脈拍は72。")
     assert out["vitals"] == {"bs": 48.0, "hr": 72.0}
-    # a verbatim number with no nearby label is unverifiable, kept
+    # a verbatim number with no nearby label cannot confirm its item, dropped
     out = extract_validation.validate({"vitals": {"rr": 20}},
                                 "バイタルメモ 20 と記録")
-    assert out["vitals"] == {"rr": 20.0}
+    assert "vitals" not in out
 
 
 def test_vitals_guard_drops_absent_and_ambiguous():

@@ -34,6 +34,7 @@ def _run(db, client):
     # job runs at all, so it runs here as a reader of its results would have it.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(semantic_drain, "primary_verdicts_consumed", lambda scfg: True)
+        patch.setattr(semantic_policy, "primary_verdicts_consumed", lambda scfg: True)
         semantic_drain.run_due(db, CFG, {"errors": []}, time.monotonic() + 300, jev_client=client,
                                llm_fn=lambda _: pytest.fail("must not call LLM"))
 
