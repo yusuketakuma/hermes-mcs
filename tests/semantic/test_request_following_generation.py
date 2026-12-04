@@ -127,8 +127,18 @@ def test_candidate_prompt_formatting_reuses_without_invalidating_default(source,
     assert changed["reused_chunks"] == [0] and old["reused_chunks"] == [0]
 
 
-def test_v2_meaning_generation_bump_reextracts(source, monkeypatch):
+@pytest.mark.parametrize("legacy_row", [False, True])
+def test_v2_meaning_generation_bump_reextracts(source, monkeypatch, legacy_row):
     extract(source, lambda _: reply())
+    if legacy_row:
+        db, _, _ = source
+        row = db.artifacts(extraction.KIND_CHUNK_V2)[0]
+        meta = json.loads(row["meta"])
+        meta.pop("implementation_identity", None)
+        meta.pop("meaning_generation", None)
+        with db.db:
+            db.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                          (json.dumps(meta), row["artifact_id"]))
     monkeypatch.setattr(extraction, "v2_meaning_generation",
                         lambda *, request_following=False: "semantic-extraction/v2/facts/2")
     calls = []

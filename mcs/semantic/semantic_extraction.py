@@ -82,12 +82,10 @@ def _legacy_chunk_generation(model: str, prompt_digest: str, chunk_size: int) ->
             f'|plan:{clinical_chunking.PLAN_VERSION}|size:{chunk_size}')
 
 
-def _row_v2_generation_match(prompt_template: str, chunk_size: int = 3000, *,
-                             request_following: bool = False):
+def _row_v2_generation_match(chunk_size: int = 3000, *, request_following: bool = False):
     """Match a v2 row by meaning, accepting generation-1 legacy spellings."""
     meaning = v2_meaning_generation(request_following=request_following)
     digests = set(_FACT_V2_MEANING_ONE_PROMPT_DIGESTS.get(meaning, ()))
-    digests.add(sf.text_sha256(prompt_template)[:16])
 
     def matches(meta: dict, row_model: str | None) -> bool:
         generation = meta.get('generation')
@@ -411,7 +409,7 @@ def progress_for_message(db, row, *, model, policy_fingerprint, chunk_size=3000)
                             kind=KIND_CHUNK_V2, schema=SCHEMA_VERSION_V2,
                             extra=assembly.v2_chunk_ok,
                             generation=_row_generation(semantic_llm._FACT_V2_PROMPT, chunk_size),
-                            generation_match=_row_v2_generation_match(semantic_llm._FACT_V2_PROMPT, chunk_size),
+                            generation_match=_row_v2_generation_match(chunk_size),
                             local_model=model)
     completed = len(cached)
     return {**out, "completed": completed,
@@ -673,7 +671,7 @@ def extract_facts_v2(llm_fn, member: dict,
                             kind=KIND_CHUNK_V2, schema=cache_schema,
                             extra=assembly.v2_chunk_ok, generation=_row_generation(prompt_template, chunk_size),
                             generation_match=_row_v2_generation_match(
-                                prompt_template, chunk_size, request_following=request_following),
+                                chunk_size, request_following=request_following),
                             expected_model=model,
                             expected_provider=semantic_transport.inference_provider(),
                             expected_contract=semantic_transport.inference_contract())
@@ -858,7 +856,7 @@ def rebuild_facts_v2_cached(member: dict, db, source_fingerprint: str,
                             schema=SCHEMA_VERSION_V2 + ("/coverage-retry" if retry else ""),
                             extra=assembly.v2_chunk_ok,
                             generation=_row_generation(semantic_llm._FACT_V2_PROMPT),
-                            generation_match=_row_v2_generation_match(semantic_llm._FACT_V2_PROMPT),
+                            generation_match=_row_v2_generation_match(),
                             expected_model=semantic_transport.llm_model(),
                             expected_provider=expected_provider)
     if any(spec["index"] not in cached for spec in specs):
