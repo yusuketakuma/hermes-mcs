@@ -1,0 +1,17 @@
+{
+ "category": "fixed",
+ "title": "クラウド料金表を2026-12-05の公式確認へ更新",
+ "summary": "クラウドLLMの料金再確認期限が2027-01-04まで延び、期限切れ通知や新規送信の料金表選択が2026-12-05確認版へ進みます。4モデルの料金自体に変更はありません。",
+ "upgrade": "追加操作は不要です。過去の予約・実績は発生時の料金版で照合されます。",
+ "details": [
+  "2026-12-05に公式ページで確認した claude-haiku-5-5、claude-sonnet-5-5、gpt-6-luna、gpt-6.1-sol の料金を現行表へ採用します。",
+  "料金・長文閾値・cache料金は従来表と同じで、変更は確認日と再確認期限です。",
+  "2026-12-04以前の新規送信は従来の2026-11-24確認版を使い、保存済みの予約は旧版名でも引き続き照合できます。"
+ ],
+ "refs": [
+  "mcs/llm/providers/anthropic_client.py",
+  "mcs/llm/providers/openai_client.py",
+  "tests/llm/test_price_recheck_notice.py",
+  "tests/release/test_cloud_price_runway.py"
+ ]
+}
