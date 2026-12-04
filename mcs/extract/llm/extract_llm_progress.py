@@ -91,6 +91,22 @@ def cloud_completion(db, row, contract):
     return result["state"] if result.get("execution_verified") is True else None
 
 
+def stored_provider_contract(meta):
+    """Return the provider contract a final bound into context_binding, None for none, False when corrupt."""
+    contract = {key: meta.get(key) for key in ("backend", "model", "prompt")}
+    if "internal_proof_version" in meta or "internal_proof_hash" in meta:
+        return contract
+    # An unmarked final keeps the provider contract its writer bound into
+    # context_binding; restore it only from the explicitly stored,
+    # currently supported triple — never guessed from the model column.
+    # backend/prompt are cloud-contract markers a legitimate writer stores
+    # only inside that triple, so markers without a supported triple are
+    # corrupt and fail closed; a lone model stays a valid legacy field.
+    if cloud_inference.is_supported_cloud_contract(contract):
+        return contract
+    return False if "backend" in meta or "prompt" in meta else None
+
+
 def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, required_contract=None,
                     material=False, adverse_review=True, allow_partial=False):
     """Apply the shared progress decision, yielding only independent SQL probes.
@@ -132,20 +148,11 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
     if expected_artifact_id is not None and (final is None or final["artifact_id"] != expected_artifact_id):
         return out
     final_meta = (loads_dict(final["meta"]) or {}) if final else {}
-    if "internal_proof_version" in final_meta or "internal_proof_hash" in final_meta:
-        r["_provider_contract"] = {key: final_meta.get(key) for key in ("backend", "model", "prompt")}
-    else:
-        # An unmarked final keeps the provider contract its writer bound into
-        # context_binding; restore it only from the explicitly stored,
-        # currently supported triple — never guessed from the model column.
-        # backend/prompt are cloud-contract markers a legitimate writer stores
-        # only inside that triple, so markers without a supported triple are
-        # corrupt and fail closed; a lone model stays a valid legacy field.
-        provider_contract = {key: final_meta.get(key) for key in ("backend", "model", "prompt")}
-        if cloud_inference.is_supported_cloud_contract(provider_contract):
-            r["_provider_contract"] = provider_contract
-        elif "backend" in final_meta or "prompt" in final_meta:
-            return out
+    provider_contract = stored_provider_contract(final_meta)
+    if provider_contract is False:
+        return out
+    if provider_contract is not None:
+        r["_provider_contract"] = provider_contract
     settled = (final is not None and not final_meta.get("error")
                and final_meta.get("invalidated") in (None, False, 0)
                and final_meta.get("hash") == r["content_hash"]

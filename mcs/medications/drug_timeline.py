@@ -21,14 +21,17 @@ def mentions(reader, mid, *, cfg=None):
     row = db.execute("SELECT meta,model FROM artifacts WHERE artifact_id=?", (source[0],)).fetchone()
     meta = loads_dict(row[0]) or {}
     if source[1] == "extract_llm":
-        from extract_llm import (EXTRACT_VERSION, PATIENT_CONTEXT_VERSION, _chunk_context, _thread_context, resolved_model,
-                                 _thin_pending_sql, _qc_flagged_sql, _human_flagged_sql)
+        from extract_llm import (EXTRACT_VERSION, PATIENT_CONTEXT_VERSION, _chunk_context, _thread_context,
+                                 stored_provider_contract, _thin_pending_sql, _qc_flagged_sql, _human_flagged_sql)
         from clinical_chunking import PLAN_VERSION
+        # An extraction stays current under the model that wrote it; a local model change does not retire it.
+        producer = meta.get("actual_model")
+        contract = stored_provider_contract(meta)
         if (meta.get("extract_version") != EXTRACT_VERSION
                 or meta.get("plan_version") != PLAN_VERSION
                 or meta.get("patient_context_version") != PATIENT_CONTEXT_VERSION
-                or meta.get("actual_model") != resolved_model(cfg or {})
-                or row[1] != resolved_model(cfg or {})):
+                or not isinstance(producer, str) or not producer or row[1] != producer
+                or contract is False):
             return None
         from inference_dependency_loss import (SOURCE_BINDING_COLUMNS, source_binding,
                                               source_binding_from_row)
@@ -43,7 +46,9 @@ def mentions(reader, mid, *, cfg=None):
         if binding is None or binding != meta.get("source_binding"):
             return None
         message["_source_binding"] = binding
-        message["_target"] = ("", resolved_model(cfg or {}))
+        message["_target"] = ("", producer)
+        if contract is not None:
+            message["_provider_contract"] = contract
         review = db.execute(f"SELECT ({_thin_pending_sql(db)}) OR ({_qc_flagged_sql()}) OR ({_human_flagged_sql()}) FROM messages m WHERE message_id=?", (mid,)).fetchone()
         if (review and review[0]) or any(isinstance(meta.get(k), dict) and meta[k].get("applied") is False for k in ("qc_fix", "human_fix")):
             return None

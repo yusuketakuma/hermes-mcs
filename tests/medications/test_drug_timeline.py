@@ -14,22 +14,26 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from medications_testkit import _seed
 
 
-def current(store, mid, meds, *, posted="2026-09-19T00:00:00+09:00"):
+def current(store, mid, meds, *, posted="2026-09-19T00:00:00+09:00", model=extract_llm.MODEL, contract=None):
     _seed(store, mid=mid, posted=posted)
     message = dict(store.db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone())
     message["_source_binding"] = source_binding(store.db, 1, mid)
+    message["_target"] = ("", model)
+    if contract is not None:
+        message["_provider_contract"] = contract
     context = extract_llm._thread_context(store.db, message)
     meta = {"hash": message["content_hash"], VERSION_KEY: CURRENT_VERSION,
             "source_binding": message["_source_binding"],
             "extract_version": extract_llm.EXTRACT_VERSION,
             "plan_version": extract_llm.PLAN_VERSION,
             "patient_context_version": extract_llm.PATIENT_CONTEXT_VERSION,
-            "actual_model": extract_llm.MODEL,
+            "actual_model": model,
             "context_binding": extract_llm._chunk_context(message, context),
             "integrity": {"completeness_chunks": 1, "completeness": {
-                "0": {"state": "hint_gaps_resolved", "remaining_hint_candidates": 0}}}}
+                "0": {"state": "hint_gaps_resolved", "remaining_hint_candidates": 0}}},
+            **(contract or {})}
     store.artifact_add("extract_llm", json.dumps({"meds": meds}), project_id=1,
-                       message_id=mid, model=extract_llm.MODEL, meta=meta)
+                       message_id=mid, model=model, meta=meta)
 
 
 @pytest.fixture
@@ -184,6 +188,7 @@ def test_frozen_context_frame_and_digest_are_required(corpus):
     meta["context_binding"] = extract_llm._chunk_context(message, frame["text"])
     corpus.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
     assert drug_timeline.timeline(view_of(corpus), 1)["items"]
+    assert drug_timeline.timeline(view_of(corpus), 1, cfg=_CHANGED_LOCAL)["items"]
     corpus.db.execute("UPDATE artifacts SET content=json_set(content,'$.digest',?) WHERE artifact_id=?", ("f" * 64, frame["artifact_id"]))
     report = drug_timeline.timeline(view_of(corpus), 1)
     assert report["items"] == [] and report["coverage"]["no_current_extraction"] == 1
@@ -198,6 +203,58 @@ def test_timeline_requires_the_prepared_source_binding(corpus, binding):
                       (binding, aid))
     report = drug_timeline.timeline(view_of(corpus), 1)
     assert report["items"] == [] and report["coverage"]["no_current_extraction"] == 1
+
+
+_CHANGED_LOCAL = {"local_llm": {"model": "changed-synthetic-model"}}
+
+
+def _cloud_contract():
+    import cloud_inference
+    return cloud_inference.supported_cloud_contracts()[0]
+
+
+@pytest.mark.parametrize("producer", ["local", "older-local", "cloud"])
+def test_extraction_stays_current_under_the_model_that_wrote_it(corpus, producer):
+    contract = _cloud_contract() if producer == "cloud" else None
+    model = {"local": extract_llm.MODEL, "older-local": "older-synthetic-model"}.get(producer) or contract["model"]
+    current(corpus, 1, [{"name": "キラナ", "subject": "patient"}], model=model, contract=contract)
+    for cfg in (None, _CHANGED_LOCAL):
+        report = drug_timeline.timeline(view_of(corpus), 1, cfg=cfg)
+        assert [item["mention"]["name"] for item in report["items"]] == ["キラナ"]
+        assert report["coverage"]["no_current_extraction"] == 0
+
+
+@pytest.mark.parametrize("damage", ["column_mismatch", "missing_model", "empty_model",
+                                    "binding_for_other_model", "unsupported_cloud_marker"])
+def test_inconsistent_producer_is_still_unextracted(corpus, damage):
+    current(corpus, 1, [{"name": "キラナ", "subject": "patient"}])
+    aid = corpus.db.execute("SELECT MAX(artifact_id) FROM artifacts WHERE kind='extract_llm'").fetchone()[0]
+    update = {
+        "column_mismatch": ("UPDATE artifacts SET model='other-synthetic-model' WHERE artifact_id=?", ()),
+        "missing_model": ("UPDATE artifacts SET meta=json_remove(meta,'$.actual_model') WHERE artifact_id=?", ()),
+        "empty_model": ("UPDATE artifacts SET meta=json_set(meta,'$.actual_model','') WHERE artifact_id=?", ()),
+        # Relabelling the producer cannot reuse a binding hashed for another model.
+        "binding_for_other_model": ("UPDATE artifacts SET model=?, meta=json_set(meta,'$.actual_model',?) "
+                                    "WHERE artifact_id=?", ("other-synthetic-model",) * 2),
+        "unsupported_cloud_marker": ("UPDATE artifacts SET meta=json_set(meta,'$.prompt','synthetic') "
+                                     "WHERE artifact_id=?", ()),
+    }[damage]
+    corpus.db.execute(update[0], (*update[1], aid))
+    for cfg in (None, _CHANGED_LOCAL):
+        report = drug_timeline.timeline(view_of(corpus), 1, cfg=cfg)
+        assert report["items"] == [] and report["coverage"]["no_current_extraction"] == 1
+
+
+@pytest.mark.parametrize("marker", ["internal_proof_version", "internal_proof_hash"])
+def test_local_extraction_with_internal_proof_marker_is_unextracted(corpus, marker):
+    # Progress reads a marked final as carrying its stored provider contract; a
+    # local row has none to bind, so the timeline must not keep showing it.
+    current(corpus, 1, [{"name": "キラナ", "subject": "patient"}])
+    aid = corpus.db.execute("SELECT MAX(artifact_id) FROM artifacts WHERE kind='extract_llm'").fetchone()[0]
+    corpus.db.execute(f"UPDATE artifacts SET meta=json_set(meta,'$.{marker}',1) WHERE artifact_id=?", (aid,))
+    for cfg in (None, _CHANGED_LOCAL):
+        report = drug_timeline.timeline(view_of(corpus), 1, cfg=cfg)
+        assert report["items"] == [] and report["coverage"]["no_current_extraction"] == 1
 
 
 def test_canonical_original_document_and_generation_change(tmp_path):
