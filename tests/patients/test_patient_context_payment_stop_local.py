@@ -40,9 +40,9 @@ def _payment_stopped_unit(runtime, cfg, monkeypatch):
     reservation, = _reservations(ledger, 'scan:1')
     result, = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_result')]
     assert result['reservation_id'] == reservation
-    assert (result['http_class'], result['error_kind'], result['usage'], result['anthropic_400_diagnostic']) == (
+    assert (result['http_class'], result['error_kind'], result['usage'], result['failure_cause']) == (
         'http_400', 'payment_required', None, 'credit_balance')
-    assert cloud_usage_accounting._confirmed_anthropic_payment(result, result['model'])
+    assert cloud_usage_accounting._confirmed_account_rejection(result, result['model'])
     assert _stop(ledger) == 'payment_required'
     assert not _dispositions(ledger)
     return sent

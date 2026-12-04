@@ -18,6 +18,7 @@ import cloud_client
 import cloud_policy
 import cloud_profile_contract
 import cloud_request_guard
+import cloud_usage_accounting
 import cloud_usage_record
 import cloud_send_admission
 from cloud_send_admission import CloudBusy, CloudFallback, CloudObservationIncomplete  # noqa: F401  (public names)
@@ -446,8 +447,7 @@ class CloudInferenceUnit:
             if not not_sent:
                 billed = self._billed
                 self.possibly_sent = True
-                if (cloud_usage_record._confirmed_anthropic_payment(metadata, self.model)
-                        or cloud_usage_record._confirmed_openai_quota(metadata, self.model)):
+                if cloud_usage_accounting._confirmed_account_rejection(metadata, self.model):
                     self._billed = billed   # the provider's account stop billed nothing
                 # Named before the write: saving a 200 without usage raises.
                 refuse("after_send", _after_send_code(metadata))
