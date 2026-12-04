@@ -1,8 +1,0 @@
-{
-  "category": "added",
-  "title": "抽出結果に意味世代と実装識別を記録する",
-  "summary": "意味解析の抽出結果に、出力の意味契約とprompt実装の識別情報を保存するようになりました。利用者の操作、通知、既存結果の再利用条件は変わりません。",
-  "upgrade": "追加操作は不要です。既存の抽出結果はこれまでどおり再利用されます。",
-  "details": ["新しく保存する抽出chunkにmeaning_generationとimplementation_identityを記録します。", "この変更だけでは再処理条件を変えません。"],
-  "refs": ["#746", "mcs/semantic/semantic_extraction.py"]
-}

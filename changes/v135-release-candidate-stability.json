@@ -9,8 +9,7 @@
   "代替クラウドプロファイルを解決できない場合は source_changed として再実行せず、profile_invalid の待機として扱います。",
   "破損したクラウド回路記録は1回分の冷却時間だけ閉じ、永続停止しません。",
   "スナップショット補助集計は deadline を各患者の集計へ渡し、期限後は候補を公開しません。",
-  "standalone SDK の pin 本体と hash lock が両方一致する場合だけ、導入前確認で PyPI 到達を不要とします。",
-  "v1.3.4 を更新元、v1.3.5 を更新先とする synthetic update matrix を追加します。"
+  "standalone SDK の pin 本体と hash lock が両方一致する場合だけ、導入前確認で PyPI 到達を不要とします。"
  ],
  "refs": [
   "mcs/patients/",
