@@ -55,9 +55,12 @@ def _match_request_replies(db, project_id, req_thread, requests, messages, now, 
         ancestors = set()
         node = by_id.get(row["mid"])
         steps = 0
-        while node is not None and node.get("parent_id") and steps < len(messages):
-            ancestors.add(node["parent_id"])
-            node = by_id.get(node["parent_id"])
+        while node is not None and steps < len(messages):
+            parent = node["parent_id"] if not isinstance(node, dict) else node.get("parent_id")
+            if not parent:
+                break
+            ancestors.add(parent)
+            node = by_id.get(parent)
             steps += 1
         # Later posts by someone else in the thread: the replies a relation evaluation must cover.
         # An undated request cannot be ordered against thread replies: a dated
