@@ -165,6 +165,9 @@ def test_input_writes_invalidates_stats_before_the_next_rebuild(tmp_path):
         rollup.rebuild(store, 1, cfg={})
         assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)
         with store.db:
+            store.db.execute("UPDATE messages SET updated_seen=123 WHERE project_id=1")
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)
+        with store.db:
             store.db.execute("INSERT INTO messages(message_id,project_id) VALUES(99,1)")
         assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST) == {}
         assert store.db.execute("SELECT count(*) FROM patient_list_stats").fetchone()[0] == 0

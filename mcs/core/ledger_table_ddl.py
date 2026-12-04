@@ -43,9 +43,13 @@ _STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','sem
 
 
 def _stats_message_trigger(timing, statement):
+    event = timing.upper()
+    if timing == "update":
+        event = ("UPDATE OF message_id,project_id,parent_id,sender_id,posted_at,posted_at_ts,"
+                 "body_text,body_state,content_hash")
     return f"""
 CREATE TRIGGER IF NOT EXISTS patient_list_stats_messages_{timing}
-AFTER {timing.upper()} ON messages BEGIN
+AFTER {event} ON messages BEGIN
   {statement};
 END"""
 
