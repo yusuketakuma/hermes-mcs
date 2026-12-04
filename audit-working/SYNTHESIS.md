@@ -93,3 +93,21 @@ Updated stale/discrepancy master list (all verified by readers against code):
   8. inference-engine-v1.md L22-28: version-bump/independence rules stale
   9. SEMANTIC_GENERATION_CONTRACT_DESIGN.md: proposal partially implemented already (progress-stale)
 Each of these is itself evidence FOR the audit thesis: prose duplicating code facts drifts stale; sync tests or deletion are the fix.
+
+## Agent-guides classification — complete (5 files, 175KB) — ALL AREAS NOW CLASSIFIED
+- SETUP_AGENT.md: 48.5% RESTATE (half restates what mcs_setup.py already does/prints), 27.8% CONTRACT, 17% JUDGMENT, 6.6% ENFORCEABLE.
+  => largest restructuring target among guides: procedural steps that paraphrase script behavior should be script output/self-checks.
+- UPGRADE_AGENT.md: 41.2% CONTRACT, 30.7% RESTATE, 12.4% ENFORCEABLE (highest enforceable share — manual checks scriptable).
+  STALE-SUSPECT: `python3 mcs_recover.py --help` reference.
+- SECURITY.md: 90.6% CONTRACT — genuine policy document, keep nearly intact. Confirms it earns its bytes.
+- README.md: 81.8% CONTRACT. STALE-SUSPECT small: attachment-analysis FAQ line.
+- changes/README.md: 46.9% RESTATE but tiny (1.6KB) — low priority.
+- Literal overlap SETUP vs UPGRADE <1%, but semantic overlap 18-24% each — consolidation candidate via shared sections,
+  though runbook linearity has its own value for install tasks.
+
+## Phase-1b classification complete. Enforcement-coverage summary:
+ALREADY ENFORCED (prose redundant): stdlib deps (gate), test socket isolation (conftest), README generated blocks (update_readme --check),
+  forbidden wording + parallel labels (test_followup_vocabulary), flat-import duplicates (_mcs_path runtime), vocabulary sync (NEW a57f6e0ba).
+ENFORCEABLE-BUT-PROSE-ONLY (conversion queue): changes-json requirement, docstring first-line, root-dir sync, AGENTS/CLAUDE dedup,
+  lifecycle jobs list sync, RULE_VERSION sync (patient-context), pharmacy events enum sync.
+JUDGMENT/CONTRACT irreducible core: authorization scopes, owner-dated decisions, safety-gate semantics, wording policy, SECURITY.md body.
