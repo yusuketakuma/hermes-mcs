@@ -50,6 +50,16 @@ def _member(row) -> dict:
 _LEGACY_FINGERPRINT_LOCAL_MODEL = "Qwen3.5-9B"
 
 
+def _fact_v2_fingerprint_prompts():
+    """Fingerprint input for v2 extraction meaning, stable across prompt formatting."""
+    from semantic_extraction import v2_meaning_generation
+    meaning = v2_meaning_generation()
+    if meaning == 'semantic-extraction/v2/facts/1':
+        return (semantic_llm._FACT_V2_PROMPT_GENERATION1,
+                semantic_llm._FACT_V2_REPAIR_SUFFIX_GENERATION1)
+    return f'v2-meaning:{meaning}', f'v2-repair-meaning:{meaning}'
+
+
 def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
     """Content+context revision fingerprint: any body edit, context
     change, Jev model/registry/schema bump invalidates prior results
@@ -65,8 +75,7 @@ def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
         "model": model,
         "local_model": _LEGACY_FINGERPRINT_LOCAL_MODEL,
         "prompts": [semantic_llm._FACT_PROMPT, semantic_llm._SUMMARY_PROMPT,
-                    semantic_llm._REPAIR_SUFFIX, semantic_llm._FACT_V2_PROMPT,
-                    semantic_llm._FACT_V2_REPAIR_SUFFIX],
+                    semantic_llm._REPAIR_SUFFIX, *_fact_v2_fingerprint_prompts()],
         "registry": jev.REGISTRY_VERSION,
         "schema": SCHEMA_VERSION,
         "policy": POLICY_VERSION,

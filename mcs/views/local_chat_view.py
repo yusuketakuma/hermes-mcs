@@ -41,24 +41,76 @@ _PATIENT_COLUMNS = ("project_id", "patient_name", "fetch_state", "history_floor"
                     "message_count", "latest_at")
 
 
+def _current_reply_rows(view, project_ids, digest):
+    """Stored rows, empty when reading a snapshot from before this table existed."""
+    import patient_list_stats
+    try:
+        return patient_list_stats.current_reply_rows(view.db, project_ids, digest)
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):
+            raise
+        return {}
+
+
+def _preload_reply_rows(view, project_ids, cfg):
+    """Read one page's valid reply-count rows with one query."""
+    if cfg is None:
+        return
+    store = _generation_store(view)
+    import patient_list_stats
+    digest = patient_list_stats.settings_digest(cfg)
+    ids = [pid for pid in project_ids if ("reply-stats", pid, digest) not in store]
+    if not ids:
+        return
+    rows = _current_reply_rows(view, ids, digest)
+    for pid in ids:
+        store[("reply-stats", pid, digest)] = rows.get(pid)
+
+
 def patients(view, allowed, *, query="", cursor=None):
     """The launch scope's patients, the most recently active first (newest stored post, then ID)."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
+    settings = _settings()
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))
-    has_stats = table_exists(view.db, "patient_message_stats")
-    message_count = ("COALESCE(s.message_count,0)" if has_stats else
-                     "(SELECT count(*) FROM messages m WHERE m.project_id=p.project_id)")
-    latest_at = ("s.latest_at" if has_stats else
-                 "(SELECT max(posted_at_ts) FROM messages m WHERE m.project_id=p.project_id)")
-    join = " LEFT JOIN patient_message_stats s ON s.project_id=p.project_id" if has_stats else ""
-    sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
-        p.history_floor,p.is_archived,{optional},
-        {message_count} AS message_count,{latest_at} AS latest_at
-        FROM patients p{join} WHERE 1=1"""
+    has_message_stats = table_exists(view.db, "patient_message_stats")
+    count_sql = ("COALESCE(ms.message_count,0)" if has_message_stats else
+                 "(SELECT count(*) FROM messages m WHERE m.project_id=p.project_id)")
+    latest_sql = ("ms.latest_at" if has_message_stats else
+                  "(SELECT max(posted_at_ts) FROM messages m WHERE m.project_id=p.project_id)")
+    message_join = (" LEFT JOIN patient_message_stats ms ON ms.project_id=p.project_id"
+                    if has_message_stats else "")
     params = []
+    store = _generation_store(view)
+    if "reply-stats-table" not in store:
+        store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
+    if settings[0] is not None and store["reply-stats-table"]:
+        import patient_list_stats
+        import inference_version as inference
+        params = [patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0])]
+        proof = inference.current_meta_pred("proof.meta")
+        count_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.message_count END,"
+                     + count_sql + ")")
+        latest_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.latest_at END,"
+                      + latest_sql + ")")
+        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
+        p.history_floor,p.is_archived,{optional},
+        {count_sql} AS message_count,
+        {latest_sql} AS latest_at
+        FROM patients p{message_join}
+        LEFT JOIN patient_list_stats ls ON ls.project_id=p.project_id
+          AND ls.schema_version=? AND ls.settings_digest=?
+        LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
+          AND proof.project_id=p.project_id AND proof.kind='patient_rollup' AND {proof}
+        WHERE 1=1"""
+    else:
+        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
+        p.history_floor,p.is_archived,{optional},
+        {count_sql} AS message_count,
+        {latest_sql} AS latest_at
+        FROM patients p{message_join} WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
         sql += " AND p.project_id IN (" + ",".join("?" for _ in allowed) + ")"
@@ -73,13 +125,14 @@ def patients(view, allowed, *, query="", cursor=None):
     page = view._page(sql, params, ["_activity", "_key"], ["local-chat-patients-by-activity", scope, query],
                       60, cursor, key_fields=("_activity", "_key"))
     ids = [row["project_id"] for row in page["items"]]
-    if not has_stats:
+    if not has_message_stats:
         counts = dict(view.db.execute(
             "SELECT project_id,count(*) FROM messages WHERE project_id IN ("
             + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
         for row in page["items"]:
             row["message_count"] = counts.get(row["project_id"], 0)
     signals, settings, budget = _signal_counts(view), _settings(), [LIST_REPLY_BUILDS]
+    _preload_reply_rows(view, ids, settings[0])
     page["items"] = [_patient(view, row, signals, settings, budget) for row in page["items"]]
     return {"snapshot": view.meta, **page}
 
@@ -545,6 +598,19 @@ def _settings():
     return cfg, coverage_cfg_fingerprint(cfg)
 
 
+def _stored_reply_row(view, project, cfg):
+    """The valid stored count row for this settings reading, once per snapshot generation."""
+    if cfg is None:
+        return None
+    import patient_list_stats
+    digest = patient_list_stats.settings_digest(cfg)
+    store = _generation_store(view)
+    key = ("reply-stats", project, digest)
+    if key not in store:
+        store[key] = _current_reply_rows(view, [project], digest).get(project)
+    return store[key]
+
+
 def _replies(view, project, settings, budget=None):
     """One patient's request-reply counts, built once per snapshot generation and reading of the settings
     (they decide whether the analysis is complete); with a ``budget`` (a one-item list of builds left) an
@@ -553,7 +619,8 @@ def _replies(view, project, settings, budget=None):
     key = ("replies", project, settings[1])
     if key in store:
         return store[key]
-    if budget is not None:
+    stored = _stored_reply_row(view, project, settings[0])
+    if budget is not None and stored is None:
         if budget[0] <= 0:
             return {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
         budget[0] -= 1
@@ -569,7 +636,10 @@ def _build_replies(view, project, cfg):
     import patient_context_view as pcv
 
     counts = None
-    if _snapshot_table_exists(view, "patient_reply_counts") and _snapshot_eval_fresh_today(view):
+    stored = _stored_reply_row(view, project, cfg)
+    if stored is not None:
+        counts = (stored["requests"], stored["not_found"], stored["unknown"])
+    elif _snapshot_table_exists(view, "patient_reply_counts") and _snapshot_eval_fresh_today(view):
         row = view.db.execute("SELECT requests,not_found,unknown FROM patient_reply_counts "
                               "WHERE project_id=?", (project,)).fetchone()
         counts = tuple(row) if row is not None else None

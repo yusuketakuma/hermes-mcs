@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "抽出promptの整形で既存解析を失効させない",
+  "summary": "意味解析の抽出promptについて、出力の意味が変わらない整形や配置変更では保存済みの抽出結果を再利用できるようになりました。利用者の操作や通知の条件は変わりません。",
+  "upgrade": "追加操作は不要です。既存の抽出結果と意味解析jobはこれまでどおり利用されます。",
+  "details": ["抽出chunkの再利用判定に意味世代を使い、generation 1の既存表記は有限の互換表として扱います。", "prompt実装の識別情報は記録だけに使い、再試行枠の根拠にしません。", "出力の意味契約を変える変更では意味世代を上げ、影響範囲を1回だけ再処理できます。"],
+  "refs": ["#746", "mcs/semantic/semantic_extraction.py", "mcs/semantic/semantic_chunk_cache.py"]
+}

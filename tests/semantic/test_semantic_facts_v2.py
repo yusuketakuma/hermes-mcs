@@ -595,7 +595,7 @@ def test_malformed_cache_rows_are_ignored_and_reextracted(request, field, bad):
 
 
 @pytest.mark.parametrize("change", [None, "model", "prompt"])
-def test_cached_chunks_require_same_model_and_prompt(request, monkeypatch, change):
+def test_cached_chunks_require_same_model_not_prompt_formatting(request, monkeypatch, change):
     import semantic_llm
     ledger = _FakeLedger(request)
     member = _member("合成観察文です。")
@@ -608,7 +608,7 @@ def test_cached_chunks_require_same_model_and_prompt(request, monkeypatch, chang
                             semantic_llm._FACT_V2_PROMPT + "\n")
     result = extraction.extract_facts_v2(_llm([]), member, ledger=ledger)
     assert result["complete"]
-    assert bool(result["reused_chunks"]) is (change is None)
+    assert bool(result["reused_chunks"]) is (change != "model")
 
 
 def test_new_chunk_layout_is_persisted_for_same_source(request):
