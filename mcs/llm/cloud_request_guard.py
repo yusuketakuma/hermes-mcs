@@ -20,7 +20,7 @@ import cloud_usage_record
 from cloud_usage_record import (SUPERSEDE_ROUTES, SUPERSEDED_LOCAL, _ENDED_DISPOSITIONS, _INLINE_DISPOSITIONS,
                                _never_sent, _resendable_failure, _superseded_local_ended)
 import cloud_usage_tally
-from ledger_schema import CLOUD_USAGE_UNIT_KEY_SQL
+from ledger_cloud_usage_guard import CLOUD_USAGE_UNIT_KEY_SQL
 from llm_retry import CLOUD_MAX_ATTEMPTS, http_error
 from mcs_util import payload_hash, strict_json, valid_hash
 

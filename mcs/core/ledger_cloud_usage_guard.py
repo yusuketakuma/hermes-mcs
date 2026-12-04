@@ -102,7 +102,7 @@ def install_cloud_usage_guard(db) -> None:
             return False
         verified, audited_at = db.execute(
             "SELECT verified,audited_at FROM cloud_usage_guard WHERE singleton=1").fetchone()
-        return verified == 1 or (isinstance(audited_at, int | float) and not isinstance(audited_at, bool)
+        return verified == 1 or (isinstance(audited_at, (int, float)) and not isinstance(audited_at, bool)
                                  and 0 <= time.time() - audited_at < CLOUD_USAGE_RECHECK_S)
 
     if settled():
