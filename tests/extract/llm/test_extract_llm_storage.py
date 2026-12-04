@@ -16,6 +16,7 @@ import json
 import time
 import pytest
 import extract_llm
+import cloud_backlog_pool
 import cloud_inference
 import inference_dependency_loss as dependency_loss
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -617,7 +618,7 @@ def test_resident_reloads_and_holds_invalid_admission_config(monkeypatch, second
     monkeypatch.setattr(extract_llm_selection, '_writer_current', extract_llm._writer_current)
     monkeypatch.setattr(extract_llm_source_contract, '_writer_current', extract_llm._writer_current)
     monkeypatch.setattr(extract_llm.writer_lock, "updater_state", lambda: (False, 1))
-    monkeypatch.setattr(extract_llm.cloud_backlog.CloudBacklogPool, "sync", lambda *a, **kw: None)
+    monkeypatch.setattr(cloud_backlog_pool.CloudBacklogPool, "sync", lambda *a, **kw: None)
 
     def run(*args, **kwargs):
         admitted.append(kwargs["admitted_ids"])

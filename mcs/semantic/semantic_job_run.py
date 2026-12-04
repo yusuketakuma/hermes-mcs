@@ -22,8 +22,8 @@ NEXT = "next"
 
 
 def _fixed_stop_reason(reason, fallback):
-    import cloud_backlog
-    return (reason if isinstance(reason, str) and reason in cloud_backlog._SEMANTIC_STOP_REASONS
+    import cloud_backlog_codes
+    return (reason if isinstance(reason, str) and reason in cloud_backlog_codes._SEMANTIC_STOP_REASONS
             else fallback)
 
 

@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import time
 
-import cloud_backlog
+import cloud_backlog_codes
 import extract_llm_local_rebuild as local_rebuild
 from extract_llm_context import _pending_superseded_scan
 from extract_llm_engine import _resume_promotion_refusal
@@ -46,7 +46,7 @@ def _prepare_hold_s(ledger, row, reasons):
     if not isinstance(row, dict):
         # a sqlite3.Row candidate has no .get and never holds long
         return _PREPARE_HOLD_S
-    if any(reason in cloud_backlog._INPUT_STABLE_DEFER_REASONS for reason in reasons):
+    if any(reason in cloud_backlog_codes._INPUT_STABLE_DEFER_REASONS for reason in reasons):
         # A rejection whose result cannot change while the input stays the same
         # must not re-head the queue every pass. The claim payload binds the
         # source binding (_claim input_bound), so a changed source is

@@ -200,14 +200,14 @@ PREFER_LIMIT = 32
 _PREFER = "_patient_context_prefer"
 # Under ``local_takeover`` a unit that holds cloud work waits for a context child with this
 # reason. The wait belongs to that patient, not to the lane: the worker passes over the patient
-# for as long as a child waits after a cloud defer (``cloud_backlog._context_retry_delay``) and
+# for as long as a child waits after a cloud defer (``cloud_backlog_codes._context_retry_delay``) and
 # moves on, in the same pass, to a patient it can serve, for at most this many units.
 CHILD_WAIT_REASON = "patient_context_cloud_deferred:cloud_worker_unavailable"
 CHILD_WAIT_S = 60
 CHILD_WAIT_UNITS = 8
 _CHILD_WAIT = "_patient_context_child_wait"
 # A pass over more patients than its candidate budget that found nothing due, waiting or
-# interrupted. ``cloud_backlog._context_retry_delay`` paces it like other idle waits.
+# interrupted. ``cloud_backlog_codes._context_retry_delay`` paces it like other idle waits.
 NOTHING_DUE_REASON = "patient_context_nothing_due"
 # A patient paced after a proven paid-history conflict is passed over for this long.
 _HISTORY_WAIT = '_patient_context_history_wait'

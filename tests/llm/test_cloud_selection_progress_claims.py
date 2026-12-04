@@ -20,6 +20,7 @@ import threading
 import time
 from types import SimpleNamespace
 import pytest
+import cloud_backlog_codes
 import cloud_policy
 import cloud_profile_contract
 import cloud_usage_record
@@ -645,7 +646,7 @@ def test_prepare_refusal_reports_fixed_reason_without_private_error(cloud_candid
             load_checkpoints=False, deadline=deadline, blocked_reasons=reasons)
     assert jobs == [] and skipped == 0 and blocked == 1
     assert reasons == {expected: 1}
-    assert expected in extract_llm.cloud_backlog._DEFER_REASONS
+    assert expected in cloud_backlog_codes._DEFER_REASONS
     assert _claim_count(led) == 0
 
 

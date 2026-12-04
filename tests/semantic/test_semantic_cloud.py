@@ -21,6 +21,7 @@ import time
 from contextlib import contextmanager, nullcontext
 import pytest
 import anthropic_client
+import cloud_backlog_pool
 import cloud_history_scope
 import cloud_policy
 import cloud_profile_contract
@@ -1091,7 +1092,7 @@ def test_resident_history_turn_selects_cloud_batch_without_expanding_realtime(mo
     monkeypatch.setattr(extract_llm_selection, '_writer_current', extract_llm._writer_current)
     monkeypatch.setattr(extract_llm_source_contract, '_writer_current', extract_llm._writer_current)
     monkeypatch.setattr(extract_llm.writer_lock, "updater_state", lambda: (False, 1))
-    monkeypatch.setattr(extract_llm.cloud_backlog.CloudBacklogPool, "sync", lambda *a, **kw: None)
+    monkeypatch.setattr(cloud_backlog_pool.CloudBacklogPool, "sync", lambda *a, **kw: None)
     monkeypatch.setattr(extract_llm, "legacy_admissions", lambda *a: None)
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', extract_llm.legacy_admissions)
     monkeypatch.setattr(extract_llm_resident, 'legacy_admissions', extract_llm.legacy_admissions)

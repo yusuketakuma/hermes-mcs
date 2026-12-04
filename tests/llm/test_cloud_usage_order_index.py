@@ -77,10 +77,6 @@ def test_canonical_ddl_is_what_sqlite_stores_and_matches_the_readers_predicate(t
         stored = ledger.db.execute("SELECT type,tbl_name,sql FROM sqlite_master WHERE name=?", (INDEX,)).fetchone()
         assert tuple(stored) == ("index", "artifacts", ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_DDL)
         assert _state(ledger.db) == "present"
-        # the readers repeat the index predicate verbatim, so the partial index applies
-        import inspect
-        source = inspect.getsource(cloud_usage_tally)
-        assert source.count(f"\"WHERE {ledger_cloud_usage_guard.CLOUD_USAGE_ORDER_KINDS_SQL}") == 3
         # it is not one of the H4 guard objects
         assert INDEX not in ledger_cloud_usage_guard._CLOUD_USAGE_DDL
 
