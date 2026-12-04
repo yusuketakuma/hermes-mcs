@@ -665,11 +665,11 @@ def test_replies_follow_the_current_posts_not_a_cached_rollup(ctx):
 def test_unreadable_reply_sources_are_an_error_not_zero_requests(ctx, monkeypatch):
     # review F4 follow-up: a read failure must not render as an empty, confirmed list
     import sqlite3
-    import rollup
+    import rollup_builder
 
     def unreadable(*_a, **_k):
         raise sqlite3.OperationalError("synthetic unreadable input")
-    monkeypatch.setattr(rollup, "build_rollup", unreadable)
+    monkeypatch.setattr(rollup_builder, "build_request_rollup", unreadable)
     with pytest.raises(sqlite3.OperationalError):
         pcv.replies(ctx.db.db, 1)
 
