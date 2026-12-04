@@ -117,13 +117,28 @@ def _patient(view, row, signals, settings, budget):
     return result
 
 
+def _snapshot_table_exists(view, name):
+    """Table existence on an immutable snapshot, read once per generation instead of per patient."""
+    store = _generation_store(view)
+    key = ("table_exists", name)
+    if key not in store:
+        store[key] = table_exists(view.db, name)
+    return store[key]
+
+
 def _identity(view, pid):
     """(heading, identity) of one room, read once per snapshot generation."""
     store = _generation_store(view)
     key = ("identity", pid)
     if key not in store:
-        store[key] = (patient_heading(view.db, pid),
-                      project_identity(view.db, pid) or {"group": False, "group_name": ""})
+        row = (view.db.execute("SELECT heading,is_group,group_name FROM patient_list_identity WHERE project_id=?",
+                               (pid,)).fetchone()
+               if _snapshot_table_exists(view, "patient_list_identity") else None)
+        if row is not None:
+            store[key] = (row[0], {"group": bool(row[1]), "group_name": row[2]})
+        else:
+            store[key] = (patient_heading(view.db, pid),
+                          project_identity(view.db, pid) or {"group": False, "group_name": ""})
     return store[key]
 
 
@@ -534,7 +549,7 @@ def _build_replies(view, project, cfg):
     import patient_context_view as pcv
 
     counts = None
-    if table_exists(view.db, "patient_reply_counts"):
+    if _snapshot_table_exists(view, "patient_reply_counts"):
         row = view.db.execute("SELECT requests,not_found,unknown FROM patient_reply_counts "
                               "WHERE project_id=?", (project,)).fetchone()
         counts = tuple(row) if row is not None else None

@@ -157,19 +157,19 @@ def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dic
     """The request/reply and next-planned rows of build_rollup, without its clinical aggregation."""
     _check_deadline(deadline)
     try:
-        from snapshot_access import table_exists
-        if table_exists(db, "patient_request_rollup"):
-            row = db.execute("SELECT payload FROM patient_request_rollup WHERE project_id=?",
-                             (project_id,)).fetchone()
-            if row is not None:
-                try:
-                    payload = json.loads(row[0])
-                except (ValueError, TypeError):
-                    payload = None
-                if isinstance(payload, dict):
-                    return payload
-    except sqlite3.Error:
-        raise
+        row = db.execute("SELECT payload FROM patient_request_rollup WHERE project_id=?",
+                         (project_id,)).fetchone()
+    except sqlite3.OperationalError as error:
+        if "no such table" not in str(error):
+            raise
+        row = None
+    if row is not None:
+        try:
+            payload = json.loads(row[0])
+        except (ValueError, TypeError):
+            payload = None
+        if isinstance(payload, dict):
+            return payload
     db.execute('SAVEPOINT rollup_request_read')
     try:
         result = _build_request_rollup(db, project_id, cfg=cfg, deadline=deadline)

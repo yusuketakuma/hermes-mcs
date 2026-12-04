@@ -244,6 +244,8 @@ def _materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> 
         import rollup_builder
         import patient_context_refresh
         import patient_context_view
+        from notify_render import patient_heading
+        from notify_card_identity import project_identity
         from mcs_util import load_config
     except BaseException:
         return
@@ -273,6 +275,9 @@ def _materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> 
             dst.execute("CREATE TABLE patient_reply_counts("
                         "project_id INTEGER PRIMARY KEY,requests INTEGER NOT NULL,"
                         "not_found INTEGER NOT NULL,unknown INTEGER NOT NULL)")
+            dst.execute("CREATE TABLE patient_list_identity("
+                        "project_id INTEGER PRIMARY KEY,heading TEXT NOT NULL,"
+                        "is_group INTEGER NOT NULL,group_name TEXT NOT NULL)")
         rows = dst.execute("SELECT project_id FROM patients ORDER BY project_id").fetchall()
         for row in rows:
             if deadline is not None and monotonic() >= deadline:
@@ -305,6 +310,16 @@ def _materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> 
                                      len(waiting["unanswered"]), len(waiting["reply_unknown"])))
                 except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
                     pass
+            try:
+                identity = project_identity(dst, pid) or {"group": False, "group_name": ""}
+                heading = patient_heading(dst, pid)
+            except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+                heading = None
+            if heading is not None:
+                with dst:
+                    dst.execute("INSERT OR REPLACE INTO patient_list_identity("
+                                "project_id,heading,is_group,group_name) VALUES(?,?,?,?)",
+                                (pid, heading, 1 if identity["group"] else 0, identity["group_name"] or ""))
             if fingerprint is not None:
                 try:
                     coverage = json.dumps(patient_context_refresh.inference_coverage(dst, pid, cfg),
@@ -323,6 +338,7 @@ def _materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> 
                 dst.execute("DROP TABLE IF EXISTS patient_inference_coverage")
                 dst.execute("DROP TABLE IF EXISTS patient_replies")
                 dst.execute("DROP TABLE IF EXISTS patient_reply_counts")
+                dst.execute("DROP TABLE IF EXISTS patient_list_identity")
 
 
 _PREPARE_CODE = (
