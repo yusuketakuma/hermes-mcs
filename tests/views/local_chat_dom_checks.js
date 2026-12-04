@@ -2,13 +2,16 @@
 // Dependency-free DOM contract checks, run by the Python test when Node is available.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 class Element {
-  constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
+  constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
   append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {node.parentNode = this; this.children.push(node);}}}
   prepend(node) {const items = node.tagName === "fragment" ? node.children : [node]; for (const item of items) item.parentNode = this; this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
   get firstElementChild() {return this.children[0];}
   get firstChild() {return this.children[0];}
+  get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
   remove() {this.parentNode.children = this.parentNode.children.filter(node => node !== this);}
+  after(node) {const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
+  closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
   set id(value) {nodes.set(value, this);}
   setAttribute() {}
   scrollIntoView() {}
@@ -23,7 +26,11 @@ class Element {
 const nodes = new Map();
 const listeners = {};
 const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createDocumentFragment: () => new Element("fragment")};
-const sandbox = {document, URLSearchParams, location: {}, fetch: () => new Promise(() => {})};
+// Polls wait on timers the checks step by hand; dialogs answer what each check sets.
+const timers = [];
+function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
+const sandbox = {document, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step),
+  prompt: () => null, confirm: () => false, alert: () => {}};
 vm.createContext(sandbox);
 const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")
   .replace(/loadPatients\(\);\s*$/, "").replace(/initHomecare\(\);\s*$/, "")).join("\n");
@@ -951,5 +958,296 @@ function checkPostSummaryFrame() {
   assert.match(content(footer), /スタンプ 👍1/);
 }
 
-async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); console.log("local chat DOM contracts passed");}
+// ---------- Resident-screen write paths (ops.js): stamps, requests and their receipts ----------
+const settle = async () => {for (let i = 0; i < 30; i++) await tick();};
+const runTimers = async () => {for (const step of timers.splice(0)) step(); await settle();};
+const reply = (data, ok = true, status = ok ? 200 : 400) => ({ok, status, json: async () => data});
+// Answers whose outcome the page cannot know: no connection, a bare 5xx from a proxy in front, an unreadable 200.
+const lostAnswers = () => [async () => {throw new TypeError("Failed to fetch");},
+  async () => ({ok: false, status: 502, json: async () => {throw new SyntaxError("not JSON");}}),
+  async () => ({ok: true, status: 200, json: async () => {throw new SyntaxError("not JSON");}})];
+const buttonTexts = node => node.children.filter(child => child.tagName === "button").map(child => child.textContent);
+function residentSession() {
+  vm.runInContext('hc.resident = true; hc.user = {staff_id: 1, name: "合成 職員"}; hc.stamps = true; hc.csrf = "synthetic"; hc.vocabulary = {}', sandbox);
+  timers.splice(0);
+}
+async function checkLocalStampControls() {
+  const run = code => vm.runInContext(code, sandbox);
+  residentSession();
+  const controls = self => run("localStampControls")({project_id: 101, message_id: 5, body_state: "full", stamps: {state: "observed", self}});
+  // The snapshot names one's own stamp by its emoji: that kind is not offered again, and it can be taken back.
+  const viewed = buttonTexts(controls("👀"));
+  assert.ok(viewed.includes("取り消し"), "own 見ました can be cancelled");
+  assert.ok(!viewed.includes("見ました"), "own 見ました is not offered again");
+  assert.deepEqual(buttonTexts(controls("")), ["見ました", "承知", "感謝", "いいね", "完了"]);
+  assert.deepEqual(buttonTexts(controls(null)), ["見ました", "承知", "感謝", "いいね", "完了"]);
+  assert.ok(buttonTexts(controls("❔")).includes("取り消し"), "an own stamp of a kind this page does not know can still be cancelled");
+}
+async function checkLocalStampSend() {
+  const run = code => vm.runInContext(code, sandbox);
+  residentSession();
+  sandbox.prompt = () => "合成の理由";
+  const row = {project_id: 101, message_id: 5, body_state: "full", stamps: {state: "observed", self: ""}};
+  const statusOf = box => box.children.filter(child => child.className === "stamp-status");
+  // Accepted: queued, the button stays pressed, and the poll reports the outcome.
+  let box = run("localStampControls")(row), press = button(box, "見ました"), posted;
+  sandbox.fetch = async (route, options) => {
+    if (route === "api/hc/stamp") {posted = JSON.parse(options.body); return reply({command_id: "11111111-1111-4111-8111-111111111111", state: "queued"});}
+    return reply({state: "rejected", error: "stamp_own_changed"});
+  };
+  await press.onclick(); await settle();
+  assert.deepEqual([posted.op, posted.reaction_type, posted.reason], ["add", "viewed", "合成の理由"]);
+  assert.equal(press.disabled, true, "an accepted stamp is not sent twice from the same button");
+  assert.match(statusOf(box)[0].textContent, /拒否/);
+  assert.doesNotMatch(statusOf(box)[0].textContent, /stamp_own_changed/, "staff read words, not error codes");
+  // Lost answer: the stamp may have been queued, so it is 結果不明 and the button stays pressed.
+  for (const lost of lostAnswers()) {
+    box = run("localStampControls")(row); press = button(box, "承知");
+    sandbox.fetch = lost;
+    await press.onclick();
+    assert.match(statusOf(box)[0].textContent, /結果不明/);
+    assert.equal(press.disabled, true);
+  }
+  // A refusal the server answered is definite: the button comes back, and a second refusal replaces the note.
+  box = run("localStampControls")(row); press = button(box, "感謝");
+  sandbox.fetch = async () => reply({error: "stamp_own_changed"}, false);
+  await press.onclick(); await press.onclick();
+  assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
+  assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
+  assert.equal(press.disabled, false);
+  // 取り消し sends a cancel without a kind; the poll reports a confirmed send, and says when it stops following.
+  box = run("localStampControls")({...row, stamps: {state: "observed", self: "👀"}}); press = button(box, "取り消し");
+  let states = ["queued", "confirmed"];
+  sandbox.fetch = async (route, options) => route === "api/hc/stamp"
+    ? (posted = JSON.parse(options.body), reply({command_id: "11111111-1111-4111-8111-111111111111"}))
+    : reply({state: states.shift()});
+  await press.onclick(); await settle();
+  assert.equal(posted.op, "cancel"); assert.equal("reaction_type" in posted, false);
+  await runTimers();
+  assert.equal(statusOf(box)[0].textContent, "送信確認済み");
+  box = run("localStampControls")(row); press = button(box, "いいね");
+  states = [];
+  await press.onclick(); await settle();
+  for (let i = 0; i < 10 && timers.length; i++) await runTimers();
+  assert.match(statusOf(box)[0].textContent, /結果不明（この送信結果の確認は終了しました/);
+  sandbox.prompt = () => null;
+}
+function requestForm() {
+  const view = document.getElementById("panel-view"), form = view.querySelector("form");
+  const [title, reason] = form.querySelectorAll("textarea"), submit = form.querySelector("button");
+  return {form, title, reason, submit, outcome: form.querySelector(".request-outcome"),
+    send: async () => {form.onsubmit({preventDefault() {}}); await settle();}};
+}
+async function checkRequestCreate() {
+  const run = code => vm.runInContext(code, sandbox);
+  residentSession();
+  run('state.project = 101; state.openPatient = {project_id: 101, heading: "合成 花子"}');
+  const payload = {cmd: "request.create", command_id: "22222222-2222-4222-8222-222222222222", title: "合成の依頼"};
+  let calls = [], confirmAnswer, dialog = "";
+  sandbox.confirm = text => {dialog = text; return true;};
+  sandbox.fetch = async (route, options) => {
+    calls.push([route, options?.body && JSON.parse(options.body)]);
+    if (route === "api/ops/request.preview") return reply({payload, payload_hash: "a".repeat(64)});
+    if (route === "api/ops/request.confirm") return confirmAnswer();
+    return reply({receipt: {outcome: "not_processed"}});
+  };
+  run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+  let page = requestForm();
+  page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
+  // The confirm answer is lost: the outcome is unknown, never "not sent", and only the same payload may go again.
+  for (const lost of lostAnswers().slice(1)) {
+    run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+    const other = requestForm(); other.title.value = "合成の依頼"; other.reason.value = "合成の理由";
+    confirmAnswer = lost;
+    await other.send();
+    assert.match(other.outcome.textContent, /結果不明/); assert.equal(other.title.disabled, true);
+  }
+  confirmAnswer = async () => {throw new TypeError("Failed to fetch");};
+  await page.send();
+  assert.match(dialog, /合成 花子/, "the confirmation names the patient");
+  assert.doesNotMatch(page.outcome.textContent, /送信できませんでした/);
+  assert.match(page.outcome.textContent, /結果不明/);
+  assert.equal(page.title.disabled, true, "the unconfirmed request is not edited into another one");
+  assert.equal(page.submit.disabled, false);
+  // A refused resend (a busy server, a changed session) settles nothing: the same payload may go again.
+  for (const refused of [async () => reply({error: "access_log_unavailable"}, false, 503), async () => ({ok: false, status: 403, json: async () => {throw new SyntaxError("not JSON");}})]) {
+    confirmAnswer = refused;
+    await page.send();
+    assert.match(page.outcome.textContent, /結果不明/);
+    assert.equal(page.submit.disabled, false, "a resend of the same command id stays possible");
+    assert.equal(page.title.disabled, true);
+  }
+  calls = [];
+  confirmAnswer = async () => reply({receipt: {command_id: payload.command_id, payload_hash: "a".repeat(64), outcome: "queued"}});
+  await page.send();
+  assert.deepEqual(calls.map(([route]) => route).filter(route => route.includes("preview")), [], "a resend is not a new preview (a new command id)");
+  assert.deepEqual(calls.find(([route]) => route === "api/ops/request.confirm")[1], {payload, payload_hash: "a".repeat(64)});
+  assert.match(page.outcome.textContent, /受理/);
+  assert.equal(page.submit.disabled, true, "a queued request is not sent twice");
+  // A 200 whose enqueue durability is unknown is not 受理, and its last answer never becomes 受理（処理待ち）.
+  run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+  page = requestForm(); page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
+  confirmAnswer = async () => reply({receipt: {command_id: payload.command_id, payload_hash: "a".repeat(64), outcome: "unknown", error: "queue_durability_unknown"}});
+  await page.send();
+  assert.match(page.outcome.textContent, /結果不明/);
+  assert.doesNotMatch(page.outcome.textContent, /受理/);
+  for (let i = 0; i < 80 && timers.length; i++) await runTimers();
+  assert.doesNotMatch(page.outcome.textContent, /受理/);
+  // A refusal the server answered is definite and the form stays editable.
+  run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+  page = requestForm(); page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
+  confirmAnswer = async () => reply({error: "source_changed"}, false);
+  await page.send();
+  assert.match(page.outcome.textContent, /起点の投稿が変わっています/);
+  assert.ok(!page.title.disabled); assert.equal(page.submit.disabled, false);
+  // So is the gate's bare 403 (no JSON): the feature is unavailable, nothing was queued.
+  confirmAnswer = async () => ({ok: false, status: 403, json: async () => {throw new SyntaxError("not JSON");}});
+  await page.send();
+  assert.match(page.outcome.textContent, /依頼の操作は今は使えません/);
+  assert.ok(!page.title.disabled); assert.equal(page.submit.disabled, false);
+  sandbox.confirm = () => false;
+}
+async function checkRequestUpdateAndReceipt() {
+  const run = code => vm.runInContext(code, sandbox);
+  residentSession();
+  run('state.project = 101; state.openPatient = {project_id: 101, heading: "合成 花子"}');
+  const item = {request_id: 7, title: "合成の依頼", status: "open", revision: 3, current_source_hash: "b".repeat(64), assignee: null, due_date: null};
+  sandbox.item = item;
+  let dialog = "", receipts = [];
+  sandbox.confirm = text => {dialog = text; return true;};
+  sandbox.fetch = async (route, options) => {
+    const body = options?.body && JSON.parse(options.body);
+    if (route === "api/ops/request.preview") return reply({payload: {cmd: "request.update", command_id: "33333333-3333-4333-8333-333333333333", patch: body.patch}, payload_hash: "c".repeat(64)});
+    if (route === "api/ops/request.confirm") return reply({receipt: {command_id: "33333333-3333-4333-8333-333333333333", payload_hash: "c".repeat(64), outcome: "queued"}});
+    const next = receipts.shift();
+    if (next instanceof Error) throw next;
+    return reply({receipt: next});
+  };
+  run('requestFormPanel({mode: "edit", project: 101, item})');
+  let page = requestForm(); page.reason.value = "合成の理由";
+  await page.send();
+  assert.equal(page.outcome.textContent, "変更がありません。");
+  const status = page.form.querySelector("select");
+  status.value = "done";
+  // The receipt poll keeps going through a slow or failed lookup until the runner answers.
+  receipts = [{outcome: "not_processed"}, new TypeError("Failed to fetch"), {outcome: "result_unavailable"}, {outcome: "applied"}];
+  await page.send();
+  assert.match(dialog, /合成 花子/); assert.match(dialog, /状態: 受け入れ待ち → 完了/);
+  for (let i = 0; i < 5 && timers.length; i++) await runTimers();
+  assert.match(page.outcome.textContent, /適用されました/);
+  // A refusal recorded by the runner is worded for staff.
+  run('requestFormPanel({mode: "edit", project: 101, item})');
+  page = requestForm(); page.reason.value = "合成の理由"; page.form.querySelector("select").value = "done";
+  receipts = [{outcome: "rejected", error: "revision_conflict"}];
+  await page.send();
+  assert.match(page.outcome.textContent, /他の人が先に更新しています/);
+  assert.doesNotMatch(page.outcome.textContent, /revision_conflict/);
+  sandbox.confirm = () => false;
+}
+async function checkRequestListFollowsPatient() {
+  const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
+  residentSession();
+  run('state.project = 101');
+  const answers = [];
+  sandbox.fetch = () => new Promise(resolve => answers.push(resolve));
+  sandbox.api = () => new Promise(() => {});
+  const old = run("openRequestsPanel")(101);
+  run("selectPatient")({project_id: 102, heading: "合成 太郎", message_count: 1, fetch_state: "complete"});
+  answers.shift()(reply({items: [{request_id: 1, title: "前の患者の合成依頼", status: "open", revision: 1, updated_at: 1793491200}]}));
+  await old;
+  assert.doesNotMatch(content(view), /前の患者の合成依頼/);
+  // Beyond one page the list says so and loads the rest on demand.
+  run('state.project = 101');
+  const shown = run("openRequestsPanel")(101);
+  answers.shift()(reply({items: [{request_id: 2, title: "合成依頼A", status: "open", revision: 1, updated_at: 1793491200}], next_cursor: "page2"}));
+  await shown;
+  const more = button(view, "さらに表示");
+  assert.ok(more, "a list with more pages offers the rest");
+  const loading = more.onclick();
+  answers.shift()(reply({items: [{request_id: 3, title: "合成依頼B", status: "open", revision: 1, updated_at: 1793491200}], next_cursor: null}));
+  await loading;
+  assert.match(content(view), /合成依頼A[\s\S]*合成依頼B/);
+  assert.equal(button(view, "さらに表示"), null);
+}
+async function checkBulkLinkConfirmOnce() {
+  const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []');
+  sandbox.api = async kind => kind === "hc/link-candidates"
+    ? {patients: [{patient_id: 7, name: "合成 花子", candidates: [{project_id: 11, patient_name: "合成 花子"}]},
+                  {patient_id: 8, name: "合成 太郎", candidates: [{project_id: 12, patient_name: "合成 太郎"}]}], rooms: []}
+    : {items: [], next_cursor: null};
+  const open = async () => {
+    await run("showLinkReview()");
+    const table = view.querySelector("table"), confirm = find(view, node => node.textContent === "選んだ行を対応付ける");
+    const links = table.querySelectorAll("button").filter(node => node.textContent === "結ぶ");
+    links[0].onclick(); table.listeners.click();
+    return {table, confirm, links, message: () => content(view)};
+  };
+  // In flight: choosing another row does not re-enable 確定.
+  let page = await open(), answer;
+  sandbox.fetch = () => new Promise(resolve => {answer = resolve;});
+  const sending = page.confirm.onclick();
+  page.links[1].onclick(); page.table.listeners.click();
+  assert.equal(page.confirm.disabled, true, "no second send while the first is in flight");
+  answer(reply({results: [{patient: 7, project: 11, ok: true}], linked: 1}));
+  await sending;
+  // Done: a click anywhere in the table leaves 確定 off, so the shown result is never overwritten.
+  page.table.listeners.click();
+  assert.equal(page.confirm.disabled, true, "no resend after success");
+  // A lost answer: the links may exist, so the screen says so and 確定 stays off until the candidates are read again.
+  for (const lost of lostAnswers()) {
+    page = await open();
+    sandbox.fetch = lost;
+    await page.confirm.onclick();
+    page.table.listeners.click();
+    assert.equal(page.confirm.disabled, true);
+    assert.match(page.message(), /確認できませんでした/);
+    assert.doesNotMatch(page.message(), /Failed to fetch/);
+  }
+  // A refusal the server answered is definite: 確定 comes back.
+  page = await open();
+  sandbox.fetch = async () => reply({error: "actor_required"}, false);
+  await page.confirm.onclick();
+  assert.match(page.message(), /操作者を選んでください/);
+  assert.equal(page.confirm.disabled, false);
+}
+async function checkHomecareCreateOutcomeUnknown() {
+  // A create whose answer is lost may have been stored: saving again could register it twice, so the form waits for a re-read.
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
+  const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
+  if (run("typeof rxForm") === "function") forms.push(["prescription", () => run("rxForm(1, null, () => {})"), () => run('rxForm(1, {prescription_id: 1, version: 1, lines: []}, () => {})')]);
+  for (const [kind, create, edit] of forms) {
+    for (const [mode, make] of [["create", create], ["update", edit]]) {
+      for (const [index, lost] of lostAnswers().entries()) {
+        const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
+        sandbox.fetch = lost;
+        await form.onsubmit({preventDefault() {}});
+        const message = content(form), label = `${kind} ${mode} answer ${index}`;
+        assert.match(message, /確認できませんでした/, label);
+        assert.doesNotMatch(message, /Failed to fetch/, label);
+        assert.equal(save.disabled, mode === "create", `${label}: only an update is safe to send again`);
+      }
+      // A 5xx the server answered with a code is definite: nothing was stored, so 登録 comes back.
+      const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
+      sandbox.fetch = async () => reply({error: "not_found"}, false, 503);
+      await form.onsubmit({preventDefault() {}});
+      assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
+      assert.equal(save.disabled, false, `${kind} ${mode}`);
+    }
+  }
+}
+async function checkOpenMcsMissingKeepsTarget() {
+  // A patient not found keeps its own id in the address, so 更新 does not open the previous patient.
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.enabled = true; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; state.lastProject = 11');
+  sandbox.api = async () => ({items: [], next_cursor: null});
+  await run("openMcs(22)");
+  assert.equal(new URLSearchParams(sandbox.location.hash.slice(1)).get("project"), "22");
+}
+
+async function main() {await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
+  await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget();
+  console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

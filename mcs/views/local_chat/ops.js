@@ -3,8 +3,13 @@
 // Resident-screen stamp sending (#463): the browser names only the target, the operation and
 // its reason; the server derives the actor from the staff session and the evidence from the
 // snapshot.  The answer is the queued state — the outcome arrives later through stamp-status.
-const stampKinds = {viewed: "見ました", accepted: "承知", thanked: "感謝", good: "いいね", completed: "完了"};
+// Kind → [label, emoji], as mcs/stamps/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
+const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {confirmed: "送信確認済み", unknown: "結果不明", rejected: "拒否", queued: "受理（送信待ち）"};
+const stampErrors = {stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
+  stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
+  stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
+  stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
 
 function localStampControls(row) {
   if (typeof hc === "undefined" || !hc.resident || !hc.user || row.body_state === "deleted") return null;
@@ -21,14 +26,15 @@ function localStampControls(row) {
     return null;
   }
   const box = el("span", null, "stamp-controls");
-  const self = row.stamps?.self;
-  for (const [kind, label] of Object.entries(stampKinds)) {
-    if (self === label) continue;  // already pressed: only cancelling it makes sense
+  const self = row.stamps?.self || "";
+  for (const [kind, [label, emoji]] of Object.entries(stampKinds)) {
+    if (self.includes(emoji)) continue;  // already pressed: only cancelling it makes sense
     const button = el("button", label, "stamp-button");
     button.onclick = () => sendLocalStamp(row, "add", kind, label, button);
     box.append(button);
   }
-  if (self && stampKinds[reverseStampKind(self)]) {
+  // Any own stamp can be taken back, including a kind this page has no button for (❔).
+  if (self) {
     const cancel = el("button", "取り消し", "stamp-button stamp-cancel");
     cancel.onclick = () => sendLocalStamp(row, "cancel", null, null, cancel);
     box.append(cancel);
@@ -36,39 +42,32 @@ function localStampControls(row) {
   return box;
 }
 
-function reverseStampKind(label) {
-  for (const [kind, value] of Object.entries(stampKinds)) if (value === label) return kind;
-  return null;
-}
-
 async function sendLocalStamp(row, op, kind, label, button) {
   const reason = globalThis.prompt(op === "cancel" ? "取り消す理由（必須）" : `「${label}」を送る理由（必須）`);
   if (reason === null) return;
   if (!reason.trim()) {globalThis.alert("理由は必須です。"); return;}
   button.disabled = true;
-  const status = el("span", null, "stamp-status");
-  button.after(status);
-  try {
-    const body = {project_id: row.project_id, message_id: row.message_id, op, reason: reason.trim()};
-    if (op === "add") body.reaction_type = kind;
-    const {ok, data} = await csrfPost("api/hc/stamp", body, hc.csrf);
-    if (!ok) {
-      const errors = {stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
-        stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
-        stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
-        stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
-      status.textContent = errors[data.error] || "送信できませんでした";
-      return;
-    }
-    // 受理: queued on the server, never sent yet.  The outcome is polled a few times, then
-    // left to the next screen refresh — the wire proof is the ledger's receipt, not this page.
-    status.textContent = stampOutcomes.queued;
-    pollStampStatus(data.command_id, status);
-  } catch {
-    status.textContent = "サーバーに接続できませんでした";
-  } finally {
-    button.disabled = false;
+  // One note per button: a later attempt replaces it.
+  let status = button.nextElementSibling?.className === "stamp-status" ? button.nextElementSibling : null;
+  if (!status) {status = el("span", null, "stamp-status"); button.after(status);}
+  status.textContent = "";
+  const body = {project_id: row.project_id, message_id: row.message_id, op, reason: reason.trim()};
+  if (op === "add") body.reaction_type = kind;
+  const answer = await csrfPost("api/hc/stamp", body, hc.csrf);
+  if (answer.unknown) {
+    // The stamp could be queued, so the button stays pressed.
+    status.textContent = `${stampOutcomes.unknown}（送信されたか確認できません。投稿のスタンプ状態は更新で確認できます）`;
+    return;
   }
+  if (!answer.ok) {
+    status.textContent = stampErrors[answer.data.error] || "送信できませんでした";
+    button.disabled = false;
+    return;
+  }
+  // 受理: queued on the server, never sent yet.  The outcome is polled a few times, then
+  // left to the next screen refresh — the wire proof is the ledger's receipt, not this page.
+  status.textContent = stampOutcomes.queued;
+  pollStampStatus(answer.data.command_id, status);
 }
 
 function pollStampStatus(commandId, status) {
@@ -83,15 +82,15 @@ function pollStampStatus(commandId, status) {
         credentials: "same-origin", referrerPolicy: "no-referrer"});
       const data = await reply.json().catch(() => ({}));
       if (data.state === "confirmed") {status.textContent = stampOutcomes.confirmed; return true;}
-      if (data.state === "rejected") {status.textContent = stampOutcomes.rejected + (data.error ? `（${data.error}）` : ""); return true;}
+      if (data.state === "rejected") {status.textContent = `${stampOutcomes.rejected}（${stampErrors[data.error] || "理由を判別できません"}）`; return true;}
       if (data.state === "unknown") {status.textContent = stampOutcomes.unknown; return true;}
     } catch { /* the next attempt decides */ }
     return false;
   });
 }
 
-// Pre-restart servers do not carry api/session vocabulary yet; the Python table is the source and
-// tests/meta keep this compatibility fallback identical to it.
+// Servers started before api/session carried the vocabulary use this copy; the source is
+// mcs/views/local_chat_vocabulary.py REQUEST_STATUSES.
 const requestStatusFallback = {open: "受け入れ待ち", in_progress: "対応中", done: "完了", cancelled: "取り消し"};
 function requestStatuses() {
   return hc.vocabulary?.request_statuses || requestStatusFallback;
@@ -107,19 +106,32 @@ const requestOutcomes = {
   unknown: "結果不明",
   queued: "受理（送信待ち）",
 };
+const requestErrors = {
+  no_changes: "変更がありません。",
+  reason_required: "理由は必須です。", bad_reason: "理由を正しく入力してください。",
+  revision_conflict: "他の人が先に更新しています。一覧を開き直してください。",
+  source_changed: "起点の投稿が変わっています。内容を確かめてからやり直してください。",
+  snapshot_changed: "状態が変わっています。一覧を開き直してください。",
+  source_incomplete: "起点の投稿の本文がそろっていないため作成できません。",
+  loop_candidate_stale: "確認した候補が変わっています。やり直してください。",
+  access_log_unavailable: "操作を記録できないため送信できません。",
+  enqueue_failed: "コマンドを登録できませんでした。",
+  bad_request: "入力を確かめてください。",
+  command_id_conflict: "同じ操作番号が別の内容で使われています。",
+  connection_lost: "サーバーに接続できませんでした。",
+  error_403: "依頼の操作は今は使えません。職員としてログインしているか、依頼の受付の準備ができているかを確かめてください。",
+};
+const requestErrorText = error => requestErrors[error.message] || "送信できませんでした。入力と状態を確かめてください。";
 
 function opsAvailable() {
   return typeof hc !== "undefined" && hc.resident && hc.user;
 }
 
+// csrfPost decides what is definite; an `unknown` answer is thrown with `unknown` set.
 async function opsPost(route, body) {
-  const response = await fetch(route, {
-    method: "POST", credentials: "same-origin",
-    headers: {"Content-Type": "application/json", "X-MCS-CSRF": hc.csrf},
-    body: JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `error_${response.status}`);
+  const {ok, unknown, status, data} = await csrfPost(route, body, hc.csrf);
+  if (unknown) throw Object.assign(new Error("connection_lost"), {unknown: true});
+  if (!ok) throw new Error(data.error || `error_${status}`);
   return data;
 }
 
@@ -131,42 +143,68 @@ function requestCreateButton(row) {
   return button;
 }
 
+function requestRow(project, item) {
+  const row = el("div", null, "request-row");
+  const head = el("div", null, "request-head");
+  head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
+  row.append(head);
+  const meta = [];
+  if (item.assignee) meta.push(`担当 ${item.assignee}`);
+  if (item.due_date) meta.push(`期限 ${item.due_date}`);
+  meta.push(`更新 ${postTime(item.updated_at)}`);
+  row.append(el("div", meta.join(" · "), "request-meta"));
+  if (item.source_state === "stale") row.append(chip("起点の投稿は変更されています", "warn"));
+  if (item.source_state === "source_missing") row.append(chip("起点の投稿が見つかりません", "warn"));
+  const edit = el("button", "編集", "stamp-button");
+  edit.type = "button";
+  edit.onclick = () => requestFormPanel({mode: "edit", project, item});
+  row.append(edit);
+  return row;
+}
+
 async function openRequestsPanel(project, status = "open") {
   if (!opsAvailable()) return;
   shell.main(el("p", "依頼を読込中…", "context-empty"));
+  // Each shell.main is a new turn of the main area: an answer for an older turn or another patient is dropped.
+  let turn = state.mainRequest;
+  const current = () => turn === state.mainRequest && state.project === project;
+  const page = async cursor => {
+    const query = new URLSearchParams({project});
+    if (status) query.set("status", status);
+    if (cursor) query.set("cursor", cursor);
+    const data = await (await fetch(`api/requests?${query}`, {credentials: "same-origin"})).json();
+    if (data.error) throw new Error(data.error);
+    return data;
+  };
   let data;
-  try {
-    const query = status ? `?project=${project}&status=${status}` : `?project=${project}`;
-    data = await (await fetch(`api/requests${query}`, {credentials: "same-origin"})).json();
-  } catch {
-    shell.main(el("p", "依頼を読み込めませんでした。", "context-empty"));
+  try {data = await page(null);} catch {
+    if (current()) shell.main(el("p", "依頼を読み込めませんでした。", "context-empty"));
     return;
   }
-  if (data.error) {shell.main(el("p", "依頼を読み込めませんでした。", "context-empty")); return;}
+  if (!current()) return;
   const strip = tabs(Object.entries(requestStatuses()), status,
     key => openRequestsPanel(project, key));
   const list = el("div", null, "requests-list");
   const items = data.items || [];
   if (!items.length) list.append(el("p", "この状態の依頼はありません。", "context-empty"));
-  for (const item of items) {
-    const row = el("div", null, "request-row");
-    const head = el("div", null, "request-head");
-    head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
-    row.append(head);
-    const meta = [];
-    if (item.assignee) meta.push(`担当 ${item.assignee}`);
-    if (item.due_date) meta.push(`期限 ${item.due_date}`);
-    meta.push(`更新 ${postTime(item.updated_at)}`);
-    row.append(el("div", meta.join(" · "), "request-meta"));
-    if (item.source_state === "stale") row.append(chip("起点の投稿は変更されています", "warn"));
-    if (item.source_state === "source_missing") row.append(chip("起点の投稿が見つかりません", "warn"));
-    const edit = el("button", "編集", "stamp-button");
-    edit.type = "button";
-    edit.onclick = () => requestFormPanel({mode: "edit", project, item});
-    row.append(edit);
-    list.append(row);
-  }
-  shell.main(el("h2", "依頼"), strip, list);
+  list.append(...items.map(item => requestRow(project, item)));
+  const more = el("button", "さらに表示", "load-more");
+  more.type = "button";
+  let cursor = data.next_cursor;
+  more.onclick = async () => {
+    more.disabled = true;
+    let next;
+    try {next = await page(cursor);} catch {
+      if (current()) {more.disabled = false; fail({message: "続きの依頼を読み込めませんでした。"});}
+      return;
+    }
+    if (!current()) return;
+    list.append(...(next.items || []).map(item => requestRow(project, item)));
+    cursor = next.next_cursor;
+    if (cursor) more.disabled = false; else more.remove();
+  };
+  shell.main(el("h2", "依頼"), strip, list, ...(cursor ? [more] : []));
+  turn = state.mainRequest;
 }
 
 function requestFormPanel({mode, project, sourceMessageId = null, item = null}) {
@@ -197,9 +235,11 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null}) 
   submit.type = "submit";
   const outcome = el("p", null, "request-outcome");
   form.append(submit, outcome);
+  // `unconfirmed` holds a confirmed payload whose answer was lost; only it may be sent again.
+  const request = {mode, project, sourceMessageId, item, title, assignee, due, reason, status, submit, outcome, unconfirmed: null};
   form.onsubmit = event => {
     event.preventDefault();
-    submitRequest({mode, project, sourceMessageId, item, title, assignee, due, reason, status, submit, outcome});
+    return submitRequest(request);
   };
   const back = el("button", "依頼一覧へ戻る", "reply-link");
   back.type = "button";
@@ -207,77 +247,123 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null}) 
   shell.main(el("h2", mode === "create" ? "依頼の作成" : "依頼の編集"), back, form);
 }
 
-async function submitRequest({mode, project, sourceMessageId, item, title, assignee, due, reason, status, submit, outcome}) {
+function requestBody({mode, project, sourceMessageId, item, title, assignee, due, reason, status}) {
+  if (mode === "create") {
+    const body = {action: "create", project_id: project, source_message_id: sourceMessageId,
+                  title: title.value.trim(), reason: reason.value};
+    if (assignee.value) body.assignee = assignee.value;
+    if (due.value) body.due_date = due.value;
+    return body;
+  }
+  const patch = {};
+  if (title.value.trim() !== item.title) patch.title = title.value.trim();
+  if ((assignee.value || "") !== (item.assignee || "")) patch.assignee = assignee.value || null;
+  if ((due.value || "") !== (item.due_date || "")) patch.due_date = due.value || null;
+  if (status.value !== item.status) patch.status = status.value;
+  if (!Object.keys(patch).length) throw new Error("no_changes");
+  return {action: "update", project_id: project, request_id: item.request_id, patch,
+          expected_revision: item.revision, expected_source_hash: item.current_source_hash,
+          reason: reason.value};
+}
+
+// What the staff member approves: the patient, and for an update every field it changes.
+function requestConfirmText({mode, project, item, reason}, payload) {
+  const patient = state.openPatient?.project_id === project ? patientTitle(state.openPatient) : `ID ${project}`;
+  const lines = [mode === "create" ? "依頼を作成します。" : "依頼を更新します。", `患者: ${patient}`];
+  if (mode === "create") lines.push(`件名: ${payload.title}`);
+  else {
+    const patch = payload.patch || {}, shown = value => value || "なし";
+    lines.push(`件名: ${item.title}`);
+    if ("title" in patch) lines.push(`件名の変更: ${item.title} → ${patch.title}`);
+    if ("assignee" in patch) lines.push(`担当: ${shown(item.assignee)} → ${shown(patch.assignee)}`);
+    if ("due_date" in patch) lines.push(`期限: ${shown(item.due_date)} → ${shown(patch.due_date)}`);
+    if ("status" in patch) lines.push(`状態: ${requestStatusLabel(item.status)} → ${requestStatusLabel(patch.status)}`);
+  }
+  lines.push(`理由: ${reason.value}`);
+  return `${lines.join("\n")}\n\nこの内容で送信しますか？`;
+}
+
+function lockRequestForm(request) {
+  for (const input of [request.title, request.assignee, request.due, request.reason, request.status]) input.disabled = true;
+}
+
+async function submitRequest(request) {
+  const {submit, outcome} = request;
   submit.disabled = true;
   outcome.textContent = "";
-  try {
-    let body;
-    if (mode === "create") {
-      body = {action: "create", project_id: project, source_message_id: sourceMessageId,
-              title: title.value.trim(), reason: reason.value};
-    } else {
-      const patch = {};
-      if (title.value.trim() !== item.title) patch.title = title.value.trim();
-      if ((assignee.value || "") !== (item.assignee || "")) patch.assignee = assignee.value || null;
-      if ((due.value || "") !== (item.due_date || "")) patch.due_date = due.value || null;
-      if (status.value !== item.status) patch.status = status.value;
-      if (!Object.keys(patch).length) throw new Error("no_changes");
-      body = {action: "update", project_id: project, request_id: item.request_id, patch,
-              expected_revision: item.revision, expected_source_hash: item.current_source_hash,
-              reason: reason.value};
-    }
-    if (assignee.value && mode === "create") body.assignee = assignee.value;
-    if (due.value && mode === "create") body.due_date = due.value;
-    const preview = await opsPost("api/ops/request.preview", body);
-    const summary = mode === "create"
-      ? `依頼を作成します。\n件名: ${preview.payload.title}`
-      : `依頼を更新します。\n件名: ${preview.payload.patch.title || item.title}`;
-    if (!globalThis.confirm(`${summary}\n理由: ${reason.value}\n\nこの内容で送信しますか？`)) {
+  let sent = request.unconfirmed;
+  if (!sent) {
+    let preview;
+    try {
+      preview = await opsPost("api/ops/request.preview", requestBody(request));
+    } catch (error) {
+      // A preview changes nothing, so every failure here can simply be tried again.
+      outcome.textContent = requestErrorText(error);
       submit.disabled = false;
       return;
     }
-    const confirmed = await opsPost("api/ops/request.confirm", {
-      payload: preview.payload, payload_hash: preview.payload_hash});
-    outcome.textContent = `受理されました。${requestOutcomes.queued}`;
-    pollOpsReceipt(confirmed.receipt.command_id, confirmed.receipt.payload_hash, outcome);
-  } catch (error) {
-    const messages = {
-      no_changes: "変更がありません。",
-      reason_required: "理由は必須です。", bad_reason: "理由を正しく入力してください。",
-      revision_conflict: "他の人が先に更新しています。一覧を開き直してください。",
-      source_changed: "起点の投稿が変わっています。内容を確かめてからやり直してください。",
-      snapshot_changed: "状態が変わっています。一覧を開き直してください。",
-      source_incomplete: "起点の投稿の本文がそろっていないため作成できません。",
-      loop_candidate_stale: "確認した候補が変わっています。やり直してください。",
-      access_log_unavailable: "操作を記録できないため送信できません。",
-      enqueue_failed: "コマンドを登録できませんでした。",
-      bad_request: "入力を確かめてください。",
-    };
-    outcome.textContent = messages[error.message] || `送信できませんでした（${error.message}）。`;
-    submit.disabled = false;
+    if (!globalThis.confirm(requestConfirmText(request, preview.payload))) {
+      submit.disabled = false;
+      return;
+    }
+    sent = {payload: preview.payload, payload_hash: preview.payload_hash};
   }
+  let receipt;
+  try {
+    receipt = (await opsPost("api/ops/request.confirm", sent)).receipt;
+  } catch (error) {
+    if (!error.unknown && !request.unconfirmed) {
+      outcome.textContent = requestErrorText(error);
+      submit.disabled = false;
+      return;
+    }
+    receipt = null;
+    if (!error.unknown) {
+      // The earlier send may already have created it: a refusal of the resend does not settle that, and the same
+      // command id stays safe to send again.
+      outcome.textContent = `${requestOutcomes.unknown}。再送は受け付けられませんでした（${requestErrorText(error)}）依頼一覧で確かめてください。`;
+      submit.disabled = false;
+      return;
+    }
+  }
+  if (!receipt?.command_id) {
+    // The command may be queued.  Its command id makes a resend of the same payload a replay, never a second request.
+    request.unconfirmed = sent;
+    lockRequestForm(request);
+    submit.textContent = "同じ内容で再送";
+    submit.disabled = false;
+    const check = request.mode === "create" ? "見つからなければ" : "変更されていなければ";
+    outcome.textContent = `${requestOutcomes.unknown}。送信できたか確認できませんでした。依頼一覧で確かめ、${check}「同じ内容で再送」を押してください（同じ操作は二重に適用されません）。`;
+    return;
+  }
+  lockRequestForm(request);
+  const accepted = receipt.outcome === "queued";
+  outcome.textContent = accepted ? `受理されました。${requestOutcomes.queued}` : `${requestOutcomes.unknown}。登録できたか確認しています。`;
+  pollOpsReceipt(receipt.command_id, receipt.payload_hash, outcome, accepted);
 }
 
-function pollOpsReceipt(commandId, digest, target) {
+function pollOpsReceipt(commandId, digest, target, accepted) {
+  const query = new URLSearchParams({command_id: commandId, payload_hash: digest});
   pollUntil(async attempt => {
+    let receipt = {};
     try {
-      const response = await fetch(`api/ops/receipt?command_id=${commandId}&payload_hash=${digest}`,
-        {credentials: "same-origin"});
-      const data = await response.json();
-      const receipt = data.receipt || {};
-      if (receipt.outcome === "applied" || receipt.outcome === "rejected") {
-        target.textContent = receipt.outcome === "applied"
-          ? "適用されました。一覧に反映されます。"
-          : `拒否されました（${receipt.error || "理由不明"}）。`;
-        return true;
-      }
-      // Processing can take minutes (see changes/v133-local-request-ops.json):
-      // keep polling for five minutes so a slow rejection is still reported here.
-      if (receipt.outcome === "not_processed" && attempt < 75) return false;
-      target.textContent = `${requestOutcomes[receipt.outcome] || requestOutcomes.unknown}。再送せず、あとで依頼一覧で確かめてください。`;
-    } catch {
-      target.textContent = `${requestOutcomes.unknown}。あとで一覧で確かめてください。`;
+      const response = await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"});
+      receipt = (await response.json()).receipt || {};
+    } catch { /* a failed lookup is no answer: the next attempt decides */ }
+    if (receipt.outcome === "applied") {
+      target.textContent = "適用されました。一覧に反映されます。";
+      return true;
     }
+    if (receipt.outcome === "rejected") {
+      target.textContent = `拒否されました（${requestErrors[receipt.error] || "理由を判別できません"}）。`;
+      return true;
+    }
+    // Processing can take minutes (see changes/v133-local-request-ops.json):
+    // keep polling for five minutes so a slow rejection is still reported here.
+    if (attempt < 75) return false;
+    // Only an enqueue the server confirmed is 受理; otherwise the last word stays 結果不明.
+    const last = accepted ? requestOutcomes[receipt.outcome] || requestOutcomes.unknown : requestOutcomes.unknown;
+    target.textContent = `${last}。再送せず、あとで依頼一覧で確かめてください。`;
     return true;
   });
 }

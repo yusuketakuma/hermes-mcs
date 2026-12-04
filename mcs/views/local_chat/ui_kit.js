@@ -45,12 +45,20 @@ function tabs(items, current, onPick) {
 }
 // The page frame: mode, one-line heading, the main area and (on phones) the patient sheet.
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
-// A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, status, data}; data is {} when the reply is not JSON.
+// A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
+// the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare
+// 5xx (a proxy in front) or an unreadable success is `unknown`: the write may have happened, so the caller must not offer a new one.
 async function csrfPost(route, body, csrf) {
-  const reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
-    headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
-  const data = await reply.json().catch(() => ({}));
-  return {ok: reply.ok, status: reply.status, data};
+  let reply;
+  try {
+    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+      headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
+  } catch {
+    return {ok: false, unknown: true, status: 0, data: {}};
+  }
+  const data = await reply.json().catch(() => null);
+  const unknown = reply.ok ? data === null : !data?.error && reply.status >= 500;
+  return {ok: reply.ok && !unknown, unknown, status: reply.status, data: data || {}};
 }
 // Runs step(attempt) now and again every `interval` ms until a step returns true. A step ends its own polling (a result, or running out of attempts).
 function pollUntil(step, interval = 4000, attempt = 0) {

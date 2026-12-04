@@ -33,8 +33,10 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。"};
+// A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body) {
-  const {ok, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
+  const {ok, unknown, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
+  if (unknown) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
   if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
   return data;
 }
@@ -135,15 +137,21 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null} = {
       data = current ? await hcPost(`${kind}.update`, {id: current[`${kind}_id`], values, expected_version: current.version})
                      : await hcPost(`${kind}.create`, {values});
     } catch (error) {
-      message.textContent = error.message;
+      saveFailed(error, save, message, !current);
       for (const name of error.fields || []) form.querySelector(`[name="${name}"]`)?.closest(".hc-field")?.classList.add("invalid");
-      save.disabled = false;
       return;
     }
     current = data.record;
     await afterSave(save, message, () => onSaved(data.record));
   };
   return form;
+}
+// A create whose answer was lost may be stored: saving again could register it twice, so 登録 waits for a re-read.
+// An update carries its version, so a second try is refused rather than applied twice.
+function saveFailed(error, save, message, creating) {
+  const unsure = creating && error.code === "outcome_unknown";
+  message.textContent = unsure ? "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。" : error.message;
+  save.disabled = unsure;
 }
 async function afterSave(save, message, refresh) {
   // From here the form edits the stored record, so a retry after a failed refresh never creates it twice.
@@ -864,11 +872,14 @@ async function showLinkReview() {
   reason.setAttribute("aria-label", "対応付けの理由");
   const summary = el("p", null, "hc-quiet"), message = el("p", null, "state-note");
   const confirm = el("button", "選んだ行を対応付ける", "button button-primary"); confirm.type = "button";
+  // One send at a time, and none after a result (or a lost answer) is shown: a resend would report the
+  // rows it already linked as failures.
+  let sending = false, settled = false;
   const redrawSummary = () => {
     const count = [...selections.values()].filter(row => row.action === "link").length;
     const rejected = [...selections.values()].filter(row => row.action === "reject").length;
     summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${selections.size - count - rejected} 件。結ばないはこの画面を離れると覚えていません。`;
-    confirm.disabled = !count || hc.actor == null;
+    confirm.disabled = sending || settled || !count || hc.actor == null;
   };
   table.addEventListener("click", redrawSummary);
   redrawSummary();
@@ -880,9 +891,10 @@ async function showLinkReview() {
       message.textContent = "一度に確定できるのは200件までです。200件以内に分けて確定してください。";
       return;
     }
-    confirm.disabled = true;
+    sending = true; confirm.disabled = true;
     try {
       const result = await hcPost("link.bulk", {rows, reason: reason.value});
+      settled = true;
       const failed = result.results.filter(row => !row.ok);
       for (const row of result.results) {
         const note = rowNotes.get(`${row.patient}:${row.project}`);
@@ -895,7 +907,11 @@ async function showLinkReview() {
         : `${result.linked} 件を対応付けました。`;
       try {await loadHcPatients();} catch {message.textContent += " 患者一覧は読み直せませんでした。";}
     } catch (error) {
-      message.textContent = error.message; confirm.disabled = false;
+      const unsure = error.code === "outcome_unknown";
+      settled ||= unsure;
+      message.textContent = unsure ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
+    } finally {
+      sending = false; redrawSummary();
     }
   };
   const form = el("div", null, "hc-link-confirm");
@@ -995,6 +1011,8 @@ async function openMcs(projectId) {
     return;
   }
   state.project = null; state.openPatient = null;
+  // The address names the patient asked for, so 更新 asks again instead of opening the previous one.
+  writeScreenHash({project: projectId});
   shell.heading("患者が見つかりません", `ID ${projectId}`);
   $("timeline-status").textContent = "指定された患者は閲覧範囲に見つかりませんでした。";
   $("timeline-status").hidden = false;
