@@ -82,13 +82,12 @@ def patients(view, allowed, *, query="", cursor=None):
     params = []
     use_list_stats = False
     if has_stats:
-        count_sql, latest_sql = "COALESCE(s.message_count,0)", "s.latest_at"
-        join = " LEFT JOIN patient_message_stats s ON s.project_id=p.project_id"
-    else:
-        store = _generation_store(view)
-        if "reply-stats-table" not in store:
-            store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
-        use_list_stats = settings[0] is not None and store["reply-stats-table"]
+        count_sql, latest_sql = "COALESCE(ms.message_count,0)", "ms.latest_at"
+        join = " LEFT JOIN patient_message_stats ms ON ms.project_id=p.project_id"
+    store = _generation_store(view)
+    if "reply-stats-table" not in store:
+        store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
+    use_list_stats = settings[0] is not None and store["reply-stats-table"]
     if use_list_stats:
         import patient_list_stats
         import inference_version as inference

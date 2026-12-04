@@ -119,7 +119,7 @@ def test_patient_list_reads_proof_bound_message_and_reply_counts(tmp_path, monke
     db = sqlite3.connect(snapshot)
     try:
         with db:
-            db.execute("DROP TABLE patient_message_stats")
+            db.execute("UPDATE patient_message_stats SET message_count=999 WHERE project_id=1")
             db.execute("DROP TABLE patient_reply_counts")
     finally:
         db.close()
