@@ -1,5 +1,5 @@
 """Project source-bound measurements without treating posting order as measurement time."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 import math
 import re
 import unicodedata
@@ -10,6 +10,7 @@ from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 from clinical_dates import written_day
 from patient_context_projection import paired_date_conflict
+from site_time import JST
 
 
 _OTHER_PERSON_CUE = re.compile(rf"(?:{FAMILY_PERSON}|{OTHER_PERSON})(?:さん|様)?(?:の|に|は|が|も|を)")
@@ -85,7 +86,7 @@ def _posted_day(value):
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return (parsed.astimezone(timezone(timedelta(hours=9))).date()
+        return (parsed.astimezone(JST).date()
                 if parsed.tzinfo is not None and parsed.utcoffset() is not None else None)
     except (ValueError, OverflowError):
         return None

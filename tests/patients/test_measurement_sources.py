@@ -14,7 +14,7 @@ import inference_version
 import mcs_queries
 import measurement_sources
 import measurement_timeline
-import rollup
+import rollup_source_pages
 from extract_testkit import _ledger, _message
 from semantic_projection import PROJECTION_VERSION
 
@@ -48,7 +48,7 @@ def _collect(ledger, *, msgs=None):
     messages = (db.execute("SELECT * FROM messages WHERE project_id=1 ORDER BY message_id").fetchall()
                 if msgs is None else msgs)
     blobs = mcs_queries.current_extraction_blobs(db, 1)
-    refs = rollup._clinical_artifact_refs(db, 1, blobs)
+    refs = rollup_source_pages._clinical_artifact_refs(db, 1, blobs)
     return measurement_sources.collect_measurements(db, 1, messages, blobs, refs, cfg={})
 
 
@@ -67,7 +67,7 @@ def test_completion_seal_preserves_current_measurement_reference(tmp_path, monke
         changes_before = ledger.db.total_changes
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
         assert "__mcs_leaf_claims_v1" not in json.loads(blobs[1]["extract_llm"])
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         assert refs[(1, "extract_llm")] == row["artifact_id"]
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         result = measurement_sources.collect_measurements(ledger.db, 1, messages, blobs, refs, cfg={})
@@ -84,12 +84,12 @@ def test_changed_clinical_blob_cannot_reuse_a_current_measurement_reference(tmp_
         body = "本人は2026-10-01の採血 Cr 1.0 mg/dL。"
         _save(ledger, 1, body, {"labs": [_lab(body, "1.0")]}, "2026-10-01T09:00:00+09:00")
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         assert (1, "extract_llm") in refs
         document = json.loads(blobs[1]["extract_llm"])
         document["labs"][0]["value"] = "9.0"
         blobs[1]["extract_llm"] = json.dumps(document, ensure_ascii=False)
-        assert rollup._clinical_artifact_refs(ledger.db, 1, blobs) == {}
+        assert rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs) == {}
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         result = measurement_sources.collect_measurements(ledger.db, 1, messages, blobs, refs, cfg={})
         assert result["records"] == [] and result["coverage"]["unprocessed"] == 1
@@ -608,7 +608,7 @@ def test_audited_canonical_measurement_uses_fact_and_exact_evidence_not_legacy(t
             assert semantic_publication.publish(ledger, 1, 1, bundle["source_fingerprint"], policy, member, doc)
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         result = measurement_sources.collect_measurements(ledger.db, 1, messages, blobs, refs, cfg=cfg)
         assert result["coverage"]["canonical_unverified"] == 0
         assert result["coverage"]["canonical_vital_unprojected"] == 0
@@ -632,7 +632,7 @@ def test_audited_canonical_measurement_uses_fact_and_exact_evidence_not_legacy(t
         ledger.save_messages([original])
         fresh = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         stale = measurement_sources.collect_measurements(ledger.db, 1, fresh, blobs, refs, cfg=cfg)
         assert stale["coverage"]["source_complete"] is False
         assert stale["coverage"]["local_checks_complete"] is False
@@ -662,7 +662,7 @@ def test_local_model_change_does_not_flag_a_stored_extraction(tmp_path, monkeypa
         _save(ledger, 1, body, {"labs": [_lab(body, "1.0")]}, "2026-10-01T09:00:00+09:00")
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         cfg = {"local_llm": {"model": "synthetic-other-model"}}
         result = measurement_sources.collect_measurements(ledger.db, 1, messages, blobs, refs, cfg=cfg)
         assert result["coverage"]["analysis_attention"] == 0
@@ -674,7 +674,7 @@ def test_unknown_config_cannot_be_treated_as_a_completed_model_contract(tmp_path
         _save(ledger, 1, body, {"labs": [_lab(body, "1.0")]}, "2026-10-01T09:00:00+09:00")
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         result = measurement_sources.collect_measurements(ledger.db, 1, messages, blobs, refs)
         assert result["coverage"]["source_complete"] is False
         assert result["coverage"]["analysis_attention"] == 1
@@ -842,7 +842,7 @@ def test_stale_caller_artifact_cannot_be_verified_by_newer_extraction(tmp_path, 
               "2026-10-01T09:00:00+09:00")
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         previous = ledger.db.execute("SELECT meta,model FROM artifacts WHERE artifact_id=?",
                                      (refs[(1, "extract_llm")],)).fetchone()
         ledger.artifact_add("extract_llm", json.dumps({"labs": []}), project_id=1, message_id=1,
@@ -875,7 +875,7 @@ def test_unsafe_input_artifact_is_held_before_json_parsing(tmp_path, monkeypatch
               "2026-10-01T09:00:00+09:00")
         rows = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         blobs[1]["extract_llm"] = bad_blob
         result = measurement_sources.collect_measurements(ledger.db, 1, rows, blobs, refs, cfg={})
         assert result["records"] == [] and result["coverage"]["truncated"]
@@ -1061,7 +1061,7 @@ def test_other_patient_input_cannot_expose_measurement(tmp_path, monkeypatch):
         ledger.ensure_patient(2)
         row = dict(ledger.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         result = measurement_sources.collect_measurements(ledger.db, 2, [row], blobs, refs, cfg={})
         assert result["records"] == []
         assert result["coverage"]["scope_state"] == "observed"
@@ -1087,7 +1087,7 @@ def test_canonical_policy_does_not_revive_local_measurement_when_projection_is_s
                             project_id=1, message_id=1, meta=meta)
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         assert "canonical_projection" not in blobs[1] and "extract_llm" in blobs[1]
         cfg = _cfg("enforce", loop_mode="off", fact_source="canonical", fact_source_gate="g6-v1:test")
         result = measurement_sources.collect_measurements(ledger.db, 1, messages, blobs, refs, cfg=cfg)
@@ -1136,7 +1136,7 @@ def test_canonical_policy_without_projection_does_not_fall_back_to_local(tmp_pat
               "2026-10-01T09:00:00+09:00")
         messages = ledger.db.execute("SELECT * FROM messages WHERE project_id=1").fetchall()
         blobs = mcs_queries.current_extraction_blobs(ledger.db, 1)
-        refs = rollup._clinical_artifact_refs(ledger.db, 1, blobs)
+        refs = rollup_source_pages._clinical_artifact_refs(ledger.db, 1, blobs)
         cfg = _cfg("enforce", loop_mode="off", fact_source="canonical", fact_source_gate="g6-v1:test")
         result = measurement_sources.collect_measurements(ledger.db, 1, messages, blobs, refs, cfg=cfg)
         assert not result["records"] and result["coverage"]["canonical_unverified"] == 1

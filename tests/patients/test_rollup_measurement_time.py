@@ -15,6 +15,8 @@ import history_walk
 import notify_patient_summary
 import mcs_queries
 import rollup
+import rollup_vitals
+import rollup_builder
 import rollup_coverage
 import rollup_scan
 import rollup_source_signature
@@ -159,7 +161,7 @@ def test_other_person_or_explicit_noncurrent_report_does_not_replace_patient_val
 
 
 def test_noncurrent_vital_shortcuts_refuse_ambiguous_sentences():
-    classify = rollup._noncurrent_vital_reference
+    classify = rollup_vitals._noncurrent_vital_reference
     assert classify("家族の2026-10-04体温37.2℃でした。本人の体温も37.2℃でした。", {"bt": 37.2}) is None
     assert classify("本人の体温37.2℃の測定を予定していません。", {"bt": 37.2}) is None
     assert classify("本人は測定後に体温37.2℃の測定を予定しています。", {"bt": 37.2}) is None
@@ -434,7 +436,7 @@ def test_absent_configuration_and_canonical_without_policy_cannot_prove_source(s
     assert out["measurement_coverage"]["complete"] is False
     assert not out.get("latest_vitals") and not out.get("recent_labs")
     row = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    assert not rollup._measurement_source_bound(store.db, row, "canonical_projection", {})
+    assert not rollup_source_pages._measurement_source_bound(store.db, row, "canonical_projection", {})
 
 
 def test_candidate_fingerprint_handles_rollup_internal_sentinel_and_binds_policy(monkeypatch):
@@ -443,7 +445,7 @@ def test_candidate_fingerprint_handles_rollup_internal_sentinel_and_binds_policy
     monkeypatch.setattr(semantic_candidate, '_LOADED_SOURCES', None)
     before = semantic_candidate.candidate_fingerprint({})
     assert isinstance(before, str) and len(before) == 64
-    monkeypatch.setattr(rollup, 'PERIOD_CHECK_VERSION', rollup.PERIOD_CHECK_VERSION + 1)
+    monkeypatch.setattr(rollup_builder, 'PERIOD_CHECK_VERSION', rollup_builder.PERIOD_CHECK_VERSION + 1)
     monkeypatch.setattr(semantic_candidate, '_LOADED_SOURCES', None)
     assert semantic_candidate.candidate_fingerprint({}) != before
 
@@ -454,8 +456,8 @@ def test_source_batch_matches_single_and_preserves_duplicates_and_page_limit(sto
     _save(store, 1, '2026-10-03T09:00:00+09:00', body, vitals={'bt': 36.4})
     row = store.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone()
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
-    expected = rollup._measurement_source_bound(store.db, row, 'extract_llm', {})
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
+    expected = rollup_source_pages._measurement_source_bound(store.db, row, 'extract_llm', {})
     assert expected
     sizes = []
     original = extract_llm.progress_for_messages
@@ -465,7 +467,7 @@ def test_source_batch_matches_single_and_preserves_duplicates_and_page_limit(sto
         return original(db, rows, model=model)
 
     monkeypatch.setattr(extract_llm, 'progress_for_messages', record)
-    assert rollup._measurement_sources_bound(store.db, [row] * count, ['extract_llm'] * count, refs, {}) == [expected] * count
+    assert rollup_source_pages._measurement_sources_bound(store.db, [row] * count, ['extract_llm'] * count, refs, {}) == [expected] * count
     assert sizes == ([64, 1] if count == 65 else [count] if count else [])
 
 
@@ -475,17 +477,17 @@ def test_source_batch_matches_single_for_scope_model_and_source_selection(store)
     row = store.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone()
     other = {**dict(row), 'project_id': 2}
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
     rows = [row, other, row, row, row]
     kinds = ['extract_llm', 'extract_llm', 'canonical_projection', 'semantic_facts_v4', None]
-    expected = [rollup._measurement_source_bound(store.db, item, kind, {}) for item, kind in zip(rows, kinds)]
+    expected = [rollup_source_pages._measurement_source_bound(store.db, item, kind, {}) for item, kind in zip(rows, kinds)]
     assert expected == [True, False, False, False, False]
-    assert rollup._measurement_sources_bound(store.db, rows, kinds, refs, {}) == expected
-    assert rollup._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, None) == [False]
+    assert rollup_source_pages._measurement_sources_bound(store.db, rows, kinds, refs, {}) == expected
+    assert rollup_source_pages._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, None) == [False]
     wrong_model = {'local_llm': {'model': 'a-different-model'}}
     # Changing the local model keeps a stored extraction current (owner decision 2026-11-17).
-    assert rollup._measurement_source_bound(store.db, row, 'extract_llm', wrong_model)
-    assert rollup._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, wrong_model) == [True]
+    assert rollup_source_pages._measurement_source_bound(store.db, row, 'extract_llm', wrong_model)
+    assert rollup_source_pages._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, wrong_model) == [True]
 
 
 def test_source_batch_matches_single_after_source_aba_and_missing_artifact(store):
@@ -497,11 +499,11 @@ def test_source_batch_matches_single_after_source_aba_and_missing_artifact(store
     store.save_messages([_message(mid=1, project_id=1, body=original, posted_at=posted)])
     row = store.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone()
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
-    expected = rollup._measurement_source_bound(store.db, row, 'extract_llm', {})
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
+    expected = rollup_source_pages._measurement_source_bound(store.db, row, 'extract_llm', {})
     assert not expected
-    assert rollup._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, {}) == [expected]
-    assert rollup._measurement_sources_bound(store.db, [row], ['extract_llm'], {}, {}) == [False]
+    assert rollup_source_pages._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, {}) == [expected]
+    assert rollup_source_pages._measurement_sources_bound(store.db, [row], ['extract_llm'], {}, {}) == [False]
 
 
 @pytest.mark.parametrize('field,value', [
@@ -519,9 +521,9 @@ def test_source_batch_matches_single_for_invalid_or_incomplete_artifact(store, f
         store.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), artifact['artifact_id']))
     row = store.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone()
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
-    assert not rollup._measurement_source_bound(store.db, row, 'extract_llm', {})
-    assert rollup._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, {}) == [False]
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
+    assert not rollup_source_pages._measurement_source_bound(store.db, row, 'extract_llm', {})
+    assert rollup_source_pages._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, {}) == [False]
 
 
 @pytest.mark.parametrize('code', [None, sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED])
@@ -530,7 +532,7 @@ def test_source_batch_does_not_retry_interrupted_sql(store, monkeypatch, code):
     _save(store, 1, '2026-10-03T09:00:00+09:00', body, vitals={'bt': 36.4})
     row = store.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone()
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
     error = sqlite3.OperationalError('synthetic interruption')
     if code is not None:
         error.sqlite_errorcode = code
@@ -542,7 +544,7 @@ def test_source_batch_does_not_retry_interrupted_sql(store, monkeypatch, code):
     monkeypatch.setattr(extract_llm, 'progress_for_message', lambda *a, **k: pytest.fail('unexpected retry'))
     monkeypatch.setattr(extract_llm_selection, 'progress_for_message', extract_llm.progress_for_message)
     with pytest.raises(sqlite3.OperationalError) as raised:
-        rollup._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, {})
+        rollup_source_pages._measurement_sources_bound(store.db, [row], ['extract_llm'], refs, {})
     assert raised.value is error
 
 
@@ -553,7 +555,7 @@ def test_single_fallback_stops_on_interruption_after_noninterrupt_batch_failure(
         _save(store, mid, '2026-10-03T09:00:00+09:00', body, vitals={'bt': 36.4})
     rows = list(store.db.execute('SELECT * FROM messages WHERE project_id=1 ORDER BY message_id'))
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
     batch_error = sqlite3.OperationalError('too many SQL variables')
     batch_error.sqlite_errorcode = sqlite3.SQLITE_ERROR
     interrupted = sqlite3.OperationalError('synthetic interruption')
@@ -572,7 +574,7 @@ def test_single_fallback_stops_on_interruption_after_noninterrupt_batch_failure(
     monkeypatch.setattr(extract_llm, 'progress_for_message', fail_first)
     monkeypatch.setattr(extract_llm_selection, 'progress_for_message', extract_llm.progress_for_message)
     with pytest.raises(sqlite3.OperationalError) as raised:
-        rollup._measurement_sources_bound(store.db, rows, ['extract_llm'] * 2, refs, {})
+        rollup_source_pages._measurement_sources_bound(store.db, rows, ['extract_llm'] * 2, refs, {})
     assert raised.value is interrupted
     assert visited == [1]
 
@@ -583,7 +585,7 @@ def test_single_fallback_keeps_other_operational_errors_unverified(store, monkey
         _save(store, mid, '2026-10-03T09:00:00+09:00', body, vitals={'bt': 36.4})
     rows = list(store.db.execute('SELECT * FROM messages WHERE project_id=1 ORDER BY message_id'))
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
     original = extract_llm.progress_for_message
     visited = []
 
@@ -603,7 +605,7 @@ def test_single_fallback_keeps_other_operational_errors_unverified(store, monkey
     monkeypatch.setattr(extract_llm, 'progress_for_messages', fail_batch)
     monkeypatch.setattr(extract_llm, 'progress_for_message', progress)
     monkeypatch.setattr(extract_llm_selection, 'progress_for_message', extract_llm.progress_for_message)
-    assert rollup._measurement_sources_bound(store.db, rows, ['extract_llm'] * 2, refs, {}) == [False, True]
+    assert rollup_source_pages._measurement_sources_bound(store.db, rows, ['extract_llm'] * 2, refs, {}) == [False, True]
     assert visited == [1, 2]
 
 
@@ -614,7 +616,7 @@ def test_single_fallback_does_not_bypass_selected_artifact_reference(store, monk
         _save(store, mid, '2026-10-03T09:00:00+09:00', body, vitals={'bt': 36.4})
     rows = list(store.db.execute('SELECT * FROM messages WHERE project_id=1 ORDER BY message_id'))
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
     if reference == 'missing':
         del refs[(1, 'extract_llm')]
     elif reference == 'other_message':
@@ -625,7 +627,7 @@ def test_single_fallback_does_not_bypass_selected_artifact_reference(store, monk
         store.artifact_add('extract_llm', old['content'], project_id=1, message_id=1,
                            model=old['model'], meta=json.loads(old['meta']))
     kinds = ['extract_llm'] * 2
-    assert rollup._measurement_sources_bound(store.db, rows, kinds, refs, {}) == [False, True]
+    assert rollup_source_pages._measurement_sources_bound(store.db, rows, kinds, refs, {}) == [False, True]
 
     def fail_batch(*args, **kwargs):
         error = sqlite3.OperationalError('too many SQL variables')
@@ -633,7 +635,7 @@ def test_single_fallback_does_not_bypass_selected_artifact_reference(store, monk
         raise error
 
     monkeypatch.setattr(extract_llm, 'progress_for_messages', fail_batch)
-    assert rollup._measurement_sources_bound(store.db, rows, kinds, refs, {}) == [False, True]
+    assert rollup_source_pages._measurement_sources_bound(store.db, rows, kinds, refs, {}) == [False, True]
 
 
 def test_source_batch_replays_in_order_if_later_source_check_raises(store, monkeypatch):
@@ -642,7 +644,7 @@ def test_source_batch_replays_in_order_if_later_source_check_raises(store, monke
         _save(store, mid, '2026-10-03T09:00:00+09:00', body, vitals={'bt': 36.4})
     rows = list(store.db.execute('SELECT * FROM messages WHERE project_id=1 ORDER BY message_id'))
     blobs = mcs_queries.current_extraction_blobs(store.db, 1)
-    refs = rollup._clinical_artifact_refs(store.db, 1, blobs)
+    refs = rollup_source_pages._clinical_artifact_refs(store.db, 1, blobs)
     original = inference_dependency_loss.source_binding
 
     def binding(db, project_id, message_id):
@@ -663,7 +665,7 @@ def test_source_batch_replays_in_order_if_later_source_check_raises(store, monke
     monkeypatch.setattr(extract_llm, 'progress_for_message', earlier_progress)
     monkeypatch.setattr(extract_llm_selection, 'progress_for_message', extract_llm.progress_for_message)
     with pytest.raises(RuntimeError, match='earlier progress'):
-        rollup._measurement_sources_bound(store.db, rows, ['extract_llm'] * 2, refs, {})
+        rollup_source_pages._measurement_sources_bound(store.db, rows, ['extract_llm'] * 2, refs, {})
 
 
 def test_build_rollup_preserves_borrowed_transaction_and_rollback(store):
@@ -714,7 +716,7 @@ def test_uncertain_vital_is_neither_latest_nor_a_reported_measurement(store, suf
     body = "本人の2026-10-02測定で体温36.4℃" + suffix
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    grounded, _ = rollup._dated_vitals(message, {"bt": 36.4}, None)
+    grounded, _ = rollup_vitals._dated_vitals(message, {"bt": 36.4}, None)
     assert grounded is False
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert not out.get("latest_vitals")
@@ -730,7 +732,7 @@ def test_uncertain_vital_is_neither_latest_nor_a_reported_measurement(store, suf
 def test_other_symptom_negation_does_not_negate_the_temperature(store, body):
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    assert rollup._dated_vitals(message, {"bt": 36.4}, None) == (True, "2026-10-02")
+    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == (True, "2026-10-02")
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert out["latest_vitals"]["bt"] == 36.4
 
@@ -744,7 +746,7 @@ def test_adjacent_retraction_cannot_confirm_vital(store, suffix):
     body = "本人の2026-10-02測定で体温36.4℃でした。" + suffix
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    assert rollup._dated_vitals(message, {"bt": 36.4}, None) == (False, None)
+    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == (False, None)
     out = rollup.build_rollup(store.db, 1, cfg={})
     assert not out.get("latest_vitals")
     assert not [item for item in out["measurement_reports"]["items"]
@@ -763,7 +765,7 @@ def test_unrelated_or_negated_correction_does_not_retract_vital(store, suffix):
     body = "本人の2026-10-02測定で体温36.4℃でした。" + suffix
     _save(store, 1, "2026-10-03T09:00:00+09:00", body, vitals={"bt": 36.4})
     message = store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone()
-    assert rollup._dated_vitals(message, {"bt": 36.4}, None) == (True, "2026-10-02")
+    assert rollup_vitals._dated_vitals(message, {"bt": 36.4}, None) == (True, "2026-10-02")
 
 
 def test_lab_date_is_not_borrowed_across_a_comma(store):
@@ -813,7 +815,7 @@ def test_cache_revalidation_propagates_interruption_without_finishing_borrowed_t
     cached = {inference.VERSION_KEY: inference.CURRENT_VERSION, 'project_id': 1,
               'latest_vitals': {'bt': 36.4}, 'profile_extension': {'text': '合成'}}
     meta = {inference.VERSION_KEY: inference.CURRENT_VERSION,
-            'period_check_version': rollup.PERIOD_CHECK_VERSION - 1 if legacy else rollup.PERIOD_CHECK_VERSION}
+            'period_check_version': rollup_builder.PERIOD_CHECK_VERSION - 1 if legacy else rollup_builder.PERIOD_CHECK_VERSION}
     error = sqlite3.OperationalError('synthetic interruption')
     error.sqlite_errorcode = code
     calls = []
@@ -839,7 +841,7 @@ def test_cache_revalidation_other_operational_failure_propagates_without_changin
     cached = {inference.VERSION_KEY: inference.CURRENT_VERSION, 'project_id': 1,
               'latest_vitals': {'bt': 36.4}, 'profile_extension': {'text': '合成'}}
     meta = {inference.VERSION_KEY: inference.CURRENT_VERSION,
-            'period_check_version': rollup.PERIOD_CHECK_VERSION - 1 if legacy else rollup.PERIOD_CHECK_VERSION}
+            'period_check_version': rollup_builder.PERIOD_CHECK_VERSION - 1 if legacy else rollup_builder.PERIOD_CHECK_VERSION}
 
     error = sqlite3.OperationalError('synthetic noninterrupt failure')
     error.sqlite_errorcode = sqlite3.SQLITE_ERROR
@@ -1000,8 +1002,8 @@ def test_empty_proofs_isolate_patient_and_preserve_invalid_rows(store):
     store.save_messages([_message(mid=mid, project_id=pid, body="", posted_at="2026-10-04T09:00:00+09:00")
                          for mid, pid in ((1, 1), (2, 1), (3, 2))])
     store.db.execute("UPDATE messages SET body_html='合成の本文' WHERE message_id IN (2,3)")
-    assert rollup._empty_body_proofs(store.db, 1, html_available=True) == {1: True, 2: False}
-    assert rollup._empty_body_proofs(store.db, 2, html_available=True) == {3: False}
+    assert rollup_source_pages._empty_body_proofs(store.db, 1, html_available=True) == {1: True, 2: False}
+    assert rollup_source_pages._empty_body_proofs(store.db, 2, html_available=True) == {3: False}
     store.db.rollback()
 
 
@@ -1051,7 +1053,7 @@ def test_empty_body_stream_failure_closes_cursor_and_preserves_borrowed_transact
             return cursor
 
     with pytest.raises(sqlite3.OperationalError) as caught:
-        rollup._empty_body_proofs(InterruptedConnection(), 1, html_available=True)
+        rollup_source_pages._empty_body_proofs(InterruptedConnection(), 1, html_available=True)
     assert caught.value is error
     assert cursor.closed
     assert store.db.in_transaction
@@ -1141,7 +1143,7 @@ def test_final_snapshot_rechecks_real_input_changes(clean_scan_pair, monkeypatch
                 other.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=1")
             elif change == "configuration":
                 other.execute("UPDATE artifacts SET meta=json_set(meta,'$.config_generation','synthetic-other') "
-                              "WHERE kind=? AND project_id=1", (rollup.KIND,))
+                              "WHERE kind=? AND project_id=1", (rollup_builder.KIND,))
             else:
                 other.execute("INSERT INTO artifacts(kind,content,meta,created_at) "
                               "VALUES('semantic_policy','{}','{}',0)")

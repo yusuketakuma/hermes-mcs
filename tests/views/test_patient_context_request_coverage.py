@@ -5,6 +5,7 @@ import pytest
 
 import patient_context_view as pcv
 import rollup
+import rollup_request_replies
 from semantic_testkit import _message
 from test_read_model import _artifact, _db, _hash_of
 from test_patient_context_v3_views import _reply, T0, DAY
@@ -98,7 +99,7 @@ def _apply_relations(requests, replies, monkeypatch, *, related=None):
         return result
 
     monkeypatch.setattr(request_loops, "effective_loop_states", current)
-    rollup._match_request_replies(DB(), 1, requests, [r[0] for r in requests], messages, 1000)
+    rollup_request_replies._match_request_replies(DB(), 1, requests, [r[0] for r in requests], messages, 1000)
     return calls
 
 

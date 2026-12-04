@@ -17,7 +17,7 @@ import mcs_repair as repair
 from extract import RULE_VERSION
 from ledger_schema import ARTIFACTS_LOOKUP_INDEX_SQL
 from ledger_table_ddl import REQUEST_SCHEMA as SCHEMA
-from rollup import PERIOD_CHECK_VERSION
+from rollup_builder import PERIOD_CHECK_VERSION
 from test_ledger_audit import _database
 import drug_map
 import rollup_coverage

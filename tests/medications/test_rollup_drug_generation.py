@@ -15,7 +15,7 @@ from ledger import Ledger
 
 
 def _cached(store):
-    row = store.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()
+    row = store.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()
     return json.loads(row[0]), json.loads(row[1])
 
 
@@ -28,7 +28,7 @@ def test_cursor_advance_does_not_redirty_all_patients(store, tmp_path, monkeypat
     store.ensure_patient(2)
     store.save_messages([_message(mid=99, project_id=2)])
     rollup.rebuild(store, 2)
-    row = store.db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=1", (rollup.KIND,)).fetchone()
+    row = store.db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=1", (rollup_builder.KIND,)).fetchone()
     meta = json.loads(row[0])
     assert meta['med_ref_generation'] == drug_map.generation_signature(store.db)
     clock = iter(range(1000))
@@ -57,7 +57,7 @@ def test_generation_change_before_build_stays_dirty_then_settles(store, tmp_path
         rollup.rebuild(store, 1)
     _, meta = _cached(store)
     assert _cached(store) == initial_cache
-    assert store.db.execute("SELECT artifact_id FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()[0] == initial_id
+    assert store.db.execute("SELECT artifact_id FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()[0] == initial_id
     assert meta['med_ref_generation'] == before
     assert rollup_scan.dirty_projects(store) == [1]
     monkeypatch.setattr(rollup, 'build_rollup', build)

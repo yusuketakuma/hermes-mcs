@@ -4,6 +4,8 @@ import json
 from self_identity import normalize_sender_id
 
 
+# Only current Loop relation evidence may qualify a request reply.
+# This remains a read annotation, never a request status transition.
 _REPLY_STAGE = {k: i for i, k in enumerate(
     ("ack", "intent", "progress", "answer", "done", "cancel"))}
 

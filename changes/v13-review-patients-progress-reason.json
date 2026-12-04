@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキスト作成率の⚠を、品質確認の保留・失敗・未確定のときだけ表示",
+  "summary": "複数ページの品質確認が途中まで進んだだけの通常の状態でも、作成率の横に失敗と同じ⚠が出ていました。⚠は品質確認の保留・失敗・未確定（held・failed・unknown）と処理の失敗に限り、確認の途中は⏳の待機として表示します。待機理由の分類も、クラウド由来の待機コードを明示した一覧で判定し、生成の間隔・日次の上限による待ちをクラウド待ちと記録しなくなります。",
+  "upgrade": "追加操作は不要です。既存カードは次に独立した理由で再描画されたときから新しい表示になります。反映には Hermes gateway（standalone では MCS のジョブ）の再起動が必要です。",
+  "details": ["mcs/patients/patient_context_progress.py の理由の分類を quality_unsettled と CLOUD_WAITS に揃えた。"],
+  "refs": ["mcs/patients/patient_context_progress.py"]
+}

@@ -4,24 +4,25 @@ from types import SimpleNamespace
 import pytest
 
 import rollup
+import rollup_builder
 import rollup_source_pages
 
 
 def test_batch_timing_includes_interrupted_attempts_and_counts_only_completed(monkeypatch):
     clock = [10.0]
     calls, changed, unknown, reasons, timings = [], [], [], {}, {}
-    monkeypatch.setattr(rollup, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(rollup_source_pages, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(rollup_source_pages, "_check_deadline", lambda deadline: None)
 
     def rebuild(ledger, pid, **kwargs):
         calls.append(pid)
         clock[0] += pid + 0.12345
         if pid == 2:
-            raise rollup.RollupSourceChanged()
+            raise rollup_builder.RollupSourceChanged()
         if pid == 3:
-            raise rollup.RollupSourceUnverified()
+            raise rollup_builder.RollupSourceUnverified()
         if pid == 4:
-            raise rollup.RollupDeadlineExceeded()
+            raise rollup_source_pages.RollupDeadlineExceeded()
 
     monkeypatch.setattr(rollup, "rebuild", rebuild)
     assert rollup.rebuild_many(None, [1, 2, 3, 4, 5], deadline=100,
@@ -36,7 +37,7 @@ def test_batch_timing_includes_interrupted_attempts_and_counts_only_completed(mo
 def test_batch_exception_keeps_partial_counts_and_original_exception(monkeypatch, error):
     clock = [0.0]
     timings = {}
-    monkeypatch.setattr(rollup, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(rollup_source_pages, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
     def rebuild(ledger, pid, **kwargs):
         clock[0] += pid
@@ -61,7 +62,7 @@ def test_timing_clock_failure_omits_maximum_without_changing_completion(monkeypa
             raise OSError("synthetic-private")
         return 1.0
 
-    monkeypatch.setattr(rollup, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(rollup_source_pages, "time", SimpleNamespace(monotonic=clock))
     monkeypatch.setattr(rollup, "rebuild", lambda *a, **k: None)
     timings = {}
     assert rollup.rebuild_many(None, [1, 2], timings=timings) == 2
@@ -70,10 +71,10 @@ def test_timing_clock_failure_omits_maximum_without_changing_completion(monkeypa
 
 def test_pre_attempt_deadline_and_empty_batch_have_no_patient_time(monkeypatch):
     def expired(deadline):
-        raise rollup.RollupDeadlineExceeded()
+        raise rollup_source_pages.RollupDeadlineExceeded()
 
     monkeypatch.setattr(rollup_source_pages, "_check_deadline", expired)
-    monkeypatch.setattr(rollup, "time", SimpleNamespace(
+    monkeypatch.setattr(rollup_source_pages, "time", SimpleNamespace(
         monotonic=lambda: pytest.fail("no rebuild attempt has started")))
     unknown, timings = [], {}
     assert rollup.rebuild_many(None, [1, 2], deadline=0, source_unknown=unknown,
@@ -85,7 +86,7 @@ def test_pre_attempt_deadline_and_empty_batch_have_no_patient_time(monkeypatch):
 
 
 def test_callers_without_timing_collector_do_not_read_an_extra_clock(monkeypatch):
-    monkeypatch.setattr(rollup, "time", SimpleNamespace(
+    monkeypatch.setattr(rollup_source_pages, "time", SimpleNamespace(
         monotonic=lambda: pytest.fail("timing was not requested")))
     monkeypatch.setattr(rollup, "rebuild", lambda *a, **k: None)
     assert rollup.rebuild_many(None, [1, 2]) == 2

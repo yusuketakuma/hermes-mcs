@@ -85,7 +85,7 @@ def test_changed_definition_invalidates_new_worker_approval_without_blessing_old
 @pytest.mark.parametrize("owner,constant,value", [
     ("inference_version", "CURRENT_VERSION", "1.1"),
     ("clinical_events", "SUBJECTS", ("patient", "family", "other", "unknown", "synthetic_subject")),
-    ("rollup", "PERIOD_CHECK_VERSION", -123),
+    ("rollup_builder", "PERIOD_CHECK_VERSION", -123),
     ("measurement_sources", "_MAX_RECORDS", 401),
     ("intervention_schedule", "_ROLES", {"架空職種": "synthetic"}),
     ("patient_context_projection", "_VALUE_KEYS", {"actual_dose", "synthetic_dimension"}),

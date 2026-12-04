@@ -22,6 +22,7 @@ import mcs_queries
 from extract_testkit import _message, _hash
 from common_testkit import ledger_fixture
 import rollup
+import rollup_builder
 import rollup_scan
 from semantic_projection import PROJECTION_VERSION
 
@@ -83,7 +84,7 @@ def test_rollup_and_cached_reader_do_not_resurrect_contradictory_vitals(db, monk
            "profile_extension": {"text": "架空の補足"},
            "patient_context": {"memo": {"living": [{"text": "古い合成プロフィール"}]}},
            "medications": [{"name": "架空の旧薬", "dose": "旧形式を保持"}]}
-    meta = {"period_check_version": rollup.PERIOD_CHECK_VERSION - 1,
+    meta = {"period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1,
             inference.VERSION_KEY: inference.CURRENT_VERSION}
     before = db.db.total_changes
     safe = rollup.current_cached_refs(db.db, 1, old, meta, cfg={})
@@ -263,11 +264,11 @@ def test_invalid_rollup_schedule_is_rebuilt(db, field, value):
     _add(db, 1, "extract_v1", {}, "2026-09-18T00:00:00+09:00")
     rollup.rebuild(db, 1)
     row = db.db.execute("SELECT meta FROM artifacts WHERE kind=?",
-                        (rollup.KIND,)).fetchone()
+                        (rollup_builder.KIND,)).fetchone()
     meta = json.loads(row[0])
     meta[field] = value
     db.db.execute("UPDATE artifacts SET meta=? WHERE kind=?",
-                  (json.dumps(meta), rollup.KIND))
+                  (json.dumps(meta), rollup_builder.KIND))
     assert rollup_scan.dirty_projects(db) == [1]
 
 
@@ -595,12 +596,12 @@ def test_rollup_old_name_based_reply_is_rebuilt(db):
     rollup.rebuild(db, 1)
     db.db.execute("UPDATE messages SET sender_id=1 WHERE message_id=2")
     db.db.execute("UPDATE artifacts SET meta=json_set(meta,"
-                  " '$.period_check_version',2) WHERE kind=?", (rollup.KIND,))
+                  " '$.period_check_version',2) WHERE kind=?", (rollup_builder.KIND,))
     assert rollup_scan.dirty_projects(db) == [1]
     db.db.commit()
     rollup.rebuild(db, 1)
     content = db.db.execute("SELECT content FROM artifacts WHERE kind=?",
-                            (rollup.KIND,)).fetchone()[0]
+                            (rollup_builder.KIND,)).fetchone()[0]
     assert "reply_state" not in json.loads(content)["recent_requests"][0]
     assert rollup_scan.dirty_projects(db) == []
 
@@ -616,20 +617,20 @@ def test_pre_flag_rollup_is_rebuilt_with_unverified_flag(db):
     rollup.rebuild(db, 1)
     content, meta = db.db.execute(
         "SELECT content, meta FROM artifacts WHERE kind=?",
-        (rollup.KIND,)).fetchone()
+        (rollup_builder.KIND,)).fetchone()
     content, meta = json.loads(content), json.loads(meta)
     for r in content["recent_requests"]:
         del r["unverified"]
     meta["period_check_version"] = 1
     db.db.execute("UPDATE artifacts SET content=?, meta=? WHERE kind=?",
-                  (json.dumps(content), json.dumps(meta), rollup.KIND))
+                  (json.dumps(content), json.dumps(meta), rollup_builder.KIND))
     assert rollup_scan.dirty_projects(db) == [1]
 
     db.db.commit()
     for _ in range(2):  # an interrupted tick retrying stays idempotent
         rollup.rebuild(db, 1)
         rows = db.db.execute("SELECT content FROM artifacts WHERE kind=?",
-                             (rollup.KIND,)).fetchall()
+                             (rollup_builder.KIND,)).fetchall()
         assert len(rows) == 1
         assert [r["unverified"] for r in
                 json.loads(rows[0][0])["recent_requests"]] == [True]
@@ -847,7 +848,7 @@ def test_rollup_prior_day_contradictory_vitals_not_restored_from_cache(db, monke
            "profile_extension": {"text": "架空の補足"},
            "patient_context": {"memo": {"living": [{"text": "古い合成プロフィール"}]}},
            "medications": [{"name": "架空の旧薬", "dose": "旧形式を保持"}]}
-    meta = {inference.VERSION_KEY: inference.CURRENT_VERSION, "period_check_version": rollup.PERIOD_CHECK_VERSION - 1}
+    meta = {inference.VERSION_KEY: inference.CURRENT_VERSION, "period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1}
     before = db.db.total_changes
     safe = rollup.current_cached_refs(db.db, 1, old, meta, cfg={})
     assert safe["latest_vitals"] == current["latest_vitals"]

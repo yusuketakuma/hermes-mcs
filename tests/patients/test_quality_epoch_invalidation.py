@@ -10,7 +10,7 @@ import semantic_scheduler_state
 
 import patient_context_refresh_readiness
 import patient_context_refresh_state
-import rollup_builder
+import rollup_source_pages
 import json
 import time
 
@@ -45,7 +45,7 @@ def test_negative_quality_reopens_completed_bookmark(runtime, cloud, monkeypatch
         monkeypatch.setattr(_module, 'time', drain.time)
     monkeypatch.setattr(semantic_reprocess, 'time', drain.time)
     monkeypatch.setattr(semantic_scheduler_state, 'time', drain.time)
-    monkeypatch.setattr(rollup_builder, "time", patient_context_refresh_state.time)
+    monkeypatch.setattr(rollup_source_pages, "time", patient_context_refresh_state.time)
     monkeypatch.setitem(CFG["semantic"], "summary_mode", "assist")
     monkeypatch.setitem(CFG["semantic"], "daily_request_budget", 0)
     seed(ledger, body="完全合成の居住記録です。")

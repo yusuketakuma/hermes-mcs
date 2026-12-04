@@ -4,7 +4,6 @@ from datetime import date, datetime, timedelta
 import re
 import sqlite3
 import sys
-import time
 import clinical_scope
 from clinical_values import patient_item_scope, patient_current_vitals
 from clinical_medication_text import fold_surface
@@ -18,6 +17,7 @@ from mcs_queries import JST, karte_summary_current, karte_summary_block, item_un
 from mcs_util import locate_quote_span
 from self_identity import normalize_sender_id
 from drug_map import current_refs
+import rollup_source_pages
 from rollup_source_pages import (_acquisition_state, _attachment_count, _check_deadline, _empty_body_proofs,
                                  _rollup_source_pages)
 from rollup_vitals import (_dated_vitals, _has_patient_vital, _noncurrent_vital_reference, _note_post_day,
@@ -31,9 +31,23 @@ KIND = "patient_rollup"
 STALE_DAYS = 21          # message unseen this long while siblings refresh
 
 
+# Bump when persisted rollup content changes shape, or when a scope/guard
+# change alters what build_rollup keeps: dirty_projects() and completion
+# caches invalidate rows stamped with another version
+# (10: source-bound pharmacy reports; 11: vital owners
+# written without a particle and oxygen flows are not patient readings;
+# 12: per-request, current Loop evidence replaces thread-wide reply inference;
+# 13: retain every accepted reply relation and its source in posting-time order;
+# 14: measurement order requires source-bound measurement time and coverage;
+# 15: re-evaluate clinical assertions under the updated scope rules;
+# 16: attachment coverage and missing message bodies are checked;
+# 17: adjacent source retractions cannot confirm a vital value;
+# 18: recheck stored medication dose uncertainty and self/other owners).
+# Rebuilds rewrite artifacts; automatic card rendering does not read patient_rollup.
 PERIOD_CHECK_VERSION = 18
 
 
+# Pre-9 rollup keys; readers map them to the current names until rebuilt.
 _LEGACY_KEYS = {"current_med_period": "med_period_candidate",
                 "possibly_deleted": "unrefreshed_message_ids"}
 
@@ -202,7 +216,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                 newest_at, newest_ts = page[0]['posted_at'], page[0]['posted_at_ts']
             msg_count += len(page)
             reply_count += sum(1 for row in page if row['parent_id'])
-    generated_at = time.time()
+    generated_at = rollup_source_pages.time.time()
     out: dict = {"project_id": project_id, "generated_at": generated_at,
                  inference.VERSION_KEY: inference.CURRENT_VERSION,
                  "msg_count": msg_count, "reply_count": reply_count}
@@ -523,7 +537,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
     out["top_senders"] = sorted(senders.items(), key=lambda x: -x[1])[:8]
 
     out["unrefreshed_message_ids"] = _unrefreshed_ids(
-        [(m["message_id"], m["updated_seen"]) for m in msgs], time.time())
+        [(m["message_id"], m["updated_seen"]) for m in msgs], rollup_source_pages.time.time())
     return out
 
 

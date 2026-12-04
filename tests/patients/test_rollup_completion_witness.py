@@ -2,6 +2,7 @@
 import extract_llm_provider
 
 import rollup_builder
+import rollup_source_pages
 from contextlib import closing
 from datetime import datetime, timedelta
 import json
@@ -16,6 +17,7 @@ from extract_testkit import _ledger, _message
 import inference_dependency_loss
 import inference_version
 import rollup
+import site_time
 import rollup_coverage
 import rollup_scan
 import rollup_source_signature
@@ -25,7 +27,7 @@ import rollup_source_signature
 def saved(tmp_path, monkeypatch):
     cfg = {"local_llm": {"model": "synthetic-witness-model"}}
     now = [time.time() + 60]
-    monkeypatch.setattr(rollup_builder, "time", SimpleNamespace(
+    monkeypatch.setattr(rollup_source_pages, "time", SimpleNamespace(
         time=lambda: now[0], monotonic=time.monotonic))
     monkeypatch.setattr(extract_llm, "resolved_model", lambda config: config["local_llm"]["model"])
     monkeypatch.setattr(extract_llm_provider, 'resolved_model', extract_llm.resolved_model)
@@ -57,7 +59,7 @@ def saved(tmp_path, monkeypatch):
 def _rows(db):
     return [tuple(row) for row in db.execute(
         "SELECT artifact_id,content,meta,model,created_at FROM artifacts "
-        "WHERE kind=? AND project_id=1 ORDER BY artifact_id", (rollup.KIND,))]
+        "WHERE kind=? AND project_id=1 ORDER BY artifact_id", (rollup_builder.KIND,))]
 
 
 def _reject(result):
@@ -148,7 +150,7 @@ def test_duplicate_current_rollups_are_not_chosen_arbitrarily(saved):
 def test_missing_rollup_is_not_created_by_a_completion_check(saved):
     ledger, cfg, _, _ = saved
     with ledger.db:
-        ledger.db.execute("DELETE FROM artifacts WHERE kind=?", (rollup.KIND,))
+        ledger.db.execute("DELETE FROM artifacts WHERE kind=?", (rollup_builder.KIND,))
     changes = ledger.db.total_changes
     proof = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
     _reject(proof)
@@ -166,7 +168,7 @@ def test_only_generated_at_is_ignored_when_time_moves(saved):
 
 def test_medication_period_boundary_is_not_hidden_by_timestamp_normalization(saved):
     ledger, cfg, now, _ = saved
-    tomorrow = datetime.fromtimestamp(now[0], rollup.JST).date() + timedelta(days=1)
+    tomorrow = datetime.fromtimestamp(now[0], site_time.JST).date() + timedelta(days=1)
     end = tomorrow + timedelta(days=1)
     body = f"合成薬を{tomorrow.isoformat()}から{end.isoformat()}まで内服。"
     ledger.save_messages([_message(mid=2, body=body)])
@@ -178,7 +180,7 @@ def test_medication_period_boundary_is_not_hidden_by_timestamp_normalization(sav
     rollup.rebuild(ledger, 1, cfg=cfg)
     assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)["current"]
     before = _rows(ledger.db)
-    now[0] = datetime.combine(tomorrow, datetime.min.time(), rollup.JST).timestamp()
+    now[0] = datetime.combine(tomorrow, datetime.min.time(), site_time.JST).timestamp()
     _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
     assert _rows(ledger.db) == before
 
@@ -374,7 +376,7 @@ def test_normal_dirty_route_repairs_invalid_saved_evidence(saved, corruption):
 def test_normal_dirty_route_reaches_patients_without_messages(tmp_path, monkeypatch, scope):
     cfg = {"local_llm": {"model": "synthetic-empty-model"}}
     now = time.time() + 60
-    monkeypatch.setattr(rollup_builder, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    monkeypatch.setattr(rollup_source_pages, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
     monkeypatch.setattr(extract_llm, "resolved_model", lambda config: config["local_llm"]["model"])
     monkeypatch.setattr(extract_llm_provider, 'resolved_model', extract_llm.resolved_model)
     with closing(_ledger(tmp_path)) as ledger:
@@ -400,11 +402,11 @@ def test_normal_dirty_route_reaches_patients_without_messages(tmp_path, monkeypa
 
 def _future_reply_source(saved):
     ledger, cfg, now, _ = saved
-    tomorrow = datetime.fromtimestamp(now[0], rollup.JST) + timedelta(days=1)
+    tomorrow = datetime.fromtimestamp(now[0], site_time.JST) + timedelta(days=1)
     now[0] = tomorrow.replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
     future = now[0] + 60
     ledger.save_messages([_message(mid=2, parent_id=1, body="完全合成の後続返信。",
-        posted_at=datetime.fromtimestamp(future, rollup.JST).isoformat())])
+        posted_at=datetime.fromtimestamp(future, site_time.JST).isoformat())])
     rollup.rebuild(ledger, 1, cfg=cfg)
     return future
 
@@ -442,15 +444,15 @@ def test_crossing_a_future_reply_while_building_refuses_unchanged_content(saved,
 
 def test_missing_newest_observation_caps_deadline_at_an_older_observations_staleness(saved):
     ledger, cfg, now, _ = saved
-    tomorrow = datetime.fromtimestamp(now[0], rollup.JST) + timedelta(days=1)
+    tomorrow = datetime.fromtimestamp(now[0], site_time.JST) + timedelta(days=1)
     now[0] = tomorrow.replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
     ledger.save_messages([_message(mid=2, body="完全合成の最新投稿。",
-        posted_at=datetime.fromtimestamp(now[0], rollup.JST).isoformat())])
+        posted_at=datetime.fromtimestamp(now[0], site_time.JST).isoformat())])
     crossing = now[0] + 120
     with ledger.db:
         ledger.db.execute("UPDATE messages SET updated_seen=NULL WHERE message_id=2")
         ledger.db.execute("UPDATE messages SET updated_seen=? WHERE message_id=1",
-                          (crossing - rollup.STALE_DAYS * 86400,))
+                          (crossing - rollup_builder.STALE_DAYS * 86400,))
     rollup.rebuild(ledger, 1, cfg=cfg)
     before, changes = _rows(ledger.db), ledger.db.total_changes
     proof = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
@@ -499,11 +501,11 @@ def test_future_reply_rejects_old_proof_then_normal_scan_repairs_it(saved):
     from test_rollup_canonical import _DONE, _DONE_BODY, _REQ, _REQUEST_BODY, _seed_relations, _thread
 
     ledger, cfg, now, _ = saved
-    tomorrow = datetime.fromtimestamp(now[0], rollup.JST) + timedelta(days=1)
+    tomorrow = datetime.fromtimestamp(now[0], site_time.JST) + timedelta(days=1)
     now[0] = tomorrow.replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
     future = now[0] + 60
-    request_time = datetime.fromtimestamp(now[0] - 60, rollup.JST).isoformat()
-    reply_time = datetime.fromtimestamp(future, rollup.JST).isoformat()
+    request_time = datetime.fromtimestamp(now[0] - 60, site_time.JST).isoformat()
+    reply_time = datetime.fromtimestamp(future, site_time.JST).isoformat()
     _thread(ledger, [(1, None, 'SYNTH-A', request_time, _REQ),
                      (2, 1, 'SYNTH-B', reply_time, {})],
             bodies={1: _REQUEST_BODY, 2: _DONE_BODY})

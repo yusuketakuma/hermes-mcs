@@ -328,6 +328,33 @@ def test_a_claim_left_by_a_busy_lock_is_released_by_the_next_release(tmp_path, m
         led.close()
 
 
+def test_a_release_refused_by_a_busy_database_is_left_for_the_next_release(tmp_path, monkeypatch):
+    """Reproduction: a busy BEGIN IMMEDIATE in the release replaced the unit's committed result."""
+    import sqlite3
+    led = _ledger(tmp_path)
+    try:
+        led.ensure_patient(1)
+        led.ensure_patient(2)
+        monkeypatch.setattr(receipts, '_unreleased', [])
+        monkeypatch.setattr(state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
+        first = receipts._quality_claim(led, 1, '1' * 64, time.monotonic() + 60, lambda *_: True)
+        second = receipts._quality_claim(led, 2, '2' * 64, time.monotonic() + 60, lambda *_: True)
+        path = led.db.execute('PRAGMA database_list').fetchone()[2]
+        writer = sqlite3.connect(path, isolation_level=None)
+        try:
+            writer.execute('BEGIN IMMEDIATE')
+            led.db.execute('PRAGMA busy_timeout=1')
+            receipts._quality_release(led, 1, '1' * 64, first)   # must not raise
+        finally:
+            writer.rollback()
+            writer.close()
+        assert len(_claims(led)) == 2 and len(receipts._unreleased) == 1
+        receipts._quality_release(led, 2, '2' * 64, second)
+        assert _claims(led) == [] and receipts._unreleased == []
+    finally:
+        led.close()
+
+
 def test_an_unreleased_claim_another_owner_now_holds_is_left_alone(tmp_path, monkeypatch):
     led = _ledger(tmp_path)
     try:

@@ -123,7 +123,7 @@ def test_extraction_signature_invalid_utf8_or_interruption_never_certifies_sourc
         db = ledger.db
         db.execute("INSERT INTO artifacts(message_id,project_id,kind,content,created_at) "
                    "VALUES(1,1,'extract_llm',CAST(x'80' AS TEXT),1)")
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_artifact_encoding_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_encoding_unverified'):
             rollup_source_signature._extraction_source_signature(db, 1)
         assert db.in_transaction
         db.execute("UPDATE artifacts SET content='合成' WHERE message_id=1")
@@ -165,7 +165,7 @@ def test_extraction_signature_without_blob_api_fails_closed(tmp_path):
             def execute(self, *args):
                 return ledger.db.execute(*args)
 
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_artifact_blob_unavailable'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_blob_unavailable'):
             rollup_source_signature._extraction_source_signature(LegacyReader(), 1)
         assert ledger.db.in_transaction
         ledger.db.rollback()
@@ -180,7 +180,7 @@ def test_extraction_signature_rejects_non_utf8_database_on_borrowed_transaction(
         db.execute('BEGIN')
         db.execute("INSERT INTO messages VALUES(1,1)")
         db.execute("INSERT INTO artifacts VALUES(1,1,1,'extract_llm','合成',NULL,NULL)")
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_encoding_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_encoding_unverified'):
             rollup_source_signature._extraction_source_signature(db, 1)
         assert db.in_transaction
         db.rollback()
@@ -205,7 +205,7 @@ def test_extraction_signature_rejects_ambiguous_artifact_rowid_schema():
                          "CREATE TABLE artifacts(artifact_id INTEGER,extra INTEGER,message_id INTEGER,"
                          "project_id INTEGER,kind TEXT,content,model,meta,PRIMARY KEY(artifact_id,extra));")
         db.execute('BEGIN')
-        with pytest.raises(rollup.RollupSourceUnverified, match='rollup_artifact_schema_unverified'):
+        with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_artifact_schema_unverified'):
             rollup_source_signature._extraction_source_signature(db, 1)
         assert db.in_transaction
         db.rollback()
@@ -337,7 +337,7 @@ def test_paged_rollup_keeps_as_of_after_source_read_crosses_jst_midnight(tmp_pat
                     return Cursor(result, state['main_cursors'] == 1)
                 return result
 
-        monkeypatch.setattr(rollup_builder, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
+        monkeypatch.setattr(rollup_source_pages, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
         monkeypatch.setattr(rollup_builder, '_period_candidates',
                             lambda _m, _v1, day, **_kwargs: (days.append(day) or None, None))
         result = rollup.build_rollup(Reader(), 1)
@@ -361,7 +361,7 @@ def test_paged_rollup_keeps_as_of_after_empty_body_check_crosses_jst_midnight(tm
                 state['now'] = after
             return result
 
-        monkeypatch.setattr(rollup_builder, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
+        monkeypatch.setattr(rollup_source_pages, 'time', SimpleNamespace(time=lambda: state['now'], monotonic=time.monotonic))
         monkeypatch.setattr(rollup_builder, '_empty_body_proofs', timed_proofs)
         monkeypatch.setattr(rollup_builder, '_period_candidates',
                             lambda _m, _v1, day, **_kwargs: (days.append(day) or None, None))
@@ -407,19 +407,19 @@ def test_old_cache_is_recomputed_on_the_borrowed_readonly_connection(tmp_path):
 
 def test_rebuild_preserves_prior_generation_and_noops_only_on_the_current_one(tmp_path):
     with closing(_seed(tmp_path)) as ledger:
-        old=ledger.artifact_add(rollup.KIND,json.dumps({'project_id':1}),project_id=1,
+        old=ledger.artifact_add(rollup_builder.KIND,json.dumps({'project_id':1}),project_id=1,
             meta={inference.VERSION_KEY:inference.LEGACY_VERSION})
         assert rollup_scan.dirty_projects(ledger)==[1]
         new=rollup.rebuild(ledger,1)
         assert new!=old
-        rows=ledger.artifacts(rollup.KIND)
+        rows=ledger.artifacts(rollup_builder.KIND)
         assert {row['artifact_id'] for row in rows}=={old,new}
         current=next(row for row in rows if row['artifact_id']==new)
         assert inference.is_current(json.loads(current['meta']))
         assert json.loads(current['content'])[inference.VERSION_KEY]==inference.CURRENT_VERSION
         assert rollup_scan.dirty_projects(ledger)==[]
         assert rollup.rebuild(ledger,1)==new
-        assert len(ledger.artifacts(rollup.KIND))==2
+        assert len(ledger.artifacts(rollup_builder.KIND))==2
 
 
 def test_rollup_completion_requires_the_current_source_on_the_borrowed_connection(tmp_path):
@@ -519,7 +519,7 @@ def test_invalid_utf8_body_cannot_certify_current_or_close_borrowed_transaction(
         ledger.db.execute("UPDATE messages SET body_text=CAST(x'80' AS TEXT) WHERE message_id=1")
         try:
             assert ledger.db.in_transaction
-            with pytest.raises(rollup.RollupSourceUnverified, match='rollup_body_encoding_unverified'):
+            with pytest.raises(rollup_builder.RollupSourceUnverified, match='rollup_body_encoding_unverified'):
                 rollup_coverage.inference_coverage(ledger.db, 1)
             assert ledger.db.in_transaction
         finally:
@@ -589,7 +589,7 @@ def test_invalid_new_patient_is_deferred_and_other_patient_rebuilds(tmp_path):
         assert unknown == [1]
         assert not ledger.db.in_transaction
         assert rollup_coverage.inference_coverage(ledger.db, 2)['current']
-        with pytest.raises(rollup.RollupSourceUnverified):
+        with pytest.raises(rollup_builder.RollupSourceUnverified):
             rollup.rebuild_many(ledger, [1, 2])
 
 
@@ -642,7 +642,7 @@ def test_classified_invalid_text_traceback_does_not_expose_source(tmp_path, fiel
             else:
                 ledger.db.execute('UPDATE messages SET ' + field + '=CAST(? AS TEXT) WHERE message_id=1',
                                   (sqlite3.Binary(canary),))
-        with pytest.raises(rollup.RollupSourceUnverified) as caught:
+        with pytest.raises(rollup_builder.RollupSourceUnverified) as caught:
             rollup_source_signature._message_source_signature(ledger.db, 1, 1)
         rendered = ''.join(traceback.format_exception(caught.value))
         assert 'rollup_' in rendered and 'SYNTHETIC_PRIVATE_CANARY' not in rendered
@@ -662,7 +662,7 @@ def test_build_rollup_hides_invalid_source_and_preserves_borrowed_transaction(tm
         else:
             ledger.db.execute('UPDATE artifacts SET content=CAST(? AS TEXT) WHERE artifact_id=?',
                               (sqlite3.Binary(canary), artifact))
-        with pytest.raises(rollup.RollupSourceUnverified) as caught:
+        with pytest.raises(rollup_builder.RollupSourceUnverified) as caught:
             rollup.build_rollup(ledger.db, 1, cfg={})
         rendered = ''.join(traceback.format_exception(caught.value))
         assert 'rollup_source_utf8_unverified' in rendered
@@ -768,7 +768,7 @@ def test_source_change_during_aggregation_cannot_republish_an_old_current_cache(
         monkeypatch.setattr(rollup, 'build_rollup', change_after_read)
         with pytest.raises(sqlite3.OperationalError, match='inference_rollup_source_changed'):
             rollup.rebuild(ledger, 1)
-        assert not ledger.artifacts(rollup.KIND)
+        assert not ledger.artifacts(rollup_builder.KIND)
         assert ledger.db.execute('SELECT content_hash FROM messages WHERE message_id=1').fetchone()[0] == 'changed'
 
 
@@ -801,7 +801,7 @@ def test_rebuild_many_defers_a_racing_patient_and_continues_with_the_next(tmp_pa
 def test_rebuild_many_keeps_default_failure_and_does_not_hide_other_db_errors(tmp_path, monkeypatch):
     with closing(_seed(tmp_path)) as ledger:
         def racing(*_args, **_kwargs):
-            raise rollup.RollupSourceChanged('inference_rollup_source_changed')
+            raise rollup_builder.RollupSourceChanged('inference_rollup_source_changed')
 
         monkeypatch.setattr(rollup, 'rebuild', racing)
         with pytest.raises(sqlite3.OperationalError, match='inference_rollup_source_changed'):

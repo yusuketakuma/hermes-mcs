@@ -729,6 +729,30 @@ def test_young_missing_result_defers_and_stale_goes_local_without_adopting_a_lat
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
 
 
+def test_no_signal_source_waits_for_its_paid_request_and_records_its_replacement(runtime, real_cloud, monkeypatch):
+    """A no-signal source skips the local model, yet its paid cloud request still matches."""
+    ledger, clock, local_calls = runtime
+    cfg, _ = real_cloud
+    seed(ledger, body='おはようございます。')
+    # The extraction's no-signal prefilter writes no summary, so the scan may skip the model.
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET content=?, meta=json_set(meta,'$.prefilter','no_signal') "
+                          "WHERE kind='extract_llm'", (extract_llm._PREFILTER_CONTENT,))
+    sent = _wire(monkeypatch, lambda index, payload, limit: _Interrupted() if index == 0 else None)
+    with pytest.raises(_Interrupted):
+        step(runtime, cfg=cfg)
+    row, = ledger.artifacts('cloud_usage_reserve')
+    reservation = json.loads(row['meta'])
+    outcome = step(runtime, cfg=cfg)
+    assert (outcome['status'], outcome.get('reason')) == (
+        'deferred', 'patient_context_cloud_deferred:result_pending'), outcome
+    assert not _dispositions(ledger) and not _scan_rows(ledger)
+    clock.wall = row['created_at'] + reservation['timeout_seconds'] + cloud_request_guard.RESULT_STALE_MARGIN_S
+    assert step(runtime, cfg=cfg)['status'] == 'progressed'
+    assert not _local_sources(local_calls) and len(sent) == 1
+    assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
+
+
 def test_takeover_keeps_waiting_for_a_missing_result_even_once_stale(runtime, real_cloud, monkeypatch):
     """Known limitation (spec, change note): with no context child, a unit whose request lost
     its result waits under the takeover whether the result is young or provably stale. Only a

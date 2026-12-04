@@ -9,6 +9,8 @@ import inference_version as inference
 from extract_testkit import _message, _hash
 from common_testkit import ledger_fixture
 import rollup
+import rollup_source_pages
+import rollup_builder
 import rollup_scan
 
 
@@ -37,7 +39,7 @@ def _add_period(db, mid, period, body="合成薬を内服"):
      "合成薬を9/1-9/30に開始予定"),
 ])
 def test_noncurrent_periods_are_not_current(db, monkeypatch, period, body):
-    monkeypatch.setattr(rollup.time, "time",
+    monkeypatch.setattr(rollup_source_pages.time, "time",
                         lambda: datetime(2026, 9, 20, 12, tzinfo=JST).timestamp())
     _add_period(db, 1, period, body)
 
@@ -45,7 +47,7 @@ def test_noncurrent_periods_are_not_current(db, monkeypatch, period, body):
 
 
 def test_active_period_survives_newer_planned_period(db, monkeypatch):
-    monkeypatch.setattr(rollup.time, "time",
+    monkeypatch.setattr(rollup_source_pages.time, "time",
                         lambda: datetime(2026, 9, 20, 12, tzinfo=JST).timestamp())
     active = {"raw": "9/15-9/24", "start": "2026-09-15", "end": "2026-09-24"}
     future = {"raw": "9/25-10/5", "start": "2026-09-25", "end": "2026-10-05"}
@@ -57,7 +59,7 @@ def test_active_period_survives_newer_planned_period(db, monkeypatch):
 
 def test_period_boundary_rebuilds_without_a_new_message(db, monkeypatch):
     current = [datetime(2026, 9, 20, 12, tzinfo=JST).timestamp()]
-    monkeypatch.setattr(rollup.time, "time", lambda: current[0])
+    monkeypatch.setattr(rollup_source_pages.time, "time", lambda: current[0])
     period = {"raw": "9/21-9/22", "start": "2026-09-21", "end": "2026-09-22"}
     _add_period(db, 1, period)
     rollup.rebuild(db, 1)
@@ -77,12 +79,12 @@ def test_period_boundary_rebuilds_without_a_new_message(db, monkeypatch):
 def _rollup_rows(db):
     return db.db.execute(
         "SELECT artifact_id, content, meta FROM artifacts WHERE kind=?"
-        " AND project_id=1", (rollup.KIND,)).fetchall()
+        " AND project_id=1", (rollup_builder.KIND,)).fetchall()
 
 
 def test_unchanged_rebuild_writes_nothing(db, monkeypatch):
     now = [datetime(2026, 9, 20, 12, tzinfo=JST).timestamp()]
-    monkeypatch.setattr(rollup.time, "time", lambda: now[0])
+    monkeypatch.setattr(rollup_source_pages.time, "time", lambda: now[0])
     _add_period(db, 1, {"raw": "9/1-9/30", "start": "2026-09-01",
                         "end": "2026-09-30"})
     aid = rollup.rebuild(db, 1)
@@ -99,11 +101,11 @@ def test_unchanged_rebuild_writes_nothing(db, monkeypatch):
 
 
 @pytest.mark.parametrize("meta_patch", [
-    {"period_check_version": rollup.PERIOD_CHECK_VERSION - 1},
+    {"period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1},
     {"next_med_period_check": 1.0},   # stale/expired stamp
 ])
 def test_meta_mismatch_forces_rewrite(db, monkeypatch, meta_patch):
-    monkeypatch.setattr(rollup.time, "time",
+    monkeypatch.setattr(rollup_source_pages.time, "time",
                         lambda: datetime(2026, 9, 20, 12, tzinfo=JST).timestamp())
     _add_period(db, 1, {"raw": "9/1-9/30", "start": "2026-09-01",
                         "end": "2026-09-30"})
@@ -115,7 +117,7 @@ def test_meta_mismatch_forces_rewrite(db, monkeypatch, meta_patch):
                       (json.dumps(meta), aid))
     assert rollup.rebuild(db, 1) != aid
     assert json.loads(_rollup_rows(db)[0]["meta"])["period_check_version"] \
-        == rollup.PERIOD_CHECK_VERSION
+        == rollup_builder.PERIOD_CHECK_VERSION
 
 
 def test_concurrent_delete_rejects_stale_rebuild_then_retry_reinserts(db, monkeypatch):
@@ -137,7 +139,7 @@ def test_concurrent_delete_rejects_stale_rebuild_then_retry_reinserts(db, monkey
 
     try:
         monkeypatch.setattr(rollup, "build_rollup", build_then_delete)
-        with pytest.raises(rollup.RollupSourceChanged, match="^inference_rollup_source_changed$"):
+        with pytest.raises(rollup_builder.RollupSourceChanged, match="^inference_rollup_source_changed$"):
             rollup.rebuild(db, 1)
         assert _rollup_rows(db) == []
         assert not db.db.in_transaction
@@ -154,7 +156,7 @@ def test_concurrent_delete_rejects_stale_rebuild_then_retry_reinserts(db, monkey
 
 
 def test_pre9_rollup_keys_read_as_current_names_until_rebuilt(db, monkeypatch):
-    monkeypatch.setattr(rollup.time, "time",
+    monkeypatch.setattr(rollup_source_pages.time, "time",
                         lambda: datetime(2026, 9, 20, 12, tzinfo=JST).timestamp())
     period = {"raw": "9/15-9/24", "start": "2026-09-15", "end": "2026-09-24"}
     _add_period(db, 1, period)

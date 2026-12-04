@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "品質確認の終了処理でデータベースが混み合っても、確定済みの結果を失わない",
+  "summary": "患者コンテキストの品質確認を終えて確認枠を解放するとき、データベースが混み合って書込みを始められないと、すでに保存した確認結果の代わりに例外が返り、その単位が失敗として扱われていました。解放できなかった確認枠は、ファイルロックが取れなかったときと同じく、このプロセスの次の確認または解放でまとめて解放します。",
+  "upgrade": "追加操作は不要です。反映には Hermes gateway（standalone では MCS のジョブ）の再起動が必要です。",
+  "details": ["mcs/patients/patient_context_quality_receipts.py の _quality_release が sqlite3.OperationalError を捕まえ、確認枠を _unreleased に残す。"],
+  "refs": ["mcs/patients/patient_context_quality_receipts.py"]
+}

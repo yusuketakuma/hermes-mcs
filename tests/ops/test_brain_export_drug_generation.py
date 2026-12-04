@@ -9,6 +9,7 @@ import brain_export
 import drug_map
 from ledger import publish_snapshot
 import rollup
+import rollup_builder
 from medications_testkit import DOCUMENT, _dictionary, _seed, store as store
 
 
@@ -24,7 +25,7 @@ def test_export_cache_refs_follow_snapshot_active_generation(store, tmp_path, mo
     _seed(store)
     drug_map.derive(store, _dictionary(tmp_path))
     rollup.rebuild(store, 1)
-    original = store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()[0]
+    original = store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()[0]
     snapshot = Path(publish_snapshot(str(tmp_path / 'ledger.db'), str(tmp_path / 'snapshots')))
     out = tmp_path / 'export'
     assert brain_export.run(out, snapshot)['ok']
@@ -40,7 +41,7 @@ def test_export_cache_refs_follow_snapshot_active_generation(store, tmp_path, mo
     else:
         store.db.execute("UPDATE artifacts SET content='[' WHERE kind=?", (drug_map.PROGRESS_KIND,))
         store.db.commit()
-    assert store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup.KIND,)).fetchone()[0] == original
+    assert store.db.execute("SELECT content FROM artifacts WHERE kind=?", (rollup_builder.KIND,)).fetchone()[0] == original
     assert store.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind=?", (drug_map.KIND,)).fetchone()[0] == 1
     snapshot = Path(publish_snapshot(str(tmp_path / 'ledger.db'), str(tmp_path / 'snapshots')))
     before = snapshot.read_bytes()

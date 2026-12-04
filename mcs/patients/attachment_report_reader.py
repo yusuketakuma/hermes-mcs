@@ -65,6 +65,11 @@ def _read(db, pid, mids, cfg, cursor, limit):
     result['state'] = 'observed'
     selected, first_seen, last_seen, more = [], None, None, False
     displayed = []
+    counted = []   # (position, key, n): page-level counts, so a revisited position counts once
+
+    def count(position, key, n=1):
+        result[key] += n
+        counted.append((position, key, n))
 
     def exhausted():
         return (result['scanned'] >= SCAN_LIMIT
@@ -93,8 +98,8 @@ def _read(db, pid, mids, cfg, cursor, limit):
                 result['policy_rejected'] += 1
                 displayed.append(position)
             result['scanned'] += 1
-            result['excluded' if state in attachment_ocr.EXCLUDED_STATES else 'pending'] += 1
-            result['original_pruned'] += int(state == 'original_pruned')
+            count(position, 'excluded' if state in attachment_ocr.EXCLUDED_STATES else 'pending')
+            count(position, 'original_pruned', int(state == 'original_pruned'))
             first_seen, last_seen = first_seen or position, position
             continue
         pages = [page for page in document['pages'] if boundary is None
@@ -117,7 +122,7 @@ def _read(db, pid, mids, cfg, cursor, limit):
                 key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
                 source = attachment_extraction.source(db, pid, key, cfg=cfg)
                 if source is None:
-                    result['pending'] += 1
+                    count(position, 'pending')
                 elif len(selected) + len(result['excluded_documents']) == limit:
                     more = True
                     break  # The lookahead remains beyond the next token's displayed boundary.
@@ -125,7 +130,7 @@ def _read(db, pid, mids, cfg, cursor, limit):
                     selected.append(source)
                     displayed.append(position)
             # A lookahead page left beyond the display limit is not counted.
-            result['tables_unrecovered'] += page.get('tables_unrecovered', 0)
+            count(position, 'tables_unrecovered', page.get('tables_unrecovered', 0))
             first_seen, last_seen = first_seen or position, position
         if more:
             break
@@ -135,6 +140,12 @@ def _read(db, pid, mids, cfg, cursor, limit):
         result['excluded_documents'].reverse()
     first = min(displayed) if displayed else (first_seen if ascending else last_seen) or boundary
     last = max(displayed) if displayed else (last_seen if ascending else first_seen) or boundary
+    if more:
+        # The next page in this direction starts at the displayed edge and scans again what
+        # lies beyond it: those positions are counted there, not here.
+        for position, key, n in counted:
+            if position > last if ascending else position < first:
+                result[key] -= n
     if first and (boundary is not None if ascending else more):
         result['prev_cursor'] = _pin('before', first, policy)
     if last and (more if ascending else boundary is not None):

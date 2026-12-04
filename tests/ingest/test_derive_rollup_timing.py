@@ -7,6 +7,7 @@ import drug_map
 import extract
 import mcs_signals
 import rollup
+import rollup_builder
 import rollup_scan
 import run_check
 import run_derive
@@ -39,7 +40,7 @@ def test_derive_rollup_timing_has_remaining_budget_and_no_stage_double_count(tim
     def rebuild(ledger, pid, **kwargs):
         clock[0] += pid + 0.12345
         if pid == 2:
-            raise rollup.RollupSourceUnverified()
+            raise rollup_builder.RollupSourceUnverified()
 
     monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", scan)
     monkeypatch.setattr(rollup, "rebuild", rebuild)

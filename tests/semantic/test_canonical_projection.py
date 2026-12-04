@@ -6,6 +6,7 @@ extract_llm content shape — verified facts only, honestly lossy.
 shadow the message's extract_llm row for every read-side consumer.
 """
 import semantic_drain
+import rollup_builder
 import semantic_policy
 import semantic_store
 import semantic_transport
@@ -312,17 +313,16 @@ def test_projection_preserves_subject_and_uncertainty():
 def _med_bucket(med):
     from datetime import datetime
     import patient_context_projection
-    import rollup
     facts = {}
     posted = "2026-09-01T00:00:00+09:00"
-    rollup._med_states({"project_id": 1, "message_id": 1, "body_state": "full",
+    rollup_builder._med_states({"project_id": 1, "message_id": 1, "body_state": "full",
         "content_hash": "synthetic", "body_text": med.get("evidence") or "", "posted_at": posted,
         "posted_at_ts": datetime.fromisoformat(posted).timestamp()}, {},
         {"meds": [dict(med, name="アムロジピン")]}, facts)
     projected = patient_context_projection.project(list(facts.values()))
     fact = next(iter(facts.values()))
     group = next(group for group, ids in projected["groups"].items() if fact["id"] in ids)
-    return rollup._med_bucket(fact, group)
+    return rollup_builder._med_bucket(fact, group)
 
 
 def _disputed_doc(rel_type):

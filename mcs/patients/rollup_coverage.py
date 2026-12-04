@@ -109,7 +109,7 @@ def completion_coverage(db, project_id: int, cfg) -> dict:
 
 
 def _completion_coverage_snapshot(db, project_id, cfg, config):
-    started = rollup_builder.time.time()
+    started = rollup_source_pages.time.time()
     marker = _inference_coverage_snapshot(db, project_id, now=started)
     result = {**marker, 'current': False}
     if not marker['current']:
@@ -129,7 +129,7 @@ def _completion_coverage_snapshot(db, project_id, cfg, config):
     if (meta.get('next_med_period_check') != expected.get('_next_med_period_check')
             or _content_identity(saved) != _content_identity(expected)):
         return {**result, 'status': 'stale'}
-    ended = rollup_builder.time.time()
+    ended = rollup_source_pages.time.time()
     after = _inference_coverage_snapshot(db, project_id, now=ended)
     if (valid_until is None or not started <= ended < valid_until
             or not after['current'] or after['source_sig'] != marker['source_sig']):
@@ -139,7 +139,7 @@ def _completion_coverage_snapshot(db, project_id, cfg, config):
 
 
 def _inference_coverage_snapshot(db, project_id: int, *, now=None) -> dict:
-    now = rollup_builder.time.time() if now is None else now
+    now = rollup_source_pages.time.time() if now is None else now
     dependencies = dependency_loss.read(db, project_id)
     result = {inference.VERSION_KEY: inference.CURRENT_VERSION,
               "current": False, "status": "missing", "source_sig": None,

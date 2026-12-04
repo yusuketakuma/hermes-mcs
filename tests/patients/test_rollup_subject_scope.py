@@ -21,6 +21,7 @@ import inference_dependency_loss
 from extract_testkit import _message
 from common_testkit import make_ledger
 import rollup
+import rollup_builder
 import rollup_scan
 
 
@@ -272,7 +273,7 @@ def test_current_cache_with_mixed_scope_source_is_revalidated_on_read(store, mon
     row = store.db.execute("SELECT content,meta FROM artifacts WHERE kind='patient_rollup' "
                            "AND project_id=1").fetchone()
     cached, meta = json.loads(row["content"]), row["meta"]
-    assert json.loads(meta)["period_check_version"] == rollup.PERIOD_CHECK_VERSION
+    assert json.loads(meta)["period_check_version"] == rollup_builder.PERIOD_CHECK_VERSION
     assert rollup_scan.dirty_projects(store) == []
     assert cached["latest_vitals"]["bt"] == 36.5
     original, calls = rollup.build_rollup, []
@@ -289,7 +290,7 @@ def test_current_cache_with_mixed_scope_source_is_revalidated_on_read(store, mon
     assert got["latest_vitals"]["bt"] == 36.5
     assert [item["name"] for item in got["medications"]] == ["合成薬B"]
     assert "古い合成薬" not in json.dumps(got, ensure_ascii=False)
-    for old_meta in ({}, {"period_check_version": rollup.PERIOD_CHECK_VERSION - 1}):
+    for old_meta in ({}, {"period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1}):
         refreshed = rollup.current_cached_refs(store.db, 1, poisoned, old_meta, cfg={})
         assert refreshed["latest_vitals"]["bt"] == 36.5
         assert [item["name"] for item in refreshed["medications"]] == ["合成薬B"]

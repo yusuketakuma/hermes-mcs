@@ -2,6 +2,7 @@
 import extract
 import rules_message
 import rollup
+import rollup_source_pages
 import rollup_scan
 from ingest_testkit import _ledger, _message
 
@@ -35,7 +36,7 @@ def test_rollup_deadline_preserves_unprocessed_dirty_projects(tmp_path, monkeypa
             db.ensure_patient(pid)
             db.save_messages([_message(mid=pid, project_id=pid)])
         clock = {"now": 1.0}
-        monkeypatch.setattr(rollup.time, "monotonic", lambda: clock["now"])
+        monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock["now"])
         original = rollup.rebuild
         def one_project(store, pid, *, cfg=None, deadline=None):
             value = original(store, pid, cfg=cfg, deadline=deadline)

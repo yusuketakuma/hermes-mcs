@@ -25,19 +25,6 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                 if source_repair is None else source_repair["protected"])
     if source_repair is not None:
         items = []  # No unverified seed from the rejected original candidate.
-    if skip_model and source_repair is None and not summaries and not items:
-        # A caller-proven no-signal source has no missing fact for the model
-        # to find. Keep the ordinary checkpoint shape so audit and reuse rules
-        # do not distinguish it from an empty model answer.
-        payload = {"instruction": context_plan.SCAN_INSTRUCTION,
-            **context_plan.scan_schema(), "already_found": items, "source": chunk,
-            "source_identity": {"key": context_plan.source_key(source),
-                                "signature": context_plan.source_signature(source)}}
-        if skip_guard is not None:
-            skip_guard(json.dumps(payload, ensure_ascii=False))
-        return {"chunk_span": [offset, offset + len(chunk)], "cursor": cursor + 1,
-                "chunks": len(chunks), "complete": cursor + 1 == len(chunks),
-                "facts": [], "audited": False, **({"split": split} if split else {})}
     payload = {"instruction": context_plan.SCAN_INSTRUCTION,
         **context_plan.scan_schema(), "already_found": items, "source": chunk}
     # Repairs replay the original-only wire protocol and keep its paid receipts.
@@ -45,6 +32,16 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         payload["source_identity"] = {"key": context_plan.source_key(source),
             "signature": context_plan.source_signature(source), "span": [offset, offset + len(chunk)],
             "content_hash": source.get("content_hash")}
+    if skip_model and source_repair is None and not summaries and not items:
+        # A caller-proven no-signal source has no missing fact for the model
+        # to find. The guard sees the exact prompt a model call would send, so
+        # a paid request for this unit matches; the checkpoint keeps the shape
+        # of an empty model answer for audit and reuse rules.
+        if skip_guard is not None:
+            skip_guard(json.dumps(payload, ensure_ascii=False))
+        return {"chunk_span": [offset, offset + len(chunk)], "cursor": cursor + 1,
+                "chunks": len(chunks), "complete": cursor + 1 == len(chunks),
+                "facts": [], "audited": False, **({"split": split} if split else {})}
     if summaries:
         payload["instruction"] += "derived_summariesは原文から作られた補助要約で、事実の根拠ではありません。引用はsourceだけから選ぶ。"
     if source_repair is not None:

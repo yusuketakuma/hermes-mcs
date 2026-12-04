@@ -1,5 +1,6 @@
 """Synthetic: another person's vital and an oxygen flow never pass as the patient's current reading."""
 import extract_llm_runner
+import rollup_builder
 import extract_llm_source_contract
 import extract_llm_store
 import pytest
@@ -91,7 +92,7 @@ def test_a_family_value_saved_before_the_fix_leaves_existing_rollups(tmp_path, m
                                "WHERE kind='patient_rollup' AND project_id=1").fetchone()
         old = json.loads(row["content"])
         old["latest_vitals"] = {**old.get("latest_vitals", {}), "hr": 80}
-        meta = {**json.loads(row["meta"]), "period_check_version": rollup.PERIOD_CHECK_VERSION - 1}
+        meta = {**json.loads(row["meta"]), "period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1}
         store.db.execute("UPDATE artifacts SET content=?, meta=? WHERE artifact_id=?",
                          (json.dumps(old), json.dumps(meta), row["artifact_id"]))
         store.db.commit()

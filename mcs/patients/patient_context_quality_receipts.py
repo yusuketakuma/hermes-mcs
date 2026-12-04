@@ -336,19 +336,31 @@ def _settle_unreleased(settled):
 
 def _quality_release(ledger, pid, input_key, claim):
     """End the claim; one that cannot be ended now is left to this process's next claim or release."""
-    fd = None if ledger.db.in_transaction else _acquire()
-    if fd is None:
+    def leave():
         with _unreleased_lock:
             _unreleased.append((pid, input_key, claim))
+
+    fd = None if ledger.db.in_transaction else _acquire()
+    if fd is None:
+        leave()
         return
     try:
-        ledger.db.execute("BEGIN IMMEDIATE")
+        try:
+            ledger.db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            # A busy database must not replace the unit's committed result: like a busy lock.
+            leave()
+            return
         try:
             if _quality_claim_held(ledger.db, pid, input_key, claim):
                 ledger.db.execute("DELETE FROM fetch_jobs WHERE kind=? AND project_id=? AND message_id=0",
                                   (patient_context_refresh_state.QUALITY_CLAIM, pid))
             _, settled = _release_unreleased_tx(ledger.db, patient_context_refresh_state.time.time())
             ledger.db.commit()
+        except sqlite3.OperationalError:
+            ledger.db.rollback()
+            leave()
+            return
         except BaseException:
             ledger.db.rollback()
             raise

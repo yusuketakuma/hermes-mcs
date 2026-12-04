@@ -18,6 +18,10 @@ MAX_CHARS = 8 * 1024 * 1024
 
 
 REASONS = frozenset({'paused', 'cloud', 'quality', 'failure', 'wait'})
+# Deferrals that wait on the cloud; the generation quota and local capacity are other waits.
+CLOUD_WAITS = frozenset({'patient_context_cloud_budget', 'patient_context_cloud_deferred',
+                         'patient_context_cloud_not_sent', 'patient_context_cloud_pending',
+                         'patient_context_cloud_source_changed'})
 
 
 def observation(percent=None, stage='unknown', *, held=False, source_sig=None, reason=None):
@@ -129,11 +133,12 @@ def _read(db, pid, cfg):
             return 'paused'
         if scan_failed or same_progress and progress.get('failure'):
             return 'failure'
-        if same_progress and progress.get('quality_state') in ('pending', 'deferred', 'held', 'failed'):
+        # Only a refused or unsettled check warns; a check between its pages is ordinary work.
+        if same_progress and state.quality_unsettled(progress.get('quality_state')):
             return 'quality'
         wait = progress.get('wait_reason') if same_progress else None
         if type(wait) is str:
-            return 'cloud' if 'cloud' in wait or 'budget' in wait or 'generation' in wait else 'wait'
+            return 'cloud' if wait in CLOUD_WAITS else 'wait'
         return 'paused' if held else None
 
     def result(percent, stage, *, scan_failed=False):

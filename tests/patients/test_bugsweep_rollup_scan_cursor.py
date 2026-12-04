@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 import rollup_scan
-import rollup_builder
 import rollup_source_pages
 from common_testkit import ledger_fixture
 
@@ -16,9 +15,8 @@ ledger = ledger_fixture(name="ledger", patients=(1, 2, 3, 4, 5, 6))
 @pytest.fixture
 def scan_clock(monkeypatch):
     clock = SimpleNamespace(mono=0.0, done=set(), cost={pid: 0.05 for pid in range(1, 7)})
-    fake_time = SimpleNamespace(**vars(rollup_builder.time))
+    fake_time = SimpleNamespace(**vars(rollup_source_pages.time))
     fake_time.monotonic = lambda: clock.mono
-    monkeypatch.setattr(rollup_builder, "time", fake_time)
     monkeypatch.setattr(rollup_source_pages, "time", fake_time)
 
     def dirty(_db, project_id, _now, *, deadline=None):

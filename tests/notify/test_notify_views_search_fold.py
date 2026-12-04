@@ -8,7 +8,7 @@ import pytest
 import inference_version as inference
 import notify_task_views
 import notify_patient_summary
-import rollup
+import rollup_builder
 from notify_testkit import NOW, _msg, _patient, led as led  # noqa: F401
 
 
@@ -76,7 +76,7 @@ def test_loop_candidate_counts_only_current_revision(led):
                    "created_at) VALUES('patient_rollup',1,NULL,?,'t',?,?)",
                    (json.dumps({inference.VERSION_KEY: inference.CURRENT_VERSION, "project_id": 1, "recent_requests": reqs}),
                     json.dumps({inference.VERSION_KEY: inference.CURRENT_VERSION,
-                                "period_check_version": rollup.PERIOD_CHECK_VERSION}), NOW))
+                                "period_check_version": rollup_builder.PERIOD_CHECK_VERSION}), NOW))
 
     def mark(revision):
         led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,"

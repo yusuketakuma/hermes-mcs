@@ -3,6 +3,7 @@ boundary, rollup rendering, facts fence, signals, idempotency, and
 stale-page GC. No live DB, network, or real patient data — every
 fixture is invented for this file."""
 import json
+import rollup_builder
 import os
 import stat
 import sqlite3
@@ -1186,7 +1187,7 @@ def test_legacy_snapshot_without_refresh_column_rechecks_old_reply_annotations(e
         db.row_factory = sqlite3.Row
         assert "updated_seen" not in {row[1] for row in db.execute("PRAGMA table_info(messages)")}
         result = rollup.current_cached_refs(db, 1, cached,
-            {"period_check_version": rollup.PERIOD_CHECK_VERSION - 1})
+            {"period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1})
         assert not result.get("recent_requests")  # no source request/relation in this snapshot
         assert db.total_changes == 0
     assert snap.read_bytes() == before
@@ -1205,7 +1206,7 @@ def test_current_generation_old_period_rechecks_reply_annotations(env):
     with closing(sqlite3.connect(snap.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         result = rollup.current_cached_refs(db, 1, cached, {
-            VERSION_KEY: CURRENT_VERSION, "period_check_version": rollup.PERIOD_CHECK_VERSION - 1})
+            VERSION_KEY: CURRENT_VERSION, "period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1})
         assert not result.get("recent_requests")  # no source request/relation in this snapshot
         assert db.total_changes == 0
     assert snap.read_bytes() == before
@@ -1213,12 +1214,11 @@ def test_current_generation_old_period_rechecks_reply_annotations(env):
 
 
 def _set_rollup_period(snap: Path, *, current: bool) -> None:
-    import rollup
     with closing(sqlite3.connect(snap)) as db:
         if current:
             db.execute("UPDATE artifacts SET meta=json_set(meta, '$.period_check_version', ?, "
                        "'$.projection_version', ?) WHERE kind='patient_rollup'",
-                       (rollup.PERIOD_CHECK_VERSION, PROJECTION_VERSION))
+                       (rollup_builder.PERIOD_CHECK_VERSION, PROJECTION_VERSION))
         else:
             db.execute("UPDATE artifacts SET meta=json_remove(meta, '$.period_check_version') "
                        "WHERE kind='patient_rollup'")

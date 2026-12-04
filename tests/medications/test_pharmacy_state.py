@@ -6,6 +6,7 @@ import pytest
 
 import patient_context
 import rollup
+import rollup_builder
 import rollup_scan
 from extract_testkit import _hash, _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -136,7 +137,7 @@ def test_old_results_and_unfetched_context_do_not_invent_pharmacy_values(tmp_pat
         result = rollup.build_rollup(led.db, 1)
         assert result["patient_context"] == {"memo": {}, "chat": {}}
         assert result["pharmacy_state"]["items"] == []
-        assert rollup.PERIOD_CHECK_VERSION > 12
+        assert rollup_builder.PERIOD_CHECK_VERSION > 12
         rollup.rebuild(led, 1)
         with led.db:
             led.db.execute("UPDATE artifacts SET meta=json_set(meta, '$.period_check_version', 12) "
@@ -146,7 +147,7 @@ def test_old_results_and_unfetched_context_do_not_invent_pharmacy_values(tmp_pat
         rollup.rebuild(led, 1)
         artifacts = led.artifacts("patient_rollup", project_id=1)
         assert len(artifacts) == 1
-        assert json.loads(artifacts[0]["meta"])["period_check_version"] == rollup.PERIOD_CHECK_VERSION
+        assert json.loads(artifacts[0]["meta"])["period_check_version"] == rollup_builder.PERIOD_CHECK_VERSION
     finally:
         led.close()
 

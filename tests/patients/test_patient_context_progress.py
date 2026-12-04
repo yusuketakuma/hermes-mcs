@@ -90,6 +90,28 @@ def test_input_and_local_boundaries_require_existing_readiness(observed, monkeyp
     assert progress._read(db, 1, CFG)['percent'] == 5
 
 
+@pytest.mark.parametrize('saved, reason', [
+    # A multi-page quality check between pages is ordinary work, not a warning.
+    ({'quality_state': 'pending', 'wait_reason': 'summary_quality_pending'}, 'wait'),
+    ({'quality_state': 'deferred', 'wait_reason': 'summary_quality_deferred'}, 'wait'),
+    ({'quality_state': 'held', 'wait_reason': 'summary_quality_held'}, 'quality'),
+    ({'quality_state': 'failed', 'wait_reason': 'summary_quality_failed'}, 'quality'),
+    ({'quality_state': 'unknown', 'wait_reason': 'summary_quality_unknown'}, 'quality'),
+    # The generation quota applies with or without the cloud.
+    ({'wait_reason': 'patient_context_generation_interval'}, 'wait'),
+    ({'wait_reason': 'patient_context_generation_daily_limit'}, 'wait'),
+    ({'wait_reason': 'patient_context_cloud_deferred'}, 'cloud'),
+    ({'wait_reason': 'patient_context_cloud_budget'}, 'cloud'),
+    ({'wait_reason': 'patient_context_local_capacity'}, 'wait'),
+])
+def test_progress_reason_names_only_refusals_as_quality_and_only_cloud_stops_as_cloud(
+        observed, monkeypatch, saved, reason):
+    db, snapshot, _, _, _ = observed
+    monkeypatch.setattr(progress.state, '_latest',
+                        lambda *args: ({'source_sig': snapshot['source_sig'], **saved}, {}))
+    assert progress._read(db, 1, CFG)['reason'] == reason
+
+
 def test_independent_reader_preserves_caller_and_rejects_uncommitted_source(runtime):
     led, _, _ = runtime
     seed(led)

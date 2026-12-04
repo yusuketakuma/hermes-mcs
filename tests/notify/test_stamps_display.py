@@ -18,7 +18,7 @@ import notify_digest
 import notify_render
 import notify_preview
 import notify_patient_summary
-import rollup
+import rollup_builder
 from stamp_format import actor_line, thread_stamp_line
 from message_metadata import flag_lines, mentions_self
 from message_observations import get_message_metadata
@@ -323,7 +323,7 @@ def test_patient_summary_request_reply_states(led):
                    "created_at) VALUES('patient_rollup',1,NULL,?,'t',?,?)",
                    (json.dumps({inference.VERSION_KEY: inference.CURRENT_VERSION, "project_id": 1, "recent_requests": reqs}),
                     json.dumps({inference.VERSION_KEY: inference.CURRENT_VERSION,
-                                "period_check_version": rollup.PERIOD_CHECK_VERSION}), NOW))
+                                "period_check_version": rollup_builder.PERIOD_CHECK_VERSION}), NOW))
     led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,"
                    "created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                    (json.dumps({"origin": {"revision": f"{101:064x}"}}), NOW))

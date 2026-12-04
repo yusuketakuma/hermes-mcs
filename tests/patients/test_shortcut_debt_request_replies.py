@@ -9,6 +9,8 @@ import time
 import pytest
 
 import rollup
+import rollup_request_replies
+import rollup_builder
 import semantic_policy
 import semantic_store
 import semantic_loops
@@ -138,7 +140,7 @@ def test_only_current_relation_to_unique_request_counts(tmp_path, fault):
         if fault == "duplicate":
             requests.append(dict(row))
         before = db.db.total_changes
-        rollup._match_request_replies(db.db, 1, [(r, 1, 101, 1) for r in requests],
+        rollup_request_replies._match_request_replies(db.db, 1, [(r, 1, 101, 1) for r in requests],
                                       requests, messages, 101.5 if fault == "future" else 1000)
         assert row.get("reply_state") == ("done" if fault is None else None)
         if fault is None:
@@ -173,7 +175,7 @@ def test_inconclusive_or_invalid_reply_evidence_is_unavailable(tmp_path, fault):
             event["trigger_revision"] = "old"
         db.artifact_add("loop_event", json.dumps(event), project_id=1, message_id=2, meta=meta)
         messages = list(db.db.execute("SELECT * FROM messages WHERE project_id=1"))
-        rollup._match_request_replies(db.db, 1, [(row, 1, 101, 1)], [row], messages, 1000)
+        rollup_request_replies._match_request_replies(db.db, 1, [(row, 1, 101, 1)], [row], messages, 1000)
         assert row.get("reply_evaluation") == "unavailable"
         assert row["reply_evaluation_unavailable"] == 1
         assert "reply_state" not in row and "reply_events" not in row
@@ -193,7 +195,7 @@ def test_reply_events_keep_all_accepted_sources_and_do_not_order_equal_times(tmp
                 "reported_relation": relation}), project_id=1, message_id=mid, meta=meta)
         messages = list(db.db.execute("SELECT * FROM messages WHERE project_id=1"))
         before = db.db.total_changes
-        rollup._match_request_replies(db.db, 1, [(row, 1, 101, 1)], [row], messages, 1000)
+        rollup_request_replies._match_request_replies(db.db, 1, [(row, 1, 101, 1)], [row], messages, 1000)
         events = row["reply_events"]
         assert [item["message_id"] for item in events] == [2, 3, 4, 5]
         assert [item["reply_state"] for item in events] == ["ack", "cancel", "progress", "done"]
@@ -282,7 +284,7 @@ def test_cached_request_refresh_failure_is_not_replaced_with_empty_requests(tmp_
         monkeypatch.setattr(rollup, "build_rollup", unreadable)
         with pytest.raises(sqlite3.OperationalError, match="synthetic unreadable source"):
             rollup.current_cached_refs(db.db, 1, cached,
-                                       {"period_check_version": rollup.PERIOD_CHECK_VERSION - 1})
+                                       {"period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1})
         assert cached["recent_requests"][0]["ctx"] == "架空依頼"
     finally:
         db.close()
@@ -307,7 +309,7 @@ def test_request_matching_batches_only_current_requested_candidates(tmp_path, mo
 
         def match():
             rows = [{"mid": 1, "ctx": f"架空の対象依頼{i}"} for i in range(12)]
-            rollup._match_request_replies(db.db, 1, [(row, 1, 101, 1) for row in rows],
+            rollup_request_replies._match_request_replies(db.db, 1, [(row, 1, 101, 1) for row in rows],
                                           rows, messages, 1000)
             return rows
 
@@ -356,7 +358,7 @@ def test_origin_only_relations_do_not_answer_two_distinct_requests(tmp_path):
         requests = [first, second]
 
         def match():
-            rollup._match_request_replies(db.db, 1, [(row, 1, 101, 1) for row in requests],
+            rollup_request_replies._match_request_replies(db.db, 1, [(row, 1, 101, 1) for row in requests],
                                           requests, messages, 1000)
 
         match()
