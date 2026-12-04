@@ -1,6 +1,7 @@
 """保存済みの連携サマリー(カルテ要約)の行・原本記録・紐付け判定を読む。"""
 import json
 from datetime import datetime
+from typing import Optional
 
 from mcs_util import loads_dict, payload_hash
 
@@ -44,7 +45,7 @@ def karte_summary_bound(meta, karte_id) -> bool:
             and type(karte_id) is int and meta["karte_id"] == karte_id)
 
 
-def karte_summary_current(db, project_id: int) -> dict | None:
+def karte_summary_current(db, project_id: int) -> Optional[dict]:
     """Newest stored 連携サマリー content plus fetched_at; None if never fetched."""
     row = karte_summary_row(db, project_id)
     if not row:

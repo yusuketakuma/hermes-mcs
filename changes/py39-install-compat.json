@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "macOS同梱Pythonで導入確認が止まる問題を修正",
+  "summary": "実行用venvが無い環境でも、macOS同梱のPython 3.9で導入オプションの確認を実行できるようになりました。",
+  "upgrade": "追加操作は不要です。次回の導入・更新確認から反映されます。",
+  "details": [
+    "導入確認の import 経路では、Python 3.10以降の型 union 表記を実行時に評価しません。",
+    "患者文脈の読取りは、実際にその機能を使う関数の中で読み込むようにし、導入確認ではPython 3.11以降の正規表現機能を必要とするモジュールを読み込みません。"
+  ],
+  "refs": [
+    "mcs/core/mcs_queries.py",
+    "mcs/core/inference_version.py",
+    "mcs/core/ledger_cloud_usage_guard.py",
+    "mcs/core/ledger_relation_guards.py"
+  ]
+}

@@ -95,7 +95,7 @@ def _relation_recount_fresh(db, marker: str) -> bool:
     if row is None or row[1] != marker:
         return False
     at = row[0]
-    return (isinstance(at, int | float) and not isinstance(at, bool)
+    return (isinstance(at, (int, float)) and not isinstance(at, bool)
             and 0 <= time.time() - at < RELATION_RECOUNT_S)
 
 

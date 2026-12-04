@@ -1,4 +1,6 @@
 """現行の抽出・QC・投影・事実の成果物を選ぶ共有 SQL 述語を所有する。"""
+from typing import Optional
+
 from inference_version import CURRENT_VERSION, current_meta_pred, valid_meta_pred
 from semantic_projection import PROJECTION_VERSION
 
@@ -131,7 +133,7 @@ def current_qc_pred(art: str = "a", msg: str = "m", *, version: int) -> str:
 
 
 def _projection_pred(art: str, hash_ref: str, *,
-                     engine_version: int | None = None,
+                     engine_version: Optional[int] = None,
                      require_version: bool = True,
                      inference_target: str = CURRENT_VERSION) -> str:
     """Build the shared current-row predicate for both projection kinds."""

@@ -18,12 +18,12 @@ import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 from mcs_util import loads_dict, payload_hash, search_fold, strict_json, valid_hash
 from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, read_version,  # noqa: F401 - extraction_audit
                                valid_meta_pred)
-from patient_context import merged_context
 from semantic_projection import PROJECTION_VERSION
 from extraction_predicates import (EXTRACT_FEEDBACK_KIND, FACT_KINDS_SQL, _newer_marked_extract,
                                    current_extract_pred, current_fact_pred, current_v4_id, json_or_null)
@@ -402,7 +402,7 @@ def resolve_staff(db, name, project_id=None):
     return base
 
 
-def posted_epoch(posted_at: str) -> int | None:
+def posted_epoch(posted_at: str) -> Optional[int]:
     """Epoch seconds of a source timestamp, or None when it is unparseable."""
     if not posted_at:
         return None
@@ -609,6 +609,8 @@ def _selected_context_documents(art_rows, by_kind):
 def source_patient_context(db, message, *, by_kind=None, art_rows=None,
                            material=False, allow_partial=False):
     """Read source-bound context independently of canonical extraction precedence."""
+    from patient_context import merged_context
+
     inputs = _context_inputs(db, message, by_kind=by_kind, art_rows=art_rows,
                              material=material, allow_partial=allow_partial)
     if inputs is None:
@@ -822,7 +824,7 @@ def current_message_artifact_query(*, facts=False, mid="?", field="content"):
 
 
 
-def current_message_extract(db, kind: str, mid: int) -> dict | None:
+def current_message_extract(db, kind: str, mid: int) -> Optional[dict]:
     """Read one current message extraction document, distinct from global latest IDs."""
     return _current_message_document(db, (kind, mid), facts=False)
 
@@ -875,7 +877,7 @@ def _message_document(raw):
 
 
 
-def current_message_facts(db, mid: int) -> dict | None:
+def current_message_facts(db, mid: int) -> Optional[dict]:
     """Newest usable fact artifact for a message — a hash-current
     ``canonical_projection`` shadows ``extract_llm`` (the same
     ``current_fact_pred`` shadow rule every consumer shares); when the
@@ -922,6 +924,7 @@ def patient_context_scope(db, pid):
 def attachment_context_items(document, source):
     """Seed context with separately validated clinical mentions and their exact source quotes."""
     from attachment_observation_seeds import seeds as observation_seeds
+    from patient_context import merged_context
     from patient_context_projection import clinical_state_fact
 
     body = source["body_text"]

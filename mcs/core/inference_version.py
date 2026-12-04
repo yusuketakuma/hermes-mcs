@@ -1,5 +1,6 @@
 """Shared public inference-version interpretation and currentness predicates."""
 import re
+from typing import Optional
 
 VERSION_KEY = 'inference_engine_version'
 LEGACY_VERSION = '0.1'
@@ -24,7 +25,7 @@ def _target_version(target: object) -> str:
     return target
 
 
-def read_version(meta: object) -> str | None:
+def read_version(meta: object) -> Optional[str]:
     """Read a canonical version, treating only a missing dict key as legacy."""
     if not isinstance(meta, dict):
         return None
