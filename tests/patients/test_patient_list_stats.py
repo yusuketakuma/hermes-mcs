@@ -132,3 +132,24 @@ def test_patient_list_falls_back_when_old_snapshot_has_no_stats_table(tmp_path):
         assert page["items"] and page["items"][0]["message_count"] is not None
     finally:
         view.close()
+
+
+def test_input_writes_invalidates_stats_before_the_next_rebuild(tmp_path):
+    store = _seeded(tmp_path)
+    try:
+        rollup.rebuild(store, 1, cfg={})
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id) VALUES(99,1)")
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST) == {}
+        assert store.db.execute("SELECT count(*) FROM patient_list_stats").fetchone()[0] == 0
+
+        artifact_id = rollup.rebuild(store, 1, cfg={})
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)[1]["rollup_artifact_id"] == artifact_id
+        with store.db:
+            store.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+                             "VALUES('loop_candidate',1,1,'{}','{}',0)")
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST) == {}
+        assert 1 in patient_list_stats.projects_missing_current_rows(store.db, DIGEST)
+    finally:
+        store.close()

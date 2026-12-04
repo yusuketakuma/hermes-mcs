@@ -38,6 +38,66 @@ CREATE TABLE IF NOT EXISTS patient_list_stats(
 """
 
 
+_STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','semantic_facts_v4',"
+                         "'loop_candidate','loop_event','loop_relation_rejected','semantic_policy','patient_rollup'")
+
+
+def _stats_message_trigger(timing, statement):
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_messages_{timing}
+AFTER {timing.upper()} ON messages BEGIN
+  {statement};
+END"""
+
+
+def _stats_revision_trigger(timing):
+    message_ids = {"insert": "NEW.message_id", "update": "NEW.message_id,OLD.message_id",
+                   "delete": "OLD.message_id"}[timing]
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_revisions_{timing}
+AFTER {timing.upper()} ON message_revisions BEGIN
+  DELETE FROM patient_list_stats WHERE project_id IN
+    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
+END"""
+
+
+def _stats_artifact_trigger(timing):
+    if timing == "insert":
+        condition = f"NEW.kind IN ({_STATS_ARTIFACT_KINDS})"
+        project_ids, message_ids = "NEW.project_id", "NEW.message_id"
+        policy = "NEW.kind='semantic_policy'"
+    elif timing == "update":
+        condition = f"(NEW.kind IN ({_STATS_ARTIFACT_KINDS}) OR OLD.kind IN ({_STATS_ARTIFACT_KINDS}))"
+        project_ids, message_ids = "NEW.project_id,OLD.project_id", "NEW.message_id,OLD.message_id"
+        policy = "(NEW.kind='semantic_policy' OR OLD.kind='semantic_policy')"
+    else:
+        condition = f"OLD.kind IN ({_STATS_ARTIFACT_KINDS})"
+        project_ids, message_ids = "OLD.project_id", "OLD.message_id"
+        policy = "OLD.kind='semantic_policy'"
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_artifacts_{timing}
+AFTER {timing.upper()} ON artifacts WHEN {condition} BEGIN
+  DELETE FROM patient_list_stats WHERE project_id IN ({project_ids});
+  DELETE FROM patient_list_stats WHERE project_id IN
+    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
+  DELETE FROM patient_list_stats WHERE {policy};
+END"""
+
+
+# Input writes invalidate the derived row immediately; the rollup owner writes a fresh row after rebuilding.
+PATIENT_LIST_STATS_TRIGGERS = (
+    _stats_message_trigger("insert", "DELETE FROM patient_list_stats WHERE project_id=NEW.project_id"),
+    _stats_message_trigger("update", "DELETE FROM patient_list_stats WHERE project_id IN (NEW.project_id,OLD.project_id)"),
+    _stats_message_trigger("delete", "DELETE FROM patient_list_stats WHERE project_id=OLD.project_id"),
+    _stats_revision_trigger("insert"),
+    _stats_revision_trigger("update"),
+    _stats_revision_trigger("delete"),
+    _stats_artifact_trigger("insert"),
+    _stats_artifact_trigger("update"),
+    _stats_artifact_trigger("delete"),
+)
+
+
 NOTIFICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS notification_cards(
   card_id INTEGER PRIMARY KEY AUTOINCREMENT,
