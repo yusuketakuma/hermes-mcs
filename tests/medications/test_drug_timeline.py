@@ -245,6 +245,18 @@ def test_inconsistent_producer_is_still_unextracted(corpus, damage):
         assert report["items"] == [] and report["coverage"]["no_current_extraction"] == 1
 
 
+@pytest.mark.parametrize("marker", ["internal_proof_version", "internal_proof_hash"])
+def test_local_extraction_with_internal_proof_marker_is_unextracted(corpus, marker):
+    # Progress reads a marked final as carrying its stored provider contract; a
+    # local row has none to bind, so the timeline must not keep showing it.
+    current(corpus, 1, [{"name": "キラナ", "subject": "patient"}])
+    aid = corpus.db.execute("SELECT MAX(artifact_id) FROM artifacts WHERE kind='extract_llm'").fetchone()[0]
+    corpus.db.execute(f"UPDATE artifacts SET meta=json_set(meta,'$.{marker}',1) WHERE artifact_id=?", (aid,))
+    for cfg in (None, _CHANGED_LOCAL):
+        report = drug_timeline.timeline(view_of(corpus), 1, cfg=cfg)
+        assert report["items"] == [] and report["coverage"]["no_current_extraction"] == 1
+
+
 def test_canonical_original_document_and_generation_change(tmp_path):
     from semantic_testkit import _seeded_two, _drain, _PassJev, _canonical_cfg
     store = _seeded_two(tmp_path)
