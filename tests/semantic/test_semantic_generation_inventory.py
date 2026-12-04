@@ -5,6 +5,7 @@ import semantic_facts
 import semantic_llm
 import semantic_policy
 import semantic_runtime as runtime
+import semantic_store
 from inference_version import CURRENT_VERSION
 from semantic_testkit import _cfg
 
@@ -86,3 +87,25 @@ def test_v2_meaning_one_digest_table_matches_current_prompts():
         digests['semantic-extraction/v2/facts/1']
     assert semantic_facts.text_sha256(semantic_llm._FACT_V2_REQUEST_FOLLOWING_PROMPT)[:16] in \
         digests['semantic-extraction/v2/request-following/1']
+
+
+def test_bundle_fingerprint_ignores_fact_v2_prompt_formatting(monkeypatch):
+    members = [{'message_id': 1}]
+    before = semantic_store.bundle_fingerprint(members)
+    monkeypatch.setattr(semantic_llm, '_FACT_V2_PROMPT', semantic_llm._FACT_V2_PROMPT + '\n')
+    monkeypatch.setattr(semantic_llm, '_FACT_V2_REPAIR_SUFFIX',
+                        semantic_llm._FACT_V2_REPAIR_SUFFIX + '\n')
+    assert semantic_store.bundle_fingerprint(members) == before
+
+
+def test_bundle_fingerprint_tracks_fact_v2_meaning_bump(monkeypatch):
+    members = [{'message_id': 1}]
+    before = semantic_store.bundle_fingerprint(members)
+    monkeypatch.setattr(semantic_extraction, 'v2_meaning_generation',
+                        lambda *, request_following=False: 'semantic-extraction/v2/facts/2')
+    assert semantic_store.bundle_fingerprint(members) != before
+
+
+def test_generation_one_frozen_prompt_matches_the_compatibility_digest():
+    digest = semantic_facts.text_sha256(semantic_llm._FACT_V2_PROMPT_GENERATION1)[:16]
+    assert digest == '84cb8504dca4d861'

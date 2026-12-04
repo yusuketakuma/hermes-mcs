@@ -52,7 +52,7 @@ JSON:"""
 # Canonical semantic-facts/v2 extraction prompt.  Unlike _FACT_PROMPT the
 # response must adjudicate every mandatory pharmacist-rubric category, so
 # an empty category is an explicit decision ("none"), never an omission.
-_FACT_V2_PROMPT = """あなたは在宅医療チャット記録の原子事実抽出器です。以下の投稿本文から、
+_FACT_V2_PROMPT_GENERATION1 = """あなたは在宅医療チャット記録の原子事実抽出器です。以下の投稿本文から、
 記載されている全ての臨床事実をJSONのみで列挙してください。推測・外部知識・
 要約は禁止です。記載がない項目は作らず、引用は本文から一字一句そのまま
 コピーしてください。別薬剤・別時点の事実を1つに混ぜないでください。
@@ -108,6 +108,9 @@ symptom_state|vital_lab|care_event|request_pending|preference|other_observation
 >>>
 JSON:"""
 
+# Live formatting may change without rewriting the generation-1 fingerprint input.
+_FACT_V2_PROMPT = _FACT_V2_PROMPT_GENERATION1
+
 _FACT_V2_REQUEST_FOLLOWING_PROMPT = _FACT_V2_PROMPT.rsplit("JSON:", 1)[0] + """
 request_pendingのみ、次の任意項目も保持してください:
 - "request_to"・"request_from": 原文の宛先・依頼者の呼称。根拠がなければunknown
@@ -118,7 +121,7 @@ request_pendingのみ、次の任意項目も保持してください:
 返信・回答・受領・了承を新しい依頼や臨床対応の完了に変換しないでください。
 JSON:"""
 
-_FACT_V2_REPAIR_SUFFIX = """
+_FACT_V2_REPAIR_SUFFIX_GENERATION1 = """
 前回この本文から抽出した以下の事実が監査で不合格でした:
 %s
 同じ本文で全事実を再抽出してください。不合格の事実は、支持されない
@@ -126,6 +129,8 @@ _FACT_V2_REPAIR_SUFFIX = """
 推測追加は禁止。引用は本文の完全一致のみ。
 {"facts": [ ... ], "category_presence": { ... }} の形のみ出力。
 JSON:"""
+
+_FACT_V2_REPAIR_SUFFIX = _FACT_V2_REPAIR_SUFFIX_GENERATION1
 
 
 
