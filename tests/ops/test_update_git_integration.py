@@ -14,9 +14,8 @@ import mcs_util
 import service_contract
 import service_management
 import update_apply
-import update_runtime_migration
 import update_discovery
-from mcs_update_testkit import _apply_env, prepared_run_log, updater
+from mcs_update_testkit import _apply_env as _apply_env, prepared_run_log as prepared_run_log, updater as updater
 from ops_testkit import _git, _make_repo, in_process_post_merge, patch_lifecycle_lookup
 
 
@@ -58,6 +57,33 @@ def test_apply_fast_forward_real_git_applies_file_mode_and_deletion(updater, pre
     assert not (repo / "f.txt").exists()
     assert (repo / "tool.sh").stat().st_mode & stat.S_IXUSR
     assert _git(repo, "ls-files", "-s", "tool.sh").stdout.startswith("100755")
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_apply_refuses_a_hidden_tracked_modification_before_merge(
+        updater, prepared_run_log, tmp_path, monkeypatch, flag):
+    repo = _apply_env(updater, monkeypatch)
+    monkeypatch.setattr(updater, "_run_post_merge", in_process_post_merge(updater, monkeypatch))
+    monkeypatch.setattr(update_apply, "_run_post_merge", updater._run_post_merge)
+    work = tmp_path / "remote-work"
+    (work / "other.txt").write_text("target-only change\n")
+    _git(work, "add", "other.txt")
+    _git(work, "commit", "-qm", "target without f.txt change")
+    _git(work, "tag", "v1.2.0")
+    _git(work, "push", "-q", str(tmp_path / "remote.git"), "main", "v1.2.0")
+    sha = _git(work, "rev-parse", "HEAD").stdout.strip()
+    monkeypatch.setattr(update_discovery, "remote_tag_sha", lambda tag, **_kwargs: sha)
+    before = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / "f.txt").write_text("manual hidden edit")
+    _git(repo, "update-index", flag, "f.txt")
+    assert not _git(repo, "status", "--porcelain", "-uno").stdout
+
+    assert updater.apply("v1.2.0", sha, "cid-hidden-index") == 1
+
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == before
+    assert (repo / "f.txt").read_text() == "manual hidden edit"
+    state = updater.journal_store.load_state(updater.STATE_PATH)
+    assert "tree_dirty" in state["attempts"]["v1.2.0"]["detail"]
 
 
 def _type_transition_repo(tmp_path):
@@ -193,4 +219,7 @@ def test_runtime_restore_checkout_uses_fixed_git_binary_and_isolated_environment
         "venv": str(tmp_path / "venv"), "backup_path": str(tmp_path / "venv.pre-python314")}})
 
     assert not marker.exists()
-    assert _git(checkout, "rev-parse", "HEAD").stdout.strip() == old_head
+    clean_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    head = subprocess.run(["/usr/bin/git", "-C", str(checkout), "rev-parse", "HEAD"],
+                          capture_output=True, text=True, check=True, env=clean_env).stdout.strip()
+    assert head == old_head

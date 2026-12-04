@@ -80,11 +80,13 @@ def _git(args: list[str], timeout: int = update_discovery.LOCAL_TIMEOUT_S,
         raise UpdateError(str(exc)) from exc
 
 
-def _checkout_git(checkout: str, *args: str, deadline=None) -> subprocess.CompletedProcess:
-    """A bounded Git read of another checkout (OSError/TimeoutExpired propagate)."""
-    return _run_with_lifetime(["git", "-C", checkout, *args], capture_output=True,
-                              text=True, timeout=30, **({} if deadline is None else {
-                                  'deadline': deadline, 'env': _release_git_environment()}))
+def _checkout_git(checkout: str, *args: str, timeout: int = 30, deadline=None) -> subprocess.CompletedProcess:
+    """A bounded Git access of another checkout (OSError/TimeoutExpired propagate)."""
+    kwargs = {"capture_output": True, "text": True, "timeout": timeout,
+              "env": _release_git_environment()}
+    if deadline is not None:
+        kwargs["deadline"] = deadline
+    return _run_with_lifetime(["/usr/bin/git", "-C", checkout, *args], **kwargs)
 
 
 def _index_has_flags(ls_files_v: str) -> bool:
@@ -113,7 +115,11 @@ def _head_sha(*, deadline=None) -> str:
 
 
 def _tree_clean(*, deadline=None) -> bool:
-    return _git_out(["status", "--porcelain", "-uno"], **({} if deadline is None else {"deadline": deadline})).strip() == ""
+    kwargs = {} if deadline is None else {"deadline": deadline}
+    if _git_out(["status", "--porcelain", "-uno"], **kwargs).strip():
+        return False
+    # assume-unchanged/skip-worktree can hide a tracked manual edit from status.
+    return not _index_has_flags(_git_out(["ls-files", "-v", "-z"], **kwargs))
 
 
 def _local_changes_outside(prev, target) -> list[str]:

@@ -263,14 +263,34 @@ def _without_git_variables():
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
+_GIT_ENV_DENIED = {
+    "SSH_ASKPASS", "PAGER",
+    "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+}
+
+
+def _git_environment():
+    """Stdlib-only copy of scripts/mcs_upgrade.py:_git_environment."""
+    env = {key: value for key, value in _without_git_variables().items()
+           if key not in _GIT_ENV_DENIED}
+    env.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_COUNT": "0",
+    })
+    return env
+
+
 def _git(args, timeout=T_GIT):
     _check_recovery_root()
     try:
         # never let git walk up into an unrelated parent repository
         # when REPO itself is not a checkout
-        env = dict(_without_git_variables(), GIT_CEILING_DIRECTORIES=os.path.dirname(
+        env = dict(_git_environment(), GIT_CEILING_DIRECTORIES=os.path.dirname(
             os.path.abspath(REPO)))
-        return _run_owned(["git", "-C", REPO, *args], timeout, env)
+        return _run_owned(["/usr/bin/git", "-C", REPO, *args], timeout, env)
     except (OSError, subprocess.TimeoutExpired):
         return None
 

@@ -225,7 +225,7 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
     real_run = subprocess.run
 
     def run(argv, *args, **kw):
-        if argv[0] == "git":
+        if os.path.basename(argv[0]) == "git":
             if "check-ignore" in argv:
                 return subprocess.CompletedProcess(argv, 1, "", "")
             return objects.run(argv[3:])

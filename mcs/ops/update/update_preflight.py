@@ -438,10 +438,12 @@ def _precheck_target_tree(tag: str, standalone: bool, *, deadline=None, installe
     if paths:
         try:
             r = _run_with_lifetime(
-                ["git", "-C", REPO, "check-ignore", "-z", "--stdin",
+                ["/usr/bin/git", "-C", REPO, "check-ignore", "-z", "--stdin",
                  "--no-index"],
                 input="\0".join(paths), capture_output=True, text=True,
-                timeout=update_discovery.LOCAL_TIMEOUT_S, **({} if deadline is None else {"deadline": deadline, "env": _release_git_environment()}))
+                timeout=update_discovery.LOCAL_TIMEOUT_S,
+                env=_release_git_environment(),
+                **({} if deadline is None else {"deadline": deadline}))
         except (OSError, subprocess.TimeoutExpired):
             errors.append("check_ignore_failed")
         else:
@@ -551,8 +553,9 @@ def precheck_tag(tag: str) -> list[str]:
             dst = os.path.join(tmp, path)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             blob = _run_with_lifetime(
-                ["git", "-C", REPO, "cat-file", "blob", bsha],
-                capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S)
+                ["/usr/bin/git", "-C", REPO, "cat-file", "blob", bsha],
+                capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S,
+                env=_release_git_environment())
             if blob.returncode != 0:
                 raise UpdateError("cat-file failed: " + path)
             with open(dst, "wb") as f:

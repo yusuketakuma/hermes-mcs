@@ -115,6 +115,12 @@ def test_recovery_git_ignores_inherited_git_variables(rec, tmp_path, monkeypatch
     (other / "f.txt").write_text("uncommitted")
     monkeypatch.setenv("GIT_DIR", str(repo / ".git" / "worktrees" / other.name))
     monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake = fake_bin / "git"
+    fake.write_text("#!/bin/sh\nexit 77\n")
+    fake.chmod(0o700)
+    monkeypatch.setenv("PATH", str(fake_bin) + os.pathsep + os.environ.get("PATH", ""))
     assert rec.mcs_recovery_core._git(["reset", "--hard", target]).returncode == 0
     assert (other / "f.txt").read_text() == "uncommitted"
     top = rec.mcs_recovery_core._git_out(["rev-parse", "--show-toplevel"]).strip()

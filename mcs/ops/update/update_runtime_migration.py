@@ -54,7 +54,6 @@ from update_lifecycle_context import (
     _pin_recovery_marker,
     _prepare_run_log,
     _release_legacy_blocked,
-    _run_with_lifetime,
     _stop_update_child,
     journal,
 )
@@ -192,8 +191,7 @@ def _plan_runtime_migration(state: dict, held_fd: int | None = None) -> None:
     needs_python = _needs_migration(venv)
     head_sha = None
     if checkout:
-        head = _run_with_lifetime(["git", "-C", checkout, "rev-parse", "HEAD"],
-                              capture_output=True, text=True, timeout=30)
+        head = _checkout_git(checkout, "rev-parse", "HEAD")
         if head.returncode != 0 or not update_discovery.COMMIT_SHA_RE.fullmatch(head.stdout.strip()):
             raise UpdateError("runtime_migration_checkout_unreadable")
         head_sha = head.stdout.strip()
@@ -286,8 +284,7 @@ def _restore_runtime(entry: dict) -> None:
         # the old venv's editable install expects the pre-migration source
         if current == head:
             return
-        r = _run_with_lifetime(["git", "-C", checkout, "checkout", "-q", "--detach", head],
-                           capture_output=True, text=True, timeout=120)
+        r = _checkout_git(checkout, "checkout", "-q", "--detach", head, timeout=120)
         if r.returncode != 0:
             raise UpdateError("runtime_restore_checkout_failed")
 
