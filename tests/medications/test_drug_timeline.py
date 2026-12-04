@@ -188,6 +188,7 @@ def test_frozen_context_frame_and_digest_are_required(corpus):
     meta["context_binding"] = extract_llm._chunk_context(message, frame["text"])
     corpus.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
     assert drug_timeline.timeline(view_of(corpus), 1)["items"]
+    assert drug_timeline.timeline(view_of(corpus), 1, cfg=_CHANGED_LOCAL)["items"]
     corpus.db.execute("UPDATE artifacts SET content=json_set(content,'$.digest',?) WHERE artifact_id=?", ("f" * 64, frame["artifact_id"]))
     report = drug_timeline.timeline(view_of(corpus), 1)
     assert report["items"] == [] and report["coverage"]["no_current_extraction"] == 1
