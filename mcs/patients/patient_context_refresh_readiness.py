@@ -20,13 +20,8 @@ import patient_context_refresh_state
 def inference_coverage(db, pid, cfg):
     """Prove source scan, audit and current summary completion on a borrowed connection."""
     try:
-        import hashlib
-        import json
-        try:
-            fingerprint = hashlib.sha256(
-                json.dumps(cfg, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
-        except (TypeError, ValueError, RecursionError):
-            fingerprint = None
+        from mcs_util import coverage_cfg_fingerprint
+        fingerprint = coverage_cfg_fingerprint(cfg)
         row = None
         if fingerprint is not None:
             try:
