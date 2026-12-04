@@ -111,7 +111,7 @@ def test_list_never_prints_secret_file_contents(conf, capsys):
     data = conf.parent / "data"
     data.mkdir()
     secret = data / "slack-credentials.json"
-    secret.write_text('{"bot_token":"xoxb-SYNTHETIC_PRIVATE_MARKER","app_token":"xapp-SYNTHETIC_PRIVATE_MARKER"}')
+    secret.write_text('{"bot_token":"xoxb-!SYNTHETIC_PRIVATE_MARKER","app_token":"xapp-!SYNTHETIC_PRIVATE_MARKER"}')
     secret.chmod(0o600)
     assert settings_cli.main(["list", "--json"]) == 0
     out = capsys.readouterr().out
@@ -348,7 +348,7 @@ def test_config_changed_conflict_requires_new_command_id(conf, monkeypatch, caps
 
 
 def test_plan_rejects_a_token_nested_in_a_section_value(conf, capsys):
-    args = _args(set=['notify.slack={"bot_token":"xoxb-SYNTHETIC-PRIVATE-MARKER"}'])
+    args = _args(set=['notify.slack={"bot_token":"xoxb-!SYNTHETIC-PRIVATE-MARKER"}'])
     assert settings_cli.plan(args) == 2
     out = capsys.readouterr().out
     assert "SYNTHETIC-PRIVATE-MARKER" not in out
@@ -421,7 +421,7 @@ def test_doctor_accepts_standalone_tokens_from_private_env(conf, capsys):
     cfg["runtime_mode"] = "standalone"
     conf.write_text(json.dumps(cfg))
     env = conf.parent / ".env"
-    env.write_text("SLACK_BOT_TOKEN=xoxb-synthetic\nSLACK_APP_TOKEN=xapp-synthetic\n")
+    env.write_text("SLACK_BOT_TOKEN=xoxb-!synthetic\nSLACK_APP_TOKEN=xapp-!synthetic\n")
     env.chmod(0o600)
     settings_cli.doctor(SimpleNamespace())
     report = json.loads(capsys.readouterr().out)
