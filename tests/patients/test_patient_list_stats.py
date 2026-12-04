@@ -5,7 +5,8 @@ import patient_context_view
 import patient_list_stats
 import rollup
 from inference_version import CURRENT_VERSION, VERSION_KEY
-from semantic_testkit import _seeded
+from semantic_testkit import _message, _seeded
+from test_read_model import _artifact, _db, _hash_of
 
 DIGEST = patient_list_stats.settings_digest({})
 
@@ -26,6 +27,25 @@ def test_rebuild_writes_proof_bound_reply_stats(tmp_path):
         with store.db:
             store.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (artifact_id,))
         assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST) == {}
+    finally:
+        store.close()
+
+
+def test_legacy_null_body_state_counts_as_full_in_reply_stats(tmp_path):
+    store = _db(tmp_path, ())
+    try:
+        store.save_messages([_message(1, body="架空依頼の確認をお願いします。")], project_id=1)
+        _artifact(store, "extract_llm", 1, {"requests": [{"to": "pharmacy", "action": "架空依頼"}]},
+                  {"hash": _hash_of(store, 1)})
+        with store.db:
+            store.db.execute("UPDATE messages SET body_state=NULL WHERE project_id=1")
+        rollup.rebuild(store, 1, cfg={})
+        row = patient_list_stats.current_reply_rows(store.db, [1], DIGEST)[1]
+        talk = patient_context_view.replies(store.db, 1)
+        waiting = patient_context_view._open_requests(talk)
+        assert len(talk["items"]) == 1
+        assert (row["requests"], row["not_found"], row["unknown"]) == (
+            len(talk["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"]))
     finally:
         store.close()
 
@@ -132,6 +152,43 @@ def test_patient_list_falls_back_when_old_snapshot_has_no_stats_table(tmp_path):
         assert page["items"] and page["items"][0]["message_count"] is not None
     finally:
         view.close()
+
+
+def test_deleting_an_old_unreferenced_rollup_keeps_the_current_stats(tmp_path):
+    store = _seeded(tmp_path)
+    try:
+        artifact_id = rollup.rebuild(store, 1, cfg={})
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)
+        old_id = store.db.execute(
+            "INSERT INTO artifacts(kind,project_id,content,meta,created_at) "
+            "VALUES('patient_rollup',1,'{}','{}',0)").lastrowid
+        store.db.commit()
+        assert old_id != artifact_id
+        with store.db:
+            store.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (old_id,))
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)[1]["rollup_artifact_id"] == artifact_id
+        with store.db:
+            store.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (artifact_id,))
+        assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST) == {}
+    finally:
+        store.close()
+
+
+def test_attachment_writes_invalidate_stats_before_the_next_rebuild(tmp_path):
+    store = _seeded(tmp_path)
+    try:
+        for write in (
+                "INSERT INTO attachments(message_id,file_id,state) VALUES(1,'synthetic-file','pending')",
+                "UPDATE attachments SET state='downloaded' WHERE message_id=1",
+                "DELETE FROM attachments WHERE message_id=1"):
+            rollup.rebuild(store, 1, cfg={})
+            assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)
+            with store.db:
+                store.db.execute(write)
+            assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST) == {}
+            assert 1 in patient_list_stats.projects_missing_current_rows(store.db, DIGEST)
+    finally:
+        store.close()
 
 
 def test_input_writes_invalidates_stats_before_the_next_rebuild(tmp_path):

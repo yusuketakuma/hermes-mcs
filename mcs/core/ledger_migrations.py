@@ -335,6 +335,9 @@ def _migrate_body(db, cols, old_version: int):
         db.execute(
             "ALTER TABLE notification_acknowledgements "
                 "ADD COLUMN withdrawn_at REAL")
+    for name in ("patient_list_stats_artifacts_insert", "patient_list_stats_artifacts_update",
+                 "patient_list_stats_artifacts_delete"):
+        db.execute(f"DROP TRIGGER IF EXISTS {name}")
     for trigger in PATIENT_LIST_STATS_TRIGGERS:
         db.execute(trigger)
 

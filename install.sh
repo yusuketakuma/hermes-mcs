@@ -1401,7 +1401,8 @@ preflight() {
                 "動作する旧版の Python はリリースの更新手順で移行してください。$(venv_unusable_hint)"
         fi
         _need_pypi=1
-        if py_ok "$VENV_PY" 14 15 && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null; then
+        if py_ok "$VENV_PY" 14 15 && cmp -s "$REPO/deployment/requirements-standalone.txt" "$VENV/.mcs-connector-requirements" 2>/dev/null \
+                && cmp -s "$REPO/deployment/requirements-standalone.lock" "$VENV/.mcs-connector-requirements.lock" 2>/dev/null; then
             _need_pypi=0
         fi
         pf_net pypi.org https://pypi.org "$_need_pypi"

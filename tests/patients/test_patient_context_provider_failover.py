@@ -4,11 +4,12 @@ import json
 import pytest
 
 import cloud_inference
+import cloud_backlog_codes
 import cloud_profile_contract
 import patient_context_refresh_readiness
 import patient_context_refresh_sources
 import patient_context_refresh_state
-from anthropic_context_testkit import CFG, drain, priced_wall
+from anthropic_context_testkit import CFG, drain, priced_wall, step as context_step
 from anthropic_context_testkit import cloud as cloud, runtime as runtime
 from test_patient_context_refresh import seed, stamp
 
@@ -67,6 +68,18 @@ def test_a_stopped_route_provider_is_answered_by_the_stand_in_under_the_routes_i
     sent = len(cloud[0])
     drain(runtime)
     assert len(cloud[0]) == sent and _fresh(led)
+
+
+def test_unresolvable_stand_in_settings_waits_instead_of_churning(runtime, cloud, failover, monkeypatch):
+    led, clock, _ = runtime
+    clock.wall = priced_wall(stamp("2026-10-18T12:00:00"))
+    failover[0] = True
+    seed(led, body="見出しのない完全合成の居住記録。")
+    monkeypatch.setattr(cloud_profile_contract, "selection_settings", lambda *args, **kwargs: None)
+    result = context_step(runtime)
+    assert (result["status"], result.get("reason")) == (
+        "deferred", "patient_context_cloud_deferred:profile_invalid")
+    assert cloud_backlog_codes._context_retry_delay(result) == 60
 
 
 def test_contexts_built_before_the_change_stay_current_when_the_stand_in_takes_over(runtime, cloud, failover):

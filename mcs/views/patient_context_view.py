@@ -509,7 +509,7 @@ def _replies_view(db, project_id, roll) -> dict:
     """The 連絡・返答の確認 view rows for one already-computed request rollup."""
     from medication_queries import item_unverified
     from notify_views import REPLY_LABELS
-    live = {r[0] for r in db.execute("SELECT message_id FROM messages WHERE project_id=? AND body_state='full'",
+    live = {r[0] for r in db.execute("SELECT message_id FROM messages WHERE project_id=? AND (body_state IS NULL OR body_state='full')",
                                      (project_id,))}
     # a request whose post was since edited away or deleted is no longer a written request
     rows = [r for r in (roll.get("recent_requests") or []) if isinstance(r, dict) and r.get("mid") in live]

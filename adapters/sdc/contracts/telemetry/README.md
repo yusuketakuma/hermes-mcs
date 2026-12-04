@@ -29,7 +29,7 @@ Mac側MCSが収集を許可した固定項目を、既存のdevice認証済み�
 |---|---|---|
 | `hardware` | `sdc.telemetry.hardware.v1` | `chip` `model` `memory_bytes` `os_name` `os_version` `disk_total_bytes` `disk_free_bytes`(全て任意・1項目以上必須) |
 | `operations` | `sdc.telemetry.operations.v1` | `uptime_seconds` `boot_id` `services[]`(name/state、最大16) |
-| `logs` | `sdc.telemetry.logs.v1` | `window_seconds`(必須,≤86400) `entries[]`(at/level/source/message、最大50) `dropped` |
+| `logs` | `sdc.telemetry.logs.v1` | `window_seconds`(必須,≤86400) `entries[]`(at/level/source は必須、message は optional、最大50) `dropped` |
 | `mcs` | `sdc.telemetry.mcs.v1` | `health_overall` `run_status` `state_reasons[]`(最大16) `backup_state` `last_ok_age_seconds`(全て任意・1項目以上必須。health.jsonの固定値だけを写す) |
 | `errors` | `sdc.telemetry.errors.v1` | `window_seconds` `total` `by_source[]`(source/count、最大16) `truncated`。error/criticalの固定event名と回数だけで、本文・患者情報を含めない |
 | `performance` | `sdc.telemetry.performance.v1` | `disk_free_mb` `ledger_bytes` `ledger_free_bytes` `ledger_wal_bytes` `snapshot_age_s` `manual_backup_bytes`(全て任意・1項目以上必須。health.jsonの容量カウンタだけを写す) |

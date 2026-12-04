@@ -132,7 +132,7 @@ def _circuit_state(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND) -> dict:
         except (KeyError, OverflowError, TypeError, ValueError):
             created_at = _circuit_now(now)
         return {"consecutive_failures": _CIRCUIT_FAILURE_LIMIT,
-                "open_until": 1e30 if kind == "cloud_circuit" else created_at + _CIRCUIT_COOLDOWN_SECONDS,
+                "open_until": created_at + _CIRCUIT_COOLDOWN_SECONDS,
                 "failure_class": "pricing_unverified" if kind == "cloud_circuit" else "malformed", "trips": 0}
 
 

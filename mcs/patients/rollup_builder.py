@@ -656,7 +656,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
         out["recent_symptoms"] = symptoms[:20]
     _match_request_replies(db, project_id, req_thread, requests, msgs, out["generated_at"], cfg=cfg)
     if count_all_requests:
-        live = {m["message_id"] for m in msgs if m["body_state"] == "full"}
+        live = {m["message_id"] for m in msgs if m["body_state"] in (None, "full")}
         visible = [r for r in requests if r.get("mid") in live]
         open_rows = [r for r in visible if r.get("reply_state") is None and not item_unverified(r)]
         out["_request_reply_counts"] = {

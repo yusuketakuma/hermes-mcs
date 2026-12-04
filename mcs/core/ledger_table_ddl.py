@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS patient_list_stats(
 
 
 _STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','semantic_facts_v4',"
-                         "'loop_candidate','loop_event','loop_relation_rejected','semantic_policy','patient_rollup'")
+                         "'loop_candidate','loop_event','loop_relation_rejected','semantic_policy'")
 
 
 def _stats_message_trigger(timing, statement):
@@ -84,6 +84,28 @@ AFTER {timing.upper()} ON artifacts WHEN {condition} BEGIN
 END"""
 
 
+def _stats_attachment_trigger(timing):
+    message_ids = {"insert": "NEW.message_id", "update": "NEW.message_id,OLD.message_id",
+                   "delete": "OLD.message_id"}[timing]
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_attachments_{timing}
+AFTER {timing.upper()} ON attachments BEGIN
+  DELETE FROM patient_list_stats WHERE project_id IN
+    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
+END"""
+
+
+def _stats_rollup_proof_trigger(timing):
+    refs = {"update": "NEW.artifact_id,OLD.artifact_id", "delete": "OLD.artifact_id"}[timing]
+    kinds = {"update": "(NEW.kind='patient_rollup' OR OLD.kind='patient_rollup')",
+             "delete": "OLD.kind='patient_rollup'"}[timing]
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_rollup_proof_{timing}
+AFTER {timing.upper()} ON artifacts WHEN {kinds} BEGIN
+  DELETE FROM patient_list_stats WHERE rollup_artifact_id IN ({refs});
+END"""
+
+
 # Input writes invalidate the derived row immediately; the rollup owner writes a fresh row after rebuilding.
 PATIENT_LIST_STATS_TRIGGERS = (
     _stats_message_trigger("insert", "DELETE FROM patient_list_stats WHERE project_id=NEW.project_id"),
@@ -92,9 +114,14 @@ PATIENT_LIST_STATS_TRIGGERS = (
     _stats_revision_trigger("insert"),
     _stats_revision_trigger("update"),
     _stats_revision_trigger("delete"),
+    _stats_attachment_trigger("insert"),
+    _stats_attachment_trigger("update"),
+    _stats_attachment_trigger("delete"),
     _stats_artifact_trigger("insert"),
     _stats_artifact_trigger("update"),
     _stats_artifact_trigger("delete"),
+    _stats_rollup_proof_trigger("update"),
+    _stats_rollup_proof_trigger("delete"),
 )
 
 

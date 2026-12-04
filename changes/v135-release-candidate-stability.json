@@ -1,0 +1,22 @@
+{
+ "category": "fixed",
+ "title": "患者コンテキストと更新候補の停止要因を修正",
+ "summary": "患者一覧の集計が添付・本文状態でずれたり、代替クラウド設定を解決できない患者コンテキストが短周期で再処理されたりする問題を修正します。破損したクラウド回路記録は長期間の停止にならず、スナップショット作成は期限を超えて補助集計を続けません。",
+ "upgrade": "追加操作は不要です。更新時に新しい台帳トリガーが適用されます。",
+ "details": [
+  "患者一覧集計は添付の追加・更新・削除で無効化し、証明となった rollup artifact が消えた場合だけ削除します。",
+  "旧データの body_state=NULL を完全な本文として数え、返信確認と患者一覧の件数を一致させます。",
+  "代替クラウドプロファイルを解決できない場合は source_changed として再実行せず、profile_invalid の待機として扱います。",
+  "破損したクラウド回路記録は1回分の冷却時間だけ閉じ、永続停止しません。",
+  "スナップショット補助集計は deadline を各患者の集計へ渡し、期限後は候補を公開しません。",
+  "standalone SDK の pin 本体と hash lock が両方一致する場合だけ、導入前確認で PyPI 到達を不要とします。",
+  "v1.3.4 を更新元、v1.3.5 を更新先とする synthetic update matrix を追加します。"
+ ],
+ "refs": [
+  "mcs/patients/",
+  "mcs/core/snapshots.py",
+  "mcs/llm/admission/cloud_circuit.py",
+  "install.sh",
+  "tests/fixtures/schema_upgrade/"
+ ]
+}

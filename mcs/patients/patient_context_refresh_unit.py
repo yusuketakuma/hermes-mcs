@@ -755,13 +755,15 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
                 cfg, route="patient_context", purpose="patient_context",
                 root=extract_llm.HOME)
             if errors or cloud_selection is None:
-                return None, {"status": "source_changed", "done": 0, **stats}
+                return None, {"status": "deferred", "done": 0,
+                              "reason": "patient_context_cloud_deferred:profile_invalid", **stats}
         # A stand-in provider's selection is judged under that provider's own settings.
         cloud_settings = cloud_profile_contract.selection_settings(
             cfg, cloud_settings, cloud_selection, route="patient_context", purpose="patient_context",
             root=extract_llm.HOME)
         if cloud_settings is None:
-            return None, {"status": "source_changed", "done": 0, **stats}
+            return None, {"status": "deferred", "done": 0,
+                          "reason": "patient_context_cloud_deferred:profile_invalid", **stats}
     cloud_input = (patient_context_refresh_state._cloud_input_binding(ledger.db, pid, snapshot)
                    if cloud_settings is not None and lane != "B" else None)
     return _Unit(ledger, cfg, claim, now=now, workday_id=workday_id, deadline=deadline, admit=admit,

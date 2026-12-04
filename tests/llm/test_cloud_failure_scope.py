@@ -298,6 +298,15 @@ def test_a_suspected_stop_never_replaces_a_latched_one(tmp_path, now):
         assert cloud_circuit.provider_stop_reason(ledger, "anthropic") == "payment_required"
 
 
+def test_a_malformed_cloud_circuit_closes_only_for_one_bounded_cooldown(tmp_path):
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        artifact_id = ledger.artifact_add("cloud_circuit", "not json")
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?", (1000.0, artifact_id))
+        assert cloud_circuit.circuit_open(ledger, now=1000.0 + 299.0, kind="cloud_circuit")
+        assert not cloud_circuit.circuit_open(ledger, now=1000.0 + 300.0, kind="cloud_circuit")
+
+
 def test_the_cloud_circuit_waits_longer_each_time_it_reopens(tmp_path):
     limit = cloud_circuit._CIRCUIT_FAILURE_LIMIT
     with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
