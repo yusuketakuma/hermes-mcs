@@ -25,3 +25,13 @@ A single cheap pilot must validate the mechanism before committing to 9-18 full 
 
 ## Concurrency constraint: candidates each run pytest; per repo rules only one full suite at a time on this Mac.
 Replicates must be sequential or concurrency-capped — extends wall time further.
+
+## MECHANISM VALIDATED 2026-12-04 (canary experiment)
+Test: distinctive mandatory instruction (create CANARY.txt first) placed only in ~/.mcs-wt/canary-probe/AGENTS.md;
+trivial unrelated task given to a fresh subagent_general operating in that directory.
+Result: subagent created CANARY.txt ("ingested") as its FIRST action before the requested inspection — confirmed in its report and on disk.
+Conclusion: devin harness dynamically injects working-directory AGENTS.md into (sub)agent context as mandatory rules.
+The ablation CAN run via run_subagent with per-arm worktrees — no separate CLI sessions needed.
+Side observation: injection is LIVE (the canary file appeared in the parent's own rule set immediately upon creation) —
+eval worktrees must be created before spawning candidates, and the parent must avoid reading candidate arm files into its own context.
+Secondary caveat: constant covariates (user-level ~/.config/devin/AGENTS.md, subagent profile prompts) are identical across arms — acceptable.
