@@ -475,3 +475,17 @@ def test_slack_unavailable_caption_with_message_prior_still_verifies_edit_target
         spec, part, {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
     assert out == {"result": "unknown", "error_code": "edit_target_unverified"}
     assert writes(w) == before
+
+
+def test_slack_file_group_unavailable_caption_edits_its_message_not_a_file(led):
+    """Under file_group a failed attachment's prior is its caption message:
+    the caption is edited in place and never verified as a private file id."""
+    w, spec, replies, target, _ = setup(led)
+    spec["parts"].setdefault("slack", {})["file_group"] = True
+    part = {**_unavailable_file_prior_part(), "edit_only": True, "prior_remote_id": target["ts"]}
+    out = asyncio.run(w.worker._attachment_part(
+        spec, part, {"thread_id": ROOT_TS, "history": copy.deepcopy(replies), "consumed": set()}))
+    assert out["result"] == "delivered" and out["remote_id"] == target["ts"]
+    assert _updates(w)[-1]["ts"] == target["ts"]
+    assert _updates(w)[-1]["text"] == "📎 synthetic.bin — 取得失敗"
+    assert not [kind for kind, _ in w.client.calls if kind == "files_info"]

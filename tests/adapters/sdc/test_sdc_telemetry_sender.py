@@ -284,3 +284,111 @@ def test_validate_policy_rejects_bad_sections():
         pass
     else:
         raise AssertionError('accepted wrong consent')
+
+
+def test_invalid_outbox_is_discarded_so_later_reports_still_send(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    outbox = store.read('telemetry-outbox.json')
+    del outbox['entries'][0]['priority']
+    store.write('telemetry-outbox.json', outbox)
+    advance(store, clock, 1800)
+
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert store.read('telemetry-outbox.json')['entries'] == []
+
+    peer.error = None
+    advance(store, clock, INTERVAL)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert len(peer.calls) == 2
+
+
+def test_unwritable_outbox_still_records_unavailable_and_backs_off(world):
+    store, peer, clock, collected, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    os.chmod(store.root / 'telemetry-outbox.json', 0o644)
+    advance(store, clock, 1800)
+
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    status = store.read('telemetry-status.json')
+    assert status['last_result'] == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert status['next_due'] == clock[0] + INTERVAL
+
+
+def _queue_and_wait(store, peer, clock, sender):
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    advance(store, clock, 1800)
+
+
+def test_linked_outbox_still_records_unavailable_and_backs_off(world):
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    outbox = store.root / 'telemetry-outbox.json'
+    target = store.root.parent / 'synthetic-outbox-target.json'
+    os.replace(outbox, target)
+    os.symlink(target, outbox)
+
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    status = store.read('telemetry-status.json')
+    assert status['last_result'] == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert status['next_due'] == clock[0] + INTERVAL
+
+
+def test_tick_deadline_during_outbox_recovery_propagates(world, monkeypatch):
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    os.chmod(store.root / 'telemetry-outbox.json', 0o644)
+
+    def deadline(*args, **kwargs):
+        raise TimeoutError('SDC_TICK_DEADLINE')
+    monkeypatch.setattr(telemetry_outbox, 'clear', deadline)
+    with pytest.raises(TimeoutError):
+        sender.tick(FACTS)
+
+
+def test_transient_outbox_read_error_keeps_unsent_reports(world, monkeypatch):
+    import errno
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    queued = store.read('telemetry-outbox.json')['entries']
+
+    def transient(*args, **kwargs):
+        raise OSError(errno.EIO, 'synthetic transient read failure')
+    monkeypatch.setattr(telemetry_outbox, 'prune', transient)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert store.read('telemetry-outbox.json')['entries'] == queued
+    status = store.read('telemetry-status.json')
+    assert status['last_result'] == 'SDC_TELEMETRY_UNAVAILABLE'
+    assert status['next_due'] == clock[0] + INTERVAL
+
+
+def _deadline(*args, **kwargs):
+    raise TimeoutError('SDC_TICK_DEADLINE')
+
+
+def test_tick_deadline_while_pruning_propagates(world, monkeypatch):
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+    monkeypatch.setattr(telemetry_outbox, 'prune', _deadline)
+    with pytest.raises(TimeoutError):
+        sender.tick(FACTS)
+
+
+def test_tick_deadline_while_counting_outbox_for_status_propagates(world, monkeypatch):
+    from adapters.sdc import telemetry_outbox
+    store, peer, clock, collected, sender = world
+    _queue_and_wait(store, peer, clock, sender)
+
+    def corrupt(*args, **kwargs):
+        raise ValueError('SDC_TELEMETRY_OUTBOX_INVALID')
+    monkeypatch.setattr(telemetry_outbox, 'prune', corrupt)
+    monkeypatch.setattr(telemetry_outbox, 'clear', lambda store: None)
+    monkeypatch.setattr(telemetry_outbox, 'read', _deadline)
+    with pytest.raises(TimeoutError):
+        sender.tick(FACTS)

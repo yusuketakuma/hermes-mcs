@@ -15,6 +15,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from adapters.sdc.inventory_sender import endpoint_hash  # noqa: E402
 from adapters.sdc.storage import Store  # noqa: E402
+from adapters.sdc import telemetry_outbox  # noqa: E402
 from adapters.sdc.telemetry import SECTIONS  # noqa: E402
 from adapters.sdc.telemetry_sender import CONSENT, INTERVAL, POLICY_SCHEMA, RESULTS, initial_status, validate_policy  # noqa: E402
 
@@ -57,6 +58,12 @@ def main(argv=None):
                     validate_policy(existing)
                     existing['enabled'] = False
                     store.write('telemetry-policy.json', existing)
+                    try:
+                        telemetry_outbox.clear(store)
+                    except (OSError, ValueError):
+                        # Revocation already holds; the next enable purges again before re-consent.
+                        print('SDC_TELEMETRY_OUTBOX_CLEAR_PENDING: 未送信の報告を消去できませんでした。再同意の前に再度消去します。',
+                              file=sys.stderr)
                 print('テレメトリの新規採取と送信を停止しました。通常の状態監視は継続します。')
                 return 0
             state = store.read('state.json', {})
@@ -79,6 +86,7 @@ def main(argv=None):
             if answer != '1':
                 print('変更せず終了しました。')
                 return 0
+            telemetry_outbox.clear(store)
             store.write('telemetry-policy.json', policy)
             store.write('telemetry-status.json', initial_status(policy['revision']))
             print('テレメトリの採取と送信を許可しました。中央側の受信設定も有効である必要があります。停止: mcs telemetry disable')

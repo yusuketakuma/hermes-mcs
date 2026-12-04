@@ -55,9 +55,15 @@ class TelemetrySender:
         self.data_dir = data_dir
 
     def _write_status(self, status):
-        outbox = telemetry_outbox.read(self.store)
-        status['outbox_entries'] = len(outbox['entries'])
-        status['outbox_dropped'] = outbox['dropped']
+        try:
+            outbox = telemetry_outbox.read(self.store)
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            outbox = None   # an unreadable outbox keeps the last counts; the status still records the result
+        if outbox is not None:
+            status['outbox_entries'] = len(outbox['entries'])
+            status['outbox_dropped'] = outbox['dropped']
         self.store.write('telemetry-status.json', status)
 
     def _save(self, status, code, *, stopped=False):
@@ -159,7 +165,18 @@ class TelemetrySender:
         allowed = set(policy['sections'])
         try:
             outbox = telemetry_outbox.prune(self.store, now_ms=int(now * 1000), allowed_sections=allowed)
-        except ValueError:
+        except TimeoutError:
+            raise
+        except (OSError, ValueError) as error:
+            # Only corrupt content is discarded; an OSError may be transient and the
+            # reports stay queued until accepted.
+            if isinstance(error, ValueError):
+                try:
+                    telemetry_outbox.clear(self.store)
+                except TimeoutError:
+                    raise
+                except (OSError, ValueError):
+                    pass   # unusable outbox: the result below is still recorded
             status['next_due'] = now + INTERVAL
             return self._save(status, 'SDC_TELEMETRY_UNAVAILABLE')
         result = None

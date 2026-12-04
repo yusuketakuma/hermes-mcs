@@ -85,24 +85,8 @@ def _reason_error(*args):
     return _request_build().reason_error(*args)
 
 
-def _loop_input_error(*args):
-    return _request_build().loop_input_error(*args)
-
-
-def _current_loop_candidate(*args):
-    return _request_build().current_loop_candidate(*args)
-
-
-def _loop_ref_of(*args):
-    return _request_build().loop_ref_of(*args)
-
-
 def _loop_ref(*args):
     return _request_build().loop_ref(*args)
-
-
-def _verify_loop_ref(*args):
-    return _request_build().verify_loop_ref(*args)
 
 
 def _command_base(identity: dict[str, str | None], fields: dict,
@@ -110,7 +94,7 @@ def _command_base(identity: dict[str, str | None], fields: dict,
     return _request_build().command_base(actor(identity), fields, project_id, command)
 
 
-def _new_command(requests, identity: dict[str, str | None], fields: dict,
+def _new_command(identity: dict[str, str | None], fields: dict,
                  project_id: int, command: str, *, source_hash: str | None = None,
                  revision: int | None = None,
                  loop_ref: dict | None = None) -> dict:
@@ -334,7 +318,7 @@ def build_preview(data: dict, settings: dict[str, Any],
     reason_error = _reason_error(data)
     if reason_error:
         return deny(reason_error)
-    requests, mcs_view = modules()
+    _, mcs_view = modules()
     view = None
     loop_ref = None
     loop_candidate = None
@@ -350,7 +334,7 @@ def build_preview(data: dict, settings: dict[str, Any],
             if error:
                 return deny(error)
             payload = _new_command(
-                requests, identity, data, project_id, "request.create",
+                identity, data, project_id, "request.create",
                 source_hash=source["content_hash"], loop_ref=loop_ref)
         elif action == "update":
             request_id = positive_id(data.get("request_id"))
@@ -369,7 +353,7 @@ def build_preview(data: dict, settings: dict[str, Any],
             if error:
                 return deny(error)
             payload = _new_command(
-                requests, identity, data, project_id, "request.update",
+                identity, data, project_id, "request.update",
                 source_hash=current["current_source_hash"],
                 revision=current["revision"], loop_ref=loop_ref)
         else:
@@ -572,26 +556,10 @@ def confirm(data: dict, settings: dict[str, Any],
         view = None if command in _PROJECTLESS_OPS \
             else mcs_view.View(settings["snapshot"])
         if not is_control:
-            if command == "request.create":
-                source = _source_row(
-                    view, project_id, payload["source_message_id"])
-                if source["content_hash"] != payload["source_hash"]:
-                    return deny("source_changed")
-                loop_error = _verify_loop_ref(
-                    payload, view, project_id, payload["source_message_id"])
-                if loop_error:
-                    return deny(loop_error)
-            else:
-                current = _current_request(
-                    view, project_id, payload["request_id"])
-                if (current["revision"] != payload["expected_revision"]
-                        or current["current_source_hash"]
-                        != payload["expected_source_hash"]):
-                    return deny("snapshot_changed")
-                loop_error = _verify_loop_ref(
-                    payload, view, project_id, current["source_message_id"])
-                if loop_error:
-                    return deny(loop_error)
+            state_error = _request_build().verify_request_state(
+                payload, view, project_id)
+            if state_error:
+                return deny(state_error)
         elif command == "ops.scan":
             if not _project_exists(view, project_id):
                 return deny("project_not_found")

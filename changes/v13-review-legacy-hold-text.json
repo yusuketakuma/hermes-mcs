@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "旧い「保留」表記のカード検証を表示版3に限定",
+  "summary": "患者コンテキストの旧表記「保留」を含むカードは、その表記で作られた表示版3のカードだけを配送可能と判定します。現行の表示版4で作るカードはアイコン表記だけを受け付けます。既存の表示版3のカードはこれまでどおり配送されます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "表示版ごとに受け付ける進捗表記を processing_route が一か所で持ち、配送前の検証はそれを参照します。"
+  ],
+  "refs": [
+    "adapters/common/spec.py",
+    "mcs/notify/processing_route.py",
+    "tests/notify/test_context_progress_frozen.py"
+  ]
+}
