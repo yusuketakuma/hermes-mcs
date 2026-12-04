@@ -52,6 +52,8 @@ JSON:"""
 # Canonical semantic-facts/v2 extraction prompt.  Unlike _FACT_PROMPT the
 # response must adjudicate every mandatory pharmacist-rubric category, so
 # an empty category is an explicit decision ("none"), never an omission.
+# Keep the generation-1 literal byte-for-byte stable: it is the compatibility
+# input of existing thread fingerprints, not the text to format in place.
 _FACT_V2_PROMPT_GENERATION1 = """あなたは在宅医療チャット記録の原子事実抽出器です。以下の投稿本文から、
 記載されている全ての臨床事実をJSONのみで列挙してください。推測・外部知識・
 要約は禁止です。記載がない項目は作らず、引用は本文から一字一句そのまま

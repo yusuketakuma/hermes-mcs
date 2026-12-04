@@ -106,6 +106,8 @@ def test_bundle_fingerprint_tracks_fact_v2_meaning_bump(monkeypatch):
     assert semantic_store.bundle_fingerprint(members) != before
 
 
-def test_generation_one_frozen_prompt_matches_the_compatibility_digest():
-    digest = semantic_facts.text_sha256(semantic_llm._FACT_V2_PROMPT_GENERATION1)[:16]
-    assert digest == '84cb8504dca4d861'
+def test_generation_one_frozen_prompts_match_the_compatibility_digests():
+    assert semantic_facts.text_sha256(semantic_llm._FACT_V2_PROMPT_GENERATION1) == \
+        '84cb8504dca4d861f8db4d3166b14ad82b1f868bc336b5bd5f5176d8acc85c82'
+    assert semantic_facts.text_sha256(semantic_llm._FACT_V2_REPAIR_SUFFIX_GENERATION1) == \
+        '913728eb4790df96503d2ae37463873152e0e8d2b1e0c00934ddd98517607e27'
