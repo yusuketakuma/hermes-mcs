@@ -72,6 +72,29 @@ def _ordinal(value):
         return None
 
 
+def repaired_summary_selection(facts, selected, missing, rejected):
+    """Choose a deterministic repair from immutable audit findings, or return None.
+
+    ``facts`` is the same id-keyed mapping used by ``select_facts``. Missing findings are
+    mandatory, rejected findings are forbidden, and the output keeps the normal selection's
+    deterministic priority order.
+    """
+    selected, missing, rejected = set(selected), set(missing), set(rejected)
+    if not facts or len(missing) > MAX_SUMMARY or not missing <= set(facts):
+        return None
+    priority, _ = select_facts(facts)
+    ordered = [fact["id"] for fact in priority]
+    omitted = sorted(missing - set(ordered), key=lambda fid: _recency(facts[fid]), reverse=True)
+    order = list(dict.fromkeys((*ordered, *omitted)))
+    required = [fid for fid in order if fid in missing]
+    optional = [fid for fid in order if fid in selected and fid not in rejected and fid not in missing]
+    chosen = set(required) | set(optional[:MAX_SUMMARY - len(required)])
+    ids = [fid for fid in order if fid in chosen]
+    if not ids or len(ids) > MAX_SUMMARY or not missing <= set(ids) or rejected & set(ids):
+        return None
+    return ids
+
+
 def summary_reports(facts):
     """Deduplicate source reports within the unchanged prompt budget."""
     reports, used = [], 0

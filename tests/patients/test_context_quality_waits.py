@@ -146,7 +146,7 @@ def test_an_unrelated_deferral_keeps_the_doubling(runtime, cloud, monkeypatch):
     _past_wait(runtime)
     assert step(runtime)['reason'] == 'summary_quality_unavailable:patient_summary_quality_lock'
     progress = _progress(led)
-    assert progress['quality_state'] == 'unavailable:patient_summary_quality_lock'
+    assert progress['quality_state'] == 'held'
     assert progress['quality_hold_key'] == key and progress['quality_repeats'] == 1
     plan[0] = 'held'
     _past_wait(runtime)

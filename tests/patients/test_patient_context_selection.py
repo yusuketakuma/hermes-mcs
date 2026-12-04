@@ -141,3 +141,41 @@ def test_unconvertible_finite_timestamp_keeps_fixed_key_types():
     # A finite time outside the platform's date range keeps its value but no day.
     key = selection._recency({**fact("far", "living", "合成。", -1e18), "view_bucket": "current"})
     assert key == (0, -1e18, "far") and [type(part) for part in key] == [int, float, str]
+
+
+def repair_pool(count):
+    return {f"f{i:02d}": bucketed(f"f{i:02d}", "current", i) for i in range(count)}
+
+
+def test_repaired_selection_removes_rejected_and_keeps_every_missing():
+    values = repair_pool(15)
+    selected = {f"f{i:02d}" for i in range(12)}
+    ids = selection.repaired_summary_selection(values, selected, {"f13", "f14"}, {"f00", "f01"})
+    assert ids is not None
+    assert {"f13", "f14"} <= set(ids) and not {"f00", "f01"} & set(ids)
+    assert len(ids) == 12 and set(ids) <= selected | {"f13", "f14"}
+    assert ids == selection.repaired_summary_selection(dict(reversed(list(values.items()))), selected, {"f13", "f14"}, {"f00", "f01"})
+
+
+def test_repaired_selection_drops_only_selected_facts_for_capacity():
+    values = repair_pool(14)
+    selected = {f"f{i:02d}" for i in range(12)}
+    ids = selection.repaired_summary_selection(values, selected, {"f12", "f13"}, {"f10", "f11"})
+    assert ids is not None and len(ids) == 12
+    assert {"f12", "f13"} <= set(ids) and "f10" not in ids and "f11" not in ids
+
+
+def test_repaired_selection_refuses_impossible_or_empty_results():
+    values = repair_pool(15)
+    selected = {f"f{i:02d}" for i in range(12)}
+    assert selection.repaired_summary_selection(values, selected, {f"f{i:02d}" for i in range(13)}, set()) is None
+    assert selection.repaired_summary_selection(values, selected, set(), set(selected)) is None
+    assert selection.repaired_summary_selection(values, selected, {"absent"}, set()) is None
+
+
+def test_repaired_selection_reserves_capacity_for_late_missing_facts():
+    values = repair_pool(14)
+    selected = {f"f{i:02d}" for i in range(12)}
+    ids = selection.repaired_summary_selection(values, selected, {"f12"}, set())
+    assert ids is not None and "f12" in ids and len(ids) == 12
+    assert set(ids) <= selected | {"f12"}

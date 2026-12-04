@@ -395,7 +395,8 @@ def _save_records(u):
             deferred_reason, patient_context_refresh_state.SUMMARY_QUALITY)
         progress["next_try"] = ((u.generation_wait.get('next_at') or now + wait) if u.generation_wait is not None
             else now if quality == "pending" else now + wait)
-        progress["quality_state"] = quality
+        if quality is None or not quality.startswith("unavailable"):
+            progress["quality_state"] = quality
         progress["wait_reason"] = deferred_reason.partition(":")[0]
         _save_summary_quality_wait(u, quality, wait)
         if (patient_context_refresh_state.quality_refused(quality)
