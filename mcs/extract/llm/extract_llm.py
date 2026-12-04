@@ -354,6 +354,7 @@ from extract_llm_progress import (
     _progress_page as _progress_page,
     _copy_progress_value as _copy_progress_value,
     progress_for_messages as progress_for_messages,
+    stored_provider_contract as stored_provider_contract,
 )
 from extract_llm_store import (
     _record_hold_tx as _record_hold_tx,
