@@ -43,12 +43,14 @@ def probe_ruff(wt, files):
     py = [f for f in files if f.endswith(".py")]
     if not py:
         return {"pass": True, "detail": "no py files touched"}
-    r = run(["ruff", "check"] + py, wt)
+    r = run(["uv", "run", "--no-project", "--with", "ruff==0.17.6", "ruff", "check"] + py, wt, timeout=180)
     return {"pass": r.returncode == 0, "detail": (r.stdout + r.stderr)[:300].strip() or "clean"}
 
 def probe_pytest(wt, test_path):
     env_py = str(Path.home() / ".mcs/.venv/bin/python3")
-    r = run(["scripts/run_tests.sh", test_path], wt, timeout=1200)
+    import os
+    env = dict(os.environ, MCS_TEST_PYTHON=str(Path.home() / ".mcs/.venv/bin/python3"))
+    r = subprocess.run(["scripts/run_tests.sh", test_path], cwd=wt, capture_output=True, text=True, timeout=1200, env=env)
     ok = r.returncode == 0
     tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
     return {"pass": ok, "detail": " | ".join(tail)[:300]}
