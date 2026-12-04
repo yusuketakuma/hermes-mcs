@@ -179,3 +179,8 @@ def test_repaired_selection_reserves_capacity_for_late_missing_facts():
     ids = selection.repaired_summary_selection(values, selected, {"f12"}, set())
     assert ids is not None and "f12" in ids and len(ids) == 12
     assert set(ids) <= selected | {"f12"}
+
+def test_the_shared_prompt_budget_fits_the_deployed_local_slot():
+    assert (selection.context_plan.MAX_PROMPT_CHARS + selection.context_plan.LOCAL_COMPLETION_TOKENS
+            + selection.context_plan.LOCAL_TOKEN_RESERVE) == selection.context_plan.LOCAL_SLOT_TOKENS
+    assert selection.context_plan.MAX_PROMPT_CHARS == 14400

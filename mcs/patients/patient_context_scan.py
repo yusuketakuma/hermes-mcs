@@ -86,7 +86,8 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                         merged.append(item)
             return {"patient_context": merged}, None
         except ValueError as exc:
-            finer = str(exc) == "patient_context_length_stop" and context_plan.split_scan(source, saved, cursor)
+            finer = (str(exc) in ("patient_context_length_stop", "patient_context_invalid_response")
+                     and context_plan.split_scan(source, saved, cursor))
             if not finer:
                 raise
             # nothing was accepted from this chunk: resume on the finer plan, keeping facts

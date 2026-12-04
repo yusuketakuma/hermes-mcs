@@ -1470,6 +1470,43 @@ def test_a_malformed_answer_on_a_dense_chunk_splits_instead_of_failing(runtime, 
     assert not any('rejected' in p for p in scans)   # invalid_items never reaches the bounded repair
 
 
+def test_raw_malformed_json_on_a_dense_chunk_splits_instead_of_failing(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led, body=PROSE)
+    def reply(p):
+        if len(p['source']) <= 1500:
+            return _quote(p['source'])
+        return {'status': 200, 'finish_reason': 'stop', 'text': '{"patient_context": ['}
+    scans = _scan_chat(monkeypatch, reply)
+    finish(runtime)
+    scan = document(led, patient_context_refresh_state.SCAN)
+    assert scan['complete'] and scan['split'] >= 1
+    assert len(scans) > 1 and not any('rejected' in p for p in scans)
+
+
+def test_a_json_object_rejection_degrades_to_plain_and_completes_the_scan(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led, body='合成の訪問で、ご本人は落ち着いていました。')
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve',
+                        lambda cfg: ('http://invalid.test/format-rejection', 'synthetic'))
+    original = context_refresh.local_llm.admitted_chat
+    formats = []
+
+    def chat(owner, text, **kwargs):
+        payload = json.loads(text)
+        if 'reports' in payload:
+            return original(owner, text, **kwargs)
+        formats.append(kwargs.get('response_format'))
+        if len(formats) == 1:
+            return {'status': 400, 'finish_reason': None, 'text': ''}
+        return _quote(payload['source'])
+
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
+    finish(runtime)
+    assert formats[:2] == [{'type': 'json_object'}, None]
+    assert document(led, patient_context_refresh_state.SCAN)['complete']
+
+
 def test_a_repair_that_stops_at_the_budget_is_replanned_too(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led, body=PROSE)
