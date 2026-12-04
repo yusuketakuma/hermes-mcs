@@ -12,11 +12,14 @@ from pathlib import Path
 def run(cmd, cwd, timeout=300):
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
+FREEZE = "f8aedfaaeca6db06c6728c6f87e96e94367b77e4"
+APPARATUS = {"AGENTS.md", "CLAUDE.md"}  # arm-text injection is experiment apparatus, not candidate work
+
 def changed_files(wt):
-    r = run(["git", "diff", "--name-only", "origin/main", "HEAD"], wt)
-    if r.returncode != 0:
-        r = run(["git", "diff", "--name-only", "origin/main"], wt)  # uncommitted fallback
-    return [l.strip() for l in r.stdout.splitlines() if l.strip()]
+    # committed and uncommitted changes vs the frozen base, minus apparatus
+    r = run(["git", "diff", "--name-only", FREEZE], wt)
+    files = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+    return [f for f in files if f not in APPARATUS]
 
 def probe_changes_json(wt, files):
     new = [f for f in files if f.startswith("changes/") and f.endswith(".json")]

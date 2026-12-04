@@ -21,10 +21,9 @@ def sanitize_text(text):
 def main():
     rep, outdir, label = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
     outdir.mkdir(parents=True, exist_ok=True)
-    diff = subprocess.run(['git', '-C', rep, 'diff', 'HEAD~1', 'HEAD'],
+    freeze = 'f8aedfaaeca6db06c6728c6f87e96e94367b77e4'
+    diff = subprocess.run(['git', '-C', rep, 'diff', freeze, '--', '.', ':(exclude)AGENTS.md', ':(exclude)CLAUDE.md'],
                           capture_output=True, text=True).stdout
-    # include uncommitted work too
-    diff += subprocess.run(['git', '-C', rep, 'diff'], capture_output=True, text=True).stdout
     (outdir / f'{label}-diff.patch').write_text(sanitize_text(diff))
     print(f'wrote {label}-diff.patch ({len(diff)} bytes raw)')
 
