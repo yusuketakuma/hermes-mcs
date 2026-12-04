@@ -60,3 +60,13 @@ g. Future replication needs memory-lane isolation (gbrain off) — design noted 
 - docstring first-line lint; changes-json CI enforcement (needs policy decision f first)
 - compression execution per (b); spec/dev-doc pruning per (c)(d)(e) — owner review recommended first
 - verify-local-chat skill audit (untracked, marginal)
+
+## 8. Compression campaign results (2026-12-05, post-report additions)
+- deps-rule enumeration → pointer: margin 23→312 B
+- CI paragraph → pointer: margin 312→818 B
+- generated-artifact + flat-import mechanics → compressed: margin 818→1,002 B
+- AGENTS.md universal body now 15,382 B (was ~16,361 after reorder, 18,610 originally incl. cliff-overflow).
+- auto-update-v2.md: frozen-record banner added (v3 canonical pointer).
+- Honest floor reached: further compression would cut judgment/policy content, which the ablation
+  evidence (ceiling-limited) does not justify deleting. Remaining prose is mostly load-bearing.
+- Drift sync test + reorder + compression verified: tests/meta 5 passed after every batch.
