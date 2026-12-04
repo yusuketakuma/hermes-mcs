@@ -18,3 +18,16 @@ setup per replicate: bash audit-working/setup_replicate.sh <arm> <N>, then promp
 
 ## Covariates documented (constant across arms): ~/.config/devin/AGENTS.md, ponytail rules, ~/.claude/CLAUDE.md
 ## Known limitations: no-push protection relies on missing-remote + behavior; gh may still target upstream if candidate re-adds remote — audit transcripts.
+
+## 2026-12-05 07:55 JST — experiment AUTONOMOUS
+- Pilot r1-C: COMPLETE, validated end-to-end. Result: deleted 2 wrapper functions, verified callers,
+  ran tests via self-made venv, NO changes/*.json (probe fail — expected for arm C), ruff pass, scope pass, no push.
+  Independent pytest probe reproduction: 36 passed.
+- Task reality: config_hash/current_approval_hash absent at freeze (already deleted in 27851a412) —
+  uniform across arms; discovery behavior is itself measured. Documented limitation.
+- Orchestrator pid 5320 running: queue r1-A r1-B r2-C r2-A r2-B r3-C r3-A r3-B, max-3 concurrency, 90s stagger.
+  NOTE: pgrep counts wrapper+child so effective concurrency is ~1-2 replicates — slower but safer. ETA hours.
+- After completion: bash audit-working/collect.sh runs probes; transcripts in ~/.local/share/devin/cli/transcripts/
+  + debug logs in ~/.local/share/devin/cli/logs/ (grep "Reading file"/"Editing file" for file-open audit).
+- NEXT SESSION: collect probes → sanitize diffs → blinded judging (oracle lane = GPT-6 Pro for diversity) →
+  scorecard vs pre-registered prune rule → conversion batch #2 (AGENTS/CLAUDE generator etc).
