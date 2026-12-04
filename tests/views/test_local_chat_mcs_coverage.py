@@ -1,5 +1,6 @@
 """Synthetic-only contracts for the MCS data the local patient workspace shows beyond the chat text."""
 import hashlib
+import sqlite3
 import json
 from pathlib import Path
 import time
@@ -93,6 +94,24 @@ def snapshot(tmp_path):
         yield ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
     finally:
         store.close()
+
+
+def _live_read_snapshot(snapshot, tmp_path):
+    """A copy of the fixture snapshot without the publish-time read-model tables,
+    so these tests exercise the live computation paths they monkeypatch."""
+    import shutil
+    import sqlite3 as _sqlite3
+    copy = str(tmp_path / "live-snapshot.db")
+    shutil.copyfile(snapshot, copy)
+    db = _sqlite3.connect(copy)
+    try:
+        with db:
+            for table in ("patient_reply_counts", "patient_replies", "patient_request_rollup",
+                          "patient_inference_coverage"):
+                db.execute(f"DROP TABLE IF EXISTS {table}")
+    finally:
+        db.close()
+    return copy
 
 
 def _message(snapshot, mid, project=1):
@@ -198,8 +217,9 @@ def test_signal_map_is_read_once_per_snapshot_generation(snapshot, monkeypatch):
     assert len(calls) == 2
 
 
-def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch):
+def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch, tmp_path):
     import patient_context_view
+    snapshot = _live_read_snapshot(snapshot, tmp_path)
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
@@ -207,17 +227,25 @@ def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch)
     assert chat.response(snapshot, {1, 2}, "counts", "project=1") == first and builds == [1]
     chat.response(snapshot, {1, 2}, "counts", "project=2")
     assert builds == [1, 2]
-    # A failed read is not kept: the next selection tries again.
+    # A deterministic failure is kept for the generation: the next selection does not rescan.
     monkeypatch.setattr(patient_context_view, "replies", lambda *a: builds.append("x") or (_ for _ in ()).throw(
         KeyError("x")))
     local_chat_view._CACHE.clear()
     for _ in range(2):
         assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
-    assert builds[-2:] == ["x", "x"]
+    assert builds[-1:] == ["x"]
+    # A possibly-transient sqlite error is not kept: the next selection tries again.
+    monkeypatch.setattr(patient_context_view, "replies", lambda *a: builds.append("y") or (_ for _ in ()).throw(
+        sqlite3.OperationalError("database is locked")))
+    local_chat_view._CACHE.clear()
+    for _ in range(2):
+        assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
+    assert builds[-2:] == ["y", "y"]
 
 
-def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monkeypatch):
+def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monkeypatch, tmp_path):
     import patient_context_view
+    snapshot = _live_read_snapshot(snapshot, tmp_path)
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
@@ -234,9 +262,10 @@ def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monke
     assert builds == [2, 1, 3, 4] and again[3]["state"] != "not_computed" and again[4]["state"] != "not_computed"
 
 
-def test_reply_counts_and_their_failed_state(snapshot, monkeypatch):
+def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):
     import notify_views
     import patient_context_view
+    snapshot = _live_read_snapshot(snapshot, tmp_path)
     data = chat.response(snapshot, {1}, "counts", "project=1")
     # The fixture's analysis is unfinished (message 20 failed): the counts are a lower bound.
     assert data["replies"]["state"] == "partial" and data["replies"]["requests"] == 0
@@ -252,9 +281,10 @@ def test_reply_counts_and_their_failed_state(snapshot, monkeypatch):
     assert seen and all("inference" in coverage for coverage in seen)   # the context card's own reading
     local_chat_view._CACHE.clear()
     import patient_context_refresh
-    monkeypatch.setattr(patient_context_refresh, "context_view_read",
+    monkeypatch.setattr(patient_context_refresh, "inference_coverage",
                         lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "partial"
+    local_chat_view._CACHE.clear()
     monkeypatch.setattr(patient_context_view, "replies", lambda *a: (_ for _ in ()).throw(KeyError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
     for query in ("project=2", "project=1&q=x", "project=1&message=10"):
@@ -695,17 +725,26 @@ def test_sender_search_reaches_posts_past_the_body_matches(tmp_path):
 def test_reply_checks_follow_the_settings_the_tab_reads(snapshot, monkeypatch):
     # Within one snapshot a settings change re-judges completeness: list, heading and the 連絡・返答の確認 tab agree.
     import mcs_util
-    import patient_context_refresh
+    import patient_context_view
     settings = {"extract": {"patient_context": {"enabled": False}}}
     monkeypatch.setattr(mcs_util, "config_read_state", lambda: (settings, "read"))
     monkeypatch.setattr(mcs_util, "load_config", lambda: settings)
-    real = patient_context_refresh.context_view_read
+    real = patient_context_view.evidence
 
-    def context_view_read(db, pid, *, cfg=None):
-        context, inference = real(db, pid, cfg=cfg)
+    def evidence(db, pid, *, cfg=None):
+        ev = real(db, pid, cfg=cfg)
         done = cfg["extract"]["patient_context"]["enabled"]        # a synthetic stand-in for the real judgment
-        return context, {**inference, "complete": done, "status": "complete" if done else "pending"}
-    monkeypatch.setattr(patient_context_refresh, "context_view_read", context_view_read)
+        return {**ev, "coverage": {**ev["coverage"], "inference": {
+            "complete": done, "status": "complete" if done else "pending", "sources": {}}}}
+    monkeypatch.setattr(patient_context_view, "evidence", evidence)
+    import patient_context_refresh
+    real_coverage = patient_context_refresh.inference_coverage
+
+    def coverage(db, pid, cfg):
+        cov = real_coverage(db, pid, cfg)
+        done = cfg["extract"]["patient_context"]["enabled"]        # the same synthetic judgment as the tab's
+        return {**cov, "complete": done, "status": "complete" if done else "pending"}
+    monkeypatch.setattr(patient_context_refresh, "inference_coverage", coverage)
 
     def readings():
         listed = next(i for i in chat.response(snapshot, None, "patients", "")["items"] if i["project_id"] == 1)

@@ -64,8 +64,8 @@ def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
         monkeypatch.setattr(patient_context_view, "replies",
                             lambda *a: (_ for _ in ()).throw(AssertionError("live rebuild")))
         import patient_context_refresh
-        monkeypatch.setattr(patient_context_refresh, "context_view_read",
-                            lambda *a, **k: (None, {"complete": True}))
+        monkeypatch.setattr(patient_context_refresh, "inference_coverage",
+                            lambda *a, **k: {"complete": True})
         out, kept = local_chat_view._build_replies(view, 1, {})
         assert kept is True and out["state"] == "observed"
         stored = patient_list_stats.current_reply_rows(store.db, [1], DIGEST)[1]

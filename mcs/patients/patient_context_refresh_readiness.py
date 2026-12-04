@@ -19,6 +19,26 @@ import patient_context_refresh_state
 
 def inference_coverage(db, pid, cfg):
     """Prove source scan, audit and current summary completion on a borrowed connection."""
+    try:
+        from mcs_util import coverage_cfg_fingerprint
+        fingerprint = coverage_cfg_fingerprint(cfg)
+        row = None
+        if fingerprint is not None:
+            try:
+                row = db.execute("SELECT payload FROM patient_inference_coverage "
+                                 "WHERE project_id=? AND cfg_fingerprint=?", (pid, fingerprint)).fetchone()
+            except sqlite3.OperationalError as error:
+                if "no such table" not in str(error):
+                    raise
+        if row is not None:
+            try:
+                payload = json.loads(row[0])
+            except (ValueError, TypeError):
+                payload = None
+            if isinstance(payload, dict):
+                return payload
+    except sqlite3.Error:
+        raise
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
         snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False)
         return _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)

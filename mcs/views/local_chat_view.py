@@ -1,7 +1,6 @@
 """Project authorized patient timelines from an existing published local snapshot."""
 import base64
 import binascii
-import hashlib
 import json
 import re
 import sqlite3
@@ -72,41 +71,42 @@ def patients(view, allowed, *, query="", cursor=None):
     """The launch scope's patients, the most recently active first (newest stored post, then ID)."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
-    settings = _settings()
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))
+    settings = _settings()
+    has_stats = table_exists(view.db, "patient_message_stats")
     count_sql = "(SELECT count(*) FROM messages m WHERE m.project_id=p.project_id)"
     latest_sql = "(SELECT max(posted_at_ts) FROM messages m WHERE m.project_id=p.project_id)"
+    join = ""
     params = []
-    store = _generation_store(view)
-    if "reply-stats-table" not in store:
-        store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
-    if settings[0] is not None and store["reply-stats-table"]:
+    use_list_stats = False
+    if has_stats:
+        count_sql, latest_sql = "COALESCE(s.message_count,0)", "s.latest_at"
+        join = " LEFT JOIN patient_message_stats s ON s.project_id=p.project_id"
+    else:
+        store = _generation_store(view)
+        if "reply-stats-table" not in store:
+            store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
+        use_list_stats = settings[0] is not None and store["reply-stats-table"]
+    if use_list_stats:
         import patient_list_stats
         import inference_version as inference
         params = [patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0])]
         proof = inference.current_meta_pred("proof.meta")
-        count_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN s.message_count END,"
+        count_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.message_count END,"
                      + count_sql + ")")
-        latest_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN s.latest_at END,"
+        latest_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.latest_at END,"
                       + latest_sql + ")")
-        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
+        join += ("""
+        LEFT JOIN patient_list_stats ls ON ls.project_id=p.project_id
+          AND ls.schema_version=? AND ls.settings_digest=?
+        LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
+          AND proof.project_id=p.project_id AND proof.kind='patient_rollup' AND """ + proof)
+    sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
         p.history_floor,p.is_archived,{optional},
-        {count_sql} AS message_count,
-        {latest_sql} AS latest_at
-        FROM patients p
-        LEFT JOIN patient_list_stats s ON s.project_id=p.project_id
-          AND s.schema_version=? AND s.settings_digest=?
-        LEFT JOIN artifacts proof ON proof.artifact_id=s.rollup_artifact_id
-          AND proof.project_id=p.project_id AND proof.kind='patient_rollup' AND {proof}
-        WHERE 1=1"""
-    else:
-        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
-        p.history_floor,p.is_archived,{optional},
-        {count_sql} AS message_count,
-        {latest_sql} AS latest_at
-        FROM patients p WHERE 1=1"""
+        {count_sql} AS message_count,{latest_sql} AS latest_at
+        FROM patients p{join} WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
         sql += " AND p.project_id IN (" + ",".join("?" for _ in allowed) + ")"
@@ -120,8 +120,15 @@ def patients(view, allowed, *, query="", cursor=None):
            f"FROM ({sql})) WHERE 1=1")
     page = view._page(sql, params, ["_activity", "_key"], ["local-chat-patients-by-activity", scope, query],
                       60, cursor, key_fields=("_activity", "_key"))
+    ids = [row["project_id"] for row in page["items"]]
+    if not has_stats and not use_list_stats:
+        counts = dict(view.db.execute(
+            "SELECT project_id,count(*) FROM messages WHERE project_id IN ("
+            + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
+        for row in page["items"]:
+            row["message_count"] = counts.get(row["project_id"], 0)
     signals, budget = _signal_counts(view), [LIST_REPLY_BUILDS]
-    _preload_reply_rows(view, [row["project_id"] for row in page["items"]], settings[0])
+    _preload_reply_rows(view, ids, settings[0])
     page["items"] = [_patient(view, row, signals, settings, budget) for row in page["items"]]
     return {"snapshot": view.meta, **page}
 
@@ -158,13 +165,48 @@ def _patient(view, row, signals, settings, budget):
     return result
 
 
+def _snapshot_eval_fresh_today(view):
+    """Materialized reply evaluation freezes day-granular time semantics at publish;
+    the rows only match a fresh computation while the snapshot's own generation
+    day is today (JST). Live databases carry no snapshot_meta and are current."""
+    store = _generation_store(view)
+    key = ("eval_fresh",)
+    if key not in store:
+        fresh = True
+        try:
+            row = view.db.execute("SELECT generated_at FROM snapshot_meta WHERE singleton=1").fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None and type(row[0]) in (int, float):
+            from datetime import datetime
+            from mcs_queries import JST
+            fresh = datetime.fromtimestamp(row[0], JST).date() == datetime.now(JST).date()
+        store[key] = fresh
+    return store[key]
+
+
+def _snapshot_table_exists(view, name):
+    """Table existence on an immutable snapshot, read once per generation instead of per patient."""
+    store = _generation_store(view)
+    key = ("table_exists", name)
+    if key not in store:
+        store[key] = table_exists(view.db, name)
+    return store[key]
+
+
 def _identity(view, pid):
     """(heading, identity) of one room, read once per snapshot generation."""
     store = _generation_store(view)
     key = ("identity", pid)
     if key not in store:
-        store[key] = (patient_heading(view.db, pid),
-                      project_identity(view.db, pid) or {"group": False, "group_name": ""})
+        row = (view.db.execute("SELECT heading,is_group,group_name FROM patient_list_identity WHERE project_id=?",
+                               (pid,)).fetchone()
+               if _snapshot_table_exists(view, "patient_list_identity") else None)
+        if row is not None:
+            store[key] = (row[0], {"group": bool(row[1]), "group_name": row[2]})
+        else:
+            store[key] = (patient_heading(view.db, pid),
+                          project_identity(view.db, pid) or {"group": False, "group_name": ""})
     return store[key]
 
 
@@ -548,12 +590,26 @@ def _settings():
     cfg, state = config_read_state()
     if state == "unreadable":
         return None, "unreadable"
-    return cfg, hashlib.sha256(json.dumps(cfg, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    from mcs_util import coverage_cfg_fingerprint
+    return cfg, coverage_cfg_fingerprint(cfg)
+
+
+def _materialized_reply_row(view, project):
+    """The publish-time count row when its day-granular evaluation is still current."""
+    if not (_snapshot_table_exists(view, "patient_reply_counts") and _snapshot_eval_fresh_today(view)):
+        return None
+    store = _generation_store(view)
+    key = ("materialized-replies", project)
+    if key not in store:
+        row = view.db.execute("SELECT requests,not_found,unknown FROM patient_reply_counts "
+                              "WHERE project_id=?", (project,)).fetchone()
+        store[key] = tuple(row) if row is not None else None
+    return store[key]
 
 
 def _stored_reply_row(view, project, cfg):
-    """The valid stored count row for this settings reading, once per snapshot generation."""
-    if cfg is None:
+    """The valid rollup-owned count row for this settings reading, once per snapshot generation."""
+    if cfg is None or not _snapshot_eval_fresh_today(view):
         return None
     import patient_list_stats
     digest = patient_list_stats.settings_digest(cfg)
@@ -572,8 +628,9 @@ def _replies(view, project, settings, budget=None):
     key = ("replies", project, settings[1])
     if key in store:
         return store[key]
-    stored = _stored_reply_row(view, project, settings[0])
-    if budget is not None and stored is None:
+    cheap = (_materialized_reply_row(view, project) is not None
+             or _stored_reply_row(view, project, settings[0]) is not None)
+    if budget is not None and not cheap:
         if budget[0] <= 0:
             return {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
         budget[0] -= 1
@@ -588,28 +645,39 @@ def _build_replies(view, project, cfg):
     settings (``cfg`` None) completeness cannot be judged and the counts stay a lower bound."""
     import patient_context_view as pcv
 
-    stored = _stored_reply_row(view, project, cfg)
-    if stored is not None:
-        requests_total, not_found, unknown = stored["requests"], stored["not_found"], stored["unknown"]
+    counts = _materialized_reply_row(view, project)
+    if counts is None:
+        stored = _stored_reply_row(view, project, cfg)
+        counts = ((stored["requests"], stored["not_found"], stored["unknown"])
+                  if stored is not None else None)
+    if counts is not None:
+        requests_total, not_found, unknown = counts
     else:
         try:
             talk = pcv.replies(view.db, project)
-        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+        except sqlite3.OperationalError:
+            # Possibly transient (busy/locked): retry on the next read instead of caching.
             return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False
+        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+            # Deterministic on one immutable snapshot: cache the failure instead of
+            # rescanning every message of a broken patient on every list redraw.
+            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, True
         waiting = pcv._open_requests(talk)
         requests_total, not_found, unknown = len(talk["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"])
     # While analysis is unfinished a request may not be recognised yet: the counts are a lower bound,
     # as the 連絡・返答の確認 card says.
     try:
         if cfg is None:
-            pending = True
+            pending, kept = True, True
         else:
             import patient_context_refresh
-            _context, inference = patient_context_refresh.context_view_read(view.db, project, cfg=cfg)
-            pending = notify_views.analysis_incomplete({"coverage": {"inference": inference}})
-        kept = True
-    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+            inference = patient_context_refresh.inference_coverage(view.db, project, cfg)
+            pending, kept = notify_views.analysis_incomplete({"coverage": {"inference": inference}}), True
+    except sqlite3.OperationalError:
         pending, kept = True, False
+    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+        # Deterministic on one immutable snapshot: cache the lower-bound state.
+        pending, kept = True, True
     return {"requests": requests_total, "not_found": not_found,
             "unknown": unknown, "state": "partial" if pending else "observed"}, kept
 
