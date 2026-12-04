@@ -994,3 +994,69 @@ def test_commands_urgent_publish_losing_the_lock_to_a_tick_is_a_deferral(
         fcntl.flock(probe, fcntl.LOCK_UN)
         os.close(probe)
         db.close()
+
+
+def _age_published_marker(seconds):
+    sig_path = maintenance._snapshot_sig_path()
+    with open(sig_path) as marker:
+        state = json.load(marker)
+    state["published_at"] = time.time() - seconds
+    with open(sig_path, "w") as marker:
+        json.dump(state, marker)
+
+
+@pytest.mark.parametrize("copy_state", ["missing", "stale"])
+def test_commands_publishes_a_background_mark_without_a_fresh_copy(
+        tmp_path, monkeypatch, capsys, copy_state):
+    """A tick that never reaches finish_snapshot must not leave readers on no
+    copy or an hour-old one: the commands worker then publishes even a
+    background mark through the gate."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        if copy_state == "missing":
+            os.unlink(_dest())
+        else:
+            _age_published_marker(maintenance.SNAPSHOT_MAX_AGE_S + 1)
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True]
+        assert os.path.isfile(_dest())
+        assert notify_cards.snapshot_dirty(db) == 0
+    finally:
+        db.close()
+
+
+def test_commands_copy_failure_that_also_loses_the_lock_stays_an_error(
+        tmp_path, monkeypatch, capsys):
+    """A failed copy followed by a reacquire timeout is not plain contention:
+    the run fails, reports the copy failure and writes nothing."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    probe = _probe(tmp_path)
+    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+
+    def failing_copy(*args, **kwargs):
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another run holds it
+        snapshots._fail("copy_timeout")
+        return False
+
+    monkeypatch.setattr(snapshots, "_prepare_in_child", failing_copy)
+    try:
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        before = os.stat(_dest()).st_ino
+        code, out = _commands_run(fd, capsys)
+        assert code == 1 and out["ok"] is False
+        assert "snapshot_gate_unverified" in out["errors"]
+        assert out["snapshot_gate"]["reason"] == "run_lock_timeout"
+        assert out["snapshot_failure"]["reason"] == "copy_timeout"
+        assert "snapshot_deferred" not in out
+        assert os.stat(_dest()).st_ino == before           # nothing published
+        assert notify_cards.snapshot_dirty(db) == 1
+    finally:
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        os.close(probe)
+        db.close()

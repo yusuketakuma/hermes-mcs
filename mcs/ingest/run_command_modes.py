@@ -254,15 +254,20 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         return 0 if result["ok"] else 1
     except run_snapshot_gate._SnapshotGateUnverified:
         run_snapshot_gate._record_gate_failure(result, gate_state)
-        if gate_state.get("reason") == "run_lock_timeout":
-            # A tick took the released lock and outlasted the bounded
-            # reacquire: lock contention, not a broken gate. Writes stay
-            # forbidden, the dirty mark stays, and that tick's own
-            # finish_snapshot publishes the change.
+        import snapshots
+        failure = snapshots.last_failure()
+        if gate_state.get("reason") == "run_lock_timeout" and not failure:
+            # Another run (a tick, the updater) took the released lock and
+            # outlasted the bounded reacquire after a clean copy: lock
+            # contention, not a broken gate. Writes stay forbidden and the
+            # dirty mark stays for a later publish. A copy or validation
+            # failure that also lost the lock stays an error below.
             result["snapshot_state"] = "deferred"
             result["snapshot_deferred"] = "run_lock_contention"
             print(json.dumps(result, ensure_ascii=False))
             return 0 if result["ok"] else 1
+        if failure:
+            result["snapshot_failure"] = failure
         result["ok"] = False
         result["errors"].append("snapshot_gate_unverified")
         print(json.dumps(result, ensure_ascii=False))
