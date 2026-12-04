@@ -106,7 +106,8 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
         if attachment_coverage["mode"] != "off":
             signature_parts.append(attachment_coverage["signature"])
         scan_source_sig = patient_context_refresh_state._digest(signature_parts)
-        result = {"scope": scope, "sources": sources, "contract": contract, "summary_contract": summary_contract,
+        result = {"scope": scope, "sources": sources, "_signed": signed,
+                "contract": contract, "summary_contract": summary_contract,
                 "route": route, "dependencies": dependencies,
                 "acquisition": acquisition, "attachment_coverage": attachment_coverage,
                 "scan_source_sig": scan_source_sig,
@@ -124,9 +125,11 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             db.rollback()
 
 
-def _scan_read_binding(sources, route, cfg):
-    return patient_context_refresh_state._digest([route, cfg, [(context_plan.source_key(source), context_plan.source_signature(source), bool(source.get("historical")))
-                                   for source in sources]])
+def _scan_read_binding(sources, route, cfg, *, signed=None):
+    if signed is None:
+        signed = [(context_plan.source_key(source), context_plan.source_signature(source),
+                   bool(source.get("historical"))) for source in sources]
+    return patient_context_refresh_state._digest([route, cfg, signed])
 
 
 @contextmanager
@@ -139,7 +142,8 @@ def _scan_read_owner(db, pid):
     def proof_for(snapshot, cfg):
         if not active[0] or not db.in_transaction or db.total_changes != changes:
             raise RuntimeError("patient_context_read_changed")
-        binding = _scan_read_binding(snapshot["sources"], snapshot["route"], cfg)
+        binding = _scan_read_binding(snapshot["sources"], snapshot["route"], cfg,
+                                     signed=snapshot.get("_signed"))
         code = patient_context_refresh_state._quality_assessment_code()
         version = db.execute("PRAGMA data_version").fetchone()[0]
         key = (binding, code, version)

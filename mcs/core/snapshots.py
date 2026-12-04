@@ -191,7 +191,7 @@ class _SnapshotDeadline(Exception):
     pass
 
 
-def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None) -> None:
+def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materialize=None) -> None:
     def check_deadline(*_):
         if deadline is not None and monotonic() >= deadline:
             raise _SnapshotDeadline
@@ -212,8 +212,18 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None) -> None:
                 dst.execute("INSERT OR REPLACE INTO snapshot_meta("
                             "singleton,generation_id,generated_at) VALUES(1,?,?)",
                             (str(uuid.uuid4()), time.time()))
-            dst.execute("PRAGMA journal_mode=DELETE")
+                if dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").fetchone():
+                    dst.execute("DROP TABLE IF EXISTS patient_message_stats")
+                    dst.execute("CREATE TABLE patient_message_stats("
+                                "project_id INTEGER PRIMARY KEY,message_count INTEGER NOT NULL,latest_at INTEGER)")
+                    dst.execute("INSERT INTO patient_message_stats(project_id,message_count,latest_at) "
+                                "SELECT project_id,count(*),max(posted_at_ts) FROM messages "
+                                "WHERE project_id IS NOT NULL GROUP BY project_id")
             check_deadline()
+            if materialize is not None:
+                with suppress(BaseException):
+                    materialize(dst, deadline)
+            dst.execute("PRAGMA journal_mode=DELETE")
         finally:
             dst.close()
     finally:
@@ -226,8 +236,13 @@ _PREPARE_CODE = (
     "    sys.path.insert(0, sys.argv[1]); import _mcs_path; import snapshots\n"
     "except BaseException: sys.exit(3)\n"
     "try:\n"
+    "    try:\n"
+    "        import snapshot_read_model\n"
+    "        materialize = snapshot_read_model.materialize_read_model\n"
+    "    except BaseException:\n"
+    "        materialize = None\n"
     "    snapshots._prepare_snapshot(sys.argv[2], sys.argv[3], "
-    "None if sys.argv[4] == '' else float(sys.argv[4]))\n"
+    "None if sys.argv[4] == '' else float(sys.argv[4]), materialize)\n"
     "except snapshots._SnapshotDeadline: sys.exit(5)\n"
     "except BaseException: sys.exit(4)\n"
 )

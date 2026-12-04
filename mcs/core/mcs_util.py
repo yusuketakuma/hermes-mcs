@@ -246,6 +246,24 @@ def config_read_state(path: str = CONF_PATH) -> tuple[dict, str]:
     return (config, "read") if config is not None else ({}, "unreadable")
 
 
+def coverage_cfg_fingerprint(cfg) -> str | None:
+    """Fingerprint of the inputs outside the snapshot that the patient-context
+    coverage computation reads: the settings content and the presence of the
+    installation's TypeSafe key (cloud routing depends on it without any
+    config.json edit). Returns None when the settings are not serializable."""
+    import hashlib
+    import json as _json
+    try:
+        base = _json.dumps(cfg, sort_keys=True, ensure_ascii=False, default=str).encode()
+    except (TypeError, ValueError, RecursionError):
+        return None
+    try:
+        key_present = bool(private_env_value("TYPESAFE_API_KEY"))
+    except BaseException:
+        key_present = False
+    return hashlib.sha256(base + b"\x00typesafe-key:" + repr(key_present).encode()).hexdigest()
+
+
 def load_config(path: str = CONF_PATH) -> dict:
     """config.json -> dict; missing/malformed files fall back to defaults."""
     try:

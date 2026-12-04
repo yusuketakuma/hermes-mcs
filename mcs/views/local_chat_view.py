@@ -1,7 +1,6 @@
 """Project authorized patient timelines from an existing published local snapshot."""
 import base64
 import binascii
-import hashlib
 import json
 import re
 import sqlite3
@@ -49,11 +48,16 @@ def patients(view, allowed, *, query="", cursor=None):
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))
+    has_stats = table_exists(view.db, "patient_message_stats")
+    message_count = ("COALESCE(s.message_count,0)" if has_stats else
+                     "(SELECT count(*) FROM messages m WHERE m.project_id=p.project_id)")
+    latest_at = ("s.latest_at" if has_stats else
+                 "(SELECT max(posted_at_ts) FROM messages m WHERE m.project_id=p.project_id)")
+    join = " LEFT JOIN patient_message_stats s ON s.project_id=p.project_id" if has_stats else ""
     sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
         p.history_floor,p.is_archived,{optional},
-        (SELECT count(*) FROM messages m WHERE m.project_id=p.project_id) AS message_count,
-        (SELECT max(posted_at_ts) FROM messages m WHERE m.project_id=p.project_id) AS latest_at
-        FROM patients p WHERE 1=1"""
+        {message_count} AS message_count,{latest_at} AS latest_at
+        FROM patients p{join} WHERE 1=1"""
     params = []
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
@@ -68,6 +72,13 @@ def patients(view, allowed, *, query="", cursor=None):
            f"FROM ({sql})) WHERE 1=1")
     page = view._page(sql, params, ["_activity", "_key"], ["local-chat-patients-by-activity", scope, query],
                       60, cursor, key_fields=("_activity", "_key"))
+    ids = [row["project_id"] for row in page["items"]]
+    if not has_stats:
+        counts = dict(view.db.execute(
+            "SELECT project_id,count(*) FROM messages WHERE project_id IN ("
+            + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
+        for row in page["items"]:
+            row["message_count"] = counts.get(row["project_id"], 0)
     signals, settings, budget = _signal_counts(view), _settings(), [LIST_REPLY_BUILDS]
     page["items"] = [_patient(view, row, signals, settings, budget) for row in page["items"]]
     return {"snapshot": view.meta, **page}
@@ -105,13 +116,48 @@ def _patient(view, row, signals, settings, budget):
     return result
 
 
+def _snapshot_eval_fresh_today(view):
+    """Materialized reply evaluation freezes day-granular time semantics at publish;
+    the rows only match a fresh computation while the snapshot's own generation
+    day is today (JST). Live databases carry no snapshot_meta and are current."""
+    store = _generation_store(view)
+    key = ("eval_fresh",)
+    if key not in store:
+        fresh = True
+        try:
+            row = view.db.execute("SELECT generated_at FROM snapshot_meta WHERE singleton=1").fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None and type(row[0]) in (int, float):
+            from datetime import datetime
+            from mcs_queries import JST
+            fresh = datetime.fromtimestamp(row[0], JST).date() == datetime.now(JST).date()
+        store[key] = fresh
+    return store[key]
+
+
+def _snapshot_table_exists(view, name):
+    """Table existence on an immutable snapshot, read once per generation instead of per patient."""
+    store = _generation_store(view)
+    key = ("table_exists", name)
+    if key not in store:
+        store[key] = table_exists(view.db, name)
+    return store[key]
+
+
 def _identity(view, pid):
     """(heading, identity) of one room, read once per snapshot generation."""
     store = _generation_store(view)
     key = ("identity", pid)
     if key not in store:
-        store[key] = (patient_heading(view.db, pid),
-                      project_identity(view.db, pid) or {"group": False, "group_name": ""})
+        row = (view.db.execute("SELECT heading,is_group,group_name FROM patient_list_identity WHERE project_id=?",
+                               (pid,)).fetchone()
+               if _snapshot_table_exists(view, "patient_list_identity") else None)
+        if row is not None:
+            store[key] = (row[0], {"group": bool(row[1]), "group_name": row[2]})
+        else:
+            store[key] = (patient_heading(view.db, pid),
+                          project_identity(view.db, pid) or {"group": False, "group_name": ""})
     return store[key]
 
 
@@ -495,7 +541,8 @@ def _settings():
     cfg, state = config_read_state()
     if state == "unreadable":
         return None, "unreadable"
-    return cfg, hashlib.sha256(json.dumps(cfg, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    from mcs_util import coverage_cfg_fingerprint
+    return cfg, coverage_cfg_fingerprint(cfg)
 
 
 def _replies(view, project, settings, budget=None):
@@ -521,20 +568,41 @@ def _build_replies(view, project, cfg):
     settings (``cfg`` None) completeness cannot be judged and the counts stay a lower bound."""
     import patient_context_view as pcv
 
-    try:
-        talk = pcv.replies(view.db, project)
-    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
-        return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False
-    waiting = pcv._open_requests(talk)
+    counts = None
+    if _snapshot_table_exists(view, "patient_reply_counts") and _snapshot_eval_fresh_today(view):
+        row = view.db.execute("SELECT requests,not_found,unknown FROM patient_reply_counts "
+                              "WHERE project_id=?", (project,)).fetchone()
+        counts = tuple(row) if row is not None else None
+    if counts is not None:
+        requests_total, not_found, unknown = counts
+    else:
+        try:
+            talk = pcv.replies(view.db, project)
+        except sqlite3.OperationalError:
+            # Possibly transient (busy/locked): retry on the next read instead of caching.
+            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False
+        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+            # Deterministic on one immutable snapshot: cache the failure instead of
+            # rescanning every message of a broken patient on every list redraw.
+            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, True
+        waiting = pcv._open_requests(talk)
+        requests_total, not_found, unknown = len(talk["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"])
     # While analysis is unfinished a request may not be recognised yet: the counts are a lower bound,
     # as the 連絡・返答の確認 card says.
     try:
-        pending, kept = (True if cfg is None else
-                         notify_views.analysis_incomplete(pcv.evidence(view.db, project, cfg=cfg))), True
-    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+        if cfg is None:
+            pending, kept = True, True
+        else:
+            import patient_context_refresh
+            inference = patient_context_refresh.inference_coverage(view.db, project, cfg)
+            pending, kept = notify_views.analysis_incomplete({"coverage": {"inference": inference}}), True
+    except sqlite3.OperationalError:
         pending, kept = True, False
-    return {"requests": len(talk["items"]), "not_found": len(waiting["unanswered"]),
-            "unknown": len(waiting["reply_unknown"]), "state": "partial" if pending else "observed"}, kept
+    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+        # Deterministic on one immutable snapshot: cache the lower-bound state.
+        pending, kept = True, True
+    return {"requests": requests_total, "not_found": not_found,
+            "unknown": unknown, "state": "partial" if pending else "observed"}, kept
 
 
 # Rows shown per registered dataset; rows_total says how many the record holds.
