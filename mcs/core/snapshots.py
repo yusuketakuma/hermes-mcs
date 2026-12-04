@@ -219,10 +219,10 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None) -> None:
                     dst.execute("INSERT INTO patient_message_stats(project_id,message_count,latest_at) "
                                 "SELECT project_id,count(*),max(posted_at_ts) FROM messages "
                                 "WHERE project_id IS NOT NULL GROUP BY project_id")
+            check_deadline()
             with suppress(BaseException):
                 _materialize_read_model(dst, deadline)
             dst.execute("PRAGMA journal_mode=DELETE")
-            check_deadline()
         finally:
             dst.close()
     finally:
