@@ -133,8 +133,9 @@ def _consent_only(lock_fd, commands_only=False) -> int:
 def _commands_only(lock_fd, deadline, code_stamp) -> int:
     """Interactive-notification command worker: drains data/cmd (shared
     queue — operator card_resolve lives there) and data/cmd_int, repairs
-    published state, and refreshes the snapshot when notification
-    receipts/renders dirtied it. Deliberately no adapter, no auth, no
+    published state, and publishes the snapshot for an urgent change
+    (command receipts and the like) while notification receipts/renders
+    dirtied it; background changes are left to the tick. Deliberately no adapter, no auth, no
     ingest, no derive, no notify_flush run, no health write — it exists so
     a card interaction never waits a whole tick (RC05/RC20).
 
@@ -226,8 +227,8 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
         dirty = notify_cards.snapshot_dirty(ledger)
         if dirty:
-            # same interval/urgent-key decision as the tick: a background
-            # mark waits out SNAPSHOT_MIN_INTERVAL_S ('deferred' keeps it)
+            # only an urgent change is published here; a background mark is
+            # 'deferred' (kept) for the tick's finish_snapshot to publish
             gate_state = {"allowed": False, "attempted": False}
             state = _run_stage(result, "cmd_snapshot", deadline, lambda: maintenance.refresh_snapshot(
                 DB, dirty=True, deadline=deadline, commands_retry=True,
@@ -251,8 +252,28 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
                 result["errors"].append("snapshot_publish_failed")
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["ok"] else 1
-    except run_snapshot_gate._SnapshotGateUnverified:
+    except run_snapshot_gate._SnapshotGateUnverified as error:
         run_snapshot_gate._record_gate_failure(result, gate_state)
+        import snapshots
+        failure = snapshots.last_failure()
+        if (gate_state.get("reason") == "run_lock_timeout"
+                and isinstance(error.__cause__, writer_lock.RunLockLost)
+                and failure.get("reason") is None):
+            # Another run (a tick, the updater) took the released lock and
+            # outlasted the bounded reacquire after a clean copy: lock
+            # contention, not a broken gate. Writes stay forbidden and the
+            # dirty mark stays for a later publish. The cause is the lost
+            # lock only when the copy and validation did not raise (a raised
+            # error becomes the cause instead), and a returned copy or
+            # validation failure always records a reason; a cleanup-only
+            # mark (cleanup_pending, cleanup_failed) has none. Any other
+            # combination stays an error below.
+            result["snapshot_state"] = "deferred"
+            result["snapshot_deferred"] = "run_lock_contention"
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result["ok"] else 1
+        if failure:
+            result["snapshot_failure"] = failure
         result["ok"] = False
         result["errors"].append("snapshot_gate_unverified")
         print(json.dumps(result, ensure_ascii=False))

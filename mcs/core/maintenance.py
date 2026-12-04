@@ -42,8 +42,9 @@ LEFTOVER_KEEP_S = 86400
 SNAPSHOT_MAX_AGE_S = 3600
 # RC4: a change that only appended rows, and a background snapshot_dirty
 # flag (extraction refresh, OCR, card redraw), waits this long after the last
-# publish (about every other 10-minute tick) instead of copying ~1 GB each
-# tick; 0 restores publish-on-every-change. Urgent changes skip the wait.
+# publish (about every other 10-minute tick) instead of copying the whole
+# ledger each tick; 0 restores publish-on-every-change. Urgent changes skip
+# the wait.
 SNAPSHOT_MIN_INTERVAL_S = 900
 # marker keys a human acts on right away (schema, patient display fields,
 # requests and command receipts): any move publishes without the wait
@@ -378,7 +379,8 @@ def _content_signature(db_path: str, *, deadline: float | None = None) -> dict |
     fields (a digest of the small patients table) move it too; other
     in-place updates reach readers through the snapshot_dirty flag
     (notification state) or the SNAPSHOT_MAX_AGE_S forced republish. None when unreadable —
-    the caller then publishes (fail toward fresh)."""
+    the tick then publishes (fail toward fresh); the commands worker leaves
+    it to the tick."""
     def check_deadline():
         if deadline is not None and monotonic() >= deadline:
             raise _SnapshotSignatureDeadline
@@ -454,6 +456,11 @@ def _rows_appended_only(old, new: dict) -> bool:
                 or not (before is None or (type(before) is int and value > before)):
             return False
     return True
+
+
+def _published_copy_fresh(prev: dict, dest: str, now: float) -> bool:
+    """A published copy exists and its marker is younger than SNAPSHOT_MAX_AGE_S."""
+    return _plain_file(dest) and _recent(prev.get("published_at"), now, SNAPSHOT_MAX_AGE_S)
 
 
 def _interval_defers(prev: dict, sig: dict, now: float) -> bool:
@@ -577,7 +584,10 @@ def refresh_snapshot(db_path: str, *, force: bool = False, dirty: bool = False,
     ``commands_retry`` (the commands worker only): after its publish failed, a
     background retry of the same change (rows only appended since that
     attempt) waits SNAPSHOT_MIN_INTERVAL_S from the failure and returns
-    'retry_deferred' without copying; an urgent change, ``force`` and every
+    'retry_deferred' without copying. Without ``force`` it publishes only an
+    urgent change (more than appended rows since the success marker, or no
+    published copy younger than SNAPSHOT_MAX_AGE_S); any other change is
+    'deferred' for the tick's own publish. ``force`` and every
     other caller publish as before."""
     snapshots._reset_status()
     total_started = time.perf_counter()
@@ -619,9 +629,7 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
         return None
     skip = None
     if not force and sig is not None and _plain_file(dest):
-        published_at = prev.get("published_at")
-        if (not dirty and prev.get("sig") == sig
-                and _recent(published_at, now, SNAPSHOT_MAX_AGE_S)):
+        if not dirty and prev.get("sig") == sig and _published_copy_fresh(prev, dest, now):
             skip = "unchanged"
         elif _interval_defers(prev, sig, now):
             skip = "deferred"   # the marker stays: the wait counts from the last publish
@@ -644,6 +652,20 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
                                      signature_s=round(signature_s, 3),
                                      total_s=round(time.perf_counter() - total_started, 3))
             return "retry_deferred"
+    # Commands worker: only an urgent change is worth its gated copy. A background
+    # dirty mark or appended rows wait for the tick's finish_snapshot, which also
+    # publishes them; releasing the run lock for a full copy here lets that tick
+    # take the lock past the gate's reacquire wait and voids the whole copy.
+    # A missing or SNAPSHOT_MAX_AGE_S-old copy is urgent too: ticks that never
+    # reach finish_snapshot (session loss, crash, restart pause) must not leave
+    # readers without any refresh.
+    urgent_commands = commands_retry and dirty and (
+        not _published_copy_fresh(prev, dest, now)
+        or sig is not None and not _rows_appended_only(prev.get("sig"), sig))
+    if commands_retry and not force and not urgent_commands:
+        snapshots._record_timing(defer_reason="commands_background",
+                                 signature_s=round(signature_s, 3))
+        return "deferred"
     # The tmp copy needs a ledger's worth of free disk above the shared
     # floor; starting below it fills the disk mid-copy, so defer instead
     # of recording a publish failure.
@@ -668,8 +690,6 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
         # change can use the 300s window; the publisher still fences both child
         # deadlines before the full reacquire and publication reserve.
         gate = verification_context is not None
-        urgent_commands = (commands_retry and dirty and sig is not None
-                           and not _rows_appended_only(prev.get("sig"), sig))
         min_window = (snapshots.SNAPSHOT_MIN_WINDOW_GATE_S if gate and not urgent_commands
                       else snapshots.SNAPSHOT_MIN_WINDOW_S)
         if deadline - monotonic() < min_window:

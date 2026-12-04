@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "対話コマンドの取込がスナップショットの公開で失敗し続ける問題を修正",
+  "summary": "読取り用スナップショットの更新は、急ぎでない変更では対話コマンドの取込（commands）からは行わず、収集の終わりの公開に任せます。急ぎの変更（コマンドの受付・依頼・患者の表示項目・DB構造など）と、公開済みのコピーが無いか1時間より古いときは commands からも公開します。急ぎの公開がコピーと検証の成功後に実行ロックの再取得で時間切れになったときは、失敗ではなく先送りとして終了し、未公開の印を残します。",
+  "upgrade": "追加操作は不要です。commands と収集は毎回新しいプロセスで起動するため、更新後のコードで次に起動した回から反映されます。収集も最後の公開から900秒（SNAPSHOT_MIN_INTERVAL_S）は追記だけの変更の公開を待つため、急ぎでない変更が読取り画面に出るのは次の収集か次々回の収集の公開後になります。収集が公開まで届かない状態が続いても、公開から1時間を超えれば commands が公開します。",
+  "details": [
+    "maintenance.refresh_snapshot(commands_retry=True) は、成功記録からの変化が行の追記だけ（または通知の未公開の印だけ）なら、コピーを始めずに deferred を返す。last_timing() の defer_reason は commands_background。急ぎの判定は従来の最小窓の選択と同じ式を1か所で計算して共有する。",
+    "公開済みのコピーが無い場合と、成功記録の公開時刻から SNAPSHOT_MAX_AGE_S（1時間）を超えた場合は、commands でも急ぎとして扱い、ゲートを通して公開する。判定は収集側の unchanged の判定と同じ関数を使う。セッション切れ・MCSError・異常終了・gateway 再起動の一時停止・公開の予備時間を手放した回など、収集が finish_snapshot まで届かない回が続いても読取り画面が止まらない。",
+    "内容の signature が読めない場合は、公開済みのコピーが新しければ commands からは公開せず、収集の公開に任せる。",
+    "急ぎの公開でゲートの再取得が run_lock_timeout で時間切れになり、かつコピーと検証の失敗が記録されていない場合だけ、出力に snapshot_deferred=run_lock_contention を付けて終了コード0とする。ロックを取ったのは収集とは限らない（updater なども同じ reason になる）。書込みは行わず、未公開の印も残す。",
+    "コピーや検証が失敗したあとに再取得も時間切れになった場合は、従来どおり snapshot_gate_unverified の失敗とし、snapshot_failure に失敗理由を出力する。run_lock_held・run_lock_timeout_updated・同一性・fence の失敗も従来どおり失敗として扱う。",
+    "急ぎの公開がこの競合で先送りされた場合、再試行の記録は書かないため、次の commands がもう一度コピーすることがある。"
+  ],
+  "refs": [
+    "mcs/core/maintenance.py",
+    "mcs/ingest/run_command_modes.py",
+    "mcs/core/snapshots.py"
+  ]
+}

@@ -174,7 +174,12 @@ def test_a_failure_without_a_signature_or_the_fence_records_nothing(env, monkeyp
     assert maintenance.refresh_snapshot(path, dirty=True, now=now + 2, commands_retry=True) is None
     assert "commands_retry" not in _state()
     monkeypatch.setattr(maintenance, "_content_signature", lambda *a, **k: None)
-    assert maintenance.refresh_snapshot(path, dirty=True, now=now + 3, commands_retry=True) is None
+    # an unreadable signature is not urgent: the commands worker leaves it to the tick
+    before = len(copies)
+    assert maintenance.refresh_snapshot(path, dirty=True, now=now + 3, commands_retry=True) == "deferred"
+    assert len(copies) == before
+    assert maintenance.refresh_snapshot(path, dirty=True, now=now + 4, commands_retry=True,
+                                        force=True) is None
     assert "commands_retry" not in _state()
 
 
