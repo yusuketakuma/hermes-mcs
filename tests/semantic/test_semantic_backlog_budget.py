@@ -612,12 +612,27 @@ def test_semantic_work_goes_first_while_semantic_jobs_run(monkeypatch, base):
 def test_semantic_passes_that_only_wait_do_not_hold_re_extraction(monkeypatch):
     """Review condition: a semantic job that keeps deferring without work
     (a resource wait, an LLM that was never sent) must not extend the
-    window forever — re-extraction resumes SEMANTIC_FIRST_S after the last
-    pass that did semantic work."""
+    window forever. Only a pass that finished a job or saved a stage counts:
+    a short or failed job (the drain records an unsaved short defer as
+    retry), an error and a busy lock leave re-extraction unrestricted."""
     admitted = _admitted_per_pass(monkeypatch, [
-        {"job_metrics": [{"kind": "semantic", "status": "retry"}]},
+        {"job_metrics": [{"kind": "semantic", "status": "retry"}], "progressed": 0},
+        {"job_metrics": [{"kind": "semantic", "status": "deferred_short"}]},
+        {"job_metrics": [{"kind": "semantic", "status": "error"}]},
+        {"job_metrics": [{"kind": "semantic", "status": "failed"}]},
+        {"skipped": "lock_busy"},
         {"job_metrics": [{"kind": "semantic", "status": "deferred"}]},
         {"job_metrics": [{"kind": "semantic", "status": "deferred_backoff"}]}])
+    assert admitted == [None] * 8
+
+
+def test_semantic_pass_that_saved_a_stage_holds_re_extraction(monkeypatch):
+    """A job that saved a stage before it ran short did semantic work; a QC
+    pass that saved one does not open or extend the window."""
+    admitted = _admitted_per_pass(monkeypatch, [
+        {"job_metrics": [{"kind": "semantic", "status": "retry"}], "progressed": 1},
+        {"job_metrics": [{"kind": "extract_qc", "status": "retry"}], "progressed": 1},
+        {"job_metrics": [{"kind": "extract_qc", "status": "done"}], "progressed": 1}])
     assert admitted == [None, {7}, {7}, None]
 
 
@@ -701,19 +716,25 @@ def test_continuous_semantic_fair_turn_keeps_admission_and_budget(
     assert all(0 < budget <= 900 for _, _, _, _, budget, _ in runs)
 
 
-@pytest.mark.parametrize("did_work", [False, True])
+@pytest.mark.parametrize("first,progressed,oldest", [
+    ("done", 0, [4, 8]), ("retry", 0, [4, 8]), ("failed", 0, [4, 8]),
+    ("deferred", 1, [4, 8]), ("deferred", 0, [])])
 def test_semantic_fairness_starts_only_after_work_and_survives_waits(
-        monkeypatch, did_work):
+        monkeypatch, first, progressed, oldest):
+    """The oldest-first turn starts once a semantic job has run, even one that
+    saved nothing (retry/failed) and so opened no semantic-first window, and
+    once a deferred job saved a stage; a pass that only waited starts neither."""
     clock = [1000.0]
     runs = []
-    statuses = (["done"] if did_work else ["deferred"]) + ["deferred_backoff"] * 8
+    statuses = [first] + ["deferred_backoff"] * 8
     monkeypatch.setattr(extract_llm.time, "monotonic", lambda: clock[0])
 
     def background(*_args):
         if not statuses:
             raise KeyboardInterrupt("synthetic stop")
-        return {"errors": [], "job_metrics": [
-            {"kind": "semantic", "status": statuses.pop(0)}]}
+        status = statuses.pop(0)
+        return {"errors": [], "progressed": progressed if status == first else 0,
+                "job_metrics": [{"kind": "semantic", "status": status}]}
 
     def record(*_args, **kwargs):
         runs.append((kwargs["admitted_ids"], kwargs["oldest_first"]))
@@ -731,8 +752,7 @@ def test_semantic_fairness_starts_only_after_work_and_survives_waits(
         extract_llm.main()
     assert len(runs) == 10
     assert all(admitted == {7, 9} for admitted, _ in runs)
-    assert [i for i, (_, oldest) in enumerate(runs) if oldest] == (
-        [4, 8] if did_work else [])
+    assert [i for i, (_, turn) in enumerate(runs) if turn] == oldest
 
 
 @pytest.mark.parametrize("admitted,expected", [({1, 2}, 2), ({1}, 1)])
