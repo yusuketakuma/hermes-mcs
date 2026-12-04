@@ -21,8 +21,9 @@ from ledger_static_contract import KEY_FENCES, _key_fence_breached
 from ledger_cloud_usage_guard import (  # noqa: F401
     _CLOUD_USAGE_DDL, CLOUD_USAGE_GUARD_DDL, CLOUD_USAGE_INDEX, CLOUD_USAGE_KINDS,
     CLOUD_USAGE_KINDS_SQL, CLOUD_USAGE_ORDER_INDEX, CLOUD_USAGE_RESERVATION_SQL,
-    cloud_usage_guard_state, cloud_usage_order_index_state, install_cloud_usage_guard,
-    install_cloud_usage_order_index)
+    CLOUD_USAGE_UNIT_INDEX, CLOUD_USAGE_UNIT_KEY_SQL, cloud_usage_guard_state,
+    cloud_usage_order_index_state, cloud_usage_unit_index_state, install_cloud_usage_guard,
+    install_cloud_usage_order_index, install_cloud_usage_unit_index)
 from ledger_relation_guards import _GUARD_RELATIONS, install_relation_guards  # noqa: F401
 from ledger_static_contract import (  # noqa: F401
     STATIC_BASE_COLUMNS, STATIC_SOURCE_COLUMNS, static_contract_ok, static_required_columns,
