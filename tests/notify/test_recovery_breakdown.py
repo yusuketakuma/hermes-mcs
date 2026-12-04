@@ -158,11 +158,12 @@ def test_fixed_vocabulary_never_copies_stored_or_returned_text(stored, monkeypat
 
 
 def test_blocker_vocabulary_covers_every_plan_error():
-    sources = "".join(inspect.getsource(fn) for fn in (
-        notify_recovery.card_part_resolve_plan, notify_attachment_confirm.attachment_identity_confirm_plan,
-        notify_tracking_ack.target))
-    codes = set(re.findall(r'\{"error": "([a-z_]+)"\}', sources))
-    assert codes and codes <= set(breakdown.BREAKDOWN_BLOCKERS)
+    # attachment_identity_confirm_plan returns held_attachment_identity's errors as they are
+    found = {fn.__name__: set(re.findall(r'\{"error": "([a-z_]+)"\}', inspect.getsource(fn))) for fn in (
+        notify_recovery.card_part_resolve_plan, notify_attachment_confirm.held_attachment_identity,
+        notify_tracking_ack.target)}
+    assert all(found.values()), found
+    assert set().union(*found.values()) <= set(breakdown.BREAKDOWN_BLOCKERS)
 
 
 def test_sharing_counts_cards_and_deliveries(stored):
