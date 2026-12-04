@@ -115,6 +115,30 @@ _CLAUSE_PREDICATE_COMMA = re.compile(
     r"らしい|ようだ|みたい)[ \t　]*[、,]")
 
 
+def _track_next_planned(state, m, v1, patient_name, as_of):
+    """Advance the newest-first next-plan scan by one message.
+
+    ``state`` is ``[next_planned, closed, cancelled]``: a later cancellation of
+    a date hides that older plan, and a past or cancelled newest plan supersedes
+    every older one."""
+    next_planned, closed, cancelled = state
+    if next_planned is not None or closed:
+        return
+    if m["body_state"] in (None, "full") and isinstance(m["body_text"], str):
+        cancelled |= _cancelled_visit_dates(m["body_text"], patient_name, reference_ts=m["posted_at_ts"])
+    planned = v1.get("next_planned")
+    if isinstance(planned, str) and planned:
+        try:
+            day = date.fromisoformat(planned[:10])
+        except ValueError:
+            day = None
+        if day is None or (day >= as_of and (day.month, day.day) not in cancelled
+                           and day.isoformat() not in cancelled):
+            state[0] = planned
+        else:
+            state[1] = True
+
+
 def _cancelled_visit_dates(body, patient_name=None, reference_ts=None):
     """Visit dates this post marks cancelled, postponed or undecided: (month, day) or ISO when a year is written.
 
@@ -233,14 +257,12 @@ def _build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> di
             msg_count += len(page)
     generated_at = rollup_source_pages.time.time()
     if not msg_count:
-        return {}
+        return {"generated_at": generated_at}
     as_of = datetime.fromtimestamp(generated_at, JST).date()
     requests = []
     req_thread = []
     msgs = []
-    next_planned = None
-    next_planned_closed = False
-    cancelled = set()
+    plan = [None, False, set()]
     cursor = db.execute(message_sql, (project_id,))
     try:
         while page := cursor.fetchmany(64):
@@ -255,25 +277,13 @@ def _build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> di
                 v1, lm, _llm, _has_fact_source = decode_current_extractions(arts.get(m["message_id"], {}))
                 root = m["parent_id"] or m["message_id"]
                 _collect_requests(m, v1, lm, root, ts, sender_id, requests, req_thread, None)
-                if next_planned is None and not next_planned_closed:
-                    # Newest-first: a later cancellation of a date hides that older plan.
-                    if m["body_state"] in (None, "full") and isinstance(m["body_text"], str):
-                        cancelled |= _cancelled_visit_dates(m["body_text"], patient_name, reference_ts=m["posted_at_ts"])
-                    planned = v1.get("next_planned")
-                    if isinstance(planned, str) and planned:
-                        try:
-                            day = date.fromisoformat(planned[:10])
-                        except ValueError:
-                            day = None
-                        if day is None or (day >= as_of and (day.month, day.day) not in cancelled
-                                           and day.isoformat() not in cancelled):
-                            next_planned = planned
-                        else:
-                            # A past or cancelled newest plan supersedes every older one.
-                            next_planned_closed = True
+                _track_next_planned(plan, m, v1, patient_name, as_of)
     finally:
         _close_rollup_cursor(cursor)
-    out = {}
+    next_planned = plan[0]
+    # generated_at rides along even when empty: a materialized row's freshness
+    # is judged against the day it was computed.
+    out = {"generated_at": generated_at}
     _match_request_replies(db, project_id, req_thread, requests, msgs, generated_at, cfg=cfg)
     if requests:
         out["recent_requests"] = requests
@@ -405,9 +415,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
     requests = []
     # Request rows retain source/thread identity for grounded Loop matching.
     req_thread = []
-    next_planned = None
-    next_planned_closed = False
-    cancelled = set()
+    plan = [None, False, set()]
     senders = {}
     summary = None
     # Retain only fields needed later for reply matching and observation age;
@@ -579,22 +587,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                         "importance": f.get("importance"),
                         "evidence": f.get("evidence_quote"),
                         "last": m["posted_at"], "mid": m["message_id"]}
-            if next_planned is None and not next_planned_closed:
-                # Newest-first: a later cancellation of a date hides that older plan.
-                if m["body_state"] in (None, "full") and isinstance(m["body_text"], str):
-                    cancelled |= _cancelled_visit_dates(m["body_text"], patient_name, reference_ts=m["posted_at_ts"])
-                planned = v1.get("next_planned")
-                if isinstance(planned, str) and planned:
-                    try:
-                        day = date.fromisoformat(planned[:10])
-                    except ValueError:
-                        day = None
-                    if day is None or (day >= as_of and (day.month, day.day) not in cancelled
-                                       and day.isoformat() not in cancelled):
-                        next_planned = planned
-                    else:
-                        # A past or cancelled newest plan supersedes every older one.
-                        next_planned_closed = True
+            _track_next_planned(plan, m, v1, patient_name, as_of)
 
     clinical_facts = dependency_loss.bind_facts(db, [*med_state.values(), *symptom_facts.values()])
     dependencies = dependency_loss.read(db, project_id)
@@ -660,6 +653,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
         out["recent_requests"] = requests[:request_limit]
     if canonical:
         out["canonical_facts"] = list(canonical.values())
+    next_planned = plan[0]
     if next_planned:
         out["next_planned"] = next_planned
     if summary:
