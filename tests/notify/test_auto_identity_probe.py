@@ -73,9 +73,9 @@ def test_worker_mismatch_writes_nothing_and_the_probe_is_never_repeated(led, upl
 
 def test_ambiguous_or_unsafe_hold_is_left_to_the_human_attestation(led, uploaded, monkeypatch):
     _world, _prior, latest, _held, _part_entry, _attachment_id = _held_collected(led, uploaded)
-    import notify_recovery
-    monkeypatch.setattr(notify_recovery, "attachment_identity_confirm_plan",
-                        lambda db, did, pid, **_kw: {"error": "remote_identity_unverified"})
+    import notify_attachment_confirm
+    monkeypatch.setattr(notify_attachment_confirm, "held_attachment_identity",
+                        lambda db, did, pid: {"error": "remote_identity_unverified"})
     assert not any(notify_auto_verify.run(led, SLACK, NOW + 2).values())
     monkeypatch.undo()
     monkeypatch.setattr(notify_cards, "unsettled_attempt", lambda db, card_id: True)
@@ -150,7 +150,7 @@ def _count_fingerprints(monkeypatch):
     return counted
 
 
-def test_each_card_fingerprint_is_computed_once_per_candidate_scan(led, tmp_path, monkeypatch):
+def test_automatic_probe_never_computes_the_card_fingerprint(led, tmp_path, monkeypatch):
     held = _held_cards(led, tmp_path, monkeypatch, [(1, 2), (2, 1)])
     root = notify_auto_verify.notify_spool.data_root(led)
     scope = notify_auto_verify.delivery_scope(SLACK)
@@ -161,14 +161,11 @@ def test_each_card_fingerprint_is_computed_once_per_candidate_scan(led, tmp_path
         db, led, root, notify_auto_verify.CARD_LIMIT, scope, counts)
     assert not parts and [delivery_id for delivery_id, _plans in probes] == [held[1], held[2]]
     assert [len(plans) for _delivery_id, plans in probes] == [2, 1]
-    assert len({plan["source_fp"] for plan in probes[0][1]}) == 1
-    assert sorted(counted) == [1, 2]
-    counted.clear()
     counts = notify_auto_verify.run(led, SLACK, NOW + 2)
     assert counts["probe_sealed"] == 2 and counts["probe_rejected"] == 0
-    # one scan outside the write lock and one fresh scan under it
-    assert sorted(counted) == [1, 1, 2, 2]
     assert sorted(receipt["card_id"] for receipt in _probe_receipts(led)) == [1, 2]
+    # the approval request (and its source fingerprint) is only built for a human
+    assert counted == []
 
 
 def test_journal_blocked_card_does_not_use_the_slot_of_the_next_card(led, tmp_path, monkeypatch):
@@ -183,4 +180,27 @@ def test_journal_blocked_card_does_not_use_the_slot_of_the_next_card(led, tmp_pa
     assert counts["probe_sealed"] == 1
     receipt, = _probe_receipts(led)
     assert receipt["card_id"] == 2 and receipt["delivery_id"] == held[2]
+    assert _latest_render(led, 1)["delivery_id"] == held[1] and _latest_render(led, 1)["state"] == "held"
+
+
+def test_unreadable_earlier_probe_receipt_skips_the_card_before_planning(led, tmp_path, monkeypatch):
+    held = _held_cards(led, tmp_path, monkeypatch, [(1, 1), (2, 1)])
+    receipt = {"kind": notify_auto_verify.PROBE_KIND, "card_id": 1, "targets": 7}
+    with led.db:
+        led.db.execute("INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
+                       ("syn-unreadable-probe", "0" * 64, None, None, "rejected",
+                        json.dumps(receipt), NOW))
+    import notify_attachment_confirm
+    planned = []
+    real = notify_attachment_confirm.held_attachment_identity
+
+    def recording(db, delivery_id, part_id):
+        planned.append(delivery_id)
+        return real(db, delivery_id, part_id)
+
+    monkeypatch.setattr(notify_attachment_confirm, "held_attachment_identity", recording)
+    counts = notify_auto_verify.run(led, SLACK, NOW + 2, limit=1)
+    assert counts["probe_sealed"] == 1 and counts["probe_rejected"] == 0
+    assert held[1] not in planned and held[2] in planned
+    assert [r["card_id"] for r in _probe_receipts(led) if r.get("actor") == notify_auto_verify.ACTOR] == [2]
     assert _latest_render(led, 1)["delivery_id"] == held[1] and _latest_render(led, 1)["state"] == "held"

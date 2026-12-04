@@ -24,6 +24,7 @@ import time
 import uuid
 
 from mcs_util import canonical, payload_hash, strict_json
+import notify_attachment_confirm
 import notify_cards as cards
 import notify_journal
 import notify_recovery as recovery
@@ -102,10 +103,7 @@ def _candidates(db, ledger, root, limit, scope, counts):
     if notify_spool.restore_pending(root) is not None:
         return None
     parts = _preflight_candidates(db, limit, scope)
-    # Both probe scans below read the same state, so each held render is
-    # planned once per call; a pass under the write lock plans afresh.
-    memo = {}
-    probes = _probe_candidates(db, limit, scope, memo=memo)
+    probes = _probe_candidates(db, limit, scope)
     if not parts and not probes:
         return None
     try:
@@ -119,7 +117,7 @@ def _candidates(db, ledger, root, limit, scope, counts):
         counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
         return None
     probes = _probe_candidates(db, limit, scope, lambda delivery_id: recovery.identity_journal_error(
-        ledger, delivery_id, journal_evidence=evidence), memo=memo)
+        ledger, delivery_id, journal_evidence=evidence))
     if not parts and not probes:
         return None
     return parts, probes, evidence
@@ -151,12 +149,8 @@ def _tried_targets(db, kind, card_id):
 
 
 def _covers(seen, targets) -> bool:
+    """True when ``seen`` (from _tried_targets) covers any target."""
     return seen is None or bool(seen & {tuple(target) for target in targets})
-
-
-def _tried(db, kind, card_id, targets) -> bool:
-    """True when an earlier automatic receipt of ``kind`` covered any target."""
-    return _covers(_tried_targets(db, kind, card_id), targets)
 
 
 def _record(db, kind, card_id, targets, now, receipt) -> None:
@@ -200,7 +194,7 @@ def _preflight_candidates(db, limit, scope) -> list:
             continue
         targets = sorted([item["part_id"], item["prior_remote_id"]]
                          for item in [plan, *plan.get("related_plans", ())])
-        if not _tried(db, PART_KIND, row["card_id"], targets):
+        if not _covers(_tried_targets(db, PART_KIND, row["card_id"]), targets):
             plans.append({**plan, "_card_id": row["card_id"], "_targets": targets})
     return plans
 
@@ -260,11 +254,8 @@ def part_resolution_witness(saved, row):
 
 # --- (b) attachment identity holds ----------------------------------------
 
-def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: False, *, memo=None) -> list:
-    """(delivery_id, identity plans) for held latest updates of open cards whose every file has one remote.
-
-    ``memo`` keeps each render's plans between scans of the same state."""
-    memo = {} if memo is None else memo
+def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: False) -> list:
+    """(delivery_id, identity plans) for held latest updates of open cards whose every file has one remote."""
     rows = db.execute(
         "SELECT DISTINCT r.delivery_id,r.card_id FROM notification_renders r "
         "JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "
@@ -284,9 +275,7 @@ def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: Fals
         seen = _tried_targets(db, PROBE_KIND, row["card_id"])
         if seen is None:
             continue
-        if row["delivery_id"] not in memo:
-            memo[row["delivery_id"]] = _probe_plans(db, row["delivery_id"])
-        plans = memo[row["delivery_id"]]
+        plans = _probe_plans(db, row["delivery_id"])
         if plans and not journal_blocked(row["delivery_id"]) and not _covers(seen, _probe_targets(plans)):
             found.append((row["delivery_id"], plans))
     return found
@@ -298,8 +287,8 @@ def _probe_plans(db, delivery_id):
     Every part must be held for this reason alone. A grouped render verifies
     each reused file by files.info (owner, name, size, Slack's hash when it has
     one) before attaching it; an ungrouped one by the thread's own post before
-    editing its caption, so it needs one. The card's source fingerprint is
-    computed by the first plan and reused by the rest."""
+    editing its caption, so it needs one. Only the collected identity is read:
+    no approval request is built, so the card's source fingerprint is not."""
     from mcs_util import loads_dict
     render = render_row(db, delivery_id)
     spec = loads_dict(render["spec_json"])
@@ -318,8 +307,7 @@ def _probe_plans(db, delivery_id):
         if (part.get("unavailable") is True or part.get("broadcast") is True
                 or not grouped and not part.get("caption")):
             return None
-        plan = recovery.attachment_identity_confirm_plan(
-            db, delivery_id, part.get("part_id"), source_fp=plans[0]["source_fp"] if plans else None)
+        plan = notify_attachment_confirm.held_attachment_identity(db, delivery_id, part.get("part_id"))
         if "error" in plan:
             return None
         plans.append(plan)
