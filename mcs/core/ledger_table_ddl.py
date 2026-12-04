@@ -44,12 +44,15 @@ _STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','sem
 
 def _stats_message_trigger(timing, statement):
     event = timing.upper()
+    when = ""
     if timing == "update":
-        event = ("UPDATE OF message_id,project_id,parent_id,sender_id,posted_at,posted_at_ts,"
-                 "body_text,body_state,content_hash")
+        columns = ("message_id", "project_id", "parent_id", "sender_id", "posted_at", "posted_at_ts",
+                   "body_text", "body_state", "content_hash")
+        event = "UPDATE OF " + ",".join(columns)
+        when = " WHEN " + " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns)
     return f"""
 CREATE TRIGGER IF NOT EXISTS patient_list_stats_messages_{timing}
-AFTER {event} ON messages BEGIN
+AFTER {event} ON messages{when} BEGIN
   {statement};
 END"""
 
@@ -78,9 +81,14 @@ def _stats_artifact_trigger(timing):
         condition = f"OLD.kind IN ({_STATS_ARTIFACT_KINDS})"
         project_ids, message_ids = "OLD.project_id", "OLD.message_id"
         policy = "OLD.kind='semantic_policy'"
+    event = timing.upper()
+    if timing == "update":
+        columns = ("kind", "project_id", "message_id", "content", "meta")
+        event = "UPDATE OF " + ",".join(columns)
+        condition += " AND (" + " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns) + ")"
     return f"""
 CREATE TRIGGER IF NOT EXISTS patient_list_stats_artifacts_{timing}
-AFTER {timing.upper()} ON artifacts WHEN {condition} BEGIN
+AFTER {event} ON artifacts WHEN {condition} BEGIN
   DELETE FROM patient_list_stats WHERE project_id IN ({project_ids});
   DELETE FROM patient_list_stats WHERE project_id IN
     (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));

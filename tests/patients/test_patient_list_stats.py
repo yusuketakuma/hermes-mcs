@@ -162,10 +162,12 @@ def test_patient_list_falls_back_when_old_snapshot_has_no_stats_table(tmp_path):
 def test_input_writes_invalidates_stats_before_the_next_rebuild(tmp_path):
     store = _seeded(tmp_path)
     try:
-        rollup.rebuild(store, 1, cfg={})
+        initial_artifact = rollup.rebuild(store, 1, cfg={})
         assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)
         with store.db:
             store.db.execute("UPDATE messages SET updated_seen=123 WHERE project_id=1")
+            store.db.execute("UPDATE messages SET body_text=body_text,content_hash=content_hash WHERE project_id=1")
+            store.db.execute("UPDATE artifacts SET meta=meta WHERE artifact_id=?", (initial_artifact,))
         assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST)
         with store.db:
             store.db.execute("INSERT INTO messages(message_id,project_id) VALUES(99,1)")
