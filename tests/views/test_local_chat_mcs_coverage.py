@@ -251,7 +251,9 @@ def test_reply_counts_and_their_failed_state(snapshot, monkeypatch):
         "requests": 3, "not_found": 1, "unknown": 1, "state": "observed"}
     assert seen and all("inference" in coverage for coverage in seen)   # the context card's own reading
     local_chat_view._CACHE.clear()
-    monkeypatch.setattr(patient_context_view, "evidence", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
+    import patient_context_refresh
+    monkeypatch.setattr(patient_context_refresh, "inference_coverage",
+                        lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "partial"
     monkeypatch.setattr(patient_context_view, "replies", lambda *a: (_ for _ in ()).throw(KeyError("x")))
     assert chat.response(snapshot, {1}, "counts", "project=1")["replies"]["state"] == "failed"
@@ -705,6 +707,14 @@ def test_reply_checks_follow_the_settings_the_tab_reads(snapshot, monkeypatch):
         return {**ev, "coverage": {**ev["coverage"], "inference": {
             "complete": done, "status": "complete" if done else "pending", "sources": {}}}}
     monkeypatch.setattr(patient_context_view, "evidence", evidence)
+    import patient_context_refresh
+    real_coverage = patient_context_refresh.inference_coverage
+
+    def coverage(db, pid, cfg):
+        cov = real_coverage(db, pid, cfg)
+        done = cfg["extract"]["patient_context"]["enabled"]        # the same synthetic judgment as the tab's
+        return {**cov, "complete": done, "status": "complete" if done else "pending"}
+    monkeypatch.setattr(patient_context_refresh, "inference_coverage", coverage)
 
     def readings():
         listed = next(i for i in chat.response(snapshot, None, "patients", "")["items"] if i["project_id"] == 1)

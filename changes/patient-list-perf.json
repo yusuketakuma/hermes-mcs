@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "患者一覧の表示が速くなりました",
+  "summary": "患者一覧を開いたときの返信確認の集計を、必要な依頼・返信データだけに絞り込み、公開スナップショットに患者ごとの投稿数統計を持たせたため、一覧の初回表示が速くなりました。表示される内容や判定の意味は変わりません。",
+  "upgrade": "追加操作は不要です。公開スナップショットは次の発行から統計表を持ち、古いスナップショットでは従来通りの計算に自動で戻ります。",
+  "details": [
+    "スナップショット発行時に患者ごとの投稿数と最新投稿時刻を1回だけ集計し、一覧表示ではその表を読む。",
+    "連絡・返答の確認は臨床集計全体を組み立てず、依頼と返信の照合に必要な行だけを読む。",
+    "解析の完了判定は一覧表示用に必要な推論カバレッジだけを読み、LLM抽出のない投稿では読取り一貫性の再確認クエリを発行しない。"
+  ],
+  "refs": ["mcs/core/snapshots.py", "mcs/views/local_chat_view.py", "mcs/patients/rollup_builder.py", "mcs/views/patient_context_view.py", "mcs/core/mcs_queries.py", "mcs/patients/patient_context_refresh_sources.py"]
+}

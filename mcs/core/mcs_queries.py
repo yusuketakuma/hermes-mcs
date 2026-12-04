@@ -1089,19 +1089,22 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
                                material=False, proof_cache=None, allow_partial=False):
     summaries = []
     fresh = False
-    if proof_state is not None and proof_state[0] is not None:
-        try:
-            fresh = _message_read_stamp(db) == proof_state[0]
-        except sqlite3.Error:
-            fresh = False
-        if not fresh:
-            # A changed, rolled-back or failed read disables the aggregate's
-            # exclusion for the rest of this generator; it never revives.
-            proof_state[0] = None
+    fresh_checked = False
     for row in sorted(rows, key=lambda row: (row[2], row[1])):
         if row[2] not in ("extract_v1", "extract_llm"):
             continue
         if row[2] == "extract_llm":
+            if not fresh_checked:
+                fresh_checked = True
+                if proof_state is not None and proof_state[0] is not None:
+                    try:
+                        fresh = _message_read_stamp(db) == proof_state[0]
+                    except sqlite3.Error:
+                        fresh = False
+                    if not fresh:
+                        # A changed, rolled-back or failed read disables the aggregate's
+                        # exclusion for the rest of this generator; it never revives.
+                        proof_state[0] = None
             meta = loads_dict(row[5]) or {}
             import extract_quality
             # A partially accepted extraction never contributes prose: its summary

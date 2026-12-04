@@ -13,7 +13,7 @@ import patient_context_projection as context_state
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
 from patient_context import context_items, extract_context, merged_context
-from mcs_queries import JST, karte_summary_current, karte_summary_block, item_unverified
+from mcs_queries import JST, karte_summary_current, karte_summary_block, item_unverified, decode_current_extractions
 from mcs_util import locate_quote_span
 from self_identity import normalize_sender_id
 from drug_map import current_refs
@@ -149,6 +149,95 @@ def _cancelled_visit_dates(body, patient_name=None):
             if scope not in ("family", "other", "unknown", "conditional") and not _NEGATED_CANCEL.match(tail):
                 out.add(key)
         previous = (key, match.start(), match.end()) if key is not None else None
+    return out
+
+
+def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dict:
+    """The request/reply and next-planned rows of build_rollup, without its clinical aggregation."""
+    _check_deadline(deadline)
+    db.execute('SAVEPOINT rollup_request_read')
+    try:
+        result = _build_request_rollup(db, project_id, cfg=cfg, deadline=deadline)
+        _check_deadline(deadline)
+    except BaseException as error:
+        try:
+            db.execute('RELEASE rollup_request_read')
+        except sqlite3.Error:
+            pass  # SQLite may already have rolled back the savepoint.
+        if _invalid_sqlite_text(error):
+            raise RollupSourceUnverified('rollup_source_utf8_unverified') from None
+        raise
+    else:
+        db.execute('RELEASE rollup_request_read')
+        return result
+
+
+def _build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dict:
+    """Reproduce build_rollup's request collection exactly, reading only what requests need."""
+    patient = db.execute("SELECT patient_name FROM patients WHERE project_id=?", (project_id,)).fetchone()
+    patient_name = patient[0] if patient else None
+    message_sql = """
+      SELECT message_id, posted_at, posted_at_ts, body_text, sender_id, parent_id, body_state
+      FROM messages WHERE project_id=? ORDER BY posted_at_ts DESC, message_id DESC
+    """
+    # Same as-of boundary as build_rollup: captured only after every source
+    # row has been fetched, so a first pass consumes the rows before the second
+    # decodes their artifacts. Both passes observe this one borrowed snapshot.
+    msg_count = 0
+    with contextlib.ExitStack() as initial_read:
+        initial_cursor = db.execute(message_sql, (project_id,))
+        initial_read.callback(_close_rollup_cursor, initial_cursor)
+        while page := initial_cursor.fetchmany(64):
+            _check_deadline(deadline)
+            msg_count += len(page)
+    generated_at = rollup_source_pages.time.time()
+    if not msg_count:
+        return {}
+    as_of = datetime.fromtimestamp(generated_at, JST).date()
+    requests = []
+    req_thread = []
+    msgs = []
+    next_planned = None
+    next_planned_closed = False
+    cancelled = set()
+    cursor = db.execute(message_sql, (project_id,))
+    try:
+        while page := cursor.fetchmany(64):
+            _check_deadline(deadline)
+            ids = [row["message_id"] for row in page]
+            arts = rollup_source_pages._current_extraction_page(db, project_id, ids)
+            for m in page:
+                msgs.append({key: m[key] for key in ("message_id", "posted_at", "posted_at_ts",
+                                                     "sender_id", "parent_id", "body_state")})
+                ts = m["posted_at_ts"] or 0
+                sender_id = normalize_sender_id(m["sender_id"])
+                v1, lm, _llm, _has_fact_source = decode_current_extractions(arts.get(m["message_id"], {}))
+                root = m["parent_id"] or m["message_id"]
+                _collect_requests(m, v1, lm, root, ts, sender_id, requests, req_thread, None)
+                if next_planned is None and not next_planned_closed:
+                    # Newest-first: a later cancellation of a date hides that older plan.
+                    if m["body_state"] in (None, "full") and isinstance(m["body_text"], str):
+                        cancelled |= _cancelled_visit_dates(m["body_text"], patient_name)
+                    planned = v1.get("next_planned")
+                    if isinstance(planned, str) and planned:
+                        try:
+                            day = date.fromisoformat(planned[:10])
+                        except ValueError:
+                            day = None
+                        if day is None or (day >= as_of and (day.month, day.day) not in cancelled
+                                           and day.isoformat() not in cancelled):
+                            next_planned = planned
+                        else:
+                            # A past or cancelled newest plan supersedes every older one.
+                            next_planned_closed = True
+    finally:
+        _close_rollup_cursor(cursor)
+    out = {}
+    _match_request_replies(db, project_id, req_thread, requests, msgs, generated_at, cfg=cfg)
+    if requests:
+        out["recent_requests"] = requests
+    if next_planned:
+        out["next_planned"] = next_planned
     return out
 
 

@@ -212,6 +212,12 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None) -> None:
                 dst.execute("INSERT OR REPLACE INTO snapshot_meta("
                             "singleton,generation_id,generated_at) VALUES(1,?,?)",
                             (str(uuid.uuid4()), time.time()))
+                dst.execute("DROP TABLE IF EXISTS patient_message_stats")
+                dst.execute("CREATE TABLE patient_message_stats("
+                            "project_id INTEGER PRIMARY KEY,message_count INTEGER NOT NULL,latest_at INTEGER)")
+                dst.execute("INSERT INTO patient_message_stats(project_id,message_count,latest_at) "
+                            "SELECT project_id,count(*),max(posted_at_ts) FROM messages "
+                            "WHERE project_id IS NOT NULL GROUP BY project_id")
             dst.execute("PRAGMA journal_mode=DELETE")
             check_deadline()
         finally:

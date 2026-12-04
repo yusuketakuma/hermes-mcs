@@ -49,11 +49,16 @@ def patients(view, allowed, *, query="", cursor=None):
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))
+    has_stats = table_exists(view.db, "patient_message_stats")
+    message_count = ("COALESCE(s.message_count,0)" if has_stats else
+                     "(SELECT count(*) FROM messages m WHERE m.project_id=p.project_id)")
+    latest_at = ("s.latest_at" if has_stats else
+                 "(SELECT max(posted_at_ts) FROM messages m WHERE m.project_id=p.project_id)")
+    join = " LEFT JOIN patient_message_stats s ON s.project_id=p.project_id" if has_stats else ""
     sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
         p.history_floor,p.is_archived,{optional},
-        (SELECT count(*) FROM messages m WHERE m.project_id=p.project_id) AS message_count,
-        (SELECT max(posted_at_ts) FROM messages m WHERE m.project_id=p.project_id) AS latest_at
-        FROM patients p WHERE 1=1"""
+        {message_count} AS message_count,{latest_at} AS latest_at
+        FROM patients p{join} WHERE 1=1"""
     params = []
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
@@ -68,6 +73,13 @@ def patients(view, allowed, *, query="", cursor=None):
            f"FROM ({sql})) WHERE 1=1")
     page = view._page(sql, params, ["_activity", "_key"], ["local-chat-patients-by-activity", scope, query],
                       60, cursor, key_fields=("_activity", "_key"))
+    ids = [row["project_id"] for row in page["items"]]
+    if not has_stats:
+        counts = dict(view.db.execute(
+            "SELECT project_id,count(*) FROM messages WHERE project_id IN ("
+            + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
+        for row in page["items"]:
+            row["message_count"] = counts.get(row["project_id"], 0)
     signals, settings, budget = _signal_counts(view), _settings(), [LIST_REPLY_BUILDS]
     page["items"] = [_patient(view, row, signals, settings, budget) for row in page["items"]]
     return {"snapshot": view.meta, **page}
@@ -529,8 +541,12 @@ def _build_replies(view, project, cfg):
     # While analysis is unfinished a request may not be recognised yet: the counts are a lower bound,
     # as the 連絡・返答の確認 card says.
     try:
-        pending, kept = (True if cfg is None else
-                         notify_views.analysis_incomplete(pcv.evidence(view.db, project, cfg=cfg))), True
+        if cfg is None:
+            pending, kept = True, True
+        else:
+            import patient_context_refresh
+            inference = patient_context_refresh.inference_coverage(view.db, project, cfg)
+            pending, kept = notify_views.analysis_incomplete({"coverage": {"inference": inference}}), True
     except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
         pending, kept = True, False
     return {"requests": len(talk["items"]), "not_found": len(waiting["unanswered"]),

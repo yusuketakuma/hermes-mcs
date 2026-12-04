@@ -483,11 +483,11 @@ def replies(db, project_id) -> dict:
     A missing reply reads 返信の記録なし, never 未対応; a 完了-like reply is not a formal completion."""
     from medication_queries import item_unverified
     from notify_views import REPLY_LABELS
-    from rollup import build_rollup
+    from rollup_builder import build_request_rollup
     # The cached rollup can outlive an edited/deleted request, reply or plan post; rebuild
     # these rows from the current hash-bound extractions so nothing stale reads as current.
     # A read failure propagates: an unreadable source is not "no requests" (取得失敗≠記録なし).
-    roll = build_rollup(db, project_id, request_limit=None)
+    roll = build_request_rollup(db, project_id)
     live = {r[0] for r in db.execute("SELECT message_id FROM messages WHERE project_id=? AND body_state='full'",
                                      (project_id,))}
     # a request whose post was since edited away or deleted is no longer a written request
