@@ -95,6 +95,24 @@ def snapshot(tmp_path):
         store.close()
 
 
+def _live_read_snapshot(snapshot, tmp_path):
+    """A copy of the fixture snapshot without the publish-time read-model tables,
+    so these tests exercise the live computation paths they monkeypatch."""
+    import shutil
+    import sqlite3 as _sqlite3
+    copy = str(tmp_path / "live-snapshot.db")
+    shutil.copyfile(snapshot, copy)
+    db = _sqlite3.connect(copy)
+    try:
+        with db:
+            for table in ("patient_reply_counts", "patient_replies", "patient_request_rollup",
+                          "patient_inference_coverage"):
+                db.execute(f"DROP TABLE IF EXISTS {table}")
+    finally:
+        db.close()
+    return copy
+
+
 def _message(snapshot, mid, project=1):
     return chat.response(snapshot, None, "evidence", f"project={project}&message={mid}")["message"]
 
@@ -198,8 +216,9 @@ def test_signal_map_is_read_once_per_snapshot_generation(snapshot, monkeypatch):
     assert len(calls) == 2
 
 
-def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch):
+def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch, tmp_path):
     import patient_context_view
+    snapshot = _live_read_snapshot(snapshot, tmp_path)
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
@@ -216,8 +235,9 @@ def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch)
     assert builds[-2:] == ["x", "x"]
 
 
-def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monkeypatch):
+def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monkeypatch, tmp_path):
     import patient_context_view
+    snapshot = _live_read_snapshot(snapshot, tmp_path)
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
@@ -234,9 +254,10 @@ def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monke
     assert builds == [2, 1, 3, 4] and again[3]["state"] != "not_computed" and again[4]["state"] != "not_computed"
 
 
-def test_reply_counts_and_their_failed_state(snapshot, monkeypatch):
+def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):
     import notify_views
     import patient_context_view
+    snapshot = _live_read_snapshot(snapshot, tmp_path)
     data = chat.response(snapshot, {1}, "counts", "project=1")
     # The fixture's analysis is unfinished (message 20 failed): the counts are a lower bound.
     assert data["replies"]["state"] == "partial" and data["replies"]["requests"] == 0

@@ -533,11 +533,20 @@ def _build_replies(view, project, cfg):
     settings (``cfg`` None) completeness cannot be judged and the counts stay a lower bound."""
     import patient_context_view as pcv
 
-    try:
-        talk = pcv.replies(view.db, project)
-    except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
-        return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False
-    waiting = pcv._open_requests(talk)
+    counts = None
+    if table_exists(view.db, "patient_reply_counts"):
+        row = view.db.execute("SELECT requests,not_found,unknown FROM patient_reply_counts "
+                              "WHERE project_id=?", (project,)).fetchone()
+        counts = tuple(row) if row is not None else None
+    if counts is not None:
+        requests_total, not_found, unknown = counts
+    else:
+        try:
+            talk = pcv.replies(view.db, project)
+        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
+            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False
+        waiting = pcv._open_requests(talk)
+        requests_total, not_found, unknown = len(talk["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"])
     # While analysis is unfinished a request may not be recognised yet: the counts are a lower bound,
     # as the 連絡・返答の確認 card says.
     try:
@@ -549,8 +558,8 @@ def _build_replies(view, project, cfg):
             pending, kept = notify_views.analysis_incomplete({"coverage": {"inference": inference}}), True
     except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
         pending, kept = True, False
-    return {"requests": len(talk["items"]), "not_found": len(waiting["unanswered"]),
-            "unknown": len(waiting["reply_unknown"]), "state": "partial" if pending else "observed"}, kept
+    return {"requests": requests_total, "not_found": not_found,
+            "unknown": unknown, "state": "partial" if pending else "observed"}, kept
 
 
 # Rows shown per registered dataset; rows_total says how many the record holds.

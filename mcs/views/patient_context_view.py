@@ -483,6 +483,18 @@ def replies(db, project_id) -> dict:
     A missing reply reads 返信の記録なし, never 未対応; a 完了-like reply is not a formal completion."""
     from medication_queries import item_unverified
     from notify_views import REPLY_LABELS
+    import json
+    from snapshot_access import table_exists
+    if table_exists(db, "patient_replies"):
+        row = db.execute("SELECT payload FROM patient_replies WHERE project_id=?",
+                         (project_id,)).fetchone()
+        if row is not None:
+            try:
+                payload = json.loads(row[0])
+            except (ValueError, TypeError):
+                payload = None
+            if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+                return payload
     from rollup_builder import build_request_rollup
     # The cached rollup can outlive an edited/deleted request, reply or plan post; rebuild
     # these rows from the current hash-bound extractions so nothing stale reads as current.

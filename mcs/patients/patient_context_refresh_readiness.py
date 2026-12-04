@@ -19,6 +19,28 @@ import patient_context_refresh_state
 
 def inference_coverage(db, pid, cfg):
     """Prove source scan, audit and current summary completion on a borrowed connection."""
+    try:
+        import hashlib
+        import json
+        from snapshot_access import table_exists
+        if table_exists(db, "patient_inference_coverage"):
+            try:
+                fingerprint = hashlib.sha256(
+                    json.dumps(cfg, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+            except (TypeError, ValueError, RecursionError):
+                fingerprint = None
+            row = (db.execute("SELECT payload FROM patient_inference_coverage "
+                              "WHERE project_id=? AND cfg_fingerprint=?", (pid, fingerprint)).fetchone()
+                   if fingerprint is not None else None)
+            if row is not None:
+                try:
+                    payload = json.loads(row[0])
+                except (ValueError, TypeError):
+                    payload = None
+                if isinstance(payload, dict):
+                    return payload
+    except sqlite3.Error:
+        raise
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
         snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False)
         return _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)
