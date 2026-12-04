@@ -83,6 +83,23 @@ def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
         store.close()
 
 
+def test_proof_bound_stats_do_not_consume_live_build_budget(tmp_path, monkeypatch):
+    import local_chat_view
+
+    store = _seeded(tmp_path)
+    try:
+        rollup.rebuild(store, 1, cfg={})
+        view = type("View", (), {"db": store.db, "meta": {"generation_id": "stats-budget"}})()
+        import patient_context_refresh
+        monkeypatch.setattr(patient_context_refresh, "inference_coverage",
+                            lambda *a, **k: {"complete": True})
+        budget = [0]
+        out = local_chat_view._replies(view, 1, ({}, "settings"), budget)
+        assert budget == [0] and out["state"] == "observed" and out["requests"] is not None
+    finally:
+        store.close()
+
+
 def test_patient_list_reads_proof_bound_message_and_reply_counts(tmp_path, monkeypatch):
     import ledger
     import local_chat_view
@@ -98,6 +115,14 @@ def test_patient_list_reads_proof_bound_message_and_reply_counts(tmp_path, monke
                                            str(tmp_path / "snapshots"))
     finally:
         store.close()
+    import sqlite3
+    db = sqlite3.connect(snapshot)
+    try:
+        with db:
+            db.execute("DROP TABLE patient_message_stats")
+            db.execute("DROP TABLE patient_reply_counts")
+    finally:
+        db.close()
     view = mcs_view.View(snapshot)
     try:
         monkeypatch.setattr(patient_context_view, "replies",
