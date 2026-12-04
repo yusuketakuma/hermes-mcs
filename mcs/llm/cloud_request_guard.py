@@ -406,7 +406,8 @@ def _result_stale(row, previous, now):
 
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
-                            supersede=None, supersede_reasons=None, already_ended=None, now=None):
+                            supersede=None, supersede_reasons=None, already_ended=None, now=None,
+                            account_stopped=False):
     """Keep an unresolved or already answered logical request from being sent again.
 
     With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
@@ -428,11 +429,18 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     refusal (``contract_error_detail``) is never resent or counted, nor is a length stop under
     an unchanged output bound or, on patient context, any answer local validation rejected; local fallback
     never passes a settled failure without a disposition. Everything else refuses exactly as
-    without it. Without ``local_fallback`` the clock is never read."""
+    without it. Without ``local_fallback`` the clock is never read.
+
+    ``account_stopped`` (the provider's account stop latched the circuit until a person
+    resumes it, owner decision of 2026-12-03) lets the strict replacement also end a request
+    the send path would send again: each own-unit row whose result is settled (a paid answer
+    included) or answered nothing (not sent, or a 4xx without usage), which is then never sent
+    or adopted again. A result still missing, and any other unsettled one, refuses as before."""
     if supersede is not None and (type(supersede) is not list or not local_fallback
                                   or candidate.get('route') not in SUPERSEDE_ROUTES):
         raise ValueError('cloud_supersede_scope_invalid')
-    # Semantic and reextract replace only a request that can never be sent again.
+    # Semantic and reextract replace only a request that can never be sent again, and
+    # semantic also one an account stop holds (``account_stopped``).
     strict = supersede is not None and candidate['route'] != 'patient_context'
     if strict and type(supersede_reasons) is not dict or already_ended is not None and (
             not strict or type(already_ended) is not list):
@@ -565,6 +573,9 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 raise ValueError('discarded')
             http_class = result.get('http_class')
             if strict and prompt_verified and own_unit:
+                if account_stopped and (settled or _answerless_rejection(result)):
+                    ended_rows.append((_accounting_meta(row['meta']), 'account_stopped'))
+                    continue
                 # Collected here and decided after the scan: whether the request can ever
                 # be sent again depends on all of its rows (the shared retry cap).
                 if (_never_sent(result, settled) or _confirmed_openai_quota(result, previous['model'])
@@ -757,8 +768,23 @@ def guard_local_fallback(ledger, *, route, project_id, message_id, unit_key, req
     return [reservation['reservation_id'] for reservation in targets]
 
 
+def _answerless_rejection(result):
+    """A result the provider never answered: not sent, or refused with a 4xx and no usage."""
+    http_class = result.get('http_class')
+    return (result.get('usage') is None and isinstance(http_class, str)
+            and (http_class == 'not_sent' or re.fullmatch(r'http_4[0-9]{2}', http_class) is not None))
+
+
+def _account_stopped(ledger):
+    """Whether the provider's account stop holds the cloud circuit until a person resumes it."""
+    import cloud_send_admission
+    from semantic_runtime import _circuit_state, circuit_open
+    return (circuit_open(ledger, kind='cloud_circuit')
+            and _circuit_state(ledger, kind='cloud_circuit').get('failure_class') in cloud_send_admission.ACCOUNT_STOPS)
+
+
 def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
-                       ended=None):
+                       ended=None, local_admits=None):
     """Record this unit key's verified paid requests as replaced by local work, in the caller's transaction.
 
     Appends one ``superseded_local`` disposition per replaced reservation and returns their
@@ -772,7 +798,12 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
     result, or ahead of the local work that replaces them: no paid send follows either way.
     ``ended`` (a list; semantic and reextract only) receives the reservation ids of every
     same-prompt request of this unit that is now ended by local replacement, including ones an
-    earlier call already recorded: empty means nothing proved the request ended."""
+    earlier call already recorded: empty means nothing proved the request ended. While the
+    provider's account stop holds the circuit (read in this transaction), semantic also ends
+    such a request the send path would send again after a resume, but only when
+    ``local_admits`` (a callable read on this connection after those rows are written) says
+    local work takes the member over: otherwise those rows are rolled back and the request
+    is judged as without the stop, so it stays held for the cloud once a person resumes it."""
     if not ledger.db.in_transaction:
         raise RuntimeError('cloud_disposition_transaction_required')
     if route not in SUPERSEDE_ROUTES or route != 'patient_context' and message_id is None:
@@ -785,27 +816,37 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
         if not rows:
             return []
         candidate, body = request_factory()
-        targets, reasons, earlier = [], {}, ([] if ended is not None else None)
-        _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
-                                supersede=targets, supersede_reasons=reasons, now=now,
-                                **({'already_ended': earlier} if earlier is not None else {}))
-        written, seen = [], set()
-        ledger.db.execute('SAVEPOINT cloud_supersede_local')
-        try:
-            for reservation in targets:
-                if reservation['reservation_id'] not in seen:
-                    seen.add(reservation['reservation_id'])
-                    written.append(cloud_usage_record.record_disposition_tx(
-                        ledger, reservation, SUPERSEDED_LOCAL,
-                        reason=reasons.get(reservation['reservation_id'])))
-        except BaseException:
-            ledger.db.execute('ROLLBACK TO cloud_supersede_local')
+        stopped = route == 'semantic_backlog' and local_admits is not None and _account_stopped(ledger)
+        # The stop may end a request the send path would send again after a resume, so it
+        # applies only to a member local work takes over; otherwise the ordinary rules judge.
+        for account_stopped in ((True, False) if stopped else (False,)):
+            targets, reasons, earlier = [], {}, ([] if ended is not None else None)
+            _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
+                                    supersede=targets, supersede_reasons=reasons, now=now,
+                                    account_stopped=account_stopped,
+                                    **({'already_ended': earlier} if earlier is not None else {}))
+            written, seen = [], set()
+            ledger.db.execute('SAVEPOINT cloud_supersede_local')
+            try:
+                for reservation in targets:
+                    if reservation['reservation_id'] not in seen:
+                        seen.add(reservation['reservation_id'])
+                        written.append(cloud_usage_record.record_disposition_tx(
+                            ledger, reservation, SUPERSEDED_LOCAL,
+                            reason=reasons.get(reservation['reservation_id'])))
+                admitted = not account_stopped or local_admits() is True
+            except BaseException:
+                ledger.db.execute('ROLLBACK TO cloud_supersede_local')
+                ledger.db.execute('RELEASE cloud_supersede_local')
+                raise
+            if not admitted:
+                ledger.db.execute('ROLLBACK TO cloud_supersede_local')
+                ledger.db.execute('RELEASE cloud_supersede_local')
+                continue
             ledger.db.execute('RELEASE cloud_supersede_local')
-            raise
-        ledger.db.execute('RELEASE cloud_supersede_local')
-        if ended is not None:
-            ended.extend(dict.fromkeys([*earlier, *(item['reservation_id'] for item in targets)]))
-        return written
+            if ended is not None:
+                ended.extend(dict.fromkeys([*earlier, *(item['reservation_id'] for item in targets)]))
+            return written
 
 
 def _proven_unsent(ledger, row):

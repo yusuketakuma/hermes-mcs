@@ -29,8 +29,9 @@ SUPERSEDED_LOCAL = "superseded_local"
 _INLINE_DISPOSITIONS = frozenset({"discarded_scope", "discarded_workday"})
 _ENDED_DISPOSITIONS = _INLINE_DISPOSITIONS | {SUPERSEDED_LOCAL}
 # Routes whose paid requests local work may replace. Patient context replaces every verified
-# same request; the others only a request the send path will never send again (see
-# _guard_repeated_request), and each such row names why in ``supersede_reason``.
+# same request; the others only a request the send path will never send again, or on semantic
+# one an account stop holds (see _guard_repeated_request), and each such row names why in
+# ``supersede_reason``.
 SUPERSEDE_ROUTES = frozenset({"patient_context", "semantic_backlog", "reextract"})
 SUPERSEDE_REASONS = frozenset({
     "result_missing_stale",   # no result past RESULT_STALE_MARGIN_S
@@ -39,6 +40,8 @@ SUPERSEDE_REASONS = frozenset({
                               # a length stop under the same output bound, a patient-context
                               # answer local validation rejected)
     "not_billed",             # a free attempt of a request ended by one of the above
+    "account_stopped",        # the provider's account stop latched the circuit until a person
+                              # resumes it (owner decision 2026-12-03)
 })
 # Routes whose unit local work replaces whole (owner decision 2026-12-03): a paid answer local
 # validation rejected is never sent again under the same prompt, whatever the output bound, model

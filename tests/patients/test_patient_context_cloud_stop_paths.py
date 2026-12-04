@@ -518,26 +518,25 @@ def test_rate_limit_after_send_waits_when_the_unit_already_holds_cloud_work(runt
 
 @pytest.mark.parametrize('progress', [False, True])
 @pytest.mark.parametrize('failure_class', ['auth_error', 'payment_required'])
-def test_latched_circuit_waits_only_for_units_with_cloud_work(runtime, real_cloud, monkeypatch, failure_class, progress):
+def test_latched_circuit_goes_local_even_with_cloud_work(runtime, real_cloud, monkeypatch, failure_class, progress):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
     if progress:
         sent = _partial_cloud_scan(runtime, cfg, monkeypatch)
+        paid = _reservations(ledger, 'scan:1')
     else:
         sent = _wire(monkeypatch, lambda index, payload, limit: None)
         seed(ledger, body=BODY)
+        paid = []
     before = len(sent)
     monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: failure_class)
     outcome = step(runtime, cfg=cfg)
-    assert outcome['cloud_refusal'] == failure_class and len(sent) == before and not _dispositions(ledger)
-    if progress:
-        # Only a person resumes this circuit: paid progress waits for them.
-        assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_budget')
-        assert not local_calls
-    else:
-        # A unit that never met the cloud keeps the earlier path and is answered locally.
-        assert outcome['status'] == 'progressed' and _local_sources(local_calls)
-        assert _local_fallback_scans(ledger)
+    assert outcome['cloud_refusal'] == failure_class and len(sent) == before
+    # Only a person resumes this circuit (owner decision of 2026-12-03): the source is answered
+    # locally meanwhile, and paid progress is recorded as replaced rather than taken up later.
+    assert outcome['status'] == 'progressed' and _local_sources(local_calls)
+    assert _local_fallback_scans(ledger)
+    assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in paid)
 
 
 @pytest.mark.parametrize('code', ['key_missing', 'env_file_missing', 'env_file_mode_not_0600'])
@@ -1732,12 +1731,13 @@ def test_request_that_never_left_does_not_hide_the_sent_one_beside_it(runtime, r
     results = [json.loads(row['meta'])['http_class'] for row in ledger.artifacts('cloud_usage_result')]
     assert results == ['http_200', 'not_sent'] and len(sent) == 1, (outcome, results)
     monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: 'auth_error')
-    for _ in range(3):
-        outcome = step(runtime, cfg=cfg)
-        # The answered request is still cloud work of this input: it waits for a person.
-        assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
-            'deferred', 'patient_context_cloud_deferred:auth_error', 'auth_error'), outcome
-    assert not local_calls and not _dispositions(ledger) and not _scan_rows(ledger)
+    outcome = step(runtime, cfg=cfg)
+    # The answered request is still cloud work of this input. An account stop holds the cloud
+    # until a person resumes it (owner decision of 2026-12-03): the source is rebuilt locally,
+    # and the answered request is recorded as replaced, never adopted or sent again.
+    assert (outcome['status'], outcome['cloud_refusal']) == ('progressed', 'auth_error'), outcome
+    assert _local_sources(local_calls) and _local_fallback_scans(ledger)
+    assert ('%s' % answered, 'superseded_local') in _dispositions(ledger)
     assert _reservations(ledger, 'scan:1')[0] == answered and len(sent) == 1
 
 

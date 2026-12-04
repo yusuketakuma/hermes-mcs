@@ -1,0 +1,23 @@
+{
+  "category": "fixed",
+  "title": "Anthropic のクレジットが尽きたらローカルモデルで処理を続ける",
+  "summary": "Anthropic のクレジットが尽きたときの HTTP 400（「Your credit balance is too low to access the Anthropic API」）を、利用上限の 400 と同じく支払い停止として扱い、クラウドの送信を止めます。止まっている間、患者文脈と意味解析の作業は人の再開を待たずにローカルモデルで続けます（所有者判断で変更）。意味解析でクラウドの答えを保存済みの項目は、再開まで保留します。解除後も、ローカルで置き換えた要求は送り直さず、その答えも採用しません。",
+  "upgrade": "追加操作は不要です。クレジットを追加したあとの再開は、既存の支払い停止の解除手順に従います。",
+  "details": [
+    "invalid_request_error の 400 のうち、本文が上の文で始まるものだけを支払い停止とし、結果行に anthropic_400_diagnostic=credit_balance を残す。ほかの 400 はこれまでどおり個々の要求の誤り（contract_error）として扱う。",
+    "所有者判断で変更: 支払い停止（payment_required）と認証停止（auth_error）で遮断が掛かっている間は、患者文脈ではクラウドの途中結果を持つ作業単位も、その途中結果を使わずにローカルで最初から作り直す。意味解析では、ローカルへ移れる項目に限って回す。これまでは人の再開を待っていた。",
+    "ローカルへ回した作業単位のクラウド要求には superseded_local の記録（理由 account_stopped）を残す。この記録により、再開後も同じ要求は再送も採用もされない。意味解析では、ローカルへ移れることを同じトランザクションで確かめてから記録する。移れない項目には停止を理由にした記録を残さず、再開後に送り直せる要求はクラウドで続ける。",
+    "送信後に結果がまだ届いていない要求はこれまでどおり置き換えず、待つ。一時的な待機（クールダウン・日次上限など）の扱いは変えない。",
+    "費用の計上は変えない。支払い停止の 400 はこれまでどおり予約した上限額のまま計上する。",
+    "支払い停止で失敗した患者文脈のスキャン行を、クラウドで処理した行として記録しない。課金されなかったと提供元が示した拒否だけの作業単位がクラウドに固定されて止まらないようにする。"
+  ],
+  "refs": [
+    "mcs/llm/providers/anthropic_client.py",
+    "mcs/llm/admission/cloud_send_admission.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/llm/cloud_request_guard.py",
+    "mcs/llm/cloud_usage_record.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/semantic/semantic_transport.py"
+  ]
+}

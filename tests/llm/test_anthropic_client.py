@@ -810,6 +810,31 @@ def test_a_usage_limit_400_stamps_its_finite_diagnostic():
         "payment_required", False, {"anthropic_400_diagnostic": "usage_limit"})
 
 
+_CREDIT_BALANCE_MESSAGE = ("Your credit balance is too low to access the Anthropic API. "
+                           "Please go to Plans & Billing to upgrade or purchase credits.")
+
+
+def test_an_exhausted_credit_400_is_a_terminal_payment_stop(monkeypatch):
+    """Prepaid credit at zero answers every request with this 400, not a 402."""
+    monkeypatch.setattr(a.time, "sleep", lambda delay: pytest.fail("exhausted credit is not waited on"))
+    calls = []
+    client = a.AnthropicClient("synthetic", post_fn=lambda *args: calls.append(1) or (
+        400, {}, _usage_limit_400_body(_CREDIT_BALANCE_MESSAGE)))
+    with pytest.raises(a.AnthropicError, match="payment_required") as caught:
+        client.complete("synthetic", deadline=time.monotonic() + 60, reserve_fn=lambda *args: None)
+    assert len(calls) == 1 and caught.value.retryable is False
+    assert a.AnthropicClient("synthetic").response_error(400, _usage_limit_400_body(_CREDIT_BALANCE_MESSAGE), {}) == (
+        "payment_required", False, {"anthropic_400_diagnostic": "credit_balance"})
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps({"error": {"type": "other_error", "message": _CREDIT_BALANCE_MESSAGE}}).encode(),
+    _usage_limit_400_body("Please check your credit balance is too low to access the Anthropic API"),
+])
+def test_a_credit_message_outside_the_exact_shape_stays_a_contract_error(raw):
+    assert a.AnthropicClient("synthetic").response_error(400, raw, {}) == ("contract_error", False, {})
+
+
 @pytest.mark.parametrize("raw", [
     json.dumps({"type": "error", "error": {"type": "api_error",
         "details": {"error_code": "enforced_spend_limit_reached"}}}).encode(),

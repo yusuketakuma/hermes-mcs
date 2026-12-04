@@ -31,9 +31,14 @@ PRICES = PRICES_20261026
 SPEND_LIMIT_ERROR_CODES = frozenset({"enforced_spend_limit_reached"})
 # A 400 invalid_request_error whose message opens with this is the account's usage limit.
 USAGE_LIMIT_400_PREFIX = "You have reached your specified API usage limits"
-# The finite diagnostic a confirmed usage-limit 400 stamps on its result row.
+# The same 400 type the account's prepaid credit answers with once it runs out.
+CREDIT_BALANCE_400_PREFIX = "Your credit balance is too low to access the Anthropic API"
+# The finite diagnostic a confirmed account-stop 400 stamps on its result row.
 USAGE_LIMIT_400_DIAGNOSTIC = "usage_limit"
-USAGE_LIMIT_400_DIAGNOSTICS = frozenset({USAGE_LIMIT_400_DIAGNOSTIC})
+CREDIT_BALANCE_400_DIAGNOSTIC = "credit_balance"
+_ACCOUNT_STOP_400_PREFIXES = ((USAGE_LIMIT_400_PREFIX, USAGE_LIMIT_400_DIAGNOSTIC),
+                              (CREDIT_BALANCE_400_PREFIX, CREDIT_BALANCE_400_DIAGNOSTIC))
+USAGE_LIMIT_400_DIAGNOSTICS = frozenset(diagnostic for _, diagnostic in _ACCOUNT_STOP_400_PREFIXES)
 
 
 def _spend_limit_429(raw):
@@ -48,14 +53,17 @@ def _spend_limit_429(raw):
         return None
 
 
-def _usage_limit_400(raw):
-    """True only for a bounded, well-formed 400 body that names the account usage limit."""
+def _account_stop_400(raw):
+    """The diagnostic of a bounded, well-formed 400 body that names an account-wide stop
+    (usage limit or exhausted credit), else None."""
     try:
         error = strict_json(raw.decode("utf-8"))["error"]
-        return (error["type"] == "invalid_request_error" and type(error["message"]) is str
-                and error["message"].startswith(USAGE_LIMIT_400_PREFIX))
+        if error["type"] != "invalid_request_error" or type(error["message"]) is not str:
+            return None
+        return next((diagnostic for prefix, diagnostic in _ACCOUNT_STOP_400_PREFIXES
+                     if error["message"].startswith(prefix)), None)
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError, OverflowError):
-        return False
+        return None
 
 
 # Usage metadata known not to change the price at its listed values; any other
@@ -267,9 +275,10 @@ class AnthropicClient(CloudClient):
     def response_error(self, status, raw, headers=None):
         kind, retryable, meta = super().response_error(status, raw, headers)
         bounded = isinstance(raw, bytes) and len(raw) <= bounded_http.MAX_RESPONSE_BYTES
-        if status == 400 and bounded and _usage_limit_400(raw):
-            # every later call fails until the limit lifts
-            meta["anthropic_400_diagnostic"] = USAGE_LIMIT_400_DIAGNOSTIC
+        diagnostic = _account_stop_400(raw) if status == 400 and bounded else None
+        if diagnostic is not None:
+            # every later call fails until the limit lifts or credit is added
+            meta["anthropic_400_diagnostic"] = diagnostic
             return "payment_required", False, meta
         if status != 429:
             return kind, retryable, meta

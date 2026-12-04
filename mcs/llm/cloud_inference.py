@@ -255,6 +255,7 @@ class CloudInferenceUnit:
         self.route, self.project_id, self.unit_key = route, project_id, unit_key
         self._possibly_sent = False
         self._unresolved = False
+        self._billed = False
         # Monotonic in-memory observations for a same-pass replacement: a verified
         # repeat refusal, and whether any effectful step (recovered answer used,
         # request slot / reservation / HTTP entered) ever began. Never reset.
@@ -425,11 +426,15 @@ class CloudInferenceUnit:
             # Capture the other cases before owner-thread dispatch: acquiring the
             # owner or saving accounting can fail after the HTTP attempt.
             not_sent = metadata.get("http_class") == "not_sent"
+            unbilled = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
             if not not_sent:
+                billed = self._billed
                 self.possibly_sent = True
+                if (cloud_usage_record._confirmed_anthropic_payment(metadata, self.model)
+                        or cloud_usage_record._confirmed_openai_quota(metadata, self.model)):
+                    self._billed = billed   # the provider's account stop billed nothing
                 # Named before the write: saving a 200 without usage raises.
                 refuse("after_send", _after_send_code(metadata))
-            unbilled = cloud_usage_record._confirmed_rejection(metadata, True, self.model)
             def write():
                 try:
                     guard(inference=False)
@@ -527,6 +532,13 @@ class CloudInferenceUnit:
     def possibly_sent(self, value):
         self._possibly_sent = value
         self._unresolved = bool(value)
+        self._billed = bool(value)
+
+    @property
+    def possibly_billed(self):
+        """``possibly_sent``, unless every request the unit sent met a payment or quota stop
+        the provider confirmed billed nothing: such a unit holds no paid work."""
+        return self._billed or any(child.possibly_billed for child in self._children)
 
     @property
     def unresolved(self):
@@ -537,10 +549,13 @@ class CloudInferenceUnit:
     def effect_started(self):
         return self._effect_started or any(child.effect_started for child in self._children)
 
-    def supersede_local(self):
+    def supersede_local(self, local_admits=None):
         """Record the request this unit's last call was refused for as replaced by local work.
 
-        For semantic and reextract units after a ``history`` refusal: the strict
+        For semantic and reextract units after a ``history`` refusal, or a pre-send refusal
+        for an account stop (:data:`cloud_send_admission.ACCOUNT_STOPS`; while one holds the
+        circuit the guard also ends a request the send path would send again, but only when
+        ``local_admits`` confirms in the same transaction that local work takes it over): the strict
         :func:`cloud_request_guard.supersede_local_tx` guard judges the same wire body the refused
         call built and writes a ``superseded_local`` row (with its reason) for each paid
         request of that prompt the send path will never send again, in its own transaction
@@ -551,7 +566,8 @@ class CloudInferenceUnit:
         unit (other prompts, ``possibly_sent``) still holds before it takes its local path."""
         if self.route not in ("semantic_backlog", "reextract") or self.message_id is None:
             raise ValueError("cloud_supersede_route_invalid")
-        if self.refusal is None or self.refusal[0] != "history" or self._last_request is None:
+        if (self.refusal is None or self.refusal[0] != "history" and not _account_stop_refusal(self.refusal)
+                or self._last_request is None):
             raise ValueError("cloud_supersede_scope_invalid")
         prompt, tokens, prefix = self._last_request
         def request():
@@ -569,7 +585,7 @@ class CloudInferenceUnit:
                 self.ledger.db.execute("BEGIN IMMEDIATE")
                 cloud_request_guard.supersede_local_tx(self.ledger, route=self.route,
                     project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
-                    request_factory=request, ended=ended)
+                    request_factory=request, ended=ended, local_admits=local_admits)
             return ended
         return self.dispatch(write, result=True)
 
@@ -719,17 +735,25 @@ class CloudInferenceUnit:
 
 
 
-def supersede_refused(unit):
+def _account_stop_refusal(refusal):
+    """Whether ``refusal`` is a pre-send stop for a circuit the provider's account stop latched."""
+    return (type(refusal) is tuple and len(refusal) == 2 and refusal[0] == "pre_send"
+            and refusal[1] in cloud_send_admission.ACCOUNT_STOPS)
+
+
+def supersede_refused(unit, local_admits=None):
     """Whether the request ``unit``'s last call was refused for is now ended by local replacement.
 
-    Only a ``history`` refusal is judged (the unit's own paid history stopped the send); the
-    write is :meth:`CloudInferenceUnit.supersede_local`. Any refusal or read failure is False:
-    the unit keeps its hold. A lost run lock propagates."""
+    Only a ``history`` refusal (the unit's own paid history stopped the send) or an account
+    stop is judged; the write is :meth:`CloudInferenceUnit.supersede_local`, which applies the
+    account stop only where ``local_admits`` confirms local work takes the member over. Any
+    refusal or read failure is False: the unit keeps its hold. A lost run lock propagates."""
     refusal = getattr(unit, "refusal", None)
-    if not (type(refusal) is tuple and len(refusal) == 2 and refusal[0] == "history"):
+    if not (type(refusal) is tuple and len(refusal) == 2
+            and (refusal[0] == "history" or _account_stop_refusal(refusal))):
         return False
     try:
-        ended = unit.supersede_local()
+        ended = unit.supersede_local(local_admits=local_admits)
     except (cloud_client.CloudError, CloudFallback, ValueError, TypeError, KeyError,
             RuntimeError, sqlite3.Error, OSError, RecursionError, ArithmeticError):
         return False

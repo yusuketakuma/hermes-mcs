@@ -55,18 +55,22 @@ FRESH_DEFER = frozenset({
     "circuit_open", "rate_limited", "http_429", "transport", "timeout", "http_5xx", "http_529",
     "http_402", "contract_error",
 })
+# A circuit the provider's account stop latched (owner decision of 2026-12-03): it opens only
+# when a person resumes it. Meanwhile patient context rebuilds even paid progress locally;
+# semantic replaces only the members local work takes over, and holds the rest (such as a unit
+# that already stores a cloud answer) to continue on the cloud after the resume.
+ACCOUNT_STOPS = frozenset({"auth_error", "payment_required"})
 PRE_SEND_LOCAL = frozenset({
     # definitive: the period, the month, the owner's stop, mode off, scope, facility review, prices
     "expired", "monthly_cap", "provider_monthly_cap", "paused", "mode_off", "scope", "route_closed",
     "provider_not_approved", "window_cap", "price_expired", "window_history_aged",
     # a source that already continues locally after a verified replacement
     "local_pinned",
-})
-# A latched circuit opens until a person resumes it, and the other codes clear by themselves:
-# paid progress waits for them, while a fresh unit keeps today's path.
+}) | ACCOUNT_STOPS
+# These codes clear by themselves: paid progress waits for them, while a fresh unit keeps
+# today's path.
 PRE_SEND_PROGRESS_DEFER = frozenset({
-    "auth_error", "payment_required", "not_started", "deadline", "owner_transaction_active",
-    "checkpoint_unverified",
+    "not_started", "deadline", "owner_transaction_active", "checkpoint_unverified",
 })
 # No context child is serving the cloud lane: paid progress waits for one; a fresh unit goes local.
 PRE_SEND_TAKEOVER = frozenset({"cloud_worker_unavailable"})
