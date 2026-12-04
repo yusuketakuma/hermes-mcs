@@ -130,8 +130,8 @@ def test_concurrent_delete_rejects_stale_rebuild_then_retry_reinserts(db, monkey
     other = sqlite3.connect(db.db.execute("PRAGMA database_list").fetchone()[2])
     real = rollup.build_rollup
 
-    def build_then_delete(ledger, pid, *, cfg=None):
-        d = real(ledger, pid, cfg=cfg)
+    def build_then_delete(ledger, pid, *, cfg=None, **kw):
+        d = real(ledger, pid, cfg=cfg, **kw)
         with other:
             deleted = other.execute("DELETE FROM artifacts WHERE artifact_id=?", (original_id,))
             assert deleted.rowcount == 1
