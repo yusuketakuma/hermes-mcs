@@ -1,0 +1,17 @@
+{
+ "category": "fixed",
+ "title": "弱いローカルLLMの抽出失敗を細かい入力へ収束させる",
+ "summary": "ローカルLLMがコンテキスト超過を明示した場合や、壊れたJSON・空の完了応答しか返せない場合、構造化抽出は同じ入力を繰り返さず、既存の原文対応付き分割で細かい入力へ進みます。",
+ "upgrade": "追加操作は不要です。抽出workerを動かしているHermes gatewayまたはstandaloneの常駐処理は、更新後に再起動してください。",
+ "details": [
+  "分割できる入力では出力切れと同じ既存の再分割・checkpoint経路を使い、完了した小さな区間を再送しません。",
+  "最細でも応答が成立しない場合は従来どおりその投稿を失敗として扱い、部分抽出を完成品として保存しません。",
+  "サーバーの400/404/422応答本文は分類のためだけに Bounded に読み、内容をログや台帳へ残しません。コンテキスト超過と分類できない通常の拒否は分割しません。",
+  "完全一致引用・schema検証・補修・品質確認・checkpointの束縛は変更しません。"
+ ],
+ "refs": [
+  "mcs/llm/transport/local_llm.py",
+  "mcs/extract/llm/extract_llm_engine.py",
+  "mcs/extract/llm/extract_llm_provider.py"
+ ]
+}

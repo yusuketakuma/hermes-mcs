@@ -93,6 +93,26 @@ def test_transport_failure_and_malformed_payloads_return_none():
         {"choices": [{"message": {"content": 5}}]})) is None
 
 
+
+
+def test_chat_classifies_context_rejection_without_keeping_error_text():
+    def send(endpoint, method, body, timeout, deadline=None):
+        return 400, {}, json.dumps({"error": {"code": 400,
+            "message": "input is too long for the context window"}}).encode()
+
+    response = local_llm.chat("合成の本文", request_fn=send)
+    assert response["status"] == 400 and response["rejection"] == "context_overflow"
+    assert "合成の本文" not in json.dumps(response, ensure_ascii=False)
+
+
+def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
+    def send(endpoint, method, body, timeout, deadline=None):
+        return 400, {}, json.dumps({"error": {"message": "synthetic malformed request"}}).encode()
+
+    response = local_llm.chat("合成の本文", request_fn=send)
+    assert response["status"] == 400 and response["rejection"] == "http_rejection"
+
+
 def test_semantic_llm_chat_uses_shared_adapter(monkeypatch):
     captured = {}
 
