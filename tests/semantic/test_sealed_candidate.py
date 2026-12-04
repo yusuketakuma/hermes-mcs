@@ -686,7 +686,7 @@ def test_moved_semantic_presentation_invalidates_only_new_worker_approval(monkey
 
 @pytest.mark.parametrize("owner,name", [("semantic_store", "current_artifact"),
     ("semantic_publication", "invalidate_projections"), ("semantic_projection", "projection_transition"),
-    ("semantic_facts", "doc_hash"), ("semantic_audit", "published_quantity_findings")])
+    ("semantic_facts", "doc_hash"), ("semantic_audit_rules", "published_quantity_findings")])
 def test_projection_lifecycle_definition_changes_only_new_worker_identity(monkeypatch, owner, name):
     import importlib
     module = importlib.import_module(owner)

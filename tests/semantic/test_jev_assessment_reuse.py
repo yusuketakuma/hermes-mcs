@@ -6,6 +6,7 @@ import pytest
 
 import semantic_drain as drain
 import semantic_jev as jev
+import semantic_job_assessment
 import semantic_policy
 import semantic_store
 import semantic_runtime
@@ -78,7 +79,7 @@ def test_retry_preserves_existing_partial_and_only_asks_missing(runtime, old_nou
     before = len(db.artifacts(drain.KIND_ASSESS))
     diagnostics = drain._job_diagnostics()
     client = _FakeJev(noul=0.91)
-    verdicts, flag = drain._assess_target(db, cfg, bundle, client, 1, 1,
+    verdicts, flag = semantic_job_assessment._assess_target(db, cfg, bundle, client, 1, 1,
         bundle['source_fingerprint'], semantic_policy.policy_fingerprint(cfg), prev,
         time.monotonic() + 60, diagnostics=diagnostics)
     assert flag is None and verdicts['P01'] == old['P01']
@@ -99,7 +100,7 @@ def test_genuine_prefilter_is_reusable_only_for_current_greeting(runtime):
     bundle = semantic_store.thread_bundle(db.db, 1, 1, [1])
     fp, policy = bundle['source_fingerprint'], semantic_policy.policy_fingerprint(cfg)
     client = _FakeJev()
-    verdicts, flag = drain._assess_target(db, cfg, bundle, client, 1, 1, fp, policy, None,
+    verdicts, flag = semantic_job_assessment._assess_target(db, cfg, bundle, client, 1, 1, fp, policy, None,
                                          time.monotonic() + 60, diagnostics=drain._job_diagnostics())
     assert verdicts == {} and flag is None and not client.calls
     row, _ = drain._primary_assessment_history(db.db, 1, 1, fp, policy)
@@ -139,21 +140,21 @@ def test_repeated_partial_failure_resumes_only_unanswered_and_keeps_receipts(run
             return super().evaluate(state, questions, deadline)
 
     first = FailAfter(1)
-    verdicts, flag = drain._assess_target(db, cfg, bundle, first, 1, 1, fp, policy, None,
+    verdicts, flag = semantic_job_assessment._assess_target(db, cfg, bundle, first, 1, 1, fp, policy, None,
                                           time.monotonic() + 60, diagnostics=drain._job_diagnostics())
     assert verdicts is None and flag == 'retryable'
     prev, _ = drain._primary_assessment_history(db.db, 1, 1, fp, policy)
     saved = dict(prev['content']['verdicts'])
     assert len(saved) == 2 and prev['meta']['jev_requests'] == 2
     second = FailAfter(0)
-    verdicts, flag = drain._assess_target(db, cfg, bundle, second, 1, 1, fp, policy, prev,
+    verdicts, flag = semantic_job_assessment._assess_target(db, cfg, bundle, second, 1, 1, fp, policy, prev,
                                           time.monotonic() + 60, diagnostics=drain._job_diagnostics())
     assert verdicts is None and flag == 'retryable'
     assert not set(saved).intersection(second.calls[0])
     prev, _ = drain._primary_assessment_history(db.db, 1, 1, fp, policy)
     assert prev['content']['verdicts'] == saved
     final = _FakeJev(noul=0.91)
-    verdicts, flag = drain._assess_target(db, cfg, bundle, final, 1, 1, fp, policy, prev,
+    verdicts, flag = semantic_job_assessment._assess_target(db, cfg, bundle, final, 1, 1, fp, policy, prev,
                                           time.monotonic() + 60, diagnostics=drain._job_diagnostics())
     assert flag is None and all(verdicts[key] == value for key, value in saved.items())
     assert all(not set(saved).intersection(call) for call in final.calls)
@@ -167,7 +168,7 @@ def test_newer_damaged_primary_never_falls_back_to_older_valid(runtime, damage):
     cfg = semantic_policy.runtime_config(_cfg('assist', extra_propositions=['E01']))[0]
     bundle = semantic_store.thread_bundle(db.db, 1, 1, [1])
     fp, policy = bundle['source_fingerprint'], semantic_policy.policy_fingerprint(cfg)
-    drain._assess_target(db, cfg, bundle, _FakeJev(), 1, 1, fp, policy, None,
+    semantic_job_assessment._assess_target(db, cfg, bundle, _FakeJev(), 1, 1, fp, policy, None,
                          time.monotonic() + 60, diagnostics=drain._job_diagnostics())
     row, _ = drain._primary_assessment_history(db.db, 1, 1, fp, policy)
     content, meta = dict(row['content']), dict(row['meta'])
@@ -230,7 +231,7 @@ def test_resumed_questions_still_obey_guard_and_reservation(runtime):
 
     raw = Guarded(noul=0.91)
     client = semantic_runtime.bind_jev(raw, guards.append, reserve=lambda body, timeout: receipts.append('reserved'))
-    verdicts, flag = drain._assess_target(db, cfg, bundle, client, 1, 1, fp, policy, prev,
+    verdicts, flag = semantic_job_assessment._assess_target(db, cfg, bundle, client, 1, 1, fp, policy, prev,
                                           time.monotonic() + 60, diagnostics=drain._job_diagnostics())
     assert flag is None and verdicts['P01']['noul'] == 0.9
     assert receipts and len(receipts) == len(raw.calls)
@@ -251,7 +252,7 @@ def test_job_does_not_reuse_older_valid_row_after_invalidation(tmp_path, monkeyp
         targets = json.loads(job['payload']).get('targets', [1])
         bundle = semantic_store.thread_bundle(db.db, 1, 1, targets)
         fp, policy = bundle['source_fingerprint'], semantic_policy.policy_fingerprint(scfg)
-        drain._assess_target(db, scfg, bundle, _FakeJev(), 1, 1, fp, policy, None,
+        semantic_job_assessment._assess_target(db, scfg, bundle, _FakeJev(), 1, 1, fp, policy, None,
                              time.monotonic() + 60, diagnostics=drain._job_diagnostics())
         old, _ = drain._primary_assessment_history(db.db, 1, 1, fp, policy)
         db.artifact_add(drain.KIND_ASSESS, json.dumps(old['content']), project_id=1, message_id=1,
@@ -313,7 +314,7 @@ def test_prior_partial_provenance_is_required_after_later_completion(runtime, da
         meta['technical_status'] = 'synthetic-unknown'
     db.artifact_add(drain.KIND_ASSESS, json.dumps(content), project_id=1, message_id=1,
                     model=model, meta=meta)
-    result, flag = drain._assess_target(db, cfg, bundle, _FakeJev(), 1, 1, fp, policy, None,
+    result, flag = semantic_job_assessment._assess_target(db, cfg, bundle, _FakeJev(), 1, 1, fp, policy, None,
                                          time.monotonic() + 60, diagnostics=drain._job_diagnostics())
     assert result is not None and flag is None
     current, previous = drain._primary_assessment_history(db.db, 1, 1, fp, policy)

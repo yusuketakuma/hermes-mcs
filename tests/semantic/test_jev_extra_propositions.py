@@ -6,6 +6,7 @@ import pytest
 
 import semantic_drain
 import semantic_jev as jev
+import semantic_job_assessment
 import semantic_policy
 import semantic_runtime
 import semantic_store
@@ -79,7 +80,7 @@ def test_optional_proposition_verdicts_bind_the_active_set(runtime):
     _raw_proof(led, 1, 1)
     bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
     client = _FakeJev()
-    verdicts, flag = semantic_drain._assess_target(
+    verdicts, flag = semantic_job_assessment._assess_target(
         led, on, bundle, client, 1, 1, bundle['source_fingerprint'],
         semantic_policy.policy_fingerprint(on), None,
         time.monotonic() + 60, diagnostics={})
@@ -101,7 +102,7 @@ def test_optional_proposition_verdicts_bind_the_active_set(runtime):
     # required-only history cannot satisfy an enabled installation, and the
     # wider row cannot satisfy a disabled one either
     assert state(off) == 'held'
-    verdicts, flag = semantic_drain._assess_target(
+    verdicts, flag = semantic_job_assessment._assess_target(
         led, off, bundle, client, 1, 1, bundle['source_fingerprint'],
         semantic_policy.policy_fingerprint(off), None,
         time.monotonic() + 60, diagnostics={})
@@ -116,7 +117,7 @@ def test_proposition_quality_report_counts_only_current_active_rows(runtime):
     seed(led, 1, proof=False)
     _raw_proof(led, 1, 1)
     bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
-    verdicts, flag = semantic_drain._assess_target(
+    verdicts, flag = semantic_job_assessment._assess_target(
         led, on, bundle, _FakeJev(noul=0.9), 1, 1,
         bundle['source_fingerprint'], semantic_policy.policy_fingerprint(on),
         None, time.monotonic() + 60, diagnostics={})
@@ -149,7 +150,7 @@ def test_proposition_quality_report_excludes_changed_source(runtime):
     seed(led, 1, proof=False)
     _raw_proof(led, 1, 1)
     bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
-    semantic_drain._assess_target(led, cfg, bundle, _FakeJev(noul=0.9), 1, 1,
+    semantic_job_assessment._assess_target(led, cfg, bundle, _FakeJev(noul=0.9), 1, 1,
         bundle['source_fingerprint'], semantic_policy.policy_fingerprint(cfg), None,
         time.monotonic() + 60, diagnostics={})
     assert semantic_drain.proposition_quality_report(led, 1, cfg)['messages'] == 1

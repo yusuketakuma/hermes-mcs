@@ -283,9 +283,9 @@ def test_idle_cloud_selection_is_kept_and_reads_only_due_rows(cloud, monkeypatch
         # the worker finishes it, and another lane leaves the first job for the worker
         with led.db:
             led.db.execute("UPDATE fetch_jobs SET state='done' WHERE job_id=?", (second,))
-            led.db.execute("UPDATE fetch_jobs SET reason_code=? WHERE job_id=?",
-                           (transport.WORKER_WAIT_REASON, job['job_id']))
-        assert _select(led, 10.0, max_jobs=2) == []    # the accepted candidate is revalidated
+            led.db.execute("UPDATE fetch_jobs SET reason_code=?, updated_at=? WHERE job_id=?",
+                           (transport.WORKER_WAIT_REASON, time.time(), job['job_id']))
+        # the accepted candidate is revalidated, and the hand-over is ranked on the same pass
         assert [row['job_id'] for row in _select(led, 10.0, max_jobs=2)] == [job['job_id']]
     finally:
         led.db.set_trace_callback(None)
@@ -293,6 +293,49 @@ def test_idle_cloud_selection_is_kept_and_reads_only_due_rows(cloud, monkeypatch
     assert not [sql for sql in statements if _walks(sql)]
     assert not calls
 
+
+
+def test_idle_cloud_selection_selects_a_worker_wait_hand_over(cloud, monkeypatch):
+    """A retained idle selection, with no ranked row or accepted candidate
+    left, selects a job another lane left for the worker on the next pass
+    even though its next_try is still in the future."""
+    led, _, job, calls = cloud
+    _seed(led, [2])
+    snapshot(led)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET next_try=? WHERE kind='semantic'", (time.time() + 3600,))
+    _clock(monkeypatch)
+    assert _select(led, 10.0) == []
+    progress = semantic_due_selection._cloud_selection_progress
+    assert not progress['rows'] and not progress['pending'] and progress['scanned'] is not None
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET reason_code=? WHERE job_id=?",
+                       (transport.WORKER_WAIT_REASON, job['job_id']))
+    assert [row['job_id'] for row in _select(led, 10.0)] == [job['job_id']]
+    assert semantic_due_selection._cloud_selection_progress is progress
+    assert not calls
+
+
+def test_worker_wait_hand_over_is_selected_while_ranked_rows_remain(cloud, monkeypatch):
+    """A job the traversal already dropped as not due, then left for the
+    worker by another lane, is selected on the next pass even though ranked
+    rows remain. Before the fix only the idle re-read or the TTL rebuild saw
+    it, so the hand-over waited for the whole backlog."""
+    led, _, job, calls = cloud
+    _seed(led, list(range(2, 40)))
+    snapshot(led)
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET next_try=? WHERE job_id=?", (time.time() + 3600, job['job_id']))
+    _clock(monkeypatch)
+    assert job['job_id'] not in [row['job_id'] for row in _select(led, 10.0)]
+    progress = semantic_due_selection._cloud_selection_progress
+    assert progress['rows'] and progress['scanned'] is None
+    with led.db:
+        led.db.execute("UPDATE fetch_jobs SET reason_code=?, next_try=?, updated_at=? WHERE job_id=?",
+                       (transport.WORKER_WAIT_REASON, time.time() + 3600, time.time(), job['job_id']))
+    assert job['job_id'] in [row['job_id'] for row in _select(led, 10.0)]
+    assert semantic_due_selection._cloud_selection_progress is progress
+    assert not calls
 
 @pytest.mark.parametrize('arrival', [True, False])
 def test_a_new_arrival_is_never_parked(jobs_db, monkeypatch, arrival):

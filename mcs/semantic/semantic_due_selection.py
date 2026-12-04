@@ -750,19 +750,25 @@ def _restate_classes(db, kinds, progress, upper):
     A re-seed rewrites the same job id and sets updated_at. Only ids whose
     current class no cached entry has get a new rank; the other entry is
     then stale and the traversal drops it when reached, so reading a row
-    again within the overlap changes nothing. An interrupted read keeps the
+    again within the overlap changes nothing. A traversed job another lane
+    left for the worker is ranked again, as the idle re-read would; other
+    traversed rows wait for the TTL rebuild. An interrupted read keeps the
     previous check time, so the next pass reads the change again."""
     now = time.time()
     current = db.execute(
-        f"SELECT job_id,{_REPROCESS_LAST_SQL} FROM fetch_jobs WHERE kind IN ({','.join('?' for _ in kinds)}) "
+        f"SELECT job_id,{_REPROCESS_LAST_SQL},reason_code IS ? FROM fetch_jobs "
+        f"WHERE kind IN ({','.join('?' for _ in kinds)}) "
         "AND state='pending' AND job_id<=? AND updated_at>=?",
-        (*kinds, upper, progress['checked'] - _RESTATE_OVERLAP_S)).fetchall()
+        (semantic_transport.WORKER_WAIT_REASON, *kinds, upper,
+         progress['checked'] - _RESTATE_OVERLAP_S)).fetchall()
     cached = {}
     for rank in (*progress['rows'], *progress['pending']) if current else ():
         cached.setdefault(rank[-1], set()).add(rank[0])
-    moved = []
-    for job_id, klass in current:
+    moved, handed_over = [], []
+    for job_id, klass, worker_wait in current:
         if job_id not in cached:
+            if worker_wait:
+                handed_over.append(job_id)
             continue
         if klass in cached[job_id]:
             if job_id in progress['restated']:
@@ -770,12 +776,12 @@ def _restate_classes(db, kinds, progress, upper):
                 progress['restated'][job_id] = klass
         else:
             moved.append(job_id)
-    if moved:
+    if moved or handed_over:
         ranks = db.execute(
             _RANK_SELECT + 'FROM fetch_jobs j LEFT JOIN patients p ON p.project_id=j.project_id '
-            'WHERE j.job_id IN (SELECT value FROM json_each(?))', (json.dumps(moved),)).fetchall()
+            'WHERE j.job_id IN (SELECT value FROM json_each(?))', (json.dumps(moved + handed_over),)).fetchall()
         _push_ranks(progress['rows'], ranks)
-        progress['restated'].update((row[0], row[4]) for row in ranks)
+        progress['restated'].update((row[0], row[4]) for row in ranks if row[0] not in handed_over)
     progress['checked'] = now
 
 

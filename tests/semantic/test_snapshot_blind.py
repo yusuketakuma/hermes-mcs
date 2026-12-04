@@ -7,7 +7,7 @@ from mcs_util import payload_hash
 from semantic_evaluation_records import EvaluationError
 from semantic_holdout import evidence_summary, holdout_payload
 from semantic_snapshot_blind import prepare, merge
-from semantic_snapshot import generated_run_hash
+from semantic_snapshot_contract import generated_run_hash
 
 
 def run_fixture():
