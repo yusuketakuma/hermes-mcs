@@ -33,3 +33,23 @@ def test_unverified_request_is_not_listed_as_a_confirmed_unanswered_request(stor
     assert item.get("unverified") is True or 1 not in [r["message_id"] for r in unanswered], item
     assert item["unverified"] is True and unanswered == []
     assert pcv.previsit(store.db, EVIDENCE, T0 + DAY)["unanswered"] == []
+
+
+def test_undated_request_with_dated_thread_reply_reads_unknown_not_unanswered(tmp_path):
+    # A request post without posted_at_ts cannot be ordered against thread replies:
+    # a dated reply may answer it, so the evaluation must read unknown, never 記録なし.
+    db = _db(tmp_path, ())
+    try:
+        db.save_messages([_message(1, body="残数確認をお願いします。")], project_id=1)
+        db.save_messages([_message(2, parent=1, body="了解です、確認します。")], project_id=1)
+        db.db.execute("UPDATE messages SET posted_at_ts=NULL WHERE message_id=1")
+        db.db.execute("UPDATE messages SET sender_id=2,posted_at_ts=? WHERE message_id=2", (T0 + 100,))
+        db.db.commit()
+        _artifact(db, "extract_llm", 1, {"requests": [{"to": "pharmacy", "action": "残数確認"}]},
+                  {"hash": _hash_of(db, 1)})
+        item = pcv.replies(db.db, 1)["items"][0]
+        assert item["reply_state"] is None
+        assert item["reply_evaluation"] == "unavailable"
+        assert "返信の記録を確認できない" in item["reply"]
+    finally:
+        db.close()
