@@ -349,6 +349,13 @@ def primary_verdicts_consumed(scfg: dict) -> bool:
     return scfg["mode"] != "off" and (scfg["summary_mode"] != "off" or scfg["loop_mode"] != "off")
 
 
+def drain_kinds(scfg: dict) -> tuple:
+    """The job kinds a drain runs: semantic jobs while a feature reads them, QC jobs while QC annotates."""
+    if scfg["mode"] == "off":
+        return ()
+    return (JOB_KIND,) * primary_verdicts_consumed(scfg) + (QC_JOB_KIND,) * (scfg["extract_qc"] == "annotate")
+
+
 def waits_for_jev_quota(scfg: dict, lane, kind: str) -> bool:
     """Whether a Jev refused for quota leaves the job due instead of completing it as skipped.
 
