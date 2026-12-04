@@ -1060,3 +1060,69 @@ def test_commands_copy_failure_that_also_loses_the_lock_stays_an_error(
         fcntl.flock(probe, fcntl.LOCK_UN)
         os.close(probe)
         db.close()
+
+
+def _urgent_publish_losing_the_lock(tmp_path, monkeypatch, capsys, validating):
+    """Run an urgent commands publish whose validation step is ``validating``
+    while another run holds the released lock past the bounded reacquire."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    probe = _probe(tmp_path)
+    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 0.05)
+    original = snapshots._valid_snapshot_candidate
+
+    def holding(*args, **kwargs):
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another run holds it
+        return validating(original, *args, **kwargs)
+
+    monkeypatch.setattr(snapshots, "_valid_snapshot_candidate", holding)
+    try:
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        before = os.stat(_dest()).st_ino
+        code, out = _commands_run(fd, capsys)
+        assert out["snapshot_gate"]["reason"] == "run_lock_timeout"
+        assert copies == [True]
+        assert os.stat(_dest()).st_ino == before           # nothing published
+        assert notify_cards.snapshot_dirty(db) == 1
+        return code, out
+    finally:
+        fcntl.flock(probe, fcntl.LOCK_UN)
+        os.close(probe)
+        db.close()
+
+
+def test_commands_lock_contention_with_a_pending_cleanup_is_a_deferral(
+        tmp_path, monkeypatch, capsys):
+    """A clean copy whose temp-file cleanup outlives its 1 s wait leaves only
+    cleanup_pending: still lock contention, not a copy failure."""
+    cleanup = snapshots._cleanup_candidate
+
+    def slow_cleanup(*args, **kwargs):
+        cleanup(*args, **kwargs)
+        snapshots._status.failure["cleanup_pending"] = True
+
+    monkeypatch.setattr(snapshots, "_cleanup_candidate", slow_cleanup)
+    code, out = _urgent_publish_losing_the_lock(
+        tmp_path, monkeypatch, capsys,
+        lambda original, *args, **kwargs: original(*args, **kwargs))
+    assert code == 0 and out["ok"] is True and out["errors"] == []
+    assert out["snapshot_deferred"] == "run_lock_contention"
+    assert snapshots.last_failure() == {"cleanup_pending": True}
+
+
+def test_commands_validation_error_that_also_loses_the_lock_stays_an_error(
+        tmp_path, monkeypatch, capsys):
+    """A validator that raises (re-raised with child_unreaped and no reason)
+    and then loses the lock is not plain contention: the error is the cause."""
+    def raising(original, *args, **kwargs):
+        snapshots._status.failure["child_unreaped"] = True
+        raise RuntimeError("synthetic validator error")
+
+    code, out = _urgent_publish_losing_the_lock(tmp_path, monkeypatch, capsys, raising)
+    assert code == 1 and out["ok"] is False
+    assert "snapshot_gate_unverified" in out["errors"]
+    assert out["snapshot_failure"]["child_unreaped"] is True
+    assert "reason" not in out["snapshot_failure"]
+    assert "snapshot_deferred" not in out
