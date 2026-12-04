@@ -765,14 +765,15 @@ def test_a_usage_limit_400_is_a_terminal_payment_stop(monkeypatch):
                                  b'{"error": {"type": "invalid_request_error", "message": ["x"]}}',
                                  b"x" * (a.bounded_http.MAX_RESPONSE_BYTES + 1)])
 def test_any_other_400_stays_a_contract_error(raw):
-    assert a.AnthropicClient("synthetic").response_error(400, raw, {}) == ("contract_error", False, {})
+    kind, retryable, fields = a.AnthropicClient("synthetic").response_error(400, raw, {})
+    assert (kind, retryable, fields["failure_scope"]) == ("contract_error", False, "unknown")
 
 
 @pytest.mark.parametrize("raw", [b"", b"not json", b"[]", b'{"error": []}', b'{"error": {"details": 1}}',
                                  b'{"error": {"details": {"error_code": ["x"]}}}'])
 def test_a_malformed_429_body_never_claims_a_spend_limit(raw):
-    assert a.AnthropicClient("synthetic").response_error(429, raw, {"Retry-After": "1"}) == (
-        "rate_limited", True, {})
+    kind, retryable, fields = a.AnthropicClient("synthetic").response_error(429, raw, {"Retry-After": "1"})
+    assert (kind, retryable, fields["failure_scope"]) == ("rate_limited", True, "provider")
 
 
 def test_a_retry_after_past_the_remaining_time_fails_without_holding_the_slot(monkeypatch):
@@ -798,16 +799,22 @@ def test_complete_refuses_to_send_without_a_callable_reservation(reserve_fn):
     assert calls == []
 
 
+def _fields(status, error_type, code, scope, cause):
+    return {"failure_status": status, "failure_type": error_type, "failure_code": code,
+            "failure_scope": scope, "failure_cause": cause}
+
+
 def test_a_spend_limit_429_stamps_its_finite_diagnostic():
     body = json.dumps({"type": "error", "error": {"type": "rate_limit_error",
                        "details": {"error_code": "enforced_spend_limit_reached"}}}).encode()
     assert a.AnthropicClient("synthetic").response_error(429, body, {"Retry-After": "1"}) == (
-        "payment_required", False, {"anthropic_error_code": "enforced_spend_limit_reached"})
+        "payment_required", False, _fields(429, "rate_limit_error", "enforced_spend_limit_reached",
+                                           "account", "spend_limit"))
 
 
 def test_a_usage_limit_400_stamps_its_finite_diagnostic():
     assert a.AnthropicClient("synthetic").response_error(400, _usage_limit_400_body(), {}) == (
-        "payment_required", False, {"anthropic_400_diagnostic": "usage_limit"})
+        "payment_required", False, _fields(400, "invalid_request_error", None, "account", "usage_limit"))
 
 
 _CREDIT_BALANCE_MESSAGE = ("Your credit balance is too low to access the Anthropic API. "
@@ -824,7 +831,7 @@ def test_an_exhausted_credit_400_is_a_terminal_payment_stop(monkeypatch):
         client.complete("synthetic", deadline=time.monotonic() + 60, reserve_fn=lambda *args: None)
     assert len(calls) == 1 and caught.value.retryable is False
     assert a.AnthropicClient("synthetic").response_error(400, _usage_limit_400_body(_CREDIT_BALANCE_MESSAGE), {}) == (
-        "payment_required", False, {"anthropic_400_diagnostic": "credit_balance"})
+        "payment_required", False, _fields(400, "invalid_request_error", None, "account", "credit_balance"))
 
 
 @pytest.mark.parametrize("raw", [
@@ -832,7 +839,7 @@ def test_an_exhausted_credit_400_is_a_terminal_payment_stop(monkeypatch):
     _usage_limit_400_body("Please check your credit balance is too low to access the Anthropic API"),
 ])
 def test_a_credit_message_outside_the_exact_shape_stays_a_contract_error(raw):
-    assert a.AnthropicClient("synthetic").response_error(400, raw, {}) == ("contract_error", False, {})
+    assert a.AnthropicClient("synthetic").response_error(400, raw, {})[:2] == ("contract_error", False)
 
 
 @pytest.mark.parametrize("raw", [
@@ -844,8 +851,7 @@ def test_a_credit_message_outside_the_exact_shape_stays_a_contract_error(raw):
     json.dumps({"type": "error", "error": {"details": {"error_code": "enforced_spend_limit_reached"}}}).encode(),
 ])
 def test_only_a_verified_spend_limit_429_is_payment(raw):
-    assert a.AnthropicClient("synthetic").response_error(429, raw, {"Retry-After": "1"}) == (
-        "rate_limited", True, {})
+    assert a.AnthropicClient("synthetic").response_error(429, raw, {"Retry-After": "1"})[:2] == ("rate_limited", True)
 
 
 def test_a_200_refusal_carries_its_bounded_detail_to_the_result_metadata():

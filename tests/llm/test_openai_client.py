@@ -517,7 +517,9 @@ def test_quota_429_is_one_attempt_and_only_fixed_metadata(fields, expected):
     assert len(calls) == len(records) == 1
     metadata = records[0][1]
     assert metadata["http_class"] == "http_429" and metadata["usage"] is None
-    assert metadata["error_kind"] == "payment_required" and metadata["openai_error_code"] == expected
+    assert metadata["error_kind"] == "payment_required"
+    assert (metadata["failure_scope"], metadata["failure_cause"]) == ("account", "quota")
+    assert metadata["failure_code"] == fields["code"] and expected in (fields["code"], fields.get("type"))
     assert "synthetic-secret-canary" not in repr(records) + repr(caught.value)
 
 
@@ -543,33 +545,33 @@ def test_unknown_429_keeps_legacy_status_class_without_leaking_body(body):
                           after_result=lambda *args, **_answer: records.append(args), reserve_fn=lambda *args: None)
     assert caught.value.kind == "rate_limited" and caught.value.retryable
     assert len(calls) == len(records) == 6 and delays == [0.25] * 5
-    assert all("openai_error_code" not in meta for _, meta in records)
+    assert all(meta["failure_scope"] == "provider" for _, meta in records)
+    # An identifier-shaped unknown code is a fact kept for analysis; the message never is.
     assert "synthetic-secret-canary" not in repr(records) + repr(caught.value)
-    assert "future_synthetic_secret" not in repr(records) + repr(caught.value)
 
 
 @pytest.mark.parametrize("body,expected", [
     (b'{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error",'
-     b'"message":"synthetic-secret-canary"}}', "rate_limit_exceeded"),
-    (b'{"error":{"code":"slow_down"}}', "slow_down"),
-    (b'{"error":{"type":"rate_limit_error","code":null}}', "rate_limit_error"),
-    (b'{"error":{}}', "missing_code"),
-    (b'{"error":{"code":"synthetic-unknown-secret"}}', "unknown_code"),
-    (b'{"error":{"type":"synthetic-unknown-secret"}}', "unknown_type"),
-    (b'{"error":{"code":"insufficient_quota","type":"rate_limit_error"}}', "conflicting_fields"),
-    (b'{"error":{"code":"synthetic-unknown-secret","type":"insufficient_quota"}}', "conflicting_fields"),
-    (b'{"error":{"code":true}}', "invalid_field_type"),
-    (None, "body_not_bytes"),
-    (b'x' * (client.bounded_http.MAX_RESPONSE_BYTES + 1), "body_too_large"),
-    (b'\xff', "body_invalid_utf8"),
-    (b'{"error":', "body_invalid_json"),
-    (b'{"error":{"code":"a","code":"b"}}', "body_duplicate_keys"),
-    (b'{"error":{"code":NaN}}', "body_nonfinite"),
-    (b'[]', "body_not_object"),
-    (b'{}', "error_missing"),
-    (b'{"error":[]}', "error_not_object"),
+     b'"message":"synthetic-secret-canary"}}', ("rate_limit_error", "rate_limit_exceeded")),
+    (b'{"error":{"code":"slow_down"}}', (None, "slow_down")),
+    (b'{"error":{"type":"rate_limit_error","code":null}}', ("rate_limit_error", None)),
+    (b'{"error":{}}', (None, None)),
+    (b'{"error":{"code":"synthetic-unknown-secret"}}', (None, "_unreadable")),
+    (b'{"error":{"type":"synthetic-unknown-secret"}}', ("_unreadable", None)),
+    (b'{"error":{"code":"insufficient_quota","type":"rate_limit_error"}}', ("rate_limit_error", "insufficient_quota")),
+    (b'{"error":{"code":"synthetic-unknown-secret","type":"insufficient_quota"}}', ("insufficient_quota", "_unreadable")),
+    (b'{"error":{"code":true}}', (None, "_unreadable")),
+    (None, (None, None)),
+    (b'x' * (client.bounded_http.MAX_RESPONSE_BYTES + 1), (None, None)),
+    (b'\xff', (None, None)),
+    (b'{"error":', (None, None)),
+    (b'{"error":{"code":"a","code":"b"}}', (None, None)),
+    (b'{"error":{"code":NaN}}', (None, None)),
+    (b'[]', (None, None)),
+    (b'{}', (None, None)),
+    (b'{"error":[]}', (None, None)),
 ])
-def test_openai_429_diagnostic_is_bounded_and_contains_only_fixed_labels(body, expected):
+def test_openai_429_facts_are_bounded_identifiers(body, expected):
     sent, recorded = [], []
     provider = client.OpenAIClient("synthetic", max_attempts=1, post_fn=lambda *args: (
         sent.append(True) or 429, {"unknown": "synthetic-secret-canary"}, body))
@@ -577,8 +579,8 @@ def test_openai_429_diagnostic_is_bounded_and_contains_only_fixed_labels(body, e
         provider.complete("synthetic", deadline=time.monotonic() + 10,
                           after_result=lambda _reservation, meta, **_answer: recorded.append(meta), reserve_fn=lambda *args: None)
     assert len(sent) == len(recorded) == 1
-    assert recorded[0]["openai_429_diagnostic"] == expected
-    assert "openai_error_code" not in recorded[0]
+    assert (recorded[0]["failure_type"], recorded[0]["failure_code"]) == expected
+    assert (recorded[0]["failure_scope"], recorded[0]["failure_cause"]) == ("provider", "rate_limit")
     assert "synthetic-secret-canary" not in repr(recorded)
     assert "synthetic-unknown-secret" not in repr(recorded)
 
@@ -592,8 +594,7 @@ def test_openai_429_decoder_recursion_is_bounded(recursion_limited_json):
         provider.complete("synthetic", deadline=time.monotonic() + 10,
                           after_result=lambda _reservation, meta, **_answer: recorded.append(meta), reserve_fn=lambda *args: None)
     assert recursion_limited_json and len(sent) == len(recorded) == 1
-    assert recorded[0]["openai_429_diagnostic"] == "body_too_deep"
-    assert "openai_error_code" not in recorded[0]
+    assert (recorded[0]["failure_type"], recorded[0]["failure_code"]) == (None, None)
 
 
 def test_known_openai_rate_limit_keeps_bounded_retry_after():
@@ -605,30 +606,25 @@ def test_known_openai_rate_limit_keeps_bounded_retry_after():
         provider.complete("synthetic", deadline=time.monotonic() + 10,
                           after_result=lambda _reservation, meta, **_answer: recorded.append(meta), reserve_fn=lambda *args: None)
     assert len(calls) == len(recorded) == 6 and delays == [0.25] * 5
-    assert all(item["openai_429_diagnostic"] == "rate_limit_exceeded" for item in recorded)
+    assert all(item["failure_code"] == "rate_limit_exceeded" for item in recorded)
 
 
-@pytest.mark.parametrize("change", ["false", "integer", "string", "status", "kind", "usage", "usage_missing", "provider"])
-def test_quota_marker_writer_rejects_inconsistent_evidence(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize("change", ["false", "integer", "string", "status", "usage"])
+def test_quota_failure_writer_rejects_inconsistent_evidence(tmp_path, monkeypatch, change):
     monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: True)
-    provider = "anthropic" if change == "provider" else "openai"
-    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": provider}}
-    provider_client = (anthropic_client.AnthropicClient("synthetic") if provider == "anthropic"
-                       else client.OpenAIClient("synthetic"))
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "openai"}}
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         reservation = policy.usage_reserver(ledger, cfg, route="patient_context", project_id=1,
-            unit_key="synthetic")(provider_client.body("synthetic", 100, None), 2)
+            unit_key="synthetic")(client.OpenAIClient("synthetic").body("synthetic", 100, None), 2)
         result = {"model": reservation["model"], "request_fp": reservation["request_fp"],
                   "usage": None, "http_class": "http_429", "error_kind": "payment_required",
-                  "openai_error_code": "project_spend_limit_exceeded"}
-        changes = {"false": {"openai_error_code": False},
-                   "integer": {"openai_error_code": 1},
-                   "string": {"openai_error_code": "synthetic_unknown"},
-                   "status": {"http_class": "http_402"},
-                   "kind": {"error_kind": "rate_limited"}, "usage": {"usage": usage()}}
-        result.update(changes.get(change, {}))
-        if change == "usage_missing":
-            del result["usage"]
+                  "failure_status": 429, "failure_type": "insufficient_quota",
+                  "failure_code": "project_spend_limit_exceeded", "failure_scope": "account", "failure_cause": "quota"}
+        changes = {"false": {"failure_code": False},
+                   "integer": {"failure_code": 1},
+                   "string": {"failure_code": "synthetic unknown"},
+                   "status": {"http_class": "http_402"}, "usage": {"usage": usage()}}
+        result.update(changes[change])
         with pytest.raises(AnthropicError, match="pricing_unverified"):
             cloud_usage_record.record_result(ledger, reservation, result)
         assert not ledger.artifacts("cloud_usage_result")

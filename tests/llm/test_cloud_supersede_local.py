@@ -636,8 +636,11 @@ def test_a_write_failure_after_an_earlier_target_leaves_no_row(ledger):
 
 
 @pytest.mark.parametrize('status,extra', [
-    ('http_400', {'anthropic_400_diagnostic': 'usage_limit'}),
-    ('http_429', {'anthropic_error_code': 'enforced_spend_limit_reached'})])
+    ('http_400', {'failure_status': 400, 'failure_type': 'invalid_request_error', 'failure_code': None,
+                  'failure_scope': 'account', 'failure_cause': 'usage_limit'}),
+    ('http_429', {'failure_status': 429, 'failure_type': 'rate_limit_error',
+                  'failure_code': 'enforced_spend_limit_reached', 'failure_scope': 'account',
+                  'failure_cause': 'spend_limit'})])
 def test_a_verified_anthropic_payment_limit_lets_the_unit_go_local(ledger, status, extra):
     """A strictly verified account limit is a confirmed rejection: the local
     fallback guard passes it through the real request factory and writes nothing."""

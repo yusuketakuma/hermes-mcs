@@ -243,7 +243,7 @@ _LOADED_SOURCE_PATHS.update({
     'semantic_job_summary': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_summary.py'),
     'semantic_job_audit': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_audit.py'),
     'semantic_job_promotion': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_job_promotion.py'),
-    'semantic_circuit': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_circuit.py'),
+    'cloud_circuit': str(Path(__file__).resolve().parents[2] / 'llm' / 'admission' / 'cloud_circuit.py'),
     'semantic_jev_window': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_jev_window.py'),
     'semantic_audit_rules': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_audit_rules.py'),
     'semantic_projection_provenance': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_projection_provenance.py'),

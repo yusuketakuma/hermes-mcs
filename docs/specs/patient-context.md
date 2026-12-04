@@ -193,7 +193,7 @@ canonical v3/v4の既存事実にもoptional patient_contextを同じ事実引�
 
 | 段階 | 理由 | クラウドの作業がある単位 | 作業がない単位 |
 |---|---|---|---|
-| 送信前 | 送信枠（`cloud_capacity`）、キーの一時的な読取り失敗（`env_file_unreadable`）、その日の上限（`daily_cap`・`daily_cost_cap`・`provider_daily_cap`）、回路の待機（`circuit_open`・`rate_limited`・`http_429`・`transport`・`timeout`・`http_5xx`・`http_529`・`http_402`・`contract_error`） | 待機 | 待機 |
+| 送信前 | 送信枠（`cloud_capacity`）、キーの一時的な読取り失敗（`env_file_unreadable`）、その日の上限（`daily_cap`・`daily_cost_cap`・`provider_daily_cap`）、回路の待機（`circuit_open`・`rate_limited`・`http_429`・`transport`・`timeout`・`http_5xx`・`http_529`・`http_402`・`contract_error`）、アカウント全体の停止とみた送信先の一時停止（`account_suspected`） | 待機 | 待機 |
 | 送信前 | 期間の終了（`expired`）、月の上限（`monthly_cap`・`provider_monthly_cap`）、期間の予算（`window_cap`）、停止（`paused`。`cloud-llm stop` と復元後の停止）、`mode_off`、対象外（`scope`・`route_closed`）、施設が承認していない送信先（`provider_not_approved`）、価格表の期限切れ（`price_expired`）、保持期間を超えた期間の履歴（`window_history_aged`）、認証・支払いの回路（`auth_error`・`payment_required`。人が再開するまで開かないため、支払い済みの途中位置があってもローカルで最初から作り直す。意味解析の扱いは異なる（`docs/guides/CLOUD_LLM.md`）。所有者決定 2026-12-03） | ローカル | ローカル |
 | 送信前 | 開始前（`not_started`）、期限（`deadline`）、書込み中の予約拒否（`owner_transaction_active`）、送信直前の照合の未確認（`checkpoint_unverified`） | 待機 | 従来どおり |
 | 送信前 | 価格の未確認（`pricing_unverified`）、設定の誤り（`profile_invalid`・`provider_budget_missing`）、削除済みの期間の履歴（`window_history_pruned`）、施設確認の記録が読めない（`transfer_review_unreadable`）、読取り失敗以外のキーの問題、分類できない理由 | 従来どおり | 従来どおり |

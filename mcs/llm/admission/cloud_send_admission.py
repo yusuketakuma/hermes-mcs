@@ -54,6 +54,8 @@ FRESH_DEFER = frozenset({
     "cloud_capacity", "env_file_unreadable", "daily_cap", "daily_cost_cap", "provider_daily_cap",
     "circuit_open", "rate_limited", "http_429", "transport", "timeout", "http_5xx", "http_529",
     "http_402", "contract_error",
+    # a provider stopped for a while because its failures looked like the whole account's
+    "account_suspected",
 })
 # A circuit the provider's account stop latched (owner decision of 2026-12-03): it opens only
 # when a person resumes it. Meanwhile patient context rebuilds even paid progress locally;

@@ -11,6 +11,7 @@ from types import MappingProxyType
 
 import anthropic_client
 import cloud_client
+import failure_scope
 import openai_client
 import provider_registry
 from anthropic_client import AnthropicError, MODEL
@@ -631,9 +632,20 @@ def _is_openai_model(model):
     return _priced_by(model, "openai")
 
 
+# Provider-specific markers of rows written before the failure_* fields (2026-12-03).
+# They are read and verified, never written again.
+_LEGACY_OPENAI_RATE_DIAGNOSTICS = frozenset({"rate_limit_exceeded", "slow_down", "rate_limit_error",
+    "missing_code", "unknown_code", "unknown_type", "conflicting_fields", "invalid_field_type",
+    "body_not_bytes", "body_too_large", "body_invalid_utf8", "body_invalid_json",
+    "body_duplicate_keys", "body_nonfinite", "body_too_deep", "body_not_object",
+    "error_missing", "error_not_object"})
+_LEGACY_ANTHROPIC_SPEND_CODES = frozenset({"enforced_spend_limit_reached"})
+_LEGACY_ANTHROPIC_400_DIAGNOSTICS = frozenset({"usage_limit", "credit_balance"})
+
+
 def _confirmed_openai_quota(result, model):
     code = result.get("openai_error_code")
-    return (isinstance(code, str) and code in openai_client.QUOTA_ERROR_CODES
+    return (isinstance(code, str) and code in failure_scope.OPENAI_QUOTA_CODES
             and _is_openai_model(model) and "openai_429_diagnostic" not in result
             and result.get("http_class") == "http_429"
             and result.get("error_kind") == "payment_required"
@@ -642,7 +654,7 @@ def _confirmed_openai_quota(result, model):
 
 def _confirmed_openai_rate_diagnostic(result, model):
     diagnostic = result.get("openai_429_diagnostic")
-    return (isinstance(diagnostic, str) and diagnostic in openai_client.RATE_LIMIT_DIAGNOSTICS
+    return (isinstance(diagnostic, str) and diagnostic in _LEGACY_OPENAI_RATE_DIAGNOSTICS
             and _is_openai_model(model) and "openai_error_code" not in result
             and result.get("http_class") == "http_429"
             and result.get("error_kind") == "rate_limited"
@@ -655,7 +667,7 @@ def _is_anthropic_model(model):
 
 def _confirmed_anthropic_spend_limit(result, model):
     code = result.get("anthropic_error_code")
-    return (isinstance(code, str) and code in anthropic_client.SPEND_LIMIT_ERROR_CODES
+    return (isinstance(code, str) and code in _LEGACY_ANTHROPIC_SPEND_CODES
             and _is_anthropic_model(model)
             and "anthropic_400_diagnostic" not in result
             and "openai_error_code" not in result and "openai_429_diagnostic" not in result
@@ -666,7 +678,7 @@ def _confirmed_anthropic_spend_limit(result, model):
 
 def _confirmed_anthropic_usage_limit(result, model):
     diagnostic = result.get("anthropic_400_diagnostic")
-    return (isinstance(diagnostic, str) and diagnostic in anthropic_client.USAGE_LIMIT_400_DIAGNOSTICS
+    return (isinstance(diagnostic, str) and diagnostic in _LEGACY_ANTHROPIC_400_DIAGNOSTICS
             and _is_anthropic_model(model) and "anthropic_error_code" not in result
             and "openai_error_code" not in result and "openai_429_diagnostic" not in result
             and result.get("http_class") == "http_400"
@@ -677,6 +689,33 @@ def _confirmed_anthropic_usage_limit(result, model):
 def _confirmed_anthropic_payment(result, model):
     return (_confirmed_anthropic_spend_limit(result, model)
             or _confirmed_anthropic_usage_limit(result, model))
+
+
+# Account refusals a provider names only in its message text: proven refusals, by the
+# provider that names them, still charged at their reserved maximum.
+_HINTED_REFUSAL_CAUSES = MappingProxyType({"credit_balance": "anthropic", "usage_limit": "anthropic"})
+
+
+def _unbilled_refusal(result, model):
+    """A stored failed result the provider refused for the account by status, type or code: it settles at zero."""
+    provider = model_provider(model)
+    return provider is not None and "usage" in result and failure_scope.unbilled_refusal(provider, result)
+
+
+def _confirmed_account_rejection(result, model):
+    """A stored result the provider refused for the whole account before doing any work.
+
+    Like the older payment markers, it is free to try again once a person resumes the provider."""
+    if _confirmed_openai_quota(result, model) or _confirmed_anthropic_payment(result, model):
+        return True
+    if result.get("error_kind") not in ("payment_required", "auth_error"):
+        return False
+    return (_unbilled_refusal(result, model)
+            or (result.get("error_kind") == "payment_required"
+                and _HINTED_REFUSAL_CAUSES.get(result.get("failure_cause")) == model_provider(model)
+                and result.get("failure_scope") == "account"
+                and "usage" in result and result["usage"] is None
+                and failure_scope.record_error(result) is None))
 
 
 def result_evidence_error(meta):
@@ -703,7 +742,7 @@ def result_evidence_error(meta):
         if (finish_reason not in ("stop", "length") or http_class != "http_200"
                 or usage is None or error_kind is not None):
             return "finish_reason_invalid"
-    return None
+    return failure_scope.record_error(meta)
 
 
 def _settled(m, maximum, matching):
@@ -727,9 +766,14 @@ def _settled(m, maximum, matching):
         raise ValueError
     reported = _decimal(r.get("cost_usd"))
     if r.get("usage") is None:
-        if reported != (Decimal(0) if _unbilled(r.get("http_class")) else maximum):
+        if _unbilled(r.get("http_class")):
+            if reported != Decimal(0):
+                raise ValueError
+            return reported, True
+        # A named account refusal settles at zero; one recorded before that rule keeps its maximum.
+        if reported != maximum and not (reported == Decimal(0) and _unbilled_refusal(r, m["model"])):
             raise ValueError
-        return reported, _unbilled(r.get("http_class"))
+        return reported, reported != maximum
     if (reported != usage_cost(r["usage"], model=m["model"], price_version=m["price_version"]) or reported > maximum
             or r["usage"].get("output_tokens", 0) > m["max_tokens"]):
         raise ValueError

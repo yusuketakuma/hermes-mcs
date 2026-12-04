@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "外部AIの失敗応答の種類を利用記録に残す",
+  "summary": "外部AI（Anthropic・OpenAI）が失敗を返したとき、状態コード・エラーの種類・エラーコードと、その失敗が止める範囲（要求ごと・アカウント全体・送信先・通信・不明）を利用記録に残します。未知のコードもそのまま残すので、あとから原因を集計できます。送信を止めるかどうかの判断はこの変更では変わりません。",
+  "upgrade": "追加操作は不要です。記録は更新後に届いた失敗応答から付きます。過去の記録は書き換えません。",
+  "details": [
+    "結果行に failure_status・failure_type・failure_code・failure_scope・failure_cause を保存する。種類とコードは識別子の形（英小文字・数字・下線、64文字まで）だけを残し、それ以外の値は _unreadable とする。",
+    "送信先の本文の文章（message）は保存しない。Anthropic の残高不足と利用上限の400は、文の書き出しを分類の補助にだけ使う。",
+    "cloud-llm の利用ログにも同じ5項目を出す。",
+    "Anthropic の x-should-retry ヘッダを応答から受け取れるようにした。判断にはまだ使わない。"
+  ],
+  "refs": ["mcs/llm/transport/failure_scope.py", "mcs/llm/providers/anthropic_errors.py",
+           "mcs/llm/providers/openai_errors.py", "mcs/llm/transport/cloud_client.py",
+           "mcs/llm/cloud_usage_record.py", "mcs/ops/cloud_cli.py", "mcs/core/bounded_http.py"]
+}

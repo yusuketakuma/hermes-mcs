@@ -104,7 +104,8 @@ def cloud_stop_reason(db, cfg) -> str | None:
         return "no_api_key"
     if reason is None:
         return None
-    return reason if reason in ("auth_error", "payment_required", "pricing_unverified") else "circuit_open"
+    return (reason if reason in ("auth_error", "payment_required", "pricing_unverified", "account_suspected")
+            else "circuit_open")
 
 
 def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = None,

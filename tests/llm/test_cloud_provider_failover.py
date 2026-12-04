@@ -10,7 +10,7 @@ import cloud_policy
 import cloud_profile_contract
 import external_transfer
 import mcs_util
-import semantic_circuit
+import cloud_circuit
 from ledger import Ledger
 
 
@@ -40,7 +40,7 @@ def _cfg(root, **kw):
 def _stop(db, provider, kind="payment_required"):
     db.db.execute("BEGIN IMMEDIATE")
     with db.db:
-        semantic_circuit._write_provider_stop_tx(db, provider, kind)
+        cloud_circuit._write_provider_stop_tx(db, provider, kind)
 
 
 def _choose(root, db, cfg, route="reextract", purpose="backlog"):

@@ -8,7 +8,8 @@ import re
 import time
 
 import bounded_http
-from llm_retry import CLOUD_MAX_ATTEMPTS, http_error, retry_after
+import failure_scope
+from llm_retry import CLOUD_MAX_ATTEMPTS, retry_after
 from mcs_util import payload_hash, strict_json
 
 MAX_TOKENS = 128000
@@ -71,6 +72,9 @@ def not_sent_reason(error):
 
 class CloudClient:
     """Own the guarded provider-neutral attempt lifecycle."""
+    # The provider name the failure rules are keyed on; None reads only the generic rules.
+    PROVIDER = None
+
     def __init__(self, api_key, *, attempt_timeout=120.0, max_attempts=CLOUD_MAX_ATTEMPTS, post_fn=None,
                  wait_fn=None):
         if (type(attempt_timeout) not in (int, float)
@@ -86,10 +90,21 @@ class CloudClient:
         self._wait_fn = wait_fn
 
     def response_error(self, status, raw, headers=None):
-        kind, retryable = http_error(status)
-        # A provider HTTP failure is a definite cloud failure. The shared policy
-        # permits bounded retries; every retry is separately reserved and accounted.
-        return kind, retryable, {}
+        """(kind, retryable, result-row failure fields) of one non-200 answer: the provider
+        module reads the facts, the shared failure rules decide. Total: a body the provider
+        module cannot read still yields its status, never an exception. A provider HTTP failure
+        is a definite cloud failure; every permitted retry is separately reserved and accounted."""
+        headers = headers or {}
+        try:
+            facts = self.failure_facts(status, raw, headers)
+        except Exception:
+            facts = failure_scope.base_failure(status, headers)
+        verdict = failure_scope.classify(self.PROVIDER, facts)
+        return verdict.kind, verdict.retryable, failure_scope.record(facts, verdict)
+
+    def failure_facts(self, status, raw, headers):
+        """The provider's facts of one non-200 answer; the generic client reads only status and headers."""
+        return failure_scope.base_failure(status, headers)
 
     def wire(self, body, cache_prefix):
         """The body as posted. Accounting and resend identity keep using ``body``

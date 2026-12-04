@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "外部AIの失敗を止める範囲で判断し、アカウント全体の停止を確実に止める",
+  "summary": "範囲が不明な失敗（理由を示さない400など）が別々の要求で6件続くか、以前成功した要求が断られたときは、アカウント全体の停止とみてその提供元だけを一時停止し、provider=auto なら次の提供元へ切り替えます。失敗が続いた後の停止は5分・15分・1時間と延ばします。種類やコードでアカウント全体の拒否と分かる失敗は0円で精算します。",
+  "upgrade": "追加操作は不要です。更新後に届いた失敗から適用し、既に記録した額は変えません。一時停止は時間が過ぎると自動で解除され、cloud-llm resume でも解除できます。前の版へ戻ると、0円で精算した記録がある間は外部AIへの送信がすべて止まります（料金を確かめられない状態として扱われ、cloud-llm resume でも再開しません）。account_suspected の一時停止は、前の版では期限のない停止として読まれ、cloud-llm resume で解除できます。この版へ戻したあとは、cloud-llm resume を1回実行すると送信を再開します。",
+  "details": [
+    "範囲 unit の失敗（要求が大きすぎる等）は失敗の連続に数えない。範囲 unknown の失敗も連続には数えず、上の根拠があるときだけ提供元ごとの一時停止（account_suspected）を記録する。同じ要求の再試行は1件と数える。",
+    "一時停止の長さは、成功を挟まずに止まった回数で5分・15分・1時間となる。提供元が成功を返すと最初から数え直す。認証・支払いの停止はこれまでどおり再開の操作まで続き、一時停止で上書きしない。",
+    "0円で精算するのは、Anthropic の 402 billing_error・401 authentication_error・403 permission_error・429 enforced_spend_limit_reached と、OpenAI の種類を示した 401・403 とクォータ不足の429で、usage のない試行。本文の文章で判定した残高不足・利用上限の400は予約額のまま。",
+    "これらの拒否は、旧記録の支払い停止の印と同じく、再開後に同じ要求を送り直せる確定した拒否として扱う。",
+    "Anthropic の x-should-retry: false を受け取った失敗は再試行しない。",
+    "健康状態の警告に cloud_llm_account_suspected を出す。"
+  ],
+  "refs": ["mcs/llm/admission/cloud_circuit.py", "mcs/llm/cloud_usage_record.py", "mcs/llm/cloud_usage_accounting.py",
+           "mcs/llm/transport/failure_scope.py", "mcs/llm/cloud_profile_contract.py",
+           "mcs/llm/admission/cloud_send_admission.py", "mcs/ingest/backlog_health.py"]
+}

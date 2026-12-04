@@ -5,7 +5,7 @@ import math
 import os
 import time
 
-from semantic_circuit import _CIRCUIT_FAILURE_CLASSES, _circuit_state, circuit_open
+from cloud_circuit import _CIRCUIT_FAILURE_CLASSES, _circuit_state, circuit_open
 
 
 def _daily_cap_check(ledger, limit: int, retryable: bool = False, *, config_path=None):

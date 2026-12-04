@@ -5,10 +5,10 @@ import time  # noqa: F401  retained for existing integrations that patch the sha
 from decimal import Decimal
 from types import MappingProxyType
 
+import anthropic_errors
 import bounded_http
 from cloud_client import CloudClient, CloudError, MAX_TOKENS, SYSTEM  # noqa: F401
-from llm_retry import retry_after
-from mcs_util import payload_hash, strict_json
+from mcs_util import payload_hash
 
 AnthropicError = CloudError
 MODEL = "claude-haiku-5-5"
@@ -27,45 +27,6 @@ PRICES_20261026 = MappingProxyType({"input": "0.1", "output": "0.5", "long_input
     "long_output": "2.5", "cache_write_5m_multiplier": "1.25",
     "cache_write_1h_multiplier": "2", "cache_read_multiplier": "0.1"})
 PRICES = PRICES_20261026
-# 429 body error.details.error_code values that mean a spend limit, not a pause.
-SPEND_LIMIT_ERROR_CODES = frozenset({"enforced_spend_limit_reached"})
-# A 400 invalid_request_error whose message opens with this is the account's usage limit.
-USAGE_LIMIT_400_PREFIX = "You have reached your specified API usage limits"
-# The same 400 type the account's prepaid credit answers with once it runs out.
-CREDIT_BALANCE_400_PREFIX = "Your credit balance is too low to access the Anthropic API"
-# The finite diagnostic a confirmed account-stop 400 stamps on its result row.
-USAGE_LIMIT_400_DIAGNOSTIC = "usage_limit"
-CREDIT_BALANCE_400_DIAGNOSTIC = "credit_balance"
-_ACCOUNT_STOP_400_PREFIXES = ((USAGE_LIMIT_400_PREFIX, USAGE_LIMIT_400_DIAGNOSTIC),
-                              (CREDIT_BALANCE_400_PREFIX, CREDIT_BALANCE_400_DIAGNOSTIC))
-USAGE_LIMIT_400_DIAGNOSTICS = frozenset(diagnostic for _, diagnostic in _ACCOUNT_STOP_400_PREFIXES)
-
-
-def _spend_limit_429(raw):
-    """The spend-limit error_code of a bounded, well-formed 429 body, else None."""
-    try:
-        error = strict_json(raw.decode("utf-8"))["error"]
-        if error["type"] != "rate_limit_error":
-            return None
-        code = error["details"]["error_code"]
-        return code if code in SPEND_LIMIT_ERROR_CODES else None
-    except (AttributeError, KeyError, TypeError, ValueError, RecursionError, OverflowError):
-        return None
-
-
-def _account_stop_400(raw):
-    """The diagnostic of a bounded, well-formed 400 body that names an account-wide stop
-    (usage limit or exhausted credit), else None."""
-    try:
-        error = strict_json(raw.decode("utf-8"))["error"]
-        if error["type"] != "invalid_request_error" or type(error["message"]) is not str:
-            return None
-        return next((diagnostic for prefix, diagnostic in _ACCOUNT_STOP_400_PREFIXES
-                     if error["message"].startswith(prefix)), None)
-    except (AttributeError, KeyError, TypeError, ValueError, RecursionError, OverflowError):
-        return None
-
-
 # Usage metadata known not to change the price at its listed values; any other
 # field or value (a priority tier, a regional inference multiplier, a new
 # counter) may be billed differently and stops the route as pricing_unverified.
@@ -251,6 +212,7 @@ def usage_cost(definition, u, *, input_limit):
 
 class AnthropicClient(CloudClient):
     """Send Anthropic Messages through the shared guarded attempt loop."""
+    PROVIDER = "anthropic"
     MODEL = MODEL
     # Class defaults keep the original contract for subclasses that replace __init__.
     model = MODEL
@@ -272,22 +234,8 @@ class AnthropicClient(CloudClient):
             deadline=deadline, allowed_endpoints=(ENDPOINT,), auth="anthropic",
             max_bytes=max_bytes)
 
-    def response_error(self, status, raw, headers=None):
-        kind, retryable, meta = super().response_error(status, raw, headers)
-        bounded = isinstance(raw, bytes) and len(raw) <= bounded_http.MAX_RESPONSE_BYTES
-        diagnostic = _account_stop_400(raw) if status == 400 and bounded else None
-        if diagnostic is not None:
-            # every later call fails until the limit lifts or credit is added
-            meta["anthropic_400_diagnostic"] = diagnostic
-            return "payment_required", False, meta
-        if status != 429:
-            return kind, retryable, meta
-        code = _spend_limit_429(raw) if bounded else None
-        if code is not None:
-            meta["anthropic_error_code"] = code
-            return "payment_required", False, meta
-        # A 429 without Retry-After is not a short pause: a retry only burns reserved budget.
-        return kind, retryable and retry_after(headers or {}) is not None, meta
+    def failure_facts(self, status, raw, headers):
+        return anthropic_errors.failure(status, raw, headers)
 
     def body(self, prompt, max_tokens, cache_prefix):
         content = prompt
