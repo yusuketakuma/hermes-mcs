@@ -147,3 +147,16 @@ def test_the_62_and_63_day_boundary_of_a_passed_plan_date(day, expected):
     from datetime import datetime
     when = datetime.fromisoformat("2026-11-20T10:00:00+09:00")
     assert rules_message._ymd(9, day, 2026, when, "future") == expected
+
+
+def test_a_yearless_cancellation_binds_to_the_nearest_occurrence_after_the_post():
+    # 「1/10は中止」と12月に書かれた取消は翌年1/10だけを隠し、さらに先の年の同日を隠さない。
+    from datetime import datetime
+    from mcs_queries import JST
+    from rollup_builder import _cancelled_visit_dates
+    ts = datetime(2026, 12, 20, tzinfo=JST).timestamp()
+    assert _cancelled_visit_dates("1/10は中止になりました", "患者", reference_ts=ts) == {"2027-01-10"}
+    ts_jan = datetime(2026, 1, 5, tzinfo=JST).timestamp()
+    assert _cancelled_visit_dates("1/10は中止になりました", "患者", reference_ts=ts_jan) == {"2026-01-10"}
+    # 日時不明の投稿では従来通り年なしキー（保守側）
+    assert _cancelled_visit_dates("1/10は中止になりました", "患者") == {(1, 10)}

@@ -115,9 +115,16 @@ _CLAUSE_PREDICATE_COMMA = re.compile(
     r"らしい|ようだ|みたい)[ \t　]*[、,]")
 
 
-def _cancelled_visit_dates(body, patient_name=None):
-    """Visit dates this post marks cancelled, postponed or undecided: (month, day) or ISO when a year is written."""
+def _cancelled_visit_dates(body, patient_name=None, reference_ts=None):
+    """Visit dates this post marks cancelled, postponed or undecided: (month, day) or ISO when a year is written.
+
+    A yearless date is bound to its nearest occurrence on or after the post's own
+    date when ``reference_ts`` is known, so a cancellation written in one year
+    no longer hides a plan dated the same month-day of every later year."""
     from rules_message import _NEXT_CANCELLED  # shortcut: reuses the rule extractor's cancel cue without a RULE_VERSION bump
+    reference = None
+    if type(reference_ts) in (int, float):
+        reference = datetime.fromtimestamp(reference_ts, JST).date()
     out, previous = set(), None
     for match in re.finditer(r"(?<!\d)(?:(\d{4})[-－/／年])?(\d{1,2})[-－/／月](\d{1,2})(?!\d)日?", body):
         year, month, day = (int(v) if v else None for v in match.groups())
@@ -126,7 +133,16 @@ def _cancelled_visit_dates(body, patient_name=None):
         except ValueError:
             key = None
         else:
-            key = parsed.isoformat() if year is not None else (month, day)
+            if year is not None:
+                key = parsed.isoformat()
+            elif reference is not None:
+                bound_year = reference.year if (month, day) >= (reference.month, reference.day) else reference.year + 1
+                try:
+                    key = date(bound_year, month, day).isoformat()
+                except ValueError:
+                    key = (month, day)
+            else:
+                key = (month, day)
         after = body[match.end():]
         postponed = re.match(r"[ \t　]*[にへ][ \t　]*延期", after)
         if postponed is not None:
@@ -232,7 +248,7 @@ def _build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> di
                 if next_planned is None and not next_planned_closed:
                     # Newest-first: a later cancellation of a date hides that older plan.
                     if m["body_state"] in (None, "full") and isinstance(m["body_text"], str):
-                        cancelled |= _cancelled_visit_dates(m["body_text"], patient_name)
+                        cancelled |= _cancelled_visit_dates(m["body_text"], patient_name, reference_ts=m["posted_at_ts"])
                     planned = v1.get("next_planned")
                     if isinstance(planned, str) and planned:
                         try:
@@ -556,7 +572,7 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             if next_planned is None and not next_planned_closed:
                 # Newest-first: a later cancellation of a date hides that older plan.
                 if m["body_state"] in (None, "full") and isinstance(m["body_text"], str):
-                    cancelled |= _cancelled_visit_dates(m["body_text"], patient_name)
+                    cancelled |= _cancelled_visit_dates(m["body_text"], patient_name, reference_ts=m["posted_at_ts"])
                 planned = v1.get("next_planned")
                 if isinstance(planned, str) and planned:
                     try:
