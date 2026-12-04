@@ -6,7 +6,7 @@ import pytest
 import attachment_inference as worker
 import cloud_policy
 import openai_client
-import semantic_circuit
+import cloud_circuit
 from test_attachment_inference import page_store, run
 from test_anthropic_runtime import routed
 from test_cloud_after_local import local_then_cloud
@@ -37,13 +37,13 @@ def two_providers(page_store, monkeypatch):
 def _stop(ledger, provider):
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
-        semantic_circuit._write_provider_stop_tx(ledger, provider, 'payment_required')
+        cloud_circuit._write_provider_stop_tx(ledger, provider, 'payment_required')
 
 
 def _resume(ledger):
     ledger.db.execute('BEGIN IMMEDIATE')
     with ledger.db:
-        semantic_circuit.reset_cloud_circuits_tx(ledger.db, ('anthropic', 'openai'), 1.0)
+        cloud_circuit.reset_cloud_circuits_tx(ledger.db, ('anthropic', 'openai'), 1.0)
 
 
 def _answered(ledger, cfg, key):

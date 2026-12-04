@@ -6,11 +6,12 @@ import uuid
 import pytest
 
 import anthropic_client
+import anthropic_errors
 import cloud_policy
 import cloud_usage_accounting
 import mcs_requests
 import mcs_util
-import semantic_circuit
+import cloud_circuit
 from anthropic_client import AnthropicError
 from test_context_cloud_update_identity import cloud as cloud, real_cloud as real_cloud, runtime as runtime
 from test_patient_context_cloud_stop_paths import (BODY, _dispositions, _drain, _local_fallback_scans,
@@ -21,11 +22,11 @@ pytestmark = pytest.mark.usefixtures('audit_before_overview')
 
 CREDIT_400 = (400, {}, json.dumps({'type': 'error', 'error': {
     'type': 'invalid_request_error',
-    'message': anthropic_client.CREDIT_BALANCE_400_PREFIX + ' (synthetic).'}}).encode())
+    'message': anthropic_errors.CREDIT_BALANCE_400_PREFIX + ' (synthetic).'}}).encode())
 
 
 def _circuit(ledger):
-    return semantic_circuit._circuit_state(ledger, kind='cloud_circuit')
+    return cloud_circuit._circuit_state(ledger, kind='cloud_circuit')
 
 
 def _payment_stopped_unit(runtime, cfg, monkeypatch):
@@ -44,7 +45,7 @@ def _payment_stopped_unit(runtime, cfg, monkeypatch):
         'http_400', 'payment_required', None, 'credit_balance')
     assert cloud_usage_accounting._confirmed_anthropic_payment(result, result['model'])
     if _circuit(ledger)['failure_class'] != 'payment_required':
-        semantic_circuit.record_circuit_result(ledger, AnthropicError('payment_required'), kind='cloud_circuit')
+        cloud_circuit.record_circuit_result(ledger, AnthropicError('payment_required'), kind='cloud_circuit')
     circuit = _circuit(ledger)
     assert circuit['failure_class'] == 'payment_required' and circuit['open_until'] >= 1e29, circuit
     assert not _dispositions(ledger)

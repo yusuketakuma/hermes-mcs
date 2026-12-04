@@ -8,8 +8,9 @@ import time
 import pytest
 
 import anthropic_client
+import anthropic_errors
 import cloud_usage_accounting
-import semantic_circuit
+import cloud_circuit
 import semantic_runtime as runtime
 import semantic_transport as transport
 from anthropic_client import AnthropicError
@@ -21,7 +22,7 @@ PROMPT = 'synthetic member prompt'
 LOCAL_ANSWER = '{"facts": []}'
 CREDIT_400 = (400, {}, json.dumps({'type': 'error', 'error': {
     'type': 'invalid_request_error',
-    'message': anthropic_client.CREDIT_BALANCE_400_PREFIX + ' (synthetic).'}}).encode())
+    'message': anthropic_errors.CREDIT_BALANCE_400_PREFIX + ' (synthetic).'}}).encode())
 
 
 def _chat(led, cfg, job, local_fallback):
@@ -33,7 +34,7 @@ def _chat(led, cfg, job, local_fallback):
 
 
 def _circuit(led):
-    return semantic_circuit._circuit_state(led, kind='cloud_circuit')
+    return cloud_circuit._circuit_state(led, kind='cloud_circuit')
 
 
 def _credit_exhausted(led, monkeypatch):
@@ -65,7 +66,7 @@ def _payment_stopped_member(led, cfg, job, monkeypatch):
         'http_400', 'payment_required', None, 'credit_balance')
     assert cloud_usage_accounting._confirmed_anthropic_payment(result, result['model'])
     if _circuit(led)['failure_class'] != 'payment_required':
-        semantic_circuit.record_circuit_result(led, AnthropicError('payment_required'), kind='cloud_circuit')
+        cloud_circuit.record_circuit_result(led, AnthropicError('payment_required'), kind='cloud_circuit')
     circuit = _circuit(led)
     assert circuit['failure_class'] == 'payment_required' and circuit['open_until'] >= 1e29, circuit
     assert not rows(led, 'cloud_usage_disposition')
@@ -137,7 +138,7 @@ def _stopped_after(led, cfg, job, monkeypatch, response):
     except Exception:   # the outcome is reported by the rows below
         pass
     assert calls and rows(led, 'cloud_usage_result')
-    semantic_circuit.record_circuit_result(led, AnthropicError('payment_required'), kind='cloud_circuit')
+    cloud_circuit.record_circuit_result(led, AnthropicError('payment_required'), kind='cloud_circuit')
     assert _circuit(led)['failure_class'] == 'payment_required'
     return calls
 
@@ -272,7 +273,7 @@ def test_a_request_replaced_during_an_auth_stop_is_not_bought_again_after_resume
             _chat(led, cfg, job, None)
         except Exception:   # the outcome is reported by the rows below
             pass
-    semantic_circuit.record_circuit_result(led, AnthropicError('auth_error'), kind='cloud_circuit')
+    cloud_circuit.record_circuit_result(led, AnthropicError('auth_error'), kind='cloud_circuit')
     assert _circuit(led)['failure_class'] == 'auth_error' and len(calls) == 1
     answer, local = _local_lane(led, cfg, job)
     assert answer == LOCAL_ANSWER and local == [PROMPT]

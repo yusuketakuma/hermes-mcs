@@ -9,12 +9,13 @@ import time
 import pytest
 
 import anthropic_client
+import anthropic_errors
 import cloud_policy
 import cloud_usage_accounting
 import extract_llm as worker
 import extract_llm_resident
 import extract_llm_runner
-import semantic_circuit
+import cloud_circuit
 from anthropic_client import AnthropicClient, AnthropicError
 from anthropic_runtime_testkit import _current_artifacts, _use_real_cloud_accounting, old, routed as routed
 from test_cloud_response_recovery import legacy_cloud_routes
@@ -22,7 +23,7 @@ from test_cloud_response_recovery import legacy_cloud_routes
 REAL_BLOCK_REASON = cloud_policy.block_reason
 CREDIT_400 = (400, {}, json.dumps({'type': 'error', 'error': {
     'type': 'invalid_request_error',
-    'message': anthropic_client.CREDIT_BALANCE_400_PREFIX + ' (synthetic).'}}).encode())
+    'message': anthropic_errors.CREDIT_BALANCE_400_PREFIX + ' (synthetic).'}}).encode())
 
 
 def _local_breaker(monkeypatch, seconds):
@@ -76,10 +77,10 @@ def _payment_stopped_row(ledger, monkeypatch, first_lane):
     assert (result['http_class'], result['error_kind'], result['usage'], result['anthropic_400_diagnostic']) == (
         'http_400', 'payment_required', None, 'credit_balance')
     assert cloud_usage_accounting._confirmed_anthropic_payment(result, result['model'])
-    circuit = semantic_circuit._circuit_state(ledger, kind='cloud_circuit')
+    circuit = cloud_circuit._circuit_state(ledger, kind='cloud_circuit')
     if circuit['failure_class'] != 'payment_required':
-        semantic_circuit.record_circuit_result(ledger, AnthropicError('payment_required'), kind='cloud_circuit')
-        circuit = semantic_circuit._circuit_state(ledger, kind='cloud_circuit')
+        cloud_circuit.record_circuit_result(ledger, AnthropicError('payment_required'), kind='cloud_circuit')
+        circuit = cloud_circuit._circuit_state(ledger, kind='cloud_circuit')
     assert circuit['failure_class'] == 'payment_required' and circuit['open_until'] >= 1e29, circuit
     assert not ledger.artifacts('cloud_usage_disposition')
     _local_breaker(monkeypatch, 0)
