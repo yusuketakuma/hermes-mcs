@@ -1154,3 +1154,20 @@ def test_other_patients_stale_projection_does_not_hold_local_measurement(tmp_pat
         result = _collect(ledger)
         assert len(result["records"]) == 1 and result["coverage"]["canonical_unverified"] == 0
         assert result["records"][0]["value"] == "1.0"
+
+
+# The measurement history reads a full-width label, and a family member's full-width reading, the way
+# validation does (synthetic).
+@pytest.mark.parametrize('body, vitals, record, items', [
+    ('本人の2026-10-02測定でHR 72でした。', {'hr': 72}, ('quote_supported', 'patient'), [('observed', 72)]),
+    ('本人の2026-10-02測定でＨＲ 72でした。', {'hr': 72}, ('quote_supported', 'patient'), [('observed', 72)]),
+    ('2026-10-02測定で本人のＳｐＯ２ 88%でした。', {'spo2': 88}, ('quote_supported', 'patient'), [('observed', 88)]),
+    ('2026-10-02測定で母のＳｐＯ２ 88%でした。', {'spo2': 88}, ('unverified', 'family'), []),
+])
+def test_full_width_vital_labels_are_read_as_validation_reads_them(body, vitals, record, items):
+    message = {'project_id': 1, 'message_id': 1, 'content_hash': 'a' * 64,
+               'posted_at': '2026-10-03T09:00:00+09:00', 'body_text': body}
+    [source], invalid = measurement_sources._vitals(message, {'vitals': vitals}, 1, True)
+    assert invalid == 0 and (source['verification'], source['subject']) == record
+    projected = measurement_timeline.project_measurements([source], source_complete=True)['items']
+    assert [(item['state'], item['value']) for item in projected] == items

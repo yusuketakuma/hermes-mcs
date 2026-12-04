@@ -7,6 +7,7 @@ is dropped or kept under the model's own key where the body confirms that key (�
 """
 import pytest
 
+import clinical_display
 import clinical_values
 import extract_validation
 
@@ -290,3 +291,103 @@ def test_a_temperature_after_an_spo2_label_raises_no_spo2_alert():
     assert clinical_values.vital_threshold_flags({'spo2': 38.5}, body, {'spo2_lte': 90}) == []
     flags = clinical_values.vital_threshold_flags({'spo2': 88}, 'ＳｐＯ２ 88％', {'spo2_lte': 90})
     assert [(f['key'], f['rule'], f['evidence']) for f in flags] == [('spo2', 'spo2_lte_90', 'ＳｐＯ２ 88％')]
+
+
+# The sixth review's reproductions (synthetic). The body is width-folded once, and the person, the label, the
+# unit and the symptom are all read on that one text: a family member's full-width reading is not the
+# patient's, so it raises no alert.
+_ALERT_POLICY = {'mode': 'high', 'thresholds': {'spo2_lte': 90, 'sbp_lte': 90, 'sbp_gte': 180, 'bs_lte': 70}}
+
+
+def _alert(body, given):
+    out = extract_validation.validate({'vitals': dict(given), 'summary': 's'}, body)
+    extract_validation.apply_vital_policy(out, body, _ALERT_POLICY)
+    return out.get('vitals') or {}, out.get('urgency'), [flag['rule'] for flag in out.get('vital_flags', [])]
+
+
+@pytest.mark.parametrize('body, given, alert', [
+    ('家族のＳｐＯ２ 88％', {'spo2': 88}, ({}, None, [])),
+    ('母のＳｐＯ２ 88%。本人はSpO2 97%', {'spo2': 88}, ({}, None, [])),
+    ('妻のＢＰ ８５／５０', {'sbp': 85, 'dbp': 50}, ({}, None, [])),
+    ('母のＢＳ ６０', {'bs': 60}, ({}, None, [])),
+    ('ＳｐＯ２ 88％', {'spo2': 88}, ({'spo2': 88}, 'high', ['spo2_lte_90'])),
+    ('本人のＢＰ ８５／５０', {'sbp': 85, 'dbp': 50}, ({'sbp': 85, 'dbp': 50}, 'high', ['sbp_lte_90'])),
+])
+def test_another_person_s_full_width_reading_raises_no_alert(body, given, alert):
+    assert _alert(body, given) == alert
+
+
+def test_a_full_width_patient_name_still_owns_its_reading():
+    body = 'ＹＡＭＡＤＡさんのＳｐＯ２ 88％'
+    out = clinical_values.patient_current_vitals({'spo2': 88}, body, patient_name='ＹＡＭＡＤＡ', unmentioned=False)
+    assert out == {'spo2': 88}
+
+
+# A symptom right after another vital's label fills that label's place, so it names no value (脈拍 発熱 72 is
+# neither a pulse nor a temperature); after a label with its own value or a comma it still does. A value outside
+# its vital's physiological range is never that vital (体温 72). The card and the patient's current vitals show
+# what validation keeps. (body, the model's vitals, what validation keeps, the card line)
+SYMPTOM_AFTER_LABEL_AND_RANGE = [
+    ('脈拍 発熱 72', {'bt': 72}, {}, None),
+    ('HR 発熱 120', {'bt': 120}, {}, None),
+    ('脈拍 発熱 38.5', {'bt': 38.5}, {}, None),
+    ('BP 132/78 発熱 72', {'sbp': 132, 'dbp': 78, 'bt': 72}, {'sbp': 132, 'dbp': 78}, 'バイタル: BP 132/78'),
+    ('BP 132/78 発熱 38.5', {'sbp': 132, 'dbp': 78, 'bt': 38.5}, {'sbp': 132, 'dbp': 78, 'bt': 38.5},
+     'バイタル: BP 132/78  BT 38.5'),
+    ('脈拍、発熱38.5', {'bt': 38.5}, {'bt': 38.5}, 'バイタル: BT 38.5'),
+    ('体温上昇 頻脈 120', {'hr': 120}, {'hr': 120}, 'バイタル: HR 120'),
+    ('体温 72', {'bt': 72}, {}, None),
+    ('BT 42.0', {'bt': 42.0}, {'bt': 42.0}, 'バイタル: BT 42.0'),
+    ('BT 29.5', {'bt': 29.5}, {}, None),
+    ('HR 350', {'hr': 350}, {}, None),
+    ('HR 18', {'hr': 18}, {}, None),
+    ('RR 2', {'rr': 2}, {}, None),
+    ('SpO2 30%', {'spo2': 30}, {}, None),
+    ('SpO2 100%', {'spo2': 100}, {'spo2': 100}, 'バイタル: SpO2 100'),
+    ('BP 320/80', {'sbp': 320, 'dbp': 80}, {}, None),
+    ('BP 40/20', {'sbp': 40, 'dbp': 20}, {'sbp': 40, 'dbp': 20}, 'バイタル: BP 40/20'),
+    ('BS 5', {'bs': 5}, {}, None),
+    ('BS 600', {'bs': 600}, {'bs': 600}, 'バイタル: BS 600'),
+]
+
+
+@pytest.mark.parametrize('body, given, kept, card', SYMPTOM_AFTER_LABEL_AND_RANGE)
+def test_a_symptom_after_another_label_or_an_impossible_value_is_dropped(body, given, kept, card):
+    out = extract_validation.validate({'vitals': dict(given), 'summary': 's'}, body).get('vitals') or {}
+    assert out == kept
+    assert clinical_display.vital_line({'vitals': dict(given)}, {}, body) == card
+    assert clinical_values.patient_current_vitals(dict(given), body) == kept
+
+
+# Circled, superscript and subscript digits are not width-folded into the reading next to them; SpO₂ is an SpO2
+# label of its own. T and R are no labels before a value with another unit (T 25mg, R 20G), and a label is
+# read after a finding the same way everywhere (不整脈あり、R 18). (body, the model's vitals, what validation keeps)
+DIGIT_MARKS_AND_TR = [
+    ('①36.8℃ ②37.2℃', {'bt': 36.8}, {'bt': 36.8}),
+    ('体温①36.8', {'bt': 36.8}, {'bt': 36.8}),
+    ('脈拍⑦72', {'hr': 72}, {'hr': 72}),
+    ('脈拍 72²', {'hr': 72}, {'hr': 72}),
+    ('BP 132/78¹', {'sbp': 132, 'dbp': 78}, {'sbp': 132, 'dbp': 78}),
+    ('SpO₂ 95', {'spo2': 95}, {'spo2': 95}),
+    ('T 25mg', {'bt': 25}, {}),
+    ('T 37mg', {'bt': 37}, {}),
+    ('R 20G留置', {'rr': 20}, {}),
+    ('R 20mL', {'rr': 20}, {}),
+    ('不整脈あり、R 18', {'rr': 18}, {'rr': 18}),
+    ('T36.8 P72 R18', {'bt': 36.8, 'hr': 72, 'rr': 18}, {'bt': 36.8, 'hr': 72, 'rr': 18}),
+    ('R18 SpO2 97', {'rr': 18, 'spo2': 97}, {'rr': 18, 'spo2': 97}),
+    ('T 36.8℃ R 18回/分', {'bt': 36.8, 'rr': 18}, {'bt': 36.8, 'rr': 18}),
+]
+
+
+@pytest.mark.parametrize('body, given, kept', DIGIT_MARKS_AND_TR)
+def test_digit_marks_and_tr_units_keep_or_drop_the_model_s_vital(body, given, kept):
+    out = extract_validation.validate({'vitals': dict(given), 'summary': 's'}, body).get('vitals') or {}
+    assert out == kept
+    assert out.items() <= given.items()
+
+
+# The card reads a full-width label the way validation does (ＨＲ 72 shows HR 72).
+def test_the_card_reads_a_full_width_label_as_validation_does():
+    assert extract_validation.validate({'vitals': {'hr': 72}, 'summary': 's'}, 'ＨＲ 72')['vitals'] == {'hr': 72}
+    assert clinical_display.vital_line({'vitals': {'hr': 72}}, {}, 'ＨＲ 72') == 'バイタル: HR 72'
