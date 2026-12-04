@@ -70,6 +70,12 @@ def patient_current_vitals(values, body, *, patient_name=None, unmentioned=True)
                                                          match.end(), patient_name=patient_name,
                                                          measurement=True) == "patient"):
                     grounded[label] = values[label]
+            else:
+                # A symptom whose place another vital's label took (脈拍 発熱 38.5) names no value, but the body
+                # does mention its vital there: that field is not an unmentioned legacy one, so it is not kept.
+                symptom = _SYMPTOM_BEFORE.search(body, max(0, match.start() - _VITAL_WIN_BACK), match.start())
+                if symptom is not None:
+                    observed.add(symptom.lastgroup)
         legacy = ({key: value for key, value in values.items() if key not in observed}
                   if unmentioned else {})
         return _possible({**legacy, **_current_only(grounded, body, patient_name), **kept})
@@ -121,9 +127,10 @@ def request_action_key(value):
     return re.sub(r"してください|して下さい|ください|下さい|を?お願いします|を?お願い|します$|する$|[、,]", "", text)
 
 
-# Explicit clinical findings whose counts are not measurements, matched in any case (PVC, pvc, ＰＶＣ).
+# Explicit clinical findings whose counts are not measurements, matched in any case (PVC, pvc, ＰＶＣ). Half-width
+# katakana is not folded (ﾊﾞ is two characters for one), so its spelling is listed as written (ｼｮｰﾄﾗﾝ).
 _FINDING_WORDS = ("不整脈", "期外収縮", "pvc", "pac", "vpc", "apc", "short run", "shortrun",
-                  "ショートラン", "結滞", "欠滞", "段脈")
+                  "ショートラン", "ｼｮｰﾄﾗﾝ", "結滞", "欠滞", "段脈")
 _FINDING = re.compile("|".join(map(re.escape, _FINDING_WORDS)), re.I)
 # Words that only contain a label (期外収縮's 収縮, 二段脈's 脈, 頻脈's 脈, 低血糖's 血糖) never name a reading.
 _NOT_LABEL_WORDS = (*_FINDING_WORDS, "静脈", "動脈", "整脈", *clinical_scope.SYMPTOMS)

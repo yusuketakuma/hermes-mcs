@@ -135,10 +135,11 @@ def test_the_digit_in_a_saturation_label_is_not_a_measurement(body):
     assert clinical_values.patient_current_vitals({"spo2": 95}, body) == {"spo2": 95}
 
 
-def test_a_real_reading_equal_to_the_label_digit_is_preserved():
+def test_a_reading_equal_to_the_label_digit_is_judged_by_its_range():
+    # A written SpO2 2% is no possible saturation (50-100): it is left out like any value outside its range.
     body = "SpO2 2% 酸素2L"
-    assert clinical_values.grounded_vitals(body, {"spo2": 2}) == {"spo2": 2}
-    assert clinical_values.patient_current_vitals({"spo2": 2}, body) == {"spo2": 2}
+    assert clinical_values.grounded_vitals(body, {"spo2": 2}) == {}
+    assert clinical_values.patient_current_vitals({"spo2": 2}, body) == {}
 
 
 @pytest.mark.parametrize("count", ["2名", "2人", "2回目", "2歳", "2日"])
