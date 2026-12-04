@@ -279,7 +279,7 @@ def diagnostics(cfg, *, root=None, probe=False):
                     out[status_key].update(status="local", block_reason=reason)
                 elif reason:
                     out[status_key].update(status="blocked", block_reason=reason)
-                    if reason in cloud_profile_contract.FAILOVER_REASONS:
+                    if reason in cloud_profile_contract.ACCOUNT_STOPS:
                         # The configured provider is stopped; new work may already go to another.
                         out[status_key]["serving_provider"] = cloud_profile_contract.serving_provider(
                             cfg, borrowed, root)
@@ -607,7 +607,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
             try:
                 reason = policy.global_block_reason(borrowed, model=settings["model"])
                 _check_reader(db, deadline)
-                if reason in cloud_profile_contract.FAILOVER_REASONS:
+                if reason in cloud_profile_contract.ACCOUNT_STOPS:
                     # The configured provider is stopped; new work may already go to another.
                     serving = cloud_profile_contract.serving_provider(cfg, borrowed, root)
                     _check_reader(db, deadline)

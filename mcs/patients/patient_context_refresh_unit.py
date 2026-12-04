@@ -581,7 +581,7 @@ class _Unit:
                 if code in cloud_policy.REFINED_CODES:
                     code = cloud_policy.refusal_code(self.cfg, code, model=cloud_selection["model"],
                                                      root=extract_llm.HOME, settings=cloud_settings,
-                                                     route="patient_context", project_id=pid)
+                                                     route="patient_context", project_id=pid, ledger=ledger)
                 verdict, code, _ = self.cloud_stop(("pre_send", code), False, False) if code else (None, None, False)
         except Exception:
             return   # the send path decides again, with the same table

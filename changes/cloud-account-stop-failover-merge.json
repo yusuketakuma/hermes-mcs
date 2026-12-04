@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "提供元の停止中は、切り替え先がなければローカルへ回す",
+  "summary": "Anthropic などの提供元が認証・支払いで止まったとき、または失敗の様子からアカウント全体の停止とみて一時停止したとき、cloud_llm.provider が auto で次の提供元が使えるなら、その提供元へ切り替えて続けます。切り替え先がなければ、患者コンテキストと意味解析の作業を、人の再開を待たずにローカルモデルで続けます。これまでは、提供元ごとの停止を記録する変更とローカルへ回す変更が別々に作られていたため、提供元ごとの停止ではローカルへ回らないことがありました。",
+  "upgrade": "追加操作は不要です。停止の解除は、これまでどおり cloud-llm resume で全提供元の停止と共通の遮断をまとめて解除します。一時停止（account_suspected）は時間が過ぎると自動で解除されます。",
+  "details": [
+    "ローカルへ回す停止の種類（auth_error・payment_required・account_suspected）を cloud_circuit の ACCOUNT_STOPS の1か所で決め、送信前の分類（cloud_send_admission）と提供元の切替（cloud_profile_contract）が同じ一覧を読む。",
+    "所有者判断（2026-12-03「提供元が止まっている間、支払いの進んだ単位はローカルへ回す」）に合わせ、account_suspected の一時停止中も、途中結果を持つ作業単位を含めてローカルへ回す。これまでは待機だった。",
+    "provider が auto で、止まった提供元のほかに今送れる提供元があるときは、ローカルへ回さずに待機（provider_failover）とし、次の処理でその提供元へ送る。provider を明示した設定では切り替えない。",
+    "意味解析の置き換え（superseded_local、理由 account_stopped）は、共通の遮断に残った旧版の停止と、要求を予約した提供元の停止のどちらでも判定する。"
+  ],
+  "refs": [
+    "mcs/llm/admission/cloud_circuit.py",
+    "mcs/llm/admission/cloud_send_admission.py",
+    "mcs/llm/cloud_profile_contract.py",
+    "mcs/llm/cloud_policy.py",
+    "mcs/llm/cloud_request_guard.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/ops/diagnostics/pipeline_doctor.py"
+  ]
+}

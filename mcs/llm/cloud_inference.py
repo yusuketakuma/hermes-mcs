@@ -504,7 +504,7 @@ class CloudInferenceUnit:
         try:
             return cloud_policy.refusal_code(load_config() if cfg is None else cfg, reason,
                                              model=self.model, root=HOME, settings=settings,
-                                             route=self.route, project_id=self.project_id)
+                                             route=self.route, project_id=self.project_id, ledger=self.ledger)
         except Exception:
             return {"window_history_unverified": "window_history_pruned", "scope": "unknown"}.get(reason, reason)
 
@@ -752,7 +752,7 @@ class CloudInferenceUnit:
 
 
 def _account_stop_refusal(refusal):
-    """Whether ``refusal`` is a pre-send stop for a circuit the provider's account stop latched."""
+    """Whether ``refusal`` is a pre-send stop for a provider's account stop no other provider takes over."""
     return (type(refusal) is tuple and len(refusal) == 2 and refusal[0] == "pre_send"
             and refusal[1] in cloud_send_admission.ACCOUNT_STOPS)
 

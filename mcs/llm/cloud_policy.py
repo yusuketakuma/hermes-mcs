@@ -96,6 +96,8 @@ from cloud_history_scope import (
 )
 from mcs_util import (private_env_problem, private_env_value, payload_hash, strict_json,
                       until_epoch)
+from cloud_circuit import ACCOUNT_STOPS
+from cloud_send_admission import PROVIDER_FAILOVER
 import cloud_request_guard
 import cloud_usage_record
 import cloud_usage_tally
@@ -490,10 +492,10 @@ def send_stops(cfg, root=None, *, now=None):
 
 
 # The send-block codes refusal_code names more precisely; every other code is already final.
-REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"})
+REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"}) | ACCOUNT_STOPS
 
 
-def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None):
+def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None, ledger=None):
     """Name a send-block code the way the stop-reason classifier tells definitive from transient.
 
     ``cfg`` is the raw configuration (an explicit ``mode`` and the facility review are read
@@ -503,8 +505,18 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     computed off (the key problem, else ``unknown``) and an unreadable review record are not.
     With ``route`` and ``project_id``, a scope stop that a second reading finds open and in
     scope was a key or review read that has since recovered: ``env_file_unreadable``.
+    With ``route`` and ``ledger``, an account stop of ``model``'s provider that another provider
+    takes over now (``provider: auto``) is a wait for that provider: ``provider_failover``.
     Every other code is returned as it is."""
     try:
+        if code in ACCOUNT_STOPS:
+            if ledger is None or route is None:
+                return code
+            import cloud_profile_contract
+            purpose = "patient_context" if route == "patient_context" else "backlog"
+            moved = cloud_profile_contract.failover_available(
+                cfg, model_provider(model), route=route, purpose=purpose, root=root, ledger=ledger)
+            return PROVIDER_FAILOVER if moved else code
         if code == "pricing_unverified":
             return "price_expired" if not pricing_valid(model=model) else code
         if code == "window_history_unverified":

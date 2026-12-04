@@ -793,12 +793,10 @@ def _answerless_rejection(result):
             and (http_class == 'not_sent' or re.fullmatch(r'http_4[0-9]{2}', http_class) is not None))
 
 
-def _account_stopped(ledger):
-    """Whether the provider's account stop holds the cloud circuit until a person resumes it."""
-    import cloud_send_admission
-    from semantic_runtime import _circuit_state, circuit_open
-    return (circuit_open(ledger, kind='cloud_circuit')
-            and _circuit_state(ledger, kind='cloud_circuit').get('failure_class') in cloud_send_admission.ACCOUNT_STOPS)
+def _account_stopped(ledger, candidate):
+    """Whether an account stop holds the provider the request is reserved with."""
+    from cloud_circuit import account_stop
+    return account_stop(ledger, model_provider(candidate['model'])) is not None
 
 
 def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
@@ -834,7 +832,7 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
         if not rows:
             return []
         candidate, body = request_factory()
-        stopped = route == 'semantic_backlog' and local_admits is not None and _account_stopped(ledger)
+        stopped = route == 'semantic_backlog' and local_admits is not None and _account_stopped(ledger, candidate)
         # The stop may end a request the send path would send again after a resume, so it
         # applies only to a member local work takes over; otherwise the ordinary rules judge.
         for account_stopped in ((True, False) if stopped else (False,)):

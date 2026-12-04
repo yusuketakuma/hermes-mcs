@@ -113,10 +113,11 @@ def test_classifier_covers_every_code_the_block_functions_return():
 TABLE = {
     "defer/defer": ("cloud_capacity", "env_file_unreadable", "daily_cap", "daily_cost_cap",
                     "provider_daily_cap", "circuit_open", "rate_limited", "http_429", "transport",
-                    "timeout", "http_5xx", "http_529", "http_402", "contract_error"),
+                    "timeout", "http_5xx", "http_529", "http_402", "contract_error", "provider_failover"),
     "local/local": ("expired", "monthly_cap", "provider_monthly_cap", "paused", "mode_off", "scope",
                     "route_closed", "provider_not_approved", "window_cap", "price_expired",
-                    "window_history_aged", "local_pinned", "auth_error", "payment_required"),
+                    "window_history_aged", "local_pinned", "auth_error", "payment_required",
+                    "account_suspected"),
     "defer/hold": ("not_started", "deadline",
                    "owner_transaction_active", "checkpoint_unverified"),
     "defer/local": ("cloud_worker_unavailable",),

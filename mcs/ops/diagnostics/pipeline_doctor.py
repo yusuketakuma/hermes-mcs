@@ -17,7 +17,7 @@ import cloud_send_admission
 import mcs_queries
 import mcs_util
 import patient_context_refresh_state
-import semantic_circuit
+import cloud_circuit
 import semantic_policy
 import sql_deadline
 
@@ -39,8 +39,8 @@ LABELS = {"cloud_llm": "クラウドLLM", "local_llm": "ローカルLLM", "jev":
 VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "degraded": "失敗が多い",
             "unknown": "未確定", "disabled": "設定で停止中"}
 # The cloud route's unintended stops, as backlog_health.cloud_route_state names them.
-_CLOUD_STOPS = frozenset({"auth_error", "payment_required", "pricing_unverified", "circuit_open",
-                          "restore_paused", "no_api_key"})
+_CLOUD_STOPS = frozenset({"auth_error", "payment_required", "account_suspected", "pricing_unverified",
+                          "circuit_open", "restore_paused", "no_api_key"})
 REASONS = frozenset({
     "remaining_decreased", "nothing_left", "no_completions", "not_decreasing", "completions_only",
     "too_few_observations", "no_activity", "remaining_not_counted", "outputs_written", "outputs_failing",
@@ -196,8 +196,8 @@ class _Ledger:
 
     def circuit_open(self, kind, now):
         self.check()
-        state = semantic_circuit._circuit_state(SimpleNamespace(db=self.db), now, kind=kind)
-        return semantic_circuit._circuit_is_open(state, now)
+        state = cloud_circuit._circuit_state(SimpleNamespace(db=self.db), now, kind=kind)
+        return cloud_circuit._circuit_is_open(state, now)
 
 
 def _json_object(raw):

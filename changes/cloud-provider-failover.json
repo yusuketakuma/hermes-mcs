@@ -14,7 +14,7 @@
     "cloud-llm status は、設定上の提供元の停止理由（send_decision）と、代わりに処理している提供元（serving_provider）を表示します。mcs_setup.py doctor --probe data も block_reason と serving_provider を表示します。"
   ],
   "refs": [
-    "mcs/semantic/semantic_circuit.py",
+    "mcs/llm/admission/cloud_circuit.py",
     "mcs/llm/cloud_profile_contract.py",
     "mcs/llm/cloud_inference.py",
     "mcs/llm/cloud_request_guard.py",

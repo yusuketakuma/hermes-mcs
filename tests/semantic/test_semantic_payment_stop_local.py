@@ -33,8 +33,9 @@ def _chat(led, cfg, job, local_fallback):
             return chat(PROMPT)
 
 
-def _circuit(led):
-    return cloud_circuit._circuit_state(led, kind='cloud_circuit')
+def _stop(led):
+    """The account stop holding the Anthropic provider, from its own stop or the legacy circuit."""
+    return cloud_circuit.account_stop(led, 'anthropic')
 
 
 def _credit_exhausted(led, monkeypatch):
@@ -50,7 +51,7 @@ def _credit_exhausted(led, monkeypatch):
 
 def _payment_stopped_member(led, cfg, job, monkeypatch):
     """The member's one cloud send (the cloud-only worker, no local lane) met an exhausted
-    credit balance: exactly one reservation, its unbilled payment stop, a latched circuit."""
+    credit balance: exactly one reservation, its unbilled payment stop, the provider's latched stop."""
     _member_targets(led, job)
     calls = _credit_exhausted(led, monkeypatch)
     try:
@@ -65,10 +66,7 @@ def _payment_stopped_member(led, cfg, job, monkeypatch):
     assert (result['http_class'], result['error_kind'], result['usage'], result['anthropic_400_diagnostic']) == (
         'http_400', 'payment_required', None, 'credit_balance')
     assert cloud_usage_accounting._confirmed_anthropic_payment(result, result['model'])
-    if _circuit(led)['failure_class'] != 'payment_required':
-        cloud_circuit.record_circuit_result(led, AnthropicError('payment_required'), kind='cloud_circuit')
-    circuit = _circuit(led)
-    assert circuit['failure_class'] == 'payment_required' and circuit['open_until'] >= 1e29, circuit
+    assert _stop(led) == 'payment_required'
     assert not rows(led, 'cloud_usage_disposition')
     return calls, first
 
@@ -95,7 +93,7 @@ def test_payment_stopped_member_is_answered_locally(cloud, monkeypatch):
 
 
 def test_credit_stop_parks_the_cloud_only_workers(cloud, monkeypatch):
-    """The credit 400 latches the cloud circuit by itself: the cloud-only backlog workers wait
+    """The credit 400 latches the provider's stop by itself: the cloud-only backlog workers wait
     (or retire) instead of selecting members every minute only to hand each one over."""
     import cloud_backlog_pool
     import cloud_inference
@@ -107,8 +105,7 @@ def test_credit_stop_parks_the_cloud_only_workers(cloud, monkeypatch):
     with legacy_cloud_routes():
         assert _chat(led, cfg, job, None) is None   # the cloud-only lane answered nothing
     assert len(calls) == 1
-    circuit = _circuit(led)
-    assert circuit['failure_class'] == 'payment_required' and circuit['open_until'] >= 1e29, circuit
+    assert _stop(led) == 'payment_required'
     with legacy_cloud_routes():
         settings = cloud_inference.resolve_cloud_settings(cfg)
         assert cloud_policy.global_block_reason(led, model=settings['model']) == 'payment_required'
@@ -123,7 +120,7 @@ SERVER_500 = (500, {}, json.dumps({'type': 'error', 'error': {'type': 'api_error
 
 
 def _stopped_after(led, cfg, job, monkeypatch, response):
-    """The member's one cloud send got ``response``; the account stop latched afterwards."""
+    """The member's one cloud send got ``response``; the provider's payment stop latched afterwards."""
     _member_targets(led, job)
     calls = []
 
@@ -138,8 +135,10 @@ def _stopped_after(led, cfg, job, monkeypatch, response):
     except Exception:   # the outcome is reported by the rows below
         pass
     assert calls and rows(led, 'cloud_usage_result')
-    cloud_circuit.record_circuit_result(led, AnthropicError('payment_required'), kind='cloud_circuit')
-    assert _circuit(led)['failure_class'] == 'payment_required'
+    led.db.execute('BEGIN IMMEDIATE')
+    with led.db:
+        cloud_circuit._write_provider_stop_tx(led, 'anthropic', 'payment_required')
+    assert _stop(led) == 'payment_required'
     return calls
 
 
@@ -219,7 +218,7 @@ def _paid_first_chunk_then_credit_stop(led, cfg, job, monkeypatch):
     monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', request)
     first = _chunks(led, cfg, job, None, [CHUNK_ONE, CHUNK_TWO])
     assert first[0] == ('returned', CLOUD_ANSWER) and len(calls) == 2, first
-    assert _circuit(led)['failure_class'] == 'payment_required'
+    assert _stop(led) == 'payment_required'
     return calls, credit
 
 
@@ -273,8 +272,9 @@ def test_a_request_replaced_during_an_auth_stop_is_not_bought_again_after_resume
             _chat(led, cfg, job, None)
         except Exception:   # the outcome is reported by the rows below
             pass
+    # A stop an earlier version latched on the provider-neutral circuit holds the same way.
     cloud_circuit.record_circuit_result(led, AnthropicError('auth_error'), kind='cloud_circuit')
-    assert _circuit(led)['failure_class'] == 'auth_error' and len(calls) == 1
+    assert _stop(led) == 'auth_error' and len(calls) == 1
     answer, local = _local_lane(led, cfg, job)
     assert answer == LOCAL_ANSWER and local == [PROMPT]
     assert len(rows(led, 'cloud_usage_disposition')) == 1

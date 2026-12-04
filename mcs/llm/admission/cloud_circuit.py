@@ -26,6 +26,9 @@ _CLOUD_CIRCUIT_CLASSES = frozenset({"auth_error", "payment_required", "pricing_u
 PROVIDER_STOP_KIND = "cloud_provider_stop"
 PROVIDER_STOP_CLASSES = frozenset({"auth_error", "payment_required"})
 SUSPECT_CLASS = "account_suspected"
+# Every stop of a provider's account or key, latched or timed: under ``provider: auto`` another
+# provider takes new work over; where none can, the work goes local (owner decision of 2026-12-03).
+ACCOUNT_STOPS = PROVIDER_STOP_CLASSES | {SUSPECT_CLASS}
 # What made a failure of unknown scope look like the whole account's.
 SUSPECT_EVIDENCE = frozenset({"distinct_units", "same_request_after_200"})
 
@@ -217,6 +220,20 @@ def provider_stop_reason(ledger, provider, now=None) -> str | None:
     if failure_class == SUSPECT_CLASS and open_until <= _circuit_now(now):
         return None
     return failure_class
+
+
+def account_stop(ledger, provider, now=None) -> str | None:
+    """The account stop holding ``provider`` now, or None.
+
+    Read from the provider's own stop and from the provider-neutral cloud circuit, which an
+    auth or payment failure latched before stops were kept per provider (rows written then
+    still hold until a person resumes them)."""
+    if circuit_open(ledger, now, kind="cloud_circuit"):
+        failure_class = _circuit_state(ledger, now, kind="cloud_circuit").get("failure_class")
+        if failure_class in ACCOUNT_STOPS:
+            return failure_class
+    reason = provider_stop_reason(ledger, provider, now) if provider is not None else None
+    return reason if reason in ACCOUNT_STOPS else None
 
 
 def _insert_circuit_row(db, kind, model, failure_class, now, *, open_until=None, **extra) -> None:

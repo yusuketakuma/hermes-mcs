@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import mcs_util
+from cloud_circuit import ACCOUNT_STOPS as ACCOUNT_STOPS
+
+# The code cloud_policy.refusal_code gives an account stop another provider takes over.
+PROVIDER_FAILOVER = "provider_failover"
 
 CAP_KEYS = ("daily_request_budget", "daily_cost_limit_usd", "monthly_cost_limit_usd", "window_budget_usd")
 
@@ -54,14 +58,15 @@ FRESH_DEFER = frozenset({
     "cloud_capacity", "env_file_unreadable", "daily_cap", "daily_cost_cap", "provider_daily_cap",
     "circuit_open", "rate_limited", "http_429", "transport", "timeout", "http_5xx", "http_529",
     "http_402", "contract_error",
-    # a provider stopped for a while because its failures looked like the whole account's
-    "account_suspected",
+    # the unit's provider stopped for its account while ``provider: auto`` can send through
+    # another one now (cloud_policy.refusal_code): the next pass sends there
+    PROVIDER_FAILOVER,
 })
-# A circuit the provider's account stop latched (owner decision of 2026-12-03): it opens only
-# when a person resumes it. Meanwhile patient context rebuilds even paid progress locally;
-# semantic replaces only the members local work takes over, and holds the rest (such as a unit
-# that already stores a cloud answer) to continue on the cloud after the resume.
-ACCOUNT_STOPS = frozenset({"auth_error", "payment_required"})
+# A provider's account stop with no other provider to take over (owner decision of 2026-12-03):
+# auth and payment hold until a person resumes them, a suspected account stop until its cooldown
+# ends. Meanwhile patient context rebuilds even paid progress locally; semantic replaces only the
+# members local work takes over, and holds the rest (such as a unit that already stores a cloud
+# answer) to continue on the cloud after the stop.
 PRE_SEND_LOCAL = frozenset({
     # definitive: the period, the month, the owner's stop, mode off, scope, facility review, prices
     "expired", "monthly_cap", "provider_monthly_cap", "paused", "mode_off", "scope", "route_closed",

@@ -233,3 +233,28 @@ def test_a_stand_in_send_reaches_the_alternate_and_is_reserved_at_its_price(worl
     reserve, = db.artifacts("cloud_usage_reserve")
     assert json.loads(reserve["meta"])["model"] == openai_client.MODEL
     assert db.artifacts("cloud_usage_result")
+
+
+@pytest.mark.parametrize("kind", ["payment_required", "auth_error", "account_suspected"])
+def test_an_account_stop_another_provider_takes_over_waits_instead_of_going_local(world, kind):
+    """A unit still on the stopped provider waits for the next pass, which sends through the
+    alternate; with no alternate (an explicit provider, or every provider stopped) it goes local."""
+    import cloud_send_admission
+    root, db = world
+    model = _choose(root, db, _cfg(root))[0]["model"]
+    if kind == cloud_circuit.SUSPECT_CLASS:
+        db.db.execute("BEGIN IMMEDIATE")
+        with db.db:
+            cloud_circuit.write_provider_suspect_tx(db, "anthropic", "distinct_units")
+    else:
+        _stop(db, "anthropic", kind)
+
+    def verdict(cfg):
+        code = cloud_policy.refusal_code(cfg, kind, model=model, root=str(root), route="reextract",
+                                         project_id=1, ledger=db)
+        return code, cloud_send_admission.classify_refusal("pre_send", code, progress=True)
+
+    assert verdict(_cfg(root)) == ("provider_failover", "defer")
+    assert verdict(_cfg(root, provider="anthropic")) == (kind, "local")
+    _stop(db, "openai")
+    assert verdict(_cfg(root)) == (kind, "local")

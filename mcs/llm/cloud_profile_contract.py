@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 import cloud_policy
+from cloud_circuit import ACCOUNT_STOPS
 import provider_registry
 from cloud_usage_accounting import PROVIDERS, PURPOSE_MAX_TOKENS, _price_definition, price_info
 
@@ -18,7 +19,7 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     Its selection remains available for history matching while sends are
     blocked. Already pinned QC requests use resolve_contract independently.
     Under ``provider: auto`` a provider stopped for its account or key
-    (:data:`FAILOVER_REASONS`) yields to the next provider in
+    (:data:`cloud_circuit.ACCOUNT_STOPS`) yields to the next provider in
     ``provider_order`` whose own contract is usable now; that selection is
     sent under its provider's pinned contract (:func:`route_contract`)."""
     settings, errors = cloud_policy.resolve_settings(cfg, root)
@@ -33,7 +34,7 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
               or cloud_policy.budget_block_reason(
                   ledger, settings, max_tokens=cloud_policy.selection_max_tokens(selection),
                   selection=selection))
-    if reason in FAILOVER_REASONS:
+    if reason in ACCOUNT_STOPS:
         alternate = _failover_selection(cfg, selection["provider"], route=route, purpose=purpose,
                                         root=root, ledger=ledger)
         if alternate is not None:
@@ -41,9 +42,14 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     return selection, [reason] if reason else []
 
 
-# Only a provider's own account or key stop, latched or suspected for a while, moves new work
-# to another provider: caps, cooldowns, prices and the owner's stop switch hold every provider alike.
-FAILOVER_REASONS = frozenset({"auth_error", "payment_required", "account_suspected"})
+# Only a provider's own account or key stop (ACCOUNT_STOPS), latched or suspected for a while,
+# moves new work to another provider: caps, cooldowns, prices and the owner's stop switch hold
+# every provider alike.
+
+
+def failover_available(cfg, stopped, *, route, purpose, root, ledger) -> bool:
+    """Whether another provider than ``stopped`` would take a new unit of this route over now."""
+    return _failover_selection(cfg, stopped, route=route, purpose=purpose, root=root, ledger=ledger) is not None
 
 
 def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):
