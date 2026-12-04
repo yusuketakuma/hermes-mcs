@@ -34,14 +34,13 @@ def _confirmed_history_digest(rows):
     return payload_hash([tuple(row) for row in rows])
 
 
-def attachment_identity_confirm_plan(ledger, delivery_id, part_id) -> dict:
-    """Read the exact collected identity a held attachment part would be approved for.
+def held_attachment_identity(db, delivery_id, part_id) -> dict:
+    """Read the collected remote identity of one held attachment part, or an error.
 
-    Plans one held attachment_part whose collected remote identity an operator may
-    attest; never approves, settles or renders. Missing or ineligible targets return
-    an error; the caller owns the transaction."""
+    The eligibility checks and identity of ``attachment_identity_confirm_plan``
+    without the card envelope an approval request binds; never approves,
+    settles or renders, and the caller owns the transaction."""
     from mcs_util import valid_hash
-    db = cards.connection(ledger)
     render = render_row(db, delivery_id)
     part = db.execute("SELECT * FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
                       (delivery_id, part_id)).fetchone()
@@ -78,6 +77,25 @@ def attachment_identity_confirm_plan(ledger, delivery_id, part_id) -> dict:
     if not rows or len(delivered) != 1:
         return {"error": "remote_identity_unverified"}
     remote_id, delivered_name = delivered.pop()
+    return {"history_sha256": _confirmed_history_digest(rows),
+            "through_rev": max(row["render_rev"] for row in rows),
+            "delivery_id": delivery_id, "part_id": part_id,
+            "attachment_id": part["attachment_id"], "sha256": part["payload_sha256"],
+            "bytes": part["bytes"], "name": delivered_name, "remote_id": remote_id}
+
+
+def attachment_identity_confirm_plan(ledger, delivery_id, part_id) -> dict:
+    """Read the exact collected identity a held attachment part would be approved for.
+
+    Plans one held attachment_part whose collected remote identity an operator may
+    attest; never approves, settles or renders. Missing or ineligible targets return
+    an error; the caller owns the transaction."""
+    db = cards.connection(ledger)
+    identity = held_attachment_identity(db, delivery_id, part_id)
+    if "error" in identity:
+        return identity
+    render = render_row(db, delivery_id)
+    card = card_row(db, render["card_id"])
     import notify_render
     return {"version": 1, "cmd": "ops.attachment_identity_confirm",
             **stored_scope(render), "transport": "slack",
@@ -86,13 +104,9 @@ def attachment_identity_confirm_plan(ledger, delivery_id, part_id) -> dict:
             "root_message_id": card["root_message_id"],
             "source_fp": notify_render.source_fingerprint(db, card),
             "route_epoch": render["route_epoch"], "correlation": render["correlation"],
-            "history_sha256": _confirmed_history_digest(rows),
-            "through_rev": max(row["render_rev"] for row in rows),
-            "delivery_id": delivery_id, "part_id": part_id,
-            "attachment_id": part["attachment_id"], "sha256": part["payload_sha256"],
-            "bytes": part["bytes"], "name": delivered_name, "remote_id": remote_id,
+            **identity,
             "manifest_sha256": render["payload_hash"],
-            "payload_sha256": part["payload_sha256"], "expected_state": "held"}
+            "payload_sha256": identity["sha256"], "expected_state": "held"}
 
 
 def validate_attachment_identity_confirm(req) -> str | None:
