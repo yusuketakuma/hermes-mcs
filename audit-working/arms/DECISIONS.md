@@ -35,3 +35,13 @@ The ablation CAN run via run_subagent with per-arm worktrees — no separate CLI
 Side observation: injection is LIVE (the canary file appeared in the parent's own rule set immediately upon creation) —
 eval worktrees must be created before spawning candidates, and the parent must avoid reading candidate arm files into its own context.
 Secondary caveat: constant covariates (user-level ~/.config/devin/AGENTS.md, subagent profile prompts) are identical across arms — acceptable.
+
+## CRITICAL VALIDITY FINDING 2026-12-04 (rule-inheritance probe)
+A fresh subagent inherits the PARENT session's entire accumulated rule set, including
+/Users/yusuke/.mcs/AGENTS.md (FULL instructions) and even probe artifacts of deleted dirs.
+=> run_subagent candidates would ALL carry full instructions regardless of arm: the A/B/C
+manipulation is swamped and the experiment loses all power. run_subagent lane INVALID.
+Valid lane candidates: independent `devin` CLI sessions started with cwd=replicate dir
+(rule injection is computed from the session's own path history; a fresh session in eval-rN-X
+sees only eval-rN-X/AGENTS.md + constant user-level rules). Cost: real devin sessions = real quota.
+The panel-tabs/herdr machinery spawns such sessions in tmux panes.
