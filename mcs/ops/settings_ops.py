@@ -7,13 +7,60 @@ from pathlib import Path
 import re
 
 import mcs_util
+from mcs_config import DATA_KEYED_OBJECTS
 from mcs_util import canonical, payload_hash, valid_hash, valid_text
 
 CMD = "ops.settings_apply"
 MAX_CHANGES_BYTES = 16384
+REASON_MAX = 200
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?")
 _BLOCKED_EXACT = {"runtime_mode", "install_args", "recovery_python"}
-_BLOCKED_PARTS = ("token", "secret", "password", "credential")
+_BLOCKED_PARTS = ("token", "secret", "password", "credential", "api_key")
+
+
+def _forbidden_key(key) -> bool:
+    lowered = str(key).lower()
+    return lowered in _BLOCKED_EXACT or any(part in lowered for part in _BLOCKED_PARTS)
+
+
+# Data-keyed objects as structural paths, so a key that itself contains "." cannot pose as one.
+_DATA_KEYED_PATHS = frozenset(tuple(path.split(".")) for path in DATA_KEYED_OBJECTS)
+
+
+def _forbidden_under(path: tuple, value, keys_are_data: bool = False) -> tuple | None:
+    """The path of the first secret or runtime setting key inside ``value``.
+
+    Only the direct keys of a schema data-keyed object (IDs such as LINE WORKS user ids) are data,
+    not setting names; anything nested below them, and every list item, is judged as usual.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            child = (*path, str(key))
+            if not keys_are_data and _forbidden_key(key):
+                return child
+            found = _forbidden_under(child, item, child in _DATA_KEYED_PATHS)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _forbidden_under(path, item)
+            if found:
+                return found
+    return None
+
+
+def _forbidden_entry(key, value) -> str | None:
+    """The dotted path of the first forbidden key in one ``changes`` entry (its key may be dotted)."""
+    if _forbidden_key(key):
+        return str(key)
+    path = tuple(str(key).split("."))
+    found = _forbidden_under(path, value, path in _DATA_KEYED_PATHS)
+    return ".".join(found) if found else None
+
+
+def forbidden_setting(changes: dict) -> str | None:
+    """The dotted path of the first secret or runtime setting key in ``changes``, if any."""
+    return next((found for found in (_forbidden_entry(k, v) for k, v in changes.items()) if found), None)
 
 
 def _jsonable(value) -> bool:
@@ -41,8 +88,7 @@ def validate_changes(changes) -> str | None:
     for key, value in changes.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             return "bad_settings_key"
-        lowered = key.lower()
-        if lowered in _BLOCKED_EXACT or any(part in lowered for part in _BLOCKED_PARTS):
+        if _forbidden_entry(key, value):
             return "settings_key_forbidden"
         if not _jsonable(value):
             return "bad_settings_value"
@@ -54,7 +100,7 @@ def validate_operation(req: dict, base: set) -> str | None:
         return "bad_project_id"
     if req.keys() - (set(base) | {"reason", "changes", "local_screen", "expected_config_hash"}):
         return "unknown_field"
-    if not valid_text(req.get("reason"), 2000):
+    if not valid_text(req.get("reason"), REASON_MAX):
         return "bad_reason"
     if not valid_hash(req.get("expected_config_hash")):
         return "bad_expected_config_hash"
@@ -93,10 +139,6 @@ def edit_copy(cfg: dict, changes: dict) -> dict:
             block[key] = value
         trial[section] = block
     return trial
-
-
-def config_hash(cfg: dict) -> str:
-    return payload_hash(cfg)
 
 
 def read_current() -> tuple[dict, dict, tuple | None]:
@@ -139,11 +181,6 @@ def selection_fingerprint(cfg: dict, meta) -> dict:
 def approval_hash(state: dict, cfg: dict, meta) -> str:
     """Hash the approval base, including external facts that choose the cloud provider."""
     return payload_hash({"settings": state, "selection": selection_fingerprint(cfg, meta)})
-
-
-def current_approval_hash() -> str:
-    state, view, meta = read_current()
-    return approval_hash(state, view, meta)
 
 
 def _publish(before_cfg: dict, after_hash: str, changes: dict, command_id: str,
@@ -293,9 +330,6 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     """Finish the newest approved config write that did not reach config.json."""
     if receipt.get("outcome") != "applied" or receipt.get("cmd") != CMD:
         return
-    newest = _newest(getattr(db, "db", db))
-    if newest != receipt:
-        return
     info = receipt.get("settings_apply")
     if not isinstance(info, dict) or validate_changes(info.get("changes")) is not None:
         return
@@ -308,7 +342,8 @@ def replay_tx(db, receipt: dict, filesystem_changes) -> None:
     current = state_hash(persistent)
     if current == info["after"]:
         return
-    if current != info["before"]:
+    # A later approval superseded this one; its result is not what config.json holds.
+    if current != info["before"] or _newest(getattr(db, "db", db)) != receipt:
         raise ValueError("settings_changed")
     filesystem_changes.enter_context(
         _published_after_commit(persistent, info["after"], info["changes"], receipt["command_id"],

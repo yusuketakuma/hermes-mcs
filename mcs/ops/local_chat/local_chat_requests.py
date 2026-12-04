@@ -4,7 +4,7 @@ from urllib.parse import parse_qs
 
 import mcs_requests
 import request_build
-from mcs_util import payload_hash, valid_hash
+from mcs_util import payload_hash, positive, valid_hash
 
 CREATE_KEYS = frozenset({"action", "project_id", "source_message_id", "title", "assignee", "due_date", "reason",
                          "loop_artifact_id", "loop_match_confirmed"})
@@ -20,7 +20,7 @@ def fixed_code(exc):
 
 def project_error(server, project_id):
     """None when project_id is an authorized positive int, else the fixed error."""
-    if type(project_id) is not int or project_id <= 0:
+    if not positive(project_id):
         return "bad_request"
     if server.allowed is not None and project_id not in server.allowed:
         return "project_not_allowed"
@@ -55,11 +55,9 @@ def _input_error(handler, body):
     if keys is None or not set(body) <= keys:
         return "bad_request"
     error = project_error(handler.server, body.get("project_id")) or request_build.reason_error(body)
-    if error is None and action == "create" \
-            and (type(body.get("source_message_id")) is not int or body["source_message_id"] <= 0):
+    if error is None and action == "create" and not positive(body.get("source_message_id")):
         error = "bad_source_message_id"
-    if error is None and action == "update" \
-            and (type(body.get("request_id")) is not int or body["request_id"] <= 0):
+    if error is None and action == "update" and not positive(body.get("request_id")):
         error = "bad_request_id"
     return error
 
@@ -178,9 +176,19 @@ def receipt(handler, query):
     command_id = (parts.get("command_id") or [""])[0]
     digest = (parts.get("payload_hash") or [""])[0]
     result = request_build.lookup_command_receipt(handler.server.live_ledger, command_id, digest)
+    project = None
+    if "project_id" in result:
+        # A stored receipt belongs to one patient's room: the same scope as every other
+        # patient-scoped answer, and a receipt without a room is not a request's.
+        project = result.pop("project_id")
+        error = project_error(handler.server, project)
+        if error is not None:
+            handler._error(400, error)
+            return
     # A result query is a view under the compliance contract: it is answered only
     # once the access log has it, and never when the log cannot be written.
-    if not handler._audit("view", "ops_receipt", outcome="ok"):
+    if not handler._audit("view", "ops_receipt", project_id=project,
+                          patients=[project] if project is not None else (), outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, {"receipt": result})

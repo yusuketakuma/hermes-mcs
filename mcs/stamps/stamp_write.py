@@ -356,7 +356,7 @@ def _namespace(db, root, *, create=False):
     return directory, namespace
 
 
-def _live_post_state(db, req):
+def live_post_state(db, req):
     """The live-ledger own-stamp state of the target post, or a refusal code."""
     row = db.execute("SELECT project_id, body_state, content_hash FROM messages WHERE message_id=?",
                      (req["message_id"],)).fetchone()
@@ -392,7 +392,7 @@ def _check_live_intent_local(db, req, cfg, root, now, value):
         raise StampRefused("stamp_restore_hold")
     if now - value["queued_at"] > INTENT_MAX_AGE_S:
         raise StampRefused("stamp_intent_expired")
-    own, error = _live_post_state(db, req)
+    own, error = live_post_state(db, req)
     if error is not None:
         raise StampRefused(error)
     if own["state"] != "observed":
@@ -653,7 +653,7 @@ def _enqueue_local_tx(db, req, cfg, root, now):
     if root is None or not enabled_local(cfg, req["actor"]) \
             or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
         return "stamp_not_allowed", {}
-    own, error = _live_post_state(db, req)
+    own, error = live_post_state(db, req)
     if error is not None:
         return error, {}
     if own["state"] != "observed":
@@ -755,7 +755,7 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
             if not enabled_local(cfg, req["actor"]) \
                     or mcs_account.account_user_id(cfg) != req["mcs_user_id"]:
                 raise StampRefused("stamp_not_allowed")
-            _, error = _live_post_state(ledger.db, req)
+            _, error = live_post_state(ledger.db, req)
             if error is not None:
                 raise StampRefused(error)
         else:

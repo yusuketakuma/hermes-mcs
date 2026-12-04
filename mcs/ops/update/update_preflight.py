@@ -123,17 +123,26 @@ def _install_model_profiles(install_sh: str) -> dict[str, list[tuple[str, int]]]
 
 
 def _complete_model_set(model_dir: str, specs: list[tuple[str, int]]) -> bool:
-    try:
-        return all(os.path.isfile(os.path.join(model_dir, name))
-                   and os.path.getsize(os.path.join(model_dir, name)) == size
-                   for name, size in specs)
-    except OSError:
-        return False
+    """install.sh's complete_model_set_for: every file of the set exists (size is not checked)."""
+    return all(os.path.isfile(os.path.join(model_dir, name)) for name, _size in specs)
+
+
+def _requested_model_profile() -> str | None:
+    """The profile MCS_LOCAL_MODEL names for install.sh (None = auto), as install.sh reads it."""
+    request = (os.environ.get("MCS_LOCAL_MODEL") or "auto").lower()
+    if request == "auto":
+        return None
+    for key, marker in _MODEL_BLOCK_RE.items():
+        if request in marker.replace("\\", "").split("|"):
+            return key
+    # install.sh refuses an unknown name; the plan cannot predict its budget either.
+    raise ValueError("reinstall_model_budget_unverified")
 
 
 def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]]) -> str | None:
-    if not profiles:
-        return None
+    requested = _requested_model_profile()
+    if requested is not None or not profiles:
+        return requested
     model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
     plist = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "ai.mcs.llamaserver.plist")
     try:

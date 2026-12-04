@@ -32,6 +32,8 @@ STANDALONE_UNIT = "mcs-standalone.service"
 
 LINEWORKS_LABEL = "ai.mcs.lineworks"
 
+LINEWORKS_UNIT = "hermes-mcs-lineworks.service"
+
 REMOTE_ACCESS_LABEL = "ai.mcs.local-chat"
 
 SDC_LABEL = "local.mcs-sdc"

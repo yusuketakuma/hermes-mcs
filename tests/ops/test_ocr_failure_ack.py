@@ -681,3 +681,23 @@ def test_reboot_renumbering_the_device_keeps_the_ack_but_a_new_inode_voids_it(ca
     redone = observed(case)
     assert redone['acknowledged_exhausted'] == 1
     assert redone['superseded_acknowledgements'] == 1
+
+
+def test_list_keeps_other_failures_when_one_cannot_be_proven(case, capsys, monkeypatch):
+    with case.db:
+        case.db.execute("INSERT INTO attachments(attachment_id,message_id,state,sha256,bytes,downloaded_at) "
+                        "VALUES(2,1,'downloaded',?,32,1)", ('a' * 64,))
+    second = case.ledger.artifact_add(ocr.KIND, json.dumps(dict(case.doc, attachment_id=2)),
+                                      project_id=1, message_id=1, meta={'attachment_id': 2})
+    real = ack.target
+
+    def target(db, artifact_id):
+        if artifact_id == case.artifact:
+            raise ValueError('ocr_ack_source_unverified')
+        return real(db, artifact_id)
+
+    monkeypatch.setattr(ack, 'target', target)
+    assert operator.main(['--root', str(case.root), 'list']) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed['unacknowledged_exhausted'] == [second]
+    assert listed['unverified_count'] == 1 and listed['pending_failed_count'] == 2

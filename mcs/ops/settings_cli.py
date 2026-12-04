@@ -12,7 +12,9 @@ from cli_args import JapaneseArgumentParser
 from mcs_config import remote_access, validate_config
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
-CAPABILITIES = ("tailscale", "yomitoku", "local-ai", "plugin", "services", "recovery")
+_MISSING = object()
+# What the notification runtime does when a notify key is absent (it reads card_thread with `is True`).
+NOTIFY_ABSENT = {"interactive": "off", "preview_privacy": "full", "card_thread": False}
 
 
 def _json_default(value):
@@ -28,12 +30,21 @@ def _read_config():
         return None, "config_unreadable"
 
 
+def _standalone_credentials(root, transport):
+    """Whether the standalone connector can load its tokens (private JSON first, then .env)."""
+    from mcs_standalone.config import load_credentials
+    try:
+        load_credentials(root, transport)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _credential_state(root):
-    data = Path(root) / "data"
     return {
-        "slack": (data / "slack-credentials.json").is_file() or (data / "slack_credentials.json").is_file(),
-        "discord": (data / "discord-credentials.json").is_file() or (data / "discord_credentials.json").is_file(),
-        "lineworks": (data / "lineworks-credentials.json").is_file(),
+        "slack": _standalone_credentials(root, "slack"),
+        "discord": _standalone_credentials(root, "discord"),
+        "lineworks": (Path(root) / "data" / "lineworks-credentials.json").is_file(),
     }
 
 
@@ -63,12 +74,12 @@ def state(cfg, *, root=None):
     return {
         "runtime_mode": cfg.get("runtime_mode", "hermes"),
         "notification": {
-            "card": notify.get("interactive", "off"),
+            "card": notify.get("interactive", NOTIFY_ABSENT["interactive"]),
             "patient_target": cfg.get("notify_target"),
             "system_target": cfg.get("notify_system_target"),
             "route_epoch": notify.get("route_epoch", 1),
-            "preview_privacy": notify.get("preview_privacy", "full"),
-            "card_thread": notify.get("card_thread", True),
+            "preview_privacy": notify.get("preview_privacy", NOTIFY_ABSENT["preview_privacy"]),
+            "card_thread": notify.get("card_thread", NOTIFY_ABSENT["card_thread"]),
             "scopes": {name: "configured" if isinstance(notify.get(name), dict) else "not_configured"
                        for name in ("slack", "discord", "lineworks")},
         },
@@ -151,6 +162,23 @@ def _target(value):
     return value
 
 
+def _current(cfg, dotted, default=_MISSING):
+    section, sep, key = dotted.partition(".")
+    if not sep:
+        return cfg.get(section, default)
+    block = cfg.get(section)
+    return block.get(key, default) if isinstance(block, dict) else default
+
+
+def _put(changes, cfg, dotted, value, default=_MISSING):
+    """Record ``dotted`` only when it differs from the saved value; ``None`` means removal."""
+    current = _current(cfg, dotted, default)
+    if (current is _MISSING and value is None) or current == value:
+        return False
+    changes[dotted] = value
+    return True
+
+
 def _csv(value, name, *, integer=False):
     items = [item.strip() for item in value.split(",") if item.strip()]
     if not items:
@@ -205,10 +233,22 @@ def _scope_changes(cfg, changes, effects, transport, args):
     effects.extend(["notification_cards", "notification_worker", "route_epoch"])
 
 
+def _validate(changes):
+    """Refuse the ledger's forbidden keys before any value is printed or recorded."""
+    import settings_ops
+    error = settings_ops.validate_changes(changes)
+    if error == "settings_key_forbidden":
+        raise ValueError(f"{settings_ops.forbidden_setting(changes)} は認証情報か実行方式の項目のため、"
+                         "mcs settings では保存できません。値は表示・保存していません")
+    if error:
+        raise ValueError(error)
+
+
 def collect_changes(args, cfg):
     changes = {}
     effects = []
-    if args.notify_card is not None and args.notify_card != (cfg.get("notify") or {}).get("interactive", "off"):
+    if args.notify_card is not None \
+            and args.notify_card != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
         changes["notify.interactive"] = args.notify_card
         effects.extend(["route_epoch", "notification_worker"])
     if args.notify_text is not None:
@@ -221,14 +261,16 @@ def collect_changes(args, cfg):
         if new != cfg.get("notify_system_target"):
             changes["notify_system_target"] = new
             effects.extend(["route_epoch", "notification_worker"])
-    if args.preview_privacy is not None:
-        changes["notify.preview_privacy"] = args.preview_privacy
+    if args.preview_privacy is not None \
+            and _put(changes, cfg, "notify.preview_privacy", args.preview_privacy,
+                    NOTIFY_ABSENT["preview_privacy"]):
         effects.append("notification_cards")
-    if args.card_thread is not None:
-        changes["notify.card_thread"] = _on_off(args.card_thread, "--card-thread")
+    if args.card_thread is not None \
+            and _put(changes, cfg, "notify.card_thread", _on_off(args.card_thread, "--card-thread"),
+                    NOTIFY_ABSENT["card_thread"]):
         effects.append("notification_cards")
-    if args.semantic_mode is not None:
-        changes["semantic.mode"] = None if args.semantic_mode == "auto" else args.semantic_mode
+    if args.semantic_mode is not None and _put(
+            changes, cfg, "semantic.mode", None if args.semantic_mode == "auto" else args.semantic_mode):
         effects.append("external_ai")
     if args.ocr is not None:
         enabled = _on_off(args.ocr, "--ocr")
@@ -251,8 +293,8 @@ def collect_changes(args, cfg):
         changes["local_llm.admission"] = _on_off(args.local_llm_admission, "--local-llm-admission")
         effects.append("local_ai")
     if args.runtime_mode is not None:
-        changes["runtime_mode"] = args.runtime_mode
-        effects.extend(["runtime_mode", "services"])
+        raise ValueError("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
+                         "先に導入環境を切り替えてから設定してください")
     for transport in ("slack", "discord", "lineworks"):
         _scope_changes(cfg, changes, effects, transport, args)
     for item in args.set or []:
@@ -262,23 +304,25 @@ def collect_changes(args, cfg):
         if key.count(".") > 1:
             raise ValueError("--set は SECTION.KEY までです。通知接続範囲は --slack-channel などの専用オプションを使ってください")
         value = _json_value(raw)
-        changes[key] = value
+        _validate({key: value})
+        if not _put(changes, cfg, key, value):
+            continue
         effects.append("config")
-        if key == "notify.interactive" and value != (cfg.get("notify") or {}).get("interactive", "off"):
+        if key == "notify.interactive" \
+                and value != (cfg.get("notify") or {}).get("interactive", NOTIFY_ABSENT["interactive"]):
             effects.extend(["route_epoch", "notification_worker", "notification_cards"])
         elif key.startswith("notify.") or key == "notify":
             effects.extend(["notification_worker", "notification_cards"])
     if "route_epoch" in effects:
         epoch = ((cfg.get("notify") or {}).get("route_epoch") or 1) + 1
         changes["notify.route_epoch"] = epoch
+    _validate(changes)
     return changes, sorted(set(effects))
 
 
 def _capability_notes(cfg, changes):
     notes = []
     caps = _capabilities(cfg)
-    if changes.get("runtime_mode") == "hermes" and caps["plugin"] == "disabled_by_installer":
-        notes.append("Hermes plugin はinstallerで省略されています。通知カードを使うには再導入計画が必要です")
     if changes.get("attachment_ocr.enabled") is True and caps["yomitoku"] != "selected":
         notes.append("OCR engine はinstall capabilityとして未選択です。--with-yomitoku 相当の導入が必要です")
     if changes.get("local_llm.url") is not None and caps["local_ai"] == "disabled_by_installer":
@@ -394,9 +438,11 @@ def restart_connections(cfg):
 
 
 def _human_ok(args):
-    if args.confirm_human is True and isinstance(args.reason, str) and args.reason.strip() and len(args.reason) <= 200:
+    import settings_ops
+    if args.confirm_human is True and isinstance(args.reason, str) and args.reason.strip() \
+            and len(args.reason) <= settings_ops.REASON_MAX:
         return True
-    print("設定の変更には --confirm-human と200字以内の --reason が必要です。"
+    print(f"設定の変更には --confirm-human と{settings_ops.REASON_MAX}字以内の --reason が必要です。"
           "先に mcs settings plan で内容を確認してください。")
     return False
 
@@ -439,17 +485,14 @@ def apply_settings(args):
         return 0
     if not _human_ok(args):
         return 2
-    if "runtime_mode" in changes:
-        print("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
-              "先に導入環境を切り替えてから設定してください。")
-        return 2
     notify_after = changes.get("notify") if isinstance(changes.get("notify"), dict) else cfg.get("notify", {})
     interactive_after = changes.get("notify.interactive", notify_after.get("interactive"))
     if interactive_after == "lineworks" and cfg.get("runtime_mode", "hermes") != "standalone":
+        import service_contract
         home = Path.home()
         service_files = (
-            home / "Library/LaunchAgents/ai.mcs.lineworks.plist",
-            home / ".config/systemd/user/hermes-mcs-lineworks.service",
+            home / "Library/LaunchAgents" / f"{service_contract.LINEWORKS_LABEL}.plist",
+            home / ".config/systemd/user" / service_contract.LINEWORKS_UNIT,
         )
         if not any(path.is_file() for path in service_files):
             print("LINE WORKSアダプターの常駐設定がないため切替を保存していません。"
@@ -487,7 +530,7 @@ def apply_settings(args):
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
     receipt_error = None
-    if receipt is None and receipt_error is None:
+    if receipt is None:
         print("ほかの設定保存処理が終わってから再試行してください。")
         return 3
     if receipt is not None and receipt.get("outcome") != "applied":
@@ -540,7 +583,7 @@ def apply_settings(args):
             print("設定は保存しましたが、常駐サービスへの反映を完了できませんでした。"
                   "mcs setup services を再実行してください。")
             return rc
-    if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards", "runtime_mode"))
+    if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards"))
                            or any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.") for key in effect_changes)):
         restart_connections(saved)
     print("反映しました。mcs settings doctor で設定と稼働状態を確認してください。")
@@ -580,7 +623,7 @@ def doctor(args):
 def edit(args):
     print("対話式の設定変更は現在、通知カード・通知先・ローカル常駐画面の基本項目に対応しています。")
     print("詳細な変更は mcs settings plan / apply と --set KEY=JSON を使ってください。")
-    print("まず現在値を表示します。変更せず終えるには Ctrl-D または 0 を選んでください。")
+    print("まず現在値を表示します。")
     cfg, error = _read_config()
     if error:
         print("設定ファイルを読み取れません。mcs doctor で確認してください。")

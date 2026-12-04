@@ -135,3 +135,67 @@ def test_approval_hash_tracks_external_provider_selection(monkeypatch):
     selected["provider"] = "openai"
     second = settings_ops.approval_hash(state, cfg, None)
     assert first != second
+
+
+@pytest.mark.parametrize("changes", [
+    {"notify.slack": {"bot_token": "synthetic-secret"}},
+    {"notify": {"slack": {"app_token": "synthetic-secret"}}},
+    {"cloud_llm": {"api_key": "synthetic-secret"}},
+    {"notify": {"lineworks": {"accounts": [{"client_secret": "synthetic-secret"}]}}},
+    # A dotted key must not pose as the data-keyed user_names path.
+    {"notify": {"lineworks.user_names": {"client_secret": "synthetic-secret"}}},
+    # A list in place of user_names does not inherit its data-keyed treatment.
+    {"notify.lineworks": {"user_names": [{"bot_token": "synthetic-secret"}]}},
+])
+def test_secret_keys_nested_in_values_are_rejected(conf, tmp_path, changes):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    receipt = mcs_requests.apply_command(db, _req(json.loads(conf.read_text()), changes))
+    stored = db.db.execute("SELECT receipt_json FROM command_receipts").fetchone()[0]
+    db.close()
+    assert receipt["outcome"] == "rejected"
+    assert receipt["error"] == "settings_key_forbidden"
+    assert "synthetic-secret" not in stored
+    assert "synthetic-secret" not in conf.read_text()
+
+
+def test_lineworks_user_ids_are_data_not_setting_keys():
+    names = {"secretary@example.jp": "合成 秘書", "token-desk@example.jp": "合成 窓口"}
+    assert settings_ops.validate_changes({"notify": {"lineworks": {"user_names": names}}}) is None
+    assert settings_ops.validate_changes({"notify.lineworks": {"user_names": names}}) is None
+    # A secret-like setting key next to (or inside) the data map is still refused.
+    assert settings_ops.validate_changes(
+        {"notify.lineworks": {"user_names": names, "client_secret": "x"}}) == "settings_key_forbidden"
+    assert settings_ops.validate_changes(
+        {"notify.lineworks": {"user_names": {"u1": {"bot_token": "x"}}}}) == "settings_key_forbidden"
+
+
+def test_settings_reason_limit_matches_the_cli_contract(conf, tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    receipt = mcs_requests.apply_command(db, _req(cfg, {"notify.card_thread": False}, reason="x" * 201))
+    db.close()
+    assert receipt["outcome"] == "rejected"
+    assert json.loads(conf.read_text())["notify"]["card_thread"] is True
+
+
+def test_superseded_approval_retry_is_not_reported_as_saved(conf, tmp_path, monkeypatch):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    cfg = json.loads(conf.read_text())
+    first = _req(cfg, {"notify.card_thread": False})
+    real_publish = settings_ops._publish
+
+    def busy(before, after, changes, command_id, model_provider=None):
+        raise ValueError("config_busy")
+    monkeypatch.setattr(settings_ops, "_publish", busy)
+    with pytest.raises(ValueError, match="config_busy"):
+        mcs_requests.apply_command(db, first)
+    monkeypatch.setattr(settings_ops, "_publish", real_publish)
+    second = _req(cfg, {"notify_max_age_h": 48})
+    assert mcs_requests.apply_command(db, second)["outcome"] == "applied"
+
+    with pytest.raises(ValueError, match="settings_changed"):
+        mcs_requests.apply_command(db, first)
+    saved = json.loads(conf.read_text())
+    db.close()
+    assert saved["notify"]["card_thread"] is True
+    assert saved["notify_max_age_h"] == 48

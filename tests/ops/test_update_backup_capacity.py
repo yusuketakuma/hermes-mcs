@@ -231,3 +231,57 @@ def test_reinstall_budget_reuses_a_running_openai_compatible_model(monkeypatch, 
     install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
     assert update_preflight.reinstall_disk_requirement(
         {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3
+
+
+def test_reinstall_budget_follows_the_model_the_installer_is_told_to_use(monkeypatch, tmp_path):
+    import update_preflight
+    home = tmp_path / "home"
+    (home / "models").mkdir(parents=True)
+    monkeypatch.setattr(update_preflight, "HOME", str(home))
+    monkeypatch.setattr(update_preflight.os.path, "expanduser", lambda p: str(home) + p[1:] if p.startswith("~") else p)
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setenv("MCS_LOCAL_MODEL", "qwen3.8-27b")
+
+    def refused(*args, **kwargs):
+        raise ConnectionRefusedError("no synthetic local model server")
+
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", refused)
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    cfg = {"runtime_mode": "standalone"}
+    assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == 6 * 1024 ** 3 + 16_564_259_744
+    # install.sh counts a model file as present by its existence, so the plan does too.
+    (home / "models" / "Qwen3.8-27B-UD-Q4_K_M.gguf").write_text("partial")
+    assert update_preflight.reinstall_disk_requirement(cfg, [], install_sh) == 6 * 1024 ** 3
+
+
+def test_reinstall_plan_blocks_when_the_installer_is_told_an_unknown_model(capacity, monkeypatch):
+    import update_preflight
+    capacity.free = 10 ** 15
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setenv("MCS_LOCAL_MODEL", "synthetic-unknown-model")
+
+    def refused(*args, **kwargs):
+        raise ConnectionRefusedError("no synthetic local model server")
+
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", refused)
+    monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
+    monkeypatch.setattr(update_planning, "recorded_install_args", lambda: [])
+    result = capacity.updater.plan("v1.0.1")
+    assert "reinstall_model_budget_unverified" in result["blockers"]
+    assert result["route"] == "blocked"
+
+
+def test_reinstall_plan_treats_an_empty_model_name_as_auto_like_install_sh(capacity, monkeypatch):
+    import update_preflight
+    capacity.free = 10 ** 15
+    monkeypatch.setattr(update_preflight.sys, "platform", "darwin")
+    monkeypatch.setenv("MCS_LOCAL_MODEL", "")
+
+    def refused(*args, **kwargs):
+        raise ConnectionRefusedError("no synthetic local model server")
+
+    monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", refused)
+    monkeypatch.setattr(update_planning, "precheck_tag", lambda tag: ["install_sh_changed"])
+    monkeypatch.setattr(update_planning, "recorded_install_args", lambda: [])
+    result = capacity.updater.plan("v1.0.1")
+    assert "reinstall_model_budget_unverified" not in result["blockers"]

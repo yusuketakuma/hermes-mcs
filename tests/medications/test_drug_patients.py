@@ -179,3 +179,18 @@ def test_overlong_revised_names_are_counted_not_raised(corpus):
     codes, names, limits = drug_patients.formulary_identities(None, watch)
     assert names == ["架空製品錠5mg"] and limits == {"names_not_matched": 1, "identities_truncated": False}
     drug_patients.find(view_of(corpus), identities=codes, names=names)
+
+
+def test_a_retired_semantic_job_is_not_a_failed_fetch(corpus):
+    current(corpus, 1, 11, ["キラナ"])
+    corpus.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,reason_code) "
+                      "VALUES('semantic',1,11,'failed','semantic_retired')")
+    corpus.db.commit()
+    report = drug_patients.find(view_of(corpus), name="キラナ")
+    timeline = drug_timeline.timeline(view_of(corpus), 1)
+    assert report["coverage"]["failed_fetch_jobs"] == 0 and "取得失敗あり" not in report["explanation"]
+    assert "取得失敗" not in timeline["explanation"]
+    corpus.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state) VALUES('reply',1,11,'failed')")
+    corpus.db.commit()
+    assert drug_patients.find(view_of(corpus), name="キラナ")["coverage"]["failed_fetch_jobs"] == 1
+    assert "取得失敗" in drug_timeline.timeline(view_of(corpus), 1)["explanation"]

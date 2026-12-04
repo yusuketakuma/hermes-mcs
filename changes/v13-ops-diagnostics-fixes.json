@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "退役した意味解析jobとOCR失敗一覧の表示を修正",
+  "summary": "人の承認で退役させた意味解析jobを、`mcs jobs` の診断で原因不明の失敗ではなく退役済み（再実行・調査不要）と表示します。薬剤言及履歴と患者横断検索の「取得失敗」にも数えません。現在の意味解析の出力（semantic_facts_v4 など）がある投稿のjobは退役候補から外し、退役も断ります。OCR失敗の受付一覧は、1件の証跡を照合できなくても残りを表示し、照合できなかった件数を `unverified_count` で示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["Obsidian向けエクスポートで送信者名に改行があっても見出しを作らないようにしました。"],
+  "refs": ["mcs/ops/commands/job_diagnostics.py", "mcs/semantic/semantic_policy.py", "mcs/medications/drug_timeline.py", "mcs/ops/ocr_failure_ack.py", "mcs/extract/attachment_ocr_ack.py", "mcs/ops/brain_export.py"]
+}

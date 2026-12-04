@@ -40,8 +40,7 @@ def _settings_for_edit():
     raw, before = config_edit._snapshot()
     cfg = mcs_util._load_config(path)
     if (str(mcs_util.CONF_PATH) != path or mcs_util._provider_config_active(path)
-            or config_edit._snapshot()[1] != before or cfg != config_edit._parse(raw)
-            or str(mcs_util.CONF_PATH) != path):
+            or config_edit._snapshot()[1] != before or cfg != config_edit._parse(raw)):
         raise config_edit.ConfigConflict("config_changed")
     return cfg
 

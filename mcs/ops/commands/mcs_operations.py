@@ -217,10 +217,7 @@ def _apply_semantic_retire_tx(db, req: dict, now: float) -> tuple[str | None, di
     targets = payload.get("targets")
     if not isinstance(targets, list) or not targets or any(type(mid) is not int or mid <= 0 for mid in targets):
         return "invalid_payload", {"job_id": row["job_id"]}
-    semantic_kinds = ("semantic_assess", "semantic_facts", "semantic_facts_v2", "semantic_facts_audit",
-                      "semantic_facts_repair", "canonical_projection", "semantic_source_manifest",
-                      "semantic_summary", "semantic_audit", "semantic_candidate", "semantic_repair",
-                      "semantic_summary_format_repair")
+    from semantic_policy import RETIRE_PROGRESS_KINDS as semantic_kinds
     marks = ",".join("?" for _ in semantic_kinds)
     for message_id in targets:
         if db.execute(

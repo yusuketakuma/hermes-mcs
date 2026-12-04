@@ -228,9 +228,12 @@ def command(args, *, services) -> int:
             # the target in current Tailscale versions, so verify the root proxy before removing it.
             for port in sorted({current.get("port", REMOTE_ACCESS_PORT), REMOTE_ACCESS_PORT}):
                 targets.append(legacy_tcp_target(port))
-            host = current.get("tailnet_host")
+            # Without a saved name this Mac's current tailnet name is checked: a
+            # publication left behind is only counted stopped once the status
+            # shows it gone, and an unknown name proves nothing.
+            host = current.get("tailnet_host") or this_mac(cli)[0]
             for target in targets:
-                present = bool(host) and has_publication(cli, host, target)
+                present = has_publication(cli, host, target) if host else None
                 if present is None:
                     unpublished = False
                 elif present:
@@ -334,8 +337,9 @@ def enroll_command(args) -> int:
     if not ledger.exists():
         print("訪問記録の台帳がまだありません。先に mcs setup remote で常駐画面を設定してください。")
         return 1
-    db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+    db = None
     try:
+        db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
         try:
             if args.first_admin:
                 token = homecare_sessions.issue_enrollment(db, first_admin=True)
@@ -347,11 +351,13 @@ def enroll_command(args) -> int:
                        "enrollment_login_unset": "その職員にはTailscaleのログイン名が未登録です。職員の画面でログイン名を登録してから発行してください。"}
             print(problem.get(str(exc), "登録リンクを発行できませんでした。"))
             return 1
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, RuntimeError):
+        # RuntimeError: homecare_store refuses a file that is not its ledger.
         print("台帳を開けませんでした。mcs_setup.py check で確認してください。")
         return 1
     finally:
-        db.close()
+        if db is not None:
+            db.close()
     cfg = mcs_util.load_config_checked() or {}
     host = (remote_access(cfg) or {}).get("tailnet_host")
     print("登録リンクを発行しました。30分以内・1回だけ使えます。トークンは再表示できません。")

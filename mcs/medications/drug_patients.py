@@ -91,7 +91,7 @@ def find(view, *, name=None, identities=None, names=(), cfg=None, limit=50, incl
         totals["patients_fetch_failed"] += patient["fetch_state"] == "failed"
         totals["incomplete_reply_roots"] += incomplete_reply_roots(view.db, pid)
         totals["failed_fetch_jobs"] += view.db.execute(
-            "SELECT count(*) FROM fetch_jobs WHERE project_id=? AND state='failed'", (pid,)).fetchone()[0]
+            f"SELECT count(*) FROM fetch_jobs WHERE project_id=? AND {drug_timeline.FETCH_FAILED}", (pid,)).fetchone()[0]
         if found["mentions"]:
             found["posts"] = len(found["posts"])
             del found["_key"]

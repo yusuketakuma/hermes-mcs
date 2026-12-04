@@ -25,10 +25,9 @@ def available(handler):
     """``True`` when this staff member may send stamps, or the fixed reason the buttons
     stay disabled: the intake unwired, or the operator not registered."""
     cmd_int = handler.server.cmd_int
+    # The intake is wired only for a resident (--tailnet-host) launch, whose answers all have a staff session.
     if cmd_int is None or not cmd_int.is_dir():
         return "intake_unavailable"
-    if handler.user is None:
-        return True      # local capability mode decides nothing here — there is no staff actor
     try:
         cfg = mcs_util.load_config(mcs_util.CONF_PATH)
     except Exception:
@@ -95,7 +94,7 @@ def status(handler, query):
 
 def _body_valid(body):
     pid, mid, op, reason = body.get("project_id"), body.get("message_id"), body.get("op"), body.get("reason")
-    return not (type(pid) is not int or pid <= 0 or type(mid) is not int or mid <= 0
+    return not (not mcs_util.positive(pid) or not mcs_util.positive(mid)
                 or op not in ("add", "cancel")
                 or op == "add" and body.get("reaction_type") not in stamp_contract.REACTION_LABELS
                 or not isinstance(reason, str) or not reason.strip() or len(reason) > 200)
@@ -104,18 +103,18 @@ def _body_valid(body):
 def _command(handler, snap, body, account):
     """``(intake request, None)`` built from the snapshot's evidence, or ``(None, fixed error)``."""
     pid, mid, op = body["project_id"], body["message_id"], body["op"]
-    row = snap.execute("SELECT project_id, content_hash, body_state FROM messages WHERE message_id=?",
-                       (mid,)).fetchone()
-    patient = snap.execute("SELECT is_archived FROM patients WHERE project_id=?", (pid,)).fetchone()
     allowed = handler.server.allowed
-    if (row is None or row["project_id"] != pid or patient is None or patient["is_archived"]
-            or allowed is not None and pid not in allowed
-            or row["body_state"] != "full" or not isinstance(row["content_hash"], str)
-            or len(row["content_hash"]) != 64):
+    if allowed is not None and pid not in allowed:
         return None, "stamp_target_invalid"
-    own, error = stamp_write._live_post_state(snap, {"project_id": pid, "message_id": mid})
-    if error is not None or own["state"] != "observed":
-        return None, error or "stamp_observation_required"
+    # The same target check (post of this unarchived patient) the drain re-runs on the live ledger.
+    own, error = stamp_write.live_post_state(snap, {"project_id": pid, "message_id": mid})
+    if error is not None:
+        return None, error
+    row = snap.execute("SELECT content_hash, body_state FROM messages WHERE message_id=?", (mid,)).fetchone()
+    if row["body_state"] != "full" or not isinstance(row["content_hash"], str) or len(row["content_hash"]) != 64:
+        return None, "stamp_target_invalid"
+    if own["state"] != "observed":
+        return None, "stamp_observation_required"
     if op == "cancel" and own["type"] is None:
         return None, "stamp_own_changed"
     now = time.time()
@@ -124,7 +123,7 @@ def _command(handler, snap, body, account):
            "project_id": pid, "message_id": mid, "mcs_user_id": account,
            "source_hash": row["content_hash"], "reason": body["reason"].strip(), "op": op,
            "confirmed_at": now,
-           "expected_own": {"type": own["type"], "observed_at": own["observed_at"] or now}}
+           "expected_own": {"type": own["type"], "observed_at": own["observed_at"]}}
     if op == "add":
         req["reaction_type"] = body["reaction_type"]
     common = {"version", "cmd", "command_id", "actor", "human_confirmed", "project_id"}

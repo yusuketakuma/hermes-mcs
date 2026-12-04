@@ -10,7 +10,7 @@ mcs settings list --json
 mcs settings doctor
 ```
 
-`list` は秘密値を表示しません。Slack・Discord・LINE WORKSの認証情報は、登録ファイルがあるかだけを示します。`doctor` は設定JSONの誤り、選択した通知サービスに必要な接続設定、ローカル常駐画面とTailscale導入設定の差分をJSONで示します。
+`list` は秘密値を表示しません。認証情報は登録の有無だけを示します。Slack・Discordは、standalone接続が実際に読み込める認証情報（`data/` の認証情報JSON、なければ `.env` のトークン）があるかを確かめます。LINE WORKSは登録ファイルがあるかを示します。`doctor` は設定JSONの誤り、選択した通知サービスに必要な接続設定、ローカル常駐画面とTailscale導入設定の差分をJSONで示します。
 
 ## 変更前の確認
 
@@ -66,7 +66,7 @@ mcs settings apply --local-llm-url http://127.0.0.1:8080 --local-llm-model qwen 
 mcs settings apply --semantic-mode shadow --confirm-human --reason "外部AIの比較運用を承認"
 ```
 
-上記以外の設定は `SECTION.KEY=JSON` 形式で変更できます。通知接続範囲のような深い階層は専用オプションを使ってください。
+上記以外の設定は `SECTION.KEY=JSON` 形式で変更できます。通知接続範囲のような深い階層は専用オプションを使ってください。現在値と同じ値は変更として扱いません。認証情報らしい名前（token・secret・password・credential・api_key を含む名前）のキーは、値のJSONの中にあっても `plan` の段階で拒否し、値を表示・保存しません。実行方式（`runtime_mode`）の切替も `mcs settings` では扱いません。
 
 ```bash
 mcs settings plan --set notify_max_age_h=24 --set notify.card_thread=false

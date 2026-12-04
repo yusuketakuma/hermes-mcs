@@ -81,11 +81,11 @@ def mcs_subject(method, route, query, body, result):
             ids += _ids(row.get("candidates"))
         ids = list(dict.fromkeys(ids))
         return (None, ids) if ids else None
-    if method == "POST" and route in ("link", "unlink", "link.bulk"):
+    if method == "POST" and route in ("link", "unlink"):
         project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
-        if project is not None:
-            return project, [project]
+        return (project, [project]) if project is not None else None
     if method == "POST" and route == "link.bulk":
+        # Every row names its own room; a top-level project is not what the write links.
         rows = (body or {}).get("rows") if isinstance(body, dict) else None
         ids = list(dict.fromkeys(_ids(rows if isinstance(rows, list) else ())))
         return (None, ids) if ids else None
@@ -173,30 +173,41 @@ def _record(handler, method, route, subject, outcome):
                           project_id=project, patients=patients, outcome=outcome)
 
 
+def _failed(handler, method, route, subject, outcome):
+    """Close a recorded submission whose write did not happen, like request.confirm's enqueue_failed."""
+    if subject is not None:
+        _record(handler, method, route, subject, outcome)
+
+
 def handle(handler, method, route, query=None, body=None):
     """Answer one api/hc/ request; answers that used MCS rooms are recorded before they are returned."""
     allowed = handler.server.allowed
-    pre_recorded = False
+    subject = None
     if method == "POST" and route in ("link", "unlink", "link.bulk"):
         # The write validates against MCS rooms before it mutates the ledger.  Record
         # that access before the mutation: if the log is unavailable nothing is written.
         subject = mcs_subject(method, route, query, body, None)
         if subject is not None:
-            outcome = "project_not_allowed" if allowed is not None and subject[0] not in allowed else "submit"
+            outcome = ("project_not_allowed" if allowed is not None
+                       and any(project not in allowed for project in subject[1]) else "submit")
             if not _record(handler, method, route, subject, outcome):
                 handler._error(503, "access_log_unavailable")
                 return
-            pre_recorded = True
+    pre_recorded = subject is not None
     try:
         result = answer(handler.server, method, route, query, body)
     except homecare_store.Conflict as exc:
+        _failed(handler, method, route, subject, "conflict")
         handler._json(409, homecare_api.error_body(exc))
     except ValueError as exc:
+        _failed(handler, method, route, subject, "rejected")
         handler._json(400, homecare_api.error_body(exc))
     except OverflowError:
         # An id beyond SQLite's integer range names no record.
+        _failed(handler, method, route, subject, "rejected")
         handler._error(400, "bad_request")
     except (OSError, sqlite3.Error):
+        _failed(handler, method, route, subject, "storage_unavailable")
         handler._error(503, "storage_unavailable")
     else:
         if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok"):

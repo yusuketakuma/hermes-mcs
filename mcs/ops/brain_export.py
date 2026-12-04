@@ -292,7 +292,7 @@ def _patient_md(pid: int, name: str, info: dict, roll: dict, *, measurement_conf
         lines.append(f"\n## next planned\n\n{roll['next_planned']}\n")
     if roll.get("top_senders"):
         lines.append("\n## top senders\n\n"
-                     + ", ".join(f"{n}({c})" for n, c in roll["top_senders"]) + "\n")
+                     + ", ".join(f"{_line(n)}({c})" for n, c in roll["top_senders"]) + "\n")
     if roll.get("unrefreshed_message_ids"):
         lines.append(f"\n> unrefreshed_message_ids: {len(roll['unrefreshed_message_ids'])} message ids"
                      " (削除の証拠ではない。tombstone は coverage.collection.deleted)\n")

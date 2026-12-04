@@ -563,3 +563,28 @@ def test_remote_enroll_issues_a_first_admin_link_once(tmp_path, monkeypatch, cap
     db.commit()
     db.close()
     assert remote.enroll_command(SimpleNamespace(first_admin=False, staff_id=1)) == 1
+
+
+def test_off_without_a_saved_name_checks_this_macs_publications(tailnet, monkeypatch):
+    tailnet.cfg = {}
+    tailnet.present = {"unix:/private/local-chat.sock"}
+    hosts = []
+    monkeypatch.setattr(remote, "has_publication",
+                        lambda cli, host, target: hosts.append(host) or target in tailnet.present)
+    assert tailnet.run(off=True) == 0
+    assert ["serve", "--bg", "unix:/private/local-chat.sock", "off"] in tailnet.calls
+    assert set(hosts) == {HOST}
+    # Not signed in and no saved name: nothing proves the publication is gone.
+    tailnet.present = {"unix:/private/local-chat.sock"}
+    tailnet.status = {"BackendState": "Stopped"}
+    assert tailnet.run(off=True) == 1 and tailnet.present == {"unix:/private/local-chat.sock"}
+
+
+def test_remote_enroll_reports_an_unreadable_ledger(tmp_path, monkeypatch, capsys):
+    import homecare_store
+    ledger = tmp_path / "data" / "homecare.db"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_bytes(b"synthetic, not a database" * 64)
+    monkeypatch.setattr(homecare_store, "default_path", lambda root: ledger)
+    assert remote.enroll_command(SimpleNamespace(first_admin=True, staff_id=None)) == 1
+    assert "台帳を開けませんでした" in capsys.readouterr().out

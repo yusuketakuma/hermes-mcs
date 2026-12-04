@@ -9,7 +9,7 @@
 履歴は書き換えず、解消した項目だけをここに記します。
 
 - M1: 対応済み（6f7deb7）。`notify_views._patient_context_list` の経過の行は、解析が完了したと確認できた場合だけ「記載が見つかりません」と出し、そうでなければ「記載の有無は未確認（解析・取得が未完了）」と出します。`patient_context_view.py` に「記載なし」は残っていません。
-- S4: 対応済み（b9ef23f）。`mcs_setup._doctor_context_refresh` は `patient_context_status.state_counts` を使い、保留・失敗・依存の欠落・不正な記録があれば warning、読取りができなければ unknown にします。
+- S4: 対応済み（b9ef23f）。`setup_doctor._doctor_context_refresh` は `patient_context_status.state_counts` を使い、保留・失敗・依存の欠落・不正な記録があれば warning、読取りができなければ unknown にします。
 - S5: 一部対応（b9ef23f）。全18状態の訳と、未知の状態の表示が入りました。次の作成予定時刻は、HEAD 306bfff の時点でも 🧾 の状態行に出ていません。
 - M2: 一部対応（b9ef23f）。件数は doctor と 🧾 に出ますが、患者1人単位の解除コマンドは、HEAD 306bfff の時点でまだありません。
 

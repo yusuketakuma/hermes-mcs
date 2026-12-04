@@ -145,14 +145,12 @@ def _runtime_migration_interrupted_steps(entry: dict, cfg: dict | None = None) -
     migration = entry.get("runtime_migration") or {}
     backup = migration.get("backup_path") or "<退避先不明>"
     configured = (cfg or {}).get("recovery_python")
+    updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
     # During the migration the interpreter running this updater may itself have
     # been moved aside. The independent recovery Python is outside the update
     # tree precisely so this report remains actionable in that window.
-    python = configured if isinstance(configured, str) and os.path.isabs(configured) else sys.executable
-    py = shlex.quote(python)
-    updater = shlex.quote(os.path.join(REPO, "mcs/ops/mcs_update.py"))
     if isinstance(configured, str) and os.path.isabs(configured):
-        status = f"{py} {updater} status"
+        status = f"{shlex.quote(configured)} {updater} status"
     else:
         status = f"checkout外のPython 3.10以上で {updater} status を実行する"
     return [status,

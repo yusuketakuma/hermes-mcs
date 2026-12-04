@@ -83,10 +83,7 @@ def main(argv=None):
                 if not 1 <= args.min_age_days <= 3650 or not 1 <= args.limit <= 200:
                     raise ValueError("retirable_bounds_invalid")
                 cutoff = time.time() - args.min_age_days * 86400
-                kinds = ("semantic_assess", "semantic_facts", "semantic_facts_v2", "semantic_facts_audit",
-                         "semantic_facts_repair", "canonical_projection", "semantic_source_manifest",
-                         "semantic_summary", "semantic_audit", "semantic_candidate", "semantic_repair",
-                         "semantic_summary_format_repair")
+                from semantic_policy import RETIRE_PROGRESS_KINDS as kinds
                 marks = ",".join("?" for _ in kinds)
                 query = (
                     "SELECT job_id,project_id,payload,created_at FROM main.fetch_jobs WHERE kind='semantic' "

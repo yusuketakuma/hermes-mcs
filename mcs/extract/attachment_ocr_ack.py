@@ -204,6 +204,21 @@ def build_plan(db, artifact_ids):
     return {'version': 1, 'action': ACTION, 'database_identity': database_identity(db), 'targets': targets}
 
 
+def observe_failure(db, attachment_id):
+    """One downloaded attachment's latest OCR record and whether it is a current failure."""
+    source = attachment_ocr._source(db, attachment_id)
+    prior = attachment_ocr._latest(db, source) if source is not None else None
+    pending = (source is not None and attachment_ocr._matching(prior, source)
+               and prior['state'] in ('failed', 'unavailable'))
+    return source, prior, pending
+
+
+def exhausted_overlap(prior):
+    """Whether a current failure is the exhausted table-overlap kind an operator can acknowledge."""
+    return (prior.get('reason') == 'output_schema_table_overlap'
+            and type(prior.get('attempts')) is int and prior['attempts'] == 3)
+
+
 def failure_counts(db, *, cfg=None, deadline=None):
     """Observe one bounded failure cohort and verify its receipts on a borrowed snapshot."""
     if not db.in_transaction:
@@ -225,11 +240,10 @@ def failure_counts(db, *, cfg=None, deadline=None):
     for item in observed[:256]:
         if deadline is not None and time.monotonic() >= deadline:
             break
-        source = attachment_ocr._source(db, item[0])
-        prior = attachment_ocr._latest(db, source) if source is not None else None
+        source, prior, pending = observe_failure(db, item[0])
         if prior is not None and not attachment_ocr._matching(prior, source):
             verified = False
-        if source is not None and attachment_ocr._matching(prior, source) and prior['state'] in ('failed', 'unavailable'):
+        if pending:
             counts['pending_failed'] += 1
             reason = prior.get('reason')
             proof, accepted = None, False
@@ -238,7 +252,7 @@ def failure_counts(db, *, cfg=None, deadline=None):
                 reasons[reason] = reasons.get(reason, 0) + 1
             if type(prior.get('attempts')) is int and prior['attempts'] == 3:
                 counts['exhausted_failed'] += 1
-                if reason == 'output_schema_table_overlap':
+                if exhausted_overlap(prior):
                     try:
                         current = target(db, prior['artifact_id'])
                         proof = current['proof']

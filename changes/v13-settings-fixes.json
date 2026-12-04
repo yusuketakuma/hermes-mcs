@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "mcs settings の診断・再試行・同値指定の誤表示を修正",
+  "summary": "standalone 構成で .env のトークンだけで稼働している場合に `mcs settings doctor` が認証情報なしと誤判定しなくなりました。別の承認で上書きされた変更を同じ command_id で再試行しても「保存しました」と表示せず、plan からのやり直しを案内します。現在値と同じ値の指定は変更として扱いません。`notify.card_thread` がない設定でも `--card-thread on` で有効にできます。",
+  "upgrade": "追加操作は不要です。承認理由の上限は案内どおり200字で、台帳側でも同じ上限を確認します。",
+  "details": ["doctor は standalone 接続と同じ読込み処理で Slack・Discord の認証情報を確かめます（値は表示しません）。", "追い越された承認の再試行は終了コード3で止まります。", "`--preview-privacy`・`--card-thread`・`--semantic-mode`・`--set` は現在値と比べてから変更に含め、同じ値なら常駐サービスの再反映も行いません。項目が設定にないときは、通知処理が実際に使う既定値（`card_thread` は無効、`preview_privacy` は full）と比べ、`mcs settings` の状態表示も同じ値を出します。", "`mcs settings edit` の案内から、受け付けない入力操作の説明を削除しました。"],
+  "refs": ["mcs/ops/settings_cli.py", "mcs/ops/settings_ops.py", "mcs/ops/services/service_contract.py"]
+}

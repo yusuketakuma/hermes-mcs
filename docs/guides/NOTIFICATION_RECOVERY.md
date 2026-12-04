@@ -369,7 +369,8 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
    失敗artifactのidと件数を確認します。件数はこのページの分です。
    `next_after_attachment_id` に数値があれば、同じコマンドの末尾に
    `--after-attachment-id <その数値>` を付けて次のページを表示します。
-   証跡を照合できないときはエラーが返ります。
+   受付の記録や最新のOCR記録を照合できないときはエラーが返ります。
+   失敗元の証跡を照合できない失敗は一覧に載せず、`unverified_count` に数えます。この失敗は受付できないため、担当者に確認してもらいます。
    患者名・本文・元ファイル名を操作理由や共有する計画へ記載しないでください。
 2. `"$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" plan --artifact-id <対象artifact>`
    で計画を作成し、非公開ファイルに保存します。対象は1回最大20件です。

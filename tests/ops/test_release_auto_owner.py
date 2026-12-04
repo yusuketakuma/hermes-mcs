@@ -1063,3 +1063,71 @@ def test_offer_is_not_requested_with_revoked_or_expired_consent(store):
     deps = FakeDeps()
     assert owner_mod.request_offer(store, deps) is not None
     assert len(deps.sent) == 1
+
+
+# --- same-version restart precedes termination ---------------------------------
+
+def _restart_fails_once(deps):
+    real = deps.restart_same_version
+    failures = [RuntimeError('synthetic restart failure')]
+
+    def restart():
+        if failures:
+            raise failures.pop()
+        real()
+    deps.restart_same_version = restart
+
+
+@pytest.mark.parametrize('central', ['cancelled', 'not_found'])
+def test_cancel_prestart_keeps_prepared_until_same_version_restart_succeeds(store, central):
+    seed(store)
+    deps = FakeDeps()
+    op_id = _prepared_owner(store, deps)
+    if central == 'cancelled':
+        owner_mod.request_start(store, deps)
+    _restart_fails_once(deps)
+    with pytest.raises(RuntimeError, match='synthetic restart failure'):
+        release_auto_abort.cancel_prestart(store, deps, op_id, reason='REVOKED_BEFORE_START')
+    assert state.load(store)['active']['phase'] == 'PREPARED'
+    info = owner_mod.resume(store, deps)
+    assert info['action'] == ('cancelled' if central == 'cancelled' else 'deferred')
+    assert state.load(store)['active'] is None
+    assert deps.restarts == 1
+
+
+def _preparing(store, deps, op_id, deadline):
+    def begin(new):
+        a = new['active']
+        a['phase'] = 'PREPARING'
+        a['prepare_nonce'] = 'a' * 64
+        a['prepare_deadline'] = deadline
+        new['prepare_budget'].append({'operation_id': op_id,
+                                      'started_at': deps.now_ms() - 70000,
+                                      'ended_at': None, 'reserved_ms': 120000})
+    owner_mod._mutate(store, begin)
+
+
+def test_expired_preparing_stays_until_same_version_restart_succeeds(store):
+    seed(store)
+    deps = FakeDeps()
+    op_id, _ = staged(store, deps)
+    _preparing(store, deps, op_id, deps.now_ms() - 1)
+    _restart_fails_once(deps)
+    with pytest.raises(RuntimeError, match='synthetic restart failure'):
+        owner_mod.resume(store, deps)
+    assert state.load(store)['active']['phase'] == 'PREPARING'
+    assert owner_mod.resume(store, deps)['action'] == 'deferred'
+    assert state.load(store)['active'] is None and deps.restarts == 1
+
+
+def test_cancel_preparing_restarts_the_same_version_before_deferring(store):
+    seed(store)
+    deps = FakeDeps()
+    op_id, _ = staged(store, deps)
+    _preparing(store, deps, op_id, deps.now_ms() + 60000)
+    _restart_fails_once(deps)
+    with pytest.raises(RuntimeError, match='synthetic restart failure'):
+        release_auto_abort.cancel_prestart(store, deps, op_id)
+    assert state.load(store)['active']['phase'] == 'PREPARING'
+    assert release_auto_abort.cancel_prestart(store, deps, op_id) == {'action': 'deferred', 'notified': False}
+    assert state.load(store)['active'] is None and deps.restarts == 1

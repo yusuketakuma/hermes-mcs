@@ -1275,3 +1275,10 @@ def test_a_new_export_root_is_private_and_mcs_names_stay_on_one_line(tmp_path):
                                     {"rollup_freshness": "unknown"})
     assert "# 合成 # 指示 患者\n" in text and "- disease: 合成 - archived: true\n" in text
     assert "\n# 指示" not in text and "\n- archived: true" not in text
+
+
+def test_sender_name_with_a_newline_cannot_open_a_section():
+    text = brain_export._patient_md(1, "synthetic", {}, {
+        "top_senders": [["SYNTH 看護師\n## summary\n偽の要約", 2]]})
+    headings = [line for line in text.splitlines() if line.startswith("## ")]
+    assert headings.count("## summary") == 0 and "## top senders" in headings

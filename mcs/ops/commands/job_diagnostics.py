@@ -40,6 +40,7 @@ _REASONS = {
     "llm_prompt_rejected": ("model", "ローカルモデルが入力を受け付けない状態を確認してください。"),
     "llm_cloud_failed": ("investigate", "クラウド要求の送信結果と会計記録を確認してください。"),
     "internal_error": ("investigate", "処理中のエラーについて診断情報を確認してください。"),
+    "semantic_retired": ("retired", "人の承認で退役させたjobです。再実行や調査は不要です。"),
 }
 for _phase in ("assess", "audit", "loops"):
     for _kind in ("resource", "retryable", "hard"):
@@ -283,6 +284,9 @@ def _diagnose(db, cfg, job_id, now, metrics):
         blockers.append("needs_current_generation")
     if row["reason_code"] == "semantic_payload_invalid":
         blockers.append("invalid_payload")
+    retired = row["kind"] == "semantic" and row["reason_code"] == "semantic_retired"
+    if retired:
+        blockers.append("retired")
     settings, errors = semantic_policy.runtime_config(cfg if isinstance(cfg, dict) else {})
     scope = {key: settings.get(key) for key in ("mode", "project_ids", "until")}
     if errors or settings["mode"] == "off":
@@ -324,7 +328,10 @@ def _diagnose(db, cfg, job_id, now, metrics):
     code, evidence_id = (_evidence(metrics, row, digest, payload_generation(payload))
                          if payload is not None else (None, None))
     warnings = []
-    if code is None:
+    if retired:
+        code, basis = "semantic_retired", "retire_receipt"
+        remedy = {"code": _REASONS[code][0], "description": _REASONS[code][1]}
+    elif code is None:
         code, basis = "unknown", "unbound_or_missing"
         remedy = {"code": "investigate", "description": "失敗理由を確認してから対応してください。"}
         warnings.append("reason_unverified")

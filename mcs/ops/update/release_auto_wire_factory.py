@@ -6,7 +6,10 @@ v3 pinはrelease control rootのauto-v3-pins.jsonだけから読む。
 endpoint.jsonは使わない(v3 device APIはSUPPORT_HOST)。bundle pinsは
 pin fileとの相互照合専用で不一致はfail-closed。enrollment未完了・
 auto provision未適用・pin未配置・credential不整合ではNone(fail-closed)を返す。
-release_metadataのattestation trustは未配線のまま(consent/owner経路では不使用)。
+release_metadataのattestation trust(release_trust・release_scope)は未配線のまま。
+consent経路はrelease_metadataを使わない。owner tick経路はbuild_depsがこのwireの
+release_metadataから契約digestを取るため、配線されるまでstageはWIRE_UNAVAILABLEで
+保留する(段階導入。changes archive 1.3.1 auto-update-v3-contract-digests)。
 """
 
 import os

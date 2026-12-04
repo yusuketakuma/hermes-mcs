@@ -110,7 +110,9 @@ def test_set_accepts_json_and_preserves_null_removal_semantics(conf):
 def test_list_never_prints_secret_file_contents(conf, capsys):
     data = conf.parent / "data"
     data.mkdir()
-    (data / "slack-credentials.json").write_text('{"token":"SYNTHETIC_PRIVATE_MARKER"}')
+    secret = data / "slack-credentials.json"
+    secret.write_text('{"bot_token":"xoxb-SYNTHETIC_PRIVATE_MARKER","app_token":"xapp-SYNTHETIC_PRIVATE_MARKER"}')
+    secret.chmod(0o600)
     assert settings_cli.main(["list", "--json"]) == 0
     out = capsys.readouterr().out
     assert json.loads(out)["credentials_present"]["slack"] is True
@@ -343,3 +345,85 @@ def test_config_changed_conflict_requires_new_command_id(conf, monkeypatch, caps
     out = capsys.readouterr().out
     assert "新しい command_id" in out
     assert "同じ command_id" not in out
+
+
+def test_plan_rejects_a_token_nested_in_a_section_value(conf, capsys):
+    args = _args(set=['notify.slack={"bot_token":"xoxb-SYNTHETIC-PRIVATE-MARKER"}'])
+    assert settings_cli.plan(args) == 2
+    out = capsys.readouterr().out
+    assert "SYNTHETIC-PRIVATE-MARKER" not in out
+    assert json.loads(out)["changed"] is False
+
+
+def test_plan_does_not_offer_apply_for_a_runtime_mode_switch(conf, capsys):
+    assert settings_cli.plan(_args(runtime_mode="standalone")) == 2
+    assert "route" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("values", [
+    {"preview_privacy": "full"},
+    {"card_thread": "off"},
+    {"semantic_mode": "auto"},
+    {"set": ["notify.interactive=\"slack\""]},
+])
+def test_options_equal_to_the_current_value_are_not_changes(conf, monkeypatch, capsys, values):
+    called = []
+    monkeypatch.setattr(settings_cli, "record_settings_approval", lambda req: called.append(req))
+    assert settings_cli.apply_settings(_args(**values)) == 0
+    assert "変更はありません" in capsys.readouterr().out
+    assert not called
+
+
+def test_scope_change_keeps_lineworks_user_ids_that_look_like_secret_names(conf):
+    cfg = json.loads(conf.read_text())
+    cfg["notify"]["lineworks"] = {
+        "profile": "synthetic", "application_id": "123", "team_id": "456", "channel_id": "room1",
+        "allowed_user_ids": ["secretary@example.jp"], "project_ids_auto": True,
+        "user_names": {"secretary@example.jp": "合成 秘書"}}
+    conf.write_text(json.dumps(cfg))
+    assert settings_cli.apply_settings(_args(slack_channel="C22222222")) == 0
+    saved = json.loads(conf.read_text())["notify"]
+    assert saved["slack"]["channel_id"] == "C22222222"
+    assert saved["lineworks"]["user_names"] == {"secretary@example.jp": "合成 秘書"}
+
+
+@pytest.mark.parametrize("setting, item", [
+    ('notify.lineworks={"user_names":{"u1":{"client_secret":"SYNTHETIC-PRIVATE-MARKER"}}}',
+     "notify.lineworks.user_names.u1.client_secret"),
+    ('notify={"lineworks.user_names":{"client_secret":"SYNTHETIC-PRIVATE-MARKER"}}',
+     "notify.lineworks.user_names.client_secret"),
+    ('notify.lineworks={"user_names":[{"bot_token":"SYNTHETIC-PRIVATE-MARKER"}]}',
+     "notify.lineworks.user_names.bot_token"),
+])
+def test_forbidden_setting_message_names_the_item_without_its_value(conf, capsys, setting, item):
+    before = conf.read_text()
+    assert settings_cli.apply_settings(_args(set=[setting])) != 0
+    out = capsys.readouterr()
+    assert item in out.out + out.err
+    assert conf.read_text() == before
+    assert "SYNTHETIC-PRIVATE-MARKER" not in out.out + out.err
+
+
+def test_card_thread_on_is_saved_when_the_key_is_absent(conf, capsys):
+    # The notification runtime treats a missing notify.card_thread as off.
+    assert "card_thread" not in json.loads(conf.read_text())["notify"]
+    assert settings_cli.apply_settings(_args(card_thread="on")) == 0
+    assert json.loads(conf.read_text())["notify"]["card_thread"] is True
+    assert settings_cli.state(json.loads(conf.read_text()))["notification"]["card_thread"] is True
+
+
+def test_state_reports_an_absent_card_thread_as_off(conf):
+    assert settings_cli.state(json.loads(conf.read_text()))["notification"]["card_thread"] is False
+
+
+def test_doctor_accepts_standalone_tokens_from_private_env(conf, capsys):
+    cfg = json.loads(conf.read_text())
+    cfg["runtime_mode"] = "standalone"
+    conf.write_text(json.dumps(cfg))
+    env = conf.parent / ".env"
+    env.write_text("SLACK_BOT_TOKEN=xoxb-synthetic\nSLACK_APP_TOKEN=xapp-synthetic\n")
+    env.chmod(0o600)
+    settings_cli.doctor(SimpleNamespace())
+    report = json.loads(capsys.readouterr().out)
+    assert report["state"]["credentials_present"]["slack"] is True
+    assert not any(problem.startswith("slack:") for problem in report["problems"])
