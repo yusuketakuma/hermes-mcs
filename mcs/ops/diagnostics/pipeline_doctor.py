@@ -53,11 +53,15 @@ _CLOUD_MODEL_PREFIXES = ("claude-", "gpt-")
 # The fixed codes a context pass record may carry (cloud_backlog_codes._context_pass_observation); any
 # other value in the log is reported as "unclassified", so no free text reaches the report.
 _PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.REFUSAL_CODES
-_PASS_STATUSES = frozenset({"complete", "deferred", "source_changed"})
+# "error": a pass that ended in an exception (a busy database) and is retried in seconds; it saved nothing,
+# so it is counted with the passes that did no work, never as a failure
+_PASS_STATUSES = frozenset({"complete", "deferred", "source_changed", "error"})
 TOP_CODES = 3
-# A context worker that logged no pass for this long has stopped: the longest gap a working one leaves.
-# A local lane may spend a 3600 s extraction batch between its passes; a cloud child passes at least every
-# pass deadline (900 s) plus its longest wait (60 s). Every worker resting or waiting still logs each pass.
+# A context worker that logged no pass for this long has stopped: it is above the longest gap a working
+# one leaves. Between two passes a local lane runs at most one context pass (900 s), one extraction batch
+# (900 s), one Jev turn (a 150 s lock wait, a 300 s start window and one job of job_budget_seconds, at most
+# 1260 s, plus 30 s) and one idle wait (300 s): 3840 s. A cloud child passes at least every pass deadline
+# (900 s) plus its longest wait (60 s). A lane waiting to save a carried result logs no pass meanwhile.
 SILENT_S = 4800
 
 
@@ -112,12 +116,14 @@ def judge_context(outputs, failures, silent):
     ``silent`` (True: no pass for SILENT_S; False: one passed since; None: the log does not reach back).
 
     Nothing records how much is left, so without an output it is never drained: only a silence is
-    certain."""
+    certain. A silence decides first: an output saved before it does not make a silent worker live."""
+    if silent:
+        return "stalled", "no_activity"
     if outputs:
         return _by_failures(outputs, failures, ("outputs_written", "outputs_failing"))
     if silent is None:
         return "unknown", "log_window_truncated"
-    return ("stalled", "no_activity") if silent else ("unknown", "remaining_not_counted")
+    return "unknown", "remaining_not_counted"
 
 
 def judge_cloud(succeeded, failed):
@@ -253,11 +259,11 @@ def _extract_points(records):
 
 def _context_passes(records, start, now, reaches_back):
     """The context passes of both workers (a cloud child logs an ``event``, a local lane a
-    ``patient_context`` record; extract_llm_resident._context_role): the window's failed passes, the
-    fixed codes of the window's other passes that did no work, by worker, and whether every worker went
-    silent (judge_context). A resting worker repeats the reason of the pass before it, so a code counts
-    passes, not patients."""
-    last, failures, codes = None, 0, {"cloud": Counter(), "local": Counter()}
+    ``patient_context`` record; extract_llm_resident._context_role): the fixed codes of the window's
+    passes that did no work, by worker, and whether every worker went silent (judge_context). A resting
+    worker repeats the reason of the pass before it, so a code counts passes, not patients. A failed pass
+    is counted from its saved row (_context_outputs), never from the log."""
+    last, codes = None, {"cloud": Counter(), "local": Counter()}
     for record in records:
         if record.get("event") == "patient_context_pass":
             worker, observed = "cloud", record
@@ -267,23 +273,25 @@ def _context_passes(records, start, now, reaches_back):
             continue
         last = record["ts"] if last is None else max(last, record["ts"])
         status = observed.get("status")
-        if record["ts"] < start or status == "progressed" or observed.get("done") == 1:
+        if record["ts"] < start or status in ("progressed", "failed") or observed.get("done") == 1:
             continue
-        if status in ("failed", "error"):
-            failures += 1
-            continue
-        # the refusal that kept a unit from the cloud names it best; a pass without a reason, its status
-        code = observed.get("cloud_refusal") or observed.get("reason") or status
+        # the refusal that kept a unit from the cloud names it best; a pass without a reason, its status;
+        # an exception's reason is its type name, so the pass counts as "error"
+        code = status if status == "error" else observed.get("cloud_refusal") or observed.get("reason") or status
         codes[worker][code if type(code) is str and code in _PASS_CODES | _PASS_STATUSES else "unclassified"] += 1
     silent = False if last is not None and now - last <= SILENT_S else True if reaches_back else None
-    return {"failures": failures, "codes": codes, "silent": silent}
+    return {"codes": codes, "silent": silent}
 
 
 def _context_outputs(ledger, start):
-    """Work a successful unit saved in the window (patient_context_refresh_save) by any worker: an
-    overview (lane A), a scanned source unit's chunks (lane B, counted once per unit) and an audited scan
-    checkpoint (lane C). The progress row and a scan row are also written for a claim, a failure or a
-    hold, and a later hold of the same source replaces lane B's checkpoint, so neither is read as one."""
+    """Work saved in the window (patient_context_refresh_save) by any worker, as ``(outputs, failures)``.
+
+    An output is a successful unit: an overview (lane A), a scanned source unit's chunks (lane B, counted
+    once per unit) and an audited scan checkpoint (lane C). The progress row and a scan row are also
+    written for a claim, a failure or a hold, and a later hold of the same source replaces lane B's
+    checkpoint, so neither is read as one. A failure is a lane B or C unit that failed: its scan row
+    carries the failure and when it happened. A later hold copies both, so a failure counts once, by when
+    it happened. A lane A failure is kept only in the patient's progress row and is not counted."""
     state = patient_context_refresh_state
     outputs = len(ledger.window("meta", state.KIND, start))
     units = set()
@@ -291,11 +299,15 @@ def _context_outputs(ledger, start):
         units.add((_json_object(raw_meta) or {}).get("unit_key"))
     # a scan row carries its facts: only its flags are read, on the rows the kind and time index select
     flag = "CASE WHEN json_valid(content) AND json_type(content)='object' THEN json_extract(content,'$.{}') END"
-    for audited, failure, held, quality in ledger.each(ledger.rows(
-            "SELECT " + ", ".join(flag.format(key) for key in ("audited", "failure", "held", "quality_state"))
+    failures = set()
+    for project_id, message_id, audited, failure, failure_at, held, quality in ledger.each(ledger.rows(
+            "SELECT project_id, message_id, " + ", ".join(flag.format(key) for key in (
+                "audited", "failure", "failure_at", "held", "quality_state"))
             + " FROM artifacts WHERE kind=? AND created_at>=? ORDER BY created_at", (state.SCAN, start))):
         outputs += audited == 1 and not failure and not held and quality is None
-    return outputs + len(units)
+        if failure and type(failure_at) in (int, float) and failure_at >= start:
+            failures.add((project_id, message_id, failure_at))
+    return outputs + len(units), len(failures)
 
 
 def _cloud(ledger, cfg, start, passes, log_stop):
@@ -408,10 +420,10 @@ def _context(ledger, cfg, start, passes, log_stop):
         return _row("disabled", "context_off")
     if log_stop:
         return _row("unknown", log_stop)
-    outputs, stop = ledger.step(lambda: _context_outputs(ledger, start))
+    value, stop = ledger.step(lambda: _context_outputs(ledger, start))
     if stop:
         return _row("unknown", stop)
-    failures = passes["failures"]
+    outputs, failures = value
     return _row(*judge_context(outputs, failures, passes["silent"]), completions=outputs, failures=failures,
                 codes=passes["codes"]["cloud"] + passes["codes"]["local"])
 

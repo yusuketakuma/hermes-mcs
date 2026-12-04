@@ -86,8 +86,11 @@ def context_pass(worker, status, reason=None, unit=None, **fields):
 
 
 def output(home, kind=SCAN, *, ago, meta=None, unit="u1", **content):
-    """A stored context row (a scan row is an audited checkpoint unless told otherwise)."""
-    add(home, kind, ago=ago, project_id=1, content={"failure": None, "held": False, "audited": True, **content},
+    """A stored context row (a scan row is an audited checkpoint unless told otherwise); a failure is
+    saved with when it happened (patient_context_refresh_save)."""
+    stamp = {"failure_at": NOW - ago * MIN} if content.get("failure") else {}
+    add(home, kind, ago=ago, project_id=1,
+        content={"failure": None, "held": False, "audited": True, **stamp, **content},
         meta={"unit_key": unit, "model": "local-synthetic", **(meta or {})})
 
 
@@ -374,6 +377,8 @@ def test_a_failure_recovered_by_a_retry_is_progressing(home):
 def test_outputs_with_more_failures_than_outputs_are_degraded(home):
     log(home, *((50 - i, context_pass("local", "failed", "patient_context_length_stop", unit="B")) for i in range(24)),
         (20, context_pass("local", "progressed", unit="A", done=1)))
+    for i in range(24):
+        output(home, ago=50 - i, failure="patient_context_length_stop")
     output(home, OVERVIEW, ago=20)
     result = report(home)
     row = result["pipelines"]["patient_context"]
@@ -439,6 +444,41 @@ def test_failed_or_held_rows_are_not_outputs(home):
     assert (*verdict(row), row["completions"], row["failures"]) == ("unknown", "remaining_not_counted", 0, 1)
 
 
+def test_a_retried_exception_is_no_failure_and_shows_as_a_code(home):
+    # a database locked for three minutes: the child retries its pass every 5 seconds, each ending in an
+    # exception that saved nothing (cloud_backlog_codes._context_retry_delay), in a healthy hour
+    log(home, *((50 - 10 * i, context_pass("cloud", "progressed", unit="A", done=1)) for i in range(5)),
+        *((30 - i / 12, context_pass("cloud", "error", "OperationalError")) for i in range(36)),
+        (5, context_pass("cloud", "deferred", NOTHING_DUE)))
+    for i in range(5):
+        output(home, OVERVIEW, ago=50 - 10 * i)
+    result = report(home, {**CFG, "cloud_llm": CLOUD_ON})
+    row = result["pipelines"]["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"], codes(row)) == \
+        ("progressing", "outputs_written", 5, 0, [("error", 36), (NOTHING_DUE, 1)])
+
+
+def test_a_failure_kept_by_a_later_hold_counts_once(home):
+    # a lane C hold copies the failed row's failure and its time; a failure before the window is not counted
+    output(home, ago=20, failure="patient_context_length_stop")
+    add(home, SCAN, ago=10, project_id=1, content={"failure": "patient_context_length_stop", "failure_at": NOW - 20 * MIN,
+                                                   "audited": False, "quality_state": "held"})
+    add(home, SCAN, ago=10, project_id=2, content={"failure": "patient_context_length_stop", "failure_at": NOW - 90 * MIN,
+                                                   "audited": False, "quality_state": "held"})
+    log(home, (5, context_pass("local", "deferred", NOTHING_DUE)))
+    assert run(home)["patient_context"]["failures"] == 1
+
+
+def test_outputs_saved_before_every_worker_went_silent_are_stalled(home):
+    # a whole day's window: one output 1000 minutes ago, and no worker has logged a pass for 100 minutes
+    (home / "data" / "mcs.log").write_text(json.dumps({"event": "synthetic", "ts": NOW - 1500 * MIN}) + "\n")
+    log(home, (1000, context_pass("local", "progressed", unit="A", done=1)),
+        (100, context_pass("local", "deferred", "patient_context_waiting")))
+    output(home, OVERVIEW, ago=1000)
+    row = pipeline_doctor.diagnose(home, 1440, CFG, now=NOW)["pipelines"]["patient_context"]
+    assert (*verdict(row), row["completions"]) == ("stalled", "no_activity", 1)
+
+
 def test_a_scanned_unit_counts_once_even_after_a_later_hold_replaced_its_checkpoint(home):
     # lane B saves the unit's chunks and its checkpoint; a lane C hold of the same source then replaces
     # the checkpoint in its slot, leaving the chunks
@@ -460,6 +500,7 @@ def test_patient_context_counts_outputs_whichever_worker_wrote_them(home, meta):
     # the cloud route; a child that failed does not outweigh them
     log(home, (40, context_pass("local", "progressed", unit="B")), (30, context_pass("cloud", "failed", unit="B")))
     output(home, CHUNK, ago=40, meta=meta)
+    output(home, ago=30, failure="patient_context_length_stop")
     row = run(home, {**CFG, "cloud_llm": CLOUD_ON})["patient_context"]
     assert (*verdict(row), row["completions"], row["failures"]) == ("progressing", "outputs_written", 1, 1)
 
