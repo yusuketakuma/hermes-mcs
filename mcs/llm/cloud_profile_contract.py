@@ -16,7 +16,11 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
 
     Ordered selection keeps an unpinned request on its selected provider.
     Its selection remains available for history matching while sends are
-    blocked. Already pinned QC requests use resolve_contract independently."""
+    blocked. Already pinned QC requests use resolve_contract independently.
+    Under ``provider: auto`` a provider stopped for its account or key
+    (:data:`FAILOVER_REASONS`) yields to the next provider in
+    ``provider_order`` whose own contract is usable now; that selection is
+    sent under its provider's pinned contract (:func:`route_contract`)."""
     settings, errors = cloud_policy.resolve_settings(cfg, root)
     if errors:
         return None, errors
@@ -29,7 +33,37 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
               or cloud_policy.budget_block_reason(
                   ledger, settings, max_tokens=cloud_policy.selection_max_tokens(selection),
                   selection=selection))
+    if reason in FAILOVER_REASONS:
+        alternate = _failover_selection(cfg, selection["provider"], route=route, purpose=purpose,
+                                        root=root, ledger=ledger)
+        if alternate is not None:
+            return alternate, []
     return selection, [reason] if reason else []
+
+
+# Only a provider's own account or key stop moves new work to another provider: caps,
+# cooldowns, prices and the owner's stop switch hold every provider alike.
+FAILOVER_REASONS = frozenset({"auth_error", "payment_required"})
+
+
+def _failover_selection(cfg, stopped, *, route, purpose, root, ledger):
+    """The first other provider in ``provider_order`` whose contract may send now, or None.
+
+    Only ``provider: auto`` fails over; an explicitly named provider stays pinned. Key,
+    facility review, mode, stops and caps are judged by :func:`resolve_contract` alone."""
+    configured = cloud_policy.cloud_config(cfg)[0]
+    if configured["provider"] != "auto":
+        return None
+    for name in configured["provider_order"]:
+        if name == stopped:
+            continue
+        pin = route_contract(cfg, {"provider": name}, route=route, purpose=purpose, root=root)
+        if pin is None:
+            continue
+        state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, ledger=ledger, wait=False)
+        if state.state == "usable":
+            return state.selection
+    return None
 
 
 def profile_for_settings(cfg, settings, *, route, purpose, provider=None):
@@ -218,6 +252,62 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
         if reason:
             return judged("waiting", reason, selection)
     return judged("usable", None, selection)
+
+
+def selection_settings(cfg, settings, selection, *, route, purpose, root=None):
+    """The settings ``selection`` is judged and sent under: ``settings`` for the configured
+    provider, else the stand-in provider's own while its contract is usable
+    (:func:`resolve_contract`, as the send checks it), or None."""
+    if selection is None or selection["provider"] == settings["provider"]:
+        return settings
+    pin = route_contract(cfg, selection, route=route, purpose=purpose, root=root)
+    if pin is None:
+        return None
+    state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root, wait=False)
+    return state.settings if state.state == "usable" else None
+
+
+def request_contract(provider, model, effort):
+    """The reuse key ({backend, model, prompt}) of one request shape, or None for an unknown shape."""
+    module = provider_registry.provider_module(provider)
+    if module is None or (model, effort) not in module.VALID_MODEL_EFFORTS:
+        return None
+    return module.provider_contract(model, effort)
+
+
+def answer_current(cfg, contract, *, route, purpose, root=None):
+    """Whether a paid answer bought under ``contract`` (:func:`request_contract`) is current:
+    the configuration still gives its provider that model and effort for this use.
+
+    -> True, False, or None while the configuration is unverified (unreadable, a synthesized
+    fallback view, a provider-settings update in progress, or invalid). Which provider takes
+    new work, the order, a stop and whether the provider is still offered decide nothing: an
+    answer is bought again only after its own provider's profile changed."""
+    provider = contract.get("backend") if isinstance(contract, Mapping) else None
+    if provider not in PROVIDERS:
+        return None
+    view = _contract_config(cfg, provider, root, wait=False)
+    if view is None:
+        return None
+    configured, errors = cloud_policy.cloud_config(view)
+    if errors:
+        return None
+    chosen, errors = profile_for_settings(view, configured, route=route, purpose=purpose, provider=provider)
+    if errors or chosen is None:
+        return None
+    return request_contract(provider, chosen["model"], chosen["effort"]) == dict(contract)
+
+
+def serving_provider(cfg, ledger, root=None):
+    """The provider new work goes to while the configured one is stopped (:func:`resolve_profile`), or None."""
+    settings, errors = cloud_policy.resolve_settings(cfg, root)
+    if errors:
+        return None
+    selection, errors = resolve_profile(cfg, route="reextract", purpose="backlog", root=root,
+                                        ledger=ledger, ordered=True)
+    if errors or selection is None or selection["provider"] == settings["provider"]:
+        return None
+    return selection["provider"]
 
 
 def configured_models(cfg, settings):

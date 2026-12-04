@@ -13,7 +13,7 @@ import cloud_client
 import provider_registry
 from anthropic_client import AnthropicError
 from cloud_usage_accounting import (
-    KINDS, PROFILE_MAX_TOKENS, PROVIDERS, _accounting_meta, _accounting_snapshot,
+    KINDS, PROFILE_MAX_TOKENS, PROVIDERS, _accounting_meta, model_provider, _accounting_snapshot,
     _confirmed_anthropic_payment, _confirmed_openai_quota, _matching_bound_rows, _price_definition,
     _receipt_meta, _reserve_valid, _settled, profile_contract_valid, reservation_evidence_batch)
 import cloud_usage_record
@@ -248,6 +248,23 @@ def _selection_differs(previous, candidate, current_body):
     return isinstance(old_effort, str) and old_effort != new_effort
 
 
+def _answer_stale(previous, candidate, current_body, answer_current):
+    """Whether a confirmed success may be bought again: the candidate differs from it (another
+    model or a proven other effort) and the configuration no longer gives the answering provider
+    the contract it was bought under (``answer_current`` judges a request contract,
+    cloud_profile_contract.answer_current under the live configuration). Without that judge only
+    the candidate's own provider is known. The identical request, one whose effort is unproven,
+    an unknown contract and an unverified configuration never buy an answer again."""
+    if not _selection_differs(previous, candidate, current_body):
+        return False
+    if answer_current is None:
+        return model_provider(previous['model']) == model_provider(candidate['model'])
+    from cloud_profile_contract import request_contract
+    effort = previous['effort'] if 'effort' in previous else _legacy_request_effort(previous, current_body)
+    contract = request_contract(model_provider(previous['model']), previous['model'], effort)
+    return contract is not None and answer_current(contract) is False
+
+
 def _verified_request_history(ledger, *, route, project_id, message_id, unit_key):
     """Enumerate the unit's reservation/result history and prove it well-formed:
     every receipt parses, every reservation validates, and each result settles
@@ -407,7 +424,7 @@ def _result_stale(row, previous, now):
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
                             supersede=None, supersede_reasons=None, already_ended=None, now=None,
-                            account_stopped=False):
+                            account_stopped=False, answer_current=None):
     """Keep an unresolved or already answered logical request from being sent again.
 
     With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
@@ -613,12 +630,14 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 # Never-sent attempts and provider-proven unbilled rate limits are free;
                 # account/payment refusals reopen only through their explicit human-resume contract.
                 continue
-            # A confirmed successful result may be deliberately reprocessed
-            # with a different selection (model, output bound or effort).
+            # A confirmed successful result is bought again, on whichever provider
+            # takes the work, only once its own provider's contract changed
+            # (_answer_stale); the order or a failover never buys it again.
             # An ambiguous send never grants that retry.
             if (not local_fallback and prompt_verified and settled and not validation_failed
                     and result.get('usage') is not None and result.get('http_class') == 'http_200'
-                    and result.get('error_kind') is None and _selection_differs(previous, candidate, current_body)):
+                    and result.get('error_kind') is None
+                    and _answer_stale(previous, candidate, current_body, answer_current)):
                 continue
             # The one validated result of the same request: a proven success, a settled
             # failure, or an unsettled one. A verified settled failure permits a resend on

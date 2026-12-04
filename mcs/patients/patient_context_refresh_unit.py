@@ -414,9 +414,18 @@ class _Unit:
                                                       route_provider=self.snapshot["route"]["provider"])
 
     def cloud_route(self, unit):
-        """Record the unit under the cloud backend that answered it."""
+        """Record the unit under the cloud backend that answered it.
+
+        An answer from another provider standing in for a stopped one is recorded under the
+        route's provider, with the provider that answered beside it, so a switch never makes
+        the patient's context stale."""
+        route_provider = self.snapshot["route"]["provider"]
+        stood_in = (isinstance(route_provider, dict)
+                    and route_provider.get("backend") != unit.contract.get("backend"))
         patient_context_refresh_state._record_backend(self.meta, patient_context_refresh_state._cloud_provenance(
-            unit.contract, unit.model, self.cloud_selection), provider=unit.contract)
+            unit.contract, unit.model, self.cloud_selection),
+            provider=route_provider if stood_in else unit.contract,
+            sent_provider=unit.contract if stood_in else None)
 
     def saved_route(self, saved_meta):
         """Record the unit under the backend of the stored row it reuses."""
@@ -747,6 +756,12 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
                 root=extract_llm.HOME)
             if errors or cloud_selection is None:
                 return None, {"status": "source_changed", "done": 0, **stats}
+        # A stand-in provider's selection is judged under that provider's own settings.
+        cloud_settings = cloud_profile_contract.selection_settings(
+            cfg, cloud_settings, cloud_selection, route="patient_context", purpose="patient_context",
+            root=extract_llm.HOME)
+        if cloud_settings is None:
+            return None, {"status": "source_changed", "done": 0, **stats}
     cloud_input = (patient_context_refresh_state._cloud_input_binding(ledger.db, pid, snapshot)
                    if cloud_settings is not None and lane != "B" else None)
     return _Unit(ledger, cfg, claim, now=now, workday_id=workday_id, deadline=deadline, admit=admit,

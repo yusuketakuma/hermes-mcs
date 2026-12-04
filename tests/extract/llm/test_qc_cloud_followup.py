@@ -477,10 +477,10 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
     pin = cloud_profile_contract.route_contract(cfg, selection, route="reextract", purpose="backlog", root=worker.HOME)
     assert pin['quality_repair']['provider'] == 'anthropic'
 
-    def repair(unit_pin=pin):
+    def repair(unit_pin=pin, unit_selection=selection):
         unit = cloud_inference.CloudInferenceUnit(ledger, cfg, route="reextract", project_id=1, message_id=1,
             unit_key="1", deadline=time.monotonic() + 180, current=lambda: True,
-            dispatch=lambda fn, **kwargs: fn(), owner={}, selection=selection, input_binding="0" * 64,
+            dispatch=lambda fn, **kwargs: fn(), owner={}, selection=unit_selection, input_binding="0" * 64,
             pin=unit_pin)
         return unit.spawn_quality_repair()
     prompt = "完全合成の修復依頼です。"
@@ -490,7 +490,11 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
     assert len(cloud_calls) == 1 and _reservations(ledger) == 1
     # The preference flips: an unpinned repair would now go to the other provider...
     _both_providers(cfg, order=("openai", "anthropic"))
-    assert repair(None).selection['provider'] == 'openai'
+    # (a unit carrying another provider's selection is pinned to that provider, so the
+    # unpinned unit takes the selection made under the new preference)
+    fresh = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
+                                                   ledger=ledger, ordered=True)[0]
+    assert repair(None, fresh).selection['provider'] == 'openai'
     # ...the pinned one keeps its contract and reuses its paid answer.
     again = repair()
     assert cloud_profile_contract.selection_contract(again.selection) == pin['quality_repair']

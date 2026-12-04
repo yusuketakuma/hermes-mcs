@@ -70,7 +70,11 @@ def context_workers(limit, backlog_open):
 
 
 def _backlog_admission(root, cfg, settings, ledger, route):
-    """Return an optional message restriction and the reason work must wait."""
+    """Return an optional message restriction and the reason work must wait.
+
+    A primary stopped for its account or key already yields to a usable alternate
+    in ``resolve_profile``; only a primary held by a cap or other shared wait keeps
+    new work waiting, while open QC attempts on another provider resume."""
     import cloud_policy
     import cloud_profile_contract
     selection, errors = cloud_profile_contract.resolve_profile(
@@ -92,7 +96,7 @@ def _backlog_admission(root, cfg, settings, ledger, route):
 
 
 def _resumable_qc_ids(root, cfg, settings, ledger):
-    """New requests wait for the primary. An open QC attempt already owns its provider."""
+    """New requests wait for a primary held by a cap. An open QC attempt already owns its provider."""
     import cloud_policy
     import cloud_profile_contract
     from extract_llm_qc import _open_attempt_contracts

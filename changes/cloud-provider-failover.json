@@ -1,0 +1,26 @@
+{
+  "category": "changed",
+  "title": "停止した外部AIの提供元を飛ばして別の提供元で処理",
+  "summary": "cloud_llm.provider が auto のとき、Anthropic と OpenAI のどちらかが認証の失敗や支払いの停止で止まっても、キーがあり施設の確認で許可された別の提供元で抽出・意味解析・患者コンテキストを続けます。止まるのはその提供元だけです。使える提供元がなければ、従来どおり待つかローカルで処理します。提供元が切り替わっても、作成済みの患者コンテキストは作り直さず、成功した回答を買い直すこともありません。回答した提供元のモデルや effort を変えたときに処理し直すのは添付ページの結果だけで、投稿の抽出は処理し直しません。",
+  "upgrade": "自動の切替を使うには、所有者が config.json の cloud_llm.provider を \"auto\" にし（provider_order で優先順を指定）、切り替え先の提供元にも provider_budgets の日額・月額上限を設定します。provider を anthropic や openai と明示している間は切り替えません。提供元の停止は、原因を解消してから `mcs_setup.py cloud-llm resume --confirm-human --reason ...` で解除します（全提供元の停止をまとめて解除します）。更新前に記録された支払い・認証の停止は全提供元を止めたままなので、同じ resume で解除します。",
+  "details": [
+    "認証の失敗・支払いの停止は提供元ごとの停止（cloud_provider_stop）として記録し、ほかの提供元は止めません。件数・費用の上限、一時停止、cloud-llm stop、料金を確認できない状態では切り替えません。",
+    "別の提供元へ送る処理は、その提供元自身の設定・キー・契約で送ります。施設の確認と共有の上限は迂回しません。",
+    "別の提供元で答えた患者コンテキストは、設定上の先頭の提供元の記録として保存し、実際に答えた提供元を sent_provider に残します。署名は変わらないため、更新しても患者コンテキストは古くなりません。",
+    "成功した回答は、自動の切替、provider_order の並べ替え、provider の明示の変更では再取得しません。回答した提供元のモデルや effort（profile）を変えたときは、添付ページの結果を従来どおり処理し直し、そのとき新しい処理を受け持つ提供元へ送ります。投稿の抽出は対応するどのモデルと effort で得た結果も完了として扱うため、処理し直しません。",
+    "添付ページの外部AIの結果は、答えた提供元に今の設定が割り当てるモデルと effort が回答時と変わらない間は、取得済みとして扱います。保存済みの結果は、提供元の順序、停止とその解除、provider の明示の変更、提供元を設定から外すことでは、再送も待ちも起こしません。保存の前に書込み待ちで残した支払い済みの結果は、後で記録するときに、ページの元データが変わったときと対象から外れたときだけ捨てます。profile を変えた後でも捨てずに記録し、そのページは新しい profile で処理し直します（これまでは捨てた結果がその後の送信を止め、ページが待ち続けました）。ただし、送信中の結果と支払い済みで保存前の結果は、送ったときと同じ対象範囲と提供元の設定（provider_order や project_ids など）の間だけ回収します。送信中や保存前にこれらの設定を変えると、そのページは処理されないまま待ち続けることがあります。二重に支払うことや上限を迂回することはありません。設定を元に戻せば保存前の結果を回収します。捨てた結果は戻りません。",
+    "保存済みの添付の回答は、project_ids・exclude_project_ids・routes を変えても、そのページが外部AIの対象に含まれる間はそのまま使います。これまでは、これらを変えると対象のままのページも処理し直していました。",
+    "代わりの提供元が止まっているか設定から外れている間は、患者コンテキストの処理と予算の事前判定にその提供元の設定を使わず、送信前の確認と同じ判定にそろえます。",
+    "cloud-llm status は、設定上の提供元の停止理由（send_decision）と、代わりに処理している提供元（serving_provider）を表示します。mcs_setup.py doctor --probe data も block_reason と serving_provider を表示します。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_circuit.py",
+    "mcs/llm/cloud_profile_contract.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/llm/cloud_request_guard.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/core/patient_context_artifacts.py",
+    "mcs/extract/attachment_extraction.py",
+    "mcs/extract/attachment_paid_results.py"
+  ]
+}

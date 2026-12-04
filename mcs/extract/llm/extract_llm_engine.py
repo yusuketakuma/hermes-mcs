@@ -432,15 +432,24 @@ def llm_extract(body: str, *, context: str | None = None,
                         and (not piece_prior or protected_prior_ref is not None)):
                     base_selection = getattr(provider, "selection", None)
                     profile_cfg = getattr(provider, "_profile_cfg", None)
+                    unit_pin = getattr(provider, "pin", None)
                     if base_selection is not None and profile_cfg is not None:
-                        selected, errors = cloud_profile_contract.resolve_profile(
-                            profile_cfg, route="reextract", purpose="quality_repair",
-                            root=HOME, ordered=True)
-                        if errors or selected is None:
+                        if unit_pin is not None:
+                            # A pinned unit repairs under its own contract's repair profile.
+                            selected = cloud_profile_contract.resolve_contract(
+                                profile_cfg, unit_pin, route="reextract", purpose="quality_repair",
+                                root=HOME, wait=False).selection
+                        else:
                             selected, errors = cloud_profile_contract.resolve_profile(
                                 profile_cfg, route="reextract", purpose="quality_repair",
-                                root=HOME)
-                        if errors or selected is None:
+                                root=HOME, ordered=True)
+                            if errors or selected is None:
+                                selected, errors = cloud_profile_contract.resolve_profile(
+                                    profile_cfg, route="reextract", purpose="quality_repair",
+                                    root=HOME)
+                            if errors:
+                                selected = None
+                        if selected is None:
                             _CALL_NOTES.defer_reason = "repair_unavailable"
                             return _DEFERRED
                         distinct_profile = dict(selected) != dict(base_selection)

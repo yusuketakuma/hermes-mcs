@@ -10,7 +10,6 @@ import stat
 import bounded_http
 import attachment_cloud_identity
 import cloud_policy
-import cloud_profile_contract
 import cloud_usage_record
 import original_source_keys
 from mcs_util import payload_hash, strict_json
@@ -159,14 +158,12 @@ def replay(ledger, paths, cfg):
             if 'disposition' in recorded:
                 outcome['disposition'] = recorded['disposition']
         cloud_usage_record.record_result(ledger, reservation, outcome, answer=value['answer'])
-        obsolete = original_source_keys.binding(ledger.db, origin['project_id'], origin['source_key']) != origin['source_binding']
-        if isinstance(cfg, dict) and cfg:
-            settings, errors = cloud_policy.resolve_settings(cfg)
-            chosen, profile_errors = cloud_profile_contract.resolve_profile(
-                cfg, route='reextract', purpose=origin['purpose'], ledger=ledger, ordered=True)
-            if not errors and not profile_errors and chosen is not None:
-                obsolete = (obsolete or cloud_policy.scope_generation({'cloud_llm': settings}) != origin['scope']
-                            or dict(chosen) != origin['selection'])
+        # Only a changed page or a revoked scope discards the answer. A changed contract does not:
+        # a discarded request is never sent again, and the page buys its answer again under the
+        # new profile once the guard finds this one no longer current (cloud_profile_contract.answer_current).
+        obsolete = (original_source_keys.binding(ledger.db, origin['project_id'], origin['source_key'])
+                    != origin['source_binding']
+                    or cloud_policy.scope_revoked(cfg, 'reextract', origin['project_id']))
         if obsolete:
             with ledger.db:
                 ledger.db.execute('BEGIN IMMEDIATE')

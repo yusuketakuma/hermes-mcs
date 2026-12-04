@@ -34,6 +34,7 @@ from cloud_usage_accounting import (
     OPENAI_PRICE_SOURCES as OPENAI_PRICE_SOURCES,
     PROVIDERS as PROVIDERS,
     PRICE_DEFINITIONS as PRICE_DEFINITIONS,
+    model_provider as model_provider,
     _CURRENT_PRICE as _CURRENT_PRICE,
     _price_definition as _price_definition,
     _BINDING_KEYS as _BINDING_KEYS,
@@ -630,8 +631,13 @@ def global_block_reason(ledger, *, model=MODEL):
     if stopped(ledger):
         return "paused"
     from semantic_runtime import circuit_open, _circuit_state
+    from semantic_circuit import provider_stop_reason
     if circuit_open(ledger, kind="cloud_circuit"):
         return _circuit_state(ledger, kind="cloud_circuit").get("failure_class") or "circuit_open"
+    provider = model_provider(model)
+    reason = provider_stop_reason(ledger, provider) if provider is not None else None
+    if reason:
+        return reason
     if not pricing_valid(model=model):
         return "pricing_unverified"
     return None
@@ -763,20 +769,30 @@ def restore_paused(db) -> bool:
 
 
 def resume(ledger):
-    cloud_usage_record._circuit_result(ledger, None, reset=True)
+    if ledger.db.in_transaction:
+        raise RuntimeError("cloud_circuit_transaction_active")
+    from semantic_circuit import reset_cloud_circuits_tx
+    ledger.db.execute("BEGIN IMMEDIATE")
+    with ledger.db:
+        reset_cloud_circuits_tx(ledger.db, PROVIDERS, time.time())
     ledger.artifact_add("cloud_control", "running")
 
 
 def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
-                              message_id=None, owner=None, selection=None, input_binding=None):
-    """Check the same input's prior sends before deciding a fresh send is blocked."""
+                              message_id=None, owner=None, selection=None, input_binding=None,
+                              answer_current=None):
+    """Check the same input's prior sends before deciding a fresh send is blocked.
+
+    ``answer_current`` judges whether a prior confirmed answer is still current
+    (cloud_request_guard._answer_stale)."""
     started = time.time()
     c = _cfg(cfg)
     candidate = cloud_request_guard._request_identity(c, body, route=route, project_id=project_id, unit_key=unit_key,
         message_id=message_id, owner=owner, selection=selection, input_binding=input_binding)
     try:
         with _accounting_snapshot(ledger.db):
-            cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=body)
+            cloud_request_guard._guard_repeated_request(ledger, candidate, current_body=body,
+                                                        answer_current=answer_current)
             # An orphan result cannot prove this is a fresh request. Validate the
             # existing accounting snapshot even when a circuit would short-circuit caps.
             if cloud_usage_tally._tally(ledger).invalid:
@@ -798,7 +814,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
-                   on_reserved_tx=None, selection=None, input_binding=None):
+                   on_reserved_tx=None, selection=None, input_binding=None, answer_current=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -828,7 +844,8 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                     input_chars=sum(len(text) for text in _texts(body)), timeout_seconds=float(timeout))
 
         def check():
-            cloud_request_guard._guard_repeated_request(ledger, meta, current_body=body)
+            cloud_request_guard._guard_repeated_request(ledger, meta, current_body=body,
+                                                        answer_current=answer_current)
             reason = block_reason(ledger, c, route, project_id, model=model, owner=owner)
             if reason:
                 raise AnthropicError(reason if reason == "pricing_unverified" else "budget_exceeded", reason)

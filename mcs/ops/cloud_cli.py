@@ -268,6 +268,10 @@ def diagnostics(cfg, *, root=None, probe=False):
                     out[status_key].update(status="local", block_reason=reason)
                 elif reason:
                     out[status_key].update(status="blocked", block_reason=reason)
+                    if reason in cloud_profile_contract.FAILOVER_REASONS:
+                        # The configured provider is stopped; new work may already go to another.
+                        out[status_key]["serving_provider"] = cloud_profile_contract.serving_provider(
+                            cfg, borrowed, root)
         except (OSError, ValueError, sqlite3.Error):
             out[status_key]["status"] = "unknown"
     return out
@@ -557,6 +561,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
     if project is not None:
         if type(project) is not int or project <= 0:
             raise ValueError("project_invalid")
+    serving = None
     with _reader(root) as (db, deadline):
         borrowed = SimpleNamespace(db=db)
         accounting = period = reason = calibration = routes = counts = log = None
@@ -588,6 +593,10 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
             try:
                 reason = policy.global_block_reason(borrowed, model=settings["model"])
                 _check_reader(db, deadline)
+                if reason in cloud_profile_contract.FAILOVER_REASONS:
+                    # The configured provider is stopped; new work may already go to another.
+                    serving = cloud_profile_contract.serving_provider(cfg, borrowed, root)
+                    _check_reader(db, deadline)
                 if not reason:
                     reason = policy.budget_block_reason(borrowed, settings)
                     _check_reader(db, deadline)
@@ -727,6 +736,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                 else "no_api_key" if not key else reason or
                 ("eligible" if any(item["targets"] for item in routes.values()) else "no_targets"))
     return {"mode": settings["mode"], "key_present": key, "send_decision": decision, "routes": routes,
+        "serving_provider": serving,
         "patient_context_recurring_estimate": recurring, "reextract_backlog_once": routes["reextract"],
         "new_posts_daily_estimate": sum(row["posts"] for row in counts.values()) / days,
         "additional_runtime_checks": "source_claim_deadline_and_current_config",
@@ -873,10 +883,8 @@ def apply_control_tx(db, req, now):
                 or cloud_usage_tally.usage_report(SimpleNamespace(db=db))["pricing_unverified"]):
             return "pricing_unverified", {}
         policy.capture_history_tx(db, req["command_id"], now, continuous=True)
-        state = {"consecutive_failures": 0, "open_until": 0.0,
-                 "failure_class": None, "updated_at": now}
-        db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
-            ("cloud_circuit", json.dumps(state), "", '{"state":"closed"}', now))
+        from semantic_circuit import reset_cloud_circuits_tx
+        reset_cloud_circuits_tx(db, policy.PROVIDERS, now)
     content = "paused" if req["cmd"] == "ops.cloud_stop" else "running"
     meta = {"command_id": req["command_id"], "actor": req["actor"], "reason": req["reason"]}
     db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",

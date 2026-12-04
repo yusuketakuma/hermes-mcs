@@ -126,6 +126,12 @@ def _price_definition(model, price_version=_CURRENT_PRICE, *, now=None):
     return definition
 
 
+def model_provider(model):
+    """The provider that prices ``model`` in any price version, or None for an unknown model."""
+    return next((definition["provider"] for (name, _), definition in PRICE_DEFINITIONS.items()
+                 if name == model), None)
+
+
 _BINDING_KEYS = ("reservation_id", "request_fp", "route", "project_id",
                  "unit_key", "message_id", "model", "price_version", "logical_request_fp", "logical_target_id", "logical_unit_fp",
                  "effort", "profile", "input_binding")

@@ -283,6 +283,23 @@ def test_stop_resume_and_idempotent_receipt_share_one_transaction(world):
         assert rejected["error"] == "no_api_key"
 
 
+def test_resume_clears_every_provider_stop_with_the_neutral_circuit(world):
+    import openai_client
+    import semantic_circuit
+    root, path, _ = world
+    _key(root)
+    with closing(Ledger(str(path))) as db:
+        db.db.execute("BEGIN IMMEDIATE")
+        with db.db:
+            semantic_circuit._write_provider_stop_tx(db, "anthropic", "payment_required")
+            semantic_circuit._write_provider_stop_tx(db, "openai", "auth_error")
+        assert cloud_policy.global_block_reason(db, model=cloud_policy.MODEL) == "payment_required"
+        assert cloud_policy.global_block_reason(db, model=openai_client.MODEL) == "auth_error"
+        assert mcs_requests.apply_command(db, _req("resume"))["outcome"] == "applied"
+        assert cloud_policy.global_block_reason(db, model=cloud_policy.MODEL) is None
+        assert cloud_policy.global_block_reason(db, model=openai_client.MODEL) is None
+
+
 @pytest.mark.parametrize("blocked", ["key", "price", "config"])
 def test_resume_rechecks_requirements_inside_receipt_writer(world, monkeypatch, blocked):
     root, path, config = world
@@ -1202,3 +1219,19 @@ def test_outstanding_omits_actions_for_unknown_counts(world, monkeypatch, capsys
     assert cli.command(args) == 1
     result = json.loads(capsys.readouterr().out)
     assert "next_actions" not in result
+
+
+def test_status_names_the_provider_serving_for_a_stopped_one(world, monkeypatch):
+    import semantic_circuit
+    root, path, config = world
+    monkeypatch.delenv("MCS_OPENAI_API_KEY", raising=False)
+    env = root / ".env"
+    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_OPENAI_API_KEY=synthetic-b\n")
+    env.chmod(0o600)
+    assert cli.observe(config, root=str(root))["serving_provider"] is None
+    with closing(Ledger(str(path))) as db:
+        db.db.execute("BEGIN IMMEDIATE")
+        with db.db:
+            semantic_circuit._write_provider_stop_tx(db, "anthropic", "payment_required")
+    report = cli.observe(config, root=str(root))
+    assert report["send_decision"] == "payment_required" and report["serving_provider"] == "openai"

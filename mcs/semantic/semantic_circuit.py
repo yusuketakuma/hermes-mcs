@@ -18,6 +18,9 @@ _CIRCUIT_FAILURE_CLASSES = _CIRCUIT_RETRYABLE_KINDS | {
 }
 # Classes only the cloud circuit records: contract errors count; the other three latch.
 _CLOUD_CIRCUIT_CLASSES = frozenset({"auth_error", "payment_required", "pricing_unverified", "contract_error"})
+# One provider's terminal stop: rows keyed by provider name in ``model``, latched until resume.
+PROVIDER_STOP_KIND = "cloud_provider_stop"
+PROVIDER_STOP_CLASSES = frozenset({"auth_error", "payment_required"})
 
 
 def _circuit_now(now) -> float:
@@ -164,6 +167,55 @@ def _record_cloud_circuit_result_tx(ledger, error, now=None, *, reset=False) -> 
     if not ledger.db.in_transaction:
         raise RuntimeError("cloud_circuit_transaction_required")
     return _record_circuit_result(ledger, error, now, kind="cloud_circuit", reset=reset)
+
+
+def provider_stop_reason(ledger, provider) -> str | None:
+    """Return a provider's latched auth/payment stop; an unreadable row is ``pricing_unverified``."""
+    row = ledger.db.execute(
+        "SELECT content FROM artifacts WHERE kind=? AND model=? AND project_id IS NULL "
+        "AND message_id IS NULL ORDER BY artifact_id DESC LIMIT 1",
+        (PROVIDER_STOP_KIND, provider)).fetchone()
+    if row is None:
+        return None
+    try:
+        state = strict_json(row["content"] or "")
+        failure_class, open_until = state.get("failure_class"), state.get("open_until")
+    except (AttributeError, TypeError, ValueError, RecursionError, json.JSONDecodeError):
+        return "pricing_unverified"
+    if type(open_until) is not float:
+        return "pricing_unverified"
+    if failure_class is None and open_until == 0.0:
+        return None
+    if failure_class in PROVIDER_STOP_CLASSES and open_until == 1e30:
+        return failure_class
+    return "pricing_unverified"
+
+
+def _insert_circuit_row(db, kind, model, failure_class, now) -> None:
+    """Insert one closed (``None``) or latched terminal circuit row in the caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("cloud_circuit_transaction_required")
+    payload = {"consecutive_failures": 0 if failure_class is None else _CIRCUIT_FAILURE_LIMIT,
+               "open_until": 0.0 if failure_class is None else 1e30,
+               "failure_class": failure_class, "updated_at": now}
+    db.execute(
+        "INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
+        (kind, json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+         model, json.dumps({"state": "closed" if failure_class is None else "open"}), now))
+
+
+def _write_provider_stop_tx(ledger, provider, failure_class, now=None) -> None:
+    """Latch one provider's auth/payment stop inside the caller's transaction."""
+    if failure_class not in PROVIDER_STOP_CLASSES:
+        raise ValueError("provider_stop_class_invalid")
+    _insert_circuit_row(ledger.db, PROVIDER_STOP_KIND, provider, failure_class, _circuit_now(now))
+
+
+def reset_cloud_circuits_tx(db, providers, now) -> None:
+    """Close the provider-neutral cloud circuit and every provider's stop in one transaction."""
+    _insert_circuit_row(db, "cloud_circuit", "", None, now)
+    for provider in providers:
+        _insert_circuit_row(db, PROVIDER_STOP_KIND, provider, None, now)
 
 
 def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, reset=False) -> bool:

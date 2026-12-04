@@ -39,12 +39,20 @@ def occurrence(db, meta):
     return source, value
 
 
-def compatible_receipt(db, meta, source, scope):
-    """Accept only a new stable binding or a fully reconstructed old binding under this exact scope."""
+def receipt_local(db, meta, source):
+    """The local admission a receipt's owner names when that owner is this source's current
+    occurrence (same source key and binding), else None."""
     bound = occurrence(db, meta)
     if bound is None or bound[0]['source_key'] != source['source_key'] or bound[0]['_source_binding'] != source['_source_binding']:
+        return None
+    return bound[1]
+
+
+def compatible_receipt(db, meta, source, scope):
+    """Accept only a new stable binding or a fully reconstructed old binding under this exact scope."""
+    old = receipt_local(db, meta, source)
+    if old is None:
         return False
-    old = bound[1]
     legacy = payload_hash(['attachment-inference/v1', source['_source_binding'],
                           meta['owner']['local_artifact_id'], old['result_hash'], old['contract']])
     return meta.get('input_binding') in (payload_hash([input_binding(source), scope]),
