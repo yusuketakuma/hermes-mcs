@@ -34,12 +34,14 @@ def _confirmed_history_digest(rows):
     return payload_hash([tuple(row) for row in rows])
 
 
-def attachment_identity_confirm_plan(ledger, delivery_id, part_id) -> dict:
+def attachment_identity_confirm_plan(ledger, delivery_id, part_id, *, source_fp=None) -> dict:
     """Read the exact collected identity a held attachment part would be approved for.
 
     Plans one held attachment_part whose collected remote identity an operator may
     attest; never approves, settles or renders. Missing or ineligible targets return
-    an error; the caller owns the transaction."""
+    an error; the caller owns the transaction. ``source_fp`` is the card's source
+    fingerprint when the caller already computed it in the same transaction;
+    by default it is computed here."""
     from mcs_util import valid_hash
     db = cards.connection(ledger)
     render = render_row(db, delivery_id)
@@ -84,7 +86,7 @@ def attachment_identity_confirm_plan(ledger, delivery_id, part_id) -> dict:
             "card_id": card["card_id"], "card_key": card["card_key"],
             "thread_id": card["thread_id"], "message_id": card["message_id"],
             "root_message_id": card["root_message_id"],
-            "source_fp": notify_render.source_fingerprint(db, card),
+            "source_fp": source_fp if source_fp is not None else notify_render.source_fingerprint(db, card),
             "route_epoch": render["route_epoch"], "correlation": render["correlation"],
             "history_sha256": _confirmed_history_digest(rows),
             "through_rev": max(row["render_rev"] for row in rows),

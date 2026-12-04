@@ -102,7 +102,10 @@ def _candidates(db, ledger, root, limit, scope, counts):
     if notify_spool.restore_pending(root) is not None:
         return None
     parts = _preflight_candidates(db, limit, scope)
-    probes = _probe_candidates(db, limit, scope)
+    # Both probe scans below read the same state, so each held render is
+    # planned once per call; a pass under the write lock plans afresh.
+    memo = {}
+    probes = _probe_candidates(db, limit, scope, memo=memo)
     if not parts and not probes:
         return None
     try:
@@ -116,7 +119,7 @@ def _candidates(db, ledger, root, limit, scope, counts):
         counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
         return None
     probes = _probe_candidates(db, limit, scope, lambda delivery_id: recovery.identity_journal_error(
-        ledger, delivery_id, journal_evidence=evidence))
+        ledger, delivery_id, journal_evidence=evidence), memo=memo)
     if not parts and not probes:
         return None
     return parts, probes, evidence
@@ -132,20 +135,28 @@ def _digest(receipt) -> str:
     return payload_hash({key: receipt.get(key) for key in ("kind", "card_id", "targets", "plans", "scope")})
 
 
-def _tried(db, kind, card_id, targets) -> bool:
-    """True when an earlier automatic receipt of ``kind`` covered any target."""
-    wanted = {tuple(target) for target in targets}
+def _tried_targets(db, kind, card_id):
+    """Targets earlier automatic receipts of ``kind`` covered for the card, or
+    None when one is unreadable (which never licenses a retry)."""
+    seen = set()
     for (raw,) in db.execute(
             "SELECT json_extract(receipt_json,'$.targets') FROM command_receipts "
             "WHERE CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json,'$.kind')=? "
             "AND json_extract(receipt_json,'$.card_id')=? ELSE 0 END", (kind, card_id)):
         try:
-            seen = {tuple(target) for target in json.loads(raw)}
+            seen.update(tuple(target) for target in json.loads(raw))
         except (TypeError, ValueError):
-            return True  # an unreadable earlier receipt never licenses a retry
-        if seen & wanted:
-            return True
-    return False
+            return None
+    return seen
+
+
+def _covers(seen, targets) -> bool:
+    return seen is None or bool(seen & {tuple(target) for target in targets})
+
+
+def _tried(db, kind, card_id, targets) -> bool:
+    """True when an earlier automatic receipt of ``kind`` covered any target."""
+    return _covers(_tried_targets(db, kind, card_id), targets)
 
 
 def _record(db, kind, card_id, targets, now, receipt) -> None:
@@ -249,8 +260,11 @@ def part_resolution_witness(saved, row):
 
 # --- (b) attachment identity holds ----------------------------------------
 
-def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: False) -> list:
-    """(delivery_id, identity plans) for held latest updates of open cards whose every file has one remote."""
+def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: False, *, memo=None) -> list:
+    """(delivery_id, identity plans) for held latest updates of open cards whose every file has one remote.
+
+    ``memo`` keeps each render's plans between scans of the same state."""
+    memo = {} if memo is None else memo
     rows = db.execute(
         "SELECT DISTINCT r.delivery_id,r.card_id FROM notification_renders r "
         "JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "
@@ -266,8 +280,14 @@ def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: Fals
         if (latest is None or latest["delivery_id"] != row["delivery_id"]
                 or not _card_open(db, row["card_id"], scope) or recovery.identity_confirm_blocked(db, card)):
             continue
-        plans = _probe_plans(db, row["delivery_id"])
-        if plans and not journal_blocked(row["delivery_id"]) and not _tried(db, PROBE_KIND, row["card_id"], _probe_targets(plans)):
+        # an unreadable earlier receipt settles the card before any planning
+        seen = _tried_targets(db, PROBE_KIND, row["card_id"])
+        if seen is None:
+            continue
+        if row["delivery_id"] not in memo:
+            memo[row["delivery_id"]] = _probe_plans(db, row["delivery_id"])
+        plans = memo[row["delivery_id"]]
+        if plans and not journal_blocked(row["delivery_id"]) and not _covers(seen, _probe_targets(plans)):
             found.append((row["delivery_id"], plans))
     return found
 
@@ -278,7 +298,8 @@ def _probe_plans(db, delivery_id):
     Every part must be held for this reason alone. A grouped render verifies
     each reused file by files.info (owner, name, size, Slack's hash when it has
     one) before attaching it; an ungrouped one by the thread's own post before
-    editing its caption, so it needs one."""
+    editing its caption, so it needs one. The card's source fingerprint is
+    computed by the first plan and reused by the rest."""
     from mcs_util import loads_dict
     render = render_row(db, delivery_id)
     spec = loads_dict(render["spec_json"])
@@ -297,7 +318,8 @@ def _probe_plans(db, delivery_id):
         if (part.get("unavailable") is True or part.get("broadcast") is True
                 or not grouped and not part.get("caption")):
             return None
-        plan = recovery.attachment_identity_confirm_plan(db, delivery_id, part.get("part_id"))
+        plan = recovery.attachment_identity_confirm_plan(
+            db, delivery_id, part.get("part_id"), source_fp=plans[0]["source_fp"] if plans else None)
         if "error" in plan:
             return None
         plans.append(plan)
