@@ -32,9 +32,6 @@ def _clean_text(v, maxlen: int) -> str | None:
 
 _RX_ACTS = {"start", "stop", "change", "decrease", "increase", "none", None}
 
-_EVENTS = {"visit", "exam", "admission", "discharge", "transfer", "fall",
-           "eol", "care", "family_contact", "prescription_inquiry", "other"}
-
 # Discrete clinical events must be grounded in the target body — the
 # model sometimes lifts an event from thread context or invents one
 # (Jev audit: events are the largest NO_MATCH class). Unlisted kinds

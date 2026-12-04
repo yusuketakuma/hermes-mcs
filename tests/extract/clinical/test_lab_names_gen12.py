@@ -1332,3 +1332,94 @@ def test_fullwidth_cropped_result_is_unverified_while_a_complete_fullwidth_resul
     lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
     assert not lab.get("unverified")
     assert lab["normalized"]["confirmation"] == "quote_supported"
+
+
+# Report phrases a panel may end with and still be read: each is listed in the closed lab tail.
+_REPORTING_TAILS = ("、主治医に連絡済み", "、主治医に連絡しました", "、経過観察となりました", "、前回と著変なし",
+                    "、次回採血は1か月後", "とのこと", "、医師に報告済み")
+# Any other rest stays unread, whether it is a condition, a comparison, a request, a dose, an instruction
+# (主治医に連絡) or a target or limit word that no list of banned words can foresee (synthetic, from review).
+_OPEN_TAILS = (
+    "、130未満なら連絡", "未満なら連絡", "以下で連絡", "を超えたら連絡", "の場合は再検", "で連絡ください",
+    "を超えたときは連絡", "を上回る際は再検", "≧で連絡", "を超えないように調整", "を越える時", "程度で管理",
+    "を超えると危険", "、分2", "、1日2回", "、1錠", "、頓用", "、主治医に連絡",
+    "以内で継続", "以内なら継続", "まで許容", "まで下げる", "を割ると連絡", "を割り込むと受診", "になると透析",
+    "より高くなると中止", "で休薬", "で中止を検討", "が上限", "が下限", "を目指す", "に近づけて", "を上限に",
+    "、超えれば減量", "超過で連絡", "を超過すると連絡",
+    "と同等", "へ減量", "で減量", "は避ける", "に抑える", "をキープ", "を保つ", "以上を保持", "くらいで", "位で",
+    "程で", "ほどで", "付近で", "前後で", "上回ったら", "を超えると", "を越えると", "≥なら", "＞で")
+
+
+# Every value of a panel is read only when the rest after its readings is a known lab comment; an
+# unknown rest may make the listed values thresholds, targets or a dose.
+@pytest.mark.parametrize("tail,expected", [
+    *((tail, "quote_supported") for tail in _REPORTING_TAILS),
+    *((tail, "unverified") for tail in _OPEN_TAILS),
+])
+def test_a_panel_with_units_is_read_only_before_a_known_lab_comment(tail, expected):
+    body = f"採血結果 カリウム 5.0mEq/L、クレアチニン 1.5mg/dL{tail}"
+    lab = _validated("カリウム", "5.0", "mEq/L", body)
+    assert lab["value"] == "5.0"
+    assert lab["normalized"]["confirmation"] == expected, body
+
+
+@pytest.mark.parametrize("tail,expected", [("、主治医に連絡済み", "quote_supported"), ("を超えたら連絡", "unverified")])
+def test_every_earlier_value_of_a_longer_panel_follows_its_rest(tail, expected):
+    body = f"採血結果 カリウム 5.0mEq/L、ナトリウム 135mEq/L、クレアチニン 1.5mg/dL{tail}"
+    for name, value, unit in (("カリウム", "5.0", "mEq/L"), ("ナトリウム", "135", "mEq/L")):
+        assert _validated(name, value, unit, body)["normalized"]["confirmation"] == expected, (name, body)
+
+
+# A unitless panel uses the same closed lab layout.
+@pytest.mark.parametrize("tail,expected", [
+    *((tail, "quote_supported") for tail in _REPORTING_TAILS),
+    *((tail, "unverified") for tail in _OPEN_TAILS),
+])
+def test_a_unitless_panel_needs_a_closed_lab_layout(tail, expected):
+    body = f"採血結果 カリウム 4.0、クレアチニン 0.9{tail}"
+    lab = _validated("カリウム", "4.0", None, body)
+    assert lab["value"] == "4.0"
+    assert lab["normalized"]["confirmation"] == expected, body
+
+
+@pytest.mark.parametrize("tail", ["、主治医に連絡済み", "未満なら連絡", "、分2", "が上限", "、主治医に連絡済み。5.5を超えたら連絡"])
+def test_a_cropped_panel_quote_is_judged_on_its_source_rest(tail):
+    reading = "採血結果 カリウム 4.0mEq/L"
+    body = reading + "、クレアチニン 0.9mg/dL" + tail
+    raw = {"name": "カリウム", "value": "4.0", "unit": "mEq/L", "evidence": reading}
+    lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+    expected = "quote_supported" if tail == "、主治医に連絡済み" else "unverified"
+    assert lab["normalized"]["confirmation"] == expected
+
+
+# A report closing a panel is read once, as the last words of its line: chained with more words
+# (、次回採血は2週後に再検で上昇) or followed by another sentence (。5.5を超えたら連絡) it leaves the values
+# unread, with or without units (synthetic, from review).
+_UNCLOSED_REPORT_TAILS = (
+    "、経過観察中", "で経過観察中", "、経過観察とします", "、前回より上昇", "、前回より改善", "、次回採血は来週",
+    "、次回の検査は来月", "、次回の検査は1か月後", "、次回採血は2週後に再検で上昇", "、次回採血は1か月後に採血",
+    "、主治医に連絡済みで上昇", "、主治医に連絡済み。5.5を超えたら連絡", "とのこと。5.5以上で連絡")
+
+
+@pytest.mark.parametrize("tail", _UNCLOSED_REPORT_TAILS)
+@pytest.mark.parametrize("value,unit,rest", [("5.0", "mEq/L", "mEq/L、クレアチニン 1.5mg/dL"), ("4.0", None, "、クレアチニン 0.9")])
+def test_a_panel_report_is_read_only_at_the_end_of_its_line(tail, value, unit, rest):
+    body = f"採血結果 カリウム {value}{rest}{tail}"
+    assert _validated("カリウム", value, unit, body)["normalized"]["confirmation"] == "unverified", body
+
+
+@pytest.mark.parametrize("tail", ["、主治医に連絡済み。", "とのこと。"])
+def test_a_panel_report_may_end_its_sentence(tail):
+    body = f"採血結果 カリウム 4.0、クレアチニン 0.9{tail}"
+    assert _validated("カリウム", "4.0", None, body)["normalized"]["confirmation"] == "quote_supported"
+
+
+# Values without a unit are read before a closing report only under a lab heading (採血結果): a list with
+# no heading may be doses (カリウム 2、マグネシウム 3). Units prove readings with or without a heading.
+@pytest.mark.parametrize("tail", [t for t in _REPORTING_TAILS if t != "、医師に報告済み"])
+def test_a_unitless_list_needs_a_lab_heading_before_a_closing_report(tail):
+    for value, rest in (("4.0", "、クレアチニン 0.9"), ("2", "、マグネシウム 3")):
+        body = f"カリウム {value}{rest}{tail}"
+        assert _validated("カリウム", value, None, body)["normalized"]["confirmation"] == "unverified", body
+    body = f"カリウム 5.0mEq/L、クレアチニン 1.5mg/dL{tail}"
+    assert _validated("カリウム", "5.0", "mEq/L", body)["normalized"]["confirmation"] == "quote_supported", body

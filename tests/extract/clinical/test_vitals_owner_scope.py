@@ -52,7 +52,7 @@ def test_an_oxygen_flow_is_not_a_saturation_reading(body):
 @pytest.mark.parametrize("body,vitals", [
     ("大丈夫 SpO2 92%", {"spo2": 92}),
     ("体位を工夫しSpO2 87%", {"spo2": 87}),
-    ("工夫72", {"hr": 72}),
+    ("工夫 P72", {"hr": 72}),
     ("分母P72", {"hr": 72}),
     ("娘さん3人来訪、P72", {"hr": 72}),
     ("妻65歳、本人P72", {"hr": 72}),

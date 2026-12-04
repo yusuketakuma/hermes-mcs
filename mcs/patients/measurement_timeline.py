@@ -5,7 +5,7 @@ import re
 import unicodedata
 
 from clinical_scope import FAMILY_PERSON, OTHER_PERSON, source_assertion_span, source_axes
-from clinical_values import _VITAL_CLASS, _nearest_vital_label, _vital_numbers, _bp_number, grounded_vitals, patient_item_scope
+from clinical_values import _VITAL_CLASS, _nearest_vital_label, _vital_numbers, _bp_number, fold_width, grounded_vitals, patient_item_scope
 from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 from clinical_dates import written_day
@@ -131,9 +131,11 @@ def _vital_token_matches(quote, base, day, key, value, unit):
     """
     vital_class = _VITAL_CLASS[key]
     matches = []
-    for piece in re.finditer(r"[^。！？!?;；\n]+", quote):
+    # Labels are read on the width-folded quote, as validation reads them; the surface is the original's.
+    folded = fold_width(quote)
+    for piece in re.finditer(r"[^。！？!?;；\n]+", folded):
         clause = piece.group()
-        if written_day(clause) != ("ymd", day):
+        if written_day(quote[piece.start():piece.end()]) != ("ymd", day):
             continue
         for match in _vital_numbers(clause):
             tail = clause[match.end():].lstrip()
@@ -141,8 +143,8 @@ def _vital_token_matches(quote, base, day, key, value, unit):
                 unicodedata.normalize("NFKC", unit).casefold()))
             if (_bp_number(match[0]) == value and _nearest_vital_label(clause, *match.span()) == vital_class
                     and unit_ok and grounded_vitals(clause, {key: value}) == {key: value}):
-                start = base + piece.start() + match.start()
-                matches.append((match[0], (start, base + piece.start() + match.end())))
+                start, end = piece.start() + match.start(), piece.start() + match.end()
+                matches.append((quote[start:end], (base + start, base + end)))
     return matches
 
 

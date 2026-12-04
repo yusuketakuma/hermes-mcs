@@ -347,8 +347,8 @@ def test_rerun_of_an_overlapping_table_only_page_is_empty_with_the_table_counted
     view = ocr.view(case.db, 1, cfg=cfg)
     assert view['state'] == 'empty' and view['tables_unrecovered'] == 1
     coverage = mcs_queries.attachment_ocr_coverage(case.db, 1, cfg)
-    # The patient-context coverage is part of the scan contract: it stays unchanged here.
-    assert 'tables_unrecovered' not in coverage and coverage['ocr_complete'] == 1
+    # The patient-context coverage shows the count too, without signing it.
+    assert coverage['tables_unrecovered'] == 1 and coverage['ocr_complete'] == 1
     assert ocr_document_reader.read(case.db, 1, cfg=cfg)['coverage']['tables_unrecovered'] == 1
     assert attachment_report_reader.read_page(case.db, 1, [1], cfg=cfg)['tables_unrecovered'] == 1
     # The empty document is not shown as having nothing in it: the unread table is counted.

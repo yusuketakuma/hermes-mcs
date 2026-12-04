@@ -78,7 +78,8 @@ def test_rollup_and_cached_reader_do_not_resurrect_contradictory_vitals(db, monk
                                posted_at="2026-10-09T00:00:00+09:00")])
     _save_bound_extraction(db, 1, {"vitals": {"sbp": 180, "dbp": 80}})
     current = rollup.build_rollup(db.db, 1, cfg={})
-    assert current["latest_vitals"] == {"at": "2026-10-09T00:00:00+09:00", "dbp": 80}
+    # 180/80 contradicts the written 120/80; both sides of the pair go together.
+    assert current.get("latest_vitals") is None
     old = {**current, "latest_vitals": {"at": "2026-10-09T00:00:00+09:00",
                                       "sbp": 180, "dbp": 80},
            "profile_extension": {"text": "架空の補足"},
@@ -88,7 +89,7 @@ def test_rollup_and_cached_reader_do_not_resurrect_contradictory_vitals(db, monk
             inference.VERSION_KEY: inference.CURRENT_VERSION}
     before = db.db.total_changes
     safe = rollup.current_cached_refs(db.db, 1, old, meta, cfg={})
-    assert safe["latest_vitals"] == current["latest_vitals"]
+    assert safe.get("latest_vitals") == current.get("latest_vitals")
     assert "profile_extension" not in safe
     assert not safe.get("medications")
     assert safe["patient_context"]["memo"]["living"][0]["text"] == "正本の合成プロフィール。"
@@ -842,7 +843,8 @@ def test_rollup_prior_day_contradictory_vitals_not_restored_from_cache(db, monke
     db.save_messages([_message(mid=1, body=body, posted_at="2026-10-09T00:00:00+09:00")])
     _save_bound_extraction(db, 1, {"vitals": {"sbp": 180, "dbp": 80}})
     current = rollup.build_rollup(db.db, 1, cfg={})
-    assert current["latest_vitals"] == {"at": "2026-10-09T00:00:00+09:00", "dbp": 80}
+    # 180/80 contradicts the written 120/80; both sides of the pair go together.
+    assert current.get("latest_vitals") is None
     old = {**current, "latest_vitals": {"at": "2026-10-09T00:00:00+09:00",
                                       "sbp": 180, "dbp": 80},
            "profile_extension": {"text": "架空の補足"},
@@ -851,7 +853,7 @@ def test_rollup_prior_day_contradictory_vitals_not_restored_from_cache(db, monke
     meta = {inference.VERSION_KEY: inference.CURRENT_VERSION, "period_check_version": rollup_builder.PERIOD_CHECK_VERSION - 1}
     before = db.db.total_changes
     safe = rollup.current_cached_refs(db.db, 1, old, meta, cfg={})
-    assert safe["latest_vitals"] == current["latest_vitals"]
+    assert safe.get("latest_vitals") == current.get("latest_vitals")
     assert "profile_extension" not in safe
     assert not safe.get("medications")
     assert safe["patient_context"]["memo"]["living"][0]["text"] == "正本の合成プロフィール。"

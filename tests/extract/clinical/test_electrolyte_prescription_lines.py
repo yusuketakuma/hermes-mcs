@@ -155,3 +155,26 @@ def test_a_hyphen_closes_a_result_only_at_the_end_of_its_line():
             ("ナトリウム 128 - 安定", "ナトリウム 128 - 安定", "ナトリウム", "128", None, "unverified"),
             ("カリウム 4.5mEq/L - 安定", "カリウム 4.5mEq/L - 安定", "カリウム", "4.5", "mEq/L", "unverified")):
         assert _confirmation(body, evidence, name, value, unit) == expected, body
+
+
+def test_a_named_prescription_line_after_a_unitless_reading_keeps_it():
+    for tail in ("アスパラギン酸カリウム 分3", "グルコン酸カリウム 分3", "ラシックス錠20mg 1錠 分1",
+                 "アムロジピン錠5mg 1錠", "アムロジピンOD錠5mg 1錠", "ＫＣＬ 分3", "塩化カリウム徐放錠 2錠",
+                 "アスパラK 分3", "塩化カリウム 分3"):
+        body = f"採血 カリウム 3.2、{tail}"
+        raw = {"name": "カリウム", "value": "3.2", "evidence": body}
+        lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+        assert lab["normalized"]["confirmation"] == "quote_supported", body
+        assert lab["value"] == "3.2"
+    # A dose direction or a dosage form without a drug name is still the reading's own dose.
+    for tail in ("分2", "ドライシロップは1mL", "1錠", "錠 分3", "追加 分3", "内服 分3", "カリウム製剤 分3",
+                 "ドライシロップ 分3", "シロップ 分3",
+                 # Only a listed Latin name (KCL) is a drug name; any other Latin word may be a dose
+                 # direction or a unit (synthetic, from review).
+                 "po 分3", "Po 分3", "bid 2錠", "tab 1錠", "tabs 2錠", "cap 1錠", "mg 2錠", "mL 分2", "tds 分3",
+                 "ivd 2錠", "sl 1錠", "eq 分2", "meq 分2", "g 分2", "gm 分2", "amp 1本", "de 分3", "ER 1錠",
+                 "kclx 分3"):
+        body = f"採血 カリウム 3.2、{tail}"
+        raw = {"name": "カリウム", "value": "3.2", "evidence": body}
+        lab, = extract_validation.validate({"labs": [raw]}, body)["labs"]
+        assert lab["normalized"]["confirmation"] == "unverified", body

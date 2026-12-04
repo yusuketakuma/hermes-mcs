@@ -31,10 +31,9 @@ def test_rule_extraction_does_not_take_a_numeric_prefix(body, old_values):
 
 @pytest.mark.parametrize("body,old_values", CASES)
 def test_cached_prefix_is_not_grounded_by_a_partial_regex_match(body, old_values):
-    # The complete systolic reading remains valid; the invented diastolic
-    # prefix must disappear, without manufacturing a complete pair.
-    expected = {"sbp": 120} if "sbp" in old_values else {}
-    assert clinical_values.patient_vitals(old_values, body) == expected
+    # The invented prefix must disappear, without manufacturing a complete pair; the systolic side of the
+    # written pair goes with it, as both sides of a pair are one measurement.
+    assert clinical_values.patient_vitals(old_values, body) == {}
 
 
 @pytest.mark.parametrize("body,values", [
