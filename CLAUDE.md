@@ -57,17 +57,15 @@ python3 ci/mine_gates.py --check
   全体 suite は同じ Mac の稼働処理と I/O を取り合うので、Mac 上では同時に複数走らせない。稼働環境と切り離されたクラウドの実行環境では並列に走らせてよい（所有者 2026-11-16）。
 - macOS の BSD `sed` は `\b` を扱わない。単語境界の置換は `perl -pi` を使う。改名後の呼出元確認は `git grep` の結果を切り詰めずに全件見る。
 - Hermes 実SDKとの統合は CI の pinned Hermes 環境で別に検証される。ローカル pytest の成功と区別する。
-- CI（`ci.yml`）は `scope` job が mode を決める。タグ・schedule・手動実行は常に full。pull request は `full-ci` label か docs 集合外の変更で full、
-  文書だけなら docs（lint 等と文書関連テストのみ）。PR は下書きにしないが、下書きのまま届いた PR は draft（テストなし）で、Ready for review か `full-ci` label までテスト結果が付かない。
-  テストは `pytest-linux`（4 slice×2 shard）・`pytest-macos`（2×3）の matrix が流し、`lint-test`・`macos` は shard 報告を照合する gate。
-  「全6ジョブ」はこの名前を保った6 lane を指す。`perf` marker のテストは PR の CI だけが外す。詳細は `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」。
+- CI（`ci.yml`）は `scope` job が full/docs/draft を決める。PR は下書きにしない。「全6ジョブ」は6つの必須 lane を指す。
+  matrix・shard・label の正確な構成は ci.yml と `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」が正本。
 - `python3 mcs/ops/mcs_setup.py check` / `make setup-check` は実機診断。合成 fixture のテストの代わりに実行しない。
 
 ## 構成
 
 - `mcs/`: `core/`（保存基盤）・`llm/`（共通推論）・`ingest/`・`extract/`・`patients/`・`medications/`・`signals/`・`semantic/`・`stamps/`・`notify/`・`views/`・`export/`・`ops/`・`homecare/`（在宅ケアの記録。`core/` が共通機能、`pharmacy/` などが職種別モジュールでコアだけに依存、専用DB）。
-  flat import を維持する。エントリポイントは `mcs/` を sys.path に追加して `_mcs_path` を import する（`.py` のある配下を任意の深さで登録）。
-  `mcs/` 直下の import モジュールは `_mcs_path.py` だけ。登録対象のサブディレクトリ間で同名モジュールが重複すると停止する。直下の旧ファイルはこの重複検査の対象外なので、配備時に残さない。
+  flat import を維持する。エントリポイントは `mcs/` を sys.path に追加して `_mcs_path` を import する。直下の import モジュールは
+  `_mcs_path.py` だけ。同名モジュールの重複は `_mcs_path` が起動時に検出して止める。直下の旧ファイルはこの検査の対象外なので配備時に残さない。
 - 共通推論: `llm/providers/` はprovider固有の通信、`llm/transport/` は共通通信・再試行・ローカルturn lock、`llm/admission/` は共有枠・接続/回路状態を所有する。
   `cloud_inference`・`cloud_policy`・`cloud_backlog` は `llm/` 直下に置き、従来のflat import名を維持する。
 - 抽出: `extract/rules/`＝ルール（v1）、`extract/llm/`＝現行LLM（旧配置v4）、`extract/clinical/`＝臨床値の共通処理。`patients/rollup.py` と
@@ -85,9 +83,9 @@ python3 ci/mine_gates.py --check
 
 ## 生成物・変更記録・リリース
 
-- `README.md` の `GENERATED:release` は `update_readme.py` で作り直して PR に含める。`docs/development/DEVELOPMENT.md` の生成表は PR に含めず
-  （他の PR がすべて衝突するため）、main への合流後に `main-sync.yml` が作り直す。PR の CI は生成表を merge base のまま残しているかを検査する。
-  生成部分は手編集しない。`mcs/**/*.py` の docstring 先頭文は公開されるので1文要約にする。
+- `README.md` の `GENERATED:release` は `update_readme.py` で作り直して PR に含める。`DEVELOPMENT.md` の生成表は PR に含めない
+  （`main-sync.yml` が main で作り直し、PR の CI は merge base のままかを検査する）。生成部分は手編集しない。
+  `mcs/**/*.py` の docstring 先頭文は公開されるので1文要約にする。
 - Slack 画面例は完全合成の説明図。`docs/screenshots/slack-gallery/README.md` のソース対応を確認し、画面変更時は SVG・PNG を一緒に再生成して
   `python3 scripts/development/generate_slack_gallery.py --check` で検証する。
 - 実行時の挙動を追加・変更・修正・削除したら、同じ作業内で `changes/<識別子>.json` を日本語で作る（形式 `changes/README.md`）。
