@@ -482,6 +482,7 @@ def replies(db, project_id) -> dict:
     """連絡・返答の確認: request candidates with the thread's later replies as recorded.
     A missing reply reads 返信の記録なし, never 未対応; a 完了-like reply is not a formal completion."""
     import json
+    import rollup_builder
     try:
         row = db.execute("SELECT payload FROM patient_replies WHERE project_id=?",
                          (project_id,)).fetchone()
@@ -494,9 +495,10 @@ def replies(db, project_id) -> dict:
             payload = json.loads(row[0])
         except (ValueError, TypeError):
             payload = None
-        if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+        if (isinstance(payload, dict) and isinstance(payload.get("items"), list)
+                and rollup_builder.materialized_time_fresh(payload)):
             return payload
-    from rollup_builder import build_request_rollup
+    build_request_rollup = rollup_builder.build_request_rollup
     # The cached rollup can outlive an edited/deleted request, reply or plan post; rebuild
     # these rows from the current hash-bound extractions so nothing stale reads as current.
     # A read failure propagates: an unreadable source is not "no requests" (取得失敗≠記録なし).
@@ -535,7 +537,7 @@ def _replies_view(db, project_id, roll) -> dict:
                    f"返信の記録を確認できない（評価{ACQUISITION_STATES['not_fetched']}）" if r.get("reply_evaluation") == "unavailable"
                    else FOLLOWUP_KINDS["unanswered"]),
          "reply_conflict": r.get("reply_conflict") is True} for r in rows],
-        "next_planned": roll.get("next_planned")}
+        "next_planned": roll.get("next_planned"), "generated_at": roll.get("generated_at")}
 
 
 def _open_requests(talk):

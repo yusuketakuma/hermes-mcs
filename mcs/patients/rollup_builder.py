@@ -169,6 +169,16 @@ def _cancelled_visit_dates(body, patient_name=None, reference_ts=None):
     return out
 
 
+def materialized_time_fresh(payload) -> bool:
+    """A materialized read-model row freezes time-dependent evaluation when it was
+    computed: next-planned resolution and reply windows are day-granular, so the
+    row only reflects a fresh computation on the same JST day."""
+    generated = payload.get("generated_at") if isinstance(payload, dict) else None
+    if type(generated) not in (int, float) or not 0 < generated < 1e13:
+        return False
+    return datetime.fromtimestamp(generated, JST).date() == datetime.now(JST).date()
+
+
 def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dict:
     """The request/reply and next-planned rows of build_rollup, without its clinical aggregation."""
     _check_deadline(deadline)
@@ -184,7 +194,7 @@ def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dic
             payload = json.loads(row[0])
         except (ValueError, TypeError):
             payload = None
-        if isinstance(payload, dict):
+        if isinstance(payload, dict) and materialized_time_fresh(payload):
             return payload
     db.execute('SAVEPOINT rollup_request_read')
     try:
