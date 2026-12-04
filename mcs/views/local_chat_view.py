@@ -1,7 +1,6 @@
 """Project authorized patient timelines from an existing published local snapshot."""
 import base64
 import binascii
-import hashlib
 import json
 import re
 import sqlite3
@@ -115,6 +114,26 @@ def _patient(view, row, signals, settings, budget):
         initial_import=phase,
         open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, budget))
     return result
+
+
+def _snapshot_eval_fresh_today(view):
+    """Materialized reply evaluation freezes day-granular time semantics at publish;
+    the rows only match a fresh computation while the snapshot's own generation
+    day is today (JST). Live databases carry no snapshot_meta and are current."""
+    store = _generation_store(view)
+    key = ("eval_fresh",)
+    if key not in store:
+        fresh = True
+        try:
+            row = view.db.execute("SELECT generated_at FROM snapshot_meta WHERE singleton=1").fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None and type(row[0]) in (int, float):
+            from datetime import datetime
+            from mcs_queries import JST
+            fresh = datetime.fromtimestamp(row[0], JST).date() == datetime.now(JST).date()
+        store[key] = fresh
+    return store[key]
 
 
 def _snapshot_table_exists(view, name):
@@ -522,7 +541,8 @@ def _settings():
     cfg, state = config_read_state()
     if state == "unreadable":
         return None, "unreadable"
-    return cfg, hashlib.sha256(json.dumps(cfg, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    from mcs_util import coverage_cfg_fingerprint
+    return cfg, coverage_cfg_fingerprint(cfg)
 
 
 def _replies(view, project, settings, budget=None):
@@ -549,7 +569,7 @@ def _build_replies(view, project, cfg):
     import patient_context_view as pcv
 
     counts = None
-    if _snapshot_table_exists(view, "patient_reply_counts"):
+    if _snapshot_table_exists(view, "patient_reply_counts") and _snapshot_eval_fresh_today(view):
         row = view.db.execute("SELECT requests,not_found,unknown FROM patient_reply_counts "
                               "WHERE project_id=?", (project,)).fetchone()
         counts = tuple(row) if row is not None else None
