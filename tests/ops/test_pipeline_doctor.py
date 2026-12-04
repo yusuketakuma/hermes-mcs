@@ -366,8 +366,8 @@ def test_patients_waiting_for_their_extraction_are_unknown_not_stalled(home):
 
 
 def test_a_failure_recovered_by_a_retry_is_progressing(home):
-    log(home, (40, context_pass("local", "error")), (30, context_pass("local", "progressed", unit="B")),
-        (20, context_pass("local", "complete", NOTHING_DUE)))
+    log(home, (40, context_pass("local", "failed", "patient_context_length_stop", unit="B")),
+        (30, context_pass("local", "progressed", unit="B")), (20, context_pass("local", "complete", NOTHING_DUE)))
     output(home, CHUNK, ago=30)
     output(home, ago=40, failure="patient_context_length_stop")  # the failed attempt's row is no output
     row = run(home)["patient_context"]
@@ -375,16 +375,44 @@ def test_a_failure_recovered_by_a_retry_is_progressing(home):
 
 
 def test_outputs_with_more_failures_than_outputs_are_degraded(home):
+    # four sources fail six times each; each attempt replaces the source's row, so only the last one is kept
     log(home, *((50 - i, context_pass("local", "failed", "patient_context_length_stop", unit="B")) for i in range(24)),
         (20, context_pass("local", "progressed", unit="A", done=1)))
-    for i in range(24):
-        output(home, ago=50 - i, failure="patient_context_length_stop")
+    for source in range(4):
+        add(home, SCAN, ago=27 + source, project_id=1, meta={"source_key": f"s{source}"},
+            content={"failure": "patient_context_length_stop", "failure_at": NOW - (27 + source) * MIN})
     output(home, OVERVIEW, ago=20)
     result = report(home)
     row = result["pipelines"]["patient_context"]
     assert (*verdict(row), row["completions"], row["failures"]) == ("degraded", "outputs_failing", 1, 24)
     assert result["overall"] == "degraded"
     assert "総合: 失敗の多い処理があります" in "\n".join(pipeline_doctor._lines(result))
+
+
+def test_failed_overviews_are_counted_from_the_log(home):
+    # lane A keeps a failure only in the patient's progress row: ten failed overviews, three scanned units
+    log(home, *((55 - 5 * i, context_pass("local", "failed", "ValueError", unit="A")) for i in range(10)),
+        *((ago, context_pass("local", "progressed", unit="B", done=1)) for ago in (40, 30, 20)),
+        (2, context_pass("local", "deferred", NOTHING_DUE)))
+    for i, ago in enumerate((40, 30, 20)):
+        output(home, CHUNK, ago=ago, unit=f"u{i}")
+    row = run(home)["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("degraded", "outputs_failing", 3, 10)
+
+
+def test_every_retry_of_a_failing_source_counts(home):
+    # four sources fail three times each in the hour; each retry replaces the source's row, the log keeps all
+    log(home, *((ago - source, context_pass("local", "failed", "ValueError", unit="B"))
+                for source in range(4) for ago in (58, 48, 28)),
+        *((ago, context_pass("local", "progressed", unit="B", done=1)) for ago in (45, 35, 25, 15, 10)),
+        (2, context_pass("local", "deferred", NOTHING_DUE)))
+    for source in range(4):
+        add(home, SCAN, ago=28 - source, project_id=1, meta={"source_key": f"s{source}"},
+            content={"failure": "ValueError", "failure_at": NOW - (28 - source) * MIN, "attempts": 3})
+    for i, ago in enumerate((45, 35, 25, 15, 10)):
+        output(home, CHUNK, ago=ago, unit=f"u{i}")
+    row = run(home)["patient_context"]
+    assert (*verdict(row), row["completions"], row["failures"]) == ("degraded", "outputs_failing", 5, 12)
 
 
 def test_resting_deferrals_do_not_outweigh_written_outputs(home):
@@ -459,14 +487,19 @@ def test_a_retried_exception_is_no_failure_and_shows_as_a_code(home):
 
 
 def test_a_failure_kept_by_a_later_hold_counts_once(home):
-    # a lane C hold copies the failed row's failure and its time; a failure before the window is not counted
+    # a lane C hold copies the failed row's failure and its time; only the failed pass counts, and a failed
+    # pass before the window does not
+    log(home, (90, context_pass("local", "failed", "patient_context_length_stop", unit="C")),
+        (20, context_pass("local", "failed", "patient_context_length_stop", unit="C")),
+        (10, context_pass("local", "deferred", "source_quality_held", unit="C")),
+        (5, context_pass("local", "deferred", NOTHING_DUE)))
     output(home, ago=20, failure="patient_context_length_stop")
     add(home, SCAN, ago=10, project_id=1, content={"failure": "patient_context_length_stop", "failure_at": NOW - 20 * MIN,
                                                    "audited": False, "quality_state": "held"})
     add(home, SCAN, ago=10, project_id=2, content={"failure": "patient_context_length_stop", "failure_at": NOW - 90 * MIN,
                                                    "audited": False, "quality_state": "held"})
-    log(home, (5, context_pass("local", "deferred", NOTHING_DUE)))
-    assert run(home)["patient_context"]["failures"] == 1
+    row = run(home)["patient_context"]
+    assert (row["completions"], row["failures"]) == (0, 1)
 
 
 def test_outputs_saved_before_every_worker_went_silent_are_stalled(home):

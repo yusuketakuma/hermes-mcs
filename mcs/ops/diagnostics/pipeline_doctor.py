@@ -60,8 +60,10 @@ TOP_CODES = 3
 # A context worker that logged no pass for this long has stopped: it is above the longest gap a working
 # one leaves. Between two passes a local lane runs at most one context pass (900 s), one extraction batch
 # (900 s), one Jev turn (a 150 s lock wait, a 300 s start window and one job of job_budget_seconds, at most
-# 1260 s, plus 30 s) and one idle wait (300 s): 3840 s. A cloud child passes at least every pass deadline
-# (900 s) plus its longest wait (60 s). A lane waiting to save a carried result logs no pass meanwhile.
+# 1260 s, plus 30 s) and one idle wait (300 s): about 3840 s. That is a guide, not a bound: an extraction
+# lease runs to its deadline plus TIMEOUT + 30 s (extract_llm_runner). A cloud child passes at least every
+# pass deadline (900 s) plus its longest wait (60 s). A lane waiting to save a carried result logs no pass
+# meanwhile.
 SILENT_S = 4800
 
 
@@ -260,10 +262,12 @@ def _extract_points(records):
 def _context_passes(records, start, now, reaches_back):
     """The context passes of both workers (a cloud child logs an ``event``, a local lane a
     ``patient_context`` record; extract_llm_resident._context_role): the fixed codes of the window's
-    passes that did no work, by worker, and whether every worker went silent (judge_context). A resting
-    worker repeats the reason of the pass before it, so a code counts passes, not patients. A failed pass
-    is counted from its saved row (_context_outputs), never from the log."""
-    last, codes = None, {"cloud": Counter(), "local": Counter()}
+    passes that did no work, by worker, the window's failed passes, and whether every worker went silent
+    (judge_context). A resting worker repeats the reason of the pass before it, so a code counts passes,
+    not patients. A unit that failed is logged ``failed`` once, by the pass that saved its failure with a
+    wait before its retry (patient_context_refresh._unit_result), on whichever lane it ran; its saved row
+    is replaced by the next attempt, so only the log keeps every failure."""
+    last, failures, codes = None, 0, {"cloud": Counter(), "local": Counter()}
     for record in records:
         if record.get("event") == "patient_context_pass":
             worker, observed = "cloud", record
@@ -273,25 +277,27 @@ def _context_passes(records, start, now, reaches_back):
             continue
         last = record["ts"] if last is None else max(last, record["ts"])
         status = observed.get("status")
-        if record["ts"] < start or status in ("progressed", "failed") or observed.get("done") == 1:
+        if record["ts"] < start:
+            continue
+        failures += status == "failed"
+        if status in ("progressed", "failed") or observed.get("done") == 1:
             continue
         # the refusal that kept a unit from the cloud names it best; a pass without a reason, its status;
         # an exception's reason is its type name, so the pass counts as "error"
         code = status if status == "error" else observed.get("cloud_refusal") or observed.get("reason") or status
         codes[worker][code if type(code) is str and code in _PASS_CODES | _PASS_STATUSES else "unclassified"] += 1
     silent = False if last is not None and now - last <= SILENT_S else True if reaches_back else None
-    return {"codes": codes, "silent": silent}
+    return {"codes": codes, "failures": failures, "silent": silent}
 
 
 def _context_outputs(ledger, start):
-    """Work saved in the window (patient_context_refresh_save) by any worker, as ``(outputs, failures)``.
+    """Work saved in the window (patient_context_refresh_save) by any worker, counted as outputs.
 
     An output is a successful unit: an overview (lane A), a scanned source unit's chunks (lane B, counted
     once per unit) and an audited scan checkpoint (lane C). The progress row and a scan row are also
     written for a claim, a failure or a hold, and a later hold of the same source replaces lane B's
-    checkpoint, so neither is read as one. A failure is a lane B or C unit that failed: its scan row
-    carries the failure and when it happened. A later hold copies both, so a failure counts once, by when
-    it happened. A lane A failure is kept only in the patient's progress row and is not counted."""
+    checkpoint, so neither is read as one. A scan row with a failure, a hold or a quality state (refused
+    or held by the quality check) is no output; failures are counted from the log (_context_passes)."""
     state = patient_context_refresh_state
     outputs = len(ledger.window("meta", state.KIND, start))
     units = set()
@@ -299,15 +305,11 @@ def _context_outputs(ledger, start):
         units.add((_json_object(raw_meta) or {}).get("unit_key"))
     # a scan row carries its facts: only its flags are read, on the rows the kind and time index select
     flag = "CASE WHEN json_valid(content) AND json_type(content)='object' THEN json_extract(content,'$.{}') END"
-    failures = set()
-    for project_id, message_id, audited, failure, failure_at, held, quality in ledger.each(ledger.rows(
-            "SELECT project_id, message_id, " + ", ".join(flag.format(key) for key in (
-                "audited", "failure", "failure_at", "held", "quality_state"))
+    for audited, failure, held, quality in ledger.each(ledger.rows(
+            "SELECT " + ", ".join(flag.format(key) for key in ("audited", "failure", "held", "quality_state"))
             + " FROM artifacts WHERE kind=? AND created_at>=? ORDER BY created_at", (state.SCAN, start))):
         outputs += audited == 1 and not failure and not held and quality is None
-        if failure and type(failure_at) in (int, float) and failure_at >= start:
-            failures.add((project_id, message_id, failure_at))
-    return outputs + len(units), len(failures)
+    return outputs + len(units)
 
 
 def _cloud(ledger, cfg, start, passes, log_stop):
@@ -420,10 +422,10 @@ def _context(ledger, cfg, start, passes, log_stop):
         return _row("disabled", "context_off")
     if log_stop:
         return _row("unknown", log_stop)
-    value, stop = ledger.step(lambda: _context_outputs(ledger, start))
+    outputs, stop = ledger.step(lambda: _context_outputs(ledger, start))
     if stop:
         return _row("unknown", stop)
-    outputs, failures = value
+    failures = passes["failures"]
     return _row(*judge_context(outputs, failures, passes["silent"]), completions=outputs, failures=failures,
                 codes=passes["codes"]["cloud"] + passes["codes"]["local"])
 
