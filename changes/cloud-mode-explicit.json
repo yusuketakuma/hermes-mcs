@@ -1,0 +1,25 @@
+{
+  "category": "fixed",
+  "title": "設定一覧に外部AI・Jev・ローカルAIの実際の値と出所、送信を止める理由を表示する",
+  "summary": "mcs settings list が cloud_llm.mode の書かれていない設定で、実際とは違う「auto」を表示していた問題を直しました。Anthropic・OpenAI・Jev・ローカルAIの設定を、実際に使われる値と、設定に書かれた値か既定かの組で表示します。Anthropic・OpenAIの実際の動作と送信を止める理由は、送信の判定と同じ関数で決めます。mode に on を書いていてもキーがなければ off と表示し、施設の確認・費用上限の解除・利用期限の経過などの理由を、ほかの理由に隠れているものも含めてすべて表示します。",
+  "upgrade": "追加の操作は不要です。設定ファイルは書き換えず、送信するかどうかの判定も変わりません。mcs settings list --json、mcs settings plan の current、mcs settings doctor の state を読み取る仕組みがある場合は、項目の形が変わるため合わせて直してください（下記）。",
+  "details": [
+    "mcs settings list --json、plan の current、doctor の state は external_ai をなくし、semantic と cloud を返します。各項目は value と source の組です。local_ai の url は接続先の address（ホストとポート）に変わり、model・admission・disk_guard_mb も value と source の組になります。",
+    "cloud は cloud_llm の全項目（期間予算の window_start・window_budget_usd、provider_budgets、daily_request_budget、usd_jpy を含む）を返します。project_ids と exclude_project_ids は件数か all だけで、IDは返しません。",
+    "cloud.decision.mode は実際の動作、cloud.decision.stops は送信を止める理由のコード（config_invalid・mode_off・key: に問題のコードを続けたもの（例: key:env_file_missing）・provider_not_approved・transfer_review_unreadable・cost_limit_required・expired・not_started・window_history_unverified）です。cloud.config_errors は設定の誤りの一覧です。",
+    "semantic は mode・held・off_cause（invalid・explicit・review_held・no_key）・config_errors を返し、文字の表示にも設定の誤りを出します。",
+    "施設の確認の表示は check と同じ文言を使います。確認が未記録・記録に利用先が含まれていない・記録を読み取れない場合を区別します。",
+    "「キーを使えるようにすると on になります」は、送信を止める理由がキーだけのときに限って表示します。cloud_llm.mode が書かれていない場合は、plan / apply の --set で mode を明示する方法を案内します。",
+    "mcs settings list に、手動の停止などの実行時の停止状態を1行で表示します。台帳は時間の上限つきで読みます。",
+    "check の費用上限の解除の文言から「キーはありますが」を除きました。"
+  ],
+  "refs": [
+    "mcs/ops/settings_cli.py",
+    "mcs/llm/cloud_policy.py",
+    "mcs/ops/diagnostics/environment_diagnostics.py",
+    "mcs/extract/llm/extract_llm_provider.py",
+    "mcs/llm/admission/llm_availability.py",
+    "mcs/llm/transport/local_llm.py",
+    "mcs/ops/cloud_cli.py"
+  ]
+}

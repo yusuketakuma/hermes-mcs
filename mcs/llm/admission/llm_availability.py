@@ -228,15 +228,23 @@ def disk_free_mb(db) -> float | None:
 def disk_floor_mb() -> float:
     """MiB floor under which the LLM lane defers; 0 disables the guard.
     config.json local_llm.disk_guard_mb, else the legacy MCS_DISK_GUARD_MB."""
-    ll = load_config().get("local_llm")
+    return disk_floor_setting(load_config())[0]
+
+
+def disk_floor_setting(cfg) -> tuple[float, str]:
+    """(floor MiB, source) for :func:`disk_floor_mb`; source is "config", "env" or "default"."""
+    ll = cfg.get("local_llm") if isinstance(cfg, dict) else None
     configured = ll.get("disk_guard_mb") if isinstance(ll, dict) else None
     if finite_number(configured) and configured >= 0:
-        return float(configured)
+        return float(configured), "config"
+    raw = os.environ.get("MCS_DISK_GUARD_MB")
+    if raw is None:
+        return 512.0, "default"
     try:
-        value = float(os.environ.get("MCS_DISK_GUARD_MB", "512"))
-        return value if math.isfinite(value) and value >= 0 else 512.0
+        value = float(raw)
     except ValueError:
-        return 512.0
+        return 512.0, "default"
+    return (value, "env") if math.isfinite(value) and value >= 0 else (512.0, "default")
 
 
 # kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical.

@@ -427,3 +427,272 @@ def test_doctor_accepts_standalone_tokens_from_private_env(conf, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["state"]["credentials_present"]["slack"] is True
     assert not any(problem.startswith("slack:") for problem in report["problems"])
+
+
+def _cloud(cfg, root, keys=()):
+    import provider_registry
+    env = root / ".env"
+    env.write_text("".join(f"{provider_registry.PROVIDER_MODULES[name].KEY_ENV}=synthetic-key\n" for name in keys))
+    env.chmod(0o600)
+    return settings_cli.state(cfg, root=root)["cloud"]
+
+
+def test_omitted_cloud_mode_shows_the_value_the_runtime_resolves(conf):
+    cfg = json.loads(conf.read_text())
+    with_key = _cloud(cfg, conf.parent, ("anthropic",))
+    assert with_key["mode"] == {"value": "on", "source": "default"}
+    assert with_key["project_ids"] == {"value": "all", "source": "default"}
+    assert with_key["provider"] == {"value": "anthropic", "source": "default"}
+    assert _cloud(cfg, conf.parent)["mode"] == {"value": "off", "source": "default"}
+
+
+def test_explicit_all_patient_scope_matches_the_omitted_on(conf):
+    import cloud_policy
+    implicit = json.loads(conf.read_text())
+    explicit = {**implicit, "cloud_llm": {"mode": "on", "project_ids": None}}
+    shown = _cloud(explicit, conf.parent, ("anthropic",))
+    assert shown["mode"] == {"value": "on", "source": "config"}
+    assert shown["project_ids"] == {"value": "all", "source": "config"}
+    decided = [cloud_policy.resolve_selection(c, str(conf.parent), available_providers=("anthropic",))
+               for c in (implicit, explicit)]
+    assert decided[0] == decided[1]
+    assert cloud_policy.scope_generation(decided[0][0]) == cloud_policy.scope_generation(decided[1][0])
+
+
+def test_cloud_fields_report_config_or_default_without_patient_ids(conf):
+    cfg = {**json.loads(conf.read_text()),
+           "cloud_llm": {"mode": "on", "project_ids": [101, 102], "max_concurrency": 2,
+                         "daily_cost_limit_usd": 10}}
+    shown = _cloud(cfg, conf.parent, ("anthropic",))
+    assert shown["project_ids"] == {"value": 2, "source": "config"}
+    assert shown["max_concurrency"] == {"value": 2, "source": "config"}
+    assert shown["daily_cost_limit_usd"] == {"value": 10, "source": "config"}
+    assert shown["monthly_cost_limit_usd"]["source"] == "default"
+    assert "101" not in json.dumps(shown)
+
+
+def test_semantic_mode_is_never_reported_as_auto(conf):
+    semantic = settings_cli.state(json.loads(conf.read_text()), root=conf.parent)["semantic"]
+    assert semantic["mode"] == {"value": "off", "source": "default"}
+
+
+def test_local_ai_shows_effective_values_and_their_source(conf, monkeypatch):
+    monkeypatch.delenv("MCS_LLM_ADMISSION", raising=False)
+    monkeypatch.setenv("MCS_DISK_GUARD_MB", "256")
+    cfg = {**json.loads(conf.read_text()),
+           "local_llm": {"url": "http://127.0.0.1:9090/v1/chat/completions", "admission": True}}
+    ai = settings_cli.state(cfg, root=conf.parent)["local_ai"]
+    assert ai["address"] == {"value": "127.0.0.1:9090", "source": "config"}
+    assert ai["model"]["source"] == "default" and ai["model"]["value"]
+    assert ai["admission"] == {"value": True, "source": "config"}
+    assert ai["disk_guard_mb"] == {"value": 256.0, "source": "env"}
+
+
+def test_list_guides_an_omitted_cloud_mode_and_reports_runtime_stop(conf, capsys):
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert "cloud_llm.mode が設定に書かれていない" in out
+    assert "実行時の停止: 台帳を読み取れないため確認できません" in out
+    assert "auto" not in out
+    assert settings_cli.main(["list", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["cloud_runtime"] == {"stop": "unknown"}
+    assert report["cloud"]["mode"]["source"] == "default"
+
+
+@pytest.mark.parametrize("block, review, reason", [
+    ({}, True, "provider_not_approved"),
+    ({"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}, False, "cost_limit_required"),
+])
+def test_list_without_a_key_names_what_would_still_keep_it_off(conf, capsys, block, review, reason):
+    import external_transfer
+    conf.write_text(json.dumps({**json.loads(conf.read_text()), "cloud_llm": block}))
+    if review:
+        external_transfer.require(str(conf.parent))
+    cloud, out = _listed(capsys)
+    assert cloud["mode"] == {"value": "off", "source": "default"}
+    assert cloud["decision"] == {"mode": "off", "stops": ["key:env_file_missing", reason]}
+    assert "キーを使えるようにすると" not in out
+
+
+# The cloud lines of `list` against the runtime's own decision: each case builds a synthetic
+# installation and asks extract_llm_provider / cloud_policy what a unit in scope would do.
+_PID = 101
+
+
+def _key(root, provider="anthropic"):
+    import provider_registry
+    env = root / ".env"
+    lines = env.read_text().splitlines() if env.exists() else []
+    lines.append(f"{provider_registry.PROVIDER_MODULES[provider].KEY_ENV}=synthetic-key")
+    env.write_text("\n".join(lines) + "\n")
+    env.chmod(0o600)
+
+
+def _with_cloud(conf, block):
+    cfg = {**json.loads(conf.read_text()), "cloud_llm": block}
+    conf.write_text(json.dumps(cfg))
+    return cfg
+
+
+def _listed(capsys):
+    assert settings_cli.main(["list", "--json"]) == 0
+    cloud = json.loads(capsys.readouterr().out)["cloud"]
+    assert settings_cli.main(["list"]) == 0
+    return cloud, capsys.readouterr().out
+
+
+@pytest.fixture
+def decide(conf, monkeypatch):
+    """(mode, off code) of a unit of patient `_PID` on the patient-context route."""
+    import cloud_inference
+    import extract_llm_provider
+    monkeypatch.setattr(extract_llm_provider, "HOME", str(conf.parent))
+    monkeypatch.setattr(cloud_inference, "HOME", str(conf.parent))
+    return lambda cfg: extract_llm_provider.cloud_route_mode(None, cfg, "patient_context", _PID)
+
+
+@pytest.mark.parametrize("block, keyed, review", [
+    ({"mode": "on", "project_ids": [_PID]}, False, None),
+    ({"mode": "shadow", "project_ids": [_PID]}, False, None),
+    ({"mode": "on", "project_ids": [_PID]}, True, None),
+    ({"mode": "off"}, True, None),
+    ({}, False, None),
+    ({}, True, None),
+    ({}, True, "pending"),
+    ({}, True, "unreadable"),
+    ({"mode": "on", "project_ids": [_PID]}, True, "pending"),
+])
+def test_list_shows_the_mode_and_stop_the_runtime_decides(conf, capsys, decide, block, keyed, review):
+    import external_transfer
+    cfg = _with_cloud(conf, block)
+    if keyed:
+        _key(conf.parent)
+    if review:
+        external_transfer.require(str(conf.parent))
+    if review == "unreadable":
+        (conf.parent / external_transfer.FILE_NAME).write_text("{broken")
+    mode, off = decide(cfg)
+    cloud, _ = _listed(capsys)
+    assert cloud["decision"]["mode"] == mode
+    shown = [stop.removeprefix("key:") for stop in cloud["decision"]["stops"]]
+    assert (off in shown) if off else shown == []
+
+
+def test_explicit_on_without_a_key_is_off_with_the_key_problem(conf, capsys, decide):
+    cfg = _with_cloud(conf, {"mode": "on", "project_ids": [_PID]})
+    assert decide(cfg) == ("off", "env_file_missing")
+    cloud, out = _listed(capsys)
+    assert cloud["mode"] == {"value": "on", "source": "config"}
+    assert cloud["decision"] == {"mode": "off", "stops": ["key:env_file_missing"]}
+    assert "env_file_missing" in out
+
+
+def test_a_removed_cost_cap_is_named_while_the_review_is_pending(conf, capsys, decide):
+    import cloud_policy
+    import external_transfer
+    cfg = _with_cloud(conf, {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None})
+    _key(conf.parent)
+    external_transfer.require(str(conf.parent))
+    cloud, _ = _listed(capsys)
+    assert cloud["decision"]["stops"] == ["provider_not_approved", "cost_limit_required"]
+    external_transfer.acknowledge(by="synthetic", reason="synthetic review", services=["anthropic"],
+                                  confirm_human=True, root=str(conf.parent))
+    # with the review recorded, the runtime stops on exactly the cap the list already named
+    assert cloud_policy.resolve_selection(cfg, str(conf.parent))[1] == [cloud_policy.COST_LIMIT_REQUIRED]
+    assert decide(cfg)[0] == "off"
+    cloud, _ = _listed(capsys)
+    assert cloud["decision"]["stops"] == ["cost_limit_required"]
+
+
+def test_a_review_without_the_provider_is_named_even_without_a_key(conf, capsys, decide):
+    import external_transfer
+    import provider_registry
+    cfg = _with_cloud(conf, {})
+    external_transfer.require(str(conf.parent))
+    external_transfer.acknowledge(by="synthetic", reason="synthetic review", services=["openai"],
+                                  confirm_human=True, root=str(conf.parent))
+    cloud, out = _listed(capsys)
+    assert cloud["decision"]["stops"] == ["key:env_file_missing", "provider_not_approved"]
+    label = provider_registry.display_name(cloud["provider"]["value"])
+    assert external_transfer.hold_message(label, external_transfer.status(str(conf.parent))) in out
+    assert "キーを使えるようにすると" not in out
+    _key(conf.parent, cloud["provider"]["value"])
+    # registering the key the list named leaves exactly the review stop it also named
+    assert decide(cfg) == ("off", "provider_not_approved")
+
+
+def test_an_unreadable_review_record_uses_the_review_wording(conf, capsys):
+    import external_transfer
+    _with_cloud(conf, {})
+    _key(conf.parent)
+    external_transfer.require(str(conf.parent))
+    (conf.parent / external_transfer.FILE_NAME).unlink()
+    cloud, out = _listed(capsys)
+    assert cloud["decision"]["stops"] == ["transfer_review_unreadable"]
+    assert external_transfer.hold_message("Anthropic", external_transfer.UNREADABLE) in out
+
+
+def test_a_past_until_is_named_as_the_runtime_window_stop(conf, capsys, decide):
+    import cloud_policy
+    cfg = _with_cloud(conf, {"mode": "on", "project_ids": [_PID], "until": "2020-01-01T00:00:00+09:00"})
+    _key(conf.parent)
+    assert decide(cfg) == ("on", None)
+    settings = cloud_policy.resolve_selection(cfg, str(conf.parent))[0]
+    cloud, out = _listed(capsys)
+    assert cloud["decision"] == {"mode": "on", "stops": [cloud_policy.setting_block_reason(settings)]}
+    assert "expired" in out
+
+
+def test_the_key_hint_appears_only_when_the_key_is_the_sole_stop(conf, capsys, decide):
+    cfg = _with_cloud(conf, {})
+    cloud, out = _listed(capsys)
+    assert cloud["decision"]["stops"] == ["key:env_file_missing"]
+    assert "キーを使えるようにすると on になります" in out
+    assert "--set 'cloud_llm.mode=\"off\"'" in out
+    _key(conf.parent)
+    assert decide(cfg) == ("on", None)
+    cloud, out = _listed(capsys)
+    assert cloud["decision"] == {"mode": "on", "stops": []}
+    assert "キーを使えるようにすると" not in out
+
+
+def test_list_shows_every_cloud_setting_without_patient_ids(conf, capsys):
+    import cloud_policy
+    cfg = _with_cloud(conf, {
+        "mode": "on", "project_ids": [_PID, 102], "exclude_project_ids": [903],
+        "daily_request_budget": 50, "usd_jpy": 150, "window_start": "2026-12-01T00:00:00+09:00",
+        "window_budget_usd": 20, "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 5,
+                                                                    "monthly_cost_limit_usd": 50}}})
+    _key(conf.parent)
+    settings, errors, _ = cloud_policy.resolve_selection(cfg, str(conf.parent))
+    assert errors == []
+    cloud, out = _listed(capsys)
+    counted = {"project_ids": 2, "exclude_project_ids": 1}
+    for key, value in settings.items():
+        assert cloud[key] == {"value": counted.get(key, value),
+                              "source": "config" if key in cfg["cloud_llm"] else "default"}
+    assert "903" not in json.dumps(cloud) and "903" not in out
+    assert all(f"  {settings_cli._CLOUD_LABELS.get(key, key)}: " in out for key in settings)
+
+
+def test_a_config_error_that_leaves_the_resolved_mode_on_is_shown_off(conf, capsys, decide):
+    import openai_client
+    # an OpenAI model while only the Anthropic key exists: the selection keeps "on", the scope check closes it
+    cfg = _with_cloud(conf, {"model": sorted(openai_client.CONFIG_MODELS)[0]})
+    _key(conf.parent)
+    assert decide(cfg) == ("off", "scope")
+    cloud, out = _listed(capsys)
+    assert cloud["decision"] == {"mode": "off", "stops": ["config_invalid"]}
+    assert "実際の動作: off" in out and "cloud_llm_model_invalid" in out
+
+
+def test_list_prints_the_jev_config_errors(conf, capsys):
+    import semantic_policy
+    cfg = {**json.loads(conf.read_text()), "semantic": {"mode": 5}}
+    conf.write_text(json.dumps(cfg))
+    errors = semantic_policy.runtime_config(cfg, root=str(conf.parent))[1]
+    assert errors
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert all(error in out for error in errors)

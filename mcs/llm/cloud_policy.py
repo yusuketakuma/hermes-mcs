@@ -449,6 +449,46 @@ def selected_key_problem(root, cfg):
     return private_env_problem(provider_registry.PROVIDER_MODULES[settings["provider"]].KEY_ENV, root)
 
 
+def key_stop(cfg, root=None):
+    """None while the selected provider's key is usable, else ``"key:<problem>"``.
+
+    A key that the second read finds usable was a temporary read failure: ``env_file_unreadable``."""
+    if selected_key(root, cfg):
+        return None
+    return "key:" + (selected_key_problem(root, cfg) or "env_file_unreadable")
+
+
+def send_stops(cfg, root=None, *, now=None):
+    """``(settings, errors, mode, stops)``: :func:`resolve_selection`, the mode a unit in scope runs
+    under (as ``extract_llm_provider._cloud_route_state`` decides it) and every check that keeps
+    the selection from new sends. Read only.
+
+    Each check is judged on its own, so a stop another one hides is still named: the review while
+    no key exists, a removed spending cap while the review is pending. ``stops`` holds, in order,
+    ``config_invalid``, ``mode_off``, ``key:<problem>``, ``provider_not_approved`` or
+    ``transfer_review_unreadable``, ``cost_limit_required`` and :func:`setting_block_reason`'s code."""
+    import external_transfer
+    settings, errors, _held = resolve_selection(cfg, root)
+    block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+    explicit = block.get("mode") if isinstance(block, dict) and "mode" in block else None
+    stops = ["config_invalid"] if blocking_errors(errors) else []
+    if explicit == "off":
+        return settings, errors, "off", stops + ["mode_off"]
+    sends = explicit is None or explicit in ("on", "shadow")
+    key = key_stop(cfg, root) if sends else None
+    stops += [key] if key else []
+    review = external_transfer.status(root)
+    if not external_transfer.service_allowed(review, settings["provider"]):
+        stops.append("transfer_review_unreadable" if review["state"] == "unreadable" else "provider_not_approved")
+    if explicit is None and COST_LIMIT_REQUIRED in cloud_config(cfg, key_present=True)[1]:
+        stops.append("cost_limit_required")
+    window = setting_block_reason(settings, now=now) if sends else None
+    stops += [window] if window else []
+    # in_scope reads the resolved settings again, and the key follows it, as _cloud_route_state orders them
+    mode = _cfg(settings)["mode"]
+    return settings, errors, "off" if key and mode in ("on", "shadow") else mode, stops
+
+
 # The send-block codes refusal_code names more precisely; every other code is already final.
 REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"})
 

@@ -31,21 +31,8 @@ from ops_testkit import _git, _make_repo, _mk_schema, _receipts_db, _seed_consen
 from mcs_update_testkit import _EnsureLaunchd as _EnsureLaunchd, _HANG_EXCS as _HANG_EXCS, _HungLaunchd as _HungLaunchd, _apply_env as _apply_env, _assert_old_schema_restore_held as _assert_old_schema_restore_held, _cron_listing as _cron_listing, _hang_git as _hang_git, _hold_condition as _hold_condition, _journal_kept as _journal_kept, _live_version as _live_version, _rec as _rec, _rollback_journal as _rollback_journal, _schema_bump_world as _schema_bump_world, _standalone_heartbeat as _standalone_heartbeat, prepared_run_log as prepared_run_log, updater as updater
 
 
-@pytest.mark.parametrize('native,failed', [(True, False), (True, True), (False, False)])
-def test_post_merge_provider_migration_precedes_services(updater, monkeypatch, native, failed):
-    calls = []
-    state = updater.journal_store.default_state()
-    state['applying'] = {'tag': 'v1.1.0', 'sha': 'a' * 40, 'prev_sha': 'b' * 40,
-                         **({'release_ref': {'synthetic': True}} if native else {})}
-    def migrate(root, *, allow_legacy_retire, before_effect=None):
-        assert callable(before_effect)
-        assert not allow_legacy_retire
-        assert root == updater.HOME
-        calls.append('migrate')
-        if failed:
-            raise updater.update_migrations.MigrationError('synthetic')
-        return True
-    monkeypatch.setattr(updater.update_migrations, 'migrate_provider_settings', migrate)
+def _stub_post_merge_stages(updater, monkeypatch, calls):
+    """Replace every post-merge stage that touches services or the journal with a recorder."""
     monkeypatch.setattr(updater, '_plan_runtime_migration', lambda *_args: None)
     monkeypatch.setattr(update_apply, '_plan_runtime_migration', updater._plan_runtime_migration)
     monkeypatch.setattr(update_runtime_migration, '_plan_runtime_migration', updater._plan_runtime_migration)
@@ -73,6 +60,24 @@ def test_post_merge_provider_migration_precedes_services(updater, monkeypatch, n
     monkeypatch.setattr(update_recovery, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', updater._enqueue_notice)
+
+
+@pytest.mark.parametrize('native,failed', [(True, False), (True, True), (False, False)])
+def test_post_merge_provider_migration_precedes_services(updater, monkeypatch, native, failed):
+    calls = []
+    state = updater.journal_store.default_state()
+    state['applying'] = {'tag': 'v1.1.0', 'sha': 'a' * 40, 'prev_sha': 'b' * 40,
+                         **({'release_ref': {'synthetic': True}} if native else {})}
+    def migrate(root, *, allow_legacy_retire, before_effect=None):
+        assert callable(before_effect)
+        assert not allow_legacy_retire
+        assert root == updater.HOME
+        calls.append('migrate')
+        if failed:
+            raise updater.update_migrations.MigrationError('synthetic')
+        return True
+    monkeypatch.setattr(updater.update_migrations, 'migrate_provider_settings', migrate)
+    _stub_post_merge_stages(updater, monkeypatch, calls)
     if failed:
         with pytest.raises(updater.UpdateError, match='provider_settings_migration_unverified'):
             updater._post_merge(state, native_provider_migration=True)
@@ -80,6 +85,24 @@ def test_post_merge_provider_migration_precedes_services(updater, monkeypatch, n
     else:
         assert updater._post_merge(state, native_provider_migration=native) == 0
         assert calls == (['migrate'] if native else []) + ['run_log', 'services', 'restart']
+
+
+def test_post_merge_leaves_an_omitted_cloud_mode_unwritten(updater, monkeypatch):
+    """A config whose omitted mode resolves to on through its key keeps every byte through the update."""
+    home = Path(updater.HOME)
+    conf = home / "config.json"
+    conf.write_text(json.dumps({"mcs_login_id": "synthetic-login", "notify_target": "synthetic-target"}))
+    conf.chmod(0o600)
+    env = home / ".env"
+    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-key\n")
+    env.chmod(0o600)
+    original = conf.read_bytes()
+    state = updater.journal_store.default_state()
+    state['applying'] = {'tag': 'v1.1.0', 'sha': 'a' * 40, 'prev_sha': 'b' * 40}
+    _stub_post_merge_stages(updater, monkeypatch, [])
+    assert updater._post_merge(state) == 0
+    assert conf.read_bytes() == original
+    assert sorted(path.name for path in home.glob("config.json*")) == ["config.json"]
 
 
 def test_repo_fixture_clones_main_with_master_default(tmp_path, monkeypatch):

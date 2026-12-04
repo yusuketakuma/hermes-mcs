@@ -130,6 +130,36 @@ _KEY_REASONS = {
 }
 
 
+_CLOUD_STOPS = {
+    "config_invalid": "cloud_llmの設定に誤りがあるため、{provider}へは送信しません。"
+                      "`mcs settings doctor`で誤りを確認してください。エラーコード: config_invalid",
+    "mode_off": "cloud_llm.modeにoffが書かれているため、{provider}へは送信しません。エラーコード: mode_off",
+    "cost_limit_required": "日・月の費用上限を両方解除し、期間予算もないため、{provider}へは送信しません。"
+                           "`mcs_setup.py cloud-llm budget --daily-usd 金額 --monthly-usd 金額`、または期間予算"
+                           "`--period-usd 金額 --until 日付`で上限を設定してください。"
+                           "エラーコード: cost_limit_required",
+    "expired": "cloud_llm.untilの時刻を過ぎたため、{provider}への新しい送信を止めています。"
+               "再開する場合はuntilを変更するか削除してください。エラーコード: expired",
+    "not_started": "cloud_llm.window_startの開始前のため、{provider}への送信はまだ始まりません。エラーコード: not_started",
+    "window_history_unverified": "期間予算の開始から61日を過ぎ、使用額の記録が保存期間から外れるため、{provider}への送信を止めています。"
+                                 "`--period-usd 金額 --from 日付`で61日以内の期間に設定し直してください。"
+                                 "エラーコード: window_history_unverified",
+}
+
+
+def cloud_stop_message(stop: str, provider: str, root) -> str:
+    """The operator wording for one ``cloud_policy.send_stops`` code, ending in its error code."""
+    import external_transfer
+    if stop in ("provider_not_approved", "transfer_review_unreadable"):
+        return external_transfer.hold_message(provider, external_transfer.status(root))
+    if stop.startswith("key:"):
+        reason = stop.removeprefix("key:")
+        why = (f"{provider}のAPIキーを使えません（{_KEY_REASONS[reason]}）" if reason in _KEY_REASONS
+               else f"{provider}のAPIキーが登録されていません")
+        return f"{why}。{provider}へは送信しません。エラーコード: {reason}"
+    return _CLOUD_STOPS[stop].format(provider=provider)
+
+
 def cloud_setting_warnings(cfg: dict, root) -> list[str]:
     """Explain, without values, why an external-AI key or setting keeps sending off or stopped."""
     import cloud_policy
@@ -147,24 +177,14 @@ def cloud_setting_warnings(cfg: dict, root) -> list[str]:
     import external_transfer
     import semantic_policy
     if held:
-        out.append(external_transfer.hold_message(provider, external_transfer.status(root)))
+        out.append(cloud_stop_message("provider_not_approved", provider, root))
     if cfg and semantic_policy.runtime_review_held(cfg, root=root):
         out.append(external_transfer.hold_message("Jev", external_transfer.status(root)))
-    if "config: cloud_llm_cost_limit_required" in errors:
-        out.append(f"{provider}のキーはありますが、日・月の費用上限を両方解除し、期間予算もないため送信していません。"
-                   "`mcs_setup.py cloud-llm budget --daily-usd 金額 --monthly-usd 金額`、または期間予算"
-                   "`--period-usd 金額 --until 日付`で上限を設定してください。"
-                   "エラーコード: cost_limit_required")
+    if cloud_policy.COST_LIMIT_REQUIRED in errors:
+        out.append(cloud_stop_message("cost_limit_required", provider, root))
     window = cloud_policy.setting_block_reason(cloud) if cloud["mode"] in ("on", "shadow") else None
-    if window == "expired":
-        out.append(f"cloud_llm.untilの時刻を過ぎたため、{provider}への新しい送信を止めています。"
-                   "再開する場合はuntilを変更するか削除してください。エラーコード: expired")
-    elif window == "not_started":
-        out.append(f"cloud_llm.window_startの開始前のため、{provider}への送信はまだ始まりません。エラーコード: not_started")
-    elif window == "window_history_unverified":
-        out.append(f"期間予算の開始から61日を過ぎ、使用額の記録が保存期間から外れるため、{provider}への送信を止めています。"
-                   "`--period-usd 金額 --from 日付`で61日以内の期間に設定し直してください。"
-                   "エラーコード: window_history_unverified")
+    if window:
+        out.append(cloud_stop_message(window, provider, root))
     block = cfg.get("semantic") if isinstance(cfg, dict) else None
     if isinstance(block, dict):
         if block.get("mode", "off") != "off" and "daily_request_budget" not in block:

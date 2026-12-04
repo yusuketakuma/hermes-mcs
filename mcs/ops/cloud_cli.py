@@ -193,6 +193,16 @@ def _dryrun_report(db, deadline, now, provider=provider_registry.DEFAULT_PROVIDE
             "days": [days[day] for day in sorted(days)]}
 
 
+def stop_reason(model, root=None):
+    """The ledger's global cloud stop (paused, circuit, pricing) or None, read within the
+    observation reader's time limit; "unknown" when the ledger cannot be read."""
+    try:
+        with _reader(root) as (db, _deadline):
+            return policy.global_block_reason(SimpleNamespace(db=db), model=model)
+    except (OSError, ValueError, sqlite3.Error):
+        return "unknown"
+
+
 def diagnostics(cfg, *, root=None, probe=False):
     """Return only effective modes, key presence, budgets and optional safe accounting."""
     cloud, errors, key, held = _selection(cfg, root)

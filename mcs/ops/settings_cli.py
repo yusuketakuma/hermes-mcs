@@ -62,14 +62,70 @@ def _capabilities(cfg):
     }
 
 
+SOURCE_LABELS = {"config": "設定", "default": "既定", "env": "環境変数"}
+# shown as a count, never the patient IDs themselves
+_PATIENT_SCOPES = ("project_ids", "exclude_project_ids")
+
+
+def _sourced(value, source):
+    return {"value": value, "source": source}
+
+
+def _config_source(block, key):
+    return "config" if key in block else "default"
+
+
+def _cloud_state(cfg, root):
+    """Every cloud_llm setting with its source, and the runtime's decision from cloud_policy.send_stops."""
+    import cloud_policy
+    block = cfg.get("cloud_llm") if isinstance(cfg.get("cloud_llm"), dict) else {}
+    settings, errors, mode, stops = cloud_policy.send_stops(cfg, root)
+    fields = {key: _sourced(("all" if value is None else len(value)) if key in _PATIENT_SCOPES else value,
+                            _config_source(block, key))
+              for key, value in settings.items()}
+    return {**fields, "decision": {"mode": mode, "stops": stops}, "config_errors": sorted(set(errors))}
+
+
+def _semantic_state(cfg, root):
+    import semantic_policy
+    block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
+    settings, errors = semantic_policy.runtime_config(cfg, root=root)
+    cause = semantic_policy.off_cause(cfg, key_present=semantic_policy.runtime_key_present(cfg, root), root=root)
+    return {"mode": _sourced(settings["mode"], _config_source(block, "mode")), "held": settings["jev_held"],
+            "off_cause": cause, "config_errors": sorted(set(errors))}
+
+
+def _local_ai_state(cfg):
+    import llm_availability
+    import local_llm
+    from urllib.parse import urlsplit
+    block = cfg.get("local_llm") if isinstance(cfg.get("local_llm"), dict) else {}
+    endpoint, model = local_llm.resolve(cfg)
+    try:
+        parts = urlsplit(endpoint)
+        address = f"{parts.hostname}:{parts.port}" if parts.hostname and parts.port else parts.hostname
+    except ValueError:
+        address = None
+
+    def given(key):
+        value = block.get(key)
+        return "config" if isinstance(value, str) and value.strip() else "default"
+    admission, admission_source = local_llm.admission_setting(cfg)
+    guard, guard_source = llm_availability.disk_floor_setting(cfg)
+    return {"address": _sourced(address, given("url")), "model": _sourced(model, given("model")),
+            "admission": _sourced(admission, admission_source),
+            "disk_guard_mb": _sourced(guard, guard_source)}
+
+
+def _root():
+    return str(Path(mcs_util.HOME).expanduser())
+
+
 def state(cfg, *, root=None):
-    root = str(Path(mcs_util.HOME).expanduser()) if root is None else str(root)
+    root = _root() if root is None else str(root)
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     remote = cfg.get("remote_access") if isinstance(cfg.get("remote_access"), dict) else {}
     ocr = cfg.get("attachment_ocr") if isinstance(cfg.get("attachment_ocr"), dict) else {}
-    local_llm = cfg.get("local_llm") if isinstance(cfg.get("local_llm"), dict) else {}
-    semantic = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
-    cloud = cfg.get("cloud_llm") if isinstance(cfg.get("cloud_llm"), dict) else {}
     capabilities = _capabilities(cfg)
     return {
         "runtime_mode": cfg.get("runtime_mode", "hermes"),
@@ -88,31 +144,104 @@ def state(cfg, *, root=None):
             "tailnet_host": remote.get("tailnet_host"),
             "tailscale_capability": capabilities["tailscale"],
         },
-        "local_ai": {
-            "url": local_llm.get("url"),
-            "model": local_llm.get("model"),
-            "admission": local_llm.get("admission", False),
-            "installer": capabilities["local_ai"],
-        },
+        "local_ai": {**_local_ai_state(cfg), "installer": capabilities["local_ai"]},
         "ocr": {
             "enabled": ocr.get("enabled", False),
             "executable_configured": bool(ocr.get("executable")),
             "engine_capability": capabilities["yomitoku"],
         },
-        "external_ai": {
-            "semantic_mode": semantic.get("mode", "auto"),
-            "cloud_mode": cloud.get("mode", "auto"),
-            "provider": cloud.get("provider", "auto"),
-        },
+        "semantic": _semantic_state(cfg, root),
+        "cloud": _cloud_state(cfg, root),
         "credentials_present": _credential_state(root),
         "install_capabilities": capabilities,
     }
 
 
+_CLOUD_LABELS = {"mode": "mode", "project_ids": "対象患者", "exclude_project_ids": "除外する患者",
+                 "routes": "処理経路", "provider": "利用先", "provider_order": "優先順位", "model": "モデル",
+                 "max_concurrency": "同時送信数", "daily_request_budget": "1日の送信数の上限",
+                 "daily_cost_limit_usd": "日次の費用上限(USD)", "monthly_cost_limit_usd": "月次の費用上限(USD)",
+                 "provider_budgets": "利用先ごとの費用上限(USD)", "usd_jpy": "円換算のレート",
+                 "until": "利用期限", "window_start": "期間予算の開始", "window_budget_usd": "期間予算(USD)",
+                 "reextract_backlog_until": "保存済み投稿の再抽出の期限",
+                 "semantic_backlog_until": "保存済み投稿の意味解析の期限",
+                 "profiles": "用途ごとのモデル設定", "provider_profiles": "利用先・用途ごとのモデル設定"}
+_STOP_TEXT = {None: "なし", "paused": "手動で停止中（cloud-llm resume で再開）",
+              "unknown": "台帳を読み取れないため確認できません",
+              "pricing_unverified": "料金表の確認期限切れのため停止中"}
+
+
+def _shown(item, key=None):
+    value = item["value"]
+    if key in _PATIENT_SCOPES:
+        text = "全患者" if value == "all" else f"{value}件"
+    elif value is None:
+        text = "なし"
+    elif isinstance(value, bool):
+        text = "on" if value else "off"
+    elif isinstance(value, list):
+        text = ", ".join(str(v) for v in value) or "なし"
+    elif isinstance(value, dict):
+        text = json.dumps(value, ensure_ascii=False, sort_keys=True) if value else "なし"
+    else:
+        text = str(value)
+    return f"{text}（{SOURCE_LABELS[item['source']]}）"
+
+
+def _cloud_runtime(current):
+    """Runtime stops kept apart from settings: read from the ledger with the CLI's bounded reader."""
+    import cloud_cli
+    return {"stop": cloud_cli.stop_reason(current["cloud"]["model"]["value"])}
+
+
+def _print_cloud(cloud, runtime, root):
+    import cloud_policy
+    import environment_diagnostics
+    import provider_registry
+    print("外部AI（Anthropic・OpenAI）:")
+    for key, item in cloud.items():
+        if key not in ("decision", "config_errors"):
+            print(f"  {_CLOUD_LABELS.get(key, key)}: {_shown(item, key)}")
+    provider = provider_registry.display_name(cloud["provider"]["value"], "外部AI")
+    stops = cloud["decision"]["stops"]
+    print(f"  実際の動作: {cloud['decision']['mode']}")
+    for stop in stops:
+        print("  " + environment_diagnostics.cloud_stop_message(stop, provider, root))
+    blocking = cloud_policy.blocking_errors(cloud["config_errors"])
+    if blocking:
+        print("  設定の誤り: " + ", ".join(blocking))
+    stop = runtime["stop"]
+    print("  実行時の停止: " + _STOP_TEXT.get(stop, f"送信を一時停止中（{stop}）"))
+    mode = cloud["mode"]
+    if len(stops) == 1 and stops[0].startswith("key:"):
+        # the decision names the key alone, so a usable key is all that is missing
+        target = mode["value"] if mode["source"] == "config" else "on"
+        print(f"  {provider}のキーを使えるようにすると {target} になります。")
+    if mode["source"] == "default":
+        print("  案内: cloud_llm.mode が設定に書かれていないため、APIキーと施設の確認から決めています。"
+              "mode を明示するには mcs settings plan / apply の --set で書きます"
+              "（止めたままにする例: --set 'cloud_llm.mode=\"off\"'）。")
+
+
+def _print_semantic(semantic, root):
+    import external_transfer
+    print("Jev（意味チェック）:")
+    print(f"  mode: {_shown(semantic['mode'])}")
+    if semantic["config_errors"]:
+        print("  設定の誤り: " + ", ".join(semantic["config_errors"]))
+    if semantic["held"]:
+        print("  " + external_transfer.hold_message("Jev", external_transfer.status(root)))
+    elif semantic["off_cause"] == "no_key":
+        print("  TYPESAFE_API_KEY（Jev）が登録されていないため off です。")
+
+
 def _print_list(cfg, as_json):
-    current = state(cfg)
+    root = _root()
+    current = state(cfg, root=root)
+    runtime = _cloud_runtime(current)
     if as_json:
-        print(json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True, default=_json_default))
+        print(json.dumps({**current, "cloud_runtime": runtime}, ensure_ascii=False, indent=2,
+                         sort_keys=True, default=_json_default))
         return
     ntf = current["notification"]
     print("通知:")
@@ -127,11 +256,15 @@ def _print_list(cfg, as_json):
     print(f"  Tailscale capability: {local['tailscale_capability']}")
     ai = current["local_ai"]
     print("ローカルAI:")
-    print(f"  model: {ai['model'] or '既定'} / installer: {ai['installer']}")
+    print(f"  接続先: {_shown(ai['address'])}")
+    print(f"  モデル: {_shown(ai['model'])}")
+    print(f"  受付の共通管理(admission): {_shown(ai['admission'])}")
+    print(f"  ディスク残量の下限(MB): {_shown(ai['disk_guard_mb'])}")
+    print(f"  installer: {ai['installer']}")
     print("OCR:")
     print(f"  利用: {'on' if current['ocr']['enabled'] else 'off'} / engine: {current['ocr']['engine_capability']}")
-    print("外部AI:")
-    print(f"  semantic: {current['external_ai']['semantic_mode']} / cloud: {current['external_ai']['cloud_mode']}")
+    _print_semantic(current["semantic"], root)
+    _print_cloud(current["cloud"], runtime, root)
     print("認証情報は内容を表示せず、登録の有無だけを確認しています。")
 
 
