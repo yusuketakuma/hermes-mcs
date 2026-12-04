@@ -293,11 +293,10 @@ def _cloud_route_state(cfg, route, project_id, *, send_open=None):
             return "off", "profile_invalid"
     # Quota/circuit denial is decided after recovering/checking this input's
     # prior attempt. Turning the route off here could send an unknown unit locally.
-    if mode in ("on", "shadow") and not cloud_policy.selected_key(HOME, cfg):
-        # The key's problem is named now, with the mode: a key that the next read finds usable
-        # was a temporary read failure, which waits, never an unknown stop.
-        return "off", "key:" + (cloud_policy.selected_key_problem(HOME, cfg) or "env_file_unreadable")
-    return mode, None
+    # The key's problem is named now, with the mode: a key that the next read finds usable
+    # was a temporary read failure, which waits, never an unknown stop.
+    stop = cloud_policy.key_stop(cfg, HOME) if mode in ("on", "shadow") else None
+    return ("off", stop) if stop else (mode, None)
 
 
 def _cloud_mode(ledger, cfg, route, project_id, *, send_open=None):
