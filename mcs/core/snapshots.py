@@ -284,17 +284,20 @@ def _materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> 
                 break
             pid = row["project_id"]
             try:
-                payload = json.dumps(rollup_builder.build_request_rollup(dst, pid, cfg=cfg),
-                                     ensure_ascii=False, sort_keys=True)
+                roll = rollup_builder.build_request_rollup(dst, pid, cfg=cfg)
+                payload = json.dumps(roll, ensure_ascii=False, sort_keys=True)
             except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError, OverflowError):
-                payload = None
+                roll = payload = None
             if payload is not None:
                 with dst:
                     dst.execute("INSERT OR REPLACE INTO patient_request_rollup(project_id,payload) "
                                 "VALUES(?,?)", (pid, payload))
             try:
-                replies = json.dumps(patient_context_view.replies(dst, pid),
-                                     ensure_ascii=False, sort_keys=True)
+                # The replies view derives from the same request rollup: reuse the one
+                # computation instead of scanning this patient's messages twice.
+                replies_obj = (patient_context_view._replies_view(dst, pid, roll) if roll is not None
+                               else patient_context_view.replies(dst, pid))
+                replies = json.dumps(replies_obj, ensure_ascii=False, sort_keys=True)
             except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError, OverflowError):
                 replies = None
             if replies is not None:
