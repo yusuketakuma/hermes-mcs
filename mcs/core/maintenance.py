@@ -774,7 +774,8 @@ def db_maintenance(db_path: str, *, deadline: float | None = None,
     next tick, and a running statement is interrupted at the deadline
     (its transaction rolls back). Returns None when nothing was due.
     After a successful daily pass whose state was saved, it may also create the
-    optional accounting order index (cloud_usage_order_index in the result)."""
+    optional accounting indexes (cloud_usage_order_index and
+    cloud_usage_unit_index in the result)."""
     now = time.time() if now is None else now
     state = json_state.read_dict(DB_MAINT_STATE)
     daily = not _recent(state.get("daily_at"), now, DB_MAINT_INTERVAL_S)
@@ -845,31 +846,40 @@ def db_maintenance(db_path: str, *, deadline: float | None = None,
             atomic_write(DB_MAINT_STATE, lambda f: f.write(text), mode=0o600)
             saved = True
     if daily:
-        out["cloud_usage_order_index"] = (
-            _cloud_usage_order_index(db_path, deadline) if saved else "state_unpersisted")
+        out.update(_cloud_usage_indexes(db_path, deadline) if saved
+                   else dict.fromkeys(_CLOUD_USAGE_INDEXES, "state_unpersisted"))
     return out
 
 
-def _cloud_usage_order_index(db_path: str, deadline: float | None) -> str:
-    """Create the optional accounting order index on its own bounded connection.
+# Result key -> installer name in ledger_cloud_usage_guard (looked up per call).
+_CLOUD_USAGE_INDEXES = {"cloud_usage_order_index": "install_cloud_usage_order_index",
+                        "cloud_usage_unit_index": "install_cloud_usage_unit_index"}
+
+
+def _cloud_usage_indexes(db_path: str, deadline: float | None) -> dict:
+    """Create the optional accounting indexes on their own bounded connection.
 
     Only after the daily pass and its state were saved, so a failed or interrupted
     build waits for the next daily pass instead of repeating every tick."""
     import ledger_cloud_usage_guard
     if deadline is None or deadline - monotonic() < DB_MAINT_MIN_S:
-        return "deadline"
+        return dict.fromkeys(_CLOUD_USAGE_INDEXES, "deadline")
     wait_s = min(5.0, max(0.0, deadline - monotonic()))
     con = sqlite3.connect(db_path, timeout=wait_s)
+    out = {}
     try:
         con.execute(f"PRAGMA busy_timeout={int(wait_s * 1000)}")
         sql_deadline.stop_at(con, deadline, steps=10000, clock=monotonic)
-        try:
-            return ledger_cloud_usage_guard.install_cloud_usage_order_index(con, deadline=deadline)
-        except sqlite3.OperationalError as error:
-            if monotonic() >= deadline:
-                return "deadline"
-            if getattr(error, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                return "busy"
-            raise
+        for key, installer in _CLOUD_USAGE_INDEXES.items():
+            try:
+                out[key] = getattr(ledger_cloud_usage_guard, installer)(con, deadline=deadline)
+            except sqlite3.OperationalError as error:
+                if monotonic() >= deadline:
+                    out[key] = "deadline"
+                elif getattr(error, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    out[key] = "busy"
+                else:
+                    raise
+        return out
     finally:
         con.close()
