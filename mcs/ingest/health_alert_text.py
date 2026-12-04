@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime
 import sys
 
+from health_policy import CARD_STALL_S
 from mcs_queries import JST
 from stats_math import finite_number
 from health_watch import (CONFIG_BLOCKED, STREAK_ALERT, _BACKUP_FAILURE_JA, _DELIVERY_UNVERIFIED,
@@ -56,6 +57,8 @@ _REASON_JA = {
     "attachment_ocr_processing_deferred": ("添付の文字起こしの保存・公開が保留されています", "次回のOCR実行結果と更新の保留状態を確認してください"),
     "attachment_ocr_original_retained": ("文字起こしの結果が無いまま長く残っている添付の原本があります",
                                          "OCRの設定・実行環境と直近の実行結果を確認してください"),
+    "attachment_ocr_original_refetch_failing": ("文字起こしの前に削除した添付の原本を再取得できない状態が続いています",
+                                                "再取得は続けます。MCSの画面で添付が開けるかと、ネットワークとディスクの状態を確認してください"),
     "attachment_ocr_original_retained_unverified": ("文字起こしの結果が無いまま長く残っている添付の原本を確認できませんでした",
                                                     "次回の確認を待ってください。続く場合は台帳の状態と負荷、添付の件数を確認してください"),
     "worker_start_unverified": ("通知workerの起動を確認できません",
@@ -254,7 +257,7 @@ def _lineworks_actions() -> dict:
     }
 
 
-_AREA_JA = (("semantic", "意味チェック（任意機能）"), ("extract_backlog", "要約の抽出"),
+_AREA_JA = (("run_lock", "収集の開始"), ("semantic", "意味チェック（任意機能）"), ("extract_backlog", "要約の抽出"),
             ("cloud_llm", "外部AI処理"), ("external_transfer", "外部AI処理"),
             ("provider_settings", "外部AI処理"),
             ("local_llm", "要約の抽出"), ("llm_endpoint", "要約の抽出"),
@@ -331,7 +334,7 @@ def _impact(report: dict, reasons) -> str:
             parts.append("通知の状態を確認できません。")
         else:
             parts.append("・".join(unchecked) + "の配送状況を今回確認できません。")
-    if report.get("run_status") == "ok":
+    if report.get("run_status") == "ok" and "収集の開始" not in seen:
         parts.append("収集は動いています。")
     return "".join(parts) or "稼働状況の確認が必要です。"
 
@@ -425,20 +428,39 @@ _CLOUD_REASON_JA = {
 }
 
 
+def _refetch_failing_text(failing) -> str:
+    """Describe pruned originals whose refetch failed by count only."""
+    if not (isinstance(failing, dict) and all(type(failing.get(key)) is int and failing[key] >= 0
+                                              for key in ("count", "persistent", "warn_retries"))
+            and failing["count"] > 0):
+        return ""
+    persistent = (f"（うち{failing['persistent']}件は{failing['warn_retries']}回以上失敗）"
+                  if failing["persistent"] else "")
+    in_row = failing.get("failed_in_row", 0)
+    in_row = (f"直近の再取得は{in_row}回続けて失敗しています。"
+              if type(in_row) is int and in_row >= failing["warn_retries"] else "")
+    return (f"文字起こしの前に削除した原本のうち、再取得に失敗している原本が{failing['count']}件あります"
+            f"{persistent}。{in_row}同じURLでは取得できないと確定するまで、1日1件ずつ再試行を続けます。")
+
+
 def _ocr_retained_text(ocr) -> str:
-    """Describe originals kept for OCR past the warning age by count and oldest age only."""
-    retained = ocr.get("retained_originals") if isinstance(ocr, dict) else None
+    """Describe originals kept for OCR past the warning age, and pruned originals whose
+    refetch keeps failing, by count and oldest age only."""
+    if not isinstance(ocr, dict):
+        return ""
+    retained = ocr.get("retained_originals")
+    failing = _refetch_failing_text(ocr.get("refetch_failing"))
     if (retained == {"unverified": True}
             and ocr.get("reason") != "attachment_ocr_original_retained_unverified"):
         return "文字起こしの結果が無いまま長く残っている原本の件数は、確認できませんでした。"
     if not isinstance(retained, dict) or not all(
             type(retained.get(key)) is int and retained[key] > 0
             for key in ("count", "oldest_days", "warn_days")):
-        return ""
+        return failing
     more = "以上" if retained.get("lower_bound") is True else ""
     return (f"文字起こしの結果が無いまま取得から{retained['warn_days']}日を超えて残っている原本が"
             f"{retained['count']}件{more}あります（最も古いものは取得から{retained['oldest_days']}日）。"
-            "原本は自動では削除しません。")
+            "原本は自動では削除しません。" + failing)
 
 
 def _reason_rows(report: dict, reasons) -> list[str]:
@@ -675,6 +697,14 @@ def _query_codes(reasons) -> str:
     return ",".join(codes) if codes else "MCS-HLT-UNKNOWN"
 
 
+def _progress_text(delivery: dict) -> str:
+    """The last delivery inside the stall window; a stalled queue read without
+    error but with no delivery in that window says so instead of 不明."""
+    if delivery["last_progress_at"] is None and "waiting_without_progress" in delivery["issues"]:
+        return f"直近{CARD_STALL_S // 60}分なし"
+    return f"{_jst(delivery['last_progress_at'], with_year=True)}（JST）"
+
+
 def _delivery_observation_lines(report: dict) -> list[str]:
     snapshot = _delivery_snapshot(report.get("delivery_observation"), report.get("watched_at"))
     if snapshot is None:
@@ -706,8 +736,8 @@ def _delivery_observation_lines(report: dict) -> list[str]:
         f"通知の現在の観測（{_jst(snapshot['observed_at'])} JST）: "
         f"worker {worker_label}（{worker_detail}）、待機 {queued}、"
         f"送信中 {sending}、結果不明 {unknown}",
-        f"配送の時刻: 待機中通知の最古の作成 {_jst(delivery['oldest_created_at'], with_year=True)} / "
-        f"直近の進捗 {_jst(delivery['last_progress_at'], with_year=True)}（JST）",
+        f"配送の時刻: 待機中通知の最古の作成 {_jst(delivery['oldest_created_at'], with_year=True)}（JST） / "
+        f"直近の進捗 {_progress_text(delivery)}",
         f"再起動の記録（{_jst(restart['at'], with_year=True)} JST）: {restart_label}",
     ]
     if note is not None:

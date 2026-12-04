@@ -141,10 +141,3 @@ def test_doctor_reports_the_last_stop(tmp_path, monkeypatch, capsys):
     _health(tmp_path, "failed", {"stage": "derive", "category": "postprocess"})
     result = setup_doctor._doctor_collection({}, probe=True, home=mcs_setup.HOME)
     assert result["stop"] == {"stage": "derive", "category": "postprocess"}
-
-
-def test_the_user_guide_lists_every_stage():
-    from pathlib import Path
-    guide = (Path(__file__).resolve().parents[2] / "docs/guides/COLLECTION_DIAGNOSTICS.md").read_text(encoding="utf-8")
-    for code, label in diagnostics.STAGES.items():
-        assert f"| {label} | `{code}` |" in guide

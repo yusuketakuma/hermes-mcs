@@ -20,6 +20,7 @@ from mcs_util import ATTACH_DIR, loads_dict
 import attachment_refetch
 import health_report
 import job_ops
+import mcs_download
 import message_observations
 import session_recovery
 import stamp_read
@@ -192,8 +193,8 @@ def stage_unread(adapter, ledger, result, deadline, run_id, *,
     # Commit every new cohort at the earliest snapshot timestamp before the first HTTP fetch.
     known = dict(ledger.db.execute("SELECT project_id,project_type FROM patients WHERE is_archived=0"))
     new = [p for p in snap.listed_patients if p.project_id not in known]
-    for pid in ledger.register_listed_projects(new, snap.timestamp):
-        result["errors"].append(f"project {pid}: db_write_failed")
+    for pid, code in ledger.register_listed_projects(new, snap.timestamp):
+        result["errors"].append(f"project {pid}: {code}")
 
     for index, p in enumerate(snap.patients):
         if time.monotonic() > deadline:
@@ -746,12 +747,10 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
     # when flush() posts the event, and accepted events never re-send
     priority = ledger.pending_notify_message_ids()
     due = ledger.attachments_due(limit=30, priority_mids=priority)
-    refetch_waiting = False
-    if hasattr(ledger, "db"):
-        try:
-            refetch_waiting = attachment_refetch.due_candidate(ledger.db) is not None
-        except (sqlite3.Error, ValueError):
-            refetch_waiting = False
+    try:
+        refetch_waiting = attachment_refetch.due_candidate(ledger.db) is not None
+    except (sqlite3.Error, ValueError):
+        refetch_waiting = False
     # disk guard: under pressure downloads stay pending (no attempt
     # spent) instead of burning into a permanent 'failed' state
     if (due or refetch_waiting) and health_report.attachment_disk_low(health_report.attachment_free_mb(ATTACH_DIR)):
@@ -770,35 +769,19 @@ def stage_attachments(adapter, ledger, result, deadline, semantic=False):
                     e, "errno", None) in (errno.ENOSPC, errno.EDQUOT):
                 result["attachments_deferred"] = len(due) - i
                 break
-            if not isinstance(e, MCSError):
-                ledger.attachment_failed(
-                    a["attachment_id"], f"fs_{type(e).__name__}",
-                    semantic=semantic)
-                result["errors"].append(
-                    f"attach {a['attachment_id']}: fs")
-                continue
-            # downloads carry the session bearer but surface an expired
-            # session as a plain 401/403 — re-login instead of burning
-            # the row into a permanent 'failed' (same rule as _request)
-            if e.kind == "http_error" and getattr(e, "status", None) in (
-                    401, 403) and not adapter._probe_session_ok():
-                raise SessionExpired("attachments", status=e.status) from e
-            # keep the HTTP status in the recorded kind — the failure
-            # class (permanent 4xx vs transient) and triage need it (F11)
-            kind = (f"http_{e.status}" if e.kind == "http_error"
-                    and getattr(e, "status", None) else e.kind)
+            kind = mcs_download.failure_kind(e, adapter)
             ledger.attachment_failed(a["attachment_id"], kind,
                                      semantic=semantic)
             result["errors"].append(
-                f"attach {a['attachment_id']}: {kind}")
-    if hasattr(ledger, "db"):
-        try:
-            outcome = attachment_refetch.run_one(adapter, ledger, ATTACH_DIR, deadline,
-                                                 semantic=semantic)
-        except (OSError, sqlite3.Error, ValueError):
-            outcome = {"refetched": 0, "reason": "unavailable"}
-        if outcome.get("reason") not in (None, "none", "daily_cap", "ocr_disabled"):
-            result["attachment_refetch"] = outcome
+                f"attach {a['attachment_id']}: "
+                + (kind if isinstance(e, MCSError) else "fs"))
+    try:
+        outcome = attachment_refetch.run_one(adapter, ledger, ATTACH_DIR, deadline,
+                                             semantic=semantic)
+    except (OSError, sqlite3.Error, ValueError):
+        outcome = {"refetched": 0, "reason": "unavailable"}
+    if outcome.get("reason") not in (None, "none", "daily_cap", "ocr_disabled"):
+        result["attachment_refetch"] = outcome
 
 
 def stage_karte_summary(adapter, ledger, result, deadline,

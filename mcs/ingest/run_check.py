@@ -243,8 +243,9 @@ def _semantic_seeding(cfg) -> bool:
 
 def _collection_account_ok(adapter, cfg, result) -> bool:
     """Verify the session against the configured execution account before
-    any patient data is collected. A proven mismatch stops collection,
-    read-marking and stamps for the tick; an unprovable account (no direct
+    any patient data is collected. A proven mismatch stops collection
+    and read-marking for the tick (queued stamps still meet their own
+    pre-send proof and are rejected); an unprovable account (no direct
     id from /users/self, or the endpoint failing) never blocks collection —
     writes stay off because their own pre-send proof cannot pass. Unbound
     legacy installs keep collecting during the v1.3.3 migration period and
@@ -351,12 +352,9 @@ def _drain_tick_commands(ledger, cfg, result, deadline):
     _require_closed_transaction(ledger, result)
 
 
-def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
-              notify_max_age_s, ack_exclusions=()):
-    """Durable job machinery — command ingest, discovery, reply and
-    history drains, trickle seeding, reconcile and self profile."""
-    # cmd ingest first so requests are due THIS run; discovery and
-    # trickle seeding only enqueue — the drains below execute them.
+def _drain_human_commands(adapter, ledger, cfg, result, deadline):
+    """Apply operator commands, then run the stamp drain whose own pre-send
+    account proof sends, reconciles or rejects each queued operation."""
     _drain_tick_commands(ledger, cfg, result, deadline)
     # Human intent was committed above; external mutations never run in that TX.
     try:
@@ -367,6 +365,15 @@ def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
     except Exception as e:
         result["errors"].append(f"stamps: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
+
+
+def _run_jobs(adapter, ledger, args, cfg, result, deadline, seed_on,
+              notify_max_age_s, ack_exclusions=()):
+    """Durable job machinery — command ingest, discovery, reply and
+    history drains, trickle seeding, reconcile and self profile."""
+    # cmd ingest first so requests are due THIS run; discovery and
+    # trickle seeding only enqueue — the drains below execute them.
+    _drain_human_commands(adapter, ledger, cfg, result, deadline)
     job_ops.seed_discovery(ledger)
     _require_closed_transaction(ledger, result)
     discover_archived = cfg.get("discover_archived", False)
@@ -1047,6 +1054,27 @@ def _open_run(args, deadline, lock_fd):
     return adapter, evidence, watchdog_armed, ledger, db_baseline
 
 
+def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                      seed_on, notify_max_age_s):
+    """Collect and run jobs on the configured account; on a proven mismatch
+    skip collection but still drain human commands, so queued stamp
+    operations reach their own pre-send proof and are rejected with a
+    receipt instead of staying accepted-but-silent."""
+    if not _collection_account_ok(adapter, cfg, result):
+        result["collection_skipped"] = "account_mismatch"
+        _drain_human_commands(adapter, ledger, cfg, result, deadline)
+        return
+    ack_exclusions = set()
+    _run_stage(result, "fetch", deadline, _stage_fetch,
+               adapter, ledger, args, cfg, result, deadline,
+               run_id, seed_on, notify_max_age_s, ack_exclusions)
+    _require_closed_transaction(ledger, result)
+    _run_stage(result, "jobs", deadline, _run_jobs,
+               adapter, ledger, args, cfg, result, deadline, seed_on,
+               notify_max_age_s, ack_exclusions)
+    _require_closed_transaction(ledger, result)
+
+
 def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                      lock_fd, db_baseline):
     """Stage ORDER of one tick after its run row exists: collection,
@@ -1055,23 +1083,8 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
-    ack_exclusions = set()
-    if _collection_account_ok(adapter, cfg, result):
-        _run_stage(result, "fetch", deadline, _stage_fetch,
-                   adapter, ledger, args, cfg, result, deadline,
-                   run_id, seed_on, notify_max_age_s, ack_exclusions)
-        _require_closed_transaction(ledger, result)
-        _run_stage(result, "jobs", deadline, _run_jobs,
-                   adapter, ledger, args, cfg, result, deadline, seed_on,
-                   notify_max_age_s, ack_exclusions)
-        _require_closed_transaction(ledger, result)
-    else:
-        result["collection_skipped"] = "account_mismatch"
-        # Command drain still runs: queued stamp operations must reach
-        # their own pre-send proof and be rejected with a receipt —
-        # never stranded as accepted-but-silent.
-        _drain_tick_commands(ledger, cfg, result, deadline)
-        _require_closed_transaction(ledger, result)
+    _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                      seed_on, notify_max_age_s)
 
     # -- derived data ----------------------------------------------
     # jobs-only runs give the realtime LLM slice no budget: the

@@ -81,6 +81,13 @@ def _read(db, route, params, *, registry, mcs_patients):
     raise ValueError("bad_request")
 
 
+def _require_linkable(project, allowed, scope):
+    """A new link names an allowed, in-scope MCS room for one patient, never a group room."""
+    if allowed is not None and project not in allowed \
+            or project not in scope or scope[project].get("project_type") == "group":
+        raise ValueError("project_not_allowed")
+
+
 def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
@@ -142,8 +149,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
         return {"ok": True}
     if op in ("link", "unlink"):
         project = _id(body.get("project"))
-        if allowed is not None and project not in allowed \
-                or op == "link" and project not in {row["project_id"] for row in mcs_patients()}:
+        if op == "link":
+            _require_linkable(project, allowed, {row["project_id"]: row for row in mcs_patients()})
+        elif allowed is not None and project not in allowed:
             raise ValueError("project_not_allowed")
         getattr(links, op)(db, _id(body.get("patient")), project, actor=actor, reason=body.get("reason", ""))
         return {"ok": True}
@@ -162,9 +170,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
                 if not isinstance(item, dict):
                     raise ValueError("bad_request")
                 patient, project = _id(item.get("patient")), _id(item.get("project"))
-                if allowed is not None and project not in allowed \
-                        or project not in scope or scope[project].get("project_type") == "group":
-                    raise ValueError("project_not_allowed")
+                _require_linkable(project, allowed, scope)
                 links.link(db, patient, project, actor=actor, reason=reason)
                 results.append({"patient": patient, "project": project, "ok": True})
             except homecare_store.Conflict as error:

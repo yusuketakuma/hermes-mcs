@@ -123,3 +123,11 @@ def test_partial_error_classification_never_calls_unscanned_items_abnormal(db):
     block = observe(db, ['deadline_deferred:signals'] * 257)
     assert diagnostics.detail_lines(block, 'errors')[0].startswith(
         '処理異常0件 / 先送り256件 / 未分類1件（先頭256件の内訳）')
+
+
+def test_run_lock_starvation_never_claims_collection_is_running():
+    """A run that keeps failing to take the run lock is a collection problem even
+    while the last run status still reads ok."""
+    report = {"status": "degraded", "run_status": "ok", "state_reasons": ["run_lock_starved"]}
+    impact = health_alert_text._impact(report, report["state_reasons"])
+    assert "収集は動いています" not in impact and "収集の開始に遅れや不具合" in impact

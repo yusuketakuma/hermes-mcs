@@ -120,3 +120,17 @@ def test_alert_lines_explain_update_window_reading(world):
     report = {"watched_at": NOW, "delivery_observation": result}
     lines = health_alert_text._delivery_observation_lines(report)
     assert any("更新・復元中のため配送記録を読んでいません" in line for line in lines)
+
+
+def test_stalled_alert_says_no_recent_progress_instead_of_unknown(world):
+    """A queue stuck for an hour after a delivery two hours ago reads as "none in
+    the window", not as an unreadable progress record."""
+    _render(world.db, "queued", created=NOW - 3600, updated=NOW - 3600)
+    _render(world.db, "old", state="delivered", created=NOW - 7200, updated=NOW - 7200,
+            delivered_at=NOW - 7200)
+    result = _observe(world)
+    assert result["delivery"]["issues"] == ["waiting_without_progress"]
+    lines = health_alert_text._delivery_observation_lines(
+        {"watched_at": NOW, "delivery_observation": result})
+    progress = next(line for line in lines if line.startswith("配送の時刻"))
+    assert "直近の進捗 直近30分なし" in progress and "不明" not in progress

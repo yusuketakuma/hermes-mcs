@@ -31,6 +31,7 @@ import ledger_cloud_usage_guard
 import ledger_relation_guards
 import ledger_schema
 import ledger_static_contract
+import sql_deadline
 from ledger_capture import (
     LedgerCaptureMixin,
     TERMINAL_BODY_STATES as TERMINAL_BODY_STATES,
@@ -255,19 +256,25 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             return self._upsert_patient_info_tx(p, is_archived, notify_new, observation_ts, observation_source)
 
     def register_listed_projects(self, projects, observation_ts):
-        """Reserve each newly listed live project's cohort and job in one snapshot commit."""
+        """Reserve each newly listed live project's cohort and job in one snapshot commit.
+
+        Returns ``(project_id, code)`` per project left unregistered: ``db_write_failed``
+        for a database error, else ``patient_write_failed:`` followed by the registered
+        error code or the exception type name (both codes collection_diagnostics knows)."""
         failures = []
         if not projects:
             return failures
+        from mcs_util import safe_error_code
         with self.db:
             self.db.execute('UPDATE patients SET project_id=project_id WHERE 0')
             for p in projects:
                 self.db.execute("SAVEPOINT listed_project")
                 try:
                     self._upsert_patient_info_tx(p, False, True, observation_ts, "server")
-                except Exception:
+                except Exception as error:
                     self.db.execute("ROLLBACK TO listed_project")
-                    failures.append(p.project_id)
+                    failures.append((p.project_id, "db_write_failed" if isinstance(error, sqlite3.Error)
+                                     else f"patient_write_failed:{safe_error_code(error)}"))
                 self.db.execute("RELEASE listed_project")
         return failures
 
@@ -668,7 +675,7 @@ def valid_mcs_db(path: str, *, deadline: float | None = None) -> bool:
         db = sqlite3.connect(uri, uri=True)
         try:
             if deadline is not None:
-                db.set_progress_handler(lambda: int(monotonic() >= deadline), 1000)
+                sql_deadline.stop_at(db, deadline, clock=monotonic)
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok" \
                     or not ledger_static_contract.static_contract_ok(db, schema_version=SCHEMA_VERSION):
                 return False

@@ -12,6 +12,7 @@ from health_observation import _observation_failure
 from stats_math import finite_number
 from mcs_util import strict_json, valid_hash
 import safe_io
+import attachment_refetch
 import maintenance
 import sql_deadline
 
@@ -34,7 +35,13 @@ def _ocr_ledger_snapshot(data, until):
         yield db
 
 
-def _ocr_ack_current(data, value, cfg=None):
+def _until(deadline):
+    """Each OCR read gets at most 2 s, ending no later than the caller's deadline."""
+    until = time.monotonic() + 2.0
+    return until if deadline is None else min(until, deadline)
+
+
+def _ocr_ack_current(data, value, cfg=None, until=None):
     """Recheck receipt/source proof with a bounded read before suppressing one historical cause.
 
     Returns None when the recorded acknowledgements still match the live sources;
@@ -47,7 +54,9 @@ def _ocr_ack_current(data, value, cfg=None):
       comparison itself is not currently meaningful"""
     import attachment_ocr_ack
     import attachment_ocr
-    until = time.monotonic() + 2.0
+    until = _until(None) if until is None else until
+    if time.monotonic() >= until:
+        return "attachment_ocr_ack_recheck_incomplete"
     markers = _ocr_markers(data)
     try:
         policy = value.get("policy_binding")
@@ -99,19 +108,25 @@ OCR_RETAINED_LIMIT = 256
 OCR_RETAINED_UNVERIFIED = {"unverified": True}
 
 
-def _ocr_retained(data, cfg, now):
-    """Count originals kept for OCR past the warning age; None when none were observed.
+def _ocr_originals(data, cfg, now, until=None):
+    """Count originals kept for OCR past the warning age (``retained_originals``) and
+    pruned originals whose refetch failed (``refetch_failing``: all of them, those past
+    the warning count, and the daily refetches failing in a row); None when neither was
+    observed.
 
-    A walk the deadline cut short, or a read that failed once the ledger was open,
-    returns OCR_RETAINED_UNVERIFIED, never a count or None."""
+    A budget spent before the read, a walk the deadline cut short, or a read that failed
+    once the ledger was open returns OCR_RETAINED_UNVERIFIED, never a count or None."""
     warn_days = ocr_retained_warn_days(cfg)
-    until = time.monotonic() + 2.0
+    until = _until(None) if until is None else until
+    if time.monotonic() >= until:
+        return OCR_RETAINED_UNVERIFIED  # the ledger stays unopened, and unobserved is not fine
     if not finite_number(now) or any(os.path.lexists(path) for path in _ocr_markers(data)):
         return None
     ages, more, opened = [], False, False
     try:
         with _ocr_ledger_snapshot(data, until) as db:
             opened = True
+            failing, persistent = attachment_refetch.failing_counts(db)
             # The rows prune_attachments selects (a stored original only), oldest first.
             cursor = db.execute("SELECT attachment_id, state, downloaded_at FROM attachments "
                                 "WHERE state='downloaded' AND local_path IS NOT NULL AND downloaded_at < ? "
@@ -132,34 +147,54 @@ def _ocr_retained(data, cfg, now):
         # A ledger that cannot be opened is not observed; a failed read of an open ledger,
         # or a walk the deadline stopped, leaves retention unconfirmed.
         return OCR_RETAINED_UNVERIFIED if opened or time.monotonic() >= until else None
-    if not ages:
-        return None
     # Counts and the oldest age only: never an attachment, message or patient identifier.
-    return {"count": len(ages), "lower_bound": more,
-            "oldest_days": int(max(ages) // 86400), "warn_days": warn_days}
+    observed = {"refetch_failing": {
+        "count": failing, "persistent": persistent,
+        "failed_in_row": attachment_refetch.failed_in_row(data),
+        "warn_retries": attachment_refetch.WARN_RETRIES}} if failing else {}
+    if ages:
+        observed["retained_originals"] = {"count": len(ages), "lower_bound": more,
+                                          "oldest_days": int(max(ages) // 86400),
+                                          "warn_days": warn_days}
+    return observed or None
 
 
-def attachment_ocr_health(data: str, cfg: dict | None, now: float) -> dict:
-    """Read bounded private OCR evidence and warn on originals kept for OCR past the warning age."""
-    detail = _attachment_ocr_status(data, cfg, now)
+def attachment_ocr_health(data: str, cfg: dict | None, now: float, *, deadline=None) -> dict:
+    """Read bounded private OCR evidence and warn on originals kept for OCR past the warning age.
+
+    Both ledger reads share one budget of at most 2 s that ends by ``deadline``
+    (a monotonic time), so they cannot outlast the caller's observation."""
+    until = _until(deadline)
+    detail = _attachment_ocr_status(data, cfg, now, until)
     if detail["state"] == "disabled" or detail.get("reason") in (
             "attachment_ocr_config_unavailable", "attachment_ocr_config_invalid"):
         return detail
-    retained = _ocr_retained(data, cfg, now)
-    if retained is None:
+    observed = _ocr_originals(data, cfg, now, until)
+    if observed is None:
         return detail
-    # One reason per observation: the warning, or an unconfirmed walk, replaces only
+    # One reason per observation: a warning, or an unconfirmed walk, replaces only
     # 'ok'; under any other reason the result rides along in the detail and its text.
-    detail = {**detail, "retained_originals": dict(retained)}
+    if observed == OCR_RETAINED_UNVERIFIED:
+        detail = {**detail, "retained_originals": dict(OCR_RETAINED_UNVERIFIED)}
+        state, reason = "unknown", "attachment_ocr_original_retained_unverified"
+    else:
+        detail = {**detail, **observed}
+        if "retained_originals" in observed:
+            state, reason = "deferred", "attachment_ocr_original_retained"
+        elif (observed["refetch_failing"]["persistent"] or observed["refetch_failing"]["failed_in_row"]
+              >= attachment_refetch.WARN_RETRIES):
+            state, reason = "deferred", "attachment_ocr_original_refetch_failing"
+        else:
+            # Fewer than WARN_RETRIES failures, on one original or in a row since no
+            # failing original stayed due, ride along as a count only: one transient
+            # failure must not alert for days.
+            return detail
     if detail["state"] == "ok":
-        state, reason = (("unknown", "attachment_ocr_original_retained_unverified")
-                         if retained == OCR_RETAINED_UNVERIFIED
-                         else ("deferred", "attachment_ocr_original_retained"))
         detail.update(state=state, reason=reason)
     return detail
 
 
-def _attachment_ocr_status(data: str, cfg: dict | None, now: float) -> dict:
+def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) -> dict:
     """Read bounded private OCR evidence without exposing source IDs, paths or text."""
     import attachment_inference_deferral
     import attachment_ocr
@@ -287,7 +322,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float) -> dict:
                              and value.get('queue_status') == 'known'
                              and not value.get('failed', 0) and reason in waiting_reasons)
     if acknowledged_failures:
-        ack_reason = _ocr_ack_current(data, value, cfg if policy_detail else None)
+        ack_reason = _ocr_ack_current(data, value, cfg if policy_detail else None, until)
         if ack_reason is not None:
             return {**detail, 'state': 'unknown', 'reason': ack_reason}
         detail.update(source_coverage='unrecovered', ack_checked_at=now,

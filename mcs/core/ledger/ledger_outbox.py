@@ -73,6 +73,8 @@ class LedgerOutboxMixin:
                 (now, arrivals_after, limit)).fetchall()
         if not history_fair or limit <= 0:
             return self.db.execute(sql + "ORDER BY event_id LIMIT ?", (now, limit)).fetchall()
+        # Nothing produces patient_history any more: this split (and the
+        # cancel path in notification_cancel) only drains rows older releases left.
         live_sql = sql + "AND kind!='patient_history' ORDER BY event_id LIMIT ?"
         live = self.db.execute(live_sql, (now, max(1, limit - 2))).fetchall()
         history = self.db.execute(

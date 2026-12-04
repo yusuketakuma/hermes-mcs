@@ -61,7 +61,7 @@ def test_failed_first_registration_retry_starts_exactly_one_silent_initial_histo
     def fail_registration(*args, **kwargs):
         if args and args[0] == 'history':
             failed.append(args)
-            raise RuntimeError('synthetic registration failure before commit')
+            raise sqlite3.OperationalError('synthetic registration failure before commit')
         return original(*args, **kwargs)
     monkeypatch.setattr(db, 'job_add_tx', fail_registration)
     def capture():
@@ -155,6 +155,17 @@ def test_read_new_room_aggregates_initial_history_and_later_posts_reach_chat_spe
         spec = json.loads(row[0])
         assert validate(spec) is spec
         assert spec["delivery"].get("transport", "discord") == transport
+
+
+def test_a_refused_registration_reports_its_own_code_not_a_write_failure(db, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise ValueError("initial_import_boundary_invalid")
+    monkeypatch.setattr(db, "job_add_tx", refuse)
+    errors = _capture(db, [_unread_patient(1)])["errors"]
+    assert errors[0] == "project 1: patient_write_failed:initial_import_boundary_invalid"
+    import collection_diagnostics
+    assert collection_diagnostics.classify(errors[0]) == "storage"
+    assert db.db.execute("SELECT count(*) FROM patients").fetchone()[0] == 0
 
 
 def test_patient_and_initial_walk_roll_back_together(db, monkeypatch):

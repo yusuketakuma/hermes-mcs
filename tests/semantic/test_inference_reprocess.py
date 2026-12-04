@@ -2073,6 +2073,23 @@ def test_initial_history_edit_alone_stays_quiet(store):
     assert _history_edit_seed(store, 10)['notification_free'] is True
 
 
+def test_reprocess_target_growth_keeps_a_worker_wait_selectable(store):
+    """A job left for the resident worker stays the worker's while its unchanged
+    thread gains a target; clearing the wait would hide it until its backoff ends."""
+    import semantic_transport
+    _save(store, 1)
+    _save(store, 2, parent=1)
+    assert _replay(store, limit=1)['processed'] == 1
+    row = _job(store)
+    with store.db:
+        store.db.execute('UPDATE fetch_jobs SET next_try=?,reason_code=? WHERE job_id=?',
+                         (time.time() + 3600, semantic_transport.WORKER_WAIT_REASON, row['job_id']))
+    _replay(store, limit=1)
+    grown = _job(store)
+    assert json.loads(grown['payload'])['targets'] == [1, 2]
+    assert grown['state'] == 'pending' and grown['reason_code'] == semantic_transport.WORKER_WAIT_REASON
+
+
 def test_reprocess_target_growth_keeps_attempts_backoff_and_fences_old_token(store):
     """A later walk slice adding a reply of the same unchanged thread is the same input."""
     _save(store, 1)

@@ -14,8 +14,10 @@ import ledger_migrations
 from ledger_migrations import MigrationError
 from ledger_static_contract import KEY_FENCES, _key_fence_breached
 
-# One-release re-exports: a running process that loaded an older caller may
-# still look these names up on ledger_schema after the files are updated.
+# Kept re-exports: cloud_usage_accounting, cloud_usage_tally, update_execution
+# and patient_context_reset still import these names through ledger_schema, and
+# the two cloud usage modules feed extraction fingerprints, so their imports
+# cannot move without restaling results.
 from ledger_cloud_usage_guard import (  # noqa: F401
     _CLOUD_USAGE_DDL, CLOUD_USAGE_GUARD_DDL, CLOUD_USAGE_INDEX, CLOUD_USAGE_KINDS,
     CLOUD_USAGE_KINDS_SQL, CLOUD_USAGE_ORDER_INDEX, CLOUD_USAGE_RESERVATION_SQL,

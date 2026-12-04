@@ -1989,6 +1989,81 @@ def test_single_commit_keeps_one_independent_old_copy_and_preserves_prior_histor
         assert all(path.read_bytes() == raw for path, raw in past.items())
 
 
+def test_death_right_after_the_single_authority_is_published_stays_human_finalizable(tmp_path, monkeypatch):
+    """The change record already sits in the stage when the authority becomes "after",
+    so a kill between the two leaves a pending record a human can still finalize."""
+    import uuid
+    from contextlib import closing
+    import config_edit
+    import mcs_requests
+    from ledger import Ledger
+    _, data, _ = tree(tmp_path, split=True)
+    monkeypatch.setattr(mcs_config, "validate_config", lambda _: ([], []))
+    real_replace = settings._replace
+    def die_after_authority(parent, name, *args, **kwargs):
+        snapshot = real_replace(parent, name, *args, **kwargs)
+        if name == ".provider-settings-authority.json":
+            raise SystemExit
+        return snapshot
+    with config_edit._edit_lock(tmp_path / "config.json") as fd:
+        before = settings.read(tmp_path, model_owners=OWNERS)
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "_replace", die_after_authority)
+            with pytest.raises(SystemExit):
+                settings.consolidate_locked(tmp_path, before["snapshot"], model_owners=OWNERS,
+                                            selected_provider="anthropic", lock_fd=fd)
+        operation = settings.committed_pending(tmp_path, fd)
+    monkeypatch.setattr(cloud_policy, "PROVIDERS", {name: model for model, name in OWNERS.items()})
+    req = {"version": 1, "cmd": "ops.provider_pending_finalize", "command_id": str(uuid.uuid4()),
+           "actor": "synthetic-human", "human_confirmed": True, "project_id": None,
+           "reason": "synthetic: compared hashes by hand", "operation": operation}
+    with closing(Ledger(str(data / "ledger.db"))) as ledger:
+        receipt = mcs_requests.apply_command(ledger, req)
+    assert receipt["outcome"] == "applied", receipt
+    assert not (data / ".provider-settings-pending.json").exists()
+    assert settings.read(tmp_path, model_owners=OWNERS)["layout"] == "single"
+    assert {p.name for p in (data / (".provider-settings-stage-" + operation)).iterdir()} == {
+        settings.CHANGE_RECORD}
+
+
+def test_a_finalize_whose_read_back_fails_keeps_the_staged_originals(tmp_path, monkeypatch):
+    """Originals are retired only after the approval receipt commits."""
+    import uuid
+    from contextlib import closing
+    import config_edit
+    import mcs_requests
+    from ledger import Ledger
+    _, data, _ = tree(tmp_path, split=True)
+    monkeypatch.setattr(mcs_config, "validate_config", lambda _: ([], []))
+    real_unlink = os.unlink
+    def die_during_prune(name, *args, **kwargs):
+        if name == "openai":
+            raise SystemExit
+        return real_unlink(name, *args, **kwargs)
+    with config_edit._edit_lock(tmp_path / "config.json") as fd:
+        before = settings.read(tmp_path, model_owners=OWNERS)
+        with monkeypatch.context() as patch:
+            patch.setattr(settings.os, "unlink", die_during_prune)
+            with pytest.raises(SystemExit):
+                settings.consolidate_locked(tmp_path, before["snapshot"], model_owners=OWNERS,
+                                            selected_provider="anthropic", lock_fd=fd)
+        operation = settings.committed_pending(tmp_path, fd)
+    stage = data / (".provider-settings-stage-" + operation)
+    originals = {p.name for p in stage.iterdir()}
+    assert originals - {settings.CHANGE_RECORD}
+    monkeypatch.setattr(cloud_policy, "PROVIDERS", {name: model for model, name in OWNERS.items()})
+    def unreadable(*args, **kwargs):
+        raise ValueError("synthetic read-back failure")
+    monkeypatch.setattr(settings, "read", unreadable)
+    req = {"version": 1, "cmd": "ops.provider_pending_finalize", "command_id": str(uuid.uuid4()),
+           "actor": "synthetic-human", "human_confirmed": True, "project_id": None,
+           "reason": "synthetic: compared hashes by hand", "operation": operation}
+    with closing(Ledger(str(data / "ledger.db"))) as ledger, pytest.raises(ValueError):
+        mcs_requests.apply_command(ledger, req)
+    assert (data / ".provider-settings-pending.json").exists()
+    assert {p.name for p in stage.iterdir()} == originals
+
+
 @pytest.mark.parametrize("process_died", [False, True])
 def test_single_cleanup_interruption_can_roll_back_or_finalize(tmp_path, monkeypatch, process_died):
     import config_edit
@@ -2014,9 +2089,15 @@ def test_single_cleanup_interruption_can_roll_back_or_finalize(tmp_path, monkeyp
             operation = settings.committed_pending(tmp_path, fd)
             stage = data / (".provider-settings-stage-" + operation)
             assert (stage / "openai").exists()
-            assert settings.committed_pending(tmp_path, fd, cleanup_operation="different") == operation
+            with pytest.raises(ValueError, match="provider_snapshot_changed"):
+                with settings.retire_staged_originals(tmp_path, fd, "f" * 32):
+                    pass
+            with pytest.raises(RuntimeError):
+                with settings.retire_staged_originals(tmp_path, fd, operation):
+                    raise RuntimeError("synthetic refused finalize")
             assert (stage / "openai").exists()
-            assert settings.committed_pending(tmp_path, fd, cleanup_operation=operation) == operation
+            with settings.retire_staged_originals(tmp_path, fd, operation):
+                pass
             assert {p.name for p in stage.iterdir()} == {settings.CHANGE_RECORD}
         else:
             assert not (data / ".provider-settings-pending.json").exists()

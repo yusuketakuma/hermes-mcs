@@ -1172,3 +1172,42 @@ def test_conflicting_operator_config_authorizes_nobody():
     cfg = {"stamps": {**bad, "account_user_id": 77}}
     assert stamp_write.enabled(cfg, "discord:1") is False
     assert stamp_write.enabled_local(cfg, "homecare:1") is False
+
+
+def test_account_mismatch_tick_still_rejects_queued_stamps_with_receipt(scene, monkeypatch):
+    """A tick that skips collection on a proven account mismatch still drains stamps,
+    so a queued operation is rejected by its own pre-send proof instead of staying queued."""
+    import run_check
+    from types import SimpleNamespace
+    ledger, cfg, root, api, _ = scene
+    request = _command(scene)
+    assert _apply(scene, request)["stamp_state"] == "queued"
+    api.account = 78
+    monkeypatch.setattr(run_check, "HOME", str(root.parent))
+    fetched = []
+    monkeypatch.setattr(run_check, "_stage_fetch", lambda *a, **k: fetched.append(True))
+    result = {"errors": []}
+    run_check._collect_or_drain(api, ledger, SimpleNamespace(jobs_only=False), cfg, result,
+                                time.monotonic() + 60, 1, False, None)
+    assert result["collection_skipped"] == "account_mismatch" and fetched == []
+    assert result["stamps"]["rejected"] == 1
+    assert api.posts == []
+    receipt = _receipt(scene, request)
+    assert receipt["stamp_state"] == "rejected" and receipt["stamp_error"] == "stamp_account_mismatch"
+
+
+@pytest.mark.parametrize("stamps", [
+    {"account_user_id": 77, "operators": ["homecare:7", "homecare:7"]},           # duplicate
+    {"account_user_id": 77, "operators": [f"homecare:{n}" for n in range(1, 22)]},  # over the cap
+    {"account_user_id": 77, "operators": ["homecare:7"], "typo": True},             # unknown key
+    {"account_user_id": -1, "operators": ["homecare:7"]},                           # bad account
+])
+def test_a_rejected_stamps_section_also_closes_the_local_screen(scene, stamps):
+    """The chat path turns stamps off on any config_error; the resident screen must agree."""
+    _, cfg, _, _, _ = scene
+    cfg["mcs_account_user_id"] = 77
+    cfg["stamps"] = stamps
+    assert stamp_write.enabled(cfg) is False
+    assert stamp_write.local_send_problem(cfg, "homecare:7") == "sending_disabled"
+    assert stamp_write.enabled_local(cfg, "homecare:7") is False
+    assert stamp_write.configured(cfg) is False

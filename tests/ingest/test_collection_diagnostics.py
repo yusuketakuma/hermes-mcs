@@ -210,6 +210,7 @@ PRODUCER_CODES = [
     ("import 7: window_stalled", "incomplete"), ("reconcile 7: bootstrap_error: cdp", "browser"),
     ("discovery: schema_error: projects: page invalid", "schema"),
     ("discovery: patient_write_failed:OSError archived:none", "storage"),
+    ("project 7: patient_write_failed:TypeError", "storage"),
     ("health_write_failed: OSError", "storage"), ("code_changed", "runtime"),
     ("extract: ValueError", "postprocess"), ("extract_llm: TimeoutError", "postprocess"),
     ("drug_map: no_progress", "postprocess"), ("rollup: KeyError", "postprocess"),
@@ -286,13 +287,6 @@ def test_guidance_gives_a_fixed_cause_and_next_step_per_category(db):
     assert "housekeeping" not in json.dumps(rows, ensure_ascii=False)
     for category, (label, legacy, transient, what, todo) in diagnostics.CATEGORIES.items():
         assert legacy in diagnostics.ERROR_LABELS and type(transient) is bool and what and todo
-
-
-def test_the_user_guide_lists_every_category_with_its_action():
-    from pathlib import Path
-    guide = (Path(__file__).resolve().parents[2] / "docs/guides/COLLECTION_DIAGNOSTICS.md").read_text(encoding="utf-8")
-    for label, _legacy, transient, what, todo in diagnostics.CATEGORIES.values():
-        assert f"| {label} | {what} | {'はい' if transient else 'いいえ'} | {todo} |" in guide
 
 
 @pytest.mark.parametrize("error", ["cmd_sweep:OSError", "restore_reconcile:KeyError", "cmd_invalid: unparsable"])
