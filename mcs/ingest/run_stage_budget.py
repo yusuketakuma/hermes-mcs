@@ -1,8 +1,10 @@
 """収集実行の段ごとの時間予算・計測・持ち越しと、段の間で開いたトランザクションの検出を扱う。"""
+import sqlite3
 import time
 from contextlib import contextmanager
 
 import collection_diagnostics
+import sql_deadline
 
 RUN_DEADLINE_S = 480          # whole-run cap; per-request timeouts are not enough
 
@@ -50,15 +52,30 @@ def _stage_timer(result, name, deadline, started=None):
         }
 
 
-def _run_stage(result, name, deadline, function, *args, required=False, **kwargs):
-    """Measure a stage and defer optional work once the run budget is spent."""
+def _run_stage(result, name, deadline, function, *args, required=False, stop_sql=None, **kwargs):
+    """Measure a stage and defer optional work once the run budget is spent.
+
+    With ``stop_sql`` (a SQLite connection) the stage's statements on it stop
+    at the deadline too, and that interrupt defers the stage like a late start."""
     started = time.monotonic()
     if started >= deadline and not required:
         _defer_stage(result, name)
         return None
+    if stop_sql is not None:
+        sql_deadline.stop_at(stop_sql, deadline, clock=time.monotonic)
     with _stage_timer(result, name, deadline, started):
         try:
             return function(*args, **kwargs)
+        except sqlite3.OperationalError as e:
+            if (stop_sql is not None and time.monotonic() >= deadline
+                    and getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT):
+                _defer_stage(result, name)
+                return None
+            collection_diagnostics.mark_stage(e, name)
+            raise
         except BaseException as e:
             collection_diagnostics.mark_stage(e, name)
             raise
+        finally:
+            if stop_sql is not None:
+                sql_deadline.release(stop_sql)
