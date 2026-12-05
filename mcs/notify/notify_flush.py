@@ -888,16 +888,17 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
                 break
             _archive_dispatch(ledger, ev, cfg, res)
             continue
+        if (ev["kind"] == "periodic_summary" and not _has_sent_progress(ev)
+                and summary_schedule.settings(cfg) is None):
+            # turned off before it was sent, in either runtime: dropped like the formatter's
+            # StaleSend, so turning it on again never sends it late
+            ledger.outbox_suppress(ev["event_id"])
+            res["suppressed"] += 1
+            continue
         # A missing text destination is a pre-send configuration error;
         # no SQLite/restore lookup or native delivery can be attempted here.
         if (exe_ok and _route(ev) == "text" and not card_route(ev)
                 and not notify_sender.target(cfg, ev["kind"])):
-            if (ev["kind"] == "periodic_summary" and not _has_sent_progress(ev)
-                    and summary_schedule.settings(cfg) is None):
-                # turned off before it was sent: dropped like the formatter's StaleSend, never sent later
-                ledger.outbox_suppress(ev["event_id"])
-                res["suppressed"] += 1
-                continue
             ledger.outbox_mark(ev["event_id"], "failed", retry_in=3600)
             res["failed"] += 1
             continue

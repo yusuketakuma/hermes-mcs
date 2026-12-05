@@ -289,12 +289,15 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
         notify_flush._format_event(led, ev)
 
 
-def test_a_queued_summary_is_dropped_when_the_summary_is_turned_off(led, monkeypatch, tmp_path):
+@pytest.mark.parametrize("hermes", [True, False])
+def test_a_queued_summary_is_dropped_when_the_summary_is_turned_off(led, monkeypatch, tmp_path, hermes):
     assert summary.maybe_issue(led, ON, now=T) == 1
-    exe = tmp_path / "hermes"
-    exe.write_text("#!/bin/sh\nexit 1\n")
-    exe.chmod(0o755)
-    off = {**ON, "periodic_summary": {**ON["periodic_summary"], "enabled": False}}
+    exe = tmp_path / "hermes"                 # absent: a standalone install without Hermes
+    if hermes:
+        exe.write_text("#!/bin/sh\nexit 1\n")
+        exe.chmod(0o755)
+    off = {**ON, "periodic_summary": {**ON["periodic_summary"], "enabled": False},
+           **({} if hermes else {"runtime_mode": "standalone"})}
     monkeypatch.setattr(notify_flush, "_config", lambda: off)
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(exe))
     result = notify_flush.flush(led)
