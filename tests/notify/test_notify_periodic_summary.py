@@ -287,3 +287,33 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
     monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_target": "discord:1"})
     with pytest.raises(StaleSend, match="periodic_summary_disabled"):
         notify_flush._format_event(led, ev)
+
+
+def test_a_queued_summary_is_dropped_when_the_summary_is_turned_off(led, monkeypatch, tmp_path):
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    exe = tmp_path / "hermes"
+    exe.write_text("#!/bin/sh\nexit 1\n")
+    exe.chmod(0o755)
+    off = {**ON, "periodic_summary": {**ON["periodic_summary"], "enabled": False}}
+    monkeypatch.setattr(notify_flush, "_config", lambda: off)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(exe))
+    result = notify_flush.flush(led)
+    assert result["suppressed"] == 1 and result["failed"] == 0
+    assert _events(led)[0]["state"] == "suppressed"
+
+
+def test_both_creation_requests_are_not_a_shared_channel():
+    cfg = {"notify_target": "slack:new", "periodic_summary": {"enabled": True, "target": "slack:new"}}
+    assert not [e for e in mcs_config.validate_config(cfg)[0] if e.startswith("periodic_summary.target")]
+    cfg = {"notify_target": "slack:C00000002 ", "periodic_summary": {"enabled": True, "target": "slack:C00000002"}}
+    assert [e for e in mcs_config.validate_config(cfg)[0] if e.startswith("periodic_summary.target")]
+
+
+def test_a_card_line_too_long_for_the_chat_is_not_cut(led, monkeypatch):
+    _patient(led, 1, name="合成 太郎")
+    _post(led, 100, T - 600, facts={"events": ["admission"]})
+    long_line = "依頼: 薬局へ確認 " * 30 + "（血圧が160を超えた場合）"
+    monkeypatch.setattr(summary, "structured_summary", lambda *a, **k: ([long_line, "区分: 入院"], None))
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    assert "・合成 太郎（11:53）— 要約なし（本文を確認してください）" in _text(led)
+    assert "血圧" not in _text(led) and "依頼" not in _text(led)

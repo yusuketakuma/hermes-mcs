@@ -37,6 +37,7 @@ KIND = "periodic_summary"          # the artifact kind and the outbox kind
 DAY_S = 86400
 FIRST_WINDOW_S = 3600     # the first summary never reaches into older unread posts
 GRACE_S = 900             # how long a post may wait for its extraction
+SUMMARY_CAP = 200         # characters of one entry's summary in the chat text
 TITLES = {"pharmacy": "薬局に関係する内容", "own": "{own}に関係する内容",
           "admission": "入院の連絡", "eol": "ご逝去・お看取り",
           "unsummarized": "要約がまだない投稿"}
@@ -66,8 +67,14 @@ def _summary(db, mid, facts) -> str | None:
     summary = facts.get("summary")
     if isinstance(summary, str) and summary.strip():
         return summary.strip()
-    lines = structured_summary(db, mid, drug_candidates=False, plain=True)[0]
-    return " / ".join(line.strip() for line in lines[:2] if line.strip()) or None
+    # whole card lines only: a line cut short could drop a request's condition
+    kept = []
+    for line in structured_summary(db, mid, drug_candidates=False, plain=True)[0][:2]:
+        text = " ".join(line.split())
+        if text and len(" / ".join([*kept, text])) > SUMMARY_CAP:
+            break
+        kept += [text] if text else []
+    return " / ".join(kept) or None
 
 
 def _section(facts, row, own_names, summary) -> str:
@@ -156,7 +163,7 @@ def render_text(db, record) -> str:
             who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
             who += f"（{posted:%H:%M}）" if posted.date() == end.date() else f"（{posted:%m-%d %H:%M}）"
             lines.append(f"・{who}" if key == "unsummarized" else
-                         f"・{who}— {plain_notice(entry['summary'], 200) or '要約なし（本文を確認してください）'}")
+                         f"・{who}— {plain_notice(entry['summary'], SUMMARY_CAP) or '要約なし（本文を確認してください）'}")
     if record["other"]:
         lines.append(f"薬局に関係しない投稿は{record['other']}件でした。")
     if record["attachment_only"]:

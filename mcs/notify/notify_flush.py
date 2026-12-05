@@ -29,6 +29,7 @@ import mcs_util
 import notify_sender
 import signal_notices
 import signal_store
+import summary_schedule
 import semantic_send_gate
 import semantic_render
 from mcs_queries import HOLD_PROGRESS_SET
@@ -891,6 +892,12 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
         # no SQLite/restore lookup or native delivery can be attempted here.
         if (exe_ok and _route(ev) == "text" and not card_route(ev)
                 and not notify_sender.target(cfg, ev["kind"])):
+            if (ev["kind"] == "periodic_summary" and not _has_sent_progress(ev)
+                    and summary_schedule.settings(cfg) is None):
+                # turned off before it was sent: dropped like the formatter's StaleSend, never sent later
+                ledger.outbox_suppress(ev["event_id"])
+                res["suppressed"] += 1
+                continue
             ledger.outbox_mark(ev["event_id"], "failed", retry_in=3600)
             res["failed"] += 1
             continue
