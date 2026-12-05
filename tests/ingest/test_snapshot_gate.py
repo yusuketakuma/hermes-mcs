@@ -774,6 +774,57 @@ def test_released_reserve_holds_a_mid_run_urgent_publish_for_the_next_tick(
     db.close()
 
 
+def test_reserve_too_short_for_a_gated_publish_goes_to_derive(tmp_path, monkeypatch):
+    """A kept reserve the finish could never start a gated publish in (the
+    finish deadline leaves less than SNAPSHOT_MIN_WINDOW_GATE_S after the
+    work deadline) is released to derive; with room for it, it is kept."""
+    db, updater, lock_fd, baseline = _finish_env(tmp_path, monkeypatch)
+    path = str(tmp_path / "ledger.db")
+    assert maintenance.refresh_snapshot(path) == "published"
+    with db.db:                                    # an urgent change: the publish is wanted
+        db.db.execute("INSERT INTO command_receipts VALUES('c1','h',1,NULL,'applied','{}',?)",
+                      (time.time(),))
+    deadline = time.monotonic() + 600
+    work_deadline = run_derive._snapshot_work_deadline(db, deadline)
+    short = {"errors": []}
+    assert run_derive._optional_work_deadline(
+        db, short, deadline, work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S - 1
+    ) == pytest.approx(deadline - snapshots.SNAPSHOT_WORK_TAIL_S)
+    assert short["snapshot_reserve"] == "released"
+    assert short["snapshot_reserve_reason"] == "window_short"
+    room = {"errors": []}
+    assert run_derive._optional_work_deadline(
+        db, room, deadline, work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S
+    ) == pytest.approx(work_deadline)
+    assert room["snapshot_reserve"] == "kept" and "snapshot_reserve_reason" not in room
+    os.close(lock_fd)
+    db.close()
+
+
+def test_window_short_release_still_publishes_when_the_run_ends_early(tmp_path, monkeypatch):
+    """A reserve released only because it was too short for a gated publish
+    gives derive its time, but the finish still runs the real window gate: a
+    run that ends early, with the window left, publishes."""
+    db, updater, lock_fd, baseline = _finish_env(tmp_path, monkeypatch)
+    path = str(tmp_path / "ledger.db")
+    assert maintenance.refresh_snapshot(path) == "published"
+    with db.db:                                    # an urgent change: the publish is wanted
+        db.db.execute("INSERT INTO command_receipts VALUES('c1','h',1,NULL,'applied','{}',?)",
+                      (time.time(),))
+    monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda *a: 3)
+    cleared = []
+    monkeypatch.setattr(notify_cards, "clear_snapshot_dirty", lambda *a: cleared.append(a))
+    result = {"notify": {}, "errors": [], "incomplete": [],
+              "snapshot_reserve": "released", "snapshot_reserve_reason": "window_short"}
+    run_id = db.begin_run(None)
+    assert run_check._finish_run(db, {}, result, run_id, deadline=time.monotonic() + 600,
+                                 run_lock_fd=lock_fd, db_baseline=baseline) == "ok"
+    assert result["snapshot_state"] == "published" and not result["errors"]
+    assert len(cleared) == 1
+    os.close(lock_fd)
+    db.close()
+
+
 def test_main_gate_failure_writes_nothing_terminal(tmp_path, monkeypatch, capsys):
     """Through _main: an updater win during the snapshot window forbids
     every correction — no finish_run rewrite, health, outbox, marker,
@@ -927,20 +978,50 @@ def _commands_run(fd, capsys, window=None):
 
 
 def test_commands_background_dirty_mark_starts_no_gated_copy(tmp_path, monkeypatch, capsys):
-    """A background dirty mark (appended rows, card redraw) is left to the
-    tick: the commands worker never releases the run lock for a full copy."""
+    """A background dirty mark (appended rows, card redraw) within
+    SNAPSHOT_MIN_INTERVAL_S of the last publish starts no copy: the commands
+    worker never releases the run lock for it."""
     db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(maintenance, 'SNAPSHOT_MIN_INTERVAL_S', 900)
     try:
         db.save_messages([_message(2, body="合成の追記")])
         with db.db:
             notify_cards.mark_snapshot_dirty(db.db)
-        # enough window for the gate path: only the urgency decision holds the copy back
+        # enough window for the gate path: only the interval holds the copy back
         code, out = _commands_run(fd, capsys, window=snapshots.SNAPSHOT_MIN_WINDOW_GATE_S + 120)
         assert code == 0 and out["ok"] is True
         assert copies == []                                # no copy, no lock release
         assert out["snapshot_state"] == "deferred"
-        assert snapshots.last_timing()["defer_reason"] == "commands_background"
-        assert notify_cards.snapshot_dirty(db) == 1        # kept for the tick
+        assert notify_cards.snapshot_dirty(db) == 1        # kept for a later publish
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_commands_publishes_any_change_once_the_interval_passed(tmp_path, monkeypatch, capsys, dirty):
+    """Once SNAPSHOT_MIN_INTERVAL_S has passed since the last publish, the
+    commands worker publishes an appended-only change, with or without the
+    dirty flag: a large ledger's tick has no window for its own publish."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        db.save_messages([_message(2, body="合成の追記")])
+        if dirty:
+            with db.db:
+                notify_cards.mark_snapshot_dirty(db.db)
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True]
+        assert notify_cards.snapshot_dirty(db) == 0
+    finally:
+        db.close()
+
+
+def test_commands_without_a_change_or_flag_copies_nothing(tmp_path, monkeypatch, capsys):
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and copies == []
+        assert out.get("snapshot_state") in (None, "unchanged")
     finally:
         db.close()
 

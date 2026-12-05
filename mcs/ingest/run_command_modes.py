@@ -226,12 +226,12 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         notify_spool.publish_restore_holds(ledger, root)
         _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
         dirty = notify_cards.snapshot_dirty(ledger)
-        if dirty:
-            # only an urgent change is published here; a background mark is
-            # 'deferred' (kept) for the tick's finish_snapshot to publish
+        if dirty or maintenance.commands_background_publish_due():
+            # an urgent change, or any change once the last publish is
+            # SNAPSHOT_MIN_INTERVAL_S old; otherwise 'deferred' (kept)
             gate_state = {"allowed": False, "attempted": False}
             state = _run_stage(result, "cmd_snapshot", deadline, lambda: maintenance.refresh_snapshot(
-                DB, dirty=True, deadline=deadline, commands_retry=True,
+                DB, dirty=bool(dirty), deadline=deadline, commands_retry=True,
                 verification_context=run_snapshot_gate._verification_context_factory(
                     ledger, lock_fd, gate_state, db_baseline)), required=True)
             result["snapshot"] = state is not None and state != "retry_deferred"
@@ -243,7 +243,7 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
                 timing = snapshots.last_timing()
                 result["snapshot_retry_reason"] = timing.get("retry_reason")
                 result["snapshot_retry_after_s"] = timing.get("retry_after_s")
-            elif state == "published":
+            elif state == "published" and dirty:
                 notify_cards.clear_snapshot_dirty(ledger, dirty)
             elif state is None:
                 import snapshots

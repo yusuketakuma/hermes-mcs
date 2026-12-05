@@ -109,6 +109,51 @@ def test_signal_branch_matches_correlated_reference(led):
     assert got == [1, 2, 3, 7, 8, 9, 11, 12, 13]
 
 
+def test_priority_posts_are_read_before_never_read_and_overdue_posts(led):
+    """With more posts due than one tick reads, an open pharmacist request
+    is read first, ahead of never-read and longer-overdue posts."""
+    db = led.db
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(1,'合成A',0)")
+    for mid in (1, 2, 3):
+        _msg(db, mid, ts=NOW - 5 * DAY)
+    _sig(db, "open", "open", [3])
+    # 1 was never read; 2 is long overdue; 3 is due only by its 30-minute priority
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+               "VALUES(2,'shadow','{}',?),(3,'shadow','{}',?)", (NOW - 30 * DAY, NOW - 1800))
+    db.commit()
+    got = [r["message_id"] for r in message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW)]
+    # before the change: [1, 2, 3]
+    assert got == [3, 1, 2]
+    assert [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=1, now=NOW)] == [3]
+
+
+def test_priority_posts_take_at_most_half_of_a_tick(led):
+    """Priority posts lead but take at most half of a tick's reads, so a busy
+    unacked thread never keeps ordinary posts from their first read; with
+    too few ordinary posts the rest of the tick goes back to priority."""
+    db = led.db
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(1,'合成A',0)")
+    for mid in range(1, 8):
+        _msg(db, mid, ts=NOW - 5 * DAY)
+    _sig(db, "open", "open", [3, 4, 5, 6, 7])
+    db.commit()
+    def pick(limit):
+        return [r["message_id"] for r in message_observations.metadata_watch_targets(
+            led.db, limit=limit, now=NOW)]
+    assert pick(4) == [3, 4, 1, 2]
+    assert pick(6) == [3, 4, 5, 1, 2, 6]
+    assert pick(-1) == [3, 4, 5, 6, 7, 1, 2]
+
+
+@pytest.mark.parametrize("hour,cap", [(0, 8), (1, 24), (4, 24), (5, 8), (13, 8)])
+def test_tick_cap_is_larger_only_in_the_quiet_night_hours(hour, cap):
+    from datetime import datetime
+    from site_time import JST
+    at = datetime(2026, 12, 6, hour, 30, tzinfo=JST).timestamp()
+    assert message_observations.metadata_tick_cap(at) == cap
+
+
 @pytest.mark.parametrize("element", ["synthetic", "{broken"])
 @pytest.mark.parametrize("selector", ["watch", "actors"])
 def test_invalid_reaction_element_does_not_abort_metadata_selectors(led, element, selector):

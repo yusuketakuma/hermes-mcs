@@ -1747,10 +1747,12 @@ def test_fact_rewrite_frees_recorded_negative_to_ordinary_path(interrupted_empty
     assert audit_meta["claim_audit"] != meta["partial_answers"]["answers"]
 
 
+# A candidate of another schema is released, not held:
+# test_earlier_policy_repair_candidate_releases_into_a_new_audit.
 @pytest.mark.parametrize("corruption", [
     "binding", "candidate_content", "candidate_meta", "prior_summary", "prior_audit",
     "marker_content", "marker_policy", "marker_flag", "marker_replacement",
-    "producer_proof", "candidate_schema", "candidate_stale", "marker_count_bool",
+    "producer_proof", "candidate_stale", "marker_count_bool",
 ])
 def test_empty_repair_rejects_corrupt_resume(interrupted_empty_repair, corruption):
     state = interrupted_empty_repair
@@ -1792,8 +1794,6 @@ def test_empty_repair_rejects_corrupt_resume(interrupted_empty_repair, corruptio
             meta["repair_count"] = True
         elif corruption == "producer_proof":
             meta["provider_provenance"]["result_hash"] = "invalid"
-        elif corruption == "candidate_schema":
-            meta["schema"] = "invalid"
         elif corruption == "candidate_stale":
             meta["stale"] = True
         db.execute("UPDATE artifacts SET content=?,meta=? WHERE artifact_id=?",
@@ -1813,3 +1813,30 @@ def test_empty_repair_rejects_corrupt_resume(interrupted_empty_repair, corruptio
     assert not state.db.db.execute(
         "SELECT 1 FROM notify_outbox WHERE kind='semantic_notice' "
         "AND json_extract(payload,'$.target_message_id')=1").fetchone()
+
+
+
+@pytest.mark.parametrize("key,value", [("schema", "earlier-schema"), ("publication_mode", "shadow"),
+                                       ("policy_fingerprint", "earlier-policy")])
+def test_earlier_policy_repair_candidate_releases_into_a_new_audit(interrupted_empty_repair, key, value):
+    """An interrupted repair candidate made under another policy, summary mode or
+    schema is never resumed: the target is audited again on the ordinary path,
+    with no new model call and no second repair."""
+    state = interrupted_empty_repair
+    state.phase = "unavailable"
+    state.retry()
+    state.run()
+    llm_calls = state.llm_calls
+    candidate = state.db.artifacts(semantic_drain.KIND_CANDIDATE, message_id=1)[-1]
+    meta = dict(json.loads(candidate["meta"]), **{key: value})
+    state.db.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                        (json.dumps(meta, ensure_ascii=False), candidate["artifact_id"]))
+    state.db.db.commit()
+    state.restart()
+    state.phase = "recovered"
+    state.retry()
+    state.run()
+    assert state.llm_calls == llm_calls
+    assert state.summaries == [False, True]
+    assert state.audits == ["negative", "unavailable", "recovered"]
+    assert len(state.db.artifacts("semantic_repair", message_id=1)) == 1
