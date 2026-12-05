@@ -101,7 +101,7 @@ def test_failed_creation_is_held_and_never_retried_without_holding_patient_sends
     assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
 
 
-def test_created_summary_channel_is_sent_with_the_binding_profile_only_once_applied(tmp_path, monkeypatch):
+def test_created_summary_channel_is_sent_with_the_creator_binding_only(tmp_path, monkeypatch):
     import mcs_util
     import notify_sender
     client = Client()
@@ -113,11 +113,61 @@ def test_created_summary_channel_is_sent_with_the_binding_profile_only_once_appl
     target_cfg['notify_bot_profile'] = 'other'
     target = target_cfg['periodic_summary']['target']
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: 'synthetic-hermes')
-    with pytest.raises(notify_sender.SendFailed, match='summary_profile_unverified'):
-        notify_sender.send_argv(target_cfg, target, str(tmp_path / 'config.json'), kind='periodic_summary')
-    summary.applied(tmp_path, target_cfg)
     argv = notify_sender.send_argv(target_cfg, target, str(tmp_path / 'config.json'), kind='periodic_summary')
     assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
+    # a different Slack app is not the channel's creator
+    target_cfg['notify']['slack']['application_id'] = 'A000000002'
+    with pytest.raises(notify_sender.SendFailed, match='summary_profile_unverified'):
+        notify_sender.send_argv(target_cfg, target, str(tmp_path / 'config.json'), kind='periodic_summary')
+
+
+def test_a_channel_id_set_by_hand_after_an_unknown_invite_is_served(tmp_path, monkeypatch):
+    import mcs_util
+    import notify_sender
+    client = Client()
+    saved = finished_channels(tmp_path, client)
+    cfg = requested(saved)
+    summary.prepare(tmp_path, cfg)
+    consume(tmp_path, client, cfg)
+    state = summary.read(tmp_path)
+    state['state'], state['reason'] = 'unknown', 'slack_setup_response_unknown'
+    state['record']['invite_state'] = 'sending'
+    state['runtime_mode'] = 'standalone'                 # created before a move back to Hermes
+    summary.save(tmp_path, state)
+    cfg['periodic_summary']['target'] = 'slack:' + state['record']['id']
+    monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: 'synthetic-hermes')
+    argv = notify_sender.send_argv(cfg, cfg['periodic_summary']['target'], str(tmp_path / 'config.json'),
+                                   kind='periodic_summary')
+    assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
+
+
+def test_a_check_that_failed_before_any_write_is_asked_again_from_the_current_config(tmp_path):
+    cfg = requested()
+    summary.prepare(tmp_path, cfg)
+    state = summary.read(tmp_path)
+    state.update(state='blocked', reason='slack_setup_identity_changed')   # record still pending: nothing sent
+    summary.save(tmp_path, state)
+    again = summary.prepare(tmp_path, cfg)
+    assert again['state'] == 'pending' and again['request_id'] != state['request_id']
+
+
+def test_summary_channel_is_created_when_ops_notices_go_to_discord(tmp_path):
+    cfg = requested({**config(), 'notify_target': 'slack:C000000001',
+                     'notify_system_target': 'discord:1000000000000000001'})
+    assert not setup.required(cfg)
+    state = summary.prepare(tmp_path, cfg)
+    assert state['state'] == 'pending' and state['binding']['application_id'] == 'A000000001'
+    assert state['users'] == ['U000000001']
+
+
+def test_wiring_keeps_the_card_allowlist(monkeypatch):
+    import setup_integration
+    seen = {}
+    monkeypatch.setattr(setup_integration, '_apply_plugin_integration',
+                        lambda cfg, args: seen.setdefault('users', args.plugin_user_ids) or True)
+    cfg = requested()
+    summary._wire(cfg, setup.plan(cfg)['binding'])
+    assert seen == {'users': None}
 
 
 def test_request_needs_the_slack_connection(tmp_path):

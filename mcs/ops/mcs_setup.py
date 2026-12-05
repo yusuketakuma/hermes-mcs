@@ -473,12 +473,12 @@ def cmd_slack_channels(args):
     try:
         cfg, initial = _init_config_snapshot()
         if not slack_channel_setup.required(cfg):
-            return 0
+            return _finish_summary_channel(args)   # a summary channel needs only the Slack connection
         if slack_channel_setup.creation_unneeded(cfg, slack_channel_setup.read(HOME)):
             print('既存の通知先を保持しました。チャンネルの新規作成はありません。')
             return _finish_summary_channel(args)
         if slack_channel_setup.plan(cfg) is None:
-            return 0
+            return _finish_summary_channel(args)
         args = SimpleNamespace(yes=True, plugin_profile=(cfg.get('notify') or {}).get('slack', {}).get('profile'),
                                plugin_user_ids=None, plugin_chat_ids=None, plugin_role_ids=None,
                                plugin_project_ids=None)

@@ -96,23 +96,23 @@ def save(root, state):
 
 
 def _rearmable(state) -> bool:
-    """A request Slack refused outright (no channel was made) may be asked again by an explicit rerun.
-    An unknown outcome never is: someone checks Slack and sets the channel ID instead."""
+    """A blocked request that sent nothing (a refused create, or a check that failed before any write)
+    is asked again from the current config by an explicit rerun. An unknown outcome never is:
+    someone checks Slack and sets the channel ID instead."""
     record = state['record']
-    return state['state'] == 'blocked' and record['id'] is None and record['state'] == 'blocked'
+    return state['state'] == 'blocked' and record['id'] is None and record['state'] in ('pending', 'blocked')
 
 
 def prepare(root, cfg):
     """The intent for a requested summary channel: resumed, reused once created, or new."""
     if not requested(cfg):
         return None
-    if not channels.required(cfg):
-        raise ValueError('slack_setup_identity_required')   # "slack:new" needs the Slack connection
     state = read(root)
     if state is not None and not _rearmable(state):
         return state                # resumed, held, or an existing channel to point at again
-    desired = channels.plan(cfg)
-    wanted = {key: desired[key] for key in ('binding', 'users', 'runtime_mode')}
+    # only the Slack connection is needed, whatever the patient and system routes are
+    binding, users = channels.identity(cfg)
+    wanted = {'binding': binding, 'users': users, 'runtime_mode': cfg.get('runtime_mode', 'hermes')}
     path(root).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with config_edit._edit_lock(str(path(root))):
         state = read(root)
@@ -147,11 +147,12 @@ def applied(root, saved):
         save(root, state)
 
 
-def _wire(cfg, binding, users) -> bool:
-    """The same Hermes connection wiring the patient/system setup does before its gateway start."""
+def _wire(cfg, binding) -> bool:
+    """The Hermes connection wiring the gateway's Slack owner needs; the card allowlists keep their
+    current values (the invited operators are not granted card operations here)."""
     from types import SimpleNamespace
     import setup_integration
-    args = SimpleNamespace(yes=True, plugin_profile=binding['profile'], plugin_user_ids=','.join(users),
+    args = SimpleNamespace(yes=True, plugin_profile=binding['profile'], plugin_user_ids=None,
                            plugin_chat_ids=None, plugin_role_ids=None, plugin_project_ids=None)
     if (cfg.get('notify') or {}).get('interactive') == 'slack':
         return setup_integration._apply_plugin_integration(cfg, args)
@@ -175,7 +176,7 @@ def run_setup(root, cfg):
             setup_channels(root, binding)
         else:
             # The gateway's Slack owner consumes pending intents when it starts.
-            if not _wire(cfg, binding, state['users']):
+            if not _wire(cfg, binding):
                 raise ValueError('slack_setup_credentials_or_scope_required')
             exe = mcs_util.hermes_exe(cfg)
             result = service_management.hermes_cli(exe, binding['profile'], 'gateway', 'status')
@@ -198,13 +199,17 @@ def run_setup(root, cfg):
 
 
 def send_profile(root, cfg, destination):
-    """The binding profile that must send to the created channel; None for a channel this setup did not create."""
+    """The binding profile that must send to the created channel; None for a channel this setup did not create.
+
+    The channel's creator bot is a member whatever happened to the invites, so a channel ID the
+    operator set by hand after an unknown invite, or a channel created in the other runtime, is
+    served as long as the configured Slack team/application/profile is still the creator's."""
     state = read(root)
-    if state is None or destination != 'slack:' + str(state['record']['id']):
+    if state is None or state['record']['id'] is None or destination != 'slack:' + state['record']['id']:
         return None
     scope = ((cfg.get('notify') or {}).get('slack') or {}) if isinstance(cfg.get('notify'), dict) else {}
     binding = {key: scope.get(key) for key in ('team_id', 'application_id', 'profile')} \
         if isinstance(scope, dict) else None
-    if state['state'] != 'applied' or state['runtime_mode'] != 'hermes' or binding != state['binding']:
+    if binding != state['binding']:
         raise ValueError('slack_setup_summary_profile_unverified')
     return binding['profile']

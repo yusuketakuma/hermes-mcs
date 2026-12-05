@@ -454,11 +454,8 @@ def check_profile(cfg, args):
         raise ValueError('slack_setup_binding_mismatch')
 
 
-def plan(cfg, *, users=None):
-    """Keep explicit separate system routes and describe only missing Slack destinations."""
-    if not required(cfg):
-        return None
-    roles = _channel_roles(cfg)
+def identity(cfg, *, users=None):
+    """``(binding, users)``: the configured Slack team/application/profile and the operators to invite."""
     scope = (cfg.get('notify') or {}).get('slack') or {}
     binding = {key: scope.get(key) for key in ('team_id', 'application_id', 'profile')}
     binding['profile'] = binding_profile(cfg)
@@ -481,6 +478,15 @@ def plan(cfg, *, users=None):
     if not isinstance(users, list) or not users or any(
             not isinstance(user, str) or not re.fullmatch(r'[UW][A-Z0-9]{8,}', user) for user in users):
         raise ValueError('slack_setup_operators_required')
+    return binding, sorted(set(users))
+
+
+def plan(cfg, *, users=None):
+    """Keep explicit separate system routes and describe only missing Slack destinations."""
+    if not required(cfg):
+        return None
+    roles = _channel_roles(cfg)
+    binding, users = identity(cfg, users=users)
     surfaces = _surfaces(cfg)
     explicit_profile = cfg.get('notify_bot_profile')
     if (surfaces['text'] and roles['patient']['state'] == 'pending'
@@ -489,7 +495,7 @@ def plan(cfg, *, users=None):
         # Text to a channel this setup creates must be sent by the binding
         # profile's bot — an explicit different send profile cannot serve it.
         raise ValueError('slack_setup_profile_conflict')
-    return {'binding': binding, 'users': sorted(set(users)), 'roles': roles,
+    return {'binding': binding, 'users': users, 'roles': roles,
             'surfaces': surfaces,
             'base_hash': _hash(cfg), 'runtime_mode': cfg.get('runtime_mode', 'hermes')}
 
