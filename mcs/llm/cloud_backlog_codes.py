@@ -141,6 +141,8 @@ _SEMANTIC_STOP_REASONS = frozenset({
     "empty_repair_validation_unavailable",
 })
 _DEFER_REASONS.update(_SEMANTIC_STOP_REASONS)
+# The permanent hold of an empty summary whose one repair was spent.
+_DEFER_REASONS.add("audit_empty_unverified")
 _PREPARE_CONTEXT_REJECTION_CODES = frozenset({
     "prepare_context_invalid", "prepare_context_other", "prepare_context_load_unverifiable",
     "prepare_context_load_superseded", "prepare_context_load_reference_changed",
