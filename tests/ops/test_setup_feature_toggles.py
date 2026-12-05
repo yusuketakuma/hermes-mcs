@@ -205,3 +205,9 @@ def test_update_choice_uses_the_update_command_check(monkeypatch, tmp_path):
     with Store(root) as store:
         store.write(release_auto_state.OWNER_NAME, {"broken": True})
     assert setup_wizard._update_consent_managed() is True      # an owner state, even unreadable, governs
+
+
+def test_summary_says_when_stamp_sending_waits_for_the_account():
+    cfg = {"notify": {"interactive": "slack"}, "stamps": {"operators": ["slack:T1:U1"]}}
+    line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
+    assert "MCSへのスタンプ送信: オン（MCSアカウントのユーザーIDを設定するまで送信しません）（推奨: オン）" in line

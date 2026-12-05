@@ -313,7 +313,8 @@ FEATURES = {
     "notify.reply_cards": ("返信ごとのカード（Discord）",
         "Discordで、後から届いた返信を1件ずつ別のカードにして元の投稿のスレッドに表示します。オフでは1枚のカードにまとめます。"),
     "notify_all_replies": ("既読の返信も通知",
-        "MCSですでに既読の返信も、新しく取り込んだときに通知します。オフでは未読の投稿だけを通知します。"),
+        "MCSですでに既読の返信も、新しく取り込んだときに通知します。"
+        "オフでも、通知する期間（何時間前まで）を設定している場合は、期間内に新しく取り込んだ投稿を既読でも通知します。"),
     "daily_digest.enabled": ("朝のまとめ通知",
         "毎朝1回、1日分の動きを件数とIDの一覧にして通知先へ送ります。"),
     "daily_digest.include_names": ("朝のまとめに患者名",
@@ -883,6 +884,15 @@ def offer_sdc_enrollment(cfg: dict) -> None:
         print('状態監視の登録は未完了です。同意記録と本体設定は保持します。mcs connect で再開できます。')
 
 
+def _stamps_effective(cfg):
+    import stamp_write
+    return stamp_write.enabled(cfg)
+
+
+# A feature that is on in the settings but waits for another condition: the check and what it waits for.
+_TAKES_EFFECT_WHEN = {"stamps.enabled": (_stamps_effective, "MCSアカウントのユーザーIDを設定するまで送信しません")}
+
+
 def feature_summary(cfg: dict) -> list[str]:
     """One line per wizard section: each on/off feature that applies, its value and the recommended one."""
     def shown(key, kind, value):
@@ -901,8 +911,11 @@ def feature_summary(cfg: dict) -> list[str]:
             stored = stored_key(cfg, key)
             value = get_key(cfg, stored) if has_key(cfg, stored) else (
                 default if key in FOLLOWS_RELEASE_DEFAULT else None)
+            pending = (key in _TAKES_EFFECT_WHEN and value is True
+                       and not _TAKES_EFFECT_WHEN[key][0](cfg))
             parts.append(f"{FEATURES[key][0]}: {shown(key, kind, value)}"
-                         f"（推奨: {shown(key, kind, default)}）")
+                         + (f"（{_TAKES_EFFECT_WHEN[key][1]}）" if pending else "")
+                         + f"（推奨: {shown(key, kind, default)}）")
         if parts:
             lines.append(f"  ［{title}］" + " / ".join(parts))
     return lines
