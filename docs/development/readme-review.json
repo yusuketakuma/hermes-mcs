@@ -1,56 +1,49 @@
 {
-  "version": "1.3.4",
+  "version": "1.3.5",
   "sections": {
     "features": {
-      "notes": "v1.3.4の53件の変更記録を照合し、患者コンテキストが資料の品質確認を待たずに育つ変更と、品質確認で不合格・保留・結果不明の資料を外す条件をREADMEへ反映しました。患者コンテキスト進捗はカード作成または独立した理由で更新した時点の値と修正し、進捗だけでカードを更新しない条件は維持しました。アカウント初期設定の分岐、通知要約の区分順、LLM状態アイコンの統一、スタンプ結果表示はREADMEの利用者向け説明と矛盾しないことを確認しました。",
+      "notes": "v1.3.5の101件の変更記録を照合しました。利用者向けの主な変更は、新規導入で24GB以上のMacにQwen4-35B-A3Bをメモリ別の量子化で選ぶこと、導入・更新が実際に動いているモデルを確認してから設定へ反映すること、cloud_llm.provider=autoでの提供元停止時の切替、ローカルLLMが処理できない入力を繰り返さない収束、在宅台帳の画面と確認の追加です。READMEの機能表はこれらの既定と利用条件と矛盾しません。",
       "sources": [
         "CHANGELOG.md",
         "README.md",
-        "changes/archive/1.3.4/v134-patient-context-audit-after-publication.json",
-        "changes/archive/1.3.4/v134-context-progress-icons.json",
-        "changes/archive/1.3.4/v134-llm-status-icons.json",
-        "changes/archive/1.3.4/v134-account-setup-branches.json"
+        "changes/archive/1.3.5/v135-qwen4-initial-model.json",
+        "changes/archive/1.3.5/v135-live-model-verification.json"
       ]
     },
     "demos": {
-      "notes": "通知カードの描画条件に影響する変更として、LLM状態印の統一と患者コンテキスト進捗の更新条件を確認しました。既存のSlack画面9組は generate_slack_gallery.py --check で検証済みで、今回の変更は状態アイコンの意味を統一するもので画面構成や操作導線は変えません。患者コンテキストの流れを示す1.3.4の合成説明図を docs/releases/v1.3.4 に追加し、CHANGELOGから参照します。",
+      "notes": "通知カード・画面の構成や操作導線を変える変更はありません。依頼一覧の表示語の変更（受け入れ待ち・返信の記録なし）と要約の1項目1行表示は文言・レイアウトの範囲で、既存のSlack画面9組の構成は維持します。画面例の再生成が必要な構造変更は確認できませんでした。",
       "sources": [
         "docs/screenshots/slack-gallery/README.md",
-        "scripts/development/generate_slack_gallery.py",
-        "docs/releases/v1.3.4/patient-context-flow-v134.svg",
+        "changes/archive/1.3.5/583-local-chat-vocabulary.json",
+        "changes/archive/1.3.5/post-summary-lines.json",
         "CHANGELOG.md"
       ]
     },
     "quickstart": {
-      "notes": "導入・更新手順の主な変更は、既存AIを使う導入で同梱モデルの容量確認を必須にしないこと、アカウント初期設定を用途に応じて分岐すること、更新計画の容量確認と復旧案内の修正です。INSTALLATION.mdとUPGRADE_AGENT.mdの手順と矛盾しないことを確認しました。遠隔接続では最初の管理者用リンクの発行案内が加わります。",
+      "notes": "導入・更新手順の主な変更は、新規導入のモデル選択がメモリ容量に応じてQwen4へ分かれること、llama.cpp 1.1.1未満ではQwen4の取得前に停止すること、導入・更新が/v1/modelsの実モデルIDを確認してから設定へ反映することです。INSTALLATION.mdの選択表とMCS_LOCAL_MODELの有効値は実装と一致しています。",
       "sources": [
         "docs/guides/INSTALLATION.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "docs/guides/LOCAL_CHAT.md",
-        "changes/archive/1.3.4/v134-install-reused-ai-preflight.json",
-        "changes/archive/1.3.4/v134-account-setup-branches.json",
-        "changes/archive/1.3.4/v134-post-release-ops-fixes.json"
+        "changes/archive/1.3.5/v135-qwen4-initial-model.json",
+        "changes/archive/1.3.5/v135-live-model-verification.json"
       ]
     },
     "safety": {
-      "notes": "患者コンテキストの品質確認でJevへ送る内容から判定に使わない識別子と投稿者の氏名を除く変更、常駐画面の患者参照のアクセスログ、スタンプ送信監査のfail-closed化、実行アカウント設定矛盾時の取得停止を確認しました。クラウドは結果不明の送信を自動再送せず、証明できる失敗送信だけを上限まで再送し、上限到達後はローカル処理へ切り替える説明と一致しています。",
+      "notes": "クラウド提供元の切替は施設の確認で許可されキーのある提供元だけで、作成済みの患者コンテキストや成功済みの回答を買い直しません。提供元が止まったときローカルで置き換えた要求は再送せずその答えも採用しません。READMEの外部送信表はこの条件へ修正しました。FileVault警告やエクスポート権限の強化も安全性の説明と一致しています。",
       "sources": [
         "README.md",
-        "changes/archive/1.3.4/v134-patient-context-jev-minimal-fields.json",
-        "changes/archive/1.3.4/v134-homecare-access-log.json",
-        "changes/archive/1.3.4/v134-stamp-audit-before-queue.json",
-        "changes/archive/1.3.4/v134-account-conflict-stop.json",
-        "changes/archive/1.3.4/v134-cloud-dead-unit-local-replacement.json"
+        "changes/archive/1.3.5/cloud-provider-failover.json",
+        "changes/archive/1.3.5/cloud-credit-exhaustion-local.json",
+        "changes/archive/1.3.5/security-filevault-warning.json"
       ]
     },
     "docs": {
-      "notes": "READMEの患者コンテキスト説明3か所を新しい品質確認の順序と進捗更新条件へ修正しました。LOCAL_CHAT.mdの職員セッション・スタンプ送信・初回登録リンクの説明は現行の分岐と一致しています。CHANGELOGの利用者向け説明、更新時の注意、技術詳細、説明図のリンクを確認しました。",
+      "notes": "READMEの外部送信表で提供元停止時は待機し自動で切り替えないという古い記述を、auto時の切替とローカル継続の現行動作へ修正しました。CHANGELOGの要約・更新時の注意・リンクの配置を確認しました。INSTALLATION.mdのモデル選択表と有効値は実装の選択行列と一致しています。",
       "sources": [
         "README.md",
-        "docs/guides/LOCAL_CHAT.md",
-        "docs/guides/USER_GUIDE.md",
+        "docs/guides/INSTALLATION.md",
         "CHANGELOG.md",
-        "docs/releases/v1.3.4/changelog-1.3.4.md"
+        "docs/guides/CLOUD_LLM.md"
       ]
     }
   }
