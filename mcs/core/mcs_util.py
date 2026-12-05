@@ -435,15 +435,20 @@ def text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _canonical_text(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False)
+
+
 def canonical(value) -> bytes:
     """Canonical JSON bytes (sorted keys, compact, UTF-8, no NaN/inf) —
     the one serialization every stored payload hash is computed over."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return _canonical_text(value).encode("utf-8")
 
 
 def payload_hash(value) -> str:
-    return hashlib.sha256(canonical(value)).hexdigest()
+    # Python's json accepts lone surrogates, so hashing cannot require strict UTF-8.
+    return hashlib.sha256(_canonical_text(value).encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def positive(value) -> bool:

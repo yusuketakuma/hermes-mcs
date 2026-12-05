@@ -23,6 +23,134 @@ CREATE TABLE IF NOT EXISTS snapshot_meta(
 """
 
 
+PATIENT_LIST_STATS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS patient_list_stats(
+  project_id INTEGER PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  rollup_artifact_id INTEGER NOT NULL,
+  settings_digest TEXT NOT NULL,
+  message_count INTEGER NOT NULL,
+  latest_at INTEGER,
+  requests INTEGER NOT NULL,
+  not_found INTEGER NOT NULL,
+  unknown INTEGER NOT NULL,
+  built_at REAL NOT NULL);
+"""
+
+
+PATIENT_SIGNAL_STATS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS patient_signal_stats(
+  project_id INTEGER PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  complete_eval_at REAL NOT NULL,
+  settings_digest TEXT NOT NULL,
+  open_count INTEGER NOT NULL,
+  built_at REAL NOT NULL);
+"""
+
+
+_STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','semantic_facts_v4',"
+                         "'loop_candidate','loop_event','loop_relation_rejected','semantic_policy','patient_rollup'")
+
+
+def _stats_message_trigger(timing, statement):
+    event = timing.upper()
+    when = ""
+    if timing == "update":
+        columns = ("message_id", "project_id", "parent_id", "sender_id", "posted_at", "posted_at_ts",
+                   "body_text", "body_state", "content_hash")
+        event = "UPDATE OF " + ",".join(columns)
+        when = " WHEN " + " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns)
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_messages_{timing}
+AFTER {event} ON messages{when} BEGIN
+  {statement};
+END"""
+
+
+def _stats_revision_trigger(timing):
+    message_ids = {"insert": "NEW.message_id", "update": "NEW.message_id,OLD.message_id",
+                   "delete": "OLD.message_id"}[timing]
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_revisions_{timing}
+AFTER {timing.upper()} ON message_revisions BEGIN
+  DELETE FROM patient_list_stats WHERE project_id IN
+    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
+END"""
+
+
+def _stats_artifact_trigger(timing):
+    if timing == "insert":
+        condition = f"NEW.kind IN ({_STATS_ARTIFACT_KINDS})"
+        project_ids, message_ids = "NEW.project_id", "NEW.message_id"
+        policy = "NEW.kind='semantic_policy'"
+    elif timing == "update":
+        condition = f"(NEW.kind IN ({_STATS_ARTIFACT_KINDS}) OR OLD.kind IN ({_STATS_ARTIFACT_KINDS}))"
+        project_ids, message_ids = "NEW.project_id,OLD.project_id", "NEW.message_id,OLD.message_id"
+        policy = "(NEW.kind='semantic_policy' OR OLD.kind='semantic_policy')"
+    else:
+        condition = f"OLD.kind IN ({_STATS_ARTIFACT_KINDS})"
+        project_ids, message_ids = "OLD.project_id", "OLD.message_id"
+        policy = "OLD.kind='semantic_policy'"
+    event = timing.upper()
+    if timing == "update":
+        columns = ("kind", "project_id", "message_id", "content", "meta")
+        event = "UPDATE OF " + ",".join(columns)
+        condition += " AND (" + " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns) + ")"
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_list_stats_artifacts_{timing}
+AFTER {event} ON artifacts WHEN {condition} BEGIN
+  DELETE FROM patient_list_stats WHERE project_id IN ({project_ids});
+  DELETE FROM patient_list_stats WHERE project_id IN
+    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
+  DELETE FROM patient_list_stats WHERE {policy};
+END"""
+
+
+# Input writes invalidate the derived row immediately; the rollup owner writes a fresh row after rebuilding.
+PATIENT_LIST_STATS_TRIGGERS = (
+    _stats_message_trigger("insert", "DELETE FROM patient_list_stats WHERE project_id=NEW.project_id"),
+    _stats_message_trigger("update", "DELETE FROM patient_list_stats WHERE project_id IN (NEW.project_id,OLD.project_id)"),
+    _stats_message_trigger("delete", "DELETE FROM patient_list_stats WHERE project_id=OLD.project_id"),
+    _stats_revision_trigger("insert"),
+    _stats_revision_trigger("update"),
+    _stats_revision_trigger("delete"),
+    _stats_artifact_trigger("insert"),
+    _stats_artifact_trigger("update"),
+    _stats_artifact_trigger("delete"),
+)
+
+
+def _signal_stats_artifact_trigger(timing):
+    if timing == "insert":
+        condition = "NEW.kind='signal_v1'"
+        project_ids = "NEW.project_id"
+    elif timing == "update":
+        condition = "(NEW.kind='signal_v1' OR OLD.kind='signal_v1')"
+        project_ids = "NEW.project_id,OLD.project_id"
+    else:
+        condition = "OLD.kind='signal_v1'"
+        project_ids = "OLD.project_id"
+    event = timing.upper()
+    if timing == "update":
+        columns = ("kind", "project_id", "content", "meta")
+        event = "UPDATE OF " + ",".join(columns)
+        condition += " AND (" + " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns) + ")"
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_signal_stats_artifacts_{timing}
+AFTER {event} ON artifacts WHEN {condition} BEGIN
+  DELETE FROM patient_signal_stats WHERE project_id IN ({project_ids});
+END"""
+
+
+# Signal lifecycle writes invalidate the derived count until the evaluator rewrites it in the same transaction.
+PATIENT_SIGNAL_STATS_TRIGGERS = (
+    _signal_stats_artifact_trigger("insert"),
+    _signal_stats_artifact_trigger("update"),
+    _signal_stats_artifact_trigger("delete"),
+)
+
+
 NOTIFICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS notification_cards(
   card_id INTEGER PRIMARY KEY AUTOINCREMENT,

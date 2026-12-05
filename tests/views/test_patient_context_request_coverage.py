@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 import patient_context_view as pcv
+import patient_list_stats
 import rollup
 import rollup_request_replies
 from semantic_testkit import _message
@@ -47,6 +48,13 @@ def test_explicit_full_request_read_keeps_old_request_and_its_reply(tmp_path, ol
         assert [r["message_id"] for r in pcv.handoff(
             store.db, evidence)["unanswered"]] == unanswered
         assert store.db.total_changes == before
+        artifact_id = rollup.rebuild(store, 1, cfg={})
+        row = patient_list_stats.current_reply_rows(store.db, [1], patient_list_stats.settings_digest({}))[1]
+        talk = pcv.replies(store.db, 1)
+        waiting = pcv._open_requests(talk)
+        assert row["rollup_artifact_id"] == artifact_id
+        assert (row["requests"], row["not_found"], row["unknown"]) == (
+            len(talk["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"]))
     finally:
         store.close()
 

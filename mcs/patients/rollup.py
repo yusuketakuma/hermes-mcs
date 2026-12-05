@@ -108,7 +108,9 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
         has_projection = _has_projection(ledger.db, project_id)
         ref_sig = ledger.db.execute(_REF_SIG_SQL.format(pid="?"),
                                     (REF_KIND, project_id)).fetchone()[0]
-        d = build_rollup(ledger.db, project_id, cfg=cfg, **timed)
+        d = build_rollup(ledger.db, project_id, cfg=cfg, count_all_requests=True, **timed)
+        list_counts = {**d.pop("_request_reply_counts"),
+                         "message_count": d["msg_count"], "latest_at": d.get("last_activity_ts")}
         rollup_source_pages._check_deadline(deadline)
         valid_until = _completion_valid_until(ledger.db, project_id, d["generated_at"], d)
         if ledger.db.total_changes != changes:
@@ -198,6 +200,9 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
                             (json.dumps(om), old[0]["artifact_id"]))
                         ledger.bump_inference_analysis_epoch_tx()
                     check_publication()
+                    import patient_list_stats
+                    patient_list_stats.write_reply_stats_tx(
+                        ledger.db, project_id, rollup_artifact_id=old[0]["artifact_id"], cfg=cfg, counts=list_counts)
                     return old[0]["artifact_id"]
         check_publication()
         ledger.db.execute(
@@ -223,6 +228,9 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
                          "med_ref_generation": ref_generation}), rollup_source_pages.time.time()))
         ledger.bump_inference_analysis_epoch_tx()
         check_publication()
+        import patient_list_stats
+        patient_list_stats.write_reply_stats_tx(
+            ledger.db, project_id, rollup_artifact_id=cur.lastrowid, cfg=cfg, counts=list_counts)
     return cur.lastrowid
 
 

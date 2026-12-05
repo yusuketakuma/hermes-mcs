@@ -436,6 +436,12 @@ def _release_schema(db):
           UPDATE ledger_relation_guards SET shadow_count=shadow_count+1
           WHERE relation='artifacts' AND mode='shadow'; END"""
         allowed[name] = ' '.join(ddl.split())
+    from ledger_table_ddl import PATIENT_LIST_STATS_TRIGGERS, PATIENT_SIGNAL_STATS_TRIGGERS
+    for ddl in PATIENT_LIST_STATS_TRIGGERS + PATIENT_SIGNAL_STATS_TRIGGERS:
+        if " ON artifacts " not in ddl:
+            continue
+        name = ddl.split("CREATE TRIGGER IF NOT EXISTS ", 1)[1].split()[0]
+        allowed[name] = ' '.join(ddl.replace("CREATE TRIGGER IF NOT EXISTS ", "CREATE TRIGGER ", 1).split())
     cloud_allowed = {name: _CLOUD_USAGE_DDL[name] for name in (
         'cloud_usage_guard_replace', 'cloud_usage_guard_insert',
         'cloud_usage_guard_update', 'cloud_usage_guard_delete')}
