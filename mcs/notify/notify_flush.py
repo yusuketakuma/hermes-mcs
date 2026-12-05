@@ -254,7 +254,7 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
     _owned_progress(ev, i, sent_ids, fingerprint, i + 1)
     try:
         kwargs = {"attachment_pins": attachment_pins} if attachment_pins is not None else {}
-        if ev["kind"] == "periodic_summary":
+        if baseline["kind"] == "periodic_summary":
             kwargs["layout"] = "summary"       # the direct senders draw summary_markup's lines
         notify_sender.send(argv, chunk, files, deadline=deadline, **kwargs)
     except (notify_sender.SendFailed, notify_sender.SendUsage) as error:
