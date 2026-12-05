@@ -256,6 +256,8 @@ def _event_from_env():
     """workflowが環境変数からevent相当を構成する(--from-env用)。"""
     def _opt(name):
         value = os.environ.get(name)
+        if value == '':
+            return None
         return int(value) if value and value.isdigit() else value
 
     return {'repository_id': _opt('REPOSITORY_ID'),
