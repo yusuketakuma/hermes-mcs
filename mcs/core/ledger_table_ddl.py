@@ -38,6 +38,17 @@ CREATE TABLE IF NOT EXISTS patient_list_stats(
 """
 
 
+PATIENT_SIGNAL_STATS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS patient_signal_stats(
+  project_id INTEGER PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  complete_eval_at REAL NOT NULL,
+  settings_digest TEXT NOT NULL,
+  open_count INTEGER NOT NULL,
+  built_at REAL NOT NULL);
+"""
+
+
 _STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','semantic_facts_v4',"
                          "'loop_candidate','loop_event','loop_relation_rejected','semantic_policy','patient_rollup'")
 
@@ -107,6 +118,36 @@ PATIENT_LIST_STATS_TRIGGERS = (
     _stats_artifact_trigger("insert"),
     _stats_artifact_trigger("update"),
     _stats_artifact_trigger("delete"),
+)
+
+
+def _signal_stats_artifact_trigger(timing):
+    if timing == "insert":
+        condition = "NEW.kind='signal_v1'"
+        project_ids = "NEW.project_id"
+    elif timing == "update":
+        condition = "(NEW.kind='signal_v1' OR OLD.kind='signal_v1')"
+        project_ids = "NEW.project_id,OLD.project_id"
+    else:
+        condition = "OLD.kind='signal_v1'"
+        project_ids = "OLD.project_id"
+    event = timing.upper()
+    if timing == "update":
+        columns = ("kind", "project_id", "content", "meta")
+        event = "UPDATE OF " + ",".join(columns)
+        condition += " AND (" + " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns) + ")"
+    return f"""
+CREATE TRIGGER IF NOT EXISTS patient_signal_stats_artifacts_{timing}
+AFTER {event} ON artifacts WHEN {condition} BEGIN
+  DELETE FROM patient_signal_stats WHERE project_id IN ({project_ids});
+END"""
+
+
+# Signal lifecycle writes invalidate the derived count until the evaluator rewrites it in the same transaction.
+PATIENT_SIGNAL_STATS_TRIGGERS = (
+    _signal_stats_artifact_trigger("insert"),
+    _signal_stats_artifact_trigger("update"),
+    _signal_stats_artifact_trigger("delete"),
 )
 
 

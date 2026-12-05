@@ -233,8 +233,29 @@ def _signal_counts(view):
     run and every stored state is readable, else "unreadable" or "pending"; ``(None, None)`` when unreadable."""
     import mcs_signals
     store = _generation_store(view)
-    cached = store.get("signals")
-    if cached is not None:
+    cfg = _settings()[0]
+    table = _snapshot_table_exists(view, "patient_signal_stats")
+    complete = None
+    digest = "unreadable"
+    if cfg is not None and table:
+        import signal_list_stats
+        try:
+            digest = signal_list_stats.settings_digest(view.db, cfg)
+            complete = mcs_signals.complete_eval_at(view.db)
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return None, None      # not kept: a later request may read it
+    key = ("signals", table, digest, complete)
+    if key in store:
+        return store[key]
+    stored = None
+    if cfg is not None and table:
+        try:
+            stored = signal_list_stats.current_open_counts(view.db, cfg, complete)
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return None, None      # not kept: a later request may read it
+    if stored is not None:
+        cached = (stored, None)
+        store[key] = cached
         return cached
     try:
         found = mcs_signals.current_open(view.db, limit=2**31)
@@ -243,9 +264,9 @@ def _signal_counts(view):
     counts = {}
     for signal in found["items"]:
         counts[signal["project_id"]] = counts.get(signal["project_id"], 0) + 1
-    cached = (counts, "unreadable" if found["errors"] else "pending" if found["pipeline_last_run_at"] is None
-              else None)
-    store["signals"] = cached
+    reason = "unreadable" if found["errors"] else "pending" if found["pipeline_last_run_at"] is None else None
+    cached = (counts, reason)
+    store[key] = cached
     return cached
 
 

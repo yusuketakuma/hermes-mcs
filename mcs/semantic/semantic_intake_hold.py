@@ -436,8 +436,8 @@ def _release_schema(db):
           UPDATE ledger_relation_guards SET shadow_count=shadow_count+1
           WHERE relation='artifacts' AND mode='shadow'; END"""
         allowed[name] = ' '.join(ddl.split())
-    from ledger_table_ddl import PATIENT_LIST_STATS_TRIGGERS
-    for ddl in PATIENT_LIST_STATS_TRIGGERS:
+    from ledger_table_ddl import PATIENT_LIST_STATS_TRIGGERS, PATIENT_SIGNAL_STATS_TRIGGERS
+    for ddl in PATIENT_LIST_STATS_TRIGGERS + PATIENT_SIGNAL_STATS_TRIGGERS:
         if " ON artifacts " not in ddl:
             continue
         name = ddl.split("CREATE TRIGGER IF NOT EXISTS ", 1)[1].split()[0]
