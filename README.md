@@ -480,7 +480,7 @@ MCSの投稿・返信・添付情報をこのMacへ保存します。新着と�
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.3.5**。[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
+対象版 **v1.3.6**。[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
 
 <!-- END GENERATED:release -->
 
