@@ -19,11 +19,14 @@ def _snapshot_work_deadline(ledger, deadline: float) -> float:
     return snapshots.snapshot_work_deadline(deadline, source_db)
 
 
-def _optional_work_deadline(ledger, result, deadline: float) -> float:
+def _optional_work_deadline(ledger, result, deadline: float,
+                            finish_deadline: float | None = None) -> float:
     """Work deadline for derive and realtime semantic. Once per run, when
-    the finish publish will be held by SNAPSHOT_MIN_INTERVAL_S anyway, the
-    verify reserve goes to this work and the finish keeps no publish
-    (``snapshot_reserve`` = 'released'); otherwise it stays 'kept'."""
+    the finish publish will be held by SNAPSHOT_MIN_INTERVAL_S anyway, or
+    when ``finish_deadline`` (the finish snapshot's own deadline) leaves the
+    reserve too short to start a gated publish, the verify reserve goes to
+    this work and the finish keeps no publish (``snapshot_reserve`` =
+    'released'); otherwise it stays 'kept'."""
     import snapshots
     work_deadline = _snapshot_work_deadline(ledger, deadline)
     if "snapshot_reserve" not in result:
@@ -32,6 +35,13 @@ def _optional_work_deadline(ledger, result, deadline: float) -> float:
         source_db = ledger.db.execute("PRAGMA database_list").fetchone()[2]
         released = maintenance.snapshot_publish_deferrable(
             source_db, now=finish_at, deadline=min(work_deadline, time.monotonic() + 10))
+        if (not released and finish_deadline is not None
+                and finish_deadline - work_deadline < snapshots.SNAPSHOT_MIN_WINDOW_GATE_S):
+            # A large ledger's verify reserve is shorter than the window a
+            # gated publish needs before its copy, so the finish would only
+            # defer at the window check: the reserve could never be used.
+            released = True
+            result["snapshot_reserve_reason"] = "window_short"
         result["snapshot_reserve"] = "released" if released else "kept"
     if result["snapshot_reserve"] == "released":
         return deadline - snapshots.SNAPSHOT_WORK_TAIL_S
@@ -84,7 +94,7 @@ def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run
 
 
 def stage_derive(ledger, result, deadline, cfg=None,
-                 llm_budget_cap: float = 90, run_lock_fd=None):
+                 llm_budget_cap: float = 90, run_lock_fd=None, finish_deadline=None):
     """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
 
     The rule pass supplies pattern-based hints before LLM extraction.
@@ -98,7 +108,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
     # Keep the existing run cap and verification policy. Derived work yields
     # early enough for size-based snapshot validation (unless this run's
     # publish is held by the interval) and the existing tail.
-    work_deadline = _optional_work_deadline(ledger, result, deadline)
+    work_deadline = _optional_work_deadline(ledger, result, deadline, finish_deadline)
     try:
         import extract
         import upgrade_scope

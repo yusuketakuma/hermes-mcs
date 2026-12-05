@@ -205,15 +205,18 @@ def test_binding_hold_refund_is_backlog_only(jobs_db, monkeypatch, lane):
 
 @pytest.mark.parametrize('prioritize,cap', [(False, 16), (True, 64)])
 def test_binding_hold_refill_respects_existing_scan_cap(jobs_db, monkeypatch, prioritize, cap):
+    # Free holds hand back their scan slot, but one pass still inspects at most
+    # _FREE_HOLD_SCAN_FACTOR times the scan cap.
+    bound = cap * semantic_due_selection._FREE_HOLD_SCAN_FACTOR
     now = time.time() - 10
-    for mid in range(100, 100 + cap + 5):
+    for mid in range(100, 100 + bound + 5):
         _job(jobs_db, mid, created=now, updated=now, next_try=now)
-    _job(jobs_db, 999, created=now, updated=now, next_try=now)
+    _job(jobs_db, 9999, created=now, updated=now, next_try=now)
     served = _binding_hold_processor(monkeypatch)
     out = _run(jobs_db, None, lane='backlog', max_jobs=1, prioritize_patients=prioritize)
-    assert served == list(range(100, 100 + cap))
-    assert out['done'] == 0 and out['deferred'] == len(out['job_metrics']) == cap
-    assert len(set(served)) == cap
+    assert served == list(range(100, 100 + bound))
+    assert out['done'] == 0 and out['deferred'] == len(out['job_metrics']) == bound
+    assert len(set(served)) == bound
 
 
 def test_binding_hold_refill_preserves_qc_kind_turn(jobs_db, monkeypatch):

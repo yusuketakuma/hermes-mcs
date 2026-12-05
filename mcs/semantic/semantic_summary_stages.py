@@ -544,6 +544,12 @@ def _recorded_claim_audit(meta, content):
     return {'answers': answers, 'findings': findings}
 
 
+def _empty_repair_policy_changed(meta, policy, mode):
+    """True when an empty-repair candidate was made under another policy, summary mode or schema."""
+    return (meta.get('policy_fingerprint') != policy or meta.get('publication_mode') != mode
+            or meta.get('schema') != SCHEMA_VERSION)
+
+
 def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, reason_out=None,
                             fact_kind=None, bundle=None, generation=None):
     """Recover only the latest source-bound, reserved empty repair candidate.
@@ -552,7 +558,9 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
     summary is later dropped, e.g. over another fact document or a redone
     local model) and, with ``fact_kind``, when it was made before the
     current facts were written (a local model change redid them) and its
-    candidate is not bound to them, or when the summary/audit pair it was
+    candidate is not bound to them, when its candidate was made under
+    another policy, summary mode or schema with nothing recorded on it,
+    or when the summary/audit pair it was
     reserved over was superseded without its result. The target then takes
     the ordinary path; the spent repair stays recorded on its marker, so it is neither
     refunded nor repeated and nothing is published without a new audit."""
@@ -651,6 +659,13 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                         and _empty_repair_consumed(db, pid, mid, fp, policy, repair_row['artifact_id'],
                                                    repair_content)):
                     return held('empty_repair_consumed', False)
+                # A candidate made under another policy, summary mode or schema
+                # can never pass the recovery gates again; with nothing recorded
+                # on it, it releases the marker like a superseded producer.
+                if (_empty_repair_policy_changed(repair_meta, policy, mode)
+                        and repair_meta.get('audit_state') in ('ready', 'inflight')
+                        and repair_meta.get('partial_answers') == {}):
+                    return held('empty_repair_candidate_policy', False)
                 # A candidate written by an earlier local model is never
                 # recovered; it releases the marker only when every ordinary
                 # recovery gate passes with nothing recorded.

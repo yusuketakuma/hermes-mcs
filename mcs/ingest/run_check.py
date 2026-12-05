@@ -659,7 +659,8 @@ def _run_semantic(ledger, args, cfg, result, deadline, sem_on,
         result["semantic"] = _semantic_skipped(cfg, "background_worker")
         return
     try:
-        work_deadline = run_derive._optional_work_deadline(ledger, result, deadline)
+        work_deadline = run_derive._optional_work_deadline(ledger, result, deadline,
+                                                           _snapshot_deadline())
     except Exception as e:
         result["errors"].append(f"semantic: {type(e).__name__}")
         result["semantic"] = _semantic_skipped(cfg, "work_deadline_unavailable")
@@ -695,6 +696,14 @@ def _hard_deadline() -> float | None:
     if _WATCHDOG_EXIT_AT is None:
         return None
     return _WATCHDOG_EXIT_AT - HARD_DEADLINE_MARGIN_S
+
+
+def _snapshot_deadline() -> float | None:
+    """The finish snapshot's deadline: the hard deadline less the health
+    build and publish reserve, or None when no watchdog is armed."""
+    hard = _hard_deadline()
+    return (None if hard is None else
+            hard - health_report.HEALTH_SQL_BUDGET_S - HEALTH_PUBLISH_RESERVE_S)
 
 
 def _housekeeping(result):
@@ -817,9 +826,7 @@ def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
         # append-only change or the flag within SNAPSHOT_MIN_INTERVAL_S is
         # 'deferred' and the flag stays set
         dirty = notify_cards.snapshot_dirty(ledger)
-        hard = _hard_deadline()
-        snapshot_deadline = (None if hard is None else
-                             hard - health_report.HEALTH_SQL_BUDGET_S - HEALTH_PUBLISH_RESERVE_S)
+        snapshot_deadline = _snapshot_deadline()
         if snapshot_deadline is None:
             gate_state = None      # no finite window: legacy held-lock path
         state = _run_stage(result, "finish_snapshot", deadline,
@@ -1103,7 +1110,8 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     if not _code_changed(result):
         _run_stage(result, "derive", deadline, run_derive.stage_derive,
                    ledger, result, deadline, cfg,
-                   llm_budget_cap=0 if args.jobs_only else 90, run_lock_fd=lock_fd)
+                   llm_budget_cap=0 if args.jobs_only else 90, run_lock_fd=lock_fd,
+                   finish_deadline=_snapshot_deadline())
     _require_closed_transaction(ledger, result)
 
     _run_stage(result, "deliver", deadline, _deliver,

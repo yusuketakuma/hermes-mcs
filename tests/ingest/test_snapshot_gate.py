@@ -774,6 +774,33 @@ def test_released_reserve_holds_a_mid_run_urgent_publish_for_the_next_tick(
     db.close()
 
 
+def test_reserve_too_short_for_a_gated_publish_goes_to_derive(tmp_path, monkeypatch):
+    """A kept reserve the finish could never start a gated publish in (the
+    finish deadline leaves less than SNAPSHOT_MIN_WINDOW_GATE_S after the
+    work deadline) is released to derive; with room for it, it is kept."""
+    db, updater, lock_fd, baseline = _finish_env(tmp_path, monkeypatch)
+    path = str(tmp_path / "ledger.db")
+    assert maintenance.refresh_snapshot(path) == "published"
+    with db.db:                                    # an urgent change: the publish is wanted
+        db.db.execute("INSERT INTO command_receipts VALUES('c1','h',1,NULL,'applied','{}',?)",
+                      (time.time(),))
+    deadline = time.monotonic() + 600
+    work_deadline = run_derive._snapshot_work_deadline(db, deadline)
+    short = {"errors": []}
+    assert run_derive._optional_work_deadline(
+        db, short, deadline, work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S - 1
+    ) == pytest.approx(deadline - snapshots.SNAPSHOT_WORK_TAIL_S)
+    assert short["snapshot_reserve"] == "released"
+    assert short["snapshot_reserve_reason"] == "window_short"
+    room = {"errors": []}
+    assert run_derive._optional_work_deadline(
+        db, room, deadline, work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S
+    ) == pytest.approx(work_deadline)
+    assert room["snapshot_reserve"] == "kept" and "snapshot_reserve_reason" not in room
+    os.close(lock_fd)
+    db.close()
+
+
 def test_main_gate_failure_writes_nothing_terminal(tmp_path, monkeypatch, capsys):
     """Through _main: an updater win during the snapshot window forbids
     every correction — no finish_run rewrite, health, outbox, marker,
