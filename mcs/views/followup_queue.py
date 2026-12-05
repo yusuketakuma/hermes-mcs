@@ -5,7 +5,7 @@ from datetime import datetime
 import clinical_urgency
 import self_identity
 import signal_store
-from message_metadata import mentions_self
+from message_metadata import mentions_own_party, mentions_own_station, mentions_self
 from message_observations import get_message_metadata
 from stamp_format import others_reaction_count
 
@@ -171,31 +171,47 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
             state = response_state(db, msg, self_id, until)[2] if self_id else ("reply_unknown", "reaction_missing")
             rows.append({"project_id": c["project_id"], "message_id": msg["message_id"],
                          "kind": "signal", "state": state, "posted_at_ts": msg["posted_at_ts"]})
-    unknown, station, scanned = 0, 0, 0
-    if self_id is not None:
+    unknown, station_own, station_other, scanned = 0, 0, 0, 0
+    own_users = self_identity.own_sender_ids(db)
+    station_ids = self_identity.own_station_ids(db)
+    if self_id is not None or own_users or station_ids:
         candidates = recent_posts(db, until, ok, "")
         scanned = len(candidates)
         for r in candidates:
-            if self_identity.normalize_sender_id(r["sender_id"]) == self_id:
+            if self_id is not None and self_identity.normalize_sender_id(r["sender_id"]) == self_id:
                 continue
             meta = get_message_metadata(db, r["message_id"])
-            hit = mentions_self(meta, self_id)
+            hit = mentions_own_party(meta, self_id, own_users, station_ids)
             if hit is None:
                 unknown += 1
                 continue
-            station += any(m["type"] == "station" for m in meta["mentions"])
+            own_station_hit = mentions_own_station(meta, station_ids)
+            if own_station_hit is True:
+                station_own += 1
+            elif any(m["type"] == "station" for m in meta["mentions"]):
+                station_other += 1
             if not hit or r["message_id"] in signal_mids:
                 continue
             replied, mine, state = response_state(db, r, self_id, until)
             if not replied and not mine:
+                if own_station_hit is True:
+                    addressed_kind = "station"
+                elif mentions_self(meta, self_id) is True:
+                    addressed_kind = "self"
+                else:
+                    addressed_kind = "staff"
                 rows.append({"project_id": r["project_id"], "message_id": r["message_id"],
-                             "kind": "mention", "state": state,
-                             "posted_at_ts": r["posted_at_ts"]})
+                             "kind": "mention", "addressed_kind": addressed_kind,
+                             "state": state, "posted_at_ts": r["posted_at_ts"]})
     else:
         scanned = len(recent_posts(db, until, ok, ""))
     rows.sort(key=lambda r: r["project_id"] in archived)
-    return {"rows": rows, "station": station, "unknown": unknown,
-            "self_id_missing": self_id is None, "scanned": scanned}
+    return {"rows": rows, "station": station_own + station_other,
+            "station_own": station_own, "station_other": station_other,
+            "unknown": unknown,
+            "self_id_missing": self_id is None,
+            "own_identity_known": bool(own_users or station_ids),
+            "scanned": scanned}
 
 
 def rx_period_rows(latest, ok, archived, today, ahead):

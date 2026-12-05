@@ -12,6 +12,30 @@ def mentions_self(metadata, self_id) -> bool | None:
                for m in metadata["mentions"])
 
 
+def mentions_own_station(metadata, station_ids) -> bool | None:
+    """自局ステーション宛のstationメンションがあるか。未取得・不正・自局不明は None。"""
+    if metadata["mentions"] is None or not station_ids:
+        return None
+    return any(m["type"] == "station" and m["id"] in station_ids
+               for m in metadata["mentions"])
+
+
+def mentions_own_party(metadata, self_id, own_user_ids, station_ids) -> bool | None:
+    """本人・自局の職員・自局ステーション宛のメンションがあるか。
+
+    メンション未取得・不正、または判定に使える自分側のIDが1つもないときは
+    None。複数ステーション所属は呼出し側が全IDを集合で渡す。
+    """
+    if metadata["mentions"] is None or (self_id is None and not own_user_ids and not station_ids):
+        return None
+    users = set(own_user_ids)
+    if self_id is not None:
+        users.add(self_id)
+    return any((m["type"] == "user" and m["id"] in users)
+               or (m["type"] == "station" and m["id"] in station_ids)
+               for m in metadata["mentions"])
+
+
 _UNSET = object()      # an omitted preloaded self_sender_id; None means "self unknown"
 
 

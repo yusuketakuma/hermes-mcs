@@ -220,14 +220,21 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
         if r["kind"] == "signal":
             text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信の記録なし・{state}"
         else:
-            text = (f"・{room(r['project_id'])} 自分宛・"
+            target = {"station": "自事業所宛", "staff": "自事業所の職員宛"}.get(
+                r.get("addressed_kind"), "自分宛")
+            text = (f"・{room(r['project_id'])} {target}・"
                     f"{_ago(until - r['posted_at_ts'])}・{state}")
         rows.append((r["project_id"], text))
     rows = [(t, {pid}) for pid, t in rows]
-    notes = [] if self_id is not None else [
-        "本人の送信者IDが不明のためメンションは判定していません。"]
-    if found["station"]:
-        notes.append(f"施設宛: {found['station']}投稿")
+    notes = []
+    if self_id is None:
+        notes.append("本人の送信者IDが不明のため本人宛と返信は判定していません。"
+                     if found.get("own_identity_known") else
+                     "本人の送信者IDが不明のためメンションは判定していません。")
+    if found.get("station_own"):
+        notes.append(f"自事業所宛: {found['station_own']}投稿")
+    if found.get("station_other"):
+        notes.append(f"他の施設宛: {found['station_other']}投稿")
     if found["unknown"]:
         notes.append(f"宛先不明: {found['unknown']}投稿")
     if not rows and not found["station"] and not found["unknown"] and not (
