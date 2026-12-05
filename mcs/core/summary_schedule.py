@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 JST = ZoneInfo("Asia/Tokyo")
 
 MIN_INTERVAL = 10         # minutes — collection itself runs every 10 minutes
+LATE_MAX_MIN = 30         # how late a slot of the previous day may still be sent
 DEFAULT_SCHEDULE = ({"days": "all", "start": "08:00", "end": "20:00", "interval_min": 60},)
 DAY_KINDS = ("all", "weekday", "holiday")
 _CLOCK = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
@@ -74,9 +75,11 @@ def config_problems(value) -> list[str]:
 
 
 def target(cfg) -> str | None:
-    """The dedicated chat destination of the summary; never the patient channel."""
+    """The dedicated chat destination of an enabled summary; never the patient channel."""
     block = (cfg or {}).get("periodic_summary")
-    value = block.get("target") if isinstance(block, dict) else None
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return None
+    value = block.get("target")
     return value if isinstance(value, str) and _TARGET.fullmatch(value) else None
 
 
@@ -101,10 +104,15 @@ def _at(day, minute) -> datetime:
 
 
 def due_slot(s, now) -> datetime | None:
-    """Today's latest slot at or before ``now`` — a slot of an earlier day is never sent late."""
+    """The latest slot at or before ``now``: today's, or yesterday's last one when it passed within
+    ``LATE_MAX_MIN`` (a slot just before midnight); older slots are never sent late."""
     local = datetime.fromtimestamp(now, JST)
     passed = [m for m in _day_slots(s, local.date()) if m <= local.hour * 60 + local.minute]
-    return _at(local.date(), passed[-1]) if passed else None
+    if passed:
+        return _at(local.date(), passed[-1])
+    yesterday = local.date() - timedelta(days=1)
+    late = [_at(yesterday, m) for m in _day_slots(s, yesterday)]
+    return late[-1] if late and local - late[-1] <= timedelta(minutes=LATE_MAX_MIN) else None
 
 
 def next_slot(s, now) -> datetime | None:

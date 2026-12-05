@@ -3,7 +3,7 @@
 The summary is a second, coarser view next to the per-patient cards. Each
 due time slot (``summary_schedule``) issues one record — an artifact of
 kind ``periodic_summary`` — built only from what extraction already
-stored: each post's ``summary``, ``events``, ``meds`` and ``requests``.
+stored: each post's ``summary`` (else the lines its card shows), ``events``, ``meds`` and ``requests``.
 No inference runs here and attachments are not read. Every post lands in
 exactly one place: 逝去・看取り, 入院, 薬局に関係, 自事業所に関係, the
 count of the rest, or — when it could not be read — an explicit
@@ -30,6 +30,7 @@ from mcs_config import positive_number_problem
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name
 from notify_render import live_notification_rows
+from structured_view import structured_summary
 from summary_schedule import due_slot, next_slot, settings as settings
 
 KIND = "periodic_summary"          # the artifact kind and the outbox kind
@@ -59,7 +60,17 @@ def _events(facts) -> set:
         if isinstance(facts.get("events"), list) else set()
 
 
-def _section(facts, row, own_names) -> str:
+def _summary(db, mid, facts) -> str | None:
+    """The post's summary: the extraction's own text, else the first lines the cards show
+    (a canonical projection carries facts but no free-text summary)."""
+    summary = facts.get("summary")
+    if isinstance(summary, str) and summary.strip():
+        return summary.strip()
+    lines = structured_summary(db, mid, drug_candidates=False, plain=True)[0]
+    return " / ".join(line.strip() for line in lines[:2] if line.strip()) or None
+
+
+def _section(facts, row, own_names, summary) -> str:
     """The one place a summarized post is reported under."""
     events = _events(facts)
     if "eol" in events:
@@ -70,7 +81,7 @@ def _section(facts, row, own_names) -> str:
     if (_patient_items(facts, "meds") or "prescription_inquiry" in events
             or any(isinstance(r, dict) and _PHARMACY_WORDS.search(str(r.get("to") or "")) for r in requests)):
         return "pharmacy"
-    text = f"{row['body_text'] or ''}\n{facts.get('summary') or ''}"
+    text = f"{row['body_text'] or ''}\n{summary or ''}"
     if row["organization"] in own_names or any(name in text for name in own_names):
         return "own"
     return "pharmacy" if _PHARMACY_TEXT.search(text) else "other"
@@ -117,15 +128,14 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
         if not (row["body_text"] or "").strip():
             record["attachment_only"] += 1      # attachments are not read here
             continue
-        section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names)
+        summary = _summary(db, row["message_id"], facts) if isinstance(facts, dict) else None
+        section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary)
         if section == "other":
             record["other"] += 1
             continue
-        summary = facts.get("summary") if isinstance(facts, dict) else None
         record["entries"].append({
             "section": section, "project_id": row["project_id"], "message_id": row["message_id"],
-            "posted_at": row["posted_at_ts"] or row["first_seen"],
-            "summary": summary.strip() if isinstance(summary, str) and summary.strip() else None})
+            "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary})
     return record
 
 

@@ -71,6 +71,29 @@ def test_weekday_holiday_and_listed_holiday_rules():
     assert summary_schedule.next_slot(s, _at(DAY, 20, 0)).isoformat() == "2026-10-02T07:30:00+09:00"
 
 
+def test_a_slot_just_before_midnight_is_still_sent_after_it():
+    s = _settings(schedule=[{"days": "all", "times": ["23:55"]}])
+    assert summary_schedule.due_slot(s, _at("2026-10-02", 0, 5)).isoformat() == "2026-10-01T23:55:00+09:00"
+    assert summary_schedule.due_slot(s, _at("2026-10-02", 0, 25)).isoformat() == "2026-10-01T23:55:00+09:00"
+    assert summary_schedule.due_slot(s, _at("2026-10-02", 0, 26)) is None
+    assert summary_schedule.due_slot(s, _at("2026-10-02", 23, 55)).isoformat() == "2026-10-02T23:55:00+09:00"
+
+
+def test_the_summary_channel_must_differ_from_the_patient_and_ops_channels():
+    for key in ("notify_target", "notify_system_target"):
+        errors, _warnings = mcs_config.validate_config(
+            {key: "slack:C00000002", "periodic_summary": {"enabled": True, "target": "slack:C00000002"}})
+        assert any(e.startswith("periodic_summary.target:") for e in errors)
+
+
+def test_a_disabled_summary_keeps_no_destination():
+    cfg = {"notify_target": "slack:C00000001", "notify_system_target": "slack:C00000002",
+           "periodic_summary": {"enabled": False, "target": "slack:C00000003"}}
+    assert summary_schedule.target(cfg) is None
+    assert notify_sender.target(cfg, "periodic_summary") is None
+    assert notify_sender.target(cfg, "run_failed") == "slack:C00000002"
+
+
 @pytest.mark.parametrize("block,key", [
     ({"enabled": "yes"}, "enabled"),
     ({"schedule": []}, "schedule"),
@@ -138,7 +161,7 @@ def test_sections_counts_and_one_place_per_post(led):
     _post(led, 107, T - 2300, body="秘密の本文")            # never summarized
     _post(led, 108, T - 2200, facts={
         "summary": "薬剤師へ確認依頼", "requests": [{"to": "薬剤師", "action": "確認"}]})
-    _post(led, 109, T - 2100, facts={"events": ["admission"]})              # extracted, no summary text
+    _post(led, 109, T - 2100, facts={"events": ["admission"]})              # a projection: facts, no summary
     _post(led, 110, T - 30 * 86400, facts={"summary": "前の投稿"})          # before the window
     _post(led, 111, T - 60, facts={"summary": "履歴取得の投稿"})
     led.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=111", (T - 30 * 86400,))
@@ -150,7 +173,7 @@ def test_sections_counts_and_one_place_per_post(led):
             "・合成 太郎（11:21）— 残薬の確認をお願いしたい\n・合成 太郎（11:26）— 薬剤師へ確認依頼") in text
     assert "■ みどり薬局に関係する内容（1件）\n・合成 花子（11:14）— 契約書を家族へ渡した" in text
     assert ("■ 入院の連絡（2件）\n・合成 太郎（11:16）— 総合病院へ入院。合成薬Aは継続\n"
-            "・合成 太郎（11:28）— 要約なし（本文を確認してください）") in text
+            "・合成 太郎（11:28）— 区分: 入院") in text   # no summary text: the card's lines
     assert "■ ご逝去・お看取り（1件）\n・合成 花子（11:18）— 自宅でお看取り" in text
     assert "■ 要約がまだない投稿（1件）\n・合成 太郎（11:24）" in text
     assert "薬局に関係しない投稿は1件でした。" in text

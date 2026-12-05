@@ -535,6 +535,9 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                     "mineは操作したユーザーの指定が必要です。station:/project:/days:を使ってください"))
     if isinstance(cfg.get("periodic_summary"), dict):
         errors.extend(summary_schedule.config_problems(cfg["periodic_summary"]))
+        summary_target = cfg["periodic_summary"].get("target")
+        if summary_target is not None and summary_target in (cfg.get("notify_target"), cfg.get("notify_system_target")):
+            errors.append("periodic_summary.target: 患者ごとの通知先・運用通知先とは別の専用チャンネルを指定してください")
     if isinstance(cfg.get("notify"), dict):
         errors.extend(validate_notify(cfg["notify"]))
         # a scope block for the transport that is NOT active is stale —
