@@ -52,7 +52,7 @@ def materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> N
                         "project_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
             dst.execute("CREATE TABLE patient_reply_counts("
                         "project_id INTEGER PRIMARY KEY,requests INTEGER NOT NULL,"
-                        "not_found INTEGER NOT NULL,unknown INTEGER NOT NULL)")
+                        "not_found INTEGER NOT NULL,unknown INTEGER NOT NULL,valid_until REAL NOT NULL)")
             dst.execute("CREATE TABLE patient_list_identity("
                         "project_id INTEGER PRIMARY KEY,heading TEXT NOT NULL,"
                         "is_group INTEGER NOT NULL,group_name TEXT NOT NULL)")
@@ -86,9 +86,10 @@ def materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> N
                     waiting = patient_context_view._open_requests(json.loads(replies))
                     with dst:
                         dst.execute("INSERT OR REPLACE INTO patient_reply_counts("
-                                    "project_id,requests,not_found,unknown) VALUES(?,?,?,?)",
+                                    "project_id,requests,not_found,unknown,valid_until) VALUES(?,?,?,?,?)",
                                     (pid, len(json.loads(replies)["items"]),
-                                     len(waiting["unanswered"]), len(waiting["reply_unknown"])))
+                                     len(waiting["unanswered"]), len(waiting["reply_unknown"]),
+                                     replies_obj["valid_until"]))
                 except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
                     pass
             try:
