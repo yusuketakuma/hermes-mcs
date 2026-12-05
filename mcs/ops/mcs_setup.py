@@ -215,6 +215,7 @@ def cmd_init(args) -> int:
         print("初期設定: 復旧用Python " + why + "。config.jsonは保存していません")
         return 1
     import slack_channel_setup
+    import slack_summary_channel
     try:
         errors, _ = slack_channel_setup.preflight_errors(cfg)
     except (OSError, ValueError) as error:
@@ -282,6 +283,13 @@ def cmd_init(args) -> int:
         cfg = slack_channel_setup.run_setup(HOME, cfg, args)
     except (OSError, ValueError, TimeoutError) as error:
         return slack_channel_setup.report_problem(error)
+    summary_first = slack_summary_channel.completes_connection(cfg)
+    if summary_first:
+        # Slack carries only まとめ配信: its channel ID completes the connection, so it is made before the save
+        try:
+            cfg = slack_summary_channel.run_setup(HOME, cfg, args)
+        except (OSError, ValueError, TimeoutError) as error:
+            return slack_channel_setup.report_problem(error)
     errors, _ = validate_config(cfg)
     if errors:
         print('チャンネル準備後の設定検証に失敗しました。設定は保存せず、作成結果の記録を保持しています。')
@@ -298,6 +306,8 @@ def cmd_init(args) -> int:
         _init_save_config(cfg, initial_config, args)
         if slack_channel_setup.required(pre_channel_cfg):
             slack_channel_setup.applied(HOME, pre_channel_cfg, cfg)
+        if summary_first:
+            slack_summary_channel.applied(HOME, cfg)
     except config_backup.BackupUncertain as error:
         if error.parent_unchanged:
             candidate = os.path.join(os.path.dirname(CONF_PATH) or '.', error.backup_name)
@@ -371,6 +381,9 @@ def cmd_init(args) -> int:
         exe = mcs_util.hermes_exe(cfg)
         if runtime_inspection.executable_available(exe):
             gateway_result = service_management.sync_gateway(cfg, exe, lambda m: print(f'  {m}'), dry=False)
+    # まとめ配信's channel comes last: its failure never holds the patient/system setup above.
+    summary_result = (_finish_summary_channel(args)
+                      if integration_ok and slack_summary_channel.requested(cfg) else 0)
     if mcs_runtime.mode(cfg) != mode_before:
         # config alone does not switch runtimes: the interpreter, the
         # schedule and the Slack/Discord connection belong to install.sh
@@ -385,7 +398,7 @@ def cmd_init(args) -> int:
             print("初期設定: Hermes連携の設定をすべて"
                   "保存できませんでした。使用するプロファイルとHermesコマンドを確認してinitを再実行してください")
         return 1
-    result = 1 if gateway_result or api_key_result else check_result
+    result = 1 if gateway_result or api_key_result or summary_result else check_result
     if result:
         print("設定は保存しましたが、利用開始に必要な確認が残っています。"
               "上に表示された項目を確認してください。"
@@ -469,12 +482,12 @@ def cmd_slack_channels(args):
     try:
         cfg, initial = _init_config_snapshot()
         if not slack_channel_setup.required(cfg):
-            return 0
+            return _finish_summary_channel(args)   # a summary channel needs only the Slack connection
         if slack_channel_setup.creation_unneeded(cfg, slack_channel_setup.read(HOME)):
             print('既存の通知先を保持しました。チャンネルの新規作成はありません。')
-            return 0
+            return _finish_summary_channel(args)
         if slack_channel_setup.plan(cfg) is None:
-            return 0
+            return _finish_summary_channel(args)
         args = SimpleNamespace(yes=True, plugin_profile=(cfg.get('notify') or {}).get('slack', {}).get('profile'),
                                plugin_user_ids=None, plugin_chat_ids=None, plugin_role_ids=None,
                                plugin_project_ids=None)
@@ -485,9 +498,33 @@ def cmd_slack_channels(args):
         _init_save_config(candidate, initial, args, origin='setup_slack_channels')
         slack_channel_setup.applied(HOME, cfg, candidate)
         slack_channel_setup.finish_runtime(HOME, candidate, args)
-        return 0
     except (OSError, ValueError, TimeoutError) as error:
         return slack_channel_setup.report_problem(error)
+    return _finish_summary_channel(args)
+
+
+def _finish_summary_channel(args) -> int:
+    """Create a requested まとめ配信 Slack channel, then save its ID as the summary destination."""
+    import config_edit
+    import slack_channel_setup
+    import slack_summary_channel
+    try:
+        cfg, initial = _init_config_snapshot()
+        if not slack_summary_channel.requested(cfg):
+            return 0
+        candidate = slack_summary_channel.run_setup(HOME, cfg)
+        if validate_config(candidate)[0]:
+            raise ValueError('slack_setup_unverified')
+        _init_save_config(candidate, initial, args, origin='setup_slack_channels')
+        slack_summary_channel.applied(HOME, candidate)
+    except config_edit.ConfigConflict:
+        print('まとめ配信のSlackチャンネル: 別の設定保存と競合したため、送り先を保存していません。'
+              'mcs setup slack-channels で続けてください。')
+        return 1
+    except (OSError, ValueError, TimeoutError, RecursionError) as error:
+        return slack_channel_setup.report_problem(error)
+    print(f'まとめ配信のSlackチャンネル #{slack_summary_channel.NAME} を用意し、送り先に設定しました。')
+    return 0
 
 
 def _discard_slack_hold(args) -> int:

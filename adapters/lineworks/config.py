@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from mcs_config import validate_notify
+import summary_schedule
 
 from .client import ClientError, Credentials, LineWorksClient, valid_protocol_text
 
@@ -25,7 +26,8 @@ def settings(root, *, require_interactive=True):
                "route_epoch": ntf.get("route_epoch", 1),
                "allowed_user_ids": frozenset(scope["allowed_user_ids"]),
                "project_ids": frozenset(scope.get("project_ids") or []),
-               "snapshot": str(root / "data" / "snapshots" / "ledger-snapshot.db")}
+               "snapshot": str(root / "data" / "snapshots" / "ledger-snapshot.db"),
+               "summary_target": summary_schedule.target(cfg)}
         if any(len(uid) > 64 for uid in out["allowed_user_ids"]):
             raise ValueError("actor")
         return out
@@ -62,6 +64,8 @@ def load_credentials(root, scope):
 
 
 def destination(target, scope):
-    if not isinstance(target, str) or target != "lineworks:" + scope["channel_id"]:
+    """The room of a configured text destination: the patient room or the まとめ配信 room."""
+    if (not isinstance(target, str) or not target.startswith("lineworks:")
+            or target not in ("lineworks:" + scope["channel_id"], scope.get("summary_target"))):
         raise ClientError("destination_not_configured")
-    return scope["channel_id"]
+    return target.partition(":")[2]

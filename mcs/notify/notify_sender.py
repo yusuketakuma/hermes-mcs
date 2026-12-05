@@ -12,6 +12,7 @@ from pathlib import Path
 
 import mcs_runtime
 import mcs_util
+import summary_schedule
 
 MAX_FILE_BYTES = 24 * 1024 * 1024
 
@@ -54,11 +55,14 @@ def target(cfg: dict, kind: str) -> str | None:
     config must never spill bodies into a fallback destination
     (Oracle B15). Slack system alerts require a separate configured destination."""
     t = cfg.get("notify_target")
+    summary = summary_schedule.target(cfg)
+    if kind == "periodic_summary":
+        t = summary          # まとめ配信 has its own channel and never falls back to the patient one
     if kind in SYSTEM_ALERT_KINDS:
         st = cfg.get("notify_system_target")
         st = st.strip() if isinstance(st, str) else ''
         patient = t.strip() if isinstance(t, str) else ''
-        patients = [patient]
+        patients = [patient, summary or '']
         notify = cfg.get('notify')
         if isinstance(notify, dict) and notify.get('interactive') in ('slack', 'discord', 'lineworks'):
             transport = notify['interactive']
@@ -104,15 +108,16 @@ def send_argv(cfg: dict, target: str, config_path: str, *, kind: str | None = No
     profile = cfg.get("notify_bot_profile")
     if target.startswith('slack:'):
         import slack_channel_setup
+        import slack_summary_channel
         system = kind in SYSTEM_ALERT_KINDS
+        role = 'system' if system else 'summary' if kind == 'periodic_summary' else 'patient'
+        resolve = {'system': slack_channel_setup.system_send_profile,
+                   'summary': slack_summary_channel.send_profile,
+                   'patient': slack_channel_setup.patient_send_profile}[role]
         try:
-            created_profile = (slack_channel_setup.system_send_profile(
-                Path(config_path).parent, cfg, target) if system else
-                slack_channel_setup.patient_send_profile(
-                    Path(config_path).parent, cfg, target))
+            created_profile = resolve(Path(config_path).parent, cfg, target)
         except (OSError, ValueError, TypeError, RecursionError):
-            raise SendFailed('system_profile_unverified' if system
-                             else 'patient_profile_unverified') from None
+            raise SendFailed(role + '_profile_unverified') from None
         if created_profile is not None:
             return argv + ['-p', created_profile, 'send', '--to', target, '--quiet']
     if isinstance(profile, str) and re.fullmatch(r"[a-z0-9_-]+", profile):
@@ -223,9 +228,11 @@ _DIRECT_ENTRIES = ("/lineworks_adapter/__main__.py", "/mcs_standalone/__main__.p
 def send(argv: list[str], content: str,
           files: list[tuple[str, str]] | None = None,
           deadline: float | None = None,
-          attachment_pins: dict[str, str] | None = None) -> None:
+          attachment_pins: dict[str, str] | None = None,
+          layout: str | None = None) -> None:
     """One chunk via `hermes send` (body on stdin; attachments as MEDIA:
-    references — the adapter owns upload limits and mention policy)."""
+    references — the adapter owns upload limits and mention policy).
+    ``layout`` names the line grammar of ``content`` for a direct sender that can draw it."""
     direct = len(argv) > 1 and argv[1].endswith(_DIRECT_ENTRIES)
     if direct:
         sealed = []
@@ -249,7 +256,8 @@ def send(argv: list[str], content: str,
                 raise SendFailed("attachment_mismatch")
             sealed.append({"name": name, "path": path, "bytes": size,
                            "sha256": digest})
-        body = json.dumps({"text": content, "files": sealed}, ensure_ascii=False)
+        body = json.dumps({"text": content, "files": sealed, **({"layout": layout} if layout else {})},
+                          ensure_ascii=False)
     else:
         body = _compose_body(content, files)
     timeout = send_budget(deadline)

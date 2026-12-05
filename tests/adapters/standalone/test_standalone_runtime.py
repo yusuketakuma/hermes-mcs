@@ -117,6 +117,18 @@ def test_system_destination_retains_identity_and_grants(tmp_path, transport, sec
                                   target=secondary + "9")
 
 
+def test_summary_destination_is_an_allowed_text_target(tmp_path):
+    cfg = write_root(tmp_path, interactive="off", target="discord:" + DISCORD["channel_id"])
+    summary = "discord:1000000000000000007"
+    with pytest.raises(ValueError, match="destination_not_configured"):
+        config.channel(cfg, summary)
+    cfg["periodic_summary"] = {"enabled": True, "target": summary}
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    assert summary in config.text_targets(cfg)
+    selected = config.connector_settings(tmp_path, "discord", require_interactive=False, target=summary)
+    assert selected["channel_id"] == summary.split(":", 1)[1]
+
+
 def _send(tmp_path, monkeypatch, payload, outcome=None, target="discord:1000000000000000001"):
     sent = []
 

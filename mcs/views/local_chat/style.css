@@ -205,6 +205,8 @@ button.chip:hover { filter: brightness(.96); }
 body:not([data-view="mcs"]) .mcs-only { display: none !important; }
 
 body[data-patient-sheet="false"] .patients-toggle { display: none !important; }
+/* A screen without a patient list (まとめ配信) hides the list and its search, not just leaves it stale. */
+body[data-list-kind="none"] :is(#patient-form, .sidebar-heading, #patients, #more-patients) { display: none !important; }
 
 /* ---------- Content columns ---------- */
 .content { flex: 1; min-height: 0; display: flex; }

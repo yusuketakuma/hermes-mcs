@@ -1269,9 +1269,54 @@ function checkVocabularyFallbacks() {
 }
 
 
+async function checkSummaryScreen() {
+  // まとめ配信: a rail of slots, count tiles that filter the picked slot, and the same posts by section or by patient.
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  const all = (node, test, out = []) => {if (test(node)) out.push(node); for (const child of node.children || []) all(child, test, out); return out;};
+  const cls = name => node => node.className.split(" ").includes(name);
+  const entry = (pid, mid, name, summary) => ({project_id: pid, message_id: mid, posted_at: 1764910800 + mid, name, summary});
+  const record = {id: 2, slot: "2026-12-05T14:00:00+09:00", since: 1764907200, until: 1764910800, upcoming: null, total: 6, other: 2, attachment_only: 0,
+    unfetched: 1, skipped: 0, outside_scope: 0, sections: [
+      {key: "pharmacy", title: "薬局に関係する内容", short: "薬局", icon: "💊", entries: [entry(1, 10, "合成 <b>花子</b>", "合成薬Aの残薬確認"), entry(2, 11, "見本 太郎", null)]},
+      {key: "admission", title: "入院の連絡", short: "入院", icon: "🏥", entries: [entry(1, 12, "合成 <b>花子</b>", "合成病院へ入院")]}]};
+  const quiet = {...record, id: 1, slot: "2026-12-05T13:00:00+09:00", total: 0, other: 0, unfetched: 0, sections: []};
+  const asked = [], opened = [], realOpen = sandbox.openMcs;
+  sandbox.api = async (kind, values) => {asked.push([kind, values.cursor]); return values.cursor ? {items: [quiet], next_cursor: null} : {items: [record], next_cursor: "2"};};
+  sandbox.openMcs = async id => {opened.push(id);};
+  try {
+    await run("showSummaries()");
+    const slots = () => all(panel, cls("summary-slot")), groups = () => all(panel, cls("summary-group"));
+    const tile = label => all(panel, cls("summary-tile")).find(node => content(node).includes(label));
+    assert.deepEqual(slots().map(node => node.children.map(child => child.textContent)), [["14:00", "6件", "💊 🏥"]]);
+    assert.deepEqual(groups().map(node => node.dataset.section), ["pharmacy", "admission"]);
+    // Staff text is drawn as text; a missing summary says so and never reads as "nothing happened".
+    const names = all(panel, cls("summary-who"));
+    assert.deepEqual(names.map(node => node.textContent), ["合成 <b>花子</b>", "見本 太郎", "合成 <b>花子</b>"]);
+    assert.match(content(groups()[0]), /要約なし（本文を確認してください）/);
+    assert.match(content(panel), /本文をまだ取得できていない投稿が1件あります（内容は確認できていません）/);
+    names[1].onclick(); assert.deepEqual(opened, [2]);
+    // Counts that list nothing are plain tiles; the others narrow the list and release it again.
+    assert.equal(tile("その他").tagName, "div"); assert.equal(tile("本文未取得").tagName, "div");
+    tile("入院").onclick(); assert.deepEqual(groups().map(node => node.dataset.section), ["admission"]);
+    tile("入院").onclick(); assert.equal(groups().length, 2);
+    // By patient: one card per patient, each row led by its section.
+    find(panel, node => node.className === "tab" && node.textContent === "患者ごと").onclick();
+    assert.deepEqual(groups().map(node => [node.dataset.section, all(node, cls("summary-row")).length]), [["patient", 2], ["patient", 1]]);
+    assert.match(content(groups()[0]), /💊 薬局[\s\S]*🏥 入院/);
+    // Older slots join the rail; the arrow keys move the pick, and an empty slot says nothing arrived.
+    await find(panel, cls("load-more")).onclick();
+    assert.deepEqual(asked, [["summaries", null], ["summaries", "2"]]);
+    assert.deepEqual(slots().map(node => node.children[1].textContent), ["6件", "新着なし"]);
+    assert.equal(groups().length, 2, "loading more keeps the picked slot");
+    find(panel, cls("summary-slots")).onkeydown({key: "ArrowDown", preventDefault() {}});
+    assert.equal(document.activeElement, slots()[1]);
+    assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に新しい投稿はありませんでした。/);
+    assert.equal(tile("新着").tagName, "div"); assert.equal(groups().length, 0);
+  } finally {sandbox.openMcs = realOpen;}
+}
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

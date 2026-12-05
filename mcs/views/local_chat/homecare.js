@@ -1046,8 +1046,14 @@ async function initHomecare() {
   try {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
-    hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {};
-    if (!hc.enabled) return;
+    hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
+    if (!hc.enabled) {
+      // Without the home-care ledger the switch carries only 患者 and まとめ配信, and only when まとめ配信 is on.
+      if (!hc.summary) return;
+      $("hc-actor").closest("label").hidden = true; $("hc-tools").hidden = false; renderScreenNav();
+      if (hashScreenRequest().screen === "summary") setScreen("summary").catch(fail);
+      return;
+    }
     // The toolbar appears only once the modules and staff it relies on have loaded.
     hc.meta = await api("hc/meta");
     await loadStaff();
@@ -1060,4 +1066,6 @@ async function initHomecare() {
     else restoreScreenFromHash().catch(fail);
   } catch (error) {fail(error);}
 }
-initHomecare();
+// Deferred screen scripts (pharmacy.js, summary.js) register after this one, and the session request
+// can answer in between: start once every screen is registered.
+document.addEventListener("DOMContentLoaded", () => initHomecare());
