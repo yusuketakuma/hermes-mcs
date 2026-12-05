@@ -884,13 +884,19 @@ def offer_sdc_enrollment(cfg: dict) -> None:
         print('状態監視の登録は未完了です。同意記録と本体設定は保持します。mcs connect で再開できます。')
 
 
-def _stamps_effective(cfg):
+def _stamps_waiting(cfg):
+    """Why stamp sending, switched on, still sends nothing; None once stamp_write would send."""
+    import mcs_account
     import stamp_write
-    return stamp_write.enabled(cfg)
+    if stamp_write.enabled(cfg):
+        return None
+    if mcs_account.account_user_id(cfg) is None:
+        return "MCSアカウントのユーザーIDを設定するまで送信しません"
+    return "今の通知先の操作者を設定するまで送信しません"
 
 
-# A feature that is on in the settings but waits for another condition: the check and what it waits for.
-_TAKES_EFFECT_WHEN = {"stamps.enabled": (_stamps_effective, "MCSアカウントのユーザーIDを設定するまで送信しません")}
+# A feature that is on in the settings but waits for another condition: what it still waits for, or None.
+_TAKES_EFFECT_WHEN = {"stamps.enabled": _stamps_waiting}
 
 
 def feature_summary(cfg: dict) -> list[str]:
@@ -911,10 +917,10 @@ def feature_summary(cfg: dict) -> list[str]:
             stored = stored_key(cfg, key)
             value = get_key(cfg, stored) if has_key(cfg, stored) else (
                 default if key in FOLLOWS_RELEASE_DEFAULT else None)
-            pending = (key in _TAKES_EFFECT_WHEN and value is True
-                       and not _TAKES_EFFECT_WHEN[key][0](cfg))
+            waiting = (_TAKES_EFFECT_WHEN[key](cfg)
+                       if key in _TAKES_EFFECT_WHEN and value is True else None)
             parts.append(f"{FEATURES[key][0]}: {shown(key, kind, value)}"
-                         + (f"（{_TAKES_EFFECT_WHEN[key][1]}）" if pending else "")
+                         + (f"（{waiting}）" if waiting else "")
                          + f"（推奨: {shown(key, kind, default)}）")
         if parts:
             lines.append(f"  ［{title}］" + " / ".join(parts))

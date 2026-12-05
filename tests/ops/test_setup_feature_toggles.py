@@ -211,3 +211,13 @@ def test_summary_says_when_stamp_sending_waits_for_the_account():
     cfg = {"notify": {"interactive": "slack"}, "stamps": {"operators": ["slack:T1:U1"]}}
     line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
     assert "MCSへのスタンプ送信: オン（MCSアカウントのユーザーIDを設定するまで送信しません）（推奨: オン）" in line
+
+
+def test_summary_names_the_missing_operator_when_the_account_is_set():
+    cfg = {"notify": {"interactive": "slack"}, "mcs_account_user_id": 1,
+           "stamps": {"operators": ["discord:2002"]}}
+    line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
+    assert "（今の通知先の操作者を設定するまで送信しません）" in line and "ユーザーID" not in line
+    cfg["stamps"]["operators"].append("slack:T1:U1")
+    line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
+    assert "MCSへのスタンプ送信: オン（推奨: オン）" in line
