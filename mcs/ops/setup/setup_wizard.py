@@ -335,6 +335,8 @@ FEATURES = {
     "notify_all_replies": ("既読の返信も通知",
         "MCSですでに既読の返信も、新しく取り込んだときに通知します。"
         "オフでも、通知する期間（何時間前まで）を設定している場合は、期間内に新しく取り込んだ投稿を既読でも通知します。"),
+    "periodic_summary.enabled": ("まとめ配信",
+        "決めた時刻ごとに新着を1通にまとめ、専用の送り先へ配信します。薬局に関係する内容・入院・ご逝去の連絡は患者名と要約を含みます。"),
     "daily_digest.enabled": ("朝のまとめ通知",
         "毎朝1回、1日分の動きを件数とIDの一覧にして通知先へ送ります。"),
     "daily_digest.include_names": ("朝のまとめに患者名",
@@ -396,6 +398,7 @@ RECOMMENDED_FEATURES = frozenset({
 FOLLOWS_RELEASE_DEFAULT = frozenset({
     "notify.reply_cards", "daily_digest.enabled", "signals.notify",
     "signals.self_reaction_response", "stamps.enabled", "attachment_ocr.enabled",
+    "periodic_summary.enabled",
     "extract.patient_context.enabled", "extract.patient_context.publication",
     "extract.patient_state_context", "urgency_escalation.mode", "update.mode",
     "auto_recovery.enabled", "drug_info_watch"})

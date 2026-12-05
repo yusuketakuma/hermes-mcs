@@ -37,6 +37,7 @@ def test_recommended_values_that_follow_the_release_match_the_runtime_defaults()
         "drug_info_watch": True, "stamps.enabled": True,
         "daily_digest.enabled": False, "signals.notify": False, "signals.self_reaction_response": False,
         "attachment_ocr.enabled": False, "extract.patient_state_context": False,
+        "periodic_summary.enabled": False,
         "urgency_escalation.mode": "off",
     }
     assert set(runtime) == setup_wizard.FOLLOWS_RELEASE_DEFAULT
