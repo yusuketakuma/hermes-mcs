@@ -51,8 +51,10 @@ SNAPSHOT_MIN_INTERVAL_S = 900
 SNAPSHOT_URGENT_KEYS = frozenset({"", "patients@content", "requests@updated_at",
                                   "command_receipts"})
 SNAPSHOT_SIG_NAME = ".publish-sig.json"
-# bookkeeping every tick writes; alone it never warrants a full copy
-SNAPSHOT_SIG_IGNORED = frozenset({"runs", "snapshot_meta"})
+# bookkeeping every tick writes, and the patient-list count cache the rollup
+# rewrites from tables the marker already watches; alone they never warrant a
+# full copy
+SNAPSHOT_SIG_IGNORED = frozenset({"runs", "snapshot_meta", "patient_list_stats"})
 # M3 + retention: daily SQLite upkeep, weekly FTS merge
 DB_MAINT_STATE = os.path.join(HOME, "data", "db_maintenance.json")
 DB_MAINT_INTERVAL_S = 86400
@@ -374,7 +376,8 @@ class _SnapshotSignatureDeadline(Exception):
 def _content_signature(db_path: str, *, deadline: float | None = None) -> dict | None:
     """Cheap change marker of the ledger: schema_version plus MAX(rowid)
     of every rowid table (an index seek each, never a scan). Tick
-    bookkeeping (runs) is left out so an idle tick reads as unchanged.
+    bookkeeping (runs) and the patient-list count cache are left out so an
+    idle tick reads as unchanged.
     In-place edits of requests (MAX(updated_at)) and patient display
     fields (a digest of the small patients table) move it too; other
     in-place updates reach readers through the snapshot_dirty flag

@@ -335,13 +335,22 @@ def _migrate_body(db, cols, old_version: int):
         db.execute(
             "ALTER TABLE notification_acknowledgements "
                 "ADD COLUMN withdrawn_at REAL")
-    for name in ("patient_list_stats_artifacts_insert", "patient_list_stats_artifacts_update",
-                 "patient_list_stats_artifacts_delete"):
-        db.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for trigger in PATIENT_LIST_STATS_TRIGGERS:
-        db.execute(trigger)
+    _install_stats_triggers(db)
 
     return rebuilt_cards
+
+
+def _install_stats_triggers(db):
+    """Install each list-stats trigger only when it is missing or its definition changed."""
+    # Every open runs this; any DDL moves the schema cookie, which the snapshot
+    # change marker treats as urgent, so an unchanged trigger is left alone.
+    installed = dict(db.execute(
+        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name IN "
+        "('messages','message_revisions','attachments','artifacts')").fetchall())
+    for name, ddl in PATIENT_LIST_STATS_TRIGGERS.items():
+        if installed.get(name) != ddl:
+            db.execute(f"DROP TRIGGER IF EXISTS {name}")
+            db.execute(ddl)
 
 
 def _expand_card_kinds(db):
