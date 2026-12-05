@@ -34,11 +34,72 @@ def test_llama_start_requires_a_nonempty_model_list_and_rerun_rechecks_it(tmp_pa
     assert r.returncode == 1
     assert "モデル一覧を確認できません" in r.stderr
     assert "AI サーバーの常駐サービスを起動しました" not in r.stderr
-    env["STUB_MODEL_RESPONSE"] = '{"data":[{"id":"synthetic-model"}]}'
+    env["STUB_MODEL_RESPONSE"] = '{"data":[{"id":"Qwen3.5-9B"}]}'
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
     assert "AI サーバーは起動済みで、起動設定にも変更はありません" in r.stdout
     assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 1
+
+
+def test_bootstrap_dies_when_the_answering_model_is_not_the_installed_one(tmp_path):
+    """A server that answers on port 8080 without being the installer's model
+    (a foreign or stale server winning the port) must never be recorded as the
+    installed model: the install fails before any config sync."""
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_LLM_SERVE_RESPONSE": '{"data":[{"id":"foreign-stale-model"}]}'}
+    r = _run(env, hermes_home)
+    assert r.returncode == 1
+    assert "foreign-stale-model" in r.stderr
+    assert "一致しません" in r.stderr
+    assert "AI サーバーの常駐サービスを起動しました" not in r.stderr
+    # the model-name sync of stage 5 is never reached
+    assert "【5/6】" not in r.stdout
+
+
+def test_rerun_with_a_mismatched_live_model_keeps_the_saved_name_and_warns(tmp_path):
+    """A loaded agent whose plist is unchanged but whose answering model is not
+    the plist's alias is abnormal: warn and leave local_llm.model untouched
+    rather than binding the semantic fingerprint to a model that is not live."""
+    home, hermes_home, env, config = _configured_world(tmp_path, {"model": "synthetic-drifting-name"})
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(config.read_text())["local_llm"] == {"model": "Qwen3.5-9B"}
+    config.write_text(json.dumps({**json.loads(config.read_text()),
+                                  "local_llm": {"model": "synthetic-drifting-name"}}))
+    config.chmod(0o600)
+    r = _run({**env, "STUB_LLM_SERVE_RESPONSE": '{"data":[{"id":"foreign-stale-model"}]}'},
+             hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert "foreign-stale-model" in r.stderr
+    assert "一致しません" in r.stderr
+    assert "変えずに残します" in r.stderr
+    assert "AI サーバーは起動済みで、起動設定にも変更はありません" not in r.stdout
+    assert json.loads(config.read_text())["local_llm"] == {"model": "synthetic-drifting-name"}
+
+
+def test_restart_dies_when_the_reloaded_model_does_not_match(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    assert _run(env, hermes_home).returncode == 0
+    plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
+    plist.write_text(plist.read_text().replace("49152", "4096"))
+    (stub_root / "state" / "llm-serving").unlink()
+    r = _run({**env, "STUB_LLM_SERVE_RESPONSE": '{"data":[{"id":"foreign-stale-model"}]}'},
+             hermes_home)
+    assert r.returncode == 1
+    assert "再起動しましたが、応答したモデル" in r.stderr
+    assert "foreign-stale-model" in r.stderr
+    assert "設定変更に合わせて AI サーバーを再起動しました" not in r.stderr
+    assert len(_bootstraps(stub_root, "ai.mcs.llamaserver")) == 2
+
+
+def test_expected_model_among_multiple_listed_models_is_accepted(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_LLM_SERVE_RESPONSE":
+           '{"data":[{"id":"other-model"},{"id":"Qwen3.5-9B"}]}'}
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    cfg = json.loads((home / ".mcs" / "config.json").read_text())
+    assert cfg["local_llm"]["model"] == "Qwen3.5-9B"
 
 
 @pytest.mark.parametrize(("mem_gib", "chip", "filename", "model_name"), [

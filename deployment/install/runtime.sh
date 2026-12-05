@@ -751,6 +751,49 @@ wait_llm_serving() {
     return 1
 }
 
+# The ids the serving server reports in /v1/models, one per line; empty on any
+# transport or shape failure. llama.cpp reports the plist's --alias verbatim as
+# the id, so a quantization-qualified MODEL_NAME either is or is not the
+# serving id — an older model or a foreign server on the port never matches.
+llm_live_ids() {
+    _lli_py="${MCS_PY:-}"
+    if [ -z "$_lli_py" ]; then _lli_py="$(command -v python3 || true)"; fi
+    [ -n "$_lli_py" ] || return 1
+    curl -sf --noproxy "*" --max-filesize 1048576 -m 3 "$LLM_MODELS_URL" 2>/dev/null | "$_lli_py" -c '
+# mcs-model-list-probe
+import json, sys
+try:
+    value = json.load(sys.stdin)
+    rows = value.get("data") if isinstance(value, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError
+    ids = [row["id"] for row in rows
+           if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip()]
+except (ValueError, RecursionError):
+    raise SystemExit(1) from None
+for row_id in ids:
+    print(row_id)
+' 2>/dev/null
+}
+
+# Exact membership of the installer's model in the serving list. The saved
+# local_llm.model is the semantic approval fingerprint, so recording the
+# expected name while another model answers would bind approvals to a model
+# that never produced them; a mismatch never heals itself while the same
+# server process stays up.
+LIVE_MODEL_IDS=""
+confirm_live_model() {
+    LIVE_MODEL_IDS="$(llm_live_ids)"
+    [ -n "$LIVE_MODEL_IDS" ] || return 1
+    printf '%s\n' "$LIVE_MODEL_IDS" | grep -qxF "$1"
+}
+
+# Space-joined live ids for operator-facing mismatch messages.
+live_model_list() {
+    if [ -n "$LIVE_MODEL_IDS" ]; then printf '%s' "$LIVE_MODEL_IDS" | tr '\n' ' '
+    else printf '応答なし'; fi
+}
+
 # -------------------------------------------------- 4. local LLM server
 say "【4/6】この Mac で動かす AI（llama-server、ポート8080）"
 _install_progress llm running
@@ -973,15 +1016,22 @@ EOF_MODEL_SPECS
             _clear_reload_pending || :
             wait_llm_serving \
                 || die "AI サーバーは登録されましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+            confirm_live_model "$MODEL_NAME" \
+                || die "AI サーバーは登録されましたが、応答したモデル（$(live_model_list)）が導入した $MODEL_NAME と一致しません。ポート8080に別の AI サーバーが残っている可能性があります。lsof -nP -iTCP:8080 -sTCP:LISTEN で確認し、原因を解消してから install.sh を再実行してください"
             LLAMA_MODEL_LIVE="$MODEL_NAME"
             ok "AI サーバーの常駐サービスを起動しました"
             sum "4/6 ローカルAI:      AI サーバーを起動"
         elif [ "$_changed" -eq 0 ]; then
             wait_llm_serving \
                 || die "AI サーバーは起動済みですが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
-            LLAMA_MODEL_LIVE="$MODEL_NAME"
-            skip "AI サーバーは起動済みで、起動設定にも変更はありません"
-            sum "4/6 ローカルAI:      AI サーバーは起動済み"
+            if confirm_live_model "$MODEL_NAME"; then
+                LLAMA_MODEL_LIVE="$MODEL_NAME"
+                skip "AI サーバーは起動済みで、起動設定にも変更はありません"
+                sum "4/6 ローカルAI:      AI サーバーは起動済み"
+            else
+                warn "AI サーバーは起動済みですが、応答したモデル（$(live_model_list)）が起動設定の $MODEL_NAME と一致しません。設定の AI モデル名（local_llm.model）は変えずに残します。別のサーバーがポート8080を使っていないか lsof -nP -iTCP:8080 -sTCP:LISTEN で確認し、AI サーバーを正しい設定で起動し直してから install.sh を再実行してください"
+                sum "4/6 ローカルAI:      注意: 応答モデルが起動設定と異なります（上の注意を参照）"
+            fi
         elif [ "$SERVING" -eq 1 ]; then
             # never interrupt a serving model mid-request — tell the user
             _mark_reload_pending \
@@ -1000,6 +1050,8 @@ EOF_MODEL_SPECS
             _clear_reload_pending || :
             wait_llm_serving \
                 || die "AI サーバーは再起動しましたが /v1/models のモデル一覧を確認できません。ログを確認し、原因を解消してから install.sh を再実行してください"
+            confirm_live_model "$MODEL_NAME" \
+                || die "AI サーバーは再起動しましたが、応答したモデル（$(live_model_list)）が導入した $MODEL_NAME と一致しません。ポート8080に別の AI サーバーが残っている可能性があります。lsof -nP -iTCP:8080 -sTCP:LISTEN で確認し、原因を解消してから install.sh を再実行してください"
             LLAMA_MODEL_LIVE="$MODEL_NAME"
             ok "更新した設定で AI サーバーを再起動しました"
             sum "4/6 ローカルAI:      設定変更に合わせて AI サーバーを再起動"
