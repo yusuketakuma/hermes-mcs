@@ -22,7 +22,7 @@ DEFAULT_OIDC_AUDIENCE = 'csdc-publisher'
 CHUNK_BYTES = 16 * 1024 * 1024
 MAX_CHUNKS = 16
 MAX_OBJECT_BYTES = 256 * 1024 * 1024
-MAX_RESPONSE_BYTES = 1024 * 1024
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 PLAN_PURPOSE = 'mcs-publication-plan-v3'
 
 
@@ -264,6 +264,31 @@ def finalize_request(*, publication_id, expected_revision, fencing_token,
            'compatibility_payloads': compatibility_payloads,
            'candidate_assets': candidate_assets}
     return _parse('PublicationFinalizeRequest', doc)
+
+
+def read_publication_asset(base, token, *, request_id, publication_id,
+                           expected_revision, fencing_token, asset_name,
+                           sha256, size, opener=None):
+    """finalizeで中央生成されたmetadata asset bytesをplan hash/sizeへ束縛して読む。"""
+    body = {'schema_version': 'mcs.publication-asset-read-request.v3',
+            'request_id': request_id, 'publication_id': publication_id,
+            'expected_revision': expected_revision,
+            'fencing_token': fencing_token,
+            'asset_name': asset_name, 'sha256': sha256, 'size': size}
+    doc = _post(base, '/v3/mcs/publications/assets/read', token, body,
+                'PublicationAsset', opener=opener)
+    if (doc.get('request_id') != request_id
+            or doc.get('publication_id') != publication_id
+            or doc.get('asset_name') != asset_name
+            or doc.get('sha256') != sha256 or doc.get('size') != size):
+        raise PublishApiError('RESPONSE_INVALID')
+    try:
+        data = base64.b64decode(doc.get('content_base64', ''), validate=True)
+    except Exception:
+        raise PublishApiError('RESPONSE_INVALID') from None
+    if len(data) != size or sha256_bytes(data) != sha256:
+        raise PublishApiError('ASSET_MISMATCH')
+    return data
 
 
 def finalize(base, token, finalize_request_doc, *, opener=None):

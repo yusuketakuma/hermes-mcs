@@ -164,6 +164,16 @@
       "max_response_bytes": 16384
     },
     {
+      "path": "/v3/mcs/publications/assets/read",
+      "method": "POST",
+      "request_definition": "PublicationAssetReadRequest",
+      "response_definition": "PublicationAsset",
+      "auth": "publisher",
+      "signed_response": false,
+      "max_request_bytes": 131072,
+      "max_response_bytes": 2097152
+    },
+    {
       "path": "/v3/mcs/publications/objects/{sha256}/chunks/{index}",
       "method": "PUT",
       "request_definition": "binary-chunk",

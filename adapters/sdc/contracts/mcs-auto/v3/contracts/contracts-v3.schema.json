@@ -5327,6 +5327,99 @@
         "accepted_at",
         "expires_at"
       ]
+    },
+    "PublicationAssetReadRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "mcs.publication-asset-read-request.v3"
+        },
+        "request_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "publication_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "asset_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/Positive"
+        },
+        "fencing_token": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "schema_version",
+        "request_id",
+        "publication_id",
+        "expected_revision",
+        "fencing_token",
+        "asset_name",
+        "sha256",
+        "size"
+      ]
+    },
+    "PublicationAsset": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "mcs.publication-asset.v3"
+        },
+        "request_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "publication_id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "asset_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "content_base64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 1398104,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "served_at": {
+          "$ref": "#/$defs/Uint"
+        }
+      },
+      "required": [
+        "schema_version",
+        "request_id",
+        "publication_id",
+        "asset_name",
+        "sha256",
+        "size",
+        "content_base64",
+        "served_at"
+      ]
     }
   }
 }

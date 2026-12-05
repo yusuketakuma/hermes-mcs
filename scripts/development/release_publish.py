@@ -686,6 +686,23 @@ def authorize(build_request_path, assets_dir, release_core_path,
     _verify_plan_envelope(envelope, pins_path, pub_id, request)
     plan = _api.decode_plan(envelope)
     _require(plan.get('publication_id') == pub_id, 'PLAN_MISMATCH')
+    # finalize応答は署名済みhash/sizeだけを運び、中央生成metadata bytesは
+    # 別途asset read APIから同じ束縛で取得してpublish job artifactへ引き継ぐ。
+    candidate_names = {a['name'] for a in assets}
+    for spec in plan.get('assets', []):
+        name = spec.get('name')
+        if name in candidate_names:
+            continue
+        _require(name in _RESERVED_ASSET_NAMES, 'ASSET_MISSING:' + str(name))
+        data = _api.read_publication_asset(
+            base, token, request_id=str(uuid.uuid4()), publication_id=pub_id,
+            expected_revision=plan.get('revision'),
+            fencing_token=plan.get('fencing_token'), asset_name=name,
+            sha256=spec.get('sha256'), size=spec.get('size'))
+        path = Path(assets_dir) / name
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
     result = {'schema_version': 'mcs.release-authorize-result.local.v1',
               'dry_run': False, 'reservation': reservation,
               'object_receipts': receipts, 'publish_plan': plan,
