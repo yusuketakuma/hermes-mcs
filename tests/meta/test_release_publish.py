@@ -521,7 +521,8 @@ def test_authorize_execute_calls_central_phases(tmp_path, monkeypatch):
 
     def fake_manifest(base, token, body, **kw):
         calls.append(('manifest', body['sha256'][:8]))
-        return {'state': 'manifest_fixed'}
+        return {'state': 'manifest_fixed',
+                'manifest_sha256': module._api.object_manifest_sha256(body)}
 
     def fake_put(base, token, **kw):
         calls.append(('put', kw['object_sha256'][:8], kw['index']))
@@ -567,6 +568,54 @@ def test_authorize_execute_calls_central_phases(tmp_path, monkeypatch):
     assert verified['expected']['publication_id'] == pub_id
     assert result['publish_plan']['publication_id'] == pub_id
     assert len(result['object_receipts']) == 2
+
+
+def test_authorize_execute_reuses_ready_objects(tmp_path, monkeypatch):
+    """finalize後retry: 中央のready receiptを使いchunk PUT/verifyを省略する。"""
+    module = _load_cli()
+    monkeypatch.setenv('MCS_PUBLISH_EXECUTE', '1')
+    monkeypatch.setenv('MCS_PUBLISH_OIDC_TOKEN', 'tok')
+    monkeypatch.setenv('MCS_PUBLISH_API_BASE', 'https://pub.example')
+    calls = []
+    pub_id = '12345678-1234-4234-8234-123456789abc'
+    reservation = {'schema_version': 'mcs.publication-reservation.v3',
+                   'publication_id': pub_id,
+                   'request_id': 'r' * 64, 'code_seq': 1,
+                   'revision': 1, 'fencing_token': 7,
+                   'issued_at': 1700000000, 'expires_at': 1700086400}
+    request_doc = json.loads(_build_request(tmp_path).read_text())
+    envelope, plan_doc = _publish_plan(pub_id, request_doc)
+    original_hash = 'e' * 64
+
+    monkeypatch.setattr(module._api, 'reserve',
+                        lambda base, token, body, **kw: reservation)
+
+    def fake_manifest(base, token, body, **kw):
+        calls.append('manifest')
+        return {'state': 'ready', 'manifest_sha256': original_hash}
+
+    monkeypatch.setattr(module._api, 'register_manifest', fake_manifest)
+    monkeypatch.setattr(module._api, 'put_chunk',
+                        lambda *a, **kw: (_ for _ in ()).throw(
+                            AssertionError('ready object must not upload')))
+    monkeypatch.setattr(module._api, 'verify_object',
+                        lambda *a, **kw: (_ for _ in ()).throw(
+                            AssertionError('ready object must not verify')))
+    monkeypatch.setattr(module._api, 'finalize',
+                        lambda base, token, body, **kw: envelope)
+    monkeypatch.setattr(module._api, 'decode_plan', lambda env: plan_doc)
+    monkeypatch.setattr(module._sig, 'verify_v3_envelope',
+                        lambda raw, **kw: {'ok': True})
+    pins = tmp_path / 'pins.json'
+    pins.write_text('{}')
+    out = tmp_path / 'result.json'
+    args = _authorize_args(tmp_path)
+    args[args.index('--output') + 1] = str(out)
+    args += ['--pins', str(pins)]
+    module.main(args)
+    result = json.loads(out.read_text())
+    assert len(calls) == 2
+    assert [r['state'] for r in result['object_receipts']] == ['ready', 'ready']
 
 
 def test_authorize_execute_requires_pins(tmp_path, monkeypatch):
@@ -936,7 +985,8 @@ def test_authorize_uses_fresh_oidc_token_per_request(tmp_path, monkeypatch):
 
     def fake_manifest(base, token, body, **kw):
         calls.append(('manifest', resolve(token)))
-        return {'state': 'manifest_fixed'}
+        return {'state': 'manifest_fixed',
+                'manifest_sha256': module._api.object_manifest_sha256(body)}
 
     def fake_put(base, token, **kw):
         calls.append(('put', resolve(token)))
