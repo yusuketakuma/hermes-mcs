@@ -40,7 +40,10 @@ def own_target_words(sig_cfg, db) -> TargetWords:
     """
     _orgs, professions, exact = self_sets(sig_cfg, db)
     role = []
-    for profession in professions:
+    # An empty profession list suppresses pharmacist-authored response
+    # evidence, but historically it did not suppress the target vocabulary
+    # itself. Keep that backward-compatible default here.
+    for profession in professions or ("薬剤師",):
         for word in PROFESSION_TARGET_WORDS.get(profession, (profession,)):
             if word and word not in role:
                 role.append(word)
