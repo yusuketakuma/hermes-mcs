@@ -346,7 +346,11 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
     by a local model that is no longer current and would otherwise be
     recovered with nothing recorded — every recovery gate satisfied,
     provenance proven, `audit_state` `ready`/`inflight` and `partial_answers`
-    `{}` (`empty_repair_candidate_producer`), or
+    `{}` (`empty_repair_candidate_producer`), when its candidate was made
+    under another policy fingerprint, summary mode or schema and nothing
+    is recorded on it (`audit_state` `ready`/`inflight`, `partial_answers`
+    `{}`; `empty_repair_candidate_policy`: such a candidate can never pass
+    the recovery gates again, so a hold would last for good), or
     when the summary/audit pair it was reserved over was superseded
     without its result (a newer row, or
     a recorded row now invalidated or stale) and its candidate would

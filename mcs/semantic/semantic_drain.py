@@ -149,6 +149,7 @@ from semantic_due_selection import (
     _select_cloud_due as _select_cloud_due,
     _cloud_selection_page as _cloud_selection_page,
     _refill_due as _refill_due,
+    _FREE_HOLD_SCAN_FACTOR as _FREE_HOLD_SCAN_FACTOR,
     _ARCHIVED_JOB as _ARCHIVED_JOB,
     _ELIGIBLE_SQL as _ELIGIBLE_SQL,
     _MALFORMED_JOB_SQL as _MALFORMED_JOB_SQL,
@@ -646,10 +647,11 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
         if kind in live_kinds and len(live_kinds) > 1:
             live_kinds.remove(kind)
 
+    freed = {"n": 0}
     for job, cohort_name, mutation in _refill_due(
             ledger, lane, live_kinds, qc_active, max_jobs, long_defers,
             first_batch, selected, out, deadline, consumed_turns, held_after,
-            selector=selector if cloud_only or prioritize_patients else None):
+            selector=selector if cloud_only or prioritize_patients else None, freed=freed):
         if start_by is not None and time.monotonic() >= start_by:
             out["start_window_closed"] = True
             break
@@ -1148,6 +1150,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             # A free hold with no new work must not starve independent due jobs.
             if free_hold:
                 selected[cohort_name] -= 1
+                freed["n"] += 1
             if getattr(getattr(jev_client, "last_error", None),
                        "kind", "") == "payment_required":
                 # the service refuses every call until the account is
