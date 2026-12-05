@@ -18,7 +18,8 @@ METADATA_SHADOW_BACKOFF_S = 6 * 3600
 
 def metadata_watch_targets(db, limit=METADATA_SHADOW_TICK_CAP, *, now=None):
     """Every post — thread root and reply alike — due for a stamp
-        re-read, most overdue first. Stamps keep arriving after a post is
+        re-read: unacked cards and open pharmacist requests first, then
+        never-read posts, then the most overdue. Stamps keep arriving after a post is
         written, mostly while the thread is active, so the interval
         follows the thread's newest post (METADATA_REFRESH_TIERS): a new
         reply brings the whole thread back to short intervals. Unacked
@@ -92,7 +93,7 @@ def metadata_watch_targets(db, limit=METADATA_SHADOW_TICK_CAP, *, now=None):
           WHERE iv IS NOT NULL
             AND (checked_at IS NULL OR checked_at<=? -
                  CASE WHEN last_error IS NULL THEN iv ELSE ? END)
-          ORDER BY checked_at IS NOT NULL, COALESCE(checked_at+iv,iv), message_id
+          ORDER BY priority DESC, checked_at IS NOT NULL, COALESCE(checked_at+iv,iv), message_id
           LIMIT ?
         """, (now - resolved_thresholds(db)["fyi_max_age_d"] * 86400,
           now, *[now] * len(METADATA_REFRESH_TIERS), now,

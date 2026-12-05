@@ -501,7 +501,8 @@ def test_shadow_routes_root_and_signal_reply_by_parent_id(tmp_path):
 
     result = {}
     stage_metadata_shadow(shadow_adapter(fetch), db, result, time.monotonic() + 60)
-    assert calls == [(1, 1, {}), (1, 2, {"parent_id": 1})]
+    # the open request's reply is a priority post, so it is read first
+    assert calls == [(1, 2, {"parent_id": 1}), (1, 1, {})]
     assert result["metadata_shadow"]["fetched"] == 2
     assert [dict(row) for row in db.db.execute("SELECT * FROM messages ORDER BY message_id")] == before
     assert [row[0] for row in db.db.execute(

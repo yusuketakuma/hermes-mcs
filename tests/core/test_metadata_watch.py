@@ -109,6 +109,25 @@ def test_signal_branch_matches_correlated_reference(led):
     assert got == [1, 2, 3, 7, 8, 9, 11, 12, 13]
 
 
+def test_priority_posts_are_read_before_never_read_and_overdue_posts(led):
+    """With more posts due than one tick reads, an open pharmacist request
+    is read first, ahead of never-read and longer-overdue posts."""
+    db = led.db
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(1,'合成A',0)")
+    for mid in (1, 2, 3):
+        _msg(db, mid, ts=NOW - 5 * DAY)
+    _sig(db, "open", "open", [3])
+    # 1 was never read; 2 is long overdue; 3 is due only by its 30-minute priority
+    db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+               "VALUES(2,'shadow','{}',?),(3,'shadow','{}',?)", (NOW - 30 * DAY, NOW - 1800))
+    db.commit()
+    got = [r["message_id"] for r in message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW)]
+    # before the change: [1, 2, 3]
+    assert got == [3, 1, 2]
+    assert [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=1, now=NOW)] == [3]
+
+
 @pytest.mark.parametrize("element", ["synthetic", "{broken"])
 @pytest.mark.parametrize("selector", ["watch", "actors"])
 def test_invalid_reaction_element_does_not_abort_metadata_selectors(led, element, selector):
