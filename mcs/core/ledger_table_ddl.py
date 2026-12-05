@@ -1,4 +1,5 @@
 """依頼表と通知表の固定 DDL を所有する。"""
+import re
 
 
 REQUEST_SCHEMA = """
@@ -123,6 +124,12 @@ PATIENT_LIST_STATS_TRIGGERS = (
     _stats_rollup_proof_trigger("update"),
     _stats_rollup_proof_trigger("delete"),
 )
+
+# sqlite_schema keeps each trigger without IF NOT EXISTS; readers that audit stored triggers compare to this.
+PATIENT_LIST_STATS_TRIGGER_SQL = {
+    re.search(r"TRIGGER IF NOT EXISTS (\w+)", trigger).group(1): " ".join(trigger.replace("IF NOT EXISTS ", "", 1).split())
+    for trigger in PATIENT_LIST_STATS_TRIGGERS
+}
 
 
 NOTIFICATION_SCHEMA = """

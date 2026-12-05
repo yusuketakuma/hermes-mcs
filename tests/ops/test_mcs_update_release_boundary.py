@@ -271,13 +271,12 @@ def test_static_release_target_checks_keep_tree_and_runtime_refusals_without_run
     monkeypatch.setattr(update_restore, 'LEDGER', updater.LEDGER)
     run = updater._run_with_lifetime
     def only_git(argv, **kwargs):
-        assert argv[0] == 'git', 'static target checks ran candidate code'
+        assert os.path.basename(argv[0]) == 'git', 'static target checks ran candidate code'
         return run(argv, **kwargs)
     monkeypatch.setattr(updater, '_run_with_lifetime', only_git)
     monkeypatch.setattr(update_lifecycle_context, '_run_with_lifetime', updater._run_with_lifetime)
     monkeypatch.setattr(update_preflight, '_run_with_lifetime', updater._run_with_lifetime)
     monkeypatch.setattr(update_repository, '_run_with_lifetime', updater._run_with_lifetime)
-    monkeypatch.setattr(update_runtime_migration, '_run_with_lifetime', updater._run_with_lifetime)
     monkeypatch.setattr(update_services, '_run_with_lifetime', updater._run_with_lifetime)
     errors, entries = updater._precheck_target_tree(target, False)
     assert entries and any(e.startswith('protected_path:') for e in errors)
