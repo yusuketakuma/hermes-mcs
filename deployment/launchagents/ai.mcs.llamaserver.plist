@@ -15,6 +15,7 @@
     <string>--</string>
     <string>__LLAMA_BIN__</string>
     <string>-m</string><string>__MODEL__</string>
+__MODEL_EXTRA_ARGS__
     <string>--host</string><string>127.0.0.1</string>
     <string>--port</string><string>8080</string>
     <string>-ngl</string><string>99</string>

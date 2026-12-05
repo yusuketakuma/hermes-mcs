@@ -150,7 +150,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | Python | `install.sh` は両形態でPython 3.14系（`<3.15`）の実行環境を用意する。Hermesはhermes-agentのvenv、独立モードはMCS専用venvを使う。`--no-brew`では必要なPythonを別途準備する。通常の実行・診断はPython ≥3.14が必要。更新前のPython 3.10互換は移行用の限定経路であり、通常動作の対応下限ではない |
 | SQLite | 定期ジョブ・復旧 watchdog を実際に動かす Python がリンクする SQLite が WAL-reset 修正済みであること: 3.51.3 以降、または 3.50 系は 3.50.7 以降・3.44 系は 3.44.6 以降。`sqlite3` コマンドの版ではなく、その Python の `sqlite3.sqlite_version` で判定する。macOS 標準 `/usr/bin/python3` の SQLite（3.51.0 など）は対象外のため、復旧 watchdog には `--recovery-python` で安全な独立 Python を指定するか `--no-recovery` を使う。影響版・版不明は `services`・`update`・installer stage 6 が変更前に停止する |
 | Google Chrome | MCS にログインしたプロファイルで CDP ポート `:9333` を使う |
-| ディスク | `--preflight`の導入前閾値は基本6 GBに、選択されたモデルの容量を加えた値（Qwen3.5-9Bでは約12 GB）。`--no-llm`または必要なモデルファイルがすべて既存なら6 GB。閾値は長期運用の必要容量ではなく、DB・添付・ログ・バックアップは利用量に応じた余裕が必要 |
+| ディスク | `--preflight`の導入前閾値は基本6 GBに、選択されたモデルの容量を加えた値（Qwen3.5-9Bでは約12 GB、Qwen4-35B-A3Bでは約38 GB）。`--no-llm`または必要なモデルファイルがすべて既存なら6 GB。閾値は長期運用の必要容量ではなく、DB・添付・ログ・バックアップは利用量に応じた余裕が必要 |
 | MCS アカウント | ログイン ID とパスワード（自動再ログイン `auto_login` で使用） |
 | TYPESAFE_API_KEY | Jev用。MCSの `.env`（0600）に登録しmode未指定ならassistで自動使用 |
 | MCS_ANTHROPIC_API_KEY | Anthropic用。MCSの `.env`（0600）に登録し、利用先の設定に従って患者文脈更新・履歴解析に使用 |
@@ -167,14 +167,13 @@ Jev・Anthropic・OpenAIには患者名を含み得る本文・文脈を匿名�
 
 | 条件 | 選択 | 取得量 |
 |---|---|---:|
-| 32 GB未満、またはメモリ量を検出できない場合 | Qwen3.5-9B Q4_K_M | 約5.7 GB |
-| 32 GB以上48 GB未満 | Qwen3.8-27B Q4_K_M | 約16.6 GB |
-| 48 GB以上128 GB未満 | Qwen3.6-35B-A3B Q4_K_M | 約22.1 GB |
+| 24 GB未満、またはメモリ量を検出できない場合 | Qwen3.5-9B Q4_K_M | 約5.7 GB |
+| 24 GB以上128 GB未満 | Qwen4-35B-A3B UD-IQ4_XS（2分割） | 約32.0 GB |
 | 128 GB以上512 GB未満のMax/Ultraチップ | Qwen3.5-122B-A10B Q4_K_M（3分割） | 約76.5 GB |
 | 512 GB以上のUltraチップ | Qwen3.5-397B-A17B Q4_K_M（6分割） | 約244.1 GB |
-| 上記以外の128 GB以上のチップ | Qwen3.6-35B-A3B Q4_K_M | 約22.1 GB |
+| 上記以外の128 GB以上のチップ | Qwen4-35B-A3B UD-IQ4_XS（2分割） | 約32.0 GB |
 
-近年のMacでは、16〜32 GBのMac mini・MacBook Air・iMacはQwen3.5-9BまたはQwen3.8-27B、48〜64 GBのPro/Max構成はQwen3.6-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。M4・M5などの世代差は推論速度には影響しますが搭載可否を左右しないため世代では分けず、Pro/Max/Ultraの違いは128 GB以上の大型モデルだけに使います。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。
+近年のMacでは、16 GBのMac mini・MacBook Air・iMacはQwen3.5-9B、24 GB以上のMacはQwen4-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。M4・M5などの世代差は推論速度には影響しますが搭載可否を左右しないため世代では分けず、Pro/Max/Ultraの違いは128 GB以上の大型モデルだけに使います。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。Qwen4-35B-A3Bにはllama.cpp 1.1.1以降が必要で、engramをSSDから読み、内蔵MTPと非thinking向けの設定を使います。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen4-35b-a3b`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。
 
 必要なメモリと処理速度は、使うモデルと同時に動かすサービスに合わせて導入先のMacで確認してください。
 

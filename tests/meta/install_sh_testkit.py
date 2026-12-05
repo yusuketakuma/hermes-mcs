@@ -210,6 +210,10 @@ exit 0
 """,
     "llama-server": """#!/bin/sh
 echo "llama-server $*" >> "$STUB_LOG"
+if [ "$1" = "--version" ]; then
+    echo "version: ${STUB_LLAMA_VERSION:-1.1.1} (build 12800, commit synthetic)"
+    echo "built with synthetic for Darwin arm64"
+fi
 exit 0
 """,
     "uname": """#!/bin/sh

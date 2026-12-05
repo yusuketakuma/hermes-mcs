@@ -105,11 +105,12 @@ _MODEL_BLOCK_RE = {
     "qwen3.5-9b": r"qwen3\.5-9b\|9b",
     "qwen3.8-27b": r"qwen3\.8-27b\|27b",
     "qwen3.6-35b-a3b": r"qwen3\.6-35b-a3b\|35b-a3b",
+    "qwen4-35b-a3b": r"qwen4-35b-a3b\|qwen4",
     "qwen3.5-122b-a10b": r"qwen3\.5-122b-a10b\|122b-a10b",
     "qwen3.5-397b-a17b": r"qwen3\.5-397b-a17b\|397b-a17b",
 }
-_MODEL_ORDER = ["qwen3.5-397b-a17b", "qwen3.5-122b-a10b", "qwen3.6-35b-a3b",
-                "qwen3.8-27b", "qwen3.5-9b"]
+_MODEL_ORDER = ["qwen3.5-397b-a17b", "qwen3.5-122b-a10b", "qwen4-35b-a3b",
+                "qwen3.6-35b-a3b", "qwen3.8-27b", "qwen3.5-9b"]
 _MODEL_SPEC_RE = re.compile(r"(Qwen[^\s|]+\.gguf)\|[^|\s]+\|[0-9a-f]{64}\|(\d+)")
 
 
@@ -172,13 +173,11 @@ def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]
         chip = ""
     if gib >= 512:
         return "qwen3.5-397b-a17b" if "Ultra" in chip else \
-            "qwen3.5-122b-a10b" if "Max" in chip else "qwen3.6-35b-a3b"
+            "qwen3.5-122b-a10b" if "Max" in chip else "qwen4-35b-a3b"
     if gib >= 128:
-        return "qwen3.5-122b-a10b" if "Max" in chip or "Ultra" in chip else "qwen3.6-35b-a3b"
-    if gib >= 48:
-        return "qwen3.6-35b-a3b"
-    if gib >= 32:
-        return "qwen3.8-27b"
+        return "qwen3.5-122b-a10b" if "Max" in chip or "Ultra" in chip else "qwen4-35b-a3b"
+    if gib >= 24:
+        return "qwen4-35b-a3b"
     return "qwen3.5-9b"
 
 

@@ -50,7 +50,14 @@ else
     _new=""
     for pkg in git python@3.14 uv llama.cpp; do
         if brew list --versions "$pkg" >/dev/null 2>&1; then
-            skip "$pkg は導入済みです"
+            if [ "$pkg" = llama.cpp ] && [ "$MODEL_PROFILE" = qwen4-35b-a3b ] \
+                    && ! llama_qwen4_ready "$(brew --prefix)/bin/llama-server"; then
+                printf '  更新中: %s（Qwen4 対応版）\n' "$pkg"
+                (umask 022; brew upgrade "$pkg")
+                _new="$_new $pkg"
+            else
+                skip "$pkg は導入済みです"
+            fi
         else
             printf '  導入中: %s\n' "$pkg"
             (umask 022; brew install "$pkg")
@@ -782,6 +789,9 @@ else
         if [ -z "$LLAMA_BIN" ] || [ ! -x "$LLAMA_BIN" ]; then
             die "llama-server が見つかりません。brew install llama.cpp で導入して再実行してください（別サーバーをポート8080で動かす場合は --no-llm）"
         fi
+        if [ "$MODEL_PROFILE" = qwen4-35b-a3b ] && ! llama_qwen4_ready "$LLAMA_BIN"; then
+            die "Qwen4 には llama.cpp 1.1.1 以降が必要です。brew upgrade llama.cpp で更新してから install.sh を再実行してください。モデルの取得は開始していません"
+        fi
         fetch_model_file() {
             _fm_name="$1"
             _fm_url="$2"
@@ -893,6 +903,24 @@ else
 $MODEL_SPECS
 EOF_MODEL_SPECS
         mkdir -p "$AGENTS_DIR" "$RUNTIME_HOME/logs"
+        MODEL_EXTRA_ARGS_XML=""
+        if [ "$MODEL_PROFILE" = qwen4-35b-a3b ]; then
+            # Qwen4 keeps its large engram on SSD and uses the embedded MTP
+            # head; MCS requests are structured/non-thinking work.
+            MODEL_EXTRA_ARGS_XML="$(printf '%s\n' \
+                '    <string>--load-mode</string><string>mmap</string>' \
+                '    <string>--lazy-mode</string><string>on</string>' \
+                '    <string>-ot</string><string>per_layer_token_embd=CPU</string>' \
+                '    <string>--spec-type</string><string>draft-mtp</string>' \
+                '    <string>--spec-draft-n-max</string><string>2</string>' \
+                '    <string>--reasoning</string><string>off</string>' \
+                '    <string>--temp</string><string>0.7</string>' \
+                '    <string>--top-p</string><string>0.8</string>' \
+                '    <string>--top-k</string><string>20</string>' \
+                '    <string>--min-p</string><string>0.0</string>' \
+                '    <string>--presence-penalty</string><string>1.5</string>')"
+        fi
+        export MODEL_EXTRA_ARGS_XML
         sed -e "s|__LLAMA_BIN__|$(xml_sed "$LLAMA_BIN")|g" \
             -e "s|__PYTHON__|$(xml_sed "$MCS_PY")|g" \
             -e "s|__RUN_LOG_HELPER__|$(xml_sed "$RUN_LOG_HELPER")|g" \
@@ -900,6 +928,7 @@ EOF_MODEL_SPECS
             -e "s|__MODEL__|$(xml_sed "$MODEL_FILE")|g" \
             -e "s|__HERMES_HOME__|$(xml_sed "$RUNTIME_HOME")|g" \
             "$REPO/deployment/launchagents/ai.mcs.llamaserver.plist" \
+            | perl -pe 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // "" } s/^__MODEL_EXTRA_ARGS__$/$x/' \
             > "$LLAMA_PLIST.tmp"
         _changed=0
         if publish "$LLAMA_PLIST.tmp" "$LLAMA_PLIST"; then _changed=1; fi

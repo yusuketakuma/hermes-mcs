@@ -43,8 +43,8 @@
 #
 # ローカルAIでは、導入済みの対応 Qwen を維持します。未導入時はメモリと
 # チップに合わせて Qwen を選びます。MCS_LOCAL_MODEL で qwen3.5-9b・
-# qwen3.8-27b・qwen3.6-35b-a3b・qwen3.5-122b-a10b・qwen3.5-397b-a17b を
-# 明示指定できます。
+# qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b・qwen3.5-122b-a10b・
+# qwen3.5-397b-a17b を明示指定できます。
 #
 # 通常のユーザーで実行してください（sudo は使いません）。
 # 導入済みのものは確認して維持します。途中で止まった場合は表示された
@@ -193,7 +193,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="d3bf77e6b660be74797033dcf06f167a0473e2957566aa3cce8785e09ff03384"
+INSTALL_RUNTIME_SHA256="73f01a8d3ac950fec7c746c2594f8ca38fa0d29d0d5f87b708500d838425907d"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -820,6 +820,7 @@ profile_key_for_first_file() {
     case "$1" in
         Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf) printf '%s\n' qwen3.5-397b-a17b ;;
         Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf) printf '%s\n' qwen3.5-122b-a10b ;;
+        Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf) printf '%s\n' qwen4-35b-a3b ;;
         Qwen3.6-35B-A3B-UD-Q4_K_M.gguf) printf '%s\n' qwen3.6-35b-a3b ;;
         Qwen3.8-27B-UD-Q4_K_M.gguf) printf '%s\n' qwen3.8-27b ;;
         Qwen3.5-9B-Q4_K_M.gguf) printf '%s\n' qwen3.5-9b ;;
@@ -845,6 +846,10 @@ complete_model_set_for() {
                 && [ -f "$MODEL_DIR/Qwen3.5-122B-A10B-Q4_K_M-00002-of-00003.gguf" ] \
                 && [ -f "$MODEL_DIR/Qwen3.5-122B-A10B-Q4_K_M-00003-of-00003.gguf" ] \
                 || return 0 ;;
+        qwen4-35b-a3b)
+            [ -f "$MODEL_DIR/$1" ] \
+                && [ -f "$MODEL_DIR/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf" ] \
+                || return 0 ;;
         *)
             [ -f "$MODEL_DIR/$1" ] || return 0 ;;
     esac
@@ -869,6 +874,7 @@ select_model_profile() {
             for _smp_first in \
                     Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf \
                     Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf \
+                    Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
                     Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
                     Qwen3.8-27B-UD-Q4_K_M.gguf \
                     Qwen3.5-9B-Q4_K_M.gguf; do
@@ -890,36 +896,47 @@ select_model_profile() {
             case "$_smp_chip" in
                 *Ultra*) _smp_request=qwen3.5-397b-a17b ;;
                 *Max*) _smp_request=qwen3.5-122b-a10b ;;
-                *) _smp_request=qwen3.6-35b-a3b ;;
+                *) _smp_request=qwen4-35b-a3b ;;
             esac
         elif [ "$_smp_mem_gib" -ge 128 ]; then
             case "$_smp_chip" in
                 *Max*|*Ultra*) _smp_request=qwen3.5-122b-a10b ;;
-                *) _smp_request=qwen3.6-35b-a3b ;;
+                *) _smp_request=qwen4-35b-a3b ;;
             esac
-        elif [ "$_smp_mem_gib" -ge 48 ]; then
-            _smp_request=qwen3.6-35b-a3b
-        elif [ "$_smp_mem_gib" -ge 32 ]; then
-            _smp_request=qwen3.8-27b
+        elif [ "$_smp_mem_gib" -ge 24 ]; then
+            # Qwen4's engram is read from SSD; 16 GiB stays on the small dense model.
+            _smp_request=qwen4-35b-a3b
         fi
     fi
+    MODEL_PROFILE=""
     case "$_smp_request" in
         qwen3.5-9b|9b)
+            MODEL_PROFILE=qwen3.5-9b
             MODEL_NAME="Qwen3.5-9B"
             MODEL_SIZE_TEXT="約 5.7 GB"
             MODEL_SPECS='Qwen3.5-9B-Q4_K_M.gguf|https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf|03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8|5680522464'
             ;;
         qwen3.8-27b|27b)
+            MODEL_PROFILE=qwen3.8-27b
             MODEL_NAME="Qwen3.8-27B"
             MODEL_SIZE_TEXT="約 16.6 GB"
             MODEL_SPECS='Qwen3.8-27B-UD-Q4_K_M.gguf|https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/4af51b3542f775b0a8e4b310bfb3f17e01c306c9/Qwen3.8-27B-UD-Q4_K_M.gguf|1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529|16564259744'
             ;;
         qwen3.6-35b-a3b|35b-a3b)
+            MODEL_PROFILE=qwen3.6-35b-a3b
             MODEL_NAME="Qwen3.6-35B-A3B"
             MODEL_SIZE_TEXT="約 22.1 GB"
             MODEL_SPECS='Qwen3.6-35B-A3B-UD-Q4_K_M.gguf|https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf|ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61|22134528992'
             ;;
+        qwen4-35b-a3b|qwen4)
+            MODEL_PROFILE=qwen4-35b-a3b
+            MODEL_NAME="Qwen4-35B-A3B"
+            MODEL_SIZE_TEXT="約 32.0 GB"
+            MODEL_SPECS='Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c|20516282464
+Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf|419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4|11520258240'
+            ;;
         qwen3.5-122b-a10b|122b-a10b)
+            MODEL_PROFILE=qwen3.5-122b-a10b
             MODEL_NAME="Qwen3.5-122B-A10B"
             MODEL_SIZE_TEXT="約 76.5 GB"
             MODEL_SPECS='Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf|https://huggingface.co/unsloth/Qwen3.5-122B-A10B-GGUF/resolve/51eab4d59d53f573fb9206cb3ce613f1d0aa392b/Q4_K_M/Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf|467c9bd92ea518539cf75bf5a5fbfbd35e9a0b40d766ccaa67bf120e12041df3|10943552
@@ -927,6 +944,7 @@ Qwen3.5-122B-A10B-Q4_K_M-00002-of-00003.gguf|https://huggingface.co/unsloth/Qwen
 Qwen3.5-122B-A10B-Q4_K_M-00003-of-00003.gguf|https://huggingface.co/unsloth/Qwen3.5-122B-A10B-GGUF/resolve/51eab4d59d53f573fb9206cb3ce613f1d0aa392b/Q4_K_M/Qwen3.5-122B-A10B-Q4_K_M-00003-of-00003.gguf|e3c24b8ebec070bb4f69ea0aca25a16531da7440cd515529953e046882901f97|26557874144'
             ;;
         qwen3.5-397b-a17b|397b-a17b)
+            MODEL_PROFILE=qwen3.5-397b-a17b
             MODEL_NAME="Qwen3.5-397B-A17B"
             MODEL_SIZE_TEXT="約 244.1 GB"
             MODEL_SPECS='Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf|https://huggingface.co/unsloth/Qwen3.5-397B-A17B-GGUF/resolve/da33c16fa4440f831149fcf53b98a22bc07785e5/Q4_K_M/Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf|63c290c9be83e1b4dd41833d81bd933afd535d65657579b9f92f5c3f76e0218d|10943552
@@ -937,7 +955,7 @@ Qwen3.5-397B-A17B-Q4_K_M-00005-of-00006.gguf|https://huggingface.co/unsloth/Qwen
 Qwen3.5-397B-A17B-Q4_K_M-00006-of-00006.gguf|https://huggingface.co/unsloth/Qwen3.5-397B-A17B-GGUF/resolve/da33c16fa4440f831149fcf53b98a22bc07785e5/Q4_K_M/Qwen3.5-397B-A17B-Q4_K_M-00006-of-00006.gguf|d3bf93bb9fe007910ae9c0fd130d7776d7c6149635c9e7f158312308beb9b754|45642707040'
             ;;
         *)
-            die "MCS_LOCAL_MODEL の指定が不正です: ${MCS_LOCAL_MODEL}（auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen3.5-122b-a10b・qwen3.5-397b-a17b）"
+            die "MCS_LOCAL_MODEL の指定が不正です: ${MCS_LOCAL_MODEL}（auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b・qwen3.5-122b-a10b・qwen3.5-397b-a17b）"
             ;;
     esac
     _first_spec="$(printf '%s\n' "$MODEL_SPECS" | sed -n '1p')"
@@ -1026,6 +1044,15 @@ py_ok() {
     esac
     "$1" -c "import sys; sys.exit(0 if (3, $2) <= sys.version_info[:2] < (3, $3) else 1)" \
         >/dev/null 2>&1
+}
+
+# Qwen4 support landed in llama.cpp 1.1.1; 1.1.0 and 1.1.0-dev builds can
+# load neither its tokenizer nor the embedded MTP contract reliably.
+llama_qwen4_ready() {
+    _lqr_versions="$("$1" --version 2>/dev/null | sed -n 's/^version: \([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2 \3/p' | sed -n '1p')"
+    [ -n "$_lqr_versions" ] || return 1
+    set -- $_lqr_versions
+    [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && { [ "$2" -gt 1 ] || { [ "$2" -eq 1 ] && [ "$3" -ge 1 ]; }; }; }
 }
 # the app bundle (Homebrew cask, App Store or tailscale.com) or Homebrew's command-line formula;
 # MCS_TAILSCALE_APP lets the tests point the bundle probe away from the host's own app
@@ -1338,6 +1365,19 @@ preflight() {
     if _py="$(find_py)"; then pf_ok "Python 3.14: $_py"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "Python 3.14 は未導入です。段階1で python@3.14 を導入します"
     else pf_ng "実行できる Python 3.14 が見つかりません" "brew install python@3.14"; fi
+    if [ "$MODEL_PROFILE" = qwen4-35b-a3b ] && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
+        _pf_llama_bin="$(command -v llama-server || true)"
+        if [ -z "$_pf_llama_bin" ] && command -v brew >/dev/null 2>&1; then
+            _pf_llama_bin="$(brew --prefix 2>/dev/null)/bin/llama-server"
+        fi
+        if [ -n "$_pf_llama_bin" ] && [ -x "$_pf_llama_bin" ] && llama_qwen4_ready "$_pf_llama_bin"; then
+            pf_ok "llama.cpp: Qwen4 に対応する 1.1.1 以降です"
+        elif [ "$_brew_fills" -eq 1 ]; then
+            pf_info "llama.cpp は段階1で導入・更新し、段階4で Qwen4 対応版（1.1.1以降）を確認します"
+        else
+            pf_ng "Qwen4 には llama.cpp 1.1.1 以降が必要です" "brew upgrade llama.cpp で更新してから再実行してください"
+        fi
+    fi
     _pf_loose_rec=0
     if recovery_wanted && recovery_dir_loose; then
         _pf_loose_rec=1
