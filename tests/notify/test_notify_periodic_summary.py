@@ -14,7 +14,7 @@ import notify_sender
 import notify_periodic_summary as summary
 import summary_schedule
 from notify_testkit import _at, _llm_extract, _msg, _patient, led
-from semantic_send_gate import StaleSend
+from semantic_send_gate import DeferredSend, StaleSend
 
 __all__ = ["led"]
 
@@ -286,6 +286,10 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
     assert notify_flush._format_event(led, ev)[0] == text
     monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_target": "discord:1"})
     with pytest.raises(StaleSend, match="periodic_summary_disabled"):
+        notify_flush._format_event(led, ev)
+    broken = {**ON, "periodic_summary": {**ON["periodic_summary"], "schedule": [{"times": ["13:0"]}]}}
+    monkeypatch.setattr(notify_flush, "_config", lambda: broken)
+    with pytest.raises(DeferredSend, match="periodic_summary_config_invalid"):
         notify_flush._format_event(led, ev)
 
 

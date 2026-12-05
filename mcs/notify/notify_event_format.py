@@ -288,8 +288,12 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
     if ev["kind"] == "periodic_summary":
         # frozen at issue; turning the summary off drops a still-queued one
         import summary_schedule
-        if summary_schedule.turned_off(config()):
+        current = config()
+        if summary_schedule.turned_off(current):
             raise semantic_send_gate.StaleSend("periodic_summary_disabled")
+        if summary_schedule.settings(current) is None:
+            # a mistyped schedule stops new summaries; the queued one waits until it is fixed
+            raise semantic_send_gate.DeferredSend("periodic_summary_config_invalid")
     if ev["kind"] in ("task_reminder", "daily_digest", "periodic_summary"):
         # Frozen text like semantic_notice — sanitized at enqueue time
         # (mentions defused), the sender just relays it.
