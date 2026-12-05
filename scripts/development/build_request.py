@@ -244,11 +244,17 @@ def _resolve_docs(event, policy, acceptance, output,
     if not _COMMIT_RE.fullmatch(
             str(request['publisher_source_commit'] or '')):
         _fail('PUBLISHER_SOURCE_INVALID')
-    # request_id: 内容からの決定的導出 — created_atをpreimageから除き
-    # 同一入力のretryで同一idを返す(中央reserveの冪等と整合)。
+    # request_id: ENC03の公開要求識別。監査用のupstream/runner情報や
+    # 実行時刻をpreimageへ入れず、同一tag/commit/acceptance/policyの
+    # retryと手動復旧が同じIDへ収束するようにする。
     request['request_id'] = _contract.hash_v3(
-        'build-request', {k: v for k, v in request.items()
-                          if k not in ('request_id', 'created_at')})
+        'publication-request', {
+            'repository_id': repository_id,
+            'tag': tag,
+            'tag_oid': tag_oid,
+            'commit': commit,
+            'acceptance_sha256': acceptance_sha,
+            'publisher_policy_sha256': request['publisher_policy_sha256']})
     # 手動dispatch入力のrequest_idは決定的導出値と一致必須 —
     # admin登録値と再計算値の相違はfail-closedで検出する。
     if expect_request_id and request['request_id'] != expect_request_id:

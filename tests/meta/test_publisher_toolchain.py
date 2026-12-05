@@ -4,6 +4,7 @@
 PATHを差し替え、version/digest/capabilityの各分岐を確認する。
 pythonは実行中のinterpreterを実測対象とする(ローカル・外部通信なし)。
 """
+import importlib.util
 import json
 import os
 import stat
@@ -15,6 +16,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts" / "development" / "publisher_toolchain.py"
+_spec = importlib.util.spec_from_file_location('publisher_toolchain', CLI)
+MODULE = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(MODULE)
 
 
 def _run(*args):
@@ -118,3 +122,47 @@ def test_check_rejects_bad_lock(fake_bin, tmp_path):
     proc = _run('check', '--lock', str(bad))
     assert proc.returncode == 2
     assert json.loads(proc.stdout)['code'] == 'LOCK_SCHEMA'
+
+
+def _shape_docs():
+    recorded = {'tools': {
+        'git': {'path': '/usr/bin/git'},
+        'gh': {'path': '/usr/bin/gh'},
+        'python': {'path': '/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3'},
+    }}
+    current = {'tools': {
+        'git': {'path': '/usr/bin/git', 'version': 'git version 2.56.1'},
+        'gh': {'path': '/usr/bin/gh', 'version': 'gh version 2.106.0 (2026-12-01)'},
+        'python': {'path': '/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3',
+                   'version': 'Python 3.14.11'},
+    }, 'gh_capabilities': {'release_verify': True, 'release_verify_asset': True}}
+    return current, recorded
+
+
+def test_hosted_runner_shape_accepts_only_constrained_patch_drift():
+    current, recorded = _shape_docs()
+    assert MODULE._hosted_runner_shape(current, recorded)
+    for name, path in (('git', '/opt/git'), ('gh', '/opt/gh')):
+        drift = json.loads(json.dumps(current))
+        drift['tools'][name]['path'] = path
+        assert not MODULE._hosted_runner_shape(drift, recorded)
+    drift = json.loads(json.dumps(current))
+    drift['tools']['python']['path'] = '/usr/bin/python3'
+    assert not MODULE._hosted_runner_shape(drift, recorded)
+    drift = json.loads(json.dumps(current))
+    drift['tools']['python']['version'] = 'Python 3.15.0'
+    assert not MODULE._hosted_runner_shape(drift, recorded)
+    drift = json.loads(json.dumps(current))
+    drift['gh_capabilities']['release_verify_asset'] = False
+    assert not MODULE._hosted_runner_shape(drift, recorded)
+
+
+def test_release_publish_uses_bounded_runner_drift_mode():
+    workflow = (ROOT / '.github/workflows/release-publish.yml').read_text()
+    checks = workflow.split('python3 ')[1:]
+    toolchain = [part.split('\n', 1)[0] for part in checks
+                 if 'publisher_toolchain.py check' in part.split('\n', 1)[0]]
+    assert len(toolchain) == 5
+    assert workflow.count('--allow-runner-drift') == 5
+    assert '--measured-output publisher-toolchain-measured.json' in workflow
+    assert 'publisher-toolchain-measured.json' in workflow.split('name: build-request', 1)[1]

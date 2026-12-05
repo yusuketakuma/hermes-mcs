@@ -9,6 +9,7 @@ Git・gh・Pythonの実バージョンと配布digestを`publisher-toolchain.loc
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -114,6 +115,54 @@ def cmd_measure(args):
     return 0
 
 
+_HOSTED_PYTHON = re.compile(
+    r'^/opt/hostedtoolcache/Python/3\.14\.\d+/x64/bin/python3$')
+_VERSION_SHAPES = {
+    'git': re.compile(r'^git version 2\.\d+\.\d+\b'),
+    'gh': re.compile(r'^gh version 2\.\d+\.\d+\b'),
+    'python': re.compile(r'^Python 3\.14\.\d+\b'),
+}
+
+
+def _hosted_runner_shape(current, recorded):
+    """GitHub hosted runnerのpatch更新として許容できる形だけを認める。
+
+    digest比較はrunner imageの通常更新でも変わるため、公開workflowでは
+    実行pathとmajor/minor version・gh verify能力を下限にし、実測値を
+    証拠として保存する。lock exact一致を要求する既定のcheckには影響しない。
+    """
+    tools = current.get('tools') if isinstance(current, dict) else None
+    recorded_tools = recorded.get('tools') if isinstance(recorded, dict) else None
+    if not isinstance(tools, dict) or not isinstance(recorded_tools, dict):
+        return False
+    for name in ('git', 'gh'):
+        tool = tools.get(name)
+        old = recorded_tools.get(name)
+        if not isinstance(tool, dict) or not isinstance(old, dict) \
+                or tool.get('path') != old.get('path'):
+            return False
+    python = tools.get('python')
+    if not isinstance(python, dict) or not _HOSTED_PYTHON.fullmatch(
+            str(python.get('path') or '')):
+        return False
+    for name, pattern in _VERSION_SHAPES.items():
+        tool = tools.get(name)
+        if not isinstance(tool, dict) or not pattern.match(str(tool.get('version') or '')):
+            return False
+    caps = current.get('gh_capabilities')
+    return caps == {'release_verify': True, 'release_verify_asset': True}
+
+
+def _write_measured(path, lock):
+    raw = json.dumps(lock, ensure_ascii=False, indent=2, sort_keys=True) + '\n'
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(raw)
+    except OSError:
+        return False
+    return True
+
+
 def cmd_check(args):
     try:
         with open(args.lock, encoding='utf-8') as f:
@@ -129,9 +178,18 @@ def cmd_check(args):
         return _fail('TOOLCHAIN_UNAVAILABLE', str(e))
     diffs = [k for k in ('tools', 'gh_capabilities')
              if _comparable(current)[k] != _comparable(recorded).get(k)]
-    if diffs:
-        return _fail('TOOLCHAIN_MISMATCH', ','.join(sorted(diffs)))
-    print(json.dumps({'ok': True, 'lock': args.lock}, sort_keys=True))
+    drift = bool(diffs)
+    if drift:
+        if not args.allow_runner_drift:
+            return _fail('TOOLCHAIN_MISMATCH', ','.join(sorted(diffs)))
+        if not _hosted_runner_shape(current, recorded):
+            return _fail('TOOLCHAIN_MISMATCH', 'shape:' + ','.join(sorted(diffs)))
+    if args.measured_output and not _write_measured(args.measured_output, current):
+        return _fail('WRITE_FAILED', args.measured_output)
+    out = {'ok': True, 'lock': args.lock, 'drift': drift}
+    if args.measured_output:
+        out['measured_output'] = args.measured_output
+    print(json.dumps(out, sort_keys=True))
     return 0
 
 
@@ -144,6 +202,10 @@ def main(argv=None):
     m.set_defaults(fn=cmd_measure)
     c = sub.add_parser('check', help='現在のtoolchainがlockと一致するか照合')
     c.add_argument('--lock', required=True)
+    c.add_argument('--allow-runner-drift', action='store_true',
+                   help='GitHub hosted runnerの制約付きpatch driftを許し実測値を残す')
+    c.add_argument('--measured-output',
+                   help='実測toolchain lockの出力path')
     c.set_defaults(fn=cmd_check)
     args = parser.parse_args(argv)
     return args.fn(args)
