@@ -832,7 +832,8 @@ def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
         state = _run_stage(result, "finish_snapshot", deadline,
                            lambda: maintenance.refresh_snapshot(
                                DB, dirty=bool(dirty), deadline=snapshot_deadline,
-                               publish=result.get("snapshot_reserve") != "released",
+                               publish=(result.get("snapshot_reserve") != "released"
+                                        or result.get("snapshot_reserve_reason") == "window_short"),
                                verification_context=(
                                    run_snapshot_gate._verification_context_factory(
                                        ledger, run_lock_fd, gate_state, db_baseline)

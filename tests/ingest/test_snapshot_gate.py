@@ -801,6 +801,30 @@ def test_reserve_too_short_for_a_gated_publish_goes_to_derive(tmp_path, monkeypa
     db.close()
 
 
+def test_window_short_release_still_publishes_when_the_run_ends_early(tmp_path, monkeypatch):
+    """A reserve released only because it was too short for a gated publish
+    gives derive its time, but the finish still runs the real window gate: a
+    run that ends early, with the window left, publishes."""
+    db, updater, lock_fd, baseline = _finish_env(tmp_path, monkeypatch)
+    path = str(tmp_path / "ledger.db")
+    assert maintenance.refresh_snapshot(path) == "published"
+    with db.db:                                    # an urgent change: the publish is wanted
+        db.db.execute("INSERT INTO command_receipts VALUES('c1','h',1,NULL,'applied','{}',?)",
+                      (time.time(),))
+    monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda *a: 3)
+    cleared = []
+    monkeypatch.setattr(notify_cards, "clear_snapshot_dirty", lambda *a: cleared.append(a))
+    result = {"notify": {}, "errors": [], "incomplete": [],
+              "snapshot_reserve": "released", "snapshot_reserve_reason": "window_short"}
+    run_id = db.begin_run(None)
+    assert run_check._finish_run(db, {}, result, run_id, deadline=time.monotonic() + 600,
+                                 run_lock_fd=lock_fd, db_baseline=baseline) == "ok"
+    assert result["snapshot_state"] == "published" and not result["errors"]
+    assert len(cleared) == 1
+    os.close(lock_fd)
+    db.close()
+
+
 def test_main_gate_failure_writes_nothing_terminal(tmp_path, monkeypatch, capsys):
     """Through _main: an updater win during the snapshot window forbids
     every correction — no finish_run rewrite, health, outbox, marker,
