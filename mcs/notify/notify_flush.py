@@ -889,7 +889,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             _archive_dispatch(ledger, ev, cfg, res)
             continue
         if (ev["kind"] == "periodic_summary" and not _has_sent_progress(ev)
-                and summary_schedule.settings(cfg) is None):
+                and summary_schedule.turned_off(cfg)):
             # turned off before it was sent, in either runtime: dropped like the formatter's
             # StaleSend, so turning it on again never sends it late
             ledger.outbox_suppress(ev["event_id"])

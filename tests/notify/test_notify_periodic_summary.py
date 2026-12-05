@@ -320,3 +320,13 @@ def test_a_card_line_too_long_for_the_chat_is_not_cut(led, monkeypatch):
     assert summary.maybe_issue(led, ON, now=T) == 1
     assert "・合成 太郎（11:53）— 要約なし（本文を確認してください）" in _text(led)
     assert "血圧" not in _text(led) and "依頼" not in _text(led)
+
+
+def test_a_mistyped_destination_keeps_the_queued_summary_for_a_retry(led, monkeypatch, tmp_path):
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    typo = {**ON, "runtime_mode": "standalone", "periodic_summary": {"enabled": True, "target": "discord:2 "}}
+    monkeypatch.setattr(notify_flush, "_config", lambda: typo)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(tmp_path / "hermes"))
+    result = notify_flush.flush(led)
+    assert result["suppressed"] == 0
+    assert _events(led)[0]["state"] != "suppressed"

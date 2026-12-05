@@ -83,6 +83,12 @@ def target(cfg) -> str | None:
     return value if isinstance(value, str) and _TARGET.fullmatch(value) else None
 
 
+def turned_off(cfg) -> bool:
+    """Whether the operator switched the summary off — a mistyped block is not, so its queue waits."""
+    block = (cfg or {}).get("periodic_summary")
+    return not isinstance(block, dict) or block.get("enabled") is not True
+
+
 def settings(cfg) -> dict | None:
     """Schedule from config, or None when the summary is off or its block is invalid."""
     block = (cfg or {}).get("periodic_summary")
