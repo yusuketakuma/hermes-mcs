@@ -185,6 +185,38 @@ def test_empty_repair_candidate_of_an_earlier_local_model_is_not_recovered(empty
     assert calls == ['producer', 'binding', 'prior', 'proof']
 
 
+@pytest.mark.parametrize('key,value', [('policy_fingerprint', 'earlier-policy'),
+                                       ('publication_mode', 'shadow'), ('schema', 'earlier-schema')])
+@pytest.mark.parametrize('state', ['ready', 'inflight'])
+def test_empty_repair_candidate_of_an_earlier_policy_releases_the_target(empty_candidate, key, value, state):
+    """A candidate bound to another policy, summary mode or schema can never be recovered:
+    with nothing recorded it releases the target instead of holding it for good."""
+    db, content, meta, _, calls, seed = empty_candidate
+    seed(content, dict(meta, **{key: value, 'audit_state': state}))
+    before = db.total_changes
+    diag = {}
+    assert summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
+                                         reason_out=diag) == (None, False)
+    assert diag == {'code': 'empty_repair_candidate_policy'}
+    assert db.total_changes == before
+
+
+@pytest.mark.parametrize('record', [
+    {'audit_state': 'held', 'partial_answers': {
+        'answers': {'c1': {'choice': 'not_supported', 'confidence': 0.95}},
+        'findings': [{'code': 'claim_not_supported', 'claim': 'c1'}]}},
+    {'audit_state': 'ready', 'partial_answers': {'synthetic': True}},
+    {'audit_state': 'waiting', 'partial_answers': {}},
+])
+def test_earlier_policy_candidate_with_a_record_stays_held(empty_candidate, record):
+    db, content, meta, _, calls, seed = empty_candidate
+    seed(content, dict(meta, publication_mode='shadow', **record))
+    diag = {}
+    assert summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
+                                         reason_out=diag) == (None, True)
+    assert diag == {'code': 'empty_repair_candidate_binding'}
+
+
 def test_earlier_model_repair_is_released_under_a_redone_pre_audit_candidate(empty_candidate, monkeypatch):
     """The producer is judged on the marker's own candidate, not on a later pre-audit one."""
     db, content, meta, _, calls, seed = empty_candidate
@@ -232,9 +264,8 @@ def test_recorded_negative_of_an_earlier_model_is_not_released(empty_candidate, 
     ('candidate', 'invalidated', True, 'candidate_currentness'),
     ('candidate', 'stale', True, 'candidate_currentness'),
     ('candidate', VERSION_KEY, '0', 'candidate_currentness'),
-    ('candidate', 'schema', 'other', 'candidate_binding'),
-    ('candidate', 'policy_fingerprint', 'other', 'candidate_binding'),
-    ('candidate', 'publication_mode', 'enforce', 'candidate_binding'),
+    # another schema, policy or summary mode with nothing recorded releases
+    # the target (test_empty_repair_candidate_of_an_earlier_policy_releases_the_target)
     ('candidate', 'target_revision', 'other', 'candidate_binding'),
     ('marker_content', 'target_message_id', 2, 'marker_link'),
     ('marker', 'policy_fingerprint', 'other', 'marker_link'),
