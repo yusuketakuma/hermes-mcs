@@ -71,8 +71,7 @@ Keychain 'mcs-adapter'               MCS パスワード
 Hermesモードの主な常駐サービスは `local.mcs-cmd`（cmd drain）・`local.mcs-int`（card drain）・
 `ai.mcs.extract-drainer`・`ai.mcs.extract-drainer-2`・`ai.mcs.extract-drainer-night`・`local.mcs-health`（hermes cron 非依存のヘルス監視）・`ai.mcs.llamaserver`・`ai.hermes.gateway`・
 `org.mcs.recovery`（更新 watchdog・install.sh 所有・gateway 非依存）。
-定期: cron `mcs_check`（10分）・`mcs_deep`（毎時10分・40分のdurable drain）・
-`mcs_llm_catchup`・`llamacpp daily restart`・`mcs_update`（日次）。
+定期 cron ジョブの正確な一覧とスケジュールは `mcs/core/scheduled_jobs.py` の `CRON_JOBS` が正本とする（外部バックアップ有効時は `mcs_offsite` が加わる）。この文書は複写を持たない。
 
 MCSの未読収集は10分間隔で実行する。
 履歴の定期取得も10分の区切りにそろえる。
