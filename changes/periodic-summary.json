@@ -1,8 +1,8 @@
 {
   "category": "added",
   "title": "決めた時刻ごとに新着をまとめて専用チャンネルへ送る「まとめ配信」を追加",
-  "summary": "患者ごとの通知とは別に、前回のまとめ以降に届いた投稿を1件にまとめ、専用の送り先（チャンネル「MCSまとめ配信」）へ送れます。薬局に関係する内容・自事業所に関係する内容・入院の連絡・ご逝去とお看取りは「患者名（時刻）— 要約」で並べ、それ以外は件数だけを伝えます。既定はオフです。",
-  "upgrade": "追加操作は不要です。使うときは setup の「まとめ配信」で有効にするか、設定に periodic_summary.enabled=true を足します（既定の時刻は毎日8時から20時まで60分おき）。チャットへ送るには periodic_summary.target を指定します。Slack は slack:new で専用の非公開チャンネル mcs-matome を自動で作ります（Hermes 連携では gateway を再起動して作成）。Discord・LINE WORKS は専用のチャンネルを作って Bot を参加させ、ID を指定します。時刻・曜日・休日ごとの間隔は periodic_summary.schedule と periodic_summary.holidays で決めます。Hermes 連携では gateway の再起動後に反映されます。",
+  "summary": "患者ごとの通知とは別に、前回のまとめ以降に届いた投稿を1件にまとめ、専用の送り先（チャンネル「MCSまとめ配信」）へ送れます。薬局に関係する内容・自事業所に関係する内容・入院の連絡・ご逝去とお看取りは区分ごとの見出しの下に「患者名（時刻）　要約」で並べ、それ以外は件数だけを伝えます。既定はオフです。",
+  "upgrade": "追加操作は不要です。使うときは setup の「まとめ配信」で有効にするか、設定に periodic_summary.enabled=true を足します（既定の時刻は毎日8時から20時まで60分おき）。チャットへ送るには periodic_summary.target を指定します。Slack は slack:new で専用の非公開チャンネル mcs-matome を自動で作ります（Hermes 連携では gateway を再起動して作成）。Discord・LINE WORKS は専用のチャンネルを作って Bot を参加させ、ID を指定します。時刻・曜日・休日ごとの間隔は periodic_summary.schedule と periodic_summary.holidays で決めます。Hermes 連携では gateway、LINE WORKS では独立アダプターの再起動後に反映されます。",
   "details": [
     "要約は投稿ごとの既存の抽出結果を使い、まとめのための推論は追加しない。要約文のない抽出結果は、カードと同じ要点の行（最大2行、200字に収まる行だけを途中で切らずに）で示す。添付の画像・PDFの中身は読まず、添付だけの投稿は別に数え、本文をまだ取得できていない投稿はさらに別に数えて明示する。",
     "患者ごとの通知先（notify_target）へは送らない。periodic_summary.target が notify_target・notify_system_target・カードのチャンネルと同じ設定はエラーにし、設定を手で書き換えた場合も送らない（slack:new 同士は別々の作成依頼なので重複にしない）。未設定のとき、またはまとめ配信が無効のときは送り先として扱わない（未設定なら記録だけ残す）。",
@@ -14,7 +14,8 @@
     "まとめの記録（台帳の artifacts、kind=periodic_summary）は患者IDと要約を持ち、患者名は持たない。",
     "祝日は自動では判定しない。periodic_summary.holidays に日付を並べる。",
     "MCS のスタンプ（見ました）は押さない。",
-    "ローカルの患者ワークスペースに画面「まとめ配信」を追加。保存したまとめを新しい順に表示し、閲覧範囲外の患者の投稿は件数だけを出す。常駐モードでは表示した患者を閲覧記録に残す。",
+    "チャットの本文は、日時の見出し、件数を1行にまとめた一覧、区分ごとの見出しと投稿、注記の順に組む。Slack（独立実行の接続）は Block Kit の見出し・区切り線・箇条書き、Slack（Hermes 連携）と Discord は見出しと太字、LINE WORKS は Flexible Template のカードで表示し、長いまとめは区分の途中で切らずに分ける。カードに組めないときは同じ内容を文字だけで送る。投稿者が書いた記号で見出しや太字が作られないよう、患者名と要約の記号は見た目の同じ文字に置き換える。",
+    "ローカルの患者ワークスペースに画面「まとめ配信」を追加。左にまとめの時刻を日付ごとに並べ、右に選んだまとめを、件数のタイル（押すと区分で絞り込み）と「区分ごと・患者ごと」の切替で表示する。閲覧範囲外の患者の投稿は件数だけを出す。選択や絞り込みはブラウザに保存しない。常駐モードでは表示した患者を閲覧記録に残す。",
     "Slack の自動作成は、患者情報用・運用情報用のチャンネルの準備とは別の記録（data/slack-summary-channel.json）で1回だけ行い、結果が不明な作成や招待は繰り返さない。止まっても患者ごとの通知には影響しない。Slack をまとめ配信だけに使う場合は、初回の設定保存より前に作成し、その ID を Slack 接続設定のチャンネル ID にも入れる（カードは使わない）。作成できなければ設定を保存しない。"
   ],
   "refs": [
@@ -22,6 +23,7 @@
     "mcs/core/summary_schedule.py",
     "mcs/notify/notify_sender.py",
     "mcs/views/periodic_summary_view.py",
-    "mcs/ops/setup/slack_summary_channel.py"
+    "mcs/ops/setup/slack_summary_channel.py",
+    "mcs/notify/presentation/summary_markup.py"
   ]
 }

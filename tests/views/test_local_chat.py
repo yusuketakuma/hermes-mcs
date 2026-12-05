@@ -636,6 +636,7 @@ def test_summary_screen_lists_records_newest_first_within_the_staff_scope(tmp_pa
     assert [(s["key"], s["title"]) for s in newest["sections"]] == [
         ("pharmacy", "薬局に関係する内容"), ("unsummarized", "要約がまだない投稿")]
     assert newest["sections"][0]["entries"][0]["name"] == "合成 花子"
+    assert [(s["icon"], s["short"]) for s in newest["sections"]] == [("💊", "薬局"), ("⏳", "要約待ち")]
     assert newest["outside_scope"] == 1 and newest["other"] == 3
     assert "非対象" not in json.dumps(first, ensure_ascii=False)
     assert chat.read_subject("summaries", "", first) == (None, [1], False)

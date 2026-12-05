@@ -161,7 +161,7 @@ def render_text(db, record, *, subtext: bool = False) -> str:
     ``subtext`` writes the notes in Discord's small text."""
     slot = datetime.fromisoformat(record["slot"])
     end = datetime.fromtimestamp(record["until"], JST)
-    own = plain_notice(record["own"], 30) or "自事業所"
+    own = markup.literal(plain_notice(record["own"], 30) or "自事業所")
     grouped = {key: [e for e in record["entries"] if e["section"] == key] for key in TITLES}
     counts = [f"{ICONS[key]} {SHORT[key].format(own=own)} {len(found)}" for key, found in grouped.items() if found]
     if record["other"]:

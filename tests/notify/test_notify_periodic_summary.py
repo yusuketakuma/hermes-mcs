@@ -451,6 +451,11 @@ def test_staff_text_cannot_draw_markup(led):
     assert summary.maybe_issue(led, ON, now=T) == 1
     line = next(row for row in _text(led).split("\n") if row.startswith("• "))
     assert line.count("*") == 4 and "_" not in line and "](" not in line and "~~" not in line
+    # the office's own name comes from the settings, yet it sits inside the bold section title
+    record = {**_records(led)[-1], "own": "みどり*薬局_"}
+    record["entries"] = [{**record["entries"][0], "section": "own"}]
+    title = next(row for row in summary.render_text(led.db, record).split("\n") if row.startswith("**"))
+    assert title.count("*") == 4 and "_" not in title
 
 
 def test_the_grammar_reads_back_and_strips_to_plain_lines():

@@ -1,7 +1,7 @@
 """ローカル画面「まとめ配信」に、保存したまとめの記録を新しい順に、閲覧範囲の患者だけで返す。"""
 from mcs_queries import loads_dict
 from notify_card_identity import project_display_name
-from notify_periodic_summary import KIND, TITLES
+from notify_periodic_summary import ICONS, KIND, SHORT, TITLES
 import summary_schedule
 
 PAGE = 10
@@ -49,7 +49,8 @@ def _item(view, artifact_id, record, allowed):
             shown.append(row)
         if shown:
             own = record.get("own") if isinstance(record.get("own"), str) and record.get("own").strip() else "自事業所"
-            sections.append({"key": key, "title": title.format(own=own), "entries": shown})
+            sections.append({"key": key, "title": title.format(own=own), "short": SHORT[key].format(own=own),
+                             "icon": ICONS[key], "entries": shown})
     item = {"id": artifact_id, "slot": record.get("slot"), "since": record.get("since"),
             "until": record.get("until"), "upcoming": record.get("upcoming"),
             "sections": sections, "outside_scope": outside}
