@@ -955,6 +955,32 @@
 |`fencing_token`|`{"$ref":"#/$defs/Positive"}`|
 |`verification`|`{"$ref":"#/$defs/GithubVerification"}`|
 
+## PublicationAssetReadRequest
+
+|field|構造|
+|---|---|
+|`schema_version`|`{"const":"mcs.publication-asset-read-request.v3"}`|
+|`request_id`|`{"$ref":"#/$defs/Uuid"}`|
+|`publication_id`|`{"$ref":"#/$defs/Uuid"}`|
+|`expected_revision`|`{"$ref":"#/$defs/Positive"}`|
+|`fencing_token`|`{"$ref":"#/$defs/Positive"}`|
+|`asset_name`|`{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}`|
+|`sha256`|`{"$ref":"#/$defs/Sha256"}`|
+|`size`|`{"type":"integer","minimum":1,"maximum":1048576}`|
+
+## PublicationAsset
+
+|field|構造|
+|---|---|
+|`schema_version`|`{"const":"mcs.publication-asset.v3"}`|
+|`request_id`|`{"$ref":"#/$defs/Uuid"}`|
+|`publication_id`|`{"$ref":"#/$defs/Uuid"}`|
+|`asset_name`|`{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}`|
+|`sha256`|`{"$ref":"#/$defs/Sha256"}`|
+|`size`|`{"type":"integer","minimum":1,"maximum":1048576}`|
+|`content_base64`|`{"type":"string","minLength":4,"maxLength":1398104,"pattern":"^[A-Za-z0-9+/]*={0,2}$"}`|
+|`served_at`|`{"$ref":"#/$defs/Uint"}`|
+
 ## RolloutStage
 
 ```json
