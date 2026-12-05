@@ -193,6 +193,22 @@ def test_sections_counts_and_one_place_per_post(led):
     assert {e["project_id"] for e in record["entries"]} == {1, 2}
 
 
+def test_summary_target_words_follow_the_own_profession(led):
+    """#520: the summary uses the same centralized own-office target words."""
+    cfg = {"notify_target": "discord:1",
+           "periodic_summary": {"enabled": True, "target": "discord:2"},
+           "signals": {"self_professions": ["看護師"]}}
+    _patient(led, 1, name="合成 太郎")
+    _post(led, 100, T - 3000, facts={
+        "summary": "訪問の確認", "requests": [{"to": "訪問看護ステーション", "action": "確認"}]})
+    _post(led, 101, T - 2900, facts={
+        "summary": "場所の確認", "requests": [{"to": "薬剤師", "action": "確認"}]})
+    assert summary.maybe_issue(led, cfg, now=T) == 1
+    [record] = _records(led)
+    assert [(e["message_id"], e["section"]) for e in record["entries"]] == [(100, "pharmacy")]
+    assert record["other"] == 1
+
+
 def test_only_statements_about_the_patient_now_pick_a_section(led):
     _patient(led)
     _post(led, 100, T - 600, facts={"summary": "合成薬Aは使っていない", "meds": [

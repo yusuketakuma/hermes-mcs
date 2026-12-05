@@ -26,6 +26,7 @@ from datetime import datetime
 
 import mcs_queries
 import self_identity
+from addressee import own_target_words, target_text_matches
 from mcs_config import positive_number_problem
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name
@@ -44,8 +45,9 @@ TITLES = {"pharmacy": "薬局に関係する内容", "own": "{own}に関係す�
           "unsummarized": "要約がまだない投稿"}
 SHORT = {"pharmacy": "薬局", "own": "{own}", "admission": "入院", "eol": "ご逝去・お看取り", "unsummarized": "要約待ち"}
 ICONS = {"pharmacy": "💊", "own": "🏠", "admission": "🏥", "eol": "🕊", "unsummarized": "⏳"}
-# requests.to spellings that address a pharmacy (signal_detectors.PHARM_TARGET_SQL)
-_PHARMACY_WORDS = re.compile(r"薬剤師|薬局|調剤")
+# Body/summary words that make a post medication-related even when its
+# request target was absent or extracted for another profession. The
+# own-office target itself is centralized in addressee.py.
 _PHARMACY_TEXT = re.compile(r"薬剤師|薬局|調剤|処方|残薬|一包化")
 
 
@@ -80,7 +82,7 @@ def _summary(db, mid, facts) -> str | None:
     return " / ".join(kept) or None
 
 
-def _section(facts, row, own_names, summary) -> str:
+def _section(facts, row, own_names, summary, target_words) -> str:
     """The one place a summarized post is reported under."""
     events = _events(facts)
     if "eol" in events:
@@ -89,7 +91,7 @@ def _section(facts, row, own_names, summary) -> str:
         return "admission"
     requests = facts.get("requests") if isinstance(facts.get("requests"), list) else []
     if (_patient_items(facts, "meds") or "prescription_inquiry" in events
-            or any(isinstance(r, dict) and _PHARMACY_WORDS.search(str(r.get("to") or "")) for r in requests)):
+            or any(isinstance(r, dict) and target_text_matches(r.get("to"), target_words) for r in requests)):
         return "pharmacy"
     text = f"{row['body_text'] or ''}\n{summary or ''}"
     if row["organization"] in own_names or any(name in text for name in own_names):
@@ -130,7 +132,9 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
     rows = [r for r in rows if r["first_seen"] < until]
     if until < now and not rows:
         return None
-    own_names = self_identity.self_sets((cfg or {}).get("signals"), db)[0]
+    sig_cfg = (cfg or {}).get("signals")
+    own_names = self_identity.self_sets(sig_cfg, db)[0]
+    target_words = own_target_words(sig_cfg, db)
     record = {"since": since, "until": until, "total": len(rows), "other": 0, "attachment_only": 0, "unfetched": 0,
               "own": own_names[0] if own_names else None, "entries": []}
     for row in rows:
@@ -141,7 +145,7 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
             record["attachment_only" if row["body_state"] == "full" else "unfetched"] += 1
             continue
         summary = _summary(db, row["message_id"], facts) if isinstance(facts, dict) else None
-        section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary)
+        section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary, target_words)
         if section == "other":
             record["other"] += 1
             continue
