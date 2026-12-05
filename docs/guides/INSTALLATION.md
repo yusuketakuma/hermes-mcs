@@ -299,7 +299,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 `~/.hermes/hermes-agent/venv/bin/python`。`mcs_setup` の実行は Python ≥3.14 が必要で、
 macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
-対話ウィザードで推奨コースと詳細コースを選びます。推奨コースは必須情報・通知先・権限範囲を確認します。通知スレッドと通知のまとめ方も、必要な場合に質問します。質問しない設定は既存値を保持し、未設定ならその版の既定値を使います。詳細コースは全設定を順に案内します。各項目は説明と選択肢を表示し、Enterで表示された値を使います。関連機能がオフの項目は自動スキップします。`init` が行うこと:
+対話ウィザードで推奨コースと詳細コースを選びます。推奨コースは必須情報・通知先・権限範囲を確認します。通知スレッドと通知のまとめ方も、必要な場合に質問します。質問しない設定は既存値を保持し、未設定ならその版の既定値を使います。詳細コースは全設定を順に案内します。各項目は説明と選択肢を表示し、Enterで表示された値を使います。関連機能がオフの項目は自動スキップします。オン・オフを選ぶ機能は、通知のまとめ方・朝のまとめ通知・通知カードからのMCS操作・取り込む投稿と履歴・添付資料と患者のまとめ・確認が必要な内容の通知・更新と保守のジャンルに分け、各質問の前に機能の説明を出します。値を設定済みの項目にも推奨の値を並べて表示します。推奨コースでも朝のまとめ通知・確認が必要な候補の表示・MCSへのスタンプ送信・返信ごとのカード（Discord）・新しい版の扱いを質問します。新しく質問に加えた機能（下の表の「版の既定に従う」）は、未設定のまま推奨を選ぶと設定に書き込まず、その版の既定に従います。保存前の確認では、機能のオン・オフをジャンル別に推奨の値と並べて表示します。`init` が行うこと:
 
 - `~/.mcs/config.json` の既存値を保持し、必要な設定を保存（0600）。ファイルがなければ作成
 - Keychain `mcs-adapter` へ MCS パスワードを登録
@@ -571,6 +571,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.lineworks` | object | — | 独自アダプターの Bot・ドメイン・部屋・許可ユーザー・プロジェクト範囲。[設定手順](LINEWORKS.md) |
 | `notify.operator` | str | なし | 運用者の Discord ユーザーID |
 | `notify.card_thread` | bool | `true`（ウィザード既定。キー未設定のconfigではオフ） | 患者スレッドごとにカードのコンパニオンスレッドを立て本文・添付を配送。Slackの投稿カードはこの設定にかかわらず元投稿のスレッドを使用 |
+| `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
 | `notify.card_thread_archive_min` | int | `10080` | 設定キーのみ（自動アーカイブは未実装） |
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | ロック画面などの通知プレビューに出す患者情報。`initial` は氏名を伏せ字にして発信者を省き、`minimal` は「MCS: 新しい投稿」だけ。Discordのスレッド名・LINE WORKSの通知文も同じ扱い（`minimal` のスレッド名は見分けのため `💬 project <番号> — 月-日` を残す）。カード本文は変わらない |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
@@ -593,12 +594,18 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.notify` | bool | `false` | アラートを通知に出す |
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
-| `signals.self_reaction_response` | bool | `false` | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
+| `signals.self_reaction_response` | bool | `false`（版の既定に従う） | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
+| `stamps.enabled` | bool | `true`（版の既定に従う） | 通知カードからMCSへスタンプを送る。操作者（`stamps.operators`）とMCSアカウントの設定時だけ働き、ウィザードもその場合だけ質問する。[スタンプの仕様](../specs/stamp-management.md) |
+| `attachment_ocr.enabled` | bool | `false`（版の既定に従う） | 添付の画像・PDFの文字をこのMacで読み取る。`attachment_ocr.executable`（絶対パス）が必要で、ウィザードはオンにしたときに質問する。[添付の文字起こし](ATTACHMENT_OCR.md) |
+| `extract.patient_context.enabled` / `publication` | bool | `true` / `true`（版の既定に従う） | 患者コンテキストの作成 / 作成結果の限定閲覧 |
+| `extract.patient_state_context` | bool | `false`（版の既定に従う） | 同じ患者の以前の報告を新着の抽出の参考に渡す（効果は確認中） |
+| `drug_info_watch` | bool | `true`（版の既定に従う） | 公開されている薬情報の定期的な更新確認。`false` で止める。真偽値以外は設定の誤りになる |
+| `auto_recovery.enabled` | bool | `true`（版の既定に従う） | 止まった常駐処理の再起動と通知の修復を、安全を確認できた場合に限り自動で行う |
 | `signals.self_organizations` | list[str] | 自動検出 | 自施設名（MCS プロフィールから自動検出を上書き） |
 | `signals.self_professions` | list[str] | 自動検出 | 自職種（同上） |
 | `signals.request_targets` | list[str] | なし | 依頼先として数える宛名 |
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
-| `urgency_escalation.mode` | choice | `off` | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知。有効化は確認者・通知先の運用合意後 |
+| `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知。有効化は確認者・通知先の運用合意後 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
 | `urgency_escalation.after_min` / `repeat_min` | num(>0) | `30` / `60` | 初回表示から再確認までの分 / 再通知の間隔・分 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
@@ -612,7 +619,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 監査注記 |
 | `semantic.daily_request_budget` | int | 自動modeは10000、明示modeは0 | 日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000 |
 | `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
-| `update.mode` | choice | `off` | `off`/`notify`/`auto` — 自己更新ポリシー |
+| `update.mode` | choice | `off`（版の既定に従う） | `off`/`notify`/`auto` — 自己更新ポリシー |
 | `update.auto_delay_h` | num | — | auto 時の適用遅延（0=検出次第即適用） |
 | `update.include_prerelease` | bool | `false` | プレリリースを更新対象に含める |
 | `health.max_missed_runs` | int | `2` | 欠測許容回数。10分間隔の予定実行と完了猶予から判定 |
