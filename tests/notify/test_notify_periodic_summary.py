@@ -405,3 +405,11 @@ def test_the_flush_reads_an_unreadable_config_once_as_unknown(monkeypatch, tmp_p
     assert cfg == {} and not summary_schedule.turned_off(cfg)
     path.write_text("{}")
     assert summary_schedule.turned_off(notify_flush._config())
+
+
+def test_unverifiable_provider_settings_still_stop_the_flush(monkeypatch):
+    def unverifiable(*_args, **_kwargs):
+        raise notify_flush.mcs_util.ProviderSettingsUnreadable("synthetic")
+    monkeypatch.setattr(notify_flush.mcs_util, "_load_config", unverifiable)
+    with pytest.raises(notify_flush.mcs_util.ProviderSettingsUnreadable):
+        notify_flush._config()          # never empty defaults that would turn waiting cards into text

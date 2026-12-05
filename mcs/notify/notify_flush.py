@@ -41,8 +41,7 @@ TEXT_CHUNK_WIDTH = 1900
 
 def _config() -> dict:
     """config.json, or ``UnreadableConfig`` (empty) when it exists but cannot be read."""
-    cfg, state = mcs_util.config_read_state(CONF_PATH)
-    return mcs_util.UnreadableConfig() if state == "unreadable" else cfg
+    return mcs_util.load_config_marked(CONF_PATH)
 
 
 def _format_event(ledger, ev) -> tuple[str, list[tuple[str, str]]]:
