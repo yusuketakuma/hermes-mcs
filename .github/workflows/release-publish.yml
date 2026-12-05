@@ -59,6 +59,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
           REPO: ${{ github.repository }}
+          MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
           INPUT_REQUEST_ID: ${{ inputs.request_id }}
           INPUT_ACCEPTANCE_ID: ${{ inputs.acceptance_id }}
           MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}

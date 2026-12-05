@@ -46,7 +46,7 @@ def _workflow_sha256(repo, commit, token, *, opener=None):
         _fail('CI_WORKFLOW_READ_INVALID')
     import base64
     try:
-        return _sha_text(base64.b64decode(content, validate=True))
+        return _sha_text(base64.b64decode(''.join(content.split()), validate=True))
     except Exception:
         _fail('CI_WORKFLOW_READ_INVALID')
 

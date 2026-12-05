@@ -1,5 +1,4 @@
 """release acceptance collector/中央取得経路の合成検証。"""
-import base64
 import json
 import sys
 from pathlib import Path
@@ -69,7 +68,7 @@ def github_opener(calls, *, broken_lane=None):
             return _json_response({'total_count': len(jobs), 'jobs': jobs})
         if path == '/contents/.github/workflows/ci.yml?ref=' + COMMIT:
             return _json_response({'encoding': 'base64',
-                                   'content': base64.b64encode(b'name: ci\n').decode()})
+                                   'content': 'bmFt\nZTogY2kK'})
         if path == '/branches/main':
             return _json_response({'commit': {'sha': 'e' * 40}})
         raise AssertionError(path)

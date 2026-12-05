@@ -158,6 +158,26 @@ def _resolve_docs(event, policy, acceptance, output,
     run_attempt = event.get('upstream_run_attempt')
     source_sha = event.get('source_sha') or event.get('commit')
     if run_id is None and run_attempt is None:
+        # full_run票ではlane job_refから元のci runを復元し、手動復旧でも
+        # 自動経路と同じupstream照合・request_id導出を行う。composed受入は
+        # job_refを持たないため従来どおりnullを保持する。
+        refs = []
+        lanes = acceptance.get('lanes')
+        if isinstance(lanes, list):
+            for lane in lanes:
+                ref = lane.get('job_ref') if isinstance(lane, dict) else None
+                if isinstance(ref, dict):
+                    refs.append(ref)
+        if acceptance.get('mode') == 'full_run' and refs and all(ref.get('run_id') == refs[0].get('run_id')
+                        and ref.get('run_attempt') == refs[0].get('run_attempt')
+                        and isinstance(ref.get('run_id'), int)
+                        and isinstance(ref.get('run_attempt'), int)
+                        for ref in refs):
+            run_id = refs[0]['run_id']
+            run_attempt = refs[0]['run_attempt']
+            if source_sha is None and isinstance(acc_source, dict):
+                source_sha = acc_source.get('commit')
+    if run_id is None and run_attempt is None:
         # composed受入: 管理面登録経路 — upstream照合は中央側責務
         pass
     else:
