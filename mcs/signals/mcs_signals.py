@@ -30,6 +30,7 @@ from mcs_queries import DAY_S, JST
 
 from mcs_util import loads_dict
 from self_identity import self_sets
+import signal_list_stats
 from signal_evidence_queries import (
     _self_post_exists,
     request_registered,
@@ -232,6 +233,11 @@ def _complete_eval_at(state):
     return None
 
 
+def complete_eval_at(db):
+    """Oldest time from which every detector has completed at least once."""
+    return _complete_eval_at(_eval_state(db)[1])
+
+
 def _save_eval_state(db, eval_id, state, next_start, ran_types,
                      deferred_types, errors, now):
     names = {name for name, _ in DETECTORS}
@@ -294,6 +300,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
     opened = superseded = resolved = enqueued = dig_merged = 0
     newly = []
     suppression = {}
+    state_after = dict(existing)
     with ledger.db:
         for key, sig in current.items():
             if key in existing and existing[key] is None:
@@ -315,6 +322,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
                                       "at": now,
                                       "from_state": old["state"] if old else None})
                 _insert(ledger.db, key, sig)
+                state_after[key] = sig
                 opened += 1
                 newly.append((key, sig))
             elif old["state"] == "dismissed":
@@ -328,6 +336,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
                            resolved_at=None,
                            lifecycle={"event": "superseded", "at": now})
                 _insert(ledger.db, key, sig)
+                state_after[key] = sig
                 superseded += 1
             # else: still open with identical evidence — nothing to write
         for key, old in existing.items():
@@ -347,6 +356,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
                            resolution=_resolution(ledger.db, old, now, th, sig_cfg))
                 row.pop("reopened_at", None)
                 _insert(ledger.db, key, row)
+                state_after[key] = row
                 resolved += 1
         if notify:
             enqueued, dig_merged = _notify_opened(
@@ -356,6 +366,9 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
                            and _signal_tier(sig_cfg, name) != "immediate"), None)
         _save_eval_state(ledger.db, eval_id, eval_state, next_start,
                          ran_types, deferred_types, errors, now)
+        if not deferred_types and not errors:
+            signal_list_stats.write_open_counts_tx(
+                ledger.db, cfg, complete_eval_at(ledger.db), now, latest=state_after)
         # Keep one daily row while retaining individual observation times for
         # exact sub-day/as-of reads up to a fixed cap. Overflow keeps totals
         # and its interval; crossing that interval remains explicitly partial.
