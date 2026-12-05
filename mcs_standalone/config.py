@@ -12,6 +12,7 @@ import safe_io
 
 from mcs_runtime import mode
 from mcs_config import validate_notify, validate_standalone_scope
+import summary_schedule
 
 TOKENS = {"discord": ("DISCORD_BOT_TOKEN",), "slack": ("SLACK_BOT_TOKEN",)}
 SOCKET_TOKEN = "SLACK_APP_TOKEN"
@@ -50,11 +51,15 @@ def load(root):
     if (not isinstance(notify, dict) or validate_notify(notify)
             or validate_standalone_scope(cfg)):
         raise ConfigError("standalone_configuration_invalid")
-    for key in ("notify_target", "notify_system_target"):
-        target = cfg.get(key)
+    for target in text_targets(cfg):
         if target and target not in ("local", "off") and not str(target).startswith("lineworks:"):
             channel(cfg, target)
     return cfg
+
+
+def text_targets(cfg) -> list:
+    """Every destination the operator configured for text sends: patient, system and まとめ配信."""
+    return [cfg.get("notify_target"), cfg.get("notify_system_target"), summary_schedule.target(cfg)]
 
 
 def interactive(cfg):
@@ -63,8 +68,7 @@ def interactive(cfg):
 
 
 def channel(cfg, target):
-    configured = {v.strip() for v in (cfg.get("notify_target"), cfg.get("notify_system_target"))
-                  if isinstance(v, str)}
+    configured = {v.strip() for v in text_targets(cfg) if isinstance(v, str)}
     if not isinstance(target, str) or target.strip() not in configured:
         raise ConfigError("destination_not_configured")
     transport, _, channel_id = target.strip().partition(":")
@@ -82,8 +86,7 @@ def transports(root):
     active = notify.get("interactive") if isinstance(notify, dict) else None
     if active in {"slack", "discord", "lineworks"}:
         found.add(active)
-    for key in ("notify_target", "notify_system_target"):
-        target = cfg.get(key)
+    for target in text_targets(cfg):
         if isinstance(target, str) and target and target not in ("local", "off"):
             transport, separator, _ = target.partition(":")
             if not separator or transport not in {"slack", "discord", "lineworks"}:

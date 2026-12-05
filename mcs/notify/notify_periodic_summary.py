@@ -1,18 +1,21 @@
-"""前回のまとめ以降に届いた投稿を、設定した時刻ごとに1通で伝える定期まとめを組み立てる。
+"""前回のまとめ以降に届いた投稿を、設定した時刻ごとに1件の記録にまとめ、専用の通知先へ送る「まとめ配信」を組み立てる。
 
-The summary is a second, coarser view next to the per-patient cards: one
-relayed notice per configured time slot (``summary_schedule``),
-built only from what extraction already stored — each post's ``summary``,
-``events``, ``meds`` and ``requests``. No inference runs here and
-attachments are not read. Every post lands in exactly one place: 逝去・
-看取り, 入院, 薬局に関係, 自事業所に関係, or the count of the rest.
+The summary is a second, coarser view next to the per-patient cards. Each
+due time slot (``summary_schedule``) issues one record — an artifact of
+kind ``periodic_summary`` — built only from what extraction already
+stored: each post's ``summary``, ``events``, ``meds`` and ``requests``.
+No inference runs here and attachments are not read. Every post lands in
+exactly one place: 逝去・看取り, 入院, 薬局に関係, 自事業所に関係, the
+count of the rest, or — when it could not be read — an explicit
+not-summarized / attachment-only count.
 
-A window starts where the last delivered summary ended, so a post is
-reported once. A post whose extraction is still running closes the window
-just before it (it moves to the next summary) until ``GRACE_S`` passes;
-after that it is listed as not summarized instead of being held forever.
-The ``notify_outbox`` row is the durable marker (``payload.slot`` /
-``payload.until``).
+The record is what "already reported" means: the next window starts where
+the last record ended, whatever happened to its chat delivery. Posts the
+per-patient notification leaves out (archived rooms, initial history,
+``notify_max_age_h``) are left out here too. A post whose extraction is
+still running closes the window just before it until ``GRACE_S`` passes.
+The chat copy is a frozen text event for ``periodic_summary.target`` only;
+the record itself stores ids, never names.
 """
 from __future__ import annotations
 
@@ -21,172 +24,174 @@ import re
 import time
 from datetime import datetime
 
-import followup_queue
 import mcs_queries
 import self_identity
+from mcs_config import positive_number_problem
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name
-from notify_render import fit_parts, parts_text
+from notify_render import live_notification_rows
 from summary_schedule import due_slot, next_slot, settings as settings
 
-KIND = "periodic_summary"
+KIND = "periodic_summary"          # the artifact kind and the outbox kind
 DAY_S = 86400
 FIRST_WINDOW_S = 3600     # the first summary never reaches into older unread posts
 GRACE_S = 900             # how long a post may wait for its extraction
-NOTICE_BUDGET = 1900      # relayed text notice (one chat message)
-SECTIONS = ("pharmacy", "own", "admission", "eol")
+TITLES = {"pharmacy": "薬局に関係する内容", "own": "{own}に関係する内容",
+          "admission": "入院の連絡", "eol": "ご逝去・お看取り",
+          "unsummarized": "要約がまだない投稿"}
 # requests.to spellings that address a pharmacy (signal_detectors.PHARM_TARGET_SQL)
 _PHARMACY_WORDS = re.compile(r"薬剤師|薬局|調剤")
 _PHARMACY_TEXT = re.compile(r"薬剤師|薬局|調剤|処方|残薬|一包化")
 
 
+def _patient_items(facts, key) -> list:
+    """Items the post states about the patient: not negated, not another person's."""
+    items = facts.get(key) if isinstance(facts.get(key), list) else []
+    return [i for i in items if isinstance(i, dict) and i.get("negated") is not True
+            and i.get("subject") in (None, "patient", "unknown")]
+
+
+def _events(facts) -> set:
+    """Event kinds of the post — from records when extraction kept their subject and time."""
+    if isinstance(facts.get("event_records"), list) and facts["event_records"]:
+        return {r.get("kind") for r in _patient_items(facts, "event_records") if r.get("status") != "past"}
+    return {e for e in facts.get("events") or [] if isinstance(e, str)} \
+        if isinstance(facts.get("events"), list) else set()
+
+
 def _section(facts, row, own_names) -> str:
     """The one place a summarized post is reported under."""
-    events = facts.get("events") if isinstance(facts.get("events"), list) else []
+    events = _events(facts)
     if "eol" in events:
         return "eol"
     if "admission" in events:
         return "admission"
     requests = facts.get("requests") if isinstance(facts.get("requests"), list) else []
-    if (facts.get("meds") or "prescription_inquiry" in events
+    if (_patient_items(facts, "meds") or "prescription_inquiry" in events
             or any(isinstance(r, dict) and _PHARMACY_WORDS.search(str(r.get("to") or "")) for r in requests)):
         return "pharmacy"
-    text = f"{row['body_text'] or ''}\n{facts['summary']}"
+    text = f"{row['body_text'] or ''}\n{facts.get('summary') or ''}"
     if row["organization"] in own_names or any(name in text for name in own_names):
         return "own"
     return "pharmacy" if _PHARMACY_TEXT.search(text) else "other"
 
 
-def _rows(db, since, until) -> list:
-    """Posts first seen in the window whose post time is recent (a history fetch is not a new post)."""
-    found = followup_queue.new_message_rows(db, since, until, lambda _pid: True, since - DAY_S)
-    return [db.execute(
-        "SELECT message_id,project_id,organization,posted_at_ts,first_seen,body_text "
-        "FROM messages WHERE message_id=?", (r["message_id"],)).fetchone() for r in found]
+def _rows(db, cfg, since, until) -> list:
+    """Posts first seen in [since, until) that the per-patient notification would also announce,
+    oldest first: active rooms only, no initial history, nothing older than ``notify_max_age_h``
+    or posted more than a day before the window (a history fetch is not a new post)."""
+    hours = (cfg or {}).get("notify_max_age_h")
+    age = hours * 3600 if positive_number_problem(hours) is None else None
+    rows = [r for r in db.execute(
+        """SELECT m.message_id,m.project_id,m.organization,m.posted_at_ts,m.first_seen,m.body_text,
+                  m.notify_age_excluded
+           FROM messages m JOIN patients p ON p.project_id=m.project_id
+           WHERE m.first_seen>=? AND m.first_seen<? AND COALESCE(p.is_archived,0)=0
+             AND COALESCE(m.body_state,'')!='deleted'
+           ORDER BY m.first_seen,m.message_id""", (since, until))
+        if not r["notify_age_excluded"]
+        and not (r["posted_at_ts"] and r["posted_at_ts"] < max(
+            since - DAY_S, r["first_seen"] - age if r["notify_age_excluded"] is None and age else 0))]
+    return live_notification_rows(db, None, rows)
 
 
-def _summary(db, row) -> dict | None:
-    """The post's current extraction when it carries a summary text."""
-    facts = mcs_queries.current_message_facts(db, row["message_id"])
-    text = facts.get("summary") if isinstance(facts, dict) else None
-    return facts if isinstance(text, str) and text.strip() else None
+def _waiting(db, row, now) -> bool:
+    """A post with text whose extraction may still arrive."""
+    return bool((row["body_text"] or "").strip()) and row["first_seen"] > now - GRACE_S \
+        and mcs_queries.current_message_facts(db, row["message_id"]) is None
 
 
-def _window_end(db, since, now) -> float:
-    """``now``, or just before the first post still waiting (within GRACE_S) for its extraction."""
-    for row in _rows(db, since, now):
-        if (row["body_text"] or "").strip() and row["first_seen"] > now - GRACE_S and _summary(db, row) is None:
-            return row["first_seen"]
-    return now
-
-
-def build(db, cfg, since: float, until: float, *, slot: datetime, upcoming: datetime | None,
-          clamped: bool = False) -> dict:
-    """The summary display model for posts first seen in [since, until)."""
+def collect(db, cfg, since: float, now: float) -> dict | None:
+    """The record for posts first seen from ``since``: the window ends at ``now`` or just before
+    the first post still waiting for extraction. None when only waiting posts exist so far."""
+    rows = _rows(db, cfg, since, now)
+    until = next((r["first_seen"] for r in rows if _waiting(db, r, now)), now)
+    rows = [r for r in rows if r["first_seen"] < until]
+    if until < now and not rows:
+        return None
     own_names = self_identity.self_sets((cfg or {}).get("signals"), db)[0]
-    end = datetime.fromtimestamp(until, JST)
-    listed: dict = {key: [] for key in (*SECTIONS, "unsummarized")}
-    other = 0
-    rows = _rows(db, since, until)
+    record = {"since": since, "until": until, "total": len(rows), "other": 0, "attachment_only": 0,
+              "own": own_names[0] if own_names else None, "entries": []}
     for row in rows:
-        posted = datetime.fromtimestamp(row["posted_at_ts"] or row["first_seen"], JST)
-        who = (plain_notice(project_display_name(db, row["project_id"]), 40) or f"project {row['project_id']}")
-        who += f"（{posted:%H:%M}）" if posted.date() == end.date() else f"（{posted:%m-%d %H:%M}）"
-        facts = _summary(db, row)
-        if facts is None:
-            if (row["body_text"] or "").strip():
-                listed["unsummarized"].append(f"・{who}")
-            else:
-                other += 1          # an attachment-only post: attachments are not read here
+        facts = mcs_queries.current_message_facts(db, row["message_id"])
+        if not (row["body_text"] or "").strip():
+            record["attachment_only"] += 1      # attachments are not read here
             continue
-        section = _section(facts, row, own_names)
+        section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names)
         if section == "other":
-            other += 1
-        else:
-            listed[section].append(f"・{who}— {plain_notice(facts['summary'], 200)}")
-    own_label = plain_notice(own_names[0], 30) if own_names else "自事業所"
-    titles = {"pharmacy": "薬局に関係する内容", "own": f"{own_label}に関係する内容",
-              "admission": "入院の連絡", "eol": "ご逝去・お看取り",
-              "unsummarized": "要約がまだない投稿"}
-    lead = f"{slot:%H:%M}のまとめです。" + (f"新しい投稿は{len(rows)}件。" if rows else "新しい投稿はありません。")
-    containers = [{"type": "heading", "text": f"🗒 MCS 定期まとめ（{slot:%m-%d %H:%M}）"},
-                  {"type": "text", "text": lead}]
-    containers += [{"type": "text", "fold": True,
-                    "text": "\n".join([f"■ {titles[key]}（{len(lines)}件）", *lines])}
-                   for key, lines in listed.items() if lines]
-    closing = []
-    if rows and not any(listed[key] for key in SECTIONS):
-        closing.append("薬局に関係する内容・入院・ご逝去の連絡はありません。")
-    if other:
-        closing.append(f"薬局に関係しない投稿は{other}件でした。")
-    if clamped:
-        closing.append("前回のまとめから24時間以上あいたため、直近24時間の投稿だけを対象にしています。")
-    if upcoming is not None:
+            record["other"] += 1
+            continue
+        summary = facts.get("summary") if isinstance(facts, dict) else None
+        record["entries"].append({
+            "section": section, "project_id": row["project_id"], "message_id": row["message_id"],
+            "posted_at": row["posted_at_ts"] or row["first_seen"],
+            "summary": summary.strip() if isinstance(summary, str) and summary.strip() else None})
+    return record
+
+
+def render_text(db, record) -> str:
+    """The record as one plain chat text; patient names are resolved here, not stored."""
+    slot = datetime.fromisoformat(record["slot"])
+    end = datetime.fromtimestamp(record["until"], JST)
+    lines = [f"【🗒 MCS まとめ配信（{slot:%m-%d %H:%M}）】",
+             f"{slot:%H:%M}のまとめです。" + (f"新しい投稿は{record['total']}件。" if record["total"]
+                                          else "新しい投稿はありません。")]
+    for key, title in TITLES.items():
+        entries = [e for e in record["entries"] if e["section"] == key]
+        if not entries:
+            continue
+        lines.append("■ " + title.format(own=plain_notice(record["own"], 30) or "自事業所") + f"（{len(entries)}件）")
+        for entry in entries:
+            posted = datetime.fromtimestamp(entry["posted_at"], JST)
+            who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
+            who += f"（{posted:%H:%M}）" if posted.date() == end.date() else f"（{posted:%m-%d %H:%M}）"
+            lines.append(f"・{who}" if key == "unsummarized" else
+                         f"・{who}— {plain_notice(entry['summary'], 200) or '要約なし（本文を確認してください）'}")
+    if record["other"]:
+        lines.append(f"薬局に関係しない投稿は{record['other']}件でした。")
+    if record["attachment_only"]:
+        lines.append(f"添付だけの投稿は{record['attachment_only']}件ありました（添付の中身は読んでいません）。")
+    if record.get("skipped"):
+        lines.append(f"前回のまとめから24時間以上あいたため、それより前の{record['skipped']}件は対象にしていません。")
+    if record.get("upcoming"):
+        upcoming = datetime.fromisoformat(record["upcoming"])
         day = "" if upcoming.date() == end.date() else f"{upcoming:%m-%d} "
-        closing.append(f"{end:%H:%M}以降の投稿は、次回（{day}{upcoming:%H:%M}）のまとめで確認します。")
-    if closing:
-        containers.append({"type": "text", "text": "\n".join(closing)})
-    # the push preview carries the count only — names and summaries stay in the body
-    return fit_parts({"containers": containers, "footer": [], "preview_text": lead})
+        lines.append(f"{end:%H:%M}以降の投稿は、次回（{day}{upcoming:%H:%M}）のまとめで確認します。")
+    return "\n".join(lines)
 
 
-def maybe_enqueue(ledger, cfg, now=None) -> int:
-    """Queue the due slot's summary once. Waits while the previous summary is still being
-    sent, so a window is only chained onto a delivered one."""
-    import notify_scope
+def maybe_issue(ledger, cfg, now=None) -> int:
+    """Issue the due slot's record once, and queue its chat copy when a dedicated target is set."""
     import notify_sender
     s = settings(cfg)
-    cards_on = notify_scope.interactive_enabled(cfg or {}) \
-        and notify_scope.delivery_scope(cfg or {}) is not None
-    if s is None or not (cards_on or notify_sender.target(cfg or {}, KIND) is not None):
+    if s is None:
         return 0
     now = time.time() if now is None else now
     slot = due_slot(s, now)
     if slot is None:
         return 0
     db = ledger.db
-
-    def last_summary():
-        return db.execute(
-            "SELECT event_id,payload,state,next_try FROM notify_outbox WHERE kind=? "
-            "ORDER BY event_id DESC LIMIT 1", (KIND,)).fetchone()
-
-    def payload(row) -> dict:
-        try:
-            doc = json.loads(row["payload"]) if row else {}
-        except (ValueError, TypeError):
-            doc = {}
-        return doc if isinstance(doc, dict) else {}
-
-    last = last_summary()
-    if last is not None and (payload(last).get("slot") == slot.isoformat()
-                             or last["state"] == "pending"
-                             or (last["state"] == "failed" and last["next_try"] is not None)):
+    last_id, last = mcs_queries.latest_artifact(db, KIND)
+    last = last or {}
+    if last.get("slot") == slot.isoformat():
         return 0
-    # chain onto the last delivered summary; before any delivery, an undelivered
-    # one's window is covered again from its start
-    since = payload(db.execute(
-        "SELECT payload FROM notify_outbox WHERE kind=? AND state='accepted' "
-        "ORDER BY event_id DESC LIMIT 1", (KIND,)).fetchone()).get("until") or payload(db.execute(
-            "SELECT payload FROM notify_outbox WHERE kind=? ORDER BY event_id LIMIT 1",
-            (KIND,)).fetchone()).get("since")
+    since = last.get("until")
     if type(since) not in (int, float) or not 0 < since < now:
         since = now - FIRST_WINDOW_S
-    clamped = since < now - DAY_S
-    since = max(since, now - DAY_S)
     # the read-heavy body is built outside the write lock; the insert
-    # re-checks that no other writer queued a summary meanwhile
-    until = _window_end(db, since, now)
-    if until < now and not _rows(db, since, until):
+    # re-checks that no other writer issued a summary meanwhile
+    record = collect(db, cfg, max(since, now - DAY_S), now)
+    if record is None:
         return 0                     # only waiting posts so far — the next run looks again
-    parts = build(db, cfg, since, until, slot=slot, upcoming=next_slot(s, now), clamped=clamped)
+    upcoming = next_slot(s, now)
+    record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
+                  skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
+    text = render_text(db, record)
     with db:
         db.execute("BEGIN IMMEDIATE")
-        current = last_summary()
-        if (current["event_id"] if current else None) != (last["event_id"] if last else None):
+        if mcs_queries.latest_artifact(db, KIND)[0] != last_id:
             return 0
-        ledger.outbox_add_tx(KIND, None, {
-            "text": parts_text(fit_parts(parts, NOTICE_BUDGET), "plain"),
-            "parts": parts, "slot": slot.isoformat(), "since": since, "until": until},
-            route="interactive" if cards_on else "text")
+        ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
+        if notify_sender.target(cfg or {}, KIND) is not None:
+            ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"]})
     return 1

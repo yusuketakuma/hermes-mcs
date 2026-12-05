@@ -1,4 +1,4 @@
-"""定期まとめを送る時刻の設定（曜日・休日ごとの時刻と間隔）を検証し、送る時刻を求める。
+"""まとめ配信を出す時刻の設定（曜日・休日ごとの時刻と間隔）を検証し、送る時刻を求める。
 
 ``periodic_summary.schedule`` is a list of rules. A rule names its days —
 ``all``, ``weekday`` (月〜金 except ``holidays``) or ``holiday`` (土日 and
@@ -17,6 +17,8 @@ MIN_INTERVAL = 10         # minutes — collection itself runs every 10 minutes
 DEFAULT_SCHEDULE = ({"days": "all", "start": "08:00", "end": "20:00", "interval_min": 60},)
 DAY_KINDS = ("all", "weekday", "holiday")
 _CLOCK = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TARGET = re.compile(r"slack:[CG][A-Z0-9]{8,}|discord:[0-9]{1,20}|lineworks:[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}")
 
 
 def _minute(text) -> int | None:
@@ -44,7 +46,7 @@ def _rule_minutes(rule) -> list | str:
 
 def _holiday(text) -> date | None:
     try:
-        return date.fromisoformat(text) if isinstance(text, str) and len(text) == 10 else None
+        return date.fromisoformat(text) if isinstance(text, str) and _DAY.fullmatch(text) else None
     except ValueError:
         return None
 
@@ -60,10 +62,21 @@ def config_problems(value) -> list[str]:
     else:
         errors.extend(f"periodic_summary.schedule[{i}]: {problem}" for i, rule in enumerate(schedule)
                       if isinstance(problem := _rule_minutes(rule), str))
+    target = value.get("target")
+    if target is not None and not (isinstance(target, str) and _TARGET.fullmatch(target)):
+        errors.append("periodic_summary.target: 専用の送り先を slack:<チャンネルID>・discord:<チャンネルID>・"
+                      "lineworks:<トークルームID> のいずれかの形で指定してください")
     holidays = value.get("holidays", [])
     if not isinstance(holidays, list) or len(holidays) > 400 or any(_holiday(d) is None for d in holidays):
         errors.append("periodic_summary.holidays: \"2027-01-01\" の形の日付を並べたリストを指定してください")
     return errors
+
+
+def target(cfg) -> str | None:
+    """The dedicated chat destination of the summary; never the patient channel."""
+    block = (cfg or {}).get("periodic_summary")
+    value = block.get("target") if isinstance(block, dict) else None
+    return value if isinstance(value, str) and _TARGET.fullmatch(value) else None
 
 
 def settings(cfg) -> dict | None:

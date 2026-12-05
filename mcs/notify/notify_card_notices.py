@@ -160,20 +160,13 @@ def _notice_route_moved(render, cfg) -> bool:
                 and not notify_scope.scope_matches(render, scope)))
 
 
-def notice_settings(cfg, kind) -> dict | None:
-    """The settings of a notice kind's owner, or None when that notice is turned off."""
-    import notify_digest
-    import notify_periodic_summary
-    owner = notify_periodic_summary if kind == notify_periodic_summary.KIND else notify_digest
-    return owner.settings(cfg)
-
-
 def _dispatch_notice(ledger, ev, cfg, now) -> dict:
-    """Card-less notice intents (📊 daily summary, 🗒 定期まとめ): seal once, issue a
+    """Card-less notice intents (📊 daily summary): seal once, issue a
     ``notice`` render, and on re-entry finish it — delivered → accepted,
     a real failure → a fresh render up to MAX_RESEND, then held. Turned
     off: a stale/disabled day is suppressed; cards switched off while
     provably unsent fall back to the frozen text exactly once."""
+    import notify_digest
     db = connection(ledger)
     specs: list = []
     event_id = ev["event_id"]
@@ -197,8 +190,7 @@ def _dispatch_notice(ledger, ev, cfg, now) -> dict:
         newer = db.execute(
             "SELECT 1 FROM notify_outbox WHERE kind=? AND event_id>?",
             (row["kind"], event_id)).fetchone()
-        disabled = notice_settings(cfg, row["kind"]) is None
-        if disabled or newer:
+        if notify_digest.settings(cfg) is None or newer:
             # an undelivered summary has no value once disabled or a
             # newer day exists — never sent late
             if _notice_unsent(db, renders):
@@ -221,7 +213,7 @@ def _dispatch_notice(ledger, ev, cfg, now) -> dict:
             return {"reverted": True}
         live = [r for r in renders if r["state"] in LIVE_RENDER]
         if live or not notify_scope.interactive_enabled(cfg) \
-                or disabled or newer:
+                or notify_digest.settings(cfg) is None or newer:
             specs.extend(json.loads(r["spec_json"]) for r in live
                          if r["state"] == "queued" and r["spec_json"]
                          and not r["spec_published"])
@@ -229,7 +221,8 @@ def _dispatch_notice(ledger, ev, cfg, now) -> dict:
                     "notice_render_live" if live
                     else "notice_interactive_off"
                     if not notify_scope.interactive_enabled(cfg)
-                    else "notice_digest_unset" if disabled
+                    else "notice_digest_unset"
+                    if notify_digest.settings(cfg) is None
                     else "notice_superseded")
         elif _notice_failures(db, event_id) >= MAX_RESEND:
             db.execute("UPDATE notify_outbox SET state='failed',"

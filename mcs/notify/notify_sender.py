@@ -12,6 +12,7 @@ from pathlib import Path
 
 import mcs_runtime
 import mcs_util
+import summary_schedule
 
 MAX_FILE_BYTES = 24 * 1024 * 1024
 
@@ -54,11 +55,14 @@ def target(cfg: dict, kind: str) -> str | None:
     config must never spill bodies into a fallback destination
     (Oracle B15). Slack system alerts require a separate configured destination."""
     t = cfg.get("notify_target")
+    summary = summary_schedule.target(cfg)
+    if kind == "periodic_summary":
+        t = summary          # まとめ配信 has its own channel and never falls back to the patient one
     if kind in SYSTEM_ALERT_KINDS:
         st = cfg.get("notify_system_target")
         st = st.strip() if isinstance(st, str) else ''
         patient = t.strip() if isinstance(t, str) else ''
-        patients = [patient]
+        patients = [patient, summary or '']
         notify = cfg.get('notify')
         if isinstance(notify, dict) and notify.get('interactive') in ('slack', 'discord', 'lineworks'):
             transport = notify['interactive']

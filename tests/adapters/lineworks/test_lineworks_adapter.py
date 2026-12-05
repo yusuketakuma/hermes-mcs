@@ -1074,3 +1074,17 @@ def test_initialize_never_reports_success_when_staging_cleanup_fails(monkeypatch
         rc = "raised"
     assert len(injected) == 1                        # the cleanup really failed once
     assert rc != 0                                   # a left-behind staging file is not a success
+
+
+def test_text_send_reaches_the_configured_summary_room_only(monkeypatch, tmp_path):
+    cfg = copy.deepcopy(CONFIG)
+    cfg["periodic_summary"] = {"enabled": True, "target": "lineworks:synthetic-summary-room"}
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    client = FakeClient()
+    monkeypatch.setattr(cli, "load_credentials", lambda *_: (client, SECRET))
+    monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw({"text": "合成まとめ"}))))
+    assert cli.send(tmp_path, "lineworks:synthetic-summary-room") == 0
+    assert client.calls == [("message", {"type": "text", "text": "合成まとめ"},
+                             {"channel_id": "synthetic-summary-room"})]
+    with pytest.raises(ClientError, match="destination_not_configured"):
+        config.destination("lineworks:synthetic-other-room", config.settings(tmp_path, require_interactive=False))

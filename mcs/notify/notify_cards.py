@@ -117,14 +117,15 @@ from mcs_util import loads_dict, valid_hash
 from notify_render import card_content as card_content, content_fingerprint as content_fingerprint, live_notification_rows
 from notify_card_identity import anchor_keys, reply_layout, reply_source, own_post as own_post
 import notify_parts
-from notify_outbox_contract import NOTICE_KINDS as NOTICE_KINDS
 from notify_card_notices import _close_notice as _close_notice, _dispatch_notice, _dispatch_urgent_notice, _notice_renders as _notice_renders, _notice_spec as _notice_spec, _notice_unsent as _notice_unsent, _persist_notice_render as _persist_notice_render
 from notify_card_maintenance import REMINDER_LIMIT as REMINDER_LIMIT, gc as gc, revoke_card as revoke_card, sweep as sweep, task_reminder_stale as task_reminder_stale, task_reminders as task_reminders
 
 
 # outbox kinds that become interactive cards when notify.interactive is
 # on; everything else (ops alerts, semantic notices) stays legacy text.
-# NOTICE_KINDS (notify_outbox_contract) are card-less — see _dispatch_notice
+# kinds delivered as one card-less ``op=notice`` render (no card row,
+# manifest, tokens or thread) — see _dispatch_notice
+NOTICE_KINDS = frozenset({"daily_digest"})
 
 
 DISPATCH_GROUP_LIMIT = 10  # the ordinary flush window, without a new configuration knob
