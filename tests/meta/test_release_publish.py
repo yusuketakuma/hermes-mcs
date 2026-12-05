@@ -1015,7 +1015,8 @@ def test_authorize_oidc_failure_blocks_before_first_send(tmp_path, monkeypatch):
 
 
 def _authorize_fake_opener(module, monkeypatch, seen, *, envelope, plan_doc,
-                           pub_id, reservation, used_bearers=None):
+                           pub_id, reservation, used_bearers=None,
+                           asset_bodies=None):
     """reserve/manifest/chunk/verify/finalizeを実API wrapper経由で通す
     schema-valid応答を返すfake opener。各requestのBearerを記録し、
     used_bearers指定時は同一JWT再利用を中央recordJti同様に拒否する。"""
@@ -1063,6 +1064,20 @@ def _authorize_fake_opener(module, monkeypatch, seen, *, envelope, plan_doc,
             payload = receipt('ready')
         elif url.endswith('/finalize'):
             payload = json.dumps(envelope).encode()
+        elif url.endswith('/assets/read'):
+            import base64
+            body = json.loads(req.data.decode())
+            blob = (asset_bodies or {})[body['asset_name']]
+            assert __import__('hashlib').sha256(blob).hexdigest() == body['sha256']
+            assert len(blob) == body['size']
+            payload = json.dumps({
+                'schema_version': 'mcs.publication-asset.v3',
+                'request_id': body['request_id'],
+                'publication_id': pub_id,
+                'asset_name': body['asset_name'],
+                'sha256': body['sha256'], 'size': body['size'],
+                'content_base64': base64.b64encode(blob).decode(),
+                'served_at': 1700000000}).encode()
         else:
             raise AssertionError('unexpected url ' + url)
         return FakeResponse(payload)
@@ -1106,11 +1121,17 @@ def test_authorize_real_api_path_fresh_token_per_chunk(tmp_path, monkeypatch):
     pub_id = '12345678-1234-4234-8234-123456789abc'
     request_doc = json.loads(_build_request(tmp_path).read_text())
     envelope, plan_doc = _publish_plan(pub_id, request_doc)
+    metadata = b'{"synthetic-core":true}'
+    plan_doc['assets'].append({
+        'name': 'release-core.json',
+        'sha256': __import__('hashlib').sha256(metadata).hexdigest(),
+        'size': len(metadata), 'media_type': 'application/json'})
     seen = []
     used = set()
     _authorize_fake_opener(
         module, monkeypatch, seen, envelope=envelope, plan_doc=plan_doc,
-        pub_id=pub_id, reservation=_reservation(pub_id), used_bearers=used)
+        pub_id=pub_id, reservation=_reservation(pub_id), used_bearers=used,
+        asset_bodies={'release-core.json': metadata})
     pins = tmp_path / 'pins.json'
     pins.write_text('{}')
     out = tmp_path / 'out.json'
@@ -1121,14 +1142,15 @@ def test_authorize_real_api_path_fresh_token_per_chunk(tmp_path, monkeypatch):
     result = json.loads(out.read_text())
     assert result['dry_run'] is False
     # bundle 12B→3chunk, png 9B→3chunk: reserve1+2*(manifest1+put3+verify1)
-    # +finalize1 = 12 requests、全て実api_request経由
-    assert len(seen) == 12
+    # +finalize1+asset-read1 = 13 requests、全て実api_request経由
+    assert len(seen) == 13
     assert sum(1 for url, _ in seen if '/chunks/' in url) == 6
     wire_bearers = [bearer.removeprefix('Bearer ') for _, bearer in seen]
-    assert len(set(wire_bearers)) == 12
+    assert len(set(wire_bearers)) == 13
     assert issued == wire_bearers
     assert all(bearer.startswith('Bearer ') for _, bearer in seen)
     assert 'static-must-not-be-used' not in wire_bearers
+    assert (tmp_path / 'assets' / 'release-core.json').read_bytes() == metadata
 
 
 def test_authorize_oidc_failure_mid_flow_stops_sends(tmp_path, monkeypatch):
