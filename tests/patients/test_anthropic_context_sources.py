@@ -746,6 +746,8 @@ def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, 
         assert len(sent) == asked, spent_for
         assert waiting.get('quality_state') == 'unknown' and not waiting.get('audited'), (spent_for, waiting)
         # An estimate reads no key and does not judge the share: the due question still counts as work.
+        # A check that ended on the spent share waits up to SUMMARY_QUALITY_WAIT_MAX_S before the next one.
+        clock.wall += patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S
         assert patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, now=clock.wall)['targets'] == 1
     monkeypatch.setattr(semantic_store, 'jev_usage_today', real_usage)
     # With the share back it is asked once more, and the request that got no answer is sealed.

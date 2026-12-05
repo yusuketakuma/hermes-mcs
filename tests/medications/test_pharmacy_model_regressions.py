@@ -363,11 +363,12 @@ def test_pharmacy_issues_do_not_fabricate_facts_or_loop(monkeypatch):
     assert meta["completeness"]["0"]["state"] == "unresolved"
 
 
-@pytest.mark.parametrize("invalid,reason,calls", [
-    (None, "response_or_transport", 1),
-    ({"meds": "broken"}, "validation", 2),
+@pytest.mark.parametrize("invalid,reason,calls,chunk", [
+    # A body that cannot be used is split until a single character is left, each time failing in its first part.
+    (None, "split_exhausted", 4, "0:0:0:0"),
+    ({"meds": "broken"}, "validation", 2, "0"),
 ])
-def test_failed_inference_retains_counts_and_only_enum_diagnostics(monkeypatch, invalid, reason, calls):
+def test_failed_inference_retains_counts_and_only_enum_diagnostics(monkeypatch, invalid, reason, calls, chunk):
     def model(*args, **kwargs):
         extract_llm._integrity_note({"status": 200, "finish_reason": "stop",
                                      "usage": {"completion_tokens": 10}})
@@ -380,7 +381,7 @@ def test_failed_inference_retains_counts_and_only_enum_diagnostics(monkeypatch, 
     assert extract_llm.llm_extract("完全合成の失敗診断用本文です。", meta_out=meta) is None
     assert meta["calls"] == calls
     assert meta["usage"]["completion_tokens"] == calls * 10
-    assert meta["failed_chunk"] == "0" and meta["failure_reason"] == reason
+    assert meta["failed_chunk"] == chunk and meta["failure_reason"] == reason
     assert not any("本文" in str(value) for value in meta.values())
 
 

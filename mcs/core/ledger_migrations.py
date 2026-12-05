@@ -4,7 +4,7 @@ import re
 import time
 
 from ledger_table_ddl import (NOTIFICATION_SCHEMA, PATIENT_LIST_STATS_SCHEMA,
-                              PATIENT_LIST_STATS_TRIGGERS, REQUEST_SCHEMA)
+                              PATIENT_LIST_STATS_TRIGGERS, PATIENT_LIST_STATS_TRIGGER_SQL, REQUEST_SCHEMA)
 from mcs_queries import posted_epoch
 from mcs_util import html_to_text, loads_dict
 
@@ -335,9 +335,15 @@ def _migrate_body(db, cols, old_version: int):
         db.execute(
             "ALTER TABLE notification_acknowledgements "
                 "ADD COLUMN withdrawn_at REAL")
-    for name in ("patient_list_stats_artifacts_insert", "patient_list_stats_artifacts_update",
-                 "patient_list_stats_artifacts_delete"):
-        db.execute(f"DROP TRIGGER IF EXISTS {name}")
+    # Replace an outdated body only: a drop and create on every open would move schema_version,
+    # which the snapshot publisher reads as an urgent change.
+    for name, expected in PATIENT_LIST_STATS_TRIGGER_SQL.items():
+        if not name.startswith("patient_list_stats_artifacts_"):
+            continue
+        row = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=? COLLATE NOCASE",
+                         (name,)).fetchone()
+        if row is not None and " ".join((row[0] or "").split()) != expected:
+            db.execute(f"DROP TRIGGER IF EXISTS main.{name}")
     for trigger in PATIENT_LIST_STATS_TRIGGERS:
         db.execute(trigger)
 
