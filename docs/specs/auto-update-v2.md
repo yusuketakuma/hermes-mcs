@@ -1,3 +1,8 @@
+> **凍結記録**: これは v2 納品時点（2026-11-10）の凍結スナップショット。現行の正本は
+> `adapters/sdc/contracts/mcs-auto/v3/`（`/v3/mcs/releases/...`、`contracts-v3.schema.json`）であり、
+> 配線数などの現状記述はここではなく `tests/ops/test_release_auto_wiring.py` が固定する現行を参照すること。
+> 現行仕様として新しい作業の根拠にしない。
+
 # hermes-mcs 自動更新 Codex向け詳細仕様 v2.0 — 統合読取り版
 
 作成日 2026-11-10 JST。source SHA e85763b5addaabee516f6f69b8ea7465f26fe9d8。
