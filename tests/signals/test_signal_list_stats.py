@@ -103,3 +103,18 @@ def test_noop_signal_artifact_update_keeps_the_count_proof(led):
     with led.db:
         led.db.execute("UPDATE artifacts SET content=content,meta=meta WHERE artifact_id=?", (artifact_id,))
     assert signal_list_stats.current_open_counts(led.db, {}, complete) is not None
+
+
+def test_empty_fetched_professions_invalidate_default_profession_proof(led):
+    import self_identity
+
+    _ph_request(led.db)
+    _ev(led)
+    complete = mcs_signals.complete_eval_at(led.db)
+    assert signal_list_stats.current_open_counts(led.db, {}, complete) is not None
+    before = signal_list_stats.settings_digest(led.db, {})
+    with led.db:
+        assert self_identity.record_self_profile(
+            led.db, {"sender_id": 44, "name": "合成 本人", "professions": [], "organizations": []})
+    assert signal_list_stats.settings_digest(led.db, {}) != before
+    assert signal_list_stats.current_open_counts(led.db, {}, complete) is None

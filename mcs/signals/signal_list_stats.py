@@ -3,7 +3,7 @@ import hashlib
 import json
 import time
 
-from self_identity import latest_self_profile
+from self_identity import self_sets
 from signal_policy import approved_policy
 from signal_store import latest_signal_states
 
@@ -23,11 +23,8 @@ def settings_digest(db, cfg) -> str:
         return "unavailable"
     signals = cfg.get("signals") if isinstance(cfg.get("signals"), dict) else {}
     config = {key: signals[key] for key in _SIGNAL_CONFIG_KEYS if key in signals}
-    profile = latest_self_profile(db)
-    identity = {
-        "organizations": profile.get("organizations") or [],
-        "professions": profile.get("professions") or [],
-    }
+    organizations, professions, _ = self_sets(signals, db)
+    identity = {"organizations": organizations, "professions": professions}
     approved = approved_policy(db)
     policy = approved[1].get("policy") if approved is not None else None
     raw = json.dumps({"config": config, "identity": identity, "policy": policy},
