@@ -42,6 +42,15 @@ def test_complete_evaluation_rewrites_counts_after_a_signal_resolves(led):
     assert rows is not None and rows[1] == 0
 
 
+def test_lone_surrogate_in_signal_settings_does_not_rollback_evaluation(led):
+    _ph_request(led.db)
+    result = _ev(led, {"signals": {"med_exclude_names": ["\ud800"]}})
+    assert result["errors"] == []
+    assert _open_count(led.db) > 0
+    complete = mcs_signals.complete_eval_at(led.db)
+    assert signal_list_stats.current_open_counts(led.db, {"signals": {"med_exclude_names": ["\ud800"]}}, complete) is not None
+
+
 def test_local_chat_uses_stored_counts_without_rescanning_signals(led, monkeypatch):
     import local_chat_view
 
