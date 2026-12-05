@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "先の時刻が付いた返信があると、患者一覧の返信確認の件数が古いまま残る問題を修正",
+  "summary": "保存しておいた返信確認の件数（患者一覧・患者見出し・連絡と返答の確認）は、作った時点の時計で数えた値です。まだ来ていない時刻が付いた返信がある患者では、その時刻を過ぎても「返信の記録なし」のまま表示され、投稿の更新か日付の変わり目まで直りませんでした。保存した件数に期限（次の日付の変わり目か、先の時刻が付いた投稿の時刻の早いほう）を持たせ、期限を過ぎた件数は使わずに投稿から数え直します。",
+  "upgrade": "追加操作は不要です。常駐画面を更新後のコードへ再起動してください。更新前に公開されたスナップショットの返信件数の表は期限を持たないため使わず、次の公開まで投稿から数えます。",
+  "details": [
+    "患者一覧の集計行（patient_list_stats）は、根拠の患者まとめ（patient_rollup）の valid_until を過ぎたら確定値として返さない。",
+    "依頼と返信の読取り結果（patient_request_rollup・patient_replies）は valid_until を持ち、スナップショットの件数表（patient_reply_counts）にも同じ期限の列を加える。期限のない旧い行は、従来どおり同じ日の間だけ使う。",
+    "常駐画面が同じスナップショットの間だけ覚えておく件数も、同じ期限で数え直す。スナップショット全体の日付だけを見ていた判定（_snapshot_eval_fresh_today）は、行ごとの期限に置き換えて削除した。"
+  ],
+  "refs": ["#754", "#757", "mcs/patients/patient_list_stats.py", "mcs/patients/rollup_builder.py", "mcs/patients/snapshot_read_model.py", "mcs/views/local_chat_view.py", "mcs/views/patient_context_view.py"]
+}

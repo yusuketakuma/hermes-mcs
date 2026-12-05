@@ -193,14 +193,29 @@ def _cancelled_visit_dates(body, patient_name=None, reference_ts=None):
     return out
 
 
+def request_valid_until(generated_at, posted_ts) -> float:
+    """First clock boundary after which a request rollup evaluated at ``generated_at``
+    no longer equals a fresh one: the next JST day (next-planned resolution and reply
+    windows are day-granular) or the first post whose timestamp was still ahead
+    (reply matching admits a reply only once its timestamp has arrived)."""
+    day = datetime.fromtimestamp(generated_at, JST).date() + timedelta(days=1)
+    bounds = [datetime.combine(day, datetime.min.time(), JST).timestamp()]
+    bounds.extend(ts for ts in posted_ts if type(ts) in (int, float) and ts > generated_at)
+    return min(bounds)
+
+
 def materialized_time_fresh(payload) -> bool:
     """A materialized read-model row freezes time-dependent evaluation when it was
-    computed: next-planned resolution and reply windows are day-granular, so the
-    row only reflects a fresh computation on the same JST day."""
+    computed, so it reflects a fresh computation only until its ``valid_until``.
+    A row from before that key was stored lasts for its JST day."""
     generated = payload.get("generated_at") if isinstance(payload, dict) else None
     if type(generated) not in (int, float) or not 0 < generated < 1e13:
         return False
-    return datetime.fromtimestamp(generated, JST).date() == datetime.now(JST).date()
+    now = rollup_source_pages.time.time()
+    if "valid_until" in payload:
+        until = payload["valid_until"]
+        return type(until) in (int, float) and generated <= now < until
+    return datetime.fromtimestamp(generated, JST).date() == datetime.fromtimestamp(now, JST).date()
 
 
 def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dict:
@@ -257,7 +272,7 @@ def _build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> di
             msg_count += len(page)
     generated_at = rollup_source_pages.time.time()
     if not msg_count:
-        return {"generated_at": generated_at}
+        return {"generated_at": generated_at, "valid_until": request_valid_until(generated_at, ())}
     as_of = datetime.fromtimestamp(generated_at, JST).date()
     requests = []
     req_thread = []
@@ -281,9 +296,10 @@ def _build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> di
     finally:
         _close_rollup_cursor(cursor)
     next_planned = plan[0]
-    # generated_at rides along even when empty: a materialized row's freshness
-    # is judged against the day it was computed.
-    out = {"generated_at": generated_at}
+    # generated_at and valid_until ride along even when empty: a materialized
+    # row's freshness is judged against when it was computed.
+    out = {"generated_at": generated_at,
+           "valid_until": request_valid_until(generated_at, (m["posted_at_ts"] for m in msgs))}
     _match_request_replies(db, project_id, req_thread, requests, msgs, generated_at, cfg=cfg)
     if requests:
         out["recent_requests"] = requests
