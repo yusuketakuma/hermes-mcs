@@ -1,7 +1,7 @@
 {
   "category": "fixed",
   "title": "公開経路と患者集計の期限切れ再構築を修正",
-  "summary": "GitHub ActionsのOIDC token取得方法とRelease assetのupload URL展開を修正し、公開処理が途中で失敗しないようにしました。患者一覧の返信集計は証明したrollupの期限が切れた後に欠損として再構築され、materialized表の再生成でも既存表による失敗を防ぎます。",
+  "summary": "GitHub ActionsのOIDC token取得方法とaudience指定、Release assetのupload URL展開を修正し、公開処理が途中で失敗しないようにしました。患者一覧の返信集計は証明したrollupの期限が切れた後に欠損として再構築され、materialized表の再生成でも既存表による失敗を防ぎます。",
   "upgrade": "追加操作はありません。",
   "details": [
     "OIDC endpointへはGitHub Actionsの仕様どおりGETで接続し、GitHub Releaseのupload_urlテンプレートはasset POST前に除去して展開します。",
@@ -10,6 +10,7 @@
   "refs": [
     "scripts/development/release_publish_api.py",
     "mcs/patients/patient_list_stats.py",
-    "mcs/patients/snapshot_read_model.py"
+    "mcs/patients/snapshot_read_model.py",
+    ".github/workflows/release-publish.yml"
   ]
 }

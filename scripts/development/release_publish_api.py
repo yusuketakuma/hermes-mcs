@@ -11,11 +11,14 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from adapters.sdc import release_auto_contract as contract
 
 API_BASE_ENV = 'MCS_PUBLISH_API_BASE'
+OIDC_AUDIENCE_ENV = 'MCS_PUBLISH_OIDC_AUDIENCE'
+DEFAULT_OIDC_AUDIENCE = 'csdc-publisher'
 CHUNK_BYTES = 16 * 1024 * 1024
 MAX_CHUNKS = 16
 MAX_OBJECT_BYTES = 256 * 1024 * 1024
@@ -118,6 +121,11 @@ def oidc_token(env=None, *, opener=None):
     req_token = env.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
     if not url or not req_token:
         raise PublishApiError('OIDC_UNAVAILABLE')
+    audience = env.get(OIDC_AUDIENCE_ENV) or DEFAULT_OIDC_AUDIENCE
+    if not isinstance(audience, str) or not audience or len(audience) > 256:
+        raise PublishApiError('OIDC_INVALID')
+    url += ('&' if '?' in url else '?') + 'audience=' + urllib.parse.quote(
+        audience, safe='')
     req = urllib.request.Request(
         url, method='GET',
         headers={'authorization': 'Bearer ' + req_token,

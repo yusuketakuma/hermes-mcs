@@ -1336,8 +1336,8 @@ def test_verify_register_uses_fresh_oidc_without_static(tmp_path, monkeypatch):
 
 
 def test_oidc_token_uses_github_actions_get_contract():
-    """GitHub Actions OIDC endpointはGETで読む。POSTへ送ると実workflowで
-    token取得できず、中央publish経路全体が始まらない。"""
+    """GitHub Actions OIDC endpointはGETで読み、中央が期待するaudienceを
+    queryへ付ける。POSTやaudience欠落では実workflowの中央publish認証が成立しない。"""
     module = _load_cli()
     api = module._api
     seen = []
@@ -1360,11 +1360,20 @@ def test_oidc_token_uses_github_actions_get_contract():
         return FakeResponse()
 
     token = api.oidc_token({'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://oidc.example/token?api-version=1',
+                            'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'request-token',
+                            'MCS_PUBLISH_OIDC_AUDIENCE': 'csdc:publisher/test'},
+                           opener=open_fn)
+    assert token == 'jwt'
+    assert seen == [('GET', None,
+                     'https://oidc.example/token?api-version=1&audience=csdc%3Apublisher%2Ftest',
+                     'Bearer request-token')]
+
+    seen.clear()
+    token = api.oidc_token({'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://oidc.example/token?api-version=1',
                             'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'request-token'},
                            opener=open_fn)
     assert token == 'jwt'
-    assert seen == [('GET', None, 'https://oidc.example/token?api-version=1',
-                     'Bearer request-token')]
+    assert seen[0][2].endswith('&audience=csdc-publisher')
 
 
 def test_github_upload_asset_expands_upload_url_template(monkeypatch):
