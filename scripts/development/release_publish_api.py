@@ -119,7 +119,7 @@ def oidc_token(env=None, *, opener=None):
     if not url or not req_token:
         raise PublishApiError('OIDC_UNAVAILABLE')
     req = urllib.request.Request(
-        url, data=b'', method='POST',
+        url, method='GET',
         headers={'authorization': 'Bearer ' + req_token,
                  'accept': 'application/json'})
     open_fn = opener or _opener().open
@@ -389,11 +389,22 @@ def github_get_tag(repo, sha, token, *, opener=None):
 
 
 def github_find_release_by_tag(repo, tag, token, *, opener=None):
-    """GET /releases/tags/{tag}。404はNone、draftも返す。"""
-    status, doc = _github_call(
-        'GET', GITHUB_API + '/repos/' + repo + '/releases/tags/' + tag,
-        token, opener=opener, not_found_none=True)
-    return doc if isinstance(doc, dict) else None
+    """GET /releases 全pageからtag一致を返す。
+
+    `/releases/tags/{tag}` はpublished release専用でdraftを返さないため、
+    中断後のdraft復旧にはpush権限で見えるlist endpointを使う。"""
+    for page in range(1, MAX_GITHUB_PAGES + 1):
+        status, doc = _github_call(
+            'GET', GITHUB_API + '/repos/' + repo + '/releases?per_page=100&page='
+            + str(page), token, opener=opener)
+        if not isinstance(doc, list):
+            raise PublishApiError('GITHUB_RESPONSE_INVALID')
+        for release in doc:
+            if isinstance(release, dict) and release.get('tag_name') == tag:
+                return release
+        if len(doc) < 100:
+            return None
+    raise PublishApiError('GITHUB_PAGINATION_LIMIT')
 
 
 def github_create_draft(repo, *, tag_name, target_commitish, token,
@@ -434,17 +445,15 @@ def github_upload_asset(release, name, data, token, *, opener=None):
     template = release.get('upload_url') if isinstance(release, dict) else None
     if not isinstance(template, str):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
-    from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
-    parsed = urlparse(template)
+    from urllib.parse import urlparse, urlencode, urlunparse
+    parsed = urlparse(template.split('{?', 1)[0])
     if parsed.scheme != 'https' or parsed.hostname != 'uploads.github.com' \
-            or parsed.username or parsed.password or parsed.fragment:
+            or parsed.username or parsed.password or parsed.fragment or parsed.query:
         raise PublishApiError('GITHUB_UPLOAD_URL_INVALID')
-    if ('/releases/' + str(release.get('id')) + '/assets') not in parsed.path:
+    if parsed.path != ('/repos/' + github_repo_slug() + '/releases/'
+                       + str(release.get('id')) + '/assets'):
         raise PublishApiError('GITHUB_UPLOAD_URL_INVALID')
-    query = dict(parse_qsl(parsed.query))
-    url = urlunparse(parsed._replace(
-        query=urlencode({'name': name, **({'label': query['label']}
-                                          if 'label' in query else {})})))
+    url = urlunparse(parsed._replace(query=urlencode({'name': name})))
     status, doc = _github_call(
         'POST', url, token, raw=data,
         headers={'content-type': 'application/octet-stream',

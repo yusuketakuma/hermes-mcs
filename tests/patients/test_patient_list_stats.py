@@ -347,6 +347,7 @@ def test_reply_stats_expire_with_the_rollup_that_proved_them(tmp_path, monkeypat
         # snapshot generation both stop being counts, and the read evaluates the posts again.
         monkeypatch.setattr(time, "time", lambda: future + 1)
         assert patient_list_stats.current_reply_rows(store.db, [1], digest) == {}
+        assert 1 in patient_list_stats.projects_missing_current_rows(store.db, digest)
         after = local_chat_view._replies(view, 1, ({}, "sig"))
         assert (after["requests"], after["not_found"], after["unknown"]) == (1, 0, 1)
     finally:

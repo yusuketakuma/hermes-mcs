@@ -57,9 +57,11 @@ def current_reply_rows(db, project_ids, digest):
 def projects_missing_current_rows(db, digest):
     """Patients whose current rollup has no valid proof-bearing stats row."""
     rows = db.execute(
-        "SELECT a.project_id,a.artifact_id,s.project_id IS NOT NULL "
+        "SELECT a.project_id,a.artifact_id,"
+        "s.project_id IS NOT NULL AND json_type(a.meta,'$.valid_until') IN ('integer','real')"
+        " AND json_extract(a.meta,'$.valid_until')>? "
         "FROM artifacts a LEFT JOIN patient_list_stats s "
         "ON s.project_id=a.project_id AND s.rollup_artifact_id=a.artifact_id AND s.schema_version=? AND s.settings_digest=? "
         "WHERE a.kind='patient_rollup' AND " + inference.current_meta_pred("a.meta") +
-        " ORDER BY a.project_id", (SCHEMA_VERSION, digest)).fetchall()
+        " ORDER BY a.project_id", (time.time(), SCHEMA_VERSION, digest)).fetchall()
     return [row[0] for row in rows if not row[2]]
