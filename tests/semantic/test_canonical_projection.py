@@ -455,8 +455,9 @@ def test_current_fact_pred_resolves_one_generation(tmp_path):
         db.close()
 
 
-@pytest.mark.parametrize("change", ["context", "policy", "off", "legacy", "prompt"])
+@pytest.mark.parametrize("change", ["context", "policy", "off", "legacy", "meaning", "formatting"])
 def test_projection_expiry_releases_legacy_and_invalidates_rollup(tmp_path, monkeypatch, change):
+    import semantic_extraction
     import semantic_llm
     from semantic_publication import invalidate_projections
     from semantic_testkit import _cfg
@@ -487,6 +488,8 @@ def test_projection_expiry_releases_legacy_and_invalidates_rollup(tmp_path, monk
         else:
             monkeypatch.setattr(semantic_llm, "_FACT_V2_PROMPT",
                                 semantic_llm._FACT_V2_PROMPT + "\nnew contract")
+            monkeypatch.setattr(semantic_extraction, "v2_meaning_generation",
+                                lambda *, request_following=False: "semantic-extraction/v2/facts/2")
         assert invalidate_projections(db.db, scfg) == 1
         meta = json.loads(db.db.execute(
             "SELECT meta FROM artifacts WHERE artifact_id=?", (projection_id,)).fetchone()[0])

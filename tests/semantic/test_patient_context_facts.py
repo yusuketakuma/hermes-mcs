@@ -89,11 +89,10 @@ def test_projection_keeps_legacy_quote_but_never_unverified_context():
     assert "patient_context" not in projection.project_v2_doc_legacy(old)
 
 
-def test_new_prompt_changes_bundle_identity_and_never_reuses_old_chunks(request, monkeypatch):
+def test_meaning_bump_changes_bundle_identity_and_never_reuses_old_chunks(request, monkeypatch):
     prompt = semantic_llm._FACT_V2_PROMPT
     ledger = _FakeLedger(request)
     member = _member(BODY)
-    new_fingerprint = bundle_fingerprint([member])
     monkeypatch.setattr(semantic_llm, "_FACT_V2_PROMPT", "synthetic legacy fact prompt: %s")
     old_fingerprint = bundle_fingerprint([member])
     # A genuine old producer omitted the optional key, rather than emitting null.
@@ -102,6 +101,9 @@ def test_new_prompt_changes_bundle_identity_and_never_reuses_old_chunks(request,
     old = _extract(fact, ledger=ledger, source_fingerprint=FP)
     assert old["extraction_complete"]
     monkeypatch.setattr(semantic_llm, "_FACT_V2_PROMPT", prompt)
+    monkeypatch.setattr(extraction, "v2_meaning_generation",
+                        lambda *, request_following=False: "semantic-extraction/v2/facts/2")
+    new_fingerprint = bundle_fingerprint([member])
     new = _extract(ledger=ledger, source_fingerprint=FP)
     assert new_fingerprint != old_fingerprint
     assert new["extraction_complete"] and not new["reused_chunks"]
