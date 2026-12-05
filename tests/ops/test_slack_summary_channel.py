@@ -3,6 +3,7 @@ import asyncio
 import json
 
 import pytest
+from types import SimpleNamespace
 
 import slack_channel_setup as setup
 import slack_summary_channel as summary
@@ -274,10 +275,56 @@ def test_a_summary_only_slack_connection_is_created_before_the_first_save(tmp_pa
     client = Client()
     monkeypatch.setattr(standalone, 'setup_channels',
                         lambda root, binding: asyncio.run(provision.consume(root, client, binding)))
-    saved = summary.run_setup(tmp_path, cfg)
+    import setup_integration
+    asked = []
+    monkeypatch.setattr(setup_integration, '_apply_plugin_integration',
+                        lambda cfg, args: asked.append(args.yes) or True)
+    saved = summary.run_setup(tmp_path, cfg, SimpleNamespace(yes=False))
+    assert asked == [False]                     # the Slack token is asked for before anything is created
     channel = saved['periodic_summary']['target'].removeprefix('slack:')
     assert client.created == [summary.NAME] and saved['notify']['slack']['channel_id'] == channel
     assert not [e for e in validate_config(saved)[0] if e.startswith(('notify.slack', 'periodic_summary'))]
     assert not summary.completes_connection(saved)
     summary.applied(tmp_path, saved)
     assert summary.read(tmp_path)['state'] == 'applied' and not summary.requested(saved)
+
+
+@pytest.mark.parametrize('elsewhere', [
+    {'notify_target': 'slack:C000000001', 'notify_system_target': 'slack:C000000002'},
+    {'notify_target': 'slack:C000000001', 'notify_system_target': 'discord:1000000000000000001'},
+    {'notify_target': 'discord:1000000000000000001'},
+])
+def test_only_a_summary_only_slack_connection_takes_the_summary_channel_id(elsewhere):
+    cfg = requested({**config(), **elsewhere})
+    if elsewhere['notify_target'].startswith('discord:'):
+        cfg['notify']['interactive'] = 'off'
+        assert summary.completes_connection(cfg)
+        return
+    # Slack also carries patient or card traffic: the card channel is never the summary channel
+    assert not summary.completes_connection(cfg)
+    if not setup.required(cfg):     # nor does the patient setup supply it: the card channel is asked for
+        assert [e for e in setup.preflight_errors(cfg)[0] if e.startswith('notify.slack.channel_id')]
+
+
+def test_the_summary_wiring_keeps_the_first_setup_interactive(monkeypatch):
+    import setup_integration
+    seen = []
+    monkeypatch.setattr(setup_integration, '_apply_slack_text_bootstrap',
+                        lambda cfg, args, binding: seen.append(args.yes) or True)
+    cfg = requested({**config(), 'notify_target': 'discord:1000000000000000001'})
+    cfg['notify']['interactive'] = 'off'
+    binding = summary.prepare.__globals__['channels'].identity(cfg)[0]
+    summary._wire(cfg, binding, SimpleNamespace(yes=False))
+    summary._wire(cfg, binding)
+    assert seen == [False, True]
+
+
+def test_standalone_asks_for_the_slack_token_of_a_summary_only_connection(monkeypatch):
+    import setup_integration
+    seen = {}
+    monkeypatch.setattr(setup_integration, '_apply_standalone_credentials',
+                        lambda args, used, wanted: seen.update(used=used, wanted=wanted) or True)
+    cfg = requested({**config(), 'runtime_mode': 'standalone', 'notify_target': 'discord:1000000000000000001'})
+    cfg['notify']['interactive'] = 'off'
+    assert setup_integration._apply_plugin_integration(cfg, SimpleNamespace(yes=True))
+    assert 'slack' in seen['used'] and any('SLACK' in key for key, _label in seen['wanted'])

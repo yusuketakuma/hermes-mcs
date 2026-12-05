@@ -36,8 +36,11 @@ def requested(cfg) -> bool:
 def completes_connection(cfg) -> bool:
     """Whether the requested channel is also the Slack connection's only channel (Slack carries only the
     summary), so setup must create it before the first save: the connection is incomplete without its ID."""
-    scope = ((cfg or {}).get('notify') or {}).get('slack')
-    return requested(cfg) and isinstance(scope, dict) and not scope.get('channel_id')
+    notify = (cfg or {}).get('notify') or {}
+    scope = notify.get('slack') if isinstance(notify, dict) else None
+    slack_elsewhere = notify.get('interactive') == 'slack' or any(
+        isinstance(t, str) and t.startswith('slack:') for t in (cfg.get('notify_target'), cfg.get('notify_system_target')))
+    return requested(cfg) and isinstance(scope, dict) and not scope.get('channel_id') and not slack_elsewhere
 
 
 def path(root):
@@ -167,20 +170,22 @@ def applied(root, saved):
         save(root, state)
 
 
-def _wire(cfg, binding) -> bool:
+def _wire(cfg, binding, setup_args=None) -> bool:
     """The Hermes connection wiring the gateway's Slack owner needs; the card allowlists keep their
     current values (the invited operators are not granted card operations here)."""
     from types import SimpleNamespace
     import setup_integration
-    args = SimpleNamespace(yes=True, plugin_profile=binding['profile'], plugin_user_ids=None,
+    # the first setup keeps its own interactive mode, so missing tokens are asked for like any other
+    args = SimpleNamespace(yes=getattr(setup_args, 'yes', True), plugin_profile=binding['profile'], plugin_user_ids=None,
                            plugin_chat_ids=None, plugin_role_ids=None, plugin_project_ids=None)
     if (cfg.get('notify') or {}).get('interactive') == 'slack':
         return setup_integration._apply_plugin_integration(cfg, args)
     return setup_integration._apply_slack_text_bootstrap(cfg, args, binding)
 
 
-def run_setup(root, cfg):
-    """Create the requested channel through the native owner and return the config that points at it."""
+def run_setup(root, cfg, setup_args=None):
+    """Create the requested channel through the native owner and return the config that points at it.
+    ``setup_args`` is the first setup's arguments when it runs before any connection was wired."""
     import time
     import mcs_util
     import service_management
@@ -193,10 +198,14 @@ def run_setup(root, cfg):
         binding = state['binding']
         if state['runtime_mode'] == 'standalone':
             from adapters.slack.standalone import setup_channels
+            if setup_args is not None:
+                import setup_integration
+                if not setup_integration._apply_plugin_integration(cfg, setup_args):
+                    raise ValueError('slack_setup_credentials_or_scope_required')
             setup_channels(root, binding)
         else:
             # The gateway's Slack owner consumes pending intents when it starts.
-            if not _wire(cfg, binding):
+            if not _wire(cfg, binding, setup_args):
                 raise ValueError('slack_setup_credentials_or_scope_required')
             exe = mcs_util.hermes_exe(cfg)
             result = service_management.hermes_cli(exe, binding['profile'], 'gateway', 'status')

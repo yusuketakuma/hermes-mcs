@@ -287,7 +287,7 @@ def cmd_init(args) -> int:
     if summary_first:
         # Slack carries only まとめ配信: its channel ID completes the connection, so it is made before the save
         try:
-            cfg = slack_summary_channel.run_setup(HOME, cfg)
+            cfg = slack_summary_channel.run_setup(HOME, cfg, args)
         except (OSError, ValueError, TimeoutError) as error:
             return slack_channel_setup.report_problem(error)
     errors, _ = validate_config(cfg)

@@ -660,7 +660,7 @@ def preflight_errors(cfg):
     desired = None if _configured_channels(cfg) else plan(cfg)
     errors, warnings = validate_config(cfg)
     # a まとめ配信-only Slack connection gets its channel ID from the summary channel it creates
-    if desired or slack_summary_channel.requested(cfg):
+    if desired or slack_summary_channel.completes_connection(cfg):
         deferred = []
         if desired and cfg.get('notify_target') in (None, '', 'slack:new'):
             deferred.append('notify_target')
