@@ -537,7 +537,8 @@ def _replies_view(db, project_id, roll) -> dict:
                    f"返信の記録を確認できない（評価{ACQUISITION_STATES['not_fetched']}）" if r.get("reply_evaluation") == "unavailable"
                    else FOLLOWUP_KINDS["unanswered"]),
          "reply_conflict": r.get("reply_conflict") is True} for r in rows],
-        "next_planned": roll.get("next_planned"), "generated_at": roll.get("generated_at")}
+        "next_planned": roll.get("next_planned"), "generated_at": roll.get("generated_at"),
+        "valid_until": roll.get("valid_until")}
 
 
 def _open_requests(talk):

@@ -30,20 +30,27 @@ def write_reply_stats_tx(db, project_id, *, rollup_artifact_id, cfg, counts):
 
 
 def current_reply_rows(db, project_ids, digest):
-    """Valid list-count rows keyed by project."""
+    """Valid list-count rows keyed by project.
+
+    The counts were evaluated at the rollup's build time, so a row lasts only
+    until that rollup's own expiry (``valid_until``: the next day boundary or
+    the first post whose timestamp was still ahead)."""
     ids = list(project_ids)
     if not ids:
         return {}
     marks = ",".join("?" for _ in ids)
     rows = db.execute(
-        "SELECT s.project_id,s.rollup_artifact_id,s.message_count,s.latest_at,s.requests,s.not_found,s.unknown "
+        "SELECT s.project_id,s.rollup_artifact_id,s.message_count,s.latest_at,s.requests,s.not_found,s.unknown,"
+        "json_extract(a.meta,'$.valid_until') "
         "FROM patient_list_stats s JOIN artifacts a "
         "ON a.artifact_id=s.rollup_artifact_id AND a.project_id=s.project_id "
         f"WHERE s.project_id IN ({marks}) AND s.schema_version=? AND s.settings_digest=? "
-        "AND a.kind='patient_rollup' AND " + inference.current_meta_pred("a.meta"),
-        (*ids, SCHEMA_VERSION, digest)).fetchall()
+        "AND a.kind='patient_rollup' AND " + inference.current_meta_pred("a.meta") +
+        " AND json_type(a.meta,'$.valid_until') IN ('integer','real')"
+        " AND json_extract(a.meta,'$.valid_until')>?",
+        (*ids, SCHEMA_VERSION, digest, time.time())).fetchall()
     return {row[0]: {"rollup_artifact_id": row[1], "message_count": row[2], "latest_at": row[3],
-                     "requests": row[4], "not_found": row[5], "unknown": row[6]}
+                     "requests": row[4], "not_found": row[5], "unknown": row[6], "valid_until": row[7]}
             for row in rows}
 
 

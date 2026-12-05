@@ -89,7 +89,7 @@ def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
         import patient_context_refresh
         monkeypatch.setattr(patient_context_refresh, "inference_coverage",
                             lambda *a, **k: {"complete": True})
-        out, kept = local_chat_view._build_replies(view, 1, {})
+        out, kept, _ = local_chat_view._build_replies(view, 1, {})
         assert kept is True and out["state"] == "observed"
         stored = patient_list_stats.current_reply_rows(store.db, [1], DIGEST)[1]
         assert (out["requests"], out["not_found"], out["unknown"]) == (
@@ -100,7 +100,7 @@ def test_local_chat_uses_only_proof_bound_stats(tmp_path, monkeypatch):
         view.meta["generation_id"] = "stats-test-2"
         calls = []
         monkeypatch.setattr(patient_context_view, "replies", lambda *a: calls.append(1) or {"items": []})
-        out, _ = local_chat_view._build_replies(view, 1, {})
+        out, _, _ = local_chat_view._build_replies(view, 1, {})
         assert calls == [1] and out["requests"] == 0
     finally:
         store.close()
@@ -303,5 +303,120 @@ def test_input_writes_invalidates_stats_before_the_next_rebuild(tmp_path):
                              "VALUES('loop_candidate',1,1,'{}','{}',0)")
         assert patient_list_stats.current_reply_rows(store.db, [1], DIGEST) == {}
         assert 1 in patient_list_stats.projects_missing_current_rows(store.db, DIGEST)
+    finally:
+        store.close()
+
+
+def _future_reply_case(store, base, future):
+    """One request whose only later post carries a timestamp still ahead of ``base``."""
+    from extract_testkit import _hash
+    with store.db:
+        store.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=1", (base - 100,))
+        store.db.execute("UPDATE messages SET posted_at_ts=?,sender_id=2 WHERE message_id=2", (future,))
+    store.artifact_add(
+        "extract_v1", json.dumps({"requests": [{"kind": "rule", "ctx": "合成ルール"}]}),
+        project_id=1, message_id=1,
+        meta={"hash": _hash(store, 1), VERSION_KEY: CURRENT_VERSION})
+
+
+def test_reply_stats_expire_with_the_rollup_that_proved_them(tmp_path, monkeypatch):
+    import time
+
+    import local_chat_view
+
+    store = _seeded(tmp_path)
+    try:
+        base = int(time.time()) - 1000
+        future = base + 200
+        _future_reply_case(store, base, future)
+        monkeypatch.setattr(time, "time", lambda: base)
+        artifact_id = rollup.rebuild(store, 1, cfg={})
+        digest = patient_list_stats.settings_digest({})
+        stored = patient_list_stats.current_reply_rows(store.db, [1], digest)[1]
+        assert stored["valid_until"] == future == json.loads(store.db.execute(
+            "SELECT meta FROM artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()[0])["valid_until"]
+        assert (stored["requests"], stored["not_found"], stored["unknown"]) == (1, 1, 0)
+
+        import patient_context_refresh
+        monkeypatch.setattr(patient_context_refresh, "inference_coverage", lambda *a, **k: {"complete": True})
+        view = type("View", (), {"db": store.db, "meta": {"generation_id": "stats-expiry"}})()
+        before = local_chat_view._replies(view, 1, ({}, "sig"))
+        assert (before["not_found"], before["unknown"]) == (1, 0)
+
+        # The reply's timestamp has arrived: the stored row and the kept result of the same
+        # snapshot generation both stop being counts, and the read evaluates the posts again.
+        monkeypatch.setattr(time, "time", lambda: future + 1)
+        assert patient_list_stats.current_reply_rows(store.db, [1], digest) == {}
+        after = local_chat_view._replies(view, 1, ({}, "sig"))
+        assert (after["requests"], after["not_found"], after["unknown"]) == (1, 0, 1)
+    finally:
+        store.close()
+
+
+def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, monkeypatch):
+    import time
+
+    import local_chat_view
+    import rollup_builder
+    import snapshot_read_model
+
+    store = _seeded(tmp_path)
+    try:
+        base = int(time.time()) - 1000
+        future = base + 200
+        _future_reply_case(store, base, future)
+        monkeypatch.setattr(time, "time", lambda: base)
+        monkeypatch.setattr("mcs_util.load_config", lambda: {})
+        snapshot_read_model.materialize_read_model(store.db, None)
+        payload = json.loads(store.db.execute(
+            "SELECT payload FROM patient_request_rollup WHERE project_id=1").fetchone()[0])
+        assert payload["valid_until"] == future
+        assert tuple(store.db.execute(
+            "SELECT requests,not_found,unknown,valid_until FROM patient_reply_counts WHERE project_id=1"
+        ).fetchone()) == (1, 1, 0, future)
+        cached = patient_context_view.replies(store.db, 1)
+        assert len(patient_context_view._open_requests(cached)["unanswered"]) == 1
+
+        import patient_context_refresh
+        monkeypatch.setattr(patient_context_refresh, "inference_coverage", lambda *a, **k: {"complete": True})
+        view = type("View", (), {"db": store.db, "meta": {"generation_id": "materialized-expiry"}})()
+        with store.db:
+            store.db.execute("DELETE FROM patient_list_stats")
+        before, _, until = local_chat_view._build_replies(view, 1, {})
+        assert (before["not_found"], before["unknown"], until) == (1, 0, future)
+
+        monkeypatch.setattr(time, "time", lambda: future + 1)
+        assert not rollup_builder.materialized_time_fresh(payload)
+        fresh = patient_context_view.replies(store.db, 1)
+        waiting = patient_context_view._open_requests(fresh)
+        assert (len(fresh["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"])) == (1, 0, 1)
+        after, _, _ = local_chat_view._build_replies(view, 1, {})
+        assert (after["requests"], after["not_found"], after["unknown"]) == (1, 0, 1)
+    finally:
+        store.close()
+
+
+def test_reply_counts_of_a_snapshot_without_expiry_are_not_used(tmp_path, monkeypatch):
+    import time
+
+    import local_chat_view
+    import rollup_builder
+
+    store = _seeded(tmp_path)
+    try:
+        with store.db:
+            store.db.execute("CREATE TABLE patient_reply_counts(project_id INTEGER PRIMARY KEY,"
+                             "requests INTEGER NOT NULL,not_found INTEGER NOT NULL,unknown INTEGER NOT NULL)")
+            store.db.execute("INSERT INTO patient_reply_counts VALUES(1,9,9,9)")
+            # The same snapshot's stored evaluations carry no expiry either.
+            stale = json.dumps({"generated_at": time.time(), "items": [{"reply_state": None}] * 9,
+                                "recent_requests": [{"mid": 1}] * 9})
+            for table in ("patient_replies", "patient_request_rollup"):
+                store.db.execute(f"CREATE TABLE {table}(project_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
+                store.db.execute(f"INSERT INTO {table} VALUES(1,?)", (stale,))
+        view = type("View", (), {"db": store.db, "meta": {"generation_id": "old-snapshot"}})()
+        out, _, _ = local_chat_view._build_replies(view, 1, {})
+        assert out["requests"] == len(patient_context_view._replies_view(
+            store.db, 1, rollup_builder._build_request_rollup(store.db, 1, cfg={}))["items"]) != 9
     finally:
         store.close()

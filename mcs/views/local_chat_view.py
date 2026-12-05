@@ -2,9 +2,11 @@
 import base64
 import binascii
 import json
+import math
 import re
 import sqlite3
 import threading
+import time
 
 from mcs_contract import project_url
 from mcs_queries import UNKNOWN_TIME, register_search_fold
@@ -167,26 +169,6 @@ def _patient(view, row, signals, settings, budget):
         initial_import=phase,
         open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, budget))
     return result
-
-
-def _snapshot_eval_fresh_today(view):
-    """Materialized reply evaluation freezes day-granular time semantics at publish;
-    the rows only match a fresh computation while the snapshot's own generation
-    day is today (JST). Live databases carry no snapshot_meta and are current."""
-    store = _generation_store(view)
-    key = ("eval_fresh",)
-    if key not in store:
-        fresh = True
-        try:
-            row = view.db.execute("SELECT generated_at FROM snapshot_meta WHERE singleton=1").fetchone()
-        except sqlite3.OperationalError:
-            row = None
-        if row is not None and type(row[0]) in (int, float):
-            from datetime import datetime
-            from mcs_queries import JST
-            fresh = datetime.fromtimestamp(row[0], JST).date() == datetime.now(JST).date()
-        store[key] = fresh
-    return store[key]
 
 
 def _snapshot_table_exists(view, name):
@@ -608,7 +590,9 @@ def _stored_reply_row(view, project, cfg):
     key = ("reply-stats", project, digest)
     if key not in store:
         store[key] = _current_reply_rows(view, [project], digest).get(project)
-    return store[key]
+    row = store[key]
+    # The generation can outlive the row's expiry; an expired row is not a count.
+    return row if row is not None and time.time() < row["valid_until"] else None
 
 
 def _replies(view, project, settings, budget=None):
@@ -617,46 +601,57 @@ def _replies(view, project, settings, budget=None):
     unbuilt patient past it reads "not_computed" instead of building now."""
     store = _generation_store(view)
     key = ("replies", project, settings[1])
-    if key in store:
-        return store[key]
+    # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
+    if key in store and time.time() < store[key][1]:
+        return store[key][0]
     stored = _stored_reply_row(view, project, settings[0])
     if budget is not None and stored is None:
         if budget[0] <= 0:
             return {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
         budget[0] -= 1
-    replies, kept = _build_replies(view, project, settings[0])
+    replies, kept, valid_until = _build_replies(view, project, settings[0])
     if kept:
-        store[key] = replies
+        store[key] = (replies, valid_until)
     return replies
 
 
 def _build_replies(view, project, cfg):
-    """``(counts, whether every read succeeded)`` of the 連絡・返答の確認 card's requests; without readable
-    settings (``cfg`` None) completeness cannot be judged and the counts stay a lower bound."""
+    """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
+    card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
+    counts stay a lower bound."""
     import patient_context_view as pcv
 
     counts = None
     stored = _stored_reply_row(view, project, cfg)
     if stored is not None:
-        counts = (stored["requests"], stored["not_found"], stored["unknown"])
-    elif _snapshot_table_exists(view, "patient_reply_counts") and _snapshot_eval_fresh_today(view):
-        row = view.db.execute("SELECT requests,not_found,unknown FROM patient_reply_counts "
-                              "WHERE project_id=?", (project,)).fetchone()
+        counts = (stored["requests"], stored["not_found"], stored["unknown"], stored["valid_until"])
+    elif _snapshot_table_exists(view, "patient_reply_counts"):
+        try:
+            row = view.db.execute("SELECT requests,not_found,unknown,valid_until FROM patient_reply_counts "
+                                  "WHERE project_id=? AND valid_until>?", (project, time.time())).fetchone()
+        except sqlite3.OperationalError as error:
+            # A snapshot published before the rows carried their expiry: count from the posts.
+            if "no such column" not in str(error):
+                raise
+            row = None
         counts = tuple(row) if row is not None else None
     if counts is not None:
-        requests_total, not_found, unknown = counts
+        requests_total, not_found, unknown, valid_until = counts
     else:
         try:
             talk = pcv.replies(view.db, project)
         except sqlite3.OperationalError:
             # Possibly transient (busy/locked): retry on the next read instead of caching.
-            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False
+            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, False, None
         except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
             # Deterministic on one immutable snapshot: cache the failure instead of
             # rescanning every message of a broken patient on every list redraw.
-            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, True
+            return {"requests": None, "not_found": None, "unknown": None, "state": "failed"}, True, math.inf
         waiting = pcv._open_requests(talk)
         requests_total, not_found, unknown = len(talk["items"]), len(waiting["unanswered"]), len(waiting["reply_unknown"])
+        valid_until = talk.get("valid_until")
+        if type(valid_until) not in (int, float):
+            valid_until = -math.inf      # an evaluation without a known expiry is not kept
     # While analysis is unfinished a request may not be recognised yet: the counts are a lower bound,
     # as the 連絡・返答の確認 card says.
     try:
@@ -672,7 +667,7 @@ def _build_replies(view, project, cfg):
         # Deterministic on one immutable snapshot: cache the lower-bound state.
         pending, kept = True, True
     return {"requests": requests_total, "not_found": not_found,
-            "unknown": unknown, "state": "partial" if pending else "observed"}, kept
+            "unknown": unknown, "state": "partial" if pending else "observed"}, kept, valid_until
 
 
 # Rows shown per registered dataset; rows_total says how many the record holds.
