@@ -149,7 +149,7 @@ from semantic_due_selection import (
     _select_cloud_due as _select_cloud_due,
     _cloud_selection_page as _cloud_selection_page,
     _refill_due as _refill_due,
-    _FREE_HOLD_SCAN_FACTOR as _FREE_HOLD_SCAN_FACTOR,
+    _free_hold_scan_bound as _free_hold_scan_bound,
     _ARCHIVED_JOB as _ARCHIVED_JOB,
     _ELIGIBLE_SQL as _ELIGIBLE_SQL,
     _MALFORMED_JOB_SQL as _MALFORMED_JOB_SQL,
