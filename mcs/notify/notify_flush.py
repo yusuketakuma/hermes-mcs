@@ -33,19 +33,16 @@ import summary_schedule
 import semantic_send_gate
 import semantic_render
 from mcs_queries import HOLD_PROGRESS_SET
-from mcs_util import CONF_PATH, load_config
+from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
 TEXT_CHUNK_WIDTH = 1900
 
 
 def _config() -> dict:
-    return load_config(CONF_PATH)
-
-
-def _config_unreadable() -> bool:
-    """Whether config.json exists but cannot be read: its defaults say nothing about what is on."""
-    return mcs_util.config_read_state(CONF_PATH)[1] == "unreadable"
+    """config.json, or ``UnreadableConfig`` (empty) when it exists but cannot be read."""
+    cfg, state = mcs_util.config_read_state(CONF_PATH)
+    return mcs_util.UnreadableConfig() if state == "unreadable" else cfg
 
 
 def _format_event(ledger, ev) -> tuple[str, list[tuple[str, str]]]:
@@ -73,8 +70,7 @@ def _has_sent_progress(ev) -> bool:
 def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
     """Suppress a まとめ配信 turned off before any of it was sent, in either runtime and whether or
     not the Hermes command exists — dropped like the formatter's StaleSend, never sent late."""
-    if (ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg)
-            or _config_unreadable()):     # a broken config.json is not "turned off": the summary waits
+    if ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg):
         return False
     ledger.outbox_suppress(ev["event_id"])
     res["suppressed"] += 1

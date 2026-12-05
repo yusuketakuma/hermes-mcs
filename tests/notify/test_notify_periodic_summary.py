@@ -381,14 +381,13 @@ def test_unverified_or_unfetched_posts_are_not_reported_as_what_they_are_not(led
 
 def test_an_unreadable_config_holds_a_queued_summary_instead_of_dropping_it(led, monkeypatch, tmp_path):
     assert summary.maybe_issue(led, ON, now=T) == 1
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})          # load_config's fallback
-    monkeypatch.setattr(notify_flush, "_config_unreadable", lambda: True)
+    monkeypatch.setattr(notify_flush, "_config", notify_flush.mcs_util.UnreadableConfig)
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(tmp_path / "absent"))
     result = notify_flush.flush(led)
     assert result["suppressed"] == 0
     [ev] = _events(led)
     assert ev["state"] != "suppressed"
-    with pytest.raises(DeferredSend, match="periodic_summary_config_unreadable"):
+    with pytest.raises(DeferredSend, match="periodic_summary_config_invalid"):
         notify_flush._format_event(led, ev)
 
 
@@ -396,3 +395,13 @@ def test_an_unreadable_config_holds_a_queued_summary_instead_of_dropping_it(led,
 def test_a_target_that_is_not_text_is_reported_not_raised(value):
     errors = mcs_config.validate_config({"periodic_summary": {"enabled": True, "target": value}})[0]
     assert any(e.startswith("periodic_summary.target:") for e in errors)
+
+
+def test_the_flush_reads_an_unreadable_config_once_as_unknown(monkeypatch, tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text("{broken")
+    monkeypatch.setattr(notify_flush, "CONF_PATH", str(path))
+    cfg = notify_flush._config()
+    assert cfg == {} and not summary_schedule.turned_off(cfg)
+    path.write_text("{}")
+    assert summary_schedule.turned_off(notify_flush._config())

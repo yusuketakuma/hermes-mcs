@@ -11,6 +11,8 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from mcs_util import UnreadableConfig
+
 JST = ZoneInfo("Asia/Tokyo")
 
 MIN_INTERVAL = 10         # minutes — collection itself runs every 10 minutes
@@ -100,6 +102,8 @@ def target(cfg) -> str | None:
 def turned_off(cfg) -> bool:
     """Whether the summary is off: no block, or ``enabled`` false or absent. A mistyped ``enabled``
     (not a bool) is not, so a queued summary waits for the fix instead of being dropped."""
+    if isinstance(cfg, UnreadableConfig):
+        return False                # a config.json that cannot be read says nothing about the summary
     block = (cfg or {}).get("periodic_summary")
     return not isinstance(block, dict) or block.get("enabled", False) is False
 

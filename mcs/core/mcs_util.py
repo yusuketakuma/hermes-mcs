@@ -234,6 +234,11 @@ def load_config_checked(path: str = CONF_PATH, *, missing_ok: bool = False,
         return None
 
 
+class UnreadableConfig(dict):
+    """The empty defaults standing for a config.json that exists but cannot be read, so a caller can
+    tell "nothing is configured" from "the settings are unknown" in the same single read."""
+
+
 def config_read_state(path: str = CONF_PATH) -> tuple[dict, str]:
     """The settings ``load_config`` reads, with whether they were "read", or are defaults
     because the file is "missing" or "unreadable" (malformed, unreadable provider settings)."""
