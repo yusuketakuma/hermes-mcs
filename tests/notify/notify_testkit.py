@@ -255,8 +255,8 @@ def _add_request(led, title="残薬確認", assignee=None, due=None, *,
     return rid
 
 
-def _llm_extract(led, mid, content, version=True):
-    """A current extract_llm artifact of message ``mid`` (project 1)."""
+def _llm_extract(led, mid, content, version=True, pid=1):
+    """A current extract_llm artifact of message ``mid`` (project ``pid``)."""
     import extract_llm
     h = led.db.execute("SELECT content_hash FROM messages WHERE "
                        "message_id=?", (mid,)).fetchone()[0]
@@ -267,8 +267,8 @@ def _llm_extract(led, mid, content, version=True):
         meta["extract_version"] = extract_llm.EXTRACT_VERSION
     aid = led.db.execute(
         "INSERT INTO artifacts(kind,project_id,message_id,content,model,"
-        "meta,created_at) VALUES('extract_llm',1,?,?,'test',?,?)",
-        (mid, json.dumps(content, ensure_ascii=False), json.dumps(meta),
+        "meta,created_at) VALUES('extract_llm',?,?,?,'test',?,?)",
+        (pid, mid, json.dumps(content, ensure_ascii=False), json.dumps(meta),
          NOW)).lastrowid
     led.db.commit()
     return aid

@@ -299,7 +299,7 @@ def send(root, target):
     stage = "local"
     try:
         scope = settings(root, require_interactive=False)
-        destination(target, scope)
+        room = destination(target, scope)
         client, _ = load_credentials(root, scope)
         raw = sys.stdin.buffer.read(8 * 1024 * 1024 + 1)
         if len(raw) > 8 * 1024 * 1024:
@@ -328,11 +328,11 @@ def send(root, target):
         # The collector journals its in-flight marker before invoking this single attempt.
         with _wait_api_lock(scope["data_root"]):
             stage = "first"
-            client.send_message({"type": "text", "text": content}, channel_id=scope["channel_id"])
+            client.send_message({"type": "text", "text": content}, channel_id=room)
             stage = "accepted"
             for blob, name in blobs:
                 fid = client.upload_file(blob, name)
-                client.send_message({"type": "file", "fileId": fid}, channel_id=scope["channel_id"])
+                client.send_message({"type": "file", "fileId": fid}, channel_id=room)
         return 0
     except (ClientError, OSError, ValueError) as exc:
         # Before any wire call, or a definitive reject of the first post, nothing

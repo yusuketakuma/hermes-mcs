@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "決めた時刻ごとに新着をまとめて専用チャンネルへ送る「まとめ配信」を追加",
+  "summary": "患者ごとの通知とは別に、前回のまとめ以降に届いた投稿を1件にまとめ、専用の送り先（チャンネル「MCSまとめ配信」）へ送れます。薬局に関係する内容・自事業所に関係する内容・入院の連絡・ご逝去とお看取りは「患者名（時刻）— 要約」で並べ、それ以外は件数だけを伝えます。既定はオフです。",
+  "upgrade": "追加操作は不要です。使うときは setup の「まとめ配信」で有効にするか、設定に periodic_summary.enabled=true を足します（既定の時刻は毎日8時から20時まで60分おき）。チャットへ送るには、専用のチャンネルを作って通知用の Bot を参加させ、periodic_summary.target に slack:・discord:・lineworks: の形で指定します。時刻・曜日・休日ごとの間隔は periodic_summary.schedule と periodic_summary.holidays で決めます。Hermes 連携では gateway の再起動後に反映されます。",
+  "details": [
+    "要約は投稿ごとの既存の抽出結果を使い、まとめのための推論は追加しない。添付の画像・PDFの中身は読まず、添付だけの投稿は別に数える。",
+    "患者ごとの通知先（notify_target）へは送らない。periodic_summary.target が未設定のときは記録だけ残す。",
+    "対象は患者ごとの通知と同じ。アーカイブ済みの患者、新しく登録した患者の過去の履歴、notify_max_age_h より古い投稿は入れない。",
+    "一度まとめに入れた投稿は再度出さない。チャットへの送信に失敗したまとめも入れ直さない。",
+    "抽出がまだ終わっていない投稿は次回に回し、15分たっても抽出結果がない投稿は「要約がまだない投稿」として患者名と時刻だけを出す。",
+    "まとめの記録（台帳の artifacts、kind=periodic_summary）は患者IDと要約を持ち、患者名は持たない。",
+    "祝日は自動では判定しない。periodic_summary.holidays に日付を並べる。",
+    "MCS のスタンプ（見ました）は押さない。",
+    "ローカルの患者ワークスペースに画面「まとめ配信」を追加。保存したまとめを新しい順に表示し、閲覧範囲外の患者の投稿は件数だけを出す。常駐モードでは表示した患者を閲覧記録に残す。"
+  ],
+  "refs": [
+    "mcs/notify/notify_periodic_summary.py",
+    "mcs/core/summary_schedule.py",
+    "mcs/notify/notify_sender.py",
+    "mcs/views/periodic_summary_view.py"
+  ]
+}

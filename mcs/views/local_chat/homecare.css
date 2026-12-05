@@ -235,3 +235,9 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
   .visit-time:not(.visit-time-none) { font-size: var(--fs-xl); }
   .day-nav input { flex: 1; width: auto; font-size: var(--fs-lg); }
 }
+/* まとめ配信 */
+.summary-list { display: grid; gap: 12px; }
+.summary-lead { margin: 4px 0 8px; }
+.summary-entries { margin: 4px 0 10px; padding-left: 1.2em; }
+.summary-entries li { margin: 2px 0; line-height: 1.6; }
+.summary-entries .text-button { padding: 0; font-weight: 600; }

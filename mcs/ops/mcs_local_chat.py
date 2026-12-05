@@ -31,6 +31,7 @@ import local_chat_requests
 import local_chat_stamps
 import local_chat_view
 import local_chat_vocabulary
+import periodic_summary_view
 import homecare_catalog
 import homecare_route
 import homecare_store
@@ -69,6 +70,7 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
          "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
          "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
          "pharmacy.js": ("pharmacy.js", "text/javascript; charset=utf-8"),
+         "summary.js": ("summary.js", "text/javascript; charset=utf-8"),
          "style.css": ("style.css", "text/css; charset=utf-8"),
          "mcs.css": ("mcs.css", "text/css; charset=utf-8"),
          "homecare.css": ("homecare.css", "text/css; charset=utf-8")}
@@ -142,7 +144,10 @@ def response(snapshot, allowed, route, query):
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
-    if route != "patients":
+    if route == "summaries":
+        if project is not None or message is not None or text:
+            raise ValueError("bad_arguments")
+    elif route != "patients":
         if route not in ROOM_ROUTES:
             raise ValueError("unknown_view")    # before the room check, so a refusal is recorded under a real view
         # Plain ASCII digits only, so the room that is read is always the room read_subject records.
@@ -154,6 +159,8 @@ def response(snapshot, allowed, route, query):
     try:
         if route == "patients":
             return local_chat_view.patients(view, allowed, query=text, cursor=cursor)
+        if route == "summaries":
+            return periodic_summary_view.summaries(view, allowed, cursor=cursor)
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -184,6 +191,8 @@ def read_subject(route, query, result=None):
     searched = bool(params.get("q"))
     if route == "patients":
         return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
+    if route == "summaries":
+        return None, periodic_summary_view.listed_projects(result), searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
     return project, [] if project is None else [project], searched
@@ -417,6 +426,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "vocabulary": local_chat_vocabulary.payload(),
                 "stamps": local_chat_stamps.available(self),
                 "routes": self.server.route_settings is not None,
+                "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host), "login": self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 

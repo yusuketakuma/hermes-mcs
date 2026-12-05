@@ -10,6 +10,7 @@ import bounded_http
 import install_options_contract
 from mcs_util import REPO
 from stats_math import finite_number
+import summary_schedule
 
 # ---- typesafe config rules ------------------------------------------
 # name -> (required, check) — check(v) -> error string | None
@@ -212,6 +213,7 @@ CONFIG_RULES = {
     "local_llm":             (False, _dict),
     "health":                (False, _dict),
     "daily_digest":          (False, _dict),
+    "periodic_summary":      (False, _dict),
     "drug_map":              (False, _drug_map_config),
     "backup":                (False, _backup_config),
     "urgency_escalation":    (False, _urgency_escalation),
@@ -531,6 +533,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                 errors.append("daily_digest.scope: 通知する範囲の指定を確認してください。" + (
                     flt if isinstance(flt, str) else
                     "mineは操作したユーザーの指定が必要です。station:/project:/days:を使ってください"))
+    if isinstance(cfg.get("periodic_summary"), dict):
+        errors.extend(summary_schedule.config_problems(cfg["periodic_summary"]))
     if isinstance(cfg.get("notify"), dict):
         errors.extend(validate_notify(cfg["notify"]))
         # a scope block for the transport that is NOT active is stale —

@@ -285,7 +285,12 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
             raise semantic_send_gate.DeferredSend(stale)
         if stale:
             raise semantic_send_gate.StaleSend(stale)
-    if ev["kind"] in ("task_reminder", "daily_digest"):
+    if ev["kind"] == "periodic_summary":
+        # frozen at issue; turning the summary off drops a still-queued one
+        import notify_periodic_summary
+        if notify_periodic_summary.settings(config()) is None:
+            raise semantic_send_gate.StaleSend("periodic_summary_disabled")
+    if ev["kind"] in ("task_reminder", "daily_digest", "periodic_summary"):
         # Frozen text like semantic_notice — sanitized at enqueue time
         # (mentions defused), the sender just relays it.
         text = payload.get("text")
