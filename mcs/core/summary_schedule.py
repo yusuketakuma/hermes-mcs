@@ -88,13 +88,18 @@ def patient_and_ops_targets(cfg) -> set:
     return found
 
 
+def configured_target(cfg) -> str | None:
+    """The destination an enabled summary names, as written: not checked, and ``slack:new`` until
+    its channel exists. Setup reads it to know which connection the summary needs."""
+    block = (cfg or {}).get("periodic_summary")
+    value = block.get("target") if isinstance(block, dict) and block.get("enabled") is True else None
+    return value if isinstance(value, str) else None
+
+
 def target(cfg) -> str | None:
     """The dedicated chat destination of an enabled summary; never the patient channel."""
-    block = (cfg or {}).get("periodic_summary")
-    if not isinstance(block, dict) or block.get("enabled") is not True:
-        return None
-    value = block.get("target")
-    if not (isinstance(value, str) and _TARGET.fullmatch(value)) or value in patient_and_ops_targets(cfg):
+    value = configured_target(cfg)
+    if not (value and _TARGET.fullmatch(value)) or value in patient_and_ops_targets(cfg):
         return None                 # a shared channel would carry patient names to the wrong readers
     return value
 

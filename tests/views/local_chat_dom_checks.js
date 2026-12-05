@@ -1270,13 +1270,14 @@ function checkVocabularyFallbacks() {
 
 
 async function checkSummaryScreen() {
-  // まとめ配信: a rail of slots, count tiles that filter the picked slot, and the same posts by section or by patient.
+  // まとめ配信: a rail of slots, count badges that filter the picked slot, and one list of posts ordered by section or by patient.
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
   const all = (node, test, out = []) => {if (test(node)) out.push(node); for (const child of node.children || []) all(child, test, out); return out;};
   const cls = name => node => node.className.split(" ").includes(name);
   const entry = (pid, mid, name, summary) => ({project_id: pid, message_id: mid, posted_at: 1764910800 + mid, name, summary});
-  const record = {id: 2, slot: "2026-12-05T14:00:00+09:00", since: 1764907200, until: 1764910800, upcoming: null, total: 6, other: 2, attachment_only: 0,
+  const record = {id: 2, slot: "2026-12-05T14:00:00+09:00", since: 1764907200, until: 1764910800, upcoming: null, total: 7, other: 2, attachment_only: 0,
     unfetched: 1, skipped: 0, outside_scope: 0, sections: [
+      {key: "med_change", title: "処方の変更", short: "処方変更", icon: "🔄", entries: [entry(2, 13, "見本 太郎", "合成薬Bを増量")]},
       {key: "pharmacy", title: "薬局に関係する内容", short: "薬局", icon: "💊", entries: [entry(1, 10, "合成 <b>花子</b>", "合成薬Aの残薬確認"), entry(2, 11, "見本 太郎", null)]},
       {key: "admission", title: "入院の連絡", short: "入院", icon: "🏥", entries: [entry(1, 12, "合成 <b>花子</b>", "合成病院へ入院")]}]};
   const quiet = {...record, id: 1, slot: "2026-12-05T13:00:00+09:00", total: 0, other: 0, unfetched: 0, sections: []};
@@ -1285,33 +1286,38 @@ async function checkSummaryScreen() {
   sandbox.openMcs = async id => {opened.push(id);};
   try {
     await run("showSummaries()");
-    const slots = () => all(panel, cls("summary-slot")), groups = () => all(panel, cls("summary-group"));
-    const tile = label => all(panel, cls("summary-tile")).find(node => content(node).includes(label));
-    assert.deepEqual(slots().map(node => node.children.map(child => child.textContent)), [["14:00", "6件", "💊 🏥"]]);
-    assert.deepEqual(groups().map(node => node.dataset.section), ["pharmacy", "admission"]);
-    // Staff text is drawn as text; a missing summary says so and never reads as "nothing happened".
-    const names = all(panel, cls("summary-who"));
-    assert.deepEqual(names.map(node => node.textContent), ["合成 <b>花子</b>", "見本 太郎", "合成 <b>花子</b>"]);
-    assert.match(content(groups()[0]), /要約なし（本文を確認してください）/);
-    assert.match(content(panel), /本文をまだ取得できていない投稿が1件あります（内容は確認できていません）/);
-    names[1].onclick(); assert.deepEqual(opened, [2]);
-    // Counts that list nothing are plain tiles; the others narrow the list and release it again.
-    assert.equal(tile("その他").tagName, "div"); assert.equal(tile("本文未取得").tagName, "div");
-    tile("入院").onclick(); assert.deepEqual(groups().map(node => node.dataset.section), ["admission"]);
-    tile("入院").onclick(); assert.equal(groups().length, 2);
-    // By patient: one card per patient, each row led by its section.
+    const slots = () => all(panel, cls("summary-slot")), rows = () => all(panel, cls("summary-row"));
+    const count = label => all(panel, cls("summary-count")).find(node => content(node).includes(label));
+    const placed = () => rows().map(node => [node.dataset.section, find(node, cls("summary-who")).textContent]);
+    assert.deepEqual(slots().map(node => node.children.map(child => child.textContent)), [["14:00", "7件", "🔄💊🏥"]]);
+    // By section: the posts in the sections' order, each led by its section's icon; a rule marks where the section changes.
+    assert.deepEqual(placed(), [["med_change", "見本 太郎"], ["pharmacy", "合成 <b>花子</b>"], ["pharmacy", "見本 太郎"], ["admission", "合成 <b>花子</b>"]]);
+    assert.deepEqual(rows().map(node => cls("summary-row-break")(node)), [false, true, false, true]);
+    // The icon alone is drawn, and its section's full name is the tooltip; the count badge pairs the icon with its short name.
+    const badge = find(rows()[0], cls("summary-badge"));
+    assert.equal(badge.textContent, "🔄"); assert.equal(badge.title, "処方の変更");
+    assert.deepEqual(count("処方変更").children.map(child => child.textContent), ["🔄", "処方変更", "1"]); assert.equal(count("処方変更").title, "処方の変更");
+    // Staff text is drawn as text; a missing summary says so and never reads as "nothing happened". What was not read is said.
+    assert.match(content(rows()[2]), /要約なし（本文を確認してください）/);
+    assert.match(content(find(panel, cls("summary-notes"))), /本文未取得 1件（内容は未確認）/);
+    find(rows()[2], cls("summary-who")).onclick(); assert.deepEqual(opened, [2]);
+    // Counts that list nothing are plain badges; the others narrow the list and release it again.
+    assert.equal(count("その他").tagName, "span"); assert.equal(count("本文未取得").tagName, "span");
+    count("入院").onclick(); assert.deepEqual(placed(), [["admission", "合成 <b>花子</b>"]]);
+    count("入院").onclick(); assert.equal(rows().length, 4);
+    // By patient: the same rows gathered patient by patient, in the order the sections first name each one.
     find(panel, node => node.className === "tab" && node.textContent === "患者ごと").onclick();
-    assert.deepEqual(groups().map(node => [node.dataset.section, all(node, cls("summary-row")).length]), [["patient", 2], ["patient", 1]]);
-    assert.match(content(groups()[0]), /💊 薬局[\s\S]*🏥 入院/);
+    assert.deepEqual(placed(), [["pharmacy", "見本 太郎"], ["med_change", "見本 太郎"], ["pharmacy", "合成 <b>花子</b>"], ["admission", "合成 <b>花子</b>"]]);
+    assert.deepEqual(rows().map(node => cls("summary-row-break")(node)), [false, false, true, false]);
     // Older slots join the rail; the arrow keys move the pick, and an empty slot says nothing arrived.
     await find(panel, cls("load-more")).onclick();
     assert.deepEqual(asked, [["summaries", null], ["summaries", "2"]]);
-    assert.deepEqual(slots().map(node => node.children[1].textContent), ["6件", "新着なし"]);
-    assert.equal(groups().length, 2, "loading more keeps the picked slot");
+    assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着なし"]);
+    assert.equal(rows().length, 4, "loading more keeps the picked slot");
     find(panel, cls("summary-slots")).onkeydown({key: "ArrowDown", preventDefault() {}});
     assert.equal(document.activeElement, slots()[1]);
     assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に新しい投稿はありませんでした。/);
-    assert.equal(tile("新着").tagName, "div"); assert.equal(groups().length, 0);
+    assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
   } finally {sandbox.openMcs = realOpen;}
 }
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();

@@ -3,11 +3,12 @@
 The summary is a second, coarser view next to the per-patient cards. Each
 due time slot (``summary_schedule``) issues one record — an artifact of
 kind ``periodic_summary`` — built only from what extraction already
-stored: each post's ``summary`` (else the lines its card shows), ``events``, ``meds`` and ``requests``.
-No inference runs here and attachments are not read. Every post lands in
-exactly one place: 逝去・看取り, 入院, 薬局に関係, 自事業所に関係, the
-count of the rest, or — when it could not be read — an explicit
-not-summarized / attachment-only count.
+stored: each post's ``summary`` (else the lines its card shows), ``events``, ``meds``,
+``patient_context`` and ``requests``. No inference runs here and attachments are not read.
+Every post lands in exactly one place: 逝去・看取り, 入院, 退院・転院, 処方の変更, 服薬状況,
+薬局に関係, 自事業所に関係, the count of the rest, or — when it could not be read — an
+explicit not-summarized / attachment-only count. What a post states is reported as stated:
+nothing here compares it with an earlier post.
 
 The record is what "already reported" means: the next window starts where
 the last record ended, whatever happened to its chat delivery. Posts the
@@ -28,6 +29,7 @@ import mcs_queries
 import self_identity
 from addressee import own_target_words, target_text_matches
 from mcs_config import positive_number_problem
+from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name
 from notify_render import live_notification_rows
@@ -40,11 +42,22 @@ DAY_S = 86400
 FIRST_WINDOW_S = 3600     # the first summary never reaches into older unread posts
 GRACE_S = 900             # how long a post may wait for its extraction
 SUMMARY_CAP = 200         # characters of one entry's summary in the chat text
-TITLES = {"pharmacy": "薬局に関係する内容", "own": "{own}に関係する内容",
-          "admission": "入院の連絡", "eol": "ご逝去・お看取り",
-          "unsummarized": "要約がまだない投稿"}
-SHORT = {"pharmacy": "薬局", "own": "{own}", "admission": "入院", "eol": "ご逝去・お看取り", "unsummarized": "要約待ち"}
-ICONS = {"pharmacy": "💊", "own": "🏠", "admission": "🏥", "eol": "🕊", "unsummarized": "⏳"}
+# One badge per place a post is reported under, in display order: (icon, short name, full name).
+# Each listed post carries its icon; the counts line pairs every icon with its short name.
+SECTIONS = {
+    "med_change": ("🔄", "処方変更", "処方の変更"),
+    "adherence": ("📋", "服薬状況", "服薬状況（残薬・飲み忘れなど）"),
+    "pharmacy": ("💊", "薬局", "薬局に関係する内容"),
+    "own": ("🏠", "{own}", "{own}に関係する内容"),
+    "admission": ("🏥", "入院", "入院の連絡"),
+    "discharge": ("🚪", "退院・転院", "退院・転院の連絡"),
+    "eol": ("🕊", "逝去・看取り", "ご逝去・お看取り"),
+    "unsummarized": ("⏳", "要約待ち", "要約がまだない投稿"),
+}
+# medication_management details that describe how the medicines are actually taken and kept
+_ADHERENCE_KEYS = frozenset({
+    "actual_dose", "actual_frequency", "residual_quantity", "missed_doses", "swallowing", "self_management",
+    "supporter", "support_method", "medication_manager", "storage_status", "storage_place"})
 # Body/summary words that make a post medication-related even when its
 # request target was absent or extracted for another profession. The
 # own-office target itself is centralized in addressee.py.
@@ -61,7 +74,9 @@ def _patient_items(facts, key) -> list:
 def _events(facts) -> set:
     """Event kinds of the post — from records when extraction kept their subject and time."""
     if isinstance(facts.get("event_records"), list) and facts["event_records"]:
-        return {r.get("kind") for r in _patient_items(facts, "event_records") if r.get("status") != "past" and r.get("unverified") is not True}
+        # 「入院した場合は連絡を」 is not an admission; a scheduled one is still an admission notice
+        return {r["kind"] for r in _patient_items(facts, "event_records") if isinstance(r.get("kind"), str)
+                and r.get("status") not in ("past", "conditional") and r.get("unverified") is not True}
     return {e for e in facts.get("events") or [] if isinstance(e, str)} \
         if isinstance(facts.get("events"), list) else set()
 
@@ -85,12 +100,21 @@ def _summary(db, mid, facts) -> str | None:
 def _section(facts, row, own_names, summary, target_words) -> str:
     """The one place a summarized post is reported under."""
     events = _events(facts)
-    if "eol" in events:
-        return "eol"
-    if "admission" in events:
-        return "admission"
+    for key, kinds in (("eol", {"eol"}), ("admission", {"admission"}), ("discharge", {"discharge", "transfer"})):
+        if events & kinds:
+            return key
+    meds = _patient_items(facts, "meds")
+    # the same reading of "the prescription changed" as the signals: not a past report, not 「〜は出来ない」
+    if any(m.get("action") in CHANGE_ACTIONS and med_is_patient_current(m)
+           and not med_capability_evidence(m.get("evidence")) for m in meds):
+        return "med_change"
+    if any(c.get("category") == "medication_management" and c.get("unverified", False) is False
+           and any(isinstance(d, dict) and isinstance(d.get("key"), str) and d["key"] in _ADHERENCE_KEYS
+                   for d in (c["details"] if isinstance(c.get("details"), list) else ()))
+           for c in _patient_items(facts, "patient_context")):
+        return "adherence"
     requests = facts.get("requests") if isinstance(facts.get("requests"), list) else []
-    if (_patient_items(facts, "meds") or "prescription_inquiry" in events
+    if (meds or "prescription_inquiry" in events
             or any(isinstance(r, dict) and target_text_matches(r.get("to"), target_words) for r in requests)):
         return "pharmacy"
     text = f"{row['body_text'] or ''}\n{summary or ''}"
@@ -161,42 +185,39 @@ def _when(moment, today) -> str:
 
 def render_text(db, record, *, subtext: bool = False) -> str:
     """The record as the chat text, in ``summary_markup``'s line grammar: a title, one line of
-    counts, then each section's posts and the notes. Patient names are resolved here, not stored.
-    ``subtext`` writes the notes in Discord's small text."""
+    counts that names every icon, each post led by its icon, and one line of notes. Patient names
+    are resolved here, not stored. ``subtext`` writes the notes in Discord's small text."""
     slot = datetime.fromisoformat(record["slot"])
     end = datetime.fromtimestamp(record["until"], JST)
     own = markup.literal(plain_notice(record["own"], 30) or "自事業所")
-    grouped = {key: [e for e in record["entries"] if e["section"] == key] for key in TITLES}
-    counts = [f"{ICONS[key]} {SHORT[key].format(own=own)} {len(found)}" for key, found in grouped.items() if found]
+    grouped = {key: [e for e in record["entries"] if e["section"] == key] for key in SECTIONS}
+    counts = [f"{SECTIONS[key][0]} {SECTIONS[key][1].format(own=own)} {len(found)}" for key, found in grouped.items() if found]
     if record["other"]:
         counts.append(f"その他 {record['other']}")
     lines = [markup.title(f"🗒 MCS まとめ配信　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"),
              f"新着 {record['total']}件" + ("　｜　" + "　".join(counts) if counts else "")
              if record["total"] else "新しい投稿はありません。"]
     for key, entries in grouped.items():
-        if not entries:
-            continue
-        lines += ["", markup.section(f"{ICONS[key]} {TITLES[key].format(own=own)}（{len(entries)}件）")]
         for entry in entries:
             who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
             summary = None if key == "unsummarized" else (
                 plain_notice(entry["summary"], SUMMARY_CAP) or "要約なし（本文を確認してください）")
-            lines.append(markup.entry(markup.literal(who), _when(datetime.fromtimestamp(entry["posted_at"], JST), end.date()),
+            lines.append(markup.entry(SECTIONS[key][0], markup.literal(who),
+                                      _when(datetime.fromtimestamp(entry["posted_at"], JST), end.date()),
                                       summary and markup.literal(summary)))
+    # what was not read is said, never left out: an unread attachment or body is not "nothing there"
     notes = []
-    if record["other"]:
-        notes.append(f"薬局に関係しない投稿は{record['other']}件でした。")
     if record["attachment_only"]:
-        notes.append(f"添付だけの投稿は{record['attachment_only']}件ありました（添付の中身は読んでいません）。")
+        notes.append(f"添付のみ {record['attachment_only']}件（中身は未読）")
     if record.get("unfetched"):
-        notes.append(f"本文をまだ取得できていない投稿が{record['unfetched']}件あります（内容は確認できていません）。")
+        notes.append(f"本文未取得 {record['unfetched']}件（内容は未確認）")
     if record.get("skipped"):
-        notes.append(f"前回のまとめから24時間以上あいたため、それより前の{record['skipped']}件は対象にしていません。")
+        notes.append(f"24時間より前の{record['skipped']}件は対象外")
     if record.get("upcoming"):
         upcoming = datetime.fromisoformat(record["upcoming"])
-        notes.append(f"{end:%H:%M}以降の投稿は、次回（{_when(upcoming, end.date())}）のまとめで確認します。")
+        notes.append(f"{end:%H:%M}以降は次回（{_when(upcoming, end.date())}）")
     if notes:
-        lines += ["", *(markup.note(text, subtext=subtext) for text in notes)]
+        lines.append(markup.note(" ／ ".join(notes), subtext=subtext))
     return "\n".join(lines)
 
 
@@ -234,5 +255,7 @@ def maybe_issue(ledger, cfg, now=None) -> int:
             return 0
         ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
         if target is not None:
-            ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"]})
+            # the listed patients travel with the text: one archived before the send holds it back
+            ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"],
+                                              "project_ids": sorted({e["project_id"] for e in record["entries"]})})
     return 1

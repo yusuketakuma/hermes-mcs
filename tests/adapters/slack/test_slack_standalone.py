@@ -444,12 +444,9 @@ def test_a_file_swapped_outside_after_the_check_is_never_read(tmp_path, monkeypa
 SUMMARY = "\n".join([
     "## 🗒 MCS まとめ配信　10/1（木）12:00",
     "新着 3件　｜　💊 薬局 2　その他 1",
-    "",
-    "**💊 薬局に関係する内容（2件）**",
-    "• **合成 太郎** （11:13）　残薬の確認 *至急* <!channel>",
-    "• **合成 花子** （11:20）",
-    "",
-    "※ 薬局に関係しない投稿は1件でした。"])
+    "💊 **合成 太郎** 11:13　残薬の確認 *至急* <!channel>",
+    "⏳ **合成 花子** 11:20",
+    "※ 添付のみ 1件（中身は未読）"])
 
 
 def test_a_summary_is_drawn_as_blocks_and_staff_text_stays_literal(config, tmp_path, monkeypatch):
@@ -459,16 +456,17 @@ def test_a_summary_is_drawn_as_blocks_and_staff_text_stays_literal(config, tmp_p
     assert outcome["result"] == "delivered"
     post = next(kwargs for op, kwargs in client.calls if op == "create")
     blocks = post["blocks"]
-    assert [block["type"] for block in blocks] == ["header", "rich_text", "divider", "rich_text", "context"]
+    # three blocks however many posts: the header, one rich text of lines, the notes
+    assert [block["type"] for block in blocks] == ["header", "rich_text", "context"]
     assert blocks[0]["text"] == {"type": "plain_text", "text": "🗒 MCS まとめ配信　10/1（木）12:00"}
-    title, posts = blocks[3]["elements"]
-    assert title["elements"] == [{"type": "text", "text": "💊 薬局に関係する内容（2件）", "style": {"bold": True}}]
-    assert posts["style"] == "bullet" and posts["elements"][0]["elements"] == [
-        {"type": "text", "text": "合成 太郎", "style": {"bold": True}},
-        {"type": "text", "text": "（11:13）　残薬の確認 *至急* <!channel>"}]          # text runs: never mrkdwn
-    assert posts["elements"][1]["elements"] == [{"type": "text", "text": "合成 花子", "style": {"bold": True}},
-                                                {"type": "text", "text": "（11:20）"}]
-    assert blocks[4]["elements"] == [{"type": "plain_text", "text": "※ 薬局に関係しない投稿は1件でした。"}]
+    counts, first, second = blocks[1]["elements"]
+    assert counts == {"type": "rich_text_section", "elements": [{"type": "text", "text": "新着 3件　｜　💊 薬局 2　その他 1"}]}
+    assert first["elements"] == [
+        {"type": "text", "text": "💊 "}, {"type": "text", "text": "合成 太郎", "style": {"bold": True}},
+        {"type": "text", "text": " 11:13　残薬の確認 *至急* <!channel>"}]          # text runs: never mrkdwn
+    assert second["elements"] == [{"type": "text", "text": "⏳ "}, {"type": "text", "text": "合成 花子", "style": {"bold": True}},
+                                  {"type": "text", "text": " 11:20"}]
+    assert blocks[2]["elements"] == [{"type": "plain_text", "text": "※ 添付のみ 1件（中身は未読）"}]
     # the notification text is the same lines without markup, escaped as every other text send
     assert post["text"].startswith("🗒 MCS まとめ配信") and "**" not in post["text"] and "<!channel>" not in post["text"]
     assert not post["mrkdwn"]

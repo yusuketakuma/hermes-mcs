@@ -118,13 +118,20 @@ def _unsent(state) -> bool:
     return state['state'] == 'pending' and state['record']['state'] == 'pending'
 
 
+def _reverifiable(state) -> bool:
+    """A created channel whose check stopped at a read (the channel or its members). An explicit rerun
+    reads again: the record keeps its ID, so no second create is sent."""
+    return (state['state'] == 'blocked' and state['record']['id'] is not None
+            and state.get('reason') in ('slack_setup_channel_unverified', 'slack_setup_members_unverified'))
+
+
 def prepare(root, cfg):
     """The intent for a requested summary channel: resumed, reused once created, or new. A request
     that sent nothing is rebuilt from the current config, so it never invites operators since removed."""
     if not requested(cfg):
         return None
     state = read(root)
-    if state is not None and not _rearmable(state) and not _unsent(state):
+    if state is not None and not _rearmable(state) and not _unsent(state) and not _reverifiable(state):
         return state                # resumed, held, or an existing channel to point at again
     # only the Slack connection is needed, whatever the patient and system routes are
     binding, users = channels.identity(cfg)
@@ -132,6 +139,12 @@ def prepare(root, cfg):
     path(root).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with config_edit._edit_lock(str(path(root))):
         state = read(root)
+        if state is not None and _reverifiable(state):
+            # the same connection and operators only: the channel was made and invited for those
+            if all(state[key] == value for key, value in wanted.items()):
+                state.update(state='pending', reason=None)
+                save(root, state)
+            return state
         if state is not None and not _rearmable(state) and not (
                 _unsent(state) and any(state[key] != value for key, value in wanted.items())):
             return state
@@ -151,10 +164,10 @@ def candidate(root, cfg):
         raise ValueError('slack_setup_binding_mismatch')    # made by another Slack connection
     result = deepcopy(cfg)
     result['periodic_summary']['target'] = 'slack:' + state['record']['id']
-    # The connection schema requires a channel ID even when Slack carries only the summary
-    scope = result.setdefault('notify', {}).setdefault('slack', {})
-    if not scope.get('channel_id'):
-        scope['channel_id'] = state['record']['id']
+    # The connection schema requires a channel ID even when Slack carries only the summary. A Slack
+    # connection that also carries cards or patient text keeps its own channel: it is never filled here.
+    if completes_connection(cfg):
+        result['notify']['slack']['channel_id'] = state['record']['id']
     return result
 
 

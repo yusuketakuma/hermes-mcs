@@ -1,8 +1,9 @@
 "use strict";
-// まとめ配信: the stored periodic summaries. A rail lists the slots by day; the pane shows the picked slot with count tiles
-// that filter it and a switch between its sections and its patients. Only the posts of patients in this staff member's
-// scope are listed. Nothing is kept between visits. Needs app.js and homecare.js.
-const SUMMARY_TONES = {pharmacy: "info", own: "planned", admission: "warn", eol: "", unsummarized: "muted"};
+// まとめ配信: the stored periodic summaries. A rail lists the slots by day; the pane shows the picked slot as one dense list.
+// Every post carries the icon badge of the place it is reported under. One row of count badges names the icons and narrows
+// the list, and a switch beside the title orders it by patient. Only the posts of patients in this staff member's scope are listed. Nothing is
+// kept between visits. Needs app.js and homecare.js.
+const SUMMARY_TONES = {med_change: "planned", adherence: "done", pharmacy: "info", own: "", admission: "warn", discharge: "warn", eol: "", unsummarized: "muted"};
 const summaryDay = ts => fmt(ts, {year: "numeric", month: "numeric", day: "numeric"});
 const summaryClock = ts => fmt(ts, {hour: "2-digit", minute: "2-digit"});
 // A time on the same JST day as `base` is shown without its date.
@@ -14,60 +15,66 @@ function summaryDayLabel(ts) {
   return near ? `${near}　${label}` : label;
 }
 function summaryOpen(entry) {
-  const who = el("button", entry.name || `患者 ${entry.project_id}`, "text-button summary-who"); who.type = "button";
-  who.title = "この患者の投稿を開く"; who.onclick = () => openMcs(entry.project_id).catch(fail);
+  const name = entry.name || `患者 ${entry.project_id}`, who = el("button", name, "text-button summary-who"); who.type = "button";
+  // a long name is cut to its column, so the tooltip carries it whole
+  who.title = `${name}（この患者の投稿を開く）`; who.onclick = () => openMcs(entry.project_id).catch(fail);
   return who;
 }
-// One post: its time, then `lead` (the patient under a section, the section under a patient), then the summary.
-function summaryRow(entry, section, base, lead) {
-  const row = el("li", null, "summary-row");
+// A section's icon as a badge: the icon alone is shown, and the section's full name is its tooltip and its spoken name.
+function summaryBadge(section) {
+  const badge = chip(section.icon, SUMMARY_TONES[section.key] || "");
+  badge.className += " summary-badge"; badge.title = section.title;
+  badge.setAttribute("role", "img"); badge.setAttribute("aria-label", section.title);
+  return badge;
+}
+// One post on one line: its section's badge, its time, the patient, the summary.
+function summaryRow(entry, section, base) {
+  const row = el("li", null, "summary-row"); row.dataset.section = section.key;
   const text = entry.summary ? el("span", entry.summary, "summary-text")
     : el("span", section.key === "unsummarized" ? "要約はまだありません（本文を確認してください）" : "要約なし（本文を確認してください）", "summary-text summary-none");
-  row.append(el("time", summaryWhen(entry.posted_at, base), "summary-time"), lead, text);
+  row.append(summaryBadge(section), el("time", summaryWhen(entry.posted_at, base), "summary-time"), summaryOpen(entry), text);
   return row;
 }
-function summaryGroup(title, count, rows, key, actions = []) {
-  const list = el("ul", null, "summary-rows"); list.append(...rows);
-  const box = card(title, [list], {wide: true, actions: [...actions, chip(`${count}件`, SUMMARY_TONES[key] || "")]});
-  box.className += " summary-group"; box.dataset.section = key;
-  return box;
-}
-function summarySections(sections, base) {
-  return sections.map(section => summaryGroup(`${section.icon} ${section.title}`, section.entries.length,
-    section.entries.map(entry => summaryRow(entry, section, base, summaryOpen(entry))), section.key));
-}
-// The same posts gathered by patient, in the order the sections first name each patient.
-function summaryPatients(sections, base) {
-  const groups = new Map();
-  for (const section of sections) for (const entry of section.entries) {
-    if (!groups.has(entry.project_id)) groups.set(entry.project_id, []);
-    groups.get(entry.project_id).push({entry, section});
+// The posts as one list, in the sections' order or — `by` "patient" — patient by patient in the order the sections first
+// name each one. A thin rule marks where the section or the patient changes.
+function summaryList(sections, base, by) {
+  let posts = sections.flatMap(section => section.entries.map(entry => ({entry, section})));
+  if (by === "patient") {
+    const order = new Map();
+    for (const {entry} of posts) if (!order.has(entry.project_id)) order.set(entry.project_id, order.size);
+    posts = posts.sort((a, b) => order.get(a.entry.project_id) - order.get(b.entry.project_id) || a.entry.posted_at - b.entry.posted_at);
   }
-  return [...groups.values()].map(found => {
-    const first = found[0].entry;
-    const open = el("button", "投稿を開く", "text-button"); open.type = "button"; open.onclick = () => openMcs(first.project_id).catch(fail);
-    return summaryGroup(first.name || `患者 ${first.project_id}`, found.length, found.map(({entry, section}) =>
-      summaryRow(entry, section, base, chip(`${section.icon} ${section.short}`, SUMMARY_TONES[section.key] || ""))), "patient", [open]);
-  });
+  const list = el("ul", null, "summary-rows");
+  let last = null;
+  for (const {entry, section} of posts) {
+    const group = by === "patient" ? entry.project_id : section.key, row = summaryRow(entry, section, base);
+    if (last !== null && group !== last) row.className += " summary-row-break";
+    last = group; list.append(row);
+  }
+  return list;
 }
-// A count tile. With `onPick` it is a filter button whose pressed state says whether it narrows the list.
-function summaryTile(label, count, {tone = "", pressed = false, onPick = null, key = ""} = {}) {
-  const tile = el(onPick ? "button" : "div", null, ["summary-tile", tone && `summary-tile-${tone}`].filter(Boolean).join(" "));
-  if (onPick) {tile.type = "button"; tile.dataset.tile = key; tile.setAttribute("aria-pressed", String(pressed)); tile.onclick = onPick;}
-  tile.append(el("span", label, "summary-tile-label"), el("b", String(count)));
-  return tile;
+// A count badge: icon, short name, count. With `onPick` it is a filter button whose pressed state says whether it narrows
+// the list. The spoken name is the full one, since a narrow screen shows only the icon and the count.
+function summaryCount(label, count, {icon = "", tone = "", title = label, pressed = false, onPick = null, key = ""} = {}) {
+  const badge = el(onPick ? "button" : "span", null, ["chip", tone && `chip-${tone}`, "summary-count"].filter(Boolean).join(" "));
+  if (onPick) {badge.type = "button"; badge.dataset.tile = key; badge.setAttribute("aria-pressed", String(pressed)); badge.onclick = onPick;}
+  else badge.setAttribute("role", "img");
+  badge.title = title; badge.setAttribute("aria-label", `${title} ${count}件`);
+  if (icon) badge.append(el("span", icon, "summary-count-icon"));
+  badge.append(el("span", label, "summary-count-label"), el("b", String(count)));
+  return badge;
 }
+// What the list leaves out, on one line. What was not read is said so, never left out.
 function summaryNotes(record) {
   return [
-    record.outside_scope && `閲覧範囲外の患者の投稿が${record.outside_scope}件あります（ここには表示していません）。`,
-    record.other && `薬局に関係しない投稿は${record.other}件でした。`,
-    record.attachment_only && `添付だけの投稿は${record.attachment_only}件ありました（添付の中身は読んでいません）。`,
-    record.unfetched && `本文をまだ取得できていない投稿が${record.unfetched}件あります（内容は確認できていません）。`,
-    record.skipped && `前回のまとめから24時間以上あいたため、それより前の${record.skipped}件は対象にしていません。`,
-    record.upcoming && `${summaryClock(record.until)}以降の投稿は、次回（${postTime(Date.parse(record.upcoming) / 1000)}）のまとめで確認します。`,
-  ].filter(Boolean).map(text => el("p", text, "hc-quiet"));
+    record.outside_scope && `閲覧範囲外の患者 ${record.outside_scope}件（表示していません）`,
+    record.attachment_only && `添付のみ ${record.attachment_only}件（中身は未読）`,
+    record.unfetched && `本文未取得 ${record.unfetched}件（内容は未確認）`,
+    record.skipped && `24時間より前の${record.skipped}件は対象外`,
+    record.upcoming && `${summaryClock(record.until)}以降は次回（${postTime(Date.parse(record.upcoming) / 1000)}）`,
+  ].filter(Boolean).join(" ／ ");
 }
-// The picked slot. `view` is {filter, by}: the section the tiles narrow to (or null) and "section" | "patient".
+// The picked slot. `view` is {filter, by}: the section the count badges narrow to (or null) and "section" | "patient".
 // A control that redraws names itself by selector, so the keyboard focus stays on its new copy.
 function summaryPane(record, view, latest, redraw) {
   const slot = summarySlot(record), base = record.until ?? slot, nodes = [];
@@ -77,27 +84,22 @@ function summaryPane(record, view, latest, redraw) {
   head.append(title, el("span", `${postTime(record.since)}〜${summaryWhen(record.until, record.since)} に届いた投稿`, "summary-period"));
   if (latest) head.append(chip("最新", "info"));
   nodes.push(head);
-  const tiles = el("div", null, "summary-tiles");
-  tiles.setAttribute("role", "group"); tiles.setAttribute("aria-label", "件数と絞り込み");
-  tiles.append(summaryTile("新着", record.total, {key: "all", pressed: !view.filter, onPick: record.sections.length ? () => narrow(null) : null}));
+  const shown = record.sections.filter(section => !view.filter || section.key === view.filter);
+  if (shown.length) head.append(tabs([["section", "区分ごと"], ["patient", "患者ごと"]], view.by, by => {view.by = by; redraw('.tab[aria-selected="true"]');}));
+  const counts = el("div", null, "summary-counts");
+  counts.setAttribute("role", "group"); counts.setAttribute("aria-label", "件数と絞り込み");
+  counts.append(summaryCount("新着", record.total, {key: "all", pressed: !view.filter, onPick: record.sections.length ? () => narrow(null) : null}));
   for (const section of record.sections) {
-    tiles.append(summaryTile(`${section.icon} ${section.short}`, section.entries.length, {key: section.key, tone: SUMMARY_TONES[section.key],
+    counts.append(summaryCount(section.short, section.entries.length, {icon: section.icon, key: section.key, tone: SUMMARY_TONES[section.key], title: section.title,
       pressed: view.filter === section.key, onPick: () => narrow(view.filter === section.key ? null : section.key, section.key)}));
   }
-  if (record.other) tiles.append(summaryTile("その他", record.other, {tone: "quiet"}));
-  if (record.unfetched) tiles.append(summaryTile("本文未取得", record.unfetched, {tone: "warn"}));
-  nodes.push(tiles);
-  const shown = record.sections.filter(section => !view.filter || section.key === view.filter);
-  if (shown.length) {
-    nodes.push(tabs([["section", "区分ごと"], ["patient", "患者ごと"]], view.by, by => {view.by = by; redraw('.tab[aria-selected="true"]');}));
-    const groups = el("div", null, "summary-groups");
-    groups.append(...(view.by === "patient" ? summaryPatients : summarySections)(shown, base));
-    nodes.push(groups);
-  } else {
-    nodes.push(el("p", record.total ? "この時間帯に、一覧へ載せる投稿はありませんでした。" : "この時間帯に新しい投稿はありませんでした。", "empty"));
-  }
-  const notes = el("div", null, "summary-notes"); notes.append(...summaryNotes(record));
-  if (notes.children.length) nodes.push(notes);
+  if (record.other) counts.append(summaryCount("その他", record.other, {tone: "muted", title: "薬局に関係しない投稿（一覧には載せていません）"}));
+  if (record.unfetched) counts.append(summaryCount("本文未取得", record.unfetched, {tone: "warn", title: "本文をまだ取得できていない投稿（内容は確認できていません）"}));
+  nodes.push(counts);
+  nodes.push(shown.length ? summaryList(shown, base, view.by)
+    : el("p", record.total ? "この時間帯に、一覧へ載せる投稿はありませんでした。" : "この時間帯に新しい投稿はありませんでした。", "empty"));
+  const notes = summaryNotes(record);
+  if (notes) nodes.push(el("p", notes, "hc-quiet summary-notes"));
   return nodes;
 }
 // The rail's slots: one button per slot under its day, newest first. Returns the buttons by record so the pick can be marked.
@@ -110,7 +112,7 @@ function summaryRail(rail, records, onPick) {
     if (summaryDay(slot) !== day) {day = summaryDay(slot); rail.append(el("h3", summaryDayLabel(slot), "summary-day"));}
     const button = el("button", null, record.total ? "summary-slot" : "summary-slot summary-slot-empty"); button.type = "button";
     button.append(el("b", summaryClock(slot)), el("span", record.total ? `${record.total}件` : "新着なし", "summary-slot-count"),
-      el("span", record.sections.map(section => section.icon).join(" "), "summary-slot-marks"));
+      el("span", record.sections.map(section => section.icon).join(""), "summary-slot-marks"));
     button.onclick = () => onPick(record);
     buttons.set(record, button); rail.append(button);
   }
@@ -152,6 +154,9 @@ async function showSummaries() {
     try {data = await api("summaries", {cursor});} catch (error) {
       if (!current()) return;
       status.hidden = false; status.textContent = "まとめを読み込めませんでした。「更新」で読み直してください。"; fail(error);
+      // the slots shown so far stay, and the same page can be asked for again
+      more.disabled = false;
+      if (held) more.focus();
       return;
     }
     if (!current()) return;

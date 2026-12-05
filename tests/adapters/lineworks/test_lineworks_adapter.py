@@ -1096,12 +1096,9 @@ def test_text_send_reaches_the_configured_summary_room_only(monkeypatch, tmp_pat
 SUMMARY = "\n".join([
     "## 🗒 MCS まとめ配信　10/1（木）12:00",
     "新着 3件　｜　💊 薬局 2　その他 1",
-    "",
-    "**💊 薬局に関係する内容（2件）**",
-    "• **合成 太郎** （11:13）　残薬の確認をお願いしたい",
-    "• **合成 花子** （11:20）",
-    "",
-    "※ 薬局に関係しない投稿は1件でした。"])
+    "💊 **合成 太郎** 11:13　残薬の確認をお願いしたい",
+    "⏳ **合成 花子** 11:20",
+    "※ 添付のみ 1件（中身は未読）"])
 
 
 def _send_summary(monkeypatch, tmp_path, text):
@@ -1126,16 +1123,14 @@ def test_a_summary_is_drawn_as_flex_within_the_validated_vocabulary(monkeypatch,
     assert content["contents"]["body"]["contents"] == [
         {"type": "text", "text": "🗒 MCS まとめ配信　10/1（木）12:00", "wrap": True, "weight": "bold", "size": "lg"},
         {"type": "text", "text": "新着 3件　｜　💊 薬局 2　その他 1", "wrap": True},
-        {"type": "separator"},
-        {"type": "text", "text": "💊 薬局に関係する内容（2件）", "wrap": True, "weight": "bold"},
-        {"type": "text", "text": "合成 太郎（11:13）", "wrap": True, "weight": "bold"},
+        {"type": "text", "text": "💊 合成 太郎 11:13", "wrap": True, "weight": "bold"},
         {"type": "text", "text": "残薬の確認をお願いしたい", "wrap": True},
-        {"type": "text", "text": "合成 花子（11:20）", "wrap": True, "weight": "bold"},
-        {"type": "text", "text": "※ 薬局に関係しない投稿は1件でした。", "wrap": True, "size": "xs", "color": "#888888"}]
+        {"type": "text", "text": "⏳ 合成 花子 11:20", "wrap": True, "weight": "bold"},
+        {"type": "text", "text": "※ 添付のみ 1件（中身は未読）", "wrap": True, "size": "xs", "color": "#888888"}]
 
 
 def test_a_summary_too_long_for_flex_is_sent_as_its_plain_lines(monkeypatch, tmp_path):
-    long = SUMMARY + "\n" + "\n".join(f"• **合成 太郎** （11:{n:02d}）　" + "あ" * 40 for n in range(30))
+    long = SUMMARY + "\n" + "\n".join(f"💊 **合成 太郎** 11:{n:02d}　" + "あ" * 40 for n in range(30))
     content = _send_summary(monkeypatch, tmp_path, long)
     assert content["type"] == "text" and "**" not in content["text"]
-    assert content["text"].startswith("🗒 MCS まとめ配信") and "・合成 太郎（11:29）" in content["text"]
+    assert content["text"].startswith("🗒 MCS まとめ配信") and "💊 合成 太郎 11:29　" in content["text"]
