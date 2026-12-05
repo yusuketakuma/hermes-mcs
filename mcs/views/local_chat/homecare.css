@@ -273,7 +273,8 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 .summary-text { overflow-wrap: anywhere; }
 .summary-none { color: var(--muted); }
 .summary-notes { margin: 6px 0 0; font-size: var(--fs-xs); }
-@media (max-width: 699px) {
+/* Beside the sidebar the pane is too narrow for the rail: below 1000px the slots are a strip above it. */
+@media (max-width: 999px) {
   .summary-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .summary-rail { position: static; display: flex; gap: 6px; max-height: none; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; }
   .summary-rail .load-more { flex-shrink: 0; align-self: center; margin: 0 0 0 4px; }
@@ -282,6 +283,8 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
   .summary-slot[aria-current="true"] { border-color: var(--accent); }
   .summary-slot-marks:empty { display: none; }
   .summary-slot-marks { justify-self: center; }
+}
+@media (max-width: 699px) {
   .summary-head h2 { font-size: var(--fs-lg); }
   .summary-count-icon + .summary-count-label { display: none; }
   .summary-count[aria-pressed="true"] .summary-count-label { display: inline; }
