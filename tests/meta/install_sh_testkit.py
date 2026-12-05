@@ -117,6 +117,8 @@ case "$*" in
         # Once the installer's own server is bootstrapped it carries the real
         # model; a stubbed external response only describes the pre-existing server.
         if [ -n "$STUB_MODEL_RESPONSE" ] && [ ! -f "$STUB_STATE/llm-serving" ]; then printf '%s' "$STUB_MODEL_RESPONSE"
+        elif [ -n "$STUB_LLM_SERVE_RESPONSE" ]; then printf '%s' "$STUB_LLM_SERVE_RESPONSE"
+        elif [ -f "$STUB_STATE/llm-model-id" ]; then printf '{"data":[{"id":"%s"}]}' "$(cat "$STUB_STATE/llm-model-id")"
         else printf '%s' '{"data":[{"id":"synthetic-model"}]}' ; fi
         exit 0
     fi
@@ -167,6 +169,10 @@ case "$1" in
     touch "$STUB_STATE/loaded/$label"
     if [ "$label" = ai.mcs.llamaserver ] && [ -z "$STUB_LLM_NO_AUTO_SERVE" ]; then
         touch "$STUB_STATE/llm-serving"
+        # llama.cpp reports the plist's --alias verbatim as the /v1/models id.
+        alias="$(sed -n 's|.*<string>--alias</string><string>\\(.*\\)</string>.*|\\1|p' "$plist" 2>/dev/null | head -1)"
+        if [ -n "$alias" ]; then printf '%s' "$alias" > "$STUB_STATE/llm-model-id"
+        else rm -f "$STUB_STATE/llm-model-id"; fi
     fi
     exit 0 ;;
   bootout)
