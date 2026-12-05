@@ -179,11 +179,6 @@ def _listed(rows) -> list:
                               if len(rows) > MAX_LIST else [])
 
 
-def _recent_posts(db, until, ok, where, params=()) -> list:
-    """直近OWN_POST_DAYS日（投稿時刻）の未削除・非アーカイブ投稿。"""
-    return followup_queue.recent_posts(db, until, ok, where, params)
-
-
 def _own_unreacted(db, until, ok, room, self_id) -> list:
     """本人のroot投稿で他者の反応が観測されていないもの。未取得・不正は別に数える。"""
     found = followup_queue.own_unreacted_rows(db, until, ok, self_id)
@@ -207,12 +202,6 @@ def _response_state_text(state) -> str:
                   "reaction_absent": "観測なし"}[stamp]
     stamp_text = "本人スタンプ" + stamp_text
     return f"自分の返信{reply_text}・{stamp_text}"
-
-
-def _response_state(db, r, self_id, as_of) -> tuple:
-    """(本人の後続返信あり, 本人スタンプ表示) — 同スレッド・投稿後のみ数える。"""
-    replied, mine, state = followup_queue.response_state(db, r, self_id, as_of)
-    return replied, mine, _response_state_text(state)
 
 
 _UNREAD = followup_queue.UNREAD  # an omitted latest-signal read; {} is a real (empty) read
