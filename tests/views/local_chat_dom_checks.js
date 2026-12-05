@@ -1314,6 +1314,9 @@ async function checkSummaryScreen() {
     assert.deepEqual(asked, [["summaries", null], ["summaries", "2"]]);
     assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着なし"]);
     assert.equal(rows().length, 4, "loading more keeps the picked slot");
+    // The arrows start from the slot that holds the focus, which Tab can move away from the picked one.
+    find(panel, cls("summary-slots")).onkeydown({key: "ArrowUp", target: slots()[1], preventDefault() {}});
+    assert.equal(document.activeElement, slots()[0]); assert.equal(rows().length, 4);
     find(panel, cls("summary-slots")).onkeydown({key: "ArrowDown", preventDefault() {}});
     assert.equal(document.activeElement, slots()[1]);
     assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に新しい投稿はありませんでした。/);

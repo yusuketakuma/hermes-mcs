@@ -140,10 +140,12 @@ async function showSummaries() {
     if (focus) buttons.get(record).focus();
     draw();
   }
-  // ↑↓ (←→ on the phone strip) move between slots without leaving the rail.
+  // ↑↓ (←→ on the phone strip) move between slots without leaving the rail: from the slot that holds the focus, which Tab
+  // can move away from the picked one.
   slots.onkeydown = event => {
     const step = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1}[event.key];
-    const next = step && records[records.indexOf(picked) + step];
+    const focused = records.findIndex(record => buttons.get(record) === event.target);
+    const next = step && records[(focused >= 0 ? focused : records.indexOf(picked)) + step];
     if (next) {event.preventDefault(); pick(next, {focus: true});}
   };
   async function load() {

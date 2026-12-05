@@ -20,6 +20,7 @@ import re
 from present_discord import literal as literal   # staff text: markup characters become look-alikes
 
 SUBTEXT = "-# "
+CONTINUED = "（続き）"
 _ENTRY = re.compile(r"(\S+) \*\*(.+?)\*\* ([^　]*)(?:　(.*))?")
 
 
@@ -60,13 +61,17 @@ def plain(text: str) -> str:
 
 
 def chunks(text: str, width: int) -> list[str]:
-    """Messages of at most ``width`` characters, cut between lines (inside one only when it alone is longer)."""
+    """Messages of at most ``width`` characters, cut between lines (inside one only when it alone is
+    longer). A later message opens with the title again, marked as continued, so it says which
+    summary it belongs to."""
     out, current = [], []
-    for line in text.split("\n"):
+    lines = text.split("\n")
+    again = lines[0] + CONTINUED if lines[0].startswith("## ") else None
+    for line in lines:
         for piece in [line[i:i + width] for i in range(0, len(line), width)]:
             if current and sum(len(row) + 1 for row in current) + len(piece) > width:
                 out.append("\n".join(current))
-                current = []
+                current = [again] if again and len(again) + 1 + len(piece) <= width else []
             current.append(piece)
     if current:
         out.append("\n".join(current))

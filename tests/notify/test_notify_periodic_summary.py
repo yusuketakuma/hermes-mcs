@@ -558,8 +558,12 @@ def test_long_summaries_are_cut_between_lines():
     assert summary_markup.chunks(SAMPLE, 1900) == [SAMPLE]
     parts = summary_markup.chunks(SAMPLE, 80)
     assert all(len(part) <= 80 for part in parts) and len(parts) > 2
-    # every post stays whole and keeps its icon, so a later message needs no title to be read
-    assert [line for part in parts for line in part.split("\n")] == SAMPLE.split("\n")
+    # every post stays whole and keeps its icon; a later message says again which summary it continues
+    again = "## 🗒 MCS まとめ配信　10/1（木）12:00（続き）"
+    assert all(part.split("\n")[0] == again and len(part.split("\n")) > 1 for part in parts[1:])
+    assert [line for part in parts for line in part.split("\n") if line != again] == SAMPLE.split("\n")
+    # no room for the title beside the line, or no title at all: only the lines themselves
+    assert len(summary_markup.chunks(SAMPLE, 45)) > 2 and again not in "\n".join(summary_markup.chunks(SAMPLE, 45))
     assert summary_markup.chunks("あ" * 25, 10) == ["あ" * 10, "あ" * 10, "あ" * 5]
 
 
@@ -581,7 +585,8 @@ def test_the_flush_cuts_a_summary_for_its_transport(led, monkeypatch, tmp_path):
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(exe))
     notify_flush.flush(led)
     assert [chunk for chunk, _layout in seen] == wide and {layout for _chunk, layout in seen} == {"summary"}
-    assert seen[0][0].startswith("## ") and all(chunk.startswith(("💊 ", "-# ※ ")) for chunk, _layout in seen[1:])
+    assert seen[0][0].startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n")
+    assert all(chunk.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00（続き）\n") for chunk, _layout in seen[1:])
 
 
 def test_only_a_direct_sender_is_told_the_layout(monkeypatch):
