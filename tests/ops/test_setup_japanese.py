@@ -64,9 +64,11 @@ def test_unused_connectors_have_no_empty_steps(monkeypatch, capsys):
     setup_wizard.wizard(cfg)
     output = capsys.readouterr().out
     assert "【手順 1】" in output
-    assert "朝のまとめ通知" not in output
+    assert "【手順 4】朝のまとめ通知" in output and "［朝のまとめ通知］毎朝1回" in output
     assert "このMacで動くAI" not in output
-    assert "【手順 5】外部サービスによる追加解析（現在の選択では全5段階）" in output
+    assert "確認が必要な内容の通知" not in output  # the candidates are shown on cards only
+    assert "【手順 6】更新と保守" in output
+    assert "【手順 7】外部サービスによる追加解析（現在の選択では全7段階）" in output
     assert "Slackの接続先と操作できる人" not in output
     assert "Discordの接続先と操作できる人" not in output
     assert "LINE WORKSの接続先と操作できる人" not in output
@@ -89,15 +91,15 @@ def test_notification_format_is_selected_before_destinations_and_keeps_existing_
         return cur if present else default if default is not None else setup_wizard.UNSET
 
     monkeypatch.setattr(setup_wizard, "ask", keep)
-    assert setup_wizard.wizard(cfg) == 5
+    assert setup_wizard.wizard(cfg) == 7
     assert seen.index("notify.interactive") < seen.index("notify_target") < seen.index("notify_system_target")
     assert cfg["runtime_mode"] == "standalone" and cfg["semantic"]["mode"] == "off"
     output = capsys.readouterr().out
     assert "総数はここで入力する設定項目の質問部分だけの段階数です" in output
     assert "この後にも追加機能の選択、保存前の確認、必要に応じた辞書・接続設定、診断があります" in output
     headings = [line for line in output.splitlines() if line.startswith("【手順 ")]
-    assert len(headings) == 4
-    assert headings[-1] == "【手順 4】取り込む投稿と履歴（現在の選択では全4段階）"
+    assert len(headings) == 6
+    assert headings[-1] == "【手順 6】更新と保守（現在の選択では全6段階）"
 
 
 def test_detailed_questions_can_enable_later_fields_in_the_same_step(monkeypatch, capsys):

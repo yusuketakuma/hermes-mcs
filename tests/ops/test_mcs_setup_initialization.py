@@ -248,7 +248,7 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
     unasked = (
         "notify.operator", "notify.card_thread_archive_min", "notify.route_epoch",
         "notify_bot_profile", "notify_max_age_h", "notify_all_replies", "hermes_bin",
-        "daily_digest.enabled", "daily_digest.hour_jst", "daily_digest.include_names",
+        "daily_digest.hour_jst", "daily_digest.include_names",
         "daily_digest.scope", "metadata_refresh_publish", "metadata_actors",
         "clinical_metadata", "discover_archived", "job_budget_seconds", "local_llm.url",
         "local_llm.model", "signals.digest_interval_h", "signals.self_professions",
@@ -257,6 +257,10 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
     )
     for key in unasked:
         assert not setup_wizard.has_key(cfg, key) and key not in asked
+    # On/off features the recommended course asks: keeping the recommended value stores nothing,
+    # so the release default still applies.
+    for key in ("daily_digest.enabled", "update.mode"):
+        assert key in asked and not setup_wizard.has_key(cfg, key)
 
 
 def test_recommended_wizard_keeps_explicit_notification_choices(monkeypatch):
