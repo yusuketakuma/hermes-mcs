@@ -101,6 +101,30 @@ def test_free_hold_hands_slot_on_and_waits_an_hour(jobs_db, monkeypatch, priorit
     assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
 
 
+@pytest.mark.parametrize('prioritize', [False, True])
+def test_free_holds_do_not_use_up_the_scan_window(jobs_db, monkeypatch, prioritize):
+    """More due free holds than the window (16 at one job) no longer keep due work out."""
+    held = [_job(jobs_db, mid) for mid in range(100, 130)]
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch)
+    out = _run(jobs_db, prioritize_patients=prioritize)
+    # before the change the pass stopped after 16 holds: served == list(range(100, 116))
+    assert served == [*range(100, 130), 999]
+    assert out['done'] == 1 and out['deferred'] == len(held)
+
+
+def test_free_hold_scan_stays_bounded(jobs_db, monkeypatch):
+    for mid in range(100, 180):
+        _job(jobs_db, mid)
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch)
+    out = _run(jobs_db)
+    bound = semantic_drain._free_hold_scan_bound(16)
+    assert served == list(range(100, 100 + bound)) and out['done'] == 0
+    # the pass still fits one complete drain-run observation
+    assert len(out['job_metrics']) == bound <= 64 and out['observation']['complete'] is True
+
+
 @pytest.mark.parametrize('kind', ['model_time', 'llm_turn_busy', 'probe_unsent'])
 def test_paid_or_llm_unavailable_defer_keeps_minute_and_slot(jobs_db, monkeypatch, kind):
     held = _job(jobs_db, 100)
@@ -183,21 +207,15 @@ def test_multi_target_binding_holds_no_longer_starve_reprocess_rows(jobs_db, mon
     pass scans (max_jobs=1 inspects 16 rows), with a notification-free
     reprocess row ordered last. Before the fix each hold came back after
     60 s, so every later pass rescanned the same holds and the reprocess
-    row never ran."""
+    row never ran; then the first pass still stopped after 16 holds. The
+    holds now hand back their scan room, so the same pass reaches it."""
     holds = [_job(jobs_db, mid, targets=[mid, mid + 1000])
              for mid in range(100, 120)]
     reprocess = _job(jobs_db, 999, reprocess_only=True, notification_free=True)
     served = _processor(monkeypatch, code='empty_repair_candidate_binding',
                         held_codes='empty_repair_candidate_binding')
-    _run(jobs_db)
-    assert 999 not in served and len(served) == 16
-    with jobs_db.db:
-        # more than the one-minute retry, less than the hourly wait
-        jobs_db.db.execute("UPDATE fetch_jobs SET next_try=next_try-120,"
-                           " updated_at=updated_at-120 WHERE kind='semantic'")
-    del served[:]
     out = _run(jobs_db)
-    assert served == [116, 117, 118, 119, 999]
+    assert served == [*range(100, 120), 999]
     assert out['done'] == 1
     assert _row(jobs_db, reprocess)['state'] == 'done'
     for job_id in holds:

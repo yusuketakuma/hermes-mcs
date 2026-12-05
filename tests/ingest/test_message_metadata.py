@@ -22,6 +22,13 @@ from run_check_stage_testkit import _patch_run_check
 import message_observations
 
 
+
+@pytest.fixture(autouse=True)
+def _daytime_tick_cap(monkeypatch):
+    # The per-tick cap is larger in the quiet JST night hours; pin the
+    # daytime cap so these tests do not depend on the wall clock.
+    monkeypatch.setattr(message_observations, "METADATA_SHADOW_NIGHT_HOURS", (0, 0))
+
 def message(mid=1, **extra):
     return _norm_message(
         {
@@ -501,7 +508,8 @@ def test_shadow_routes_root_and_signal_reply_by_parent_id(tmp_path):
 
     result = {}
     stage_metadata_shadow(shadow_adapter(fetch), db, result, time.monotonic() + 60)
-    assert calls == [(1, 1, {}), (1, 2, {"parent_id": 1})]
+    # the open request's reply is a priority post, so it is read first
+    assert calls == [(1, 2, {"parent_id": 1}), (1, 1, {})]
     assert result["metadata_shadow"]["fetched"] == 2
     assert [dict(row) for row in db.db.execute("SELECT * FROM messages ORDER BY message_id")] == before
     assert [row[0] for row in db.db.execute(

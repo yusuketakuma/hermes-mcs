@@ -957,15 +957,38 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
             {'turn': None, 'cloud_snapshots': snapshots})
 
 
+# A pass scans at most this many times its window when free holds fill it,
+# but never past the job_metrics a drain-run record holds complete (64), so the
+# pass's throughput observation stays usable.
+_FREE_HOLD_SCAN_FACTOR = 4
+_FREE_HOLD_SCAN_CEILING = 64
+
+
+def _free_hold_scan_bound(scan_limit: int) -> int:
+    """Most jobs one refill inspects when free holds hand their slots back."""
+    return max(scan_limit, min(scan_limit * _FREE_HOLD_SCAN_FACTOR, _FREE_HOLD_SCAN_CEILING))
+
+
 def _refill_due(ledger, lane, kinds, qc_active, max_jobs, long_defers,
                 first_batch, selected, out, deadline, consumed_turns, held_after=None,
-                selector=None):
-    """Refill skipped slots without revisiting jobs or scanning an unbounded queue."""
+                selector=None, freed=None):
+    """Refill skipped slots without revisiting jobs or scanning an unbounded queue.
+
+    ``freed`` counts the free holds the caller handed back (each waits an hour
+    before it is due again); they do not use up the scan window, so a queue
+    head of such holds cannot keep due work out of every pass. The window is
+    still bounded (``_free_hold_scan_bound``)."""
     inspected = set()
     batch = first_batch
     scan_limit = max_jobs * (64 if selector is not None else 16)
     select = selector or _select_due
-    while len(inspected) < scan_limit and sum(selected.values()) < max_jobs:
+
+    def exhausted():
+        credit = freed["n"] if freed is not None else 0
+        return (len(inspected) - credit >= scan_limit
+                or len(inspected) >= _free_hold_scan_bound(scan_limit))
+
+    while not exhausted() and sum(selected.values()) < max_jobs:
         before = len(inspected)
         due, qc_jobs, arrivals, backfill, mutation = batch
         if not due:
@@ -974,7 +997,7 @@ def _refill_due(ledger, lane, kinds, qc_active, max_jobs, long_defers,
             ("qc", qc_jobs), ("arrival", arrivals), ("backfill", backfill))
             for row in rows}
         for job in due:
-            if (len(inspected) >= scan_limit or sum(selected.values()) >= max_jobs
+            if (exhausted() or sum(selected.values()) >= max_jobs
                     or time.monotonic() >= deadline):
                 return
             job_id = job["job_id"]
@@ -987,7 +1010,7 @@ def _refill_due(ledger, lane, kinds, qc_active, max_jobs, long_defers,
         if len(inspected) == before or time.monotonic() >= deadline:
             return
         remaining = max_jobs - sum(selected.values())
-        if remaining <= 0 or len(inspected) >= scan_limit:
+        if remaining <= 0 or exhausted():
             return
         turns = {**_sched_state(ledger), **consumed_turns}
         try:
