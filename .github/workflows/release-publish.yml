@@ -31,9 +31,8 @@ concurrency:
 jobs:
   identify:
     # upstream ci runとtag/acceptanceを照合し固定BuildRequestを出力(PUB10)。
-    # publication-request hintは未信頼データ — build_request.pyがrun APIで
-    # event/head_sha/pathを再照合する。acceptance文書のartifact輸送は
-    # 暫定規約(upstream runの'release-acceptance' artifact)。
+    # 受入票はこのdefault branch workflow内のcollectorが生成・中央登録し、
+    # 手動復旧では中央の署名済み登録票を読む。candidate tagのcodeは実行しない。
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -44,6 +43,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -59,31 +59,51 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
           REPO: ${{ github.repository }}
+          MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
+          INPUT_REQUEST_ID: ${{ inputs.request_id }}
+          INPUT_ACCEPTANCE_ID: ${{ inputs.acceptance_id }}
+          MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}
+          MCS_RELEASE_POLICY_SHA256: ${{ vars.MCS_RELEASE_POLICY_SHA256 }}
+          UPSTREAM_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          REPOSITORY_OWNER_ID: ${{ github.event.repository.owner.id }}
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "::error::手動実行の acceptance_id から中央に登録済みの正式受入票を取得する経路がありません。"
-            exit 1
-          fi
-          download_artifact() {
-            local name="$1" file="$2" attempt=1
-            while ! gh run download "$UPSTREAM_RUN_ID" -n "$name" -D "${file%/*}" --repo "$REPO"; do
-              if [ "$attempt" -ge 6 ]; then
-                echo "::error::タグCIの $name を6回試行しても取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
+            python3 scripts/development/fetch_release_acceptance.py \
+              --acceptance-id "${INPUT_ACCEPTANCE_ID}" \
+              --request-id "${INPUT_REQUEST_ID}" \
+              --pins deployment/release-publisher/pins.json \
+              --output acceptance/acceptance.json
+          else
+            download_artifact() {
+              local name="$1" file="$2" attempt=1
+              while ! gh run download "$UPSTREAM_RUN_ID" -n "$name" -D "${file%/*}" --repo "$REPO"; do
+                if [ "$attempt" -ge 6 ]; then
+                  echo "::error::タグCIの $name を6回試行しても取得できませんでした。run $UPSTREAM_RUN_ID の成果物と上記の取得エラーを確認してください。"
+                  exit 1
+                fi
+                echo "タグCIの $name をまだ取得できません。10秒待って再確認します（${attempt}/6）。"
+                sleep 10
+                attempt=$((attempt + 1))
+              done
+              if [ ! -s "$file" ]; then
+                echo "::error::$name に必要な $file がないか、空です。"
                 exit 1
               fi
-              echo "タグCIの $name をまだ取得できません。10秒待って再確認します（${attempt}/6）。"
-              sleep 10
-              attempt=$((attempt + 1))
-            done
-            if [ ! -s "$file" ]; then
-              echo "::error::$name に必要な $file がないか、空です。"
-              exit 1
-            fi
-          }
-          download_artifact publication-request hint/publication-request.json
-          # 正式受入票は collector が生成する。CI の成功や hint から補完しない。
-          download_artifact release-acceptance acceptance/acceptance.json
+            }
+            download_artifact publication-request hint/publication-request.json
+            TAG=$(python3 -c 'import json; print(json.load(open("hint/publication-request.json"))["tag"])')
+            python3 scripts/development/collect_release_acceptance.py \
+              --tag "$TAG" \
+              --run-id "$UPSTREAM_RUN_ID" \
+              --run-attempt "${UPSTREAM_RUN_ATTEMPT}" \
+              --repository-id "${REPOSITORY_ID}" \
+              --repository-owner-id "${REPOSITORY_OWNER_ID}" \
+              --policy-sha256 "${MCS_RELEASE_POLICY_SHA256}" \
+              --output acceptance/acceptance.json \
+              --register
+          fi
       - name: resolve build request (PUB10)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -99,8 +119,12 @@ jobs:
         run: |
           set -euo pipefail
           # hintは未信頼 — build_request.pyがrun APIで再照合する。
+          HINT_ARGS=()
+          if [ -f hint/publication-request.json ]; then
+            HINT_ARGS=(--hint hint/publication-request.json)
+          fi
           python3 scripts/development/build_request.py --from-env \
-            --hint hint/publication-request.json \
+            "${HINT_ARGS[@]}" \
             --expect-request-id "${REQUEST_ID:-}" \
             --expect-acceptance-id "${ACCEPTANCE_ID:-}" \
             --policy deployment/release-publisher/policy.json \
@@ -109,7 +133,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: build-request
-          path: build-request.json
+          path: |
+            build-request.json
+            acceptance/acceptance.json
+            acceptance-register-receipt.json
           retention-days: 7
           if-no-files-found: error
 

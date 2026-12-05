@@ -114,11 +114,17 @@ esac
     sleep = tmp_path / "sleep"
     sleep.write_text("#!/bin/sh\nexit 0\n")
     sleep.chmod(0o700)
+    python3 = tmp_path / "python3"
+    python3.write_text("""#!/bin/sh
+set -eu
+mkdir -p acceptance
+echo '{}' > acceptance/acceptance.json
+""")
+    python3.chmod(0o700)
     cases = [
         ("workflow_run", "publication-request", "", "publication-request"),
-        ("workflow_run", "release-acceptance", "", "release-acceptance"),
-        ("workflow_run", "", "release-acceptance", "acceptance/acceptance.json"),
-        ("workflow_dispatch", "", "", "acceptance_id"),
+        ("workflow_run", "", "publication-request", "hint/publication-request.json"),
+        ("workflow_dispatch", "", "", ""),
         ("workflow_run", "", "", ""),
     ]
     for index, (event, fail, empty, diagnostic) in enumerate(cases):
@@ -127,13 +133,17 @@ esac
         result = subprocess.run(["bash", "-c", script], cwd=work, timeout=10, capture_output=True, text=True,
                                 env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.defpath,
                                      "GITHUB_EVENT_NAME": event, "REPO": "synthetic/repo", "UPSTREAM_RUN_ID": "42",
+                                     "INPUT_REQUEST_ID": "rid", "INPUT_ACCEPTANCE_ID": "aid",
+                                     "UPSTREAM_RUN_ATTEMPT": "1", "REPOSITORY_ID": "12345",
+                                     "REPOSITORY_OWNER_ID": "777", "MCS_RELEASE_POLICY_SHA256": "f" * 64,
                                      "FAIL_DOWNLOAD": fail, "EMPTY_DOWNLOAD": empty})
         assert (result.returncode == 0) == (not diagnostic), result
         if diagnostic:
             assert "::error::" in result.stdout
             assert diagnostic in result.stdout
         if event == "workflow_dispatch":
-            assert not list(work.iterdir())
+            assert (work / "acceptance/acceptance.json").exists()
+            assert not (work / "hint").exists()
 
 
 def test_identify_does_not_gate_or_bind_tag_to_unreliable_workflow_run_head_branch():
@@ -266,3 +276,20 @@ def test_package_verifies_candidate_source_manifest_before_bundle_with_publisher
     assert "publisher-src/mcs/ops/release_owner_source.py" in step
     assert "--check --repo \"$GITHUB_WORKSPACE\"" in step
     assert "publisher-src/mcs/ops/release_owner_source.py \\\n            --check" in step
+
+
+def test_release_acceptance_collector_is_inside_trusted_publish_identify_job():
+    publish = (ROOT / ".github/workflows/release-publish.yml").read_text()
+    assert "workflows: [ci]" in publish
+    assert not (ROOT / ".github/workflows/release-acceptance.yml").exists()
+    identify = publish.split("  identify:\n", 1)[1].split("\n  package:", 1)[0]
+    fetch = identify.split("      - name: fetch upstream hint and acceptance artifacts\n", 1)[1]
+    fetch = fetch.split("      - name: resolve build request (PUB10)\n", 1)[0]
+    assert "id-token: write" in identify
+    assert "collect_release_acceptance.py" in fetch
+    assert "--register" in fetch
+    assert "MCS_RELEASE_POLICY_SHA256" in fetch
+    assert "UPSTREAM_RUN_ATTEMPT" in fetch
+    assert "release-acceptance.yml" not in publish
+    assert "fetch_release_acceptance.py" in publish
+    assert "--pins deployment/release-publisher/pins.json" in publish
