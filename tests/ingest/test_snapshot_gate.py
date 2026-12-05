@@ -978,20 +978,50 @@ def _commands_run(fd, capsys, window=None):
 
 
 def test_commands_background_dirty_mark_starts_no_gated_copy(tmp_path, monkeypatch, capsys):
-    """A background dirty mark (appended rows, card redraw) is left to the
-    tick: the commands worker never releases the run lock for a full copy."""
+    """A background dirty mark (appended rows, card redraw) within
+    SNAPSHOT_MIN_INTERVAL_S of the last publish starts no copy: the commands
+    worker never releases the run lock for it."""
     db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(maintenance, 'SNAPSHOT_MIN_INTERVAL_S', 900)
     try:
         db.save_messages([_message(2, body="合成の追記")])
         with db.db:
             notify_cards.mark_snapshot_dirty(db.db)
-        # enough window for the gate path: only the urgency decision holds the copy back
+        # enough window for the gate path: only the interval holds the copy back
         code, out = _commands_run(fd, capsys, window=snapshots.SNAPSHOT_MIN_WINDOW_GATE_S + 120)
         assert code == 0 and out["ok"] is True
         assert copies == []                                # no copy, no lock release
         assert out["snapshot_state"] == "deferred"
-        assert snapshots.last_timing()["defer_reason"] == "commands_background"
-        assert notify_cards.snapshot_dirty(db) == 1        # kept for the tick
+        assert notify_cards.snapshot_dirty(db) == 1        # kept for a later publish
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_commands_publishes_any_change_once_the_interval_passed(tmp_path, monkeypatch, capsys, dirty):
+    """Once SNAPSHOT_MIN_INTERVAL_S has passed since the last publish, the
+    commands worker publishes an appended-only change, with or without the
+    dirty flag: a large ledger's tick has no window for its own publish."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        db.save_messages([_message(2, body="合成の追記")])
+        if dirty:
+            with db.db:
+                notify_cards.mark_snapshot_dirty(db.db)
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published"
+        assert copies == [True]
+        assert notify_cards.snapshot_dirty(db) == 0
+    finally:
+        db.close()
+
+
+def test_commands_without_a_change_or_flag_copies_nothing(tmp_path, monkeypatch, capsys):
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    try:
+        code, out = _commands_run(fd, capsys)
+        assert code == 0 and copies == []
+        assert out.get("snapshot_state") in (None, "unchanged")
     finally:
         db.close()
 
