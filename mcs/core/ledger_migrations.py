@@ -4,7 +4,7 @@ import re
 import time
 
 from ledger_table_ddl import (NOTIFICATION_SCHEMA, PATIENT_LIST_STATS_SCHEMA,
-                              PATIENT_LIST_STATS_TRIGGERS, PATIENT_LIST_STATS_TRIGGER_SQL, REQUEST_SCHEMA)
+                              PATIENT_LIST_STATS_TRIGGERS, REQUEST_SCHEMA)
 from mcs_queries import posted_epoch
 from mcs_util import html_to_text, loads_dict
 
@@ -335,19 +335,22 @@ def _migrate_body(db, cols, old_version: int):
         db.execute(
             "ALTER TABLE notification_acknowledgements "
                 "ADD COLUMN withdrawn_at REAL")
-    # Replace an outdated body only: a drop and create on every open would move schema_version,
-    # which the snapshot publisher reads as an urgent change.
-    for name, expected in PATIENT_LIST_STATS_TRIGGER_SQL.items():
-        if not name.startswith("patient_list_stats_artifacts_"):
-            continue
-        row = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=? COLLATE NOCASE",
-                         (name,)).fetchone()
-        if row is not None and " ".join((row[0] or "").split()) != expected:
-            db.execute(f"DROP TRIGGER IF EXISTS main.{name}")
-    for trigger in PATIENT_LIST_STATS_TRIGGERS:
-        db.execute(trigger)
+    _install_stats_triggers(db)
 
     return rebuilt_cards
+
+
+def _install_stats_triggers(db):
+    """Install each list-stats trigger only when it is missing or its definition changed."""
+    # Every open runs this; any DDL moves the schema cookie, which the snapshot
+    # change marker treats as urgent, so an unchanged trigger is left alone.
+    # Trigger names match without case, so a differently cased copy is replaced too.
+    installed = dict(db.execute(
+        "SELECT lower(name),sql FROM main.sqlite_schema WHERE type='trigger'").fetchall())
+    for name, ddl in PATIENT_LIST_STATS_TRIGGERS.items():
+        if installed.get(name) != ddl:
+            db.execute(f"DROP TRIGGER IF EXISTS main.{name}")
+            db.execute(ddl)
 
 
 def _expand_card_kinds(db):
