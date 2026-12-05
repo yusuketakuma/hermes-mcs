@@ -537,7 +537,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         errors.extend(summary_schedule.config_problems(cfg["periodic_summary"]))
         # "slack:new" asks for a channel of its own, so only a real ID can collide
         summary_target = cfg["periodic_summary"].get("target")
-        if summary_target != "slack:new" and summary_target in summary_schedule.patient_and_ops_targets(cfg):
+        if (isinstance(summary_target, str) and summary_target != "slack:new"
+                and summary_target in summary_schedule.patient_and_ops_targets(cfg)):
             errors.append("periodic_summary.target: 患者ごとの通知先・カードのチャンネル・運用通知先とは別の専用チャンネルを指定してください")
     if isinstance(cfg.get("notify"), dict):
         errors.extend(validate_notify(cfg["notify"]))

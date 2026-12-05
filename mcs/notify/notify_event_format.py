@@ -288,10 +288,12 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
     if ev["kind"] == "periodic_summary":
         # frozen at issue; turning the summary off drops a still-queued one
         import summary_schedule
+        import notify_flush
         current = config()
         if summary_schedule.turned_off(current):
+            if notify_flush._config_unreadable():
+                raise semantic_send_gate.DeferredSend("periodic_summary_config_unreadable")
             raise semantic_send_gate.StaleSend("periodic_summary_disabled")
-        import notify_flush
         if summary_schedule.settings(current) is None and not notify_flush._has_sent_progress(ev):
             # a mistyped schedule stops new summaries; a queued one not yet started waits until it is
             # fixed (a partly sent one finishes: its remaining chunks do not depend on the schedule)

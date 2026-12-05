@@ -43,6 +43,11 @@ def _config() -> dict:
     return load_config(CONF_PATH)
 
 
+def _config_unreadable() -> bool:
+    """Whether config.json exists but cannot be read: its defaults say nothing about what is on."""
+    return mcs_util.config_read_state(CONF_PATH)[1] == "unreadable"
+
+
 def _format_event(ledger, ev) -> tuple[str, list[tuple[str, str]]]:
     """Returns (content, files) using this module's configuration reader."""
     return format_event(ledger, ev, _config)
@@ -68,7 +73,8 @@ def _has_sent_progress(ev) -> bool:
 def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
     """Suppress a まとめ配信 turned off before any of it was sent, in either runtime and whether or
     not the Hermes command exists — dropped like the formatter's StaleSend, never sent late."""
-    if ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg):
+    if (ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg)
+            or _config_unreadable()):     # a broken config.json is not "turned off": the summary waits
         return False
     ledger.outbox_suppress(ev["event_id"])
     res["suppressed"] += 1

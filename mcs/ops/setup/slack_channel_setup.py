@@ -656,11 +656,13 @@ def run_setup(root, cfg, args):
 def preflight_errors(cfg):
     """Defer only absent channel IDs for an explicit new-channel setup candidate."""
     from mcs_config import validate_config
+    import slack_summary_channel
     desired = None if _configured_channels(cfg) else plan(cfg)
     errors, warnings = validate_config(cfg)
-    if desired:
+    # a まとめ配信-only Slack connection gets its channel ID from the summary channel it creates
+    if desired or slack_summary_channel.requested(cfg):
         deferred = []
-        if cfg.get('notify_target') in (None, '', 'slack:new'):
+        if desired and cfg.get('notify_target') in (None, '', 'slack:new'):
             deferred.append('notify_target')
         if (cfg.get('notify') or {}).get('slack', {}).get('channel_id') in (None, ''):
             deferred.append('notify.slack.channel_id')

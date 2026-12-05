@@ -141,6 +141,10 @@ def candidate(root, cfg):
         raise ValueError('slack_setup_binding_mismatch')    # made by another Slack connection
     result = deepcopy(cfg)
     result['periodic_summary']['target'] = 'slack:' + state['record']['id']
+    # The connection schema requires a channel ID even when Slack carries only the summary
+    scope = result.setdefault('notify', {}).setdefault('slack', {})
+    if not scope.get('channel_id'):
+        scope['channel_id'] = state['record']['id']
     return result
 
 
