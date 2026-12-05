@@ -641,7 +641,9 @@ def validate_standalone_scope(cfg: dict) -> list[str]:
 
 
 def transport_enabled(cfg, transport):
+    """Whether this transport needs its own connection settings: its cards are on, or a standalone
+    text destination (patient, system or まとめ配信) uses it."""
+    targets = (cfg.get("notify_target"), cfg.get("notify_system_target"), summary_schedule.configured_target(cfg))
     return (cfg.get("notify") or {}).get("interactive") == transport or (
         cfg.get("runtime_mode") == "standalone" and any(
-            isinstance(cfg.get(key), str) and cfg[key].startswith(transport + ":")
-            for key in ("notify_target", "notify_system_target")))
+            isinstance(target, str) and target.startswith(transport + ":") for target in targets))

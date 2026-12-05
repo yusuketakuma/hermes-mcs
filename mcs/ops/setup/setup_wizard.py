@@ -5,6 +5,7 @@ import copy
 import re
 
 from mcs_config import positive_number_problem, transport_enabled
+from summary_schedule import configured_target as _summary_target
 
 # Item = (dotted key, kind, default, description, gate).
 #   kind: req | opt | bool | int | num | csv | intlist | choice:a,b,...
@@ -30,11 +31,6 @@ def _slack_connect_on(cfg):
     stay off. Card-only fields keep the narrower _slack_on gate."""
     targets = (cfg.get("notify_target"), _summary_target(cfg))
     return _slack_on(cfg) or any(isinstance(t, str) and t.startswith("slack:") for t in targets)
-
-
-def _summary_target(cfg):
-    """The まとめ配信 destination when the summary is on (asked before the connection questions)."""
-    return (cfg.get("periodic_summary") or {}).get("target") if _summary_on(cfg) else None
 
 
 def _lineworks_on(cfg):
@@ -120,7 +116,8 @@ WIZARD = [
         ("notify.slack.team_id", "req", None,
          "Slack ワークスペース（team）ID", _slack_connect_on),
         ("notify.slack.channel_id", "opt", None,
-         "カードの投稿先チャンネルID（新規作成は空欄）", _slack_on),
+         "カードの投稿先チャンネルID（カードを使わないときは、患者情報かまとめ配信の送り先のチャンネルID。"
+         "新規作成は空欄）", _slack_connect_on),
         ("notify.slack.allowed_user_ids", "reqcsv", None,
          "操作を許可するSlackユーザーID・カンマ区切り（作成したチャンネルへ招待）", _slack_connect_on),
         ("notify.slack.project_ids_auto", "bool", False,

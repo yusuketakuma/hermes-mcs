@@ -328,3 +328,67 @@ def test_standalone_asks_for_the_slack_token_of_a_summary_only_connection(monkey
     cfg['notify']['interactive'] = 'off'
     assert setup_integration._apply_plugin_integration(cfg, SimpleNamespace(yes=True))
     assert 'slack' in seen['used'] and any('SLACK' in key for key, _label in seen['wanted'])
+
+
+def consume_summary(root, client):
+    """The owner's pass when the patient/system setup has nothing to do: only the summary request is read."""
+    asyncio.run(provision.consume(root, client, summary.read(root)['binding']))
+    return summary.read(root)
+
+
+def test_a_failed_members_read_is_checked_again_without_a_second_create(tmp_path):
+    cfg, client = requested({**config(), 'notify_target': 'slack:C000000001',
+                             'notify_system_target': 'discord:1000000000000000001'}), Client()
+    summary.prepare(tmp_path, cfg)
+    members = client.conversations_members
+
+    async def unreadable(channel, **kwargs):
+        return {'ok': False, 'error': 'ratelimited'}
+    client.conversations_members = unreadable
+    assert consume_summary(tmp_path, client)['reason'] == 'slack_setup_members_unverified'
+    held = summary.read(tmp_path)
+    assert held['state'] == 'blocked' and held['record']['id'] and client.created == [summary.NAME]
+    # an explicit rerun with other operators leaves it held: the channel was made for the recorded ones
+    other = requested({**cfg, 'notify': {**cfg['notify'], 'slack': {
+        **cfg['notify']['slack'], 'allowed_user_ids': ['U000000002']}}})
+    assert summary.prepare(tmp_path, other)['state'] == 'blocked'
+    # the same request reads again: same channel, no second create, operators invited once
+    client.conversations_members = members
+    again = summary.prepare(tmp_path, cfg)
+    assert again['state'] == 'pending' and again['request_id'] == held['request_id']
+    assert consume_summary(tmp_path, client)['state'] == 'verified'
+    assert client.created == [summary.NAME]
+    assert summary.candidate(tmp_path, cfg)['periodic_summary']['target'] == 'slack:' + held['record']['id']
+
+
+def test_the_summary_channel_never_becomes_the_card_channel(tmp_path):
+    # cards on Slack without their channel yet, ops notices on Discord: the patient setup does not run
+    cfg = requested({**config(), 'notify_system_target': 'discord:1000000000000000001'})
+    cfg['notify']['slack'].pop('channel_id', None)
+    assert cfg['notify']['interactive'] == 'slack' and not summary.completes_connection(cfg)
+    summary.prepare(tmp_path, cfg)
+    assert consume_summary(tmp_path, Client())['state'] == 'verified'
+    saved = summary.candidate(tmp_path, cfg)
+    assert saved['periodic_summary']['target'].startswith('slack:C')
+    assert 'channel_id' not in saved['notify']['slack']
+
+
+def test_setup_asks_for_the_connection_a_summary_only_destination_needs():
+    import mcs_config
+    import setup_wizard
+    gates = {key: gate for _title, items in setup_wizard.WIZARD for key, _kind, _default, _text, gate in items}
+    # standalone sends the summary itself: its transport is asked for like any other text destination
+    cfg = {'runtime_mode': 'standalone', 'notify_target': 'local', 'notify': {'interactive': 'off'},
+           'periodic_summary': {'enabled': True, 'target': 'discord:1000000000000000001'}}
+    assert mcs_config.transport_enabled(cfg, 'discord') and gates['notify.discord.channel_id'](cfg)
+    assert not mcs_config.transport_enabled(cfg, 'slack')
+    cfg['periodic_summary']['target'] = 'slack:C000000003'
+    assert gates['notify.slack.channel_id'](cfg) and gates['notify.slack.profile'](cfg)
+    cfg['periodic_summary']['enabled'] = False
+    assert not mcs_config.transport_enabled(cfg, 'slack') and not gates['notify.slack.channel_id'](cfg)
+    # Hermes sends text itself, so only the Slack connection (and the channel ID its schema needs) is asked
+    hermes = {'runtime_mode': 'hermes', 'notify': {'interactive': 'off'}, 'notify_target': 'slack:C000000001',
+              'notify_system_target': 'slack:C000000002', 'periodic_summary': {'enabled': True, 'target': 'slack:new'}}
+    assert gates['notify.slack.channel_id'](hermes) and not mcs_config.transport_enabled(hermes, 'slack')
+    hermes['periodic_summary']['target'] = 'discord:1000000000000000001'
+    assert not mcs_config.transport_enabled(hermes, 'discord')

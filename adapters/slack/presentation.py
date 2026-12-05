@@ -202,44 +202,37 @@ def _post_buttons(parts) -> dict:
             for a in own.get("post_actions") or []}
 
 def summary_blocks(text: str) -> list:
-    """One まとめ配信 message as Block Kit: the title as a header, each section behind a divider
-    as a bold title over a bullet list (patient name bold), and the notes as small context lines.
-    Rich text carries the emphasis, so staff text is never read as mrkdwn."""
+    """One まとめ配信 message as Block Kit: the title as a header, the counts and the posts as the
+    lines of one rich text (icon, patient name bold, time and summary), and the notes as a small
+    context line. Rich text carries the emphasis, so staff text is
+    never read as mrkdwn."""
     import summary_markup
 
     def run(value, **style):
         return {"type": "text", "text": value, **({"style": style} if style else {})}
 
-    blocks, group, items = [], [], []
+    blocks, posts = [], []
 
     def close():
-        """End the rich text in progress: a section's title and its bullet list are one block."""
-        if items:
-            group.append({"type": "rich_text_list", "style": "bullet", "elements": list(items)})
-            items.clear()
-        if group:
-            blocks.append({"type": "rich_text", "elements": list(group)})
-            group.clear()
+        if posts:
+            blocks.append({"type": "rich_text", "elements": list(posts)})
+            posts.clear()
 
     for row in summary_markup.parse(text):
         kind = row[0]
         if kind == "entry":
-            _kind, who, when, summary = row
-            items.append({"type": "rich_text_section", "elements": [
-                run(who, bold=True), *([run(when + ("　" + summary if summary else ""))] if when or summary else [])]})
+            _kind, icon, who, when, summary = row
+            posts.append({"type": "rich_text_section", "elements": [
+                run(icon + " "), run(who, bold=True), run(" " + when + ("　" + summary if summary else ""))]})
             continue
-        if kind == "gap":
+        if kind == "line":
+            posts.append({"type": "rich_text_section", "elements": [run(row[1])]})
             continue
         close()
         if kind == "title":
             blocks.append({"type": "header", "text": {"type": "plain_text", "text": row[1][:HEADER_MAX]}})
-        elif kind == "section":
-            blocks.append({"type": "divider"})
-            group.append({"type": "rich_text_section", "elements": [run(row[1], bold=True)]})
-        elif kind == "note":
-            blocks += contexts(row[1])
         else:
-            group.append({"type": "rich_text_section", "elements": [run(row[1])]})
+            blocks += contexts(row[1])
     close()
     return blocks
 
