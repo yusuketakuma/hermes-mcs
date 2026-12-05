@@ -131,15 +131,17 @@ def test_derive_reserves_rebuild_time_and_excludes_unknown_touched(tmp_path, mon
         monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", scan)
         monkeypatch.setattr(rollup, "rebuild_many", rebuild)
         monkeypatch.setattr(patient_list_stats, "projects_missing_current_rows", lambda db, digest: [4])
-        result = {"errors": [], "trickle_imports": [{"pid": 2}]}
+        # an import that stored no new post changes nothing a rebuild reads
+        result = {"errors": [], "trickle_imports": [{"pid": 2, "new": 1}],
+                  "cmd_imports": [{"pid": 5, "new": 0}, {"pid": 6, "new": 2}]}
         run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
 
         # 20 seconds for snapshot verification and 30 for the existing tail.
         assert seen["commit_deadline"] == seen["rebuild_deadline"] == pytest.approx(320 / 3)
         assert seen["scan_deadline"] == seen["rebuild_start"] == pytest.approx(190 / 3)
         assert seen["rebuild_start"] < seen["rebuild_deadline"]
-        assert seen["rebuilt"] == {1, 3, 4}
-        assert result["rollups"] == 3
+        assert seen["rebuilt"] == {1, 3, 4, 6}
+        assert result["rollups"] == 4
         assert result["rollup_scan"]["state"] == "unknown"
         assert result["rollup_scan"]["unknown_reasons"] == {"deadline": 1}
         assert result["errors"] == ["deadline_deferred:rollup_scan"]

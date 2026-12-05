@@ -200,6 +200,30 @@ def test_publish_deferrable_matches_the_interval_decision(tmp_path, snapdir):
     db.close()
 
 
+def test_reopening_the_ledger_and_list_count_churn_leave_the_copy_alone(tmp_path, snapdir):
+    db = _ledger(tmp_path)
+    path = str(tmp_path / "ledger.db")
+    db.save_messages([_message(1)])
+    now = time.time()
+    assert maintenance.refresh_snapshot(path, now=now) == "published"
+    db.close()
+    # every worker opens the ledger: an open that moved the schema cookie
+    # would read as an urgent change and copy the whole ledger each time
+    db = ledger.Ledger(path)
+    assert maintenance.snapshot_publish_deferrable(path, now=now + 1) is True
+    assert maintenance.refresh_snapshot(path, now=now + 1) == "unchanged"
+    # the patient-list count cache is rewritten from tables the marker watches
+    with db.db:
+        db.db.execute("INSERT INTO patient_list_stats VALUES(5,1,1,'synthetic',1,NULL,0,0,0,?)",
+                      (now,))
+    assert maintenance.refresh_snapshot(path, now=now + 2) == "unchanged"
+    with db.db:
+        db.db.execute("DELETE FROM patient_list_stats")
+    assert maintenance.snapshot_publish_deferrable(path, now=now + 3) is True
+    assert maintenance.refresh_snapshot(path, now=now + 3) == "unchanged"
+    db.close()
+
+
 @pytest.mark.parametrize("change", ["patient", "request", "receipt", "schema",
                                     "rowid_fell", "new_table"])
 def test_urgent_snapshot_changes_skip_the_interval(tmp_path, snapdir, change):

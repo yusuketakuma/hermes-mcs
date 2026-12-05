@@ -1,5 +1,4 @@
 """依頼表と通知表の固定 DDL を所有する。"""
-import re
 
 
 REQUEST_SCHEMA = """
@@ -41,25 +40,45 @@ CREATE TABLE IF NOT EXISTS patient_list_stats(
 
 _STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','semantic_facts_v4',"
                          "'loop_candidate','loop_event','loop_relation_rejected','semantic_policy'")
+# Post columns the rollup and its list counts read (reply_count reaches them
+# through the thread fingerprint that marks reply evaluations current). A
+# capture re-saves every listed post, rewriting its observation bookkeeping
+# (updated_seen, is_unread, first_seen, notified_at, notify_age_excluded); none
+# of those feeds the counts, and the rollup expires on observation time through
+# its own message signature, so only a change in these columns invalidates the row.
+_STATS_MESSAGE_INPUTS = ("message_id", "project_id", "parent_id", "sender_id", "sender_name",
+                         "sender_type", "profession", "organization", "posted_at", "posted_at_ts",
+                         "body_html", "body_text", "body_state", "content_hash", "reply_count")
+# Attachment columns that describe the file. A capture relists every
+# attachment with a freshly signed url, and a failed download only moves the
+# retry bookkeeping (attempts, next_try, error); neither changes what was posted.
+_STATS_ATTACHMENT_INPUTS = ("message_id", "file_id", "name", "local_path", "bytes", "sha256",
+                            "state", "downloaded_at")
+
+
+def _changed(columns):
+    return " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns)
+
+
+def _trigger(name, head, body):
+    # The text SQLite stores for the trigger, so an installed one compares
+    # equal to its definition and is never replaced needlessly.
+    return name, f"CREATE TRIGGER {name}\n{head} BEGIN\n{body}\nEND"
 
 
 def _stats_message_trigger(timing, statement):
-    return f"""
-CREATE TRIGGER IF NOT EXISTS patient_list_stats_messages_{timing}
-AFTER {timing.upper()} ON messages BEGIN
-  {statement};
-END"""
+    when = f" WHEN {_changed(_STATS_MESSAGE_INPUTS)}" if timing == "update" else ""
+    return _trigger(f"patient_list_stats_messages_{timing}",
+                    f"AFTER {timing.upper()} ON messages{when}", f"  {statement};")
 
 
 def _stats_revision_trigger(timing):
     message_ids = {"insert": "NEW.message_id", "update": "NEW.message_id,OLD.message_id",
                    "delete": "OLD.message_id"}[timing]
-    return f"""
-CREATE TRIGGER IF NOT EXISTS patient_list_stats_revisions_{timing}
-AFTER {timing.upper()} ON message_revisions BEGIN
-  DELETE FROM patient_list_stats WHERE project_id IN
-    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
-END"""
+    return _trigger(f"patient_list_stats_revisions_{timing}",
+                    f"AFTER {timing.upper()} ON message_revisions",
+                    "  DELETE FROM patient_list_stats WHERE project_id IN\n"
+                    f"    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));")
 
 
 def _stats_artifact_trigger(timing):
@@ -75,40 +94,36 @@ def _stats_artifact_trigger(timing):
         condition = f"OLD.kind IN ({_STATS_ARTIFACT_KINDS})"
         project_ids, message_ids = "OLD.project_id", "OLD.message_id"
         policy = "OLD.kind='semantic_policy'"
-    return f"""
-CREATE TRIGGER IF NOT EXISTS patient_list_stats_artifacts_{timing}
-AFTER {timing.upper()} ON artifacts WHEN {condition} BEGIN
-  DELETE FROM patient_list_stats WHERE project_id IN ({project_ids});
-  DELETE FROM patient_list_stats WHERE project_id IN
-    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
-  DELETE FROM patient_list_stats WHERE {policy};
-END"""
+    return _trigger(f"patient_list_stats_artifacts_{timing}",
+                    f"AFTER {timing.upper()} ON artifacts WHEN {condition}",
+                    f"  DELETE FROM patient_list_stats WHERE project_id IN ({project_ids});\n"
+                    "  DELETE FROM patient_list_stats WHERE project_id IN\n"
+                    f"    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));\n"
+                    f"  DELETE FROM patient_list_stats WHERE {policy};")
 
 
 def _stats_attachment_trigger(timing):
     message_ids = {"insert": "NEW.message_id", "update": "NEW.message_id,OLD.message_id",
                    "delete": "OLD.message_id"}[timing]
-    return f"""
-CREATE TRIGGER IF NOT EXISTS patient_list_stats_attachments_{timing}
-AFTER {timing.upper()} ON attachments BEGIN
-  DELETE FROM patient_list_stats WHERE project_id IN
-    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));
-END"""
+    when = f" WHEN {_changed(_STATS_ATTACHMENT_INPUTS)}" if timing == "update" else ""
+    return _trigger(f"patient_list_stats_attachments_{timing}",
+                    f"AFTER {timing.upper()} ON attachments{when}",
+                    "  DELETE FROM patient_list_stats WHERE project_id IN\n"
+                    f"    (SELECT project_id FROM messages WHERE message_id IN ({message_ids}));")
 
 
 def _stats_rollup_proof_trigger(timing):
     refs = {"update": "NEW.artifact_id,OLD.artifact_id", "delete": "OLD.artifact_id"}[timing]
     kinds = {"update": "(NEW.kind='patient_rollup' OR OLD.kind='patient_rollup')",
              "delete": "OLD.kind='patient_rollup'"}[timing]
-    return f"""
-CREATE TRIGGER IF NOT EXISTS patient_list_stats_rollup_proof_{timing}
-AFTER {timing.upper()} ON artifacts WHEN {kinds} BEGIN
-  DELETE FROM patient_list_stats WHERE rollup_artifact_id IN ({refs});
-END"""
+    return _trigger(f"patient_list_stats_rollup_proof_{timing}",
+                    f"AFTER {timing.upper()} ON artifacts WHEN {kinds}",
+                    f"  DELETE FROM patient_list_stats WHERE rollup_artifact_id IN ({refs});")
 
 
 # Input writes invalidate the derived row immediately; the rollup owner writes a fresh row after rebuilding.
-PATIENT_LIST_STATS_TRIGGERS = (
+# name -> exact DDL; the migration installs a trigger only when it is missing or differs.
+PATIENT_LIST_STATS_TRIGGERS = dict((
     _stats_message_trigger("insert", "DELETE FROM patient_list_stats WHERE project_id=NEW.project_id"),
     _stats_message_trigger("update", "DELETE FROM patient_list_stats WHERE project_id IN (NEW.project_id,OLD.project_id)"),
     _stats_message_trigger("delete", "DELETE FROM patient_list_stats WHERE project_id=OLD.project_id"),
@@ -123,13 +138,10 @@ PATIENT_LIST_STATS_TRIGGERS = (
     _stats_artifact_trigger("delete"),
     _stats_rollup_proof_trigger("update"),
     _stats_rollup_proof_trigger("delete"),
-)
+))
 
-# sqlite_schema keeps each trigger without IF NOT EXISTS; readers that audit stored triggers compare to this.
-PATIENT_LIST_STATS_TRIGGER_SQL = {
-    re.search(r"TRIGGER IF NOT EXISTS (\w+)", trigger).group(1): " ".join(trigger.replace("IF NOT EXISTS ", "", 1).split())
-    for trigger in PATIENT_LIST_STATS_TRIGGERS
-}
+# The same text with whitespace collapsed, for readers that audit stored triggers.
+PATIENT_LIST_STATS_TRIGGER_SQL = {name: " ".join(ddl.split()) for name, ddl in PATIENT_LIST_STATS_TRIGGERS.items()}
 
 
 NOTIFICATION_SCHEMA = """
