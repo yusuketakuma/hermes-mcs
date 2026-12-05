@@ -63,9 +63,10 @@ def config_problems(value) -> list[str]:
         errors.extend(f"periodic_summary.schedule[{i}]: {problem}" for i, rule in enumerate(schedule)
                       if isinstance(problem := _rule_minutes(rule), str))
     target = value.get("target")
-    if target is not None and not (isinstance(target, str) and _TARGET.fullmatch(target)):
+    # "slack:new" asks setup to create the Slack channel; nothing is sent until its ID replaces it.
+    if target is not None and target != "slack:new" and not (isinstance(target, str) and _TARGET.fullmatch(target)):
         errors.append("periodic_summary.target: 専用の送り先を slack:<チャンネルID>・discord:<チャンネルID>・"
-                      "lineworks:<トークルームID> のいずれかの形で指定してください")
+                      "lineworks:<トークルームID> のいずれかの形で指定してください（Slack は slack:new で自動作成）")
     holidays = value.get("holidays", [])
     if not isinstance(holidays, list) or len(holidays) > 400 or any(_holiday(d) is None for d in holidays):
         errors.append("periodic_summary.holidays: \"2027-01-01\" の形の日付を並べたリストを指定してください")

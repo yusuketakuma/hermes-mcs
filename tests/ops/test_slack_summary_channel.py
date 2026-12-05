@@ -1,0 +1,159 @@
+"""The まとめ配信 Slack channel is created once on an explicit request, beside the patient/system intent."""
+import asyncio
+import json
+
+import pytest
+
+import slack_channel_setup as setup
+import slack_summary_channel as summary
+from adapters.slack import provision
+from test_slack_channel_setup import Client, config
+
+
+def requested(cfg=None):
+    cfg = cfg or config()
+    cfg['periodic_summary'] = {'enabled': True, 'target': 'slack:new'}
+    return cfg
+
+
+def consume(root, client, cfg):
+    return asyncio.run(provision.consume(root, client, setup.plan(cfg)['binding']))
+
+
+def finished_channels(tmp_path, client):
+    """A completed patient/system setup, as an existing installation has it."""
+    cfg = config()
+    setup.prepare(tmp_path, cfg)
+    consume(tmp_path, client, cfg)
+    saved = setup.candidate(tmp_path, cfg)
+    setup.applied(tmp_path, cfg, saved)
+    state = setup.read(tmp_path)
+    state['worker_ready'] = True
+    setup.save(tmp_path, state)
+    return saved
+
+
+def test_request_is_valid_config_but_sends_nowhere_until_created():
+    import mcs_config
+    import summary_schedule
+    cfg = requested({'periodic_summary': {}})
+    assert not [e for e in mcs_config.validate_config(cfg)[0] if e.startswith('periodic_summary')]
+    assert summary_schedule.target(cfg) is None
+
+
+def test_first_setup_creates_all_three_channels_in_one_bootstrap(tmp_path):
+    cfg, client = requested(), Client()
+    summary.prepare(tmp_path, cfg)
+    setup.prepare(tmp_path, cfg)
+    assert consume(tmp_path, client, cfg)['state'] == 'verified'
+    assert client.created == ['mcs', 'mcslog', summary.NAME]
+    assert client.invites[-1] == ('C000000003', 'U000000001')
+    saved = summary.candidate(tmp_path, setup.candidate(tmp_path, cfg))
+    assert saved['periodic_summary']['target'] == 'slack:C000000003'
+    summary.applied(tmp_path, saved)
+    assert summary.read(tmp_path)['state'] == 'applied'
+    assert summary.prepare(tmp_path, saved) is None          # the request is gone once the ID is saved
+
+
+def test_existing_installation_adds_only_the_summary_channel(tmp_path):
+    client = Client()
+    saved = finished_channels(tmp_path, client)
+    before = setup.read(tmp_path)
+    cfg = requested(saved)
+    assert setup.creation_unneeded(cfg, before)
+    summary.prepare(tmp_path, cfg)
+    consume(tmp_path, client, cfg)
+    assert client.created == ['mcs', 'mcslog', summary.NAME]
+    assert setup.read(tmp_path) == before                    # the patient/system intent is untouched
+    assert summary.read(tmp_path)['state'] == 'verified'
+    # a second request with the channel already made points at it again without creating another
+    assert summary.prepare(tmp_path, cfg)['record']['id'] == 'C000000003'
+    consume(tmp_path, client, cfg)
+    assert client.created.count(summary.NAME) == 1
+
+
+@pytest.mark.parametrize('failure,state', [('name_taken', 'blocked'), ('lost', 'unknown')])
+def test_failed_creation_is_held_and_never_retried_without_holding_patient_sends(tmp_path, monkeypatch,
+                                                                              failure, state):
+    import mcs_util
+    import notify_sender
+    client = Client()
+    saved = finished_channels(tmp_path, client)
+    cfg = requested(saved)
+    summary.prepare(tmp_path, cfg)
+    client.failure = failure
+    consume(tmp_path, client, cfg)
+    assert summary.read(tmp_path)['state'] == state
+    client.failure = None
+    consume(tmp_path, client, cfg)
+    assert client.created.count(summary.NAME) == 1          # the gateway never asks again by itself
+    held = summary.read(tmp_path)
+    if state == 'unknown':
+        with pytest.raises(ValueError, match='slack_setup_response_unknown|slack_setup_create_unverified'):
+            summary.run_setup(tmp_path, cfg)
+        assert summary.read(tmp_path) == held
+    else:
+        # Slack refused outright and made nothing: an explicit rerun of setup may ask once more
+        again = summary.prepare(tmp_path, cfg)
+        assert again['state'] == 'pending' and again['request_id'] != held['request_id']
+    monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: 'synthetic-hermes')
+    argv = notify_sender.send_argv(saved, saved['notify_target'], str(tmp_path / 'config.json'), kind='new_messages')
+    assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
+
+
+def test_created_summary_channel_is_sent_with_the_binding_profile_only_once_applied(tmp_path, monkeypatch):
+    import mcs_util
+    import notify_sender
+    client = Client()
+    saved = finished_channels(tmp_path, client)
+    cfg = requested(saved)
+    summary.prepare(tmp_path, cfg)
+    consume(tmp_path, client, cfg)
+    target_cfg = summary.candidate(tmp_path, cfg)
+    target_cfg['notify_bot_profile'] = 'other'
+    target = target_cfg['periodic_summary']['target']
+    monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: 'synthetic-hermes')
+    with pytest.raises(notify_sender.SendFailed, match='summary_profile_unverified'):
+        notify_sender.send_argv(target_cfg, target, str(tmp_path / 'config.json'), kind='periodic_summary')
+    summary.applied(tmp_path, target_cfg)
+    argv = notify_sender.send_argv(target_cfg, target, str(tmp_path / 'config.json'), kind='periodic_summary')
+    assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
+
+
+def test_request_needs_the_slack_connection(tmp_path):
+    cfg = requested({'notify': {'interactive': 'discord'}, 'notify_target': 'discord:1000000000000000001'})
+    with pytest.raises(ValueError, match='slack_setup_identity_required'):
+        summary.prepare(tmp_path, cfg)
+
+
+@pytest.mark.parametrize('field', ['name', 'receipt'])
+def test_forged_record_is_refused(tmp_path, field):
+    cfg, client = requested(), Client()
+    summary.prepare(tmp_path, cfg)
+    consume(tmp_path, client, cfg)
+    state = json.loads(summary.path(tmp_path).read_text())
+    if field == 'name':
+        state['record']['name'] = 'general'
+    else:
+        state['record']['create_receipt']['request_id'] = '00000000-0000-4000-8000-000000000000'
+    summary.path(tmp_path).write_text(json.dumps(state))
+    with pytest.raises(ValueError, match='slack_setup_state_unverified'):
+        summary.read(tmp_path)
+
+
+def test_timeout_before_any_write_leaves_the_request_pending(tmp_path):
+    client = Client()
+    saved = finished_channels(tmp_path, client)
+    cfg = requested(saved)
+    summary.prepare(tmp_path, cfg)
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(60)
+    client.auth_test = slow
+
+    async def run():
+        await asyncio.wait_for(provision.consume(tmp_path, client, setup.plan(cfg)['binding']), 0.2)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(run())
+    assert summary.read(tmp_path)['state'] == 'pending'

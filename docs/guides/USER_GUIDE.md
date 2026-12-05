@@ -325,8 +325,10 @@ Slack・Discordでは押した本人だけへの表示、LINE WORKSでは本人�
   「（自事業所名）に関係する内容」「入院の連絡」「ご逝去・お看取り」を `患者名（時刻）— 要約` の形で並べ、
   それ以外は「薬局に関係しない投稿はN件でした」と件数だけ伝えます。末尾に、次回のまとめで扱う範囲を書きます。
   新しい投稿が0件でも「新しい投稿はありません」と出します。
-  - **送り先は専用のチャンネルです。** Slack・Discord・LINE WORKS にチャンネル（トークルーム）「MCSまとめ配信」を作り、
-    通知に使っている Bot を参加させて、`periodic_summary.target` に `slack:<チャンネルID>` などの形で指定します。
+  - **送り先は専用のチャンネルです。** Slack では `periodic_summary.target` を `slack:new` にすると、setup が非公開チャンネル
+    `mcs-matome` を作って操作者を招待し、そのIDを送り先に保存します（表示名は作成後に Slack で「MCSまとめ配信」へ変えられます）。
+    Discord・LINE WORKS ではチャンネル（トークルーム）「MCSまとめ配信」を作り、
+    通知に使っている Bot を参加させて、`periodic_summary.target` に `discord:<チャンネルID>` などの形で指定します。
     患者ごとの通知先（`notify_target`）へは送りません。`periodic_summary.target` が未設定のときは、チャットへは送らず記録だけ残します。
     Slack では、エラーや動作状況の通知先（`notify_system_target`）と同じチャンネルにはできません。
     setup では「まとめ配信」の項目で、使うかどうかと専用の送り先を選べます。

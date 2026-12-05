@@ -108,15 +108,16 @@ def send_argv(cfg: dict, target: str, config_path: str, *, kind: str | None = No
     profile = cfg.get("notify_bot_profile")
     if target.startswith('slack:'):
         import slack_channel_setup
+        import slack_summary_channel
         system = kind in SYSTEM_ALERT_KINDS
+        role = 'system' if system else 'summary' if kind == 'periodic_summary' else 'patient'
+        resolve = {'system': slack_channel_setup.system_send_profile,
+                   'summary': slack_summary_channel.send_profile,
+                   'patient': slack_channel_setup.patient_send_profile}[role]
         try:
-            created_profile = (slack_channel_setup.system_send_profile(
-                Path(config_path).parent, cfg, target) if system else
-                slack_channel_setup.patient_send_profile(
-                    Path(config_path).parent, cfg, target))
+            created_profile = resolve(Path(config_path).parent, cfg, target)
         except (OSError, ValueError, TypeError, RecursionError):
-            raise SendFailed('system_profile_unverified' if system
-                             else 'patient_profile_unverified') from None
+            raise SendFailed(role + '_profile_unverified') from None
         if created_profile is not None:
             return argv + ['-p', created_profile, 'send', '--to', target, '--quiet']
     if isinstance(profile, str) and re.fullmatch(r"[a-z0-9_-]+", profile):

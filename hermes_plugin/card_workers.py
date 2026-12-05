@@ -236,6 +236,7 @@ def _start_slack_setup(ctx, native, adapter):
     from adapters.common.mcs_api import bootstrap
     bootstrap()
     import slack_channel_setup
+    import slack_summary_channel
     from adapters.slack.provision import consume
     get_config = getattr(ctx, 'get_config', None)
     if not callable(get_config):
@@ -245,15 +246,20 @@ def _start_slack_setup(ctx, native, adapter):
         return None
     root = Path(data).parent
     state = slack_channel_setup.read(root)
-    if not state or state.get('state') in ('verified', 'applied'):
-        return None
+    try:
+        summary = slack_summary_channel.read(root)
+    except ValueError:
+        summary = None          # an unreadable まとめ配信 request never holds the patient/system setup
     profile, _ = _owner_identity(ctx, adapter)
     binding = {'team_id': ctx.get_config('slack_team_id', None),
                'application_id': ctx.get_config('slack_application_id', None),
                'profile': ctx.get_config('slack_profile', None) or getattr(ctx, 'profile_name', None) or 'default'}
-    if profile != binding['profile'] or state.get('plan', {}).get('binding') != binding:
-        return None
-    if state['plan'].get('runtime_mode') != 'hermes':
+    # The patient/system intent while it is open, and the まとめ配信 channel request while it is pending;
+    # each only for this owner's binding in Hermes mode.
+    intents = [intent for intent in (state and state.get('state') not in ('verified', 'applied') and state.get('plan'),
+                                     summary and summary.get('state') == 'pending' and summary)
+               if intent and intent.get('binding') == binding and intent.get('runtime_mode') == 'hermes']
+    if profile != binding['profile'] or not intents:
         return None
     # Native client lifecycle and credentials remain owned by the existing gateway.
     # Hermes keeps one client per workspace and native.client is only the

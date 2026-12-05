@@ -468,7 +468,8 @@ def setup_channels(root, binding):
                 problem = await asyncio.wait_for(_identity(client, binding), timeout=15)
                 if problem:
                     raise ValueError(problem)
-                return await asyncio.wait_for(consume(root, client, binding), timeout=45)
+                # the patient/system bootstrap, then the まとめ配信 channel, each bounded at 45 s
+                return await asyncio.wait_for(consume(root, client, binding), timeout=95)
             finally:
                 await session.close()
     return asyncio.run(run_setup())

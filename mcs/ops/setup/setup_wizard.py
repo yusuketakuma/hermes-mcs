@@ -168,8 +168,9 @@ WIZARD = [
          "（患者ごとの通知とは別に、薬局に関係する内容・入院・ご逝去の連絡を患者名と要約つきで並べ、"
          "それ以外は件数だけ伝えます。時刻は毎日8〜20時に60分おきで、設定の periodic_summary.schedule で変えられます）", None),
         ("periodic_summary.target", "opt", None,
-         "まとめ配信の専用の送り先（チャンネル「MCSまとめ配信」を作り、"
-         "slack:<チャンネルID>・discord:<チャンネルID>・lineworks:<トークルームID> の形で指定。"
+         "まとめ配信の専用の送り先（Slack は slack:new で専用チャンネル #mcs-matome を自動で作成。"
+         "Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作り、"
+         "discord:<チャンネルID>・lineworks:<トークルームID> の形で指定。作成済みなら slack:<チャンネルID>。"
          "空欄=チャットへは送らず記録だけ残す）", _summary_on),
     ]),
     ("取り込む投稿と履歴", [
@@ -753,7 +754,8 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     summary = cfg.get("periodic_summary") or {}
     if summary.get("enabled") is True:
         print("  まとめ配信: 有効（患者名と要約を含みます） / 専用の送り先: "
-              + shown(summary.get("target") or "なし（記録だけ残す）"))
+              + ("Slackに専用チャンネル #mcs-matome を作成" if summary.get("target") == "slack:new"
+                 else shown(summary.get("target") or "なし（記録だけ残す）")))
     else:
         print("  まとめ配信: 無効")
     endpoint, _model = local_llm.resolve(cfg)
