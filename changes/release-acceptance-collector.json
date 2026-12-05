@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "リリース公開の受入票生成と手動復旧経路を修正",
+  "summary": "タグCIが成功したとき、公開用ワークフローがGitHub Actionsの実行記録から正式な受入票を作り、中央へ登録できるようになりました。自動公開が中断した場合も、登録済みの受入票IDを指定して中央の署名済み票を検証しながら復旧できます。利用者向けの収集・解析・通知の動作は変わりません。",
+  "upgrade": "自動公開を運用するには、GitHub Actions variable `MCS_RELEASE_POLICY_SHA256` と中央API側のpublisher受入票登録・読取り設定を揃える必要があります。通常の利用者向け追加操作はありません。",
+  "details": [
+    "受入票の生成はcandidate tag側ではなく、default branchのrelease-publishワークフロー内で行います。6つの必須laneが同一commit・同一attemptで成功したことだけを機械受入し、失敗・欠落・別attemptは安全側に停止します。",
+    "手動復旧では中央APIから受入票を読み、署名・hash・acceptance_idを照合してから公開要求を組み立てます。"
+  ],
+  "refs": [
+    "scripts/development/collect_release_acceptance.py",
+    "scripts/development/fetch_release_acceptance.py",
+    ".github/workflows/release-publish.yml"
+  ]
+}

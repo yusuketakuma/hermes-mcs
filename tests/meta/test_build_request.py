@@ -270,3 +270,24 @@ def test_expect_ids_match_and_mismatch(env, monkeypatch):
                    gh_token='tok',
                    expect_acceptance_id='123e4567-e89b-42d3-a456-'
                                         '426614174000')
+
+
+def test_manual_full_run_recovers_upstream_from_acceptance_job_refs(env, monkeypatch):
+    acc = json.loads(Path(env['acc']).read_text())
+    acc['mode'] = 'full_run'
+    for index, lane in enumerate(acc['lanes'], 1):
+        lane['job_ref'] = {'workflow_id': 42, 'run_id': 777,
+                           'run_attempt': 2, 'job_id': index,
+                           'artifact_id': None}
+    Path(env['acc']).write_text(json.dumps(acc))
+    routes = _lightweight_routes() + [
+        ('/actions/runs/777/attempts/2', _run_doc())]
+    first, _ = _resolve(env, monkeypatch, routes)
+    assert first['upstream_run_id'] == 777
+    assert first['upstream_run_attempt'] == 2
+    calls = []
+    monkeypatch.setattr(api, '_github_call', _fake_github(calls, routes))
+    second = br.resolve(env['event'], env['policy'], env['acc'], env['out'],
+                        gh_token='tok', expect_request_id=first['request_id'],
+                        expect_acceptance_id=acc['acceptance_id'])
+    assert second['request_id'] == first['request_id']

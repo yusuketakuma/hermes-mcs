@@ -241,6 +241,7 @@ plain main pushで全suiteを再起動する変更はしない。既存PR/schedu
 
 配置: `.github/workflows/release-publish.yml`。
 イベント: `workflow_run(workflows:[ci], types:[completed])` と明示復旧用`workflow_dispatch`。
+自動経路では同じdefault branch workflowのidentify jobが正式受入票を生成する。tag側のworkflow/codeへ生成を委ねない。
 manual入力: `request_id`と`acceptance_id`。任意URL、shell command、任意refの入力は受けない。CI run自体が作られていないcomposed受入では、認証済み管理面が受入票と実tag照合からrequestを登録し、upstream_run_id/attemptを共にnullで保持できる。自動workflow_run経路では両方非null必須。nullを架空run番号で埋めない。
 
 ```yaml
@@ -258,7 +259,7 @@ workflow_runのchainはci→publisherの2段だけにし、releaseイベント�
 
 |job|入力|最小権限|処理と出力|
 |---|---|---|---|
-|identify|イベント、既知repo/workflow/policy|contents:read, actions:read|upstreamとtag/acceptanceを照合し固定BuildRequest出力|
+|identify|イベント、既知repo/workflow/policy|contents:read, actions:read, id-token:write|upstreamとtag/acceptanceを照合し固定BuildRequest出力。自動経路では受入票を生成して中央登録する|
 |package|固定BuildRequest|contents:read|隔離Gitで完全bundle、ノート、画像、core材料を生成。candidateを実行しない|
 |authorize-publish|同じpackage ID/digestと受入票|contents:read, actions:read, id-token:write|中央予約・署名・artifact永久保存。固定PublishPlanを返す|
 |publish|固定PublishPlanと中央保存済みbytes|contents:write, actions:read, id-token:write|同一Release/draftの照合、upload、publish。candidate sourceをcheckoutしない|
@@ -304,7 +305,7 @@ PUB10 `resolve_build_request(event, policy, github_read) -> BuildRequest`
 再利用時はtargetとの差分一覧と影響レビューを固定する。自動collectorは差分影響不明を勝手にunaffectedにしない。
 `unresolved_product_failures`は必ず空。missing lane/未承認未実行/古いgreenだけの流用を拒否する。
 
-`acceptance.accepted=true`はGitHub CIがsuccessだったという意味ではない。必要なら別名`release-acceptance`のcheckで受入判断を表示するが、元の6job statusを書き換えない。
+`acceptance.accepted=true`はGitHub CIがsuccessだったという意味ではない。自動collectorはrun・jobのAPI記録とtag peel結果を照合し、全laneが同一commit・同一attemptで成功した時だけfull_run票を作る。
 完全な実測の場合はtagから公開まで手動操作不要。例外的composed受入は事前の明示受入がない限りそこで停止する。
 
 ### 4.2 APIから証拠を読むとき
