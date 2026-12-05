@@ -662,19 +662,24 @@ def authorize(build_request_path, assets_dir, release_core_path,
             request_id=str(uuid.uuid4()), publication_id=pub_id,
             expected_revision=revision, fencing_token=fencing,
             data=asset['data'], content_type=asset['media_type'])
-        _api.register_manifest(base, token, manifest_req)
-        msha = _api.object_manifest_sha256(manifest_req)
-        for chunk in chunks:
-            _api.put_chunk(base, token, publication_id=pub_id,
-                           object_sha256=asset['sha256'],
-                           index=chunk['index'], manifest_sha256=msha,
-                           fencing_token=fencing,
-                           request_id=str(uuid.uuid4()),
-                           data=chunk['data'])
-        receipt = _api.verify_object(
-            base, token, request_id=str(uuid.uuid4()),
-            publication_id=pub_id, expected_revision=revision,
-            fencing_token=fencing, manifest_sha256=msha)
+        manifest_receipt = _api.register_manifest(base, token, manifest_req)
+        # retryではrequest_idが変わるが、中央は同bytesの既存objectを返す。
+        # chunk PUT/verifyのmanifest hashは中央に保存された正本へ合わせ、
+        # ready済みobjectの再upload自体は省く(finalize後のrecoveryを通す)。
+        msha = manifest_receipt['manifest_sha256']
+        receipt = manifest_receipt
+        if receipt.get('state') != 'ready':
+            for chunk in chunks:
+                _api.put_chunk(base, token, publication_id=pub_id,
+                               object_sha256=asset['sha256'],
+                               index=chunk['index'], manifest_sha256=msha,
+                               fencing_token=fencing,
+                               request_id=str(uuid.uuid4()),
+                               data=chunk['data'])
+            receipt = _api.verify_object(
+                base, token, request_id=str(uuid.uuid4()),
+                publication_id=pub_id, expected_revision=revision,
+                fencing_token=fencing, manifest_sha256=msha)
         _require(receipt.get('state') == 'ready', 'OBJECT_NOT_READY')
         receipts.append({'name': asset['name'], 'sha256': asset['sha256'],
                          'size': asset['size'], 'state': receipt['state']})
