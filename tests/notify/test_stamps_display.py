@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import inference_version as inference
+from addressee import addressed_to_us
 import ledger
 import mcs_view
 import notify_digest
@@ -204,7 +205,7 @@ def test_own_station_and_staff_mentions_are_split_from_other_stations(led):
     _self_known(led)
     with led.db:
         self_identity.record_self_profile(led.db, {
-            "sender_id": SELF, "name": "synthetic", "professions": [],
+            "sender_id": SELF, "name": "synthetic", "professions": ["薬剤師"],
             "organizations": ["みどり薬局"],
             "stations": [{"id": 5, "name": "みどり薬局"},
                           {"id": 6, "name": "みどり薬局 別館"}]})
@@ -227,6 +228,11 @@ def test_own_station_and_staff_mentions_are_split_from_other_stations(led):
     assert "他の施設宛: 1投稿" in sec
     assert "宛先不明: 1投稿" in sec
     assert sec.count("・project 1 ") == 3
+    assert addressed_to_us(led.db, 120) is True
+    assert addressed_to_us(led.db, 130) is False
+    assert addressed_to_us(led.db, 140, request_to="薬局") is True
+    assert addressed_to_us(led.db, 140, request_to="医師") is False
+    assert addressed_to_us(led.db, 150) is None
 
 
 def test_addressed_section_without_self_id_lists_no_mentions(led):

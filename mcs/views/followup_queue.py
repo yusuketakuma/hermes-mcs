@@ -5,7 +5,8 @@ from datetime import datetime
 import clinical_urgency
 import self_identity
 import signal_store
-from message_metadata import mentions_own_party, mentions_own_station, mentions_self
+from addressee import addressed_to_us
+from message_metadata import mentions_own_station, mentions_self
 from message_observations import get_message_metadata
 from stamp_format import others_reaction_count
 
@@ -181,7 +182,9 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
             if self_id is not None and self_identity.normalize_sender_id(r["sender_id"]) == self_id:
                 continue
             meta = get_message_metadata(db, r["message_id"])
-            hit = mentions_own_party(meta, self_id, own_users, station_ids)
+            hit = addressed_to_us(
+                db, r["message_id"], metadata=meta, self_id=self_id,
+                own_user_ids=own_users, station_ids=station_ids)
             if hit is None:
                 unknown += 1
                 continue

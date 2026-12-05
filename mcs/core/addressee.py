@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import self_identity
+from message_observations import get_message_metadata
 from self_identity import self_sets
 
 
@@ -71,3 +73,53 @@ def target_sql(column_sql: str, words: TargetWords) -> TargetSQL:
     if not clauses:
         return TargetSQL("(0)", ())
     return TargetSQL("(" + " OR ".join(clauses) + ")", tuple(params))
+
+
+_UNSET = object()
+
+
+def _mention_hit(metadata, self_id, own_user_ids, station_ids) -> bool | None:
+    if metadata["mentions"] is None:
+        return None
+    users = set(own_user_ids or ())
+    if self_id is not None:
+        users.add(self_id)
+    if not users and not station_ids:
+        return None
+    return any((m["type"] == "user" and m["id"] in users)
+               or (m["type"] == "station" and m["id"] in station_ids)
+               for m in metadata["mentions"])
+
+
+def addressed_to_us(db, message_id, *, request_to=None, sig_cfg=None,
+                    metadata=None, self_id=_UNSET, own_user_ids=None,
+                    station_ids=None) -> bool | None:
+    """Whether a post is addressed to the user or their own office.
+
+    ``request_to=None`` means there is no extracted target text to use.
+    The result is ``True`` when either the MCS mention metadata or that text
+    matches, ``False`` only when the usable evidence is negative, and ``None``
+    when a decisive mention observation or own-office identity is missing.
+    Keyword-only preloaded values keep callers that scan many rows from
+    repeating identity and metadata reads.
+    """
+    if metadata is None:
+        metadata = get_message_metadata(db, message_id)
+    if self_id is _UNSET:
+        self_id = self_identity.self_sender_id(db)
+    if own_user_ids is None:
+        own_user_ids = self_identity.own_sender_ids(db)
+    if station_ids is None:
+        station_ids = self_identity.own_station_ids(db)
+    mention = _mention_hit(metadata, self_id, own_user_ids, station_ids)
+    if mention is True:
+        return True
+    target = None
+    if request_to is not None:
+        target = target_text_matches(
+            request_to, own_target_words(sig_cfg, db))
+        if target is True:
+            return True
+    if mention is None:
+        return None
+    return False
