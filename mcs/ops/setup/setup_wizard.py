@@ -65,24 +65,27 @@ def _reply_cards_apply(cfg):
     return _discord_on(cfg) and get_key(cfg, "notify.card_thread") is True
 
 
-def _stamp_operators_set(cfg):
-    """Sending needs an operator; without one only the stored choice could be asked."""
+def _stamps_ready(cfg):
+    """Sending needs cards, an operator and the MCS account id; without them the choice could not take effect."""
+    import mcs_account
     from stamp_contract import operator_set
-    return bool(operator_set(cfg.get("stamps")))
+    return (_cards_on(cfg) and bool(operator_set(cfg.get("stamps")))
+            and mcs_account.account_user_id(cfg) is not None)
 
 
 def _ocr_on(cfg):
     return get_key(cfg, "attachment_ocr.enabled") is True
 
 
-def _patient_context_key_current(cfg):
-    # A config that still carries the earlier block name keeps it; the validator reads one of the two.
-    extract = cfg.get("extract")
-    return not (isinstance(extract, dict) and "patient_context_nightly" in extract)
-
-
 def _patient_context_on(cfg):
-    return _patient_context_key_current(cfg) and get_key(cfg, "extract.patient_context.enabled") is not False
+    return get_key(cfg, stored_key(cfg, "extract.patient_context.enabled")) is not False
+
+
+def _update_consent_managed():
+    """This Mac's updates moved to the release owner state, where automatic apply has its own consent."""
+    import os
+    from runtime_entry import control_root
+    return os.path.isdir(control_root())
 
 
 def _installed_ocr():
@@ -205,7 +208,7 @@ WIZARD = [
     ("通知カードからのMCS操作", [
         ("stamps.enabled", "bool", True,
          "通知カードからMCSへスタンプを送れるようにしますか？",
-         lambda cfg: _cards_on(cfg) and _stamp_operators_set(cfg)),
+         _stamps_ready),
     ]),
     ("取り込む投稿と履歴", [
         ("self_posts", "bool", False,
@@ -245,7 +248,7 @@ WIZARD = [
         ("attachment_ocr.executable", "req", OCR_EXECUTABLE,
          "OCRの実行ファイルの絶対パス（標準の導入先は MCS のフォルダーの ocr-venv/bin/yomitoku）", _ocr_on),
         ("extract.patient_context.enabled", "bool", True,
-         "患者ごとのまとめ（患者コンテキスト）を作りますか？", _patient_context_key_current),
+         "患者ごとのまとめ（患者コンテキスト）を作りますか？", None),
         ("extract.patient_context.publication", "bool", True,
          "作成した患者コンテキストを閲覧できるようにしますか？", _patient_context_on),
         ("extract.patient_state_context", "bool", False,
@@ -341,7 +344,9 @@ FEATURES = {
         "依頼の投稿に自分の「承知」「完了」スタンプが付いていたら、返信がなくても未応答の候補から外します。"
         "スタンプを取得できた投稿だけが対象です。"),
     "update.mode": ("新しい版の扱い",
-        "新しい版が公開されたときに、何もしないか、知らせるだけか、自動で適用するかを選びます。"),
+        "新しい版が公開されたときに、何もしないか、知らせるだけか、自動で適用するかを選びます。"
+        "自動更新の同意を登録済みのMacでは、自動の適用はその同意に従い、ここでは変わりません"
+        "（止めるときは mcs update auto-disable）。"),
     "stamps.enabled": ("MCSへのスタンプ送信",
         "通知カードの操作でMCSの投稿へスタンプを送れるようにします。送信のたびに操作者本人の操作と承認の記録が必要です。"),
     "attachment_ocr.enabled": ("添付の文字読取り（OCR）",
@@ -374,6 +379,17 @@ FOLLOWS_RELEASE_DEFAULT = frozenset({
     "extract.patient_context.enabled", "extract.patient_context.publication",
     "extract.patient_state_context", "urgency_escalation.mode", "update.mode",
     "auto_recovery.enabled", "drug_info_watch"})
+
+# A block a config still keeps under its earlier name is read and written under that name, as the runtime does.
+_LEGACY_BLOCKS = {"extract.patient_context": "extract.patient_context_nightly"}
+
+
+def stored_key(cfg: dict, key: str) -> str:
+    """The key this config keeps the item under: the earlier block name while only that block exists, else the key."""
+    for block, legacy in _LEGACY_BLOCKS.items():
+        if key.startswith(block + ".") and not has_key(cfg, block) and has_key(cfg, legacy):
+            return legacy + key[len(block):]
+    return key
 
 
 def get_key(cfg: dict, dotted: str):
@@ -449,6 +465,9 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     here. The full validation before saving still covers the other combinations."""
     from mcs_config import validate_config
     unanswered = value is UNSET or value is None
+    if key == "update.mode" and value == "auto" and _update_consent_managed():
+        return ("このMacの自動更新は、登録した同意で管理しています。ここでは自動の適用を選べません。"
+                "知らせるだけにするか、mcs update の自動更新の手順で同意を確認してください。")
     if key == "notify_target" and (
             value == "slack:new"
             or unanswered and get_key(cfg, "notify.interactive") == "slack"):
@@ -714,8 +733,9 @@ def wizard(cfg: dict):
             last_title = title
         if key == "semantic.project_ids" and get_key(cfg, "semantic.mode") in ("shadow", "assist", "enforce"):
             kind = "reqintlist"
-        old_present = has_key(cfg, key)
-        old_value = copy.deepcopy(get_key(cfg, key))
+        stored = stored_key(cfg, key)
+        old_present = has_key(cfg, stored)
+        old_value = copy.deepcopy(get_key(cfg, stored))
         current, present = old_value, old_present
         if key == previous_system_key and key == f"notify.{get_key(cfg, 'notify.interactive')}.channel_id":
             current, present = None, False
@@ -736,13 +756,13 @@ def wizard(cfg: dict):
         if key in FEATURES:
             print(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
         while True:
-            answer = ask(key, kind, default, desc, current, present, allow_back=True)
+            answer = ask(stored, kind, default, desc, current, present, allow_back=True)
             if answer is BACK:
                 if not history:
                     print("    これ以上前の項目はありません。")
                     continue
                 index, was_present, value = history.pop()
-                set_key(cfg, entries[index][1][0], value if was_present else UNSET)
+                set_key(cfg, stored_key(cfg, entries[index][1][0]), value if was_present else UNSET)
                 break
             if key in ("notify.slack.project_ids", "notify.discord.project_ids") \
                     and cfg.get("runtime_mode") == "standalone":
@@ -751,14 +771,14 @@ def wizard(cfg: dict):
                 if not automatic and (answer is UNSET or answer == []):
                     print("    自動解決がオフのため、1件以上のプロジェクトIDを入力してください。")
                     continue
-            problem = item_problem(cfg, key, answer)
+            problem = item_problem(cfg, stored, answer)
             if problem:
                 print(f"    {problem}")
                 continue
             history.append((index, old_present, old_value))
             if key in FOLLOWS_RELEASE_DEFAULT and not old_present and answer == default:
                 answer = UNSET
-            set_key(cfg, key, answer)
+            set_key(cfg, stored, answer)
             index += 1
             break
     return len({entries[pos][0] for pos, _, _ in history}) + 1
@@ -873,7 +893,8 @@ def feature_summary(cfg: dict) -> list[str]:
         for key, kind, default, _desc, when in items:
             if key not in FEATURES or when is not None and not when(cfg):
                 continue
-            value = get_key(cfg, key) if has_key(cfg, key) else (
+            stored = stored_key(cfg, key)
+            value = get_key(cfg, stored) if has_key(cfg, stored) else (
                 default if key in FOLLOWS_RELEASE_DEFAULT else None)
             parts.append(f"{FEATURES[key][0]}: {shown(key, kind, value)}"
                          f"（推奨: {shown(key, kind, default)}）")

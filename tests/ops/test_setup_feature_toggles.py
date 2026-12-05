@@ -90,7 +90,7 @@ def test_a_set_choice_marks_the_recommended_option(monkeypatch, capsys):
 
 
 def test_summary_before_saving_lists_features_by_section_with_the_recommended_value():
-    cfg = {"notify": {"interactive": "slack", "card_thread": True},
+    cfg = {"notify": {"interactive": "slack", "card_thread": True}, "mcs_account_user_id": 7,
            "stamps": {"operators": ["slack:T1:U1"]}, "drug_info_watch": False,
            "urgency_escalation": {"mode": "shadow", "room_cooldown_min": 30}}
     lines = setup_wizard.feature_summary(cfg)
@@ -124,3 +124,38 @@ def test_drug_information_check_switch_is_validated():
         {**base, "drug_info_watch": "off"})[0]
     errors, warnings = validate_config({**base, "drug_info_watch": False})
     assert not errors and not any("drug_info_watch" in w for w in warnings)
+
+
+def test_stamp_sending_is_asked_only_when_it_could_take_effect():
+    gate = dict((item[0], item[4]) for _, item in _items())["stamps.enabled"]
+    cfg = {"notify": {"interactive": "slack"}, "stamps": {"operators": ["slack:T1:U1"]}}
+    assert not gate(cfg)  # the MCS account id is still missing, so turning it on could not be saved
+    cfg["mcs_account_user_id"] = 7
+    assert gate(cfg)
+    cfg["notify"]["interactive"] = "off"
+    assert not gate(cfg)
+
+
+def test_patient_context_kept_under_its_earlier_name_is_edited_there(monkeypatch):
+    cfg = {"mcs_login_id": "synthetic", "notify_target": "local", "semantic": {"mode": "off"},
+           "extract": {"patient_context_nightly": {"enabled": True, "publication": False}}}
+    asked = _run(monkeypatch, cfg, {"setup_detail": "2",
+                                    "extract.patient_context_nightly.enabled": "2"})
+    assert "extract.patient_context_nightly.enabled" in asked
+    assert "extract.patient_context_nightly.publication" not in asked  # creation is now off
+    assert cfg["extract"] == {"patient_context_nightly": {"enabled": False, "publication": False}}
+    line = next(line for line in setup_wizard.feature_summary(cfg) if "添付資料と患者のまとめ" in line)
+    assert "患者コンテキストの作成: オフ" in line
+    assert not validate_config(cfg)[0]
+    # Once the current name exists the runtime reads it, so the wizard edits it.
+    cfg["extract"]["patient_context"] = {"enabled": True}
+    assert setup_wizard.stored_key(cfg, "extract.patient_context.enabled") == "extract.patient_context.enabled"
+
+
+def test_automatic_update_is_not_chosen_here_once_updates_use_their_own_consent(monkeypatch):
+    monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: True)
+    assert "mcs update" in setup_wizard.item_problem({}, "update.mode", "auto")
+    assert setup_wizard.item_problem({}, "update.mode", "notify") is None
+    monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: False)
+    assert setup_wizard.item_problem({}, "update.mode", "auto") is None
+    assert "auto-disable" in setup_wizard.FEATURES["update.mode"][1]
