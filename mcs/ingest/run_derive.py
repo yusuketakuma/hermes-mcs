@@ -25,8 +25,10 @@ def _optional_work_deadline(ledger, result, deadline: float,
     the finish publish will be held by SNAPSHOT_MIN_INTERVAL_S anyway, or
     when ``finish_deadline`` (the finish snapshot's own deadline) leaves the
     reserve too short to start a gated publish, the verify reserve goes to
-    this work and the finish keeps no publish (``snapshot_reserve`` =
-    'released'); otherwise it stays 'kept'."""
+    this work (``snapshot_reserve`` = 'released'); otherwise it stays
+    'kept'. A release for the interval skips the finish publish; one for a
+    short window ('window_short') leaves the finish to its own window gate,
+    so a run that ends early still publishes."""
     import snapshots
     work_deadline = _snapshot_work_deadline(ledger, deadline)
     if "snapshot_reserve" not in result:

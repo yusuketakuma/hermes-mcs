@@ -22,6 +22,13 @@ from run_check_stage_testkit import _patch_run_check
 import message_observations
 
 
+
+@pytest.fixture(autouse=True)
+def _daytime_tick_cap(monkeypatch):
+    # The per-tick cap is larger in the quiet JST night hours; pin the
+    # daytime cap so these tests do not depend on the wall clock.
+    monkeypatch.setattr(message_observations, "METADATA_SHADOW_NIGHT_HOURS", (0, 0))
+
 def message(mid=1, **extra):
     return _norm_message(
         {

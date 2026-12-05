@@ -119,8 +119,10 @@ def test_free_hold_scan_stays_bounded(jobs_db, monkeypatch):
     _job(jobs_db, 999)
     served = _processor(monkeypatch)
     out = _run(jobs_db)
-    bound = 16 * semantic_drain._FREE_HOLD_SCAN_FACTOR
+    bound = semantic_drain._free_hold_scan_bound(16)
     assert served == list(range(100, 100 + bound)) and out['done'] == 0
+    # the pass still fits one complete drain-run observation
+    assert len(out['job_metrics']) == bound <= 64 and out['observation']['complete'] is True
 
 
 @pytest.mark.parametrize('kind', ['model_time', 'llm_turn_busy', 'probe_unsent'])

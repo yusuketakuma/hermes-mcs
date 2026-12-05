@@ -957,8 +957,16 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
             {'turn': None, 'cloud_snapshots': snapshots})
 
 
-# A pass scans at most this many times its window when free holds fill it.
+# A pass scans at most this many times its window when free holds fill it,
+# but never past the job_metrics a drain-run record holds complete (64), so the
+# pass's throughput observation stays usable.
 _FREE_HOLD_SCAN_FACTOR = 4
+_FREE_HOLD_SCAN_CEILING = 64
+
+
+def _free_hold_scan_bound(scan_limit: int) -> int:
+    """Most jobs one refill inspects when free holds hand their slots back."""
+    return max(scan_limit, min(scan_limit * _FREE_HOLD_SCAN_FACTOR, _FREE_HOLD_SCAN_CEILING))
 
 
 def _refill_due(ledger, lane, kinds, qc_active, max_jobs, long_defers,
@@ -969,7 +977,7 @@ def _refill_due(ledger, lane, kinds, qc_active, max_jobs, long_defers,
     ``freed`` counts the free holds the caller handed back (each waits an hour
     before it is due again); they do not use up the scan window, so a queue
     head of such holds cannot keep due work out of every pass. The window is
-    still bounded by ``_FREE_HOLD_SCAN_FACTOR`` times its size."""
+    still bounded (``_free_hold_scan_bound``)."""
     inspected = set()
     batch = first_batch
     scan_limit = max_jobs * (64 if selector is not None else 16)
@@ -978,7 +986,7 @@ def _refill_due(ledger, lane, kinds, qc_active, max_jobs, long_defers,
     def exhausted():
         credit = freed["n"] if freed is not None else 0
         return (len(inspected) - credit >= scan_limit
-                or len(inspected) >= scan_limit * _FREE_HOLD_SCAN_FACTOR)
+                or len(inspected) >= _free_hold_scan_bound(scan_limit))
 
     while not exhausted() and sum(selected.values()) < max_jobs:
         before = len(inspected)

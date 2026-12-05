@@ -206,8 +206,10 @@ def test_binding_hold_refund_is_backlog_only(jobs_db, monkeypatch, lane):
 @pytest.mark.parametrize('prioritize,cap', [(False, 16), (True, 64)])
 def test_binding_hold_refill_respects_existing_scan_cap(jobs_db, monkeypatch, prioritize, cap):
     # Free holds hand back their scan slot, but one pass still inspects at most
-    # _FREE_HOLD_SCAN_FACTOR times the scan cap.
-    bound = cap * semantic_due_selection._FREE_HOLD_SCAN_FACTOR
+    # _free_hold_scan_bound(cap): 4x the cap, but no more jobs than a
+    # drain-run record keeps complete (64).
+    bound = semantic_due_selection._free_hold_scan_bound(cap)
+    assert bound == 64
     now = time.time() - 10
     for mid in range(100, 100 + bound + 5):
         _job(jobs_db, mid, created=now, updated=now, next_try=now)
