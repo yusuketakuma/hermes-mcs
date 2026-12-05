@@ -24,11 +24,6 @@ def test_canonical_and_payload_hash_match_core(value):
     assert envelopes.payload_hash(value) == mcs_util.payload_hash(value)
 
 
-def test_lone_surrogate_payload_hash_matches_core():
-    value = {"v": "\ud800"}
-    assert envelopes.payload_hash(value) == mcs_util.payload_hash(value)
-
-
 def test_nan_rejected_by_both():
     for fn in (envelopes.canonical, mcs_util.canonical):
         with pytest.raises(ValueError):

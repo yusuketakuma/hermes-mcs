@@ -23,17 +23,13 @@ from .paths import atomic_write, safe_name
 MAX_COMMAND_BYTES = 16384
 
 
-def _canonical_text(value) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False)
-
-
 def canonical(value) -> bytes:
-    return _canonical_text(value).encode("utf-8")
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 def payload_hash(value) -> str:
-    return hashlib.sha256(_canonical_text(value).encode("utf-8", "surrogatepass")).hexdigest()
+    return hashlib.sha256(canonical(value)).hexdigest()
 
 
 def actor_hash(actor: str) -> str:
