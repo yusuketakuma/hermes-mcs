@@ -1,10 +1,10 @@
 {
   "category": "changed",
-  "title": "新規導入の中規模以上のMacでQwen4-35B-A3Bを選択",
-  "summary": "新規導入では24GB以上のMacにQwen4-35B-A3B（UD-IQ4_XS）を選び、16GBではQwen3.5-9Bを維持します。Qwen4ではengramをSSDから読み、内蔵MTPと非thinking向けのllama.cpp設定を使います。",
-  "upgrade": "既存の対応Qwenモデルは自動で乗り換えず、意味解析の承認済みモデル名も保護されます。Qwen4を新たに選ぶにはllama.cpp 1.1.1以降が必要で、導入済みモデルを削除してMCS_LOCAL_MODEL=qwen4-35b-a3bを指定した導入処理を明示的に行った場合だけ切り替わります。切替後はモデル fingerprint が変わるため、意味解析は新しい評価・承認境界で扱います。",
+  "title": "新規導入のMac性能に応じてQwen4-35B-A3Bの量子化を選択",
+  "summary": "新規導入では24GB以上のMacにQwen4-35B-A3Bを選び、メモリに応じてUD-IQ3_XXSからUD-Q8_K_XLまで量子化を分けます。16GBではQwen3.5-9Bを維持し、128GB以上のMax/Ultraと512GB Ultraの大型Qwen3.5枠は維持します。Qwen4ではengramをSSDから読み、内蔵MTPと非thinking向けのllama.cpp設定を使います。",
+  "upgrade": "既存の対応Qwenモデルは自動で乗り換えず、意味解析の承認済みモデル名も保護されます。Qwen4を新たに選ぶにはllama.cpp 1.1.1以降が必要で、導入済みモデルを削除してMCS_LOCAL_MODELに対応するQwen4 profileを指定した導入処理を明示的に行った場合だけ切り替わります。切替後は量子化を含むモデル fingerprint が変わるため、意味解析は新しい評価・承認境界で扱います。",
   "details": [
-    "UD-IQ4_XSの2分割GGUF約32GBを固定revisionとsha256で取得します。",
+    "24GBはUD-IQ3_XXS約28.7GB、32GBはUD-IQ4_XS約32.0GB、36GBはUD-Q4_K_XL約36.2GB、48GBはUD-Q6_K約50.9GB、64GB以上はUD-Q8_K_XL約62.3GBです。",
     "Qwen4では--load-mode mmap、--lazy-mode on、per_layer_token_embd=CPU、draft-mtp深さ2、非thinking向けsamplingを使います。",
     "Qwen4はllama.cpp 1.1.1以降でのみ起動します。Metal上の3枠同時実行での実機計測は未完了です。"
   ],

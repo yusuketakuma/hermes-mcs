@@ -50,7 +50,7 @@ else
     _new=""
     for pkg in git python@3.14 uv llama.cpp; do
         if brew list --versions "$pkg" >/dev/null 2>&1; then
-            if [ "$pkg" = llama.cpp ] && [ "$MODEL_PROFILE" = qwen4-35b-a3b ] \
+            if [ "$pkg" = llama.cpp ] && model_profile_is_qwen4 "$MODEL_PROFILE" \
                     && ! llama_qwen4_ready "$(brew --prefix)/bin/llama-server"; then
                 printf '  更新中: %s（Qwen4 対応版）\n' "$pkg"
                 (umask 022; brew upgrade "$pkg")
@@ -789,7 +789,7 @@ else
         if [ -z "$LLAMA_BIN" ] || [ ! -x "$LLAMA_BIN" ]; then
             die "llama-server が見つかりません。brew install llama.cpp で導入して再実行してください（別サーバーをポート8080で動かす場合は --no-llm）"
         fi
-        if [ "$MODEL_PROFILE" = qwen4-35b-a3b ] && ! llama_qwen4_ready "$LLAMA_BIN"; then
+        if model_profile_is_qwen4 "$MODEL_PROFILE" && ! llama_qwen4_ready "$LLAMA_BIN"; then
             die "Qwen4 には llama.cpp 1.1.1 以降が必要です。brew upgrade llama.cpp で更新してから install.sh を再実行してください。モデルの取得は開始していません"
         fi
         fetch_model_file() {
@@ -904,7 +904,7 @@ $MODEL_SPECS
 EOF_MODEL_SPECS
         mkdir -p "$AGENTS_DIR" "$RUNTIME_HOME/logs"
         MODEL_EXTRA_ARGS_XML=""
-        if [ "$MODEL_PROFILE" = qwen4-35b-a3b ]; then
+        if model_profile_is_qwen4 "$MODEL_PROFILE"; then
             # Qwen4 keeps its large engram on SSD and uses the embedded MTP
             # head; MCS requests are structured/non-thinking work.
             MODEL_EXTRA_ARGS_XML="$(printf '%s\n' \
@@ -926,6 +926,7 @@ EOF_MODEL_SPECS
             -e "s|__RUN_LOG_HELPER__|$(xml_sed "$RUN_LOG_HELPER")|g" \
             -e "s|__DATA__|$(xml_sed "$MCS_DATA")|g" \
             -e "s|__MODEL__|$(xml_sed "$MODEL_FILE")|g" \
+            -e "s|__MODEL_NAME__|$(xml_sed "$MODEL_NAME")|g" \
             -e "s|__HERMES_HOME__|$(xml_sed "$RUNTIME_HOME")|g" \
             "$REPO/deployment/launchagents/ai.mcs.llamaserver.plist" \
             | perl -pe 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // "" } s/^__MODEL_EXTRA_ARGS__$/$x/' \

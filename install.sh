@@ -43,8 +43,9 @@
 #
 # ローカルAIでは、導入済みの対応 Qwen を維持します。未導入時はメモリと
 # チップに合わせて Qwen を選びます。MCS_LOCAL_MODEL で qwen3.5-9b・
-# qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b・qwen3.5-122b-a10b・
-# qwen3.5-397b-a17b を明示指定できます。
+# qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b-iq3xxs・
+# qwen4-35b-a3b-iq4xs・qwen4-35b-a3b-q4kxl・qwen4-35b-a3b-q6k・
+# qwen4-35b-a3b-q8kxl・qwen3.5-122b-a10b・qwen3.5-397b-a17b を明示指定できます。
 #
 # 通常のユーザーで実行してください（sudo は使いません）。
 # 導入済みのものは確認して維持します。途中で止まった場合は表示された
@@ -193,7 +194,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="73f01a8d3ac950fec7c746c2594f8ca38fa0d29d0d5f87b708500d838425907d"
+INSTALL_RUNTIME_SHA256="b3ce7248240653cdf6b67d13959ded580286bca0ce9f12f0f0bd892ff432f10b"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -820,7 +821,11 @@ profile_key_for_first_file() {
     case "$1" in
         Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf) printf '%s\n' qwen3.5-397b-a17b ;;
         Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf) printf '%s\n' qwen3.5-122b-a10b ;;
-        Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf) printf '%s\n' qwen4-35b-a3b ;;
+        Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf) printf '%s\n' qwen4-35b-a3b-q8kxl ;;
+        Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf) printf '%s\n' qwen4-35b-a3b-q6k ;;
+        Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf) printf '%s\n' qwen4-35b-a3b-q4kxl ;;
+        Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf) printf '%s\n' qwen4-35b-a3b-iq4xs ;;
+        Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf) printf '%s\n' qwen4-35b-a3b-iq3xxs ;;
         Qwen3.6-35B-A3B-UD-Q4_K_M.gguf) printf '%s\n' qwen3.6-35b-a3b ;;
         Qwen3.8-27B-UD-Q4_K_M.gguf) printf '%s\n' qwen3.8-27b ;;
         Qwen3.5-9B-Q4_K_M.gguf) printf '%s\n' qwen3.5-9b ;;
@@ -846,10 +851,9 @@ complete_model_set_for() {
                 && [ -f "$MODEL_DIR/Qwen3.5-122B-A10B-Q4_K_M-00002-of-00003.gguf" ] \
                 && [ -f "$MODEL_DIR/Qwen3.5-122B-A10B-Q4_K_M-00003-of-00003.gguf" ] \
                 || return 0 ;;
-        qwen4-35b-a3b)
-            [ -f "$MODEL_DIR/$1" ] \
-                && [ -f "$MODEL_DIR/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf" ] \
-                || return 0 ;;
+        qwen4-35b-a3b-*)
+            _cmsf_second="$(printf '%s' "$1" | sed 's/00001-of-00002/00002-of-00002/')"
+            [ -f "$MODEL_DIR/$1" ] && [ -f "$MODEL_DIR/$_cmsf_second" ] || return 0 ;;
         *)
             [ -f "$MODEL_DIR/$1" ] || return 0 ;;
     esac
@@ -874,7 +878,11 @@ select_model_profile() {
             for _smp_first in \
                     Qwen3.5-397B-A17B-Q4_K_M-00001-of-00006.gguf \
                     Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf \
+                    Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf \
+                    Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf \
+                    Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
                     Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf \
+                    Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
                     Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
                     Qwen3.8-27B-UD-Q4_K_M.gguf \
                     Qwen3.5-9B-Q4_K_M.gguf; do
@@ -892,20 +900,30 @@ select_model_profile() {
         _smp_mem_gib=$((_smp_mem_bytes / 1024 / 1024 / 1024))
         _smp_chip="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || :)"
         _smp_request=qwen3.5-9b
+        # Qwen4's engram is read from SSD. The Qwen4 quant steps use the
+        # model-memory headroom for distribution fidelity; the 122B/397B
+        # tiers begin only with enough headroom for their 4-bit weights.
         if [ "$_smp_mem_gib" -ge 512 ]; then
             case "$_smp_chip" in
                 *Ultra*) _smp_request=qwen3.5-397b-a17b ;;
                 *Max*) _smp_request=qwen3.5-122b-a10b ;;
-                *) _smp_request=qwen4-35b-a3b ;;
+                *) _smp_request=qwen4-35b-a3b-q8kxl ;;
             esac
         elif [ "$_smp_mem_gib" -ge 128 ]; then
             case "$_smp_chip" in
                 *Max*|*Ultra*) _smp_request=qwen3.5-122b-a10b ;;
-                *) _smp_request=qwen4-35b-a3b ;;
+                *) _smp_request=qwen4-35b-a3b-q8kxl ;;
             esac
+        elif [ "$_smp_mem_gib" -ge 64 ]; then
+            _smp_request=qwen4-35b-a3b-q8kxl
+        elif [ "$_smp_mem_gib" -ge 48 ]; then
+            _smp_request=qwen4-35b-a3b-q6k
+        elif [ "$_smp_mem_gib" -ge 36 ]; then
+            _smp_request=qwen4-35b-a3b-q4kxl
+        elif [ "$_smp_mem_gib" -ge 32 ]; then
+            _smp_request=qwen4-35b-a3b-iq4xs
         elif [ "$_smp_mem_gib" -ge 24 ]; then
-            # Qwen4's engram is read from SSD; 16 GiB stays on the small dense model.
-            _smp_request=qwen4-35b-a3b
+            _smp_request=qwen4-35b-a3b-iq3xxs
         fi
     fi
     MODEL_PROFILE=""
@@ -928,12 +946,40 @@ select_model_profile() {
             MODEL_SIZE_TEXT="約 22.1 GB"
             MODEL_SPECS='Qwen3.6-35B-A3B-UD-Q4_K_M.gguf|https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf|ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61|22134528992'
             ;;
-        qwen4-35b-a3b|qwen4)
-            MODEL_PROFILE=qwen4-35b-a3b
-            MODEL_NAME="Qwen4-35B-A3B"
+        qwen4-35b-a3b-iq3xxs)
+            MODEL_PROFILE=qwen4-35b-a3b-iq3xxs
+            MODEL_NAME="Qwen4-35B-A3B-UD-IQ3_XXS"
+            MODEL_SIZE_TEXT="約 28.7 GB"
+            MODEL_SPECS='Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf|5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb|17214963808
+Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf|419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4|11520258240'
+            ;;
+        qwen4-35b-a3b-iq4xs|qwen4-35b-a3b|qwen4)
+            MODEL_PROFILE=qwen4-35b-a3b-iq4xs
+            MODEL_NAME="Qwen4-35B-A3B-UD-IQ4_XS"
             MODEL_SIZE_TEXT="約 32.0 GB"
             MODEL_SPECS='Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf|513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c|20516282464
 Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf|419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4|11520258240'
+            ;;
+        qwen4-35b-a3b-q4kxl)
+            MODEL_PROFILE=qwen4-35b-a3b-q4kxl
+            MODEL_NAME="Qwen4-35B-A3B-UD-Q4_K_XL"
+            MODEL_SIZE_TEXT="約 36.2 GB"
+            MODEL_SPECS='Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf|c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8|24719106144
+Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf|419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4|11520258240'
+            ;;
+        qwen4-35b-a3b-q6k)
+            MODEL_PROFILE=qwen4-35b-a3b-q6k
+            MODEL_NAME="Qwen4-35B-A3B-UD-Q6_K"
+            MODEL_SIZE_TEXT="約 50.9 GB"
+            MODEL_SPECS='Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf|51a62faf719e54096d462a20aa7cb8061213bc5a875c6ba59697461ad3cf52f4|29186981984
+Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf|537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e|21760487616'
+            ;;
+        qwen4-35b-a3b-q8kxl)
+            MODEL_PROFILE=qwen4-35b-a3b-q8kxl
+            MODEL_NAME="Qwen4-35B-A3B-UD-Q8_K_XL"
+            MODEL_SIZE_TEXT="約 62.3 GB"
+            MODEL_SPECS='Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf|fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7|40530169952
+Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf|https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf|537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e|21760487616'
             ;;
         qwen3.5-122b-a10b|122b-a10b)
             MODEL_PROFILE=qwen3.5-122b-a10b
@@ -955,7 +1001,7 @@ Qwen3.5-397B-A17B-Q4_K_M-00005-of-00006.gguf|https://huggingface.co/unsloth/Qwen
 Qwen3.5-397B-A17B-Q4_K_M-00006-of-00006.gguf|https://huggingface.co/unsloth/Qwen3.5-397B-A17B-GGUF/resolve/da33c16fa4440f831149fcf53b98a22bc07785e5/Q4_K_M/Qwen3.5-397B-A17B-Q4_K_M-00006-of-00006.gguf|d3bf93bb9fe007910ae9c0fd130d7776d7c6149635c9e7f158312308beb9b754|45642707040'
             ;;
         *)
-            die "MCS_LOCAL_MODEL の指定が不正です: ${MCS_LOCAL_MODEL}（auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b・qwen3.5-122b-a10b・qwen3.5-397b-a17b）"
+            die "MCS_LOCAL_MODEL の指定が不正です: ${MCS_LOCAL_MODEL}（auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b-iq3xxs・qwen4-35b-a3b-iq4xs・qwen4-35b-a3b-q4kxl・qwen4-35b-a3b-q6k・qwen4-35b-a3b-q8kxl・qwen3.5-122b-a10b・qwen3.5-397b-a17b）"
             ;;
     esac
     _first_spec="$(printf '%s\n' "$MODEL_SPECS" | sed -n '1p')"
@@ -1053,6 +1099,11 @@ llama_qwen4_ready() {
     [ -n "$_lqr_versions" ] || return 1
     set -- $_lqr_versions
     [ "$1" -gt 1 ] || { [ "$1" -eq 1 ] && { [ "$2" -gt 1 ] || { [ "$2" -eq 1 ] && [ "$3" -ge 1 ]; }; }; }
+}
+
+model_profile_is_qwen4() {
+    case "$1" in qwen4-35b-a3b|qwen4-35b-a3b-*) return 0 ;; esac
+    return 1
 }
 # the app bundle (Homebrew cask, App Store or tailscale.com) or Homebrew's command-line formula;
 # MCS_TAILSCALE_APP lets the tests point the bundle probe away from the host's own app
@@ -1365,7 +1416,7 @@ preflight() {
     if _py="$(find_py)"; then pf_ok "Python 3.14: $_py"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "Python 3.14 は未導入です。段階1で python@3.14 を導入します"
     else pf_ng "実行できる Python 3.14 が見つかりません" "brew install python@3.14"; fi
-    if [ "$MODEL_PROFILE" = qwen4-35b-a3b ] && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
+    if model_profile_is_qwen4 "$MODEL_PROFILE" && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
         _pf_llama_bin="$(command -v llama-server || true)"
         if [ -z "$_pf_llama_bin" ] && command -v brew >/dev/null 2>&1; then
             _pf_llama_bin="$(brew --prefix 2>/dev/null)/bin/llama-server"

@@ -168,12 +168,16 @@ Jev・Anthropic・OpenAIには患者名を含み得る本文・文脈を匿名�
 | 条件 | 選択 | 取得量 |
 |---|---|---:|
 | 24 GB未満、またはメモリ量を検出できない場合 | Qwen3.5-9B Q4_K_M | 約5.7 GB |
-| 24 GB以上128 GB未満 | Qwen4-35B-A3B UD-IQ4_XS（2分割） | 約32.0 GB |
+| 24 GB以上32 GB未満 | Qwen4-35B-A3B UD-IQ3_XXS（2分割） | 約28.7 GB |
+| 32 GB以上36 GB未満 | Qwen4-35B-A3B UD-IQ4_XS（2分割） | 約32.0 GB |
+| 36 GB以上48 GB未満 | Qwen4-35B-A3B UD-Q4_K_XL（2分割） | 約36.2 GB |
+| 48 GB以上64 GB未満 | Qwen4-35B-A3B UD-Q6_K（2分割） | 約50.9 GB |
+| 64 GB以上128 GB未満 | Qwen4-35B-A3B UD-Q8_K_XL（2分割） | 約62.3 GB |
 | 128 GB以上512 GB未満のMax/Ultraチップ | Qwen3.5-122B-A10B Q4_K_M（3分割） | 約76.5 GB |
 | 512 GB以上のUltraチップ | Qwen3.5-397B-A17B Q4_K_M（6分割） | 約244.1 GB |
-| 上記以外の128 GB以上のチップ | Qwen4-35B-A3B UD-IQ4_XS（2分割） | 約32.0 GB |
+| 上記以外の128 GB以上のチップ | Qwen4-35B-A3B UD-Q8_K_XL（2分割） | 約62.3 GB |
 
-近年のMacでは、16 GBのMac mini・MacBook Air・iMacはQwen3.5-9B、24 GB以上のMacはQwen4-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。M4・M5などの世代差は推論速度には影響しますが搭載可否を左右しないため世代では分けず、Pro/Max/Ultraの違いは128 GB以上の大型モデルだけに使います。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。Qwen4-35B-A3Bにはllama.cpp 1.1.1以降が必要で、engramをSSDから読み、内蔵MTPと非thinking向けの設定を使います。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen4-35b-a3b`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。
+近年のMacでは、16 GBのMac mini・MacBook Air・iMacはQwen3.5-9B、24 GB以上のMacはメモリに応じたQwen4-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。Qwen4は24 GBではUD-IQ3_XXS、32 GBではUD-IQ4_XS、36 GBではUD-Q4_K_XL、48 GBではUD-Q6_K、64 GB以上ではUD-Q8_K_XLです。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。Qwen4-35B-A3Bにはllama.cpp 1.1.1以降が必要で、engramをSSDから読み、内蔵MTPと非thinking向けの設定を使います。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen4-35b-a3b-iq3xxs`・`qwen4-35b-a3b-iq4xs`・`qwen4-35b-a3b-q4kxl`・`qwen4-35b-a3b-q6k`・`qwen4-35b-a3b-q8kxl`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。`qwen4-35b-a3b` と `qwen4` はUD-IQ4_XSの別名です。
 
 必要なメモリと処理速度は、使うモデルと同時に動かすサービスに合わせて導入先のMacで確認してください。
 
