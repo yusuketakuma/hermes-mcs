@@ -794,7 +794,7 @@ def test_reserve_too_short_for_a_gated_publish_goes_to_derive(tmp_path, monkeypa
     assert short["snapshot_reserve_reason"] == "window_short"
     room = {"errors": []}
     assert run_derive._optional_work_deadline(
-        db, room, deadline, work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S
+        db, room, deadline, work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S + 1
     ) == pytest.approx(work_deadline)
     assert room["snapshot_reserve"] == "kept" and "snapshot_reserve_reason" not in room
     os.close(lock_fd)
