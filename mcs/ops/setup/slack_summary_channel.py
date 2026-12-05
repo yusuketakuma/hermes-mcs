@@ -33,6 +33,13 @@ def requested(cfg) -> bool:
     return isinstance(block, dict) and block.get('enabled') is True and block.get('target') == REQUEST
 
 
+def completes_connection(cfg) -> bool:
+    """Whether the requested channel is also the Slack connection's only channel (Slack carries only the
+    summary), so setup must create it before the first save: the connection is incomplete without its ID."""
+    scope = ((cfg or {}).get('notify') or {}).get('slack')
+    return requested(cfg) and isinstance(scope, dict) and not scope.get('channel_id')
+
+
 def path(root):
     return channels.path(root).with_name('slack-summary-channel.json')
 

@@ -260,17 +260,24 @@ def test_the_wizard_asks_for_the_slack_connection_when_only_the_summary_uses_sla
     assert not setup_wizard._slack_connect_on(cfg)
 
 
-def test_a_summary_only_slack_connection_is_saved_and_gets_the_created_channel_id(tmp_path):
-    cfg = requested({**config(), 'notify': {'interactive': 'off', 'slack': {
-        'team_id': 'T000000001', 'application_id': 'A000000001',
-        'profile': 'synthetic', 'allowed_user_ids': ['U000000001']}},
-        'notify_target': 'discord:1000000000000000001'})
+def test_a_summary_only_slack_connection_is_created_before_the_first_save(tmp_path, monkeypatch):
     from mcs_config import validate_config
+    from adapters.slack import standalone
+    cfg = requested({**config(), 'runtime_mode': 'standalone', 'notify_target': 'discord:1000000000000000001',
+                     'notify': {'interactive': 'off', 'slack': {
+                         'team_id': 'T000000001', 'application_id': 'A000000001',
+                         'profile': 'synthetic', 'allowed_user_ids': ['U000000001']}}})
+    # the connection lacks the channel ID it needs: only the summary channel can supply it
     assert [e for e in validate_config(cfg)[0] if e.startswith('notify.slack.channel_id')]
     assert not [e for e in setup.preflight_errors(cfg)[0] if e.startswith('notify.slack.channel_id')]
-    state = summary.prepare(tmp_path, cfg)
-    asyncio.run(provision.consume(tmp_path, Client(), state['binding']))
-    saved = summary.candidate(tmp_path, cfg)
+    assert summary.completes_connection(cfg) and not setup.required(cfg)
+    client = Client()
+    monkeypatch.setattr(standalone, 'setup_channels',
+                        lambda root, binding: asyncio.run(provision.consume(root, client, binding)))
+    saved = summary.run_setup(tmp_path, cfg)
     channel = saved['periodic_summary']['target'].removeprefix('slack:')
-    assert saved['notify']['slack']['channel_id'] == channel != 'new'
+    assert client.created == [summary.NAME] and saved['notify']['slack']['channel_id'] == channel
     assert not [e for e in validate_config(saved)[0] if e.startswith(('notify.slack', 'periodic_summary'))]
+    assert not summary.completes_connection(saved)
+    summary.applied(tmp_path, saved)
+    assert summary.read(tmp_path)['state'] == 'applied' and not summary.requested(saved)

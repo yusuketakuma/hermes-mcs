@@ -283,6 +283,13 @@ def cmd_init(args) -> int:
         cfg = slack_channel_setup.run_setup(HOME, cfg, args)
     except (OSError, ValueError, TimeoutError) as error:
         return slack_channel_setup.report_problem(error)
+    summary_first = slack_summary_channel.completes_connection(cfg)
+    if summary_first:
+        # Slack carries only まとめ配信: its channel ID completes the connection, so it is made before the save
+        try:
+            cfg = slack_summary_channel.run_setup(HOME, cfg)
+        except (OSError, ValueError, TimeoutError) as error:
+            return slack_channel_setup.report_problem(error)
     errors, _ = validate_config(cfg)
     if errors:
         print('チャンネル準備後の設定検証に失敗しました。設定は保存せず、作成結果の記録を保持しています。')
@@ -299,6 +306,8 @@ def cmd_init(args) -> int:
         _init_save_config(cfg, initial_config, args)
         if slack_channel_setup.required(pre_channel_cfg):
             slack_channel_setup.applied(HOME, pre_channel_cfg, cfg)
+        if summary_first:
+            slack_summary_channel.applied(HOME, cfg)
     except config_backup.BackupUncertain as error:
         if error.parent_unchanged:
             candidate = os.path.join(os.path.dirname(CONF_PATH) or '.', error.backup_name)
