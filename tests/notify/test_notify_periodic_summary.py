@@ -283,9 +283,10 @@ def test_a_queued_summary_is_held_back_once_a_listed_patient_is_archived(led, mo
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     with pytest.raises(StaleSend, match="periodic_summary_archived"):
         notify_flush._format_event(led, ev)
-    # a summary already partly sent finishes: the sent part alone would read as the whole summary
+    # the rest of a partly sent summary is not sent either: an archived patient's text never reaches the chat
     started = {**dict(ev), "progress": json.dumps({"next": 1, "sent": ["1"]})}
-    assert "合成薬Aの残薬確認" in notify_flush._format_event(led, started)[0]
+    with pytest.raises(StaleSend, match="periodic_summary_archived"):
+        notify_flush._format_event(led, started)
     # a payload that does not say whom it names is never sent
     led.outbox_add("periodic_summary", None, {"text": "x", "slot": "y"})
     with pytest.raises(ValueError, match="payload_invalid"):
