@@ -56,7 +56,7 @@ def _patient_items(facts, key) -> list:
 def _events(facts) -> set:
     """Event kinds of the post — from records when extraction kept their subject and time."""
     if isinstance(facts.get("event_records"), list) and facts["event_records"]:
-        return {r.get("kind") for r in _patient_items(facts, "event_records") if r.get("status") != "past"}
+        return {r.get("kind") for r in _patient_items(facts, "event_records") if r.get("status") != "past" and r.get("unverified") is not True}
     return {e for e in facts.get("events") or [] if isinstance(e, str)} \
         if isinstance(facts.get("events"), list) else set()
 
@@ -102,7 +102,7 @@ def _rows(db, cfg, since, until) -> list:
     age = hours * 3600 if positive_number_problem(hours) is None else None
     rows = [r for r in db.execute(
         """SELECT m.message_id,m.project_id,m.organization,m.posted_at_ts,m.first_seen,m.body_text,
-                  m.notify_age_excluded
+                  m.body_state,m.notify_age_excluded
            FROM messages m JOIN patients p ON p.project_id=m.project_id
            WHERE m.first_seen>=? AND m.first_seen<? AND COALESCE(p.is_archived,0)=0
              AND COALESCE(m.body_state,'')!='deleted'
@@ -128,12 +128,14 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
     if until < now and not rows:
         return None
     own_names = self_identity.self_sets((cfg or {}).get("signals"), db)[0]
-    record = {"since": since, "until": until, "total": len(rows), "other": 0, "attachment_only": 0,
+    record = {"since": since, "until": until, "total": len(rows), "other": 0, "attachment_only": 0, "unfetched": 0,
               "own": own_names[0] if own_names else None, "entries": []}
     for row in rows:
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not (row["body_text"] or "").strip():
-            record["attachment_only"] += 1      # attachments are not read here
+            # an empty fetched body is an attachment-only post (attachments are not read here);
+            # an empty body not yet fetched is said to be not fetched, never "attachment only"
+            record["attachment_only" if row["body_state"] == "full" else "unfetched"] += 1
             continue
         summary = _summary(db, row["message_id"], facts) if isinstance(facts, dict) else None
         section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary)
@@ -168,6 +170,8 @@ def render_text(db, record) -> str:
         lines.append(f"薬局に関係しない投稿は{record['other']}件でした。")
     if record["attachment_only"]:
         lines.append(f"添付だけの投稿は{record['attachment_only']}件ありました（添付の中身は読んでいません）。")
+    if record.get("unfetched"):
+        lines.append(f"本文をまだ取得できていない投稿が{record['unfetched']}件あります（内容は確認できていません）。")
     if record.get("skipped"):
         lines.append(f"前回のまとめから24時間以上あいたため、それより前の{record['skipped']}件は対象にしていません。")
     if record.get("upcoming"):

@@ -65,6 +65,7 @@ def load_credentials(root, scope):
 
 def destination(target, scope):
     """The room of a configured text destination: the patient room or the まとめ配信 room."""
-    if not isinstance(target, str) or target not in ("lineworks:" + scope["channel_id"], scope.get("summary_target")):
+    if (not isinstance(target, str) or not target.startswith("lineworks:")
+            or target not in ("lineworks:" + scope["channel_id"], scope.get("summary_target"))):
         raise ClientError("destination_not_configured")
     return target.partition(":")[2]

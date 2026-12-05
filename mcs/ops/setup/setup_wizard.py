@@ -28,16 +28,21 @@ def _slack_connect_on(cfg):
     """Slack connection identity is also needed for text-only targets:
     channel provisioning binds team/application/profile even when cards
     stay off. Card-only fields keep the narrower _slack_on gate."""
-    target = cfg.get("notify_target")
-    return _slack_on(cfg) or isinstance(target, str) and target.startswith("slack:")
+    targets = (cfg.get("notify_target"), _summary_target(cfg))
+    return _slack_on(cfg) or any(isinstance(t, str) and t.startswith("slack:") for t in targets)
+
+
+def _summary_target(cfg):
+    """The まとめ配信 destination when the summary is on (asked before the connection questions)."""
+    return (cfg.get("periodic_summary") or {}).get("target") if _summary_on(cfg) else None
 
 
 def _lineworks_on(cfg):
     # LINE WORKS text delivery uses the independent adapter in both runtimes,
     # so a text-only target needs the same connection scope as cards.
     return transport_enabled(cfg, "lineworks") or any(
-        isinstance(cfg.get(key), str) and cfg[key].strip().startswith("lineworks:")
-        for key in ("notify_target", "notify_system_target"))
+        isinstance(t, str) and t.strip().startswith("lineworks:")
+        for t in (cfg.get("notify_target"), cfg.get("notify_system_target"), _summary_target(cfg)))
 
 
 def _cards_on(cfg):
@@ -79,6 +84,17 @@ WIZARD = [
          "例: slack:<チャンネルID>、discord:<チャンネルID>、lineworks:<トークルームID>）", None),
         ("notify_system_target", "opt", None,
          "エラーや動作状況の通知先（Slackカード利用時は空欄で専用チャンネルを作成）", None),
+    ]),
+    ("まとめ配信（決めた時刻ごとの新着まとめ）", [
+        ("periodic_summary.enabled", "bool", False,
+         "新着を決めた時刻ごとに1通にまとめる「まとめ配信」を使いますか？"
+         "（患者ごとの通知とは別に、薬局に関係する内容・入院・ご逝去の連絡を患者名と要約つきで並べ、"
+         "それ以外は件数だけ伝えます。時刻は毎日8〜20時に60分おきで、設定の periodic_summary.schedule で変えられます）", None),
+        ("periodic_summary.target", "opt", None,
+         "まとめ配信の専用の送り先（Slack は slack:new で専用チャンネル #mcs-matome を自動で作成。"
+         "Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作り、"
+         "discord:<チャンネルID>・lineworks:<トークルームID> の形で指定。作成済みなら slack:<チャンネルID>。"
+         "空欄=チャットへは送らず記録だけ残す）", _summary_on),
     ]),
     ("LINE WORKSの接続先と操作できる人", [
         ("notify.lineworks.profile", "req", "default",
@@ -161,17 +177,6 @@ WIZARD = [
         ("daily_digest.scope", "opt", None,
          "日次ダイジェストの対象患者（例: station:○○ / project:1,2 / days:3。空欄=全患者）",
          _digest_on),
-    ]),
-    ("まとめ配信（決めた時刻ごとの新着まとめ）", [
-        ("periodic_summary.enabled", "bool", False,
-         "新着を決めた時刻ごとに1通にまとめる「まとめ配信」を使いますか？"
-         "（患者ごとの通知とは別に、薬局に関係する内容・入院・ご逝去の連絡を患者名と要約つきで並べ、"
-         "それ以外は件数だけ伝えます。時刻は毎日8〜20時に60分おきで、設定の periodic_summary.schedule で変えられます）", None),
-        ("periodic_summary.target", "opt", None,
-         "まとめ配信の専用の送り先（Slack は slack:new で専用チャンネル #mcs-matome を自動で作成。"
-         "Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作り、"
-         "discord:<チャンネルID>・lineworks:<トークルームID> の形で指定。作成済みなら slack:<チャンネルID>。"
-         "空欄=チャットへは送らず記録だけ残す）", _summary_on),
     ]),
     ("取り込む投稿と履歴", [
         ("self_posts", "bool", False,

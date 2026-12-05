@@ -64,7 +64,10 @@ async def _provision(client, state, record, users, identity, binding, deadline, 
         response = await _call(client, 'conversations_create', name=record['name'], is_private=True)
         channel = response.get('channel') or {}
         if response.get('ok') is not True or not channel.get('id'):
-            record['state'] = 'unknown' if response.get('error') == 'response_unknown' else 'blocked'
+            error = response.get('error')
+            # only an explicit refusal is blocked; anything else may have created the channel
+            refused = response.get('ok') is False and isinstance(error, str) and error not in ('', 'response_unknown')
+            record['state'] = 'blocked' if refused else 'unknown'
             if record['state'] == 'blocked':
                 record['create_error'] = response.get('error')
             return stop(record['state'], 'slack_setup_scope_required' if response.get('error') == 'missing_scope'

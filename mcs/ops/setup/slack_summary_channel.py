@@ -103,12 +103,18 @@ def _rearmable(state) -> bool:
     return state['state'] == 'blocked' and record['id'] is None and record['state'] in ('pending', 'blocked')
 
 
+def _unsent(state) -> bool:
+    """A pending request whose create was never sent (the owner holds the lock while it sends)."""
+    return state['state'] == 'pending' and state['record']['state'] == 'pending'
+
+
 def prepare(root, cfg):
-    """The intent for a requested summary channel: resumed, reused once created, or new."""
+    """The intent for a requested summary channel: resumed, reused once created, or new. A request
+    that sent nothing is rebuilt from the current config, so it never invites operators since removed."""
     if not requested(cfg):
         return None
     state = read(root)
-    if state is not None and not _rearmable(state):
+    if state is not None and not _rearmable(state) and not _unsent(state):
         return state                # resumed, held, or an existing channel to point at again
     # only the Slack connection is needed, whatever the patient and system routes are
     binding, users = channels.identity(cfg)
@@ -116,7 +122,8 @@ def prepare(root, cfg):
     path(root).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with config_edit._edit_lock(str(path(root))):
         state = read(root)
-        if state is not None and not _rearmable(state):
+        if state is not None and not _rearmable(state) and not (
+                _unsent(state) and any(state[key] != value for key, value in wanted.items())):
             return state
         state = {'version': 1, 'root': str(channels._root(root)), 'request_id': str(uuid.uuid4()),
                  **wanted, 'record': {'name': NAME, 'id': None, 'state': 'pending'},
@@ -130,6 +137,8 @@ def candidate(root, cfg):
     state = read(root)
     if state is None or state['state'] not in ('verified', 'applied'):
         raise ValueError('slack_setup_not_ready_or_config_changed')
+    if _binding(cfg) != state['binding']:
+        raise ValueError('slack_setup_binding_mismatch')    # made by another Slack connection
     result = deepcopy(cfg)
     result['periodic_summary']['target'] = 'slack:' + state['record']['id']
     return result
@@ -198,6 +207,14 @@ def run_setup(root, cfg):
     return candidate(root, cfg)
 
 
+def _binding(cfg):
+    """The configured Slack team/application/profile, spelled as the request records it."""
+    notify = cfg.get('notify') if isinstance(cfg.get('notify'), dict) else {}
+    scope = notify.get('slack') if isinstance(notify.get('slack'), dict) else {}
+    return {'team_id': scope.get('team_id'), 'application_id': scope.get('application_id'),
+            'profile': channels.binding_profile(cfg)}
+
+
 def send_profile(root, cfg, destination):
     """The binding profile that must send to the created channel; None for a channel this setup did not create.
 
@@ -208,9 +225,7 @@ def send_profile(root, cfg, destination):
     state = read(root)
     if state is None or state['record']['id'] is None or destination != 'slack:' + state['record']['id']:
         return None
-    scope = ((cfg.get('notify') or {}).get('slack') or {}) if isinstance(cfg.get('notify'), dict) else {}
-    binding = {key: scope.get(key) for key in ('team_id', 'application_id', 'profile')} \
-        if isinstance(scope, dict) else None
+    binding = _binding(cfg)
     # a blocked record failed a check of the channel itself (private, not archived, not shared)
     if state['state'] in ('pending', 'blocked') or binding != state['binding']:
         raise ValueError('slack_setup_summary_profile_unverified')

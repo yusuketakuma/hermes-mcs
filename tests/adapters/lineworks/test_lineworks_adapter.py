@@ -1088,3 +1088,6 @@ def test_text_send_reaches_the_configured_summary_room_only(monkeypatch, tmp_pat
                              {"channel_id": "synthetic-summary-room"})]
     with pytest.raises(ClientError, match="destination_not_configured"):
         config.destination("lineworks:synthetic-other-room", config.settings(tmp_path, require_interactive=False))
+    other_service = {**config.settings(tmp_path, require_interactive=False), "summary_target": "discord:2"}
+    with pytest.raises(ClientError, match="destination_not_configured"):
+        config.destination("discord:2", other_service)

@@ -135,11 +135,17 @@ def test_without_a_dedicated_channel_the_record_is_kept_and_nothing_is_sent(led)
     assert len(_records(led)) == 1 and _events(led) == []
 
 
-def test_slack_system_alerts_stay_out_of_the_summary_channel():
+def test_a_summary_never_shares_a_patient_card_or_ops_channel():
     cfg = {"notify_target": "slack:C00000001", "notify_system_target": "slack:C00000002",
+           "notify": {"interactive": "slack", "slack": {"channel_id": "C00000004"}},
            "periodic_summary": {"enabled": True, "target": "slack:C00000002"}}
-    assert notify_sender.target(cfg, "run_failed") is None
+    for shared in ("slack:C00000001", "slack:C00000002", "slack:C00000004"):
+        cfg["periodic_summary"]["target"] = shared        # a hand-edited config skips validation
+        assert notify_sender.target(cfg, "periodic_summary") is None
+        assert any(e.startswith("periodic_summary.target:") for e in mcs_config.validate_config(cfg)[0])
+    assert notify_sender.target(cfg, "run_failed") == "slack:C00000002"
     cfg["periodic_summary"]["target"] = "slack:C00000003"
+    assert notify_sender.target(cfg, "periodic_summary") == "slack:C00000003"
     assert notify_sender.target(cfg, "run_failed") == "slack:C00000002"
 
 
@@ -339,3 +345,35 @@ def test_a_mistyped_destination_keeps_the_queued_summary_for_a_retry(led, monkey
     result = notify_flush.flush(led)
     assert result["suppressed"] == 0
     assert _events(led)[0]["state"] != "suppressed"
+
+
+def test_a_mistyped_enabled_keeps_a_queued_summary(led, monkeypatch, tmp_path):
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    typo = {**ON, "runtime_mode": "standalone", "periodic_summary": {**ON["periodic_summary"], "enabled": "true"}}
+    assert not summary_schedule.turned_off(typo)
+    monkeypatch.setattr(notify_flush, "_config", lambda: typo)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(tmp_path / "hermes"))
+    assert notify_flush.flush(led)["suppressed"] == 0
+
+
+def test_a_turned_off_summary_is_dropped_even_when_hermes_is_missing(led, monkeypatch, tmp_path):
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    off = {**ON, "periodic_summary": {**ON["periodic_summary"], "enabled": False}}
+    monkeypatch.setattr(notify_flush, "_config", lambda: off)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(tmp_path / "hermes"))
+    assert notify_flush.flush(led)["suppressed"] == 1
+
+
+def test_unverified_or_unfetched_posts_are_not_reported_as_what_they_are_not(led):
+    _patient(led, 1, name="合成 太郎")
+    _post(led, 100, T - 600, facts={"summary": "以前に入院歴あり", "events": ["admission"],
+                                    "event_records": [{"kind": "admission", "status": "unknown", "unverified": True}]})
+    _post(led, 101, T - 500, body="")
+    led.db.execute("UPDATE messages SET body_state='unknown' WHERE message_id=101")
+    _post(led, 102, T - 400, body="")
+    led.db.commit()
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    text = _text(led)
+    assert "入院の連絡" not in text
+    assert "添付だけの投稿は1件ありました" in text
+    assert "本文をまだ取得できていない投稿が1件あります" in text

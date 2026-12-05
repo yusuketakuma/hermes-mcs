@@ -5,7 +5,7 @@ from notify_periodic_summary import KIND, TITLES
 import summary_schedule
 
 PAGE = 10
-_NUMBERS = ("total", "other", "attachment_only", "skipped")
+_NUMBERS = ("total", "other", "attachment_only", "unfetched", "skipped")
 
 
 def enabled() -> bool:

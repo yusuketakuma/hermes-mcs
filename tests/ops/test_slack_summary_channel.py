@@ -212,3 +212,49 @@ def test_timeout_before_any_write_leaves_the_request_pending(tmp_path):
     with pytest.raises(TimeoutError):
         asyncio.run(run())
     assert summary.read(tmp_path)['state'] == 'pending'
+
+
+def test_an_unsent_request_follows_the_current_operators(tmp_path):
+    cfg = requested()
+    first = summary.prepare(tmp_path, cfg)
+    cfg['notify']['slack']['allowed_user_ids'] = ['U000000002']
+    again = summary.prepare(tmp_path, cfg)
+    assert again['users'] == ['U000000002'] and again['request_id'] != first['request_id']
+    assert summary.prepare(tmp_path, cfg)['request_id'] == again['request_id']     # unchanged: kept
+
+
+def test_a_channel_made_by_another_slack_connection_is_not_saved(tmp_path):
+    cfg, client = requested(), Client()
+    summary.prepare(tmp_path, cfg)
+    setup.prepare(tmp_path, cfg)
+    consume(tmp_path, client, cfg)
+    cfg['notify']['slack']['application_id'] = 'A000000002'
+    with pytest.raises(ValueError, match='slack_setup_binding_mismatch'):
+        summary.candidate(tmp_path, cfg)
+
+
+def test_a_create_answer_without_a_channel_is_unknown_not_refused(tmp_path):
+    client = Client()
+    saved = finished_channels(tmp_path, client)
+    cfg = requested(saved)
+    summary.prepare(tmp_path, cfg)
+
+    async def no_channel(name, is_private):
+        client.created.append(name)
+        return {'ok': True}
+    client.conversations_create = no_channel
+    consume(tmp_path, client, cfg)
+    state = summary.read(tmp_path)
+    assert state['state'] == 'unknown' and state['record']['state'] == 'unknown'
+    assert summary.prepare(tmp_path, cfg)['request_id'] == state['request_id']     # never asked again
+
+
+def test_the_wizard_asks_for_the_slack_connection_when_only_the_summary_uses_slack():
+    import setup_wizard
+    cfg = {'notify_target': 'discord:1000000000000000001',
+           'periodic_summary': {'enabled': True, 'target': 'slack:new'}}
+    assert setup_wizard._slack_connect_on(cfg)
+    order = [title for title, _items in setup_wizard.WIZARD]
+    assert order.index('まとめ配信（決めた時刻ごとの新着まとめ）') < order.index('Slackの接続先と操作できる人')
+    cfg['periodic_summary']['enabled'] = False
+    assert not setup_wizard._slack_connect_on(cfg)

@@ -74,19 +74,34 @@ def config_problems(value) -> list[str]:
     return errors
 
 
+def patient_and_ops_targets(cfg) -> set:
+    """The patient/ops destinations a summary must never share: text targets and the card channel."""
+    found = {t.strip() for t in ((cfg or {}).get("notify_target"), (cfg or {}).get("notify_system_target"))
+             if isinstance(t, str)}
+    notify = (cfg or {}).get("notify")
+    transport = notify.get("interactive") if isinstance(notify, dict) else None
+    scope = notify.get(transport) if transport in ("slack", "discord") else None
+    if isinstance(scope, dict) and isinstance(scope.get("channel_id"), str):
+        found.add(f"{transport}:{scope['channel_id'].strip()}")
+    return found
+
+
 def target(cfg) -> str | None:
     """The dedicated chat destination of an enabled summary; never the patient channel."""
     block = (cfg or {}).get("periodic_summary")
     if not isinstance(block, dict) or block.get("enabled") is not True:
         return None
     value = block.get("target")
-    return value if isinstance(value, str) and _TARGET.fullmatch(value) else None
+    if not (isinstance(value, str) and _TARGET.fullmatch(value)) or value in patient_and_ops_targets(cfg):
+        return None                 # a shared channel would carry patient names to the wrong readers
+    return value
 
 
 def turned_off(cfg) -> bool:
-    """Whether the operator switched the summary off — a mistyped block is not, so its queue waits."""
+    """Whether the summary is off: no block, or ``enabled`` false or absent. A mistyped ``enabled``
+    (not a bool) is not, so a queued summary waits for the fix instead of being dropped."""
     block = (cfg or {}).get("periodic_summary")
-    return not isinstance(block, dict) or block.get("enabled") is not True
+    return not isinstance(block, dict) or block.get("enabled", False) is False
 
 
 def settings(cfg) -> dict | None:

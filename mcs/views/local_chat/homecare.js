@@ -1066,4 +1066,6 @@ async function initHomecare() {
     else restoreScreenFromHash().catch(fail);
   } catch (error) {fail(error);}
 }
-initHomecare();
+// Deferred screen scripts (pharmacy.js, summary.js) register after this one, and the session request
+// can answer in between: start once every screen is registered.
+document.addEventListener("DOMContentLoaded", () => initHomecare());

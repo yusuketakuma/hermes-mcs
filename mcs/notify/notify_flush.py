@@ -65,6 +65,16 @@ def _has_sent_progress(ev) -> bool:
         return True
 
 
+def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
+    """Suppress a まとめ配信 turned off before any of it was sent, in either runtime and whether or
+    not the Hermes command exists — dropped like the formatter's StaleSend, never sent late."""
+    if ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg):
+        return False
+    ledger.outbox_suppress(ev["event_id"])
+    res["suppressed"] += 1
+    return True
+
+
 def _send_never_began(ev) -> bool:
     """No delivery could have happened: the progress receipt is absent
     entirely (the pre-send marker write precedes any subprocess) or it
@@ -866,6 +876,8 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             else:
                 _record_dispatch_outcome(ledger, event, res, outcome)
 
+    # a summary turned off before it was sent is dropped here too, even while nothing else can send
+    due = [e for e in due if not _drop_turned_off_summary(ledger, e, cfg, res)]
     if not exe_ok and not any(
             card_route(e)
             or notify_sender.hermes_free(cfg, notify_sender.target(cfg, e["kind"])) for e in due):
@@ -887,13 +899,6 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
                 res["skipped"] += len(due) - event_index
                 break
             _archive_dispatch(ledger, ev, cfg, res)
-            continue
-        if (ev["kind"] == "periodic_summary" and not _has_sent_progress(ev)
-                and summary_schedule.turned_off(cfg)):
-            # turned off before it was sent, in either runtime: dropped like the formatter's
-            # StaleSend, so turning it on again never sends it late
-            ledger.outbox_suppress(ev["event_id"])
-            res["suppressed"] += 1
             continue
         # A missing text destination is a pre-send configuration error;
         # no SQLite/restore lookup or native delivery can be attempted here.

@@ -22,6 +22,7 @@ function summaryCard(record) {
     record.outside_scope && `閲覧範囲外の患者の投稿が${record.outside_scope}件あります（ここには表示していません）。`,
     record.other && `薬局に関係しない投稿は${record.other}件でした。`,
     record.attachment_only && `添付だけの投稿は${record.attachment_only}件ありました（添付の中身は読んでいません）。`,
+    record.unfetched && `本文をまだ取得できていない投稿が${record.unfetched}件あります（内容は確認できていません）。`,
     record.skipped && `前回のまとめから24時間以上あいたため、それより前の${record.skipped}件は対象にしていません。`,
     record.upcoming && `${fmt(record.until, {hour: "2-digit", minute: "2-digit"})}以降の投稿は、次回（${postTime(Date.parse(record.upcoming) / 1000)}）のまとめで確認します。`,
   ].filter(Boolean);
