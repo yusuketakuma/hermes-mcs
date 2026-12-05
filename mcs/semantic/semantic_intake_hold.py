@@ -422,7 +422,7 @@ def _release_schema(db):
     """Reject shadow tables and unverified write triggers."""
     from ledger_cloud_usage_guard import CLOUD_USAGE_GUARD_DDL, _CLOUD_USAGE_DDL, cloud_usage_guard_state
     from ledger_relation_guards import _GUARD_RELATIONS
-    from ledger_table_ddl import PATIENT_LIST_STATS_TRIGGER_SQL
+    from ledger_table_ddl import PATIENT_LIST_STATS_TRIGGER_SQL, PATIENT_SIGNAL_STATS_TRIGGER_SQL
     if db.execute("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') "
                   "AND lower(name) IN ('fetch_jobs','artifacts','notify_outbox','messages',"
                   "'attachments','message_revisions','patients','cloud_usage_guard') LIMIT 1").fetchone():
@@ -437,11 +437,12 @@ def _release_schema(db):
           UPDATE ledger_relation_guards SET shadow_count=shadow_count+1
           WHERE relation='artifacts' AND mode='shadow'; END"""
         allowed[name] = ' '.join(ddl.split())
+
     cloud_allowed = {name: _CLOUD_USAGE_DDL[name] for name in (
         'cloud_usage_guard_replace', 'cloud_usage_guard_insert',
         'cloud_usage_guard_update', 'cloud_usage_guard_delete')}
     # Derived list-count invalidation triggers on artifacts are owned by the ledger schema.
-    stats_allowed = PATIENT_LIST_STATS_TRIGGER_SQL
+    stats_allowed = PATIENT_LIST_STATS_TRIGGER_SQL | PATIENT_SIGNAL_STATS_TRIGGER_SQL
     has_cloud_guard = False
     for schema in ('main', 'temp'):
         for row in db.execute(f"SELECT name,sql FROM {schema}.sqlite_schema WHERE type='trigger' "
