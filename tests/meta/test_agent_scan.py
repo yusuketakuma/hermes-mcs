@@ -2,6 +2,7 @@
 and the scanning job itself cannot write to the repository or the tracker."""
 import importlib.util
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -196,7 +197,8 @@ def test_workflow_keeps_the_scanning_job_read_only():
     assert 'plan=$(python3 ci/agent_scan.py plan' in scan_job and "if: steps.plan.outputs.areas != ''" in scan_job
     assert 'cron: "40 */2 * * *"' in scan_job and "fetch-depth: 300" in scan_job
     assert "gh api --paginate --slurp" in scan_job
-    assert "anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c" in scan_job
+    # Pinned to a full commit SHA; the version itself moves with dependency updates.
+    assert re.search(r"uses: anthropics/claude-code-action@[0-9a-f]{40}\b", scan_job)
     assert "issues: write" in file_job and "contents" not in file_job
     assert "vars.AUTOMATION_ENABLED == 'true'" in file_job
     assert f'--label "{scan.SCAN_LABEL}" --label "{scan.TRIAGE_LABEL}"' in file_job
