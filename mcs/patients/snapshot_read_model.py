@@ -43,6 +43,9 @@ def materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> N
         with dst:
             dst.execute("DROP TABLE IF EXISTS patient_request_rollup")
             dst.execute("DROP TABLE IF EXISTS patient_inference_coverage")
+            dst.execute("DROP TABLE IF EXISTS patient_replies")
+            dst.execute("DROP TABLE IF EXISTS patient_reply_counts")
+            dst.execute("DROP TABLE IF EXISTS patient_list_identity")
             dst.execute("CREATE TABLE patient_request_rollup("
                         "project_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
             dst.execute("CREATE TABLE patient_inference_coverage("

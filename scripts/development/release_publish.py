@@ -405,7 +405,7 @@ def publish(authorize_path, assets_dir, pins_path, output):
     _require(final.get('draft') is False
              and final.get('prerelease') is False, 'PUBLISH_INCOMPLETE')
     immutable = final.get('immutable')
-    _require(immutable is not False, 'RELEASE_NOT_IMMUTABLE')
+    _require(immutable is True, 'RELEASE_NOT_IMMUTABLE')
     obs = {'schema_version': 'mcs.release-publish-observation.local.v1',
            'dry_run': False, 'github_release_id': release['id'],
            'tag': tag, 'commit': commit,

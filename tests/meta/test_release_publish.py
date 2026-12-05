@@ -1335,6 +1335,114 @@ def test_verify_register_uses_fresh_oidc_without_static(tmp_path, monkeypatch):
     assert calls == ['oidc']
 
 
+def test_oidc_token_uses_github_actions_get_contract():
+    """GitHub Actions OIDC endpointはGETで読む。POSTへ送ると実workflowで
+    token取得できず、中央publish経路全体が始まらない。"""
+    module = _load_cli()
+    api = module._api
+    seen = []
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit=-1):
+            return b'{"value":"jwt"}'
+
+    def open_fn(req, timeout=None):
+        seen.append((req.get_method(), req.data, req.full_url,
+                     req.get_header('Authorization')))
+        return FakeResponse()
+
+    token = api.oidc_token({'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://oidc.example/token?api-version=1',
+                            'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'request-token'},
+                           opener=open_fn)
+    assert token == 'jwt'
+    assert seen == [('GET', None, 'https://oidc.example/token?api-version=1',
+                     'Bearer request-token')]
+
+
+def test_github_upload_asset_expands_upload_url_template(monkeypatch):
+    """GitHubのupload_urlテンプレート `{?name,label}` を除去してPOSTする。
+    テンプレート文字を残すと/assets{へuploadされrelease公開が失敗する。"""
+    module = _load_cli()
+    api = module._api
+    monkeypatch.setenv('MCS_PUBLISH_GITHUB_REPO', 'owner/repo')
+    seen = []
+
+    class FakeResponse:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit=-1):
+            return b'{"state":"uploaded","name":"hermes-mcs.bundle"}'
+
+    def open_fn(req, timeout=None):
+        seen.append((req.get_method(), req.full_url, req.data))
+        return FakeResponse()
+
+    release = {'id': 42,
+               'upload_url': 'https://uploads.github.com/repos/owner/repo/releases/42/assets{?name,label}'}
+    doc = api.github_upload_asset(release, 'hermes-mcs.bundle', b'bundle', 'token', opener=open_fn)
+    assert doc['state'] == 'uploaded'
+    assert seen == [('POST', 'https://uploads.github.com/repos/owner/repo/releases/42/assets?name=hermes-mcs.bundle', b'bundle')]
+
+
+def test_github_find_release_by_tag_recovers_draft_from_paginated_list():
+    """draftは `/releases/tags/{tag}` へ出ないためlist endpointをpage走査する。"""
+    module = _load_cli()
+    api = module._api
+    seen = []
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit=-1):
+            if seen[-1].endswith('page=1'):
+                return json.dumps([{'tag_name': 'v9.9.9', 'draft': False}] * 100).encode()
+            return json.dumps([{'id': 42, 'tag_name': 'v1.2.3', 'draft': True}]).encode()
+
+    def open_fn(req, timeout=None):
+        seen.append(req.full_url)
+        return FakeResponse()
+
+    release = api.github_find_release_by_tag('owner/repo', 'v1.2.3', 'token', opener=open_fn)
+    assert release['id'] == 42 and release['draft'] is True
+    assert len(seen) == 2 and '/releases/tags/' not in seen[0]
+
+
+def test_github_upload_asset_rejects_foreign_or_template_paths(monkeypatch):
+    module = _load_cli()
+    api = module._api
+    monkeypatch.setenv('MCS_PUBLISH_GITHUB_REPO', 'owner/repo')
+    for upload_url in (
+            'https://uploads.github.com/repos/owner/repo/releases/42/assets/extra{?name,label}',
+            'https://uploads.github.com/repos/other/repo/releases/42/assets{?name,label}'):
+        try:
+            api.github_upload_asset({'id': 42, 'upload_url': upload_url}, 'a', b'x', 'token',
+                                    opener=_fake_http_open([]))
+        except api.PublishApiError as error:
+            assert error.code == 'GITHUB_UPLOAD_URL_INVALID'
+        else:
+            raise AssertionError('expected GITHUB_UPLOAD_URL_INVALID')
+
+
 def test_opener_disables_env_proxy_and_redirect(tmp_path, monkeypatch):
     """共通openerはenv proxyを明示的に無効化しredirectを追わない。
     proxy環境変数のcanary値がhandlerへ漏れないことも確認する。"""
