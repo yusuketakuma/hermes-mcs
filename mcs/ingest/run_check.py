@@ -578,6 +578,12 @@ def _deliver(ledger, args, cfg, result, deadline):
             result["daily_digest"] = 1
     except Exception as e:
         result["errors"].append(f"daily_digest: {type(e).__name__}")
+    try:
+        import notify_periodic_summary
+        if notify_periodic_summary.maybe_enqueue(ledger, cfg):
+            result["periodic_summary"] = 1
+    except Exception as e:
+        result["errors"].append(f"periodic_summary: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
     try:
         import notify_urgent

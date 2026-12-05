@@ -81,6 +81,7 @@ import notify_reconcile as notify_reconcile
 import environment_diagnostics as environment_diagnostics
 import notify_flush as notify_flush
 import notify_digest as notify_digest
+import notify_periodic_summary as notify_periodic_summary
 import notify_urgent as notify_urgent
 import alert_view as alert_view
 import extraction_progress as extraction_progress

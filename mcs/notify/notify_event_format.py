@@ -13,6 +13,7 @@ import semantic_render
 import structured_view
 from mcs_util import file_sha256, html_to_text
 from mcs_util import positive
+from notify_outbox_contract import NOTICE_KINDS
 from notify_render import SECTION_RULE, live_notification_rows, thread_stamp_row
 from notify_preview import extraction_failed
 from notify_signal_text import signal_evidence
@@ -264,17 +265,17 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
         if reason is not None:
             raise semantic_send_gate.StaleSend(reason)
         return _system_event_text(ev["kind"], payload), []
-    if ev["kind"] == "daily_digest":
-        # frozen at enqueue (ids and counts only); turning the digest
-        # off drops a still-queued one instead of sending it late
-        import notify_digest
-        if notify_digest.settings(config()) is None:
-            raise semantic_send_gate.StaleSend("daily_digest_disabled")
+    if ev["kind"] in NOTICE_KINDS:
+        # frozen at enqueue; turning the notice off drops a still-queued
+        # one instead of sending it late
+        import notify_card_notices
+        if notify_card_notices.notice_settings(config(), ev["kind"]) is None:
+            raise semantic_send_gate.StaleSend(f"{ev['kind']}_disabled")
         if ledger.db.execute(
-                "SELECT 1 FROM notify_outbox WHERE kind='daily_digest' "
-                "AND event_id>?", (ev["event_id"],)).fetchone():
-            # a newer day exists — an old summary is never sent late
-            raise semantic_send_gate.StaleSend("daily_digest_superseded")
+                "SELECT 1 FROM notify_outbox WHERE kind=? "
+                "AND event_id>?", (ev["kind"], ev["event_id"])).fetchone():
+            # a newer one exists — an old summary is never sent late
+            raise semantic_send_gate.StaleSend(f"{ev['kind']}_superseded")
     if ev["kind"] == "task_reminder":
         # the text is frozen at enqueue; the task, card or switch may
         # have changed while it waited
@@ -285,7 +286,7 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
             raise semantic_send_gate.DeferredSend(stale)
         if stale:
             raise semantic_send_gate.StaleSend(stale)
-    if ev["kind"] in ("task_reminder", "daily_digest"):
+    if ev["kind"] == "task_reminder" or ev["kind"] in NOTICE_KINDS:
         # Frozen text like semantic_notice — sanitized at enqueue time
         # (mentions defused), the sender just relays it.
         text = payload.get("text")

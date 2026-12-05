@@ -24,6 +24,7 @@ from writer_lock import acquire_run_lock, code_stamp, wait_run_lock
 from safe_io import atomic_write, fsync_dir  # noqa: E402  # noqa: E402
 from notify_cards import mark_snapshot_dirty  # noqa: E402
 from notify_sender import SYSTEM_ALERT_KINDS  # noqa: E402
+from notify_outbox_contract import NOTICE_KINDS  # noqa: E402
 from card_worker_status import REASONS, TRANSPORTS, VERSION  # noqa: E402
 from notify_spool import notify_dirs  # noqa: E402
 from safe_io import read_regular_nofollow  # noqa: E402
@@ -66,7 +67,7 @@ def _target(db, event_id, requested_event_ids):
                 raise ValueError("history_card_has_other_pending_intents")
         if card is None or card[0] not in TRANSPORTS:
             raise ValueError("unsupported_transport")
-    elif row["kind"] == "daily_digest":
+    elif row["kind"] in NOTICE_KINDS:
         if (row["state"] != "failed" or row["next_try"] is not None or coverage
                 or progress.get("hold_reason") != "resend_exhausted" or not renders
                 or len({r["transport"] for r in renders}) != 1
