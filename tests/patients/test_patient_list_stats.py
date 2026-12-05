@@ -397,7 +397,10 @@ def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, mo
 
 
 def test_reply_counts_of_a_snapshot_without_expiry_are_not_used(tmp_path, monkeypatch):
+    import time
+
     import local_chat_view
+    import rollup_builder
 
     store = _seeded(tmp_path)
     try:
@@ -405,8 +408,15 @@ def test_reply_counts_of_a_snapshot_without_expiry_are_not_used(tmp_path, monkey
             store.db.execute("CREATE TABLE patient_reply_counts(project_id INTEGER PRIMARY KEY,"
                              "requests INTEGER NOT NULL,not_found INTEGER NOT NULL,unknown INTEGER NOT NULL)")
             store.db.execute("INSERT INTO patient_reply_counts VALUES(1,9,9,9)")
+            # The same snapshot's stored evaluations carry no expiry either.
+            stale = json.dumps({"generated_at": time.time(), "items": [{"reply_state": None}] * 9,
+                                "recent_requests": [{"mid": 1}] * 9})
+            for table in ("patient_replies", "patient_request_rollup"):
+                store.db.execute(f"CREATE TABLE {table}(project_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
+                store.db.execute(f"INSERT INTO {table} VALUES(1,?)", (stale,))
         view = type("View", (), {"db": store.db, "meta": {"generation_id": "old-snapshot"}})()
         out, _, _ = local_chat_view._build_replies(view, 1, {})
-        assert out["requests"] != 9
+        assert out["requests"] == len(patient_context_view._replies_view(
+            store.db, 1, rollup_builder._build_request_rollup(store.db, 1, cfg={}))["items"]) != 9
     finally:
         store.close()

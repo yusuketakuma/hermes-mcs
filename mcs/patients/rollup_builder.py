@@ -207,15 +207,13 @@ def request_valid_until(generated_at, posted_ts) -> float:
 def materialized_time_fresh(payload) -> bool:
     """A materialized read-model row freezes time-dependent evaluation when it was
     computed, so it reflects a fresh computation only until its ``valid_until``.
-    A row from before that key was stored lasts for its JST day."""
-    generated = payload.get("generated_at") if isinstance(payload, dict) else None
-    if type(generated) not in (int, float) or not 0 < generated < 1e13:
+    A row stored without that expiry cannot be judged and is never fresh."""
+    if not isinstance(payload, dict):
         return False
-    now = rollup_source_pages.time.time()
-    if "valid_until" in payload:
-        until = payload["valid_until"]
-        return type(until) in (int, float) and generated <= now < until
-    return datetime.fromtimestamp(generated, JST).date() == datetime.fromtimestamp(now, JST).date()
+    generated, until = payload.get("generated_at"), payload.get("valid_until")
+    if type(generated) not in (int, float) or type(until) not in (int, float):
+        return False
+    return 0 < generated <= rollup_source_pages.time.time() < until
 
 
 def build_request_rollup(db, project_id: int, *, cfg=None, deadline=None) -> dict:
