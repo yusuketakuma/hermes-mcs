@@ -446,7 +446,7 @@ def _release_schema(db):
     for schema in ('main', 'temp'):
         for row in db.execute(f"SELECT name,sql FROM {schema}.sqlite_schema WHERE type='trigger' "
                               "AND lower(tbl_name) IN ('fetch_jobs','artifacts','notify_outbox',"
-                              "'cloud_usage_guard')"):
+                              "'cloud_usage_guard','patient_list_stats')"):
             name = row['name']
             if schema != 'main':
                 raise sqlite3.DatabaseError('semantic_release_trigger_unverified')

@@ -337,11 +337,13 @@ def _migrate_body(db, cols, old_version: int):
                 "ADD COLUMN withdrawn_at REAL")
     # Replace an outdated body only: a drop and create on every open would move schema_version,
     # which the snapshot publisher reads as an urgent change.
-    stored = {name: " ".join((sql or "").split()) for name, sql in db.execute(
-        "SELECT name, sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'patient_list_stats_artifacts_*'")}
-    for name, sql in stored.items():
-        if sql != PATIENT_LIST_STATS_TRIGGER_SQL.get(name):
-            db.execute(f"DROP TRIGGER IF EXISTS {name}")
+    for name, expected in PATIENT_LIST_STATS_TRIGGER_SQL.items():
+        if not name.startswith("patient_list_stats_artifacts_"):
+            continue
+        row = db.execute("SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=? COLLATE NOCASE",
+                         (name,)).fetchone()
+        if row is not None and " ".join((row[0] or "").split()) != expected:
+            db.execute(f"DROP TRIGGER IF EXISTS main.{name}")
     for trigger in PATIENT_LIST_STATS_TRIGGERS:
         db.execute(trigger)
 
