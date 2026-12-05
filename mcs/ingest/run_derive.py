@@ -154,8 +154,10 @@ def stage_derive(ledger, result, deadline, cfg=None,
         touched = set(result.get("extracted_pids", []))
         touched |= set(result.get("extract_llm", {}).get("pids", []))
         touched |= set(result.get("drug_map", {}).get("pids", []))
+        # An import that stored no new post changed nothing a rebuild reads:
+        # edited bodies reach it through re-extraction and the dirty scan.
         for k in ("cmd_imports", "trickle_imports"):
-            touched |= {c["pid"] for c in result.get(k, [])}
+            touched |= {c["pid"] for c in result.get(k, []) if c.get("new")}
         scan_start = time.monotonic()
         # Rollups yield before the remaining signal evaluation slice.
         rollup_deadline = scan_start + max(0, work_deadline - scan_start) * 2 / 3
