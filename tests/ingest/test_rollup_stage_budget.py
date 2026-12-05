@@ -11,6 +11,7 @@ import health_report
 import health_watch
 import health_alert_text
 import mcs_signals
+import patient_list_stats
 import rollup
 import rollup_builder
 import rollup_scan
@@ -129,6 +130,7 @@ def test_derive_reserves_rebuild_time_and_excludes_unknown_touched(tmp_path, mon
 
         monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", scan)
         monkeypatch.setattr(rollup, "rebuild_many", rebuild)
+        monkeypatch.setattr(patient_list_stats, "projects_missing_current_rows", lambda db, digest: [4])
         result = {"errors": [], "trickle_imports": [{"pid": 2}]}
         run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
 
@@ -136,8 +138,8 @@ def test_derive_reserves_rebuild_time_and_excludes_unknown_touched(tmp_path, mon
         assert seen["commit_deadline"] == seen["rebuild_deadline"] == pytest.approx(320 / 3)
         assert seen["scan_deadline"] == seen["rebuild_start"] == pytest.approx(190 / 3)
         assert seen["rebuild_start"] < seen["rebuild_deadline"]
-        assert seen["rebuilt"] == {1, 3}
-        assert result["rollups"] == 2
+        assert seen["rebuilt"] == {1, 3, 4}
+        assert result["rollups"] == 3
         assert result["rollup_scan"]["state"] == "unknown"
         assert result["rollup_scan"]["unknown_reasons"] == {"deadline": 1}
         assert result["errors"] == ["deadline_deferred:rollup_scan"]

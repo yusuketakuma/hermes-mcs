@@ -221,8 +221,14 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
                                 "WHERE project_id IS NOT NULL GROUP BY project_id")
             check_deadline()
             if materialize is not None:
-                with suppress(BaseException):
-                    materialize(dst, deadline)
+                if deadline is not None:
+                    dst.set_progress_handler(check_deadline, 100)
+                try:
+                    with suppress(BaseException):
+                        materialize(dst, deadline)
+                finally:
+                    dst.set_progress_handler(None, 0)
+                check_deadline()
             dst.execute("PRAGMA journal_mode=DELETE")
         finally:
             dst.close()

@@ -134,7 +134,8 @@ def llm_extract(body: str, *, context: str | None = None,
     Long bodies are covered in full via plan_chunks; each piece's output
     validates against the piece first and then the WHOLE body so evidence
     stays anchored to the real source, then merges deterministically.
-    Actual output length stops halve the source-bound layout and checkpoint it;
+    Actual output length stops, server context-overflow rejections and malformed
+    completions halve the source-bound layout and checkpoint it;
     completed smaller chunks remain reusable across a later interruption.
     A failed chunk fails the WHOLE message (returns None) — a partial
     artifact would gate re-extraction permanently while looking
@@ -319,9 +320,13 @@ def llm_extract(body: str, *, context: str | None = None,
             return _DEFERRED
         if d is _DEFERRED:
             return _DEFERRED
-        if (d is None and len(notes) > call_start
-                and notes[-1].get("finish_reason") == "length"):
-            return split_piece(key, piece, start, remaining)
+        if d is None and len(notes) > call_start:
+            final = notes[-1]
+            malformed_completion = final.get("status") == 200 and final.get("finish_reason") == "stop"
+            if (final.get("finish_reason") == "length"
+                    or final.get("rejection") == "context_overflow"
+                    or malformed_completion):
+                return split_piece(key, piece, start, remaining)
         drops: dict = {}
         v = (extract_validation.validate_piece(d, piece, body, drops, piece_context, references, source_offset=start)
              if d is not None and (quality_status or _response_has_required_fields(d)) else None)
@@ -495,7 +500,10 @@ def llm_extract(body: str, *, context: str | None = None,
                     _CALL_NOTES.defer_reason = "deadline"
                     rd = _DEFERRED
                 if (rd is None and len(notes) > repair_start
-                        and notes[-1].get("finish_reason") == "length"):
+                        and (notes[-1].get("finish_reason") == "length"
+                             or notes[-1].get("rejection") == "context_overflow"
+                             or (notes[-1].get("status") == 200
+                                 and notes[-1].get("finish_reason") == "stop"))):
                     if distinct_profile:
                         try:
                             active, request, answer, finish = repair_response

@@ -1184,7 +1184,7 @@ def test_precheck_tag_stages_exact_candidate_runtime_assets(tmp_path, monkeypatc
     probes = []
 
     def candidate_run(argv, **kwargs):
-        if argv[0] == 'git':
+        if os.path.basename(argv[0]) == 'git':
             assert argv[3:5] == ['cat-file', 'blob']
             return subprocess.CompletedProcess(argv, 0, files[argv[5]], b'')
         staged = Path(argv[-1]).parent

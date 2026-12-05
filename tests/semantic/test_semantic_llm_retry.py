@@ -1254,3 +1254,43 @@ def test_format_reject_retry_releases_held_turn(monkeypatch):
     assert formats == [{"type": "json_object"}, None]
     assert owned[0] is not None      # first body inside the held turn
     assert owned[1] is None          # reject retry acquired its own
+
+def test_long_retry_ceiling_uses_measured_prompt_tokens(monkeypatch, tmp_path):
+    import local_llm
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(semantic_transport, '_FMT_MODE', "plain")
+    monkeypatch.setattr(semantic_transport, '_FMT_TS', 10.0 ** 9)
+    monkeypatch.setattr(semantic_transport, '_LONG_PATH', str(tmp_path / "long.json"))
+    calls = []
+
+    def chat(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return {"status": 200, "text": '{"facts": [', "finish_reason": "length",
+                    "usage": {"prompt_tokens": 10000}}
+        return {"status": 200, "text": '{"facts": []}', "finish_reason": "stop"}
+
+    monkeypatch.setattr(local_llm, "chat", chat)
+    assert semantic_transport.llm_chat("合成の意味解析", timeout=900) == '{"facts": []}'
+    expected = 16384 - 10000 - semantic_transport.LOCAL_TOKEN_RESERVE
+    assert calls[1]["max_tokens"] == expected == 6128
+
+
+def test_long_retry_is_not_sent_when_the_slot_cannot_add_output(monkeypatch, tmp_path):
+    import local_llm
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(semantic_transport, '_FMT_MODE', "plain")
+    monkeypatch.setattr(semantic_transport, '_FMT_TS', 10.0 ** 9)
+    monkeypatch.setattr(semantic_transport, '_LONG_PATH', str(tmp_path / "long.json"))
+    calls = []
+
+    def chat(*args, **kwargs):
+        calls.append(kwargs)
+        return {"status": 200, "text": '{"facts": [', "finish_reason": "length",
+                "usage": {"prompt_tokens": 13000}}
+
+    monkeypatch.setattr(local_llm, "chat", chat)
+    assert semantic_transport.llm_chat("合成の長文", timeout=900) is None
+    assert len(calls) == 1
+    assert semantic_transport.llm_chat("合成の長文", timeout=900) is None
+    assert len(calls) == 1

@@ -739,9 +739,13 @@ def _probe_format(endpoint: str, model: str, timeout: float = 10,
 # A length stop retries ONCE with LLM_LONG_MAX_TOKENS in the remaining
 # budget. The prompt is remembered (1 = start at the long ceiling,
 # 2 = even that stopped on length: fail fast without a model call), so
-# later attempts spend the long call only once. Prompt and ceiling fit
-# one slot.
+# later attempts spend the long call only once. The retry ceiling is
+# reduced to what the deployed 16384-token slot can hold, using the
+# server-reported prompt tokens when available and a conservative
+# one-token-per-character fallback when they are not.
 LLM_LONG_MAX_TOKENS = 8192
+LOCAL_SLOT_TOKENS = 16384
+LOCAL_TOKEN_RESERVE = 256
 _LONG_PATH = os.path.join(HOME, "data", "semantic_long_output.json")
 _LONG_MAX = 500
 # A long-ceiling call is deferred when its remaining budget is too
@@ -757,6 +761,17 @@ _TURN_MIN_CALL_S = 60.0
 def _long_key(model: str, prompt: str) -> str:
     import hashlib
     return hashlib.sha256(f"{model}\0{prompt}".encode("utf-8")).hexdigest()
+
+
+def _long_output_budget(prompt: str, response: dict | None) -> int:
+    """Output tokens a long retry may use inside one deployed slot."""
+    usage = response.get("usage") if isinstance(response, dict) else None
+    prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+    if type(prompt_tokens) is not int or prompt_tokens < 0:
+        # Worst case for CJK-dense text, not a tokenizer measurement.
+        prompt_tokens = len(prompt)
+    return max(0, min(LLM_LONG_MAX_TOKENS,
+                      LOCAL_SLOT_TOKENS - prompt_tokens - LOCAL_TOKEN_RESERVE))
 
 
 def _long_marks() -> dict:
@@ -894,6 +909,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     margin = local_llm.PROBE_TURN_MIN_S if probe_due else 0.0
     turn_deadline = call_deadline
     first = True
+    long_ceiling = LLM_LONG_MAX_TOKENS
     while True:
         with (local_llm.call_turn(turn_deadline, floor + margin,
                                   slot=local_llm.request_slot())
@@ -947,7 +963,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
             response = send(
                 prompt, endpoint=endpoint, model=model,
                 timeout=timeout, deadline=call_deadline,
-                max_tokens=max(max_tokens, LLM_LONG_MAX_TOKENS)
+                max_tokens=max(max_tokens, long_ceiling)
                 if level else max_tokens,
                 response_format=rf,
                 extra_payload={"id_slot": local_llm.request_slot()},
@@ -984,6 +1000,12 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
             if response is not None \
                     and response.get("finish_reason") == "length":
                 level += 1
+                long_ceiling = _long_output_budget(prompt, response)
+                if level == 1 and long_ceiling <= max_tokens:
+                    # The retry cannot add output room inside this slot.
+                    # Treat it as the already-exhausted ceiling so later
+                    # runs do not keep buying the same first length stop.
+                    level = 2
                 _long_mark(key, level)
                 timeout = call_deadline - time.monotonic()
                 if level == 1 and timeout >= LONG_MIN_CALL_S:

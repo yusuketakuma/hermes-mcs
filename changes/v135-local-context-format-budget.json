@@ -1,0 +1,19 @@
+{
+ "category": "fixed",
+ "title": "弱いローカルLLMでも患者コンテキストの形式失敗を収束させる",
+ "summary": "ローカルLLMが `json_object` 制約を拒否する場合、患者コンテキストは同じ入力を平文で1回だけ送り直し、以後そのendpoint/modelでは平文を使います。壊れたJSONだけが返る密なchunkは分割し、患者コンテキストの入力上限を1枠のtoken容量に収まる保守的な値へ下げます。",
+ "upgrade": "追加操作は不要です。患者コンテキストの定期処理を動かしているHermes gatewayまたはstandaloneの常駐処理は、更新後に再起動してください。",
+ "details": [
+  "平文へ落ちても、応答JSON・完全一致引用・項目形状・既存の品質確認は緩めません。",
+  "`json_object` が拒否された記録はendpoint/modelごとに保持し、plain応答の400/404/422を形式拒否と混同しません。",
+  "生の壊れたJSONは、形はJSONでも項目が不正な場合と同じく、分割できるchunkでは細かい計画へ移します。最細でも不正な場合は従来どおり失敗です。",
+  "配備レイアウトの1枠16384 tokensに対し、CJK中心の入力が1文字1tokenに近づく worst case でも出力1600 tokensと余裕384 tokensを残すよう、共通の入力上限を14400文字にします。クラウドとローカルで入力identityを共有するため同じ上限を使います。",
+  "資料の品質確認が一時的な容量・期限・クラウド不可で繰り返し終わる場合は、同じ入力と状態ごとに60秒から倍々で最長3時間待ち、弱いローカルLLMでの短周期ループを防ぎます。"
+ ],
+ "refs": [
+  "mcs/patients/patient_context_quality_controller.py",
+  "mcs/patients/patient_context_scan.py",
+  "mcs/patients/patient_context_plan.py",
+  "docs/specs/patient-context.md"
+ ]
+}

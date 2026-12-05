@@ -889,7 +889,7 @@ def test_new_occurrence_marker_never_uses_duplicate_metadata_as_legacy(runtime, 
     assert not patient_context_refresh_readiness.inference_coverage(led.db, 1, CFG)['complete']
 
 
-def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=False, before_repair=None):
+def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=False, before_repair=None, expected_sends=1):
     """Drive one synthetic paid summary repair to publication; needs the ``cloud`` fixture.
 
     ``before_repair(sends)`` runs once the summary's audit failed, before the repair is asked."""
@@ -1004,23 +1004,21 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
         assert not sends
         before_repair(sends)
     drain(runtime)
-    assert len(sends) == 1
+    assert len(sends) == expected_sends
     return sends
 
 
-@pytest.mark.parametrize('role,left_scope,reason', [
-    ('local_takeover', False, context_refresh.CHILD_WAIT_REASON),
-    ('local_takeover', True, 'summary_quality_deferred'),
-    ('local', True, 'summary_quality_deferred'),
+@pytest.mark.parametrize('role,left_scope', [
+    ('local_takeover', False),
+    ('local_takeover', True),
+    ('local', True),
 ])
-def test_a_local_lane_never_sends_a_summary_quality_repair(runtime, cloud, monkeypatch, tmp_path, role, left_scope, reason):
-    """Reproduction: the overview's audit failed and a takeover lane sent its repair to the
-    cloud. A local lane defers it as with the cloud off; a child pass then makes it once."""
+def test_a_local_lane_repairs_a_failed_summary_without_the_cloud(runtime, cloud, monkeypatch, tmp_path, role, left_scope):
+    """A failed overview is repaired from the audit findings without a cloud send, then re-audited."""
     led, clock, _ = runtime
 
-    def takeover(sends):
+    def local_only(sends):
         reserved = len(led.artifacts('cloud_usage_reserve'))
-        real = worker._cloud_mode
         if left_scope:
             monkeypatch.setattr(worker, '_cloud_mode', lambda *args: 'off')
             follow_cloud_mode(monkeypatch, worker)
@@ -1030,14 +1028,11 @@ def test_a_local_lane_never_sends_a_summary_quality_repair(runtime, cloud, monke
             clock.wall += 61
             outcomes.append(step(runtime, role=role))
         assert not sends and len(led.artifacts('cloud_usage_reserve')) == reserved, outcomes
-        waited = [outcome for outcome in outcomes if outcome.get('lane') == 'A' and outcome['status'] == 'deferred']
-        assert waited and {outcome['reason'] for outcome in waited} == {reason}, outcomes
-        progress = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.PROGRESS, 1)[0]
-        assert progress['quality_state'] == 'deferred', progress
-        monkeypatch.setattr(worker, '_cloud_mode', real)
-        clock.wall += 3600   # the deferred unit's retry is due for the child
+        assert any(outcome.get('lane') == 'A' for outcome in outcomes), outcomes
 
-    publish_summary_repair(runtime, monkeypatch, tmp_path, before_repair=takeover)
+    publish_summary_repair(runtime, monkeypatch, tmp_path, before_repair=local_only, expected_sends=0)
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR, project_id=1)
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR_CANDIDATE, project_id=1)
 
 
 @pytest.mark.parametrize('save_interrupted', [False, True])

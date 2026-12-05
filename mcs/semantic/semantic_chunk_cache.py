@@ -153,7 +153,7 @@ def _claims_cloud(meta):
 
 
 def _chunk_candidates(rows, specs, source, source_fp, body_hash, revision, schema, generation, extra,
-                      local_model=None):
+                      local_model=None, generation_match=None):
     wanted = {spec["index"]: spec for spec in specs}
     for row in rows:
         try:
@@ -166,9 +166,11 @@ def _chunk_candidates(rows, specs, source, source_fp, body_hash, revision, schem
             if (local_model is not None and not _claims_cloud(meta)
                     and not extraction_provenance.local_producer_current(None, row_model, local_model)):
                 continue  # locally produced (or unproven) under another local model
+            expected_generation = generation(row_model) if callable(generation) else generation
+            generation_ok = (generation_match(meta, row_model) if generation_match is not None
+                             else meta.get("generation") == expected_generation)
             if (not is_current(meta) or meta.get("schema") != schema
-                    or meta.get("generation") != (generation(row_model) if callable(generation)
-                                                  else generation)
+                    or not generation_ok
                     or meta.get("status") != "complete"
                     or meta.get("source_fingerprint") != source_fp
                     or meta.get("source_hash") != body_hash
@@ -234,11 +236,11 @@ def _chunk_candidate_pages(candidates):
 
 def _read_cached_chunks(db, project_id, message_id, source_fp, body_hash, revision, specs, source, *,
                         kind, schema, extra, generation, expected_model, expected_provider, expected_contract,
-                        local_model):
+                        local_model, generation_match=None):
     cached = {}
     rows = iter_artifacts(db, kind, project_id=project_id, message_id=message_id)
     candidates = _chunk_candidates(rows, specs, source, source_fp, body_hash, revision, schema, generation, extra,
-                                   local_model)
+                                   local_model, generation_match=generation_match)
     for page in _chunk_candidate_pages(candidates):
         providers = (_cached_providers(db, [item[0] for item in page])
                      if expected_model is not None else [None] * len(page))

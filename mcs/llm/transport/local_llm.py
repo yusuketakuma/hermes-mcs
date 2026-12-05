@@ -764,7 +764,11 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
             status, _headers, raw = send(endpoint, "POST", body, timeout,
                                          deadline)
         except urllib.error.HTTPError as error:
-            status, raw = error.code, b""
+            status = error.code
+            try:
+                raw = error.read(4096)
+            except Exception:
+                raw = b""
         except Exception as error:
             # Transport seam failures fail closed; runtime guards still
             # propagate so budget/circuit stops are never swallowed.
@@ -803,7 +807,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
                                           body["id_slot"])
     if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
         return {"text": None, "finish_reason": None, "usage": None,
-                "status": status}
+                "status": status, "rejection": _rejection_kind(status, raw)}
     # An HTTP 200 proves the backend finished the request even when the
     # body is unusable — report "protocol" so admission retires the
     # permit instead of holding it as an unknown transport failure.
@@ -830,6 +834,29 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
             "usage": _usage_dict(out.get("usage")),
             "timings": _timings_dict(out.get("timings")),
             "status": status}
+
+
+def _rejection_kind(status, raw) -> str | None:
+    """Classify a bounded local-server rejection without retaining response text."""
+    if status not in (400, 404, 422):
+        return None
+    detail = ""
+    try:
+        body = json.loads(raw.decode("utf-8"))
+        if isinstance(body, dict):
+            error = body.get("error")
+            if isinstance(error, dict):
+                detail = " ".join(str(error.get(key) or "") for key in ("code", "message", "type"))
+            elif error is not None:
+                detail = str(error)
+            elif body.get("message") is not None:
+                detail = str(body["message"])
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        detail = ""
+    import re
+    if re.search(r"context|too long|too many tokens|exceed|n_ctx|prompt.*length|input.*length", detail, re.I):
+        return "context_overflow"
+    return "http_rejection"
 
 
 def _malformed(error_out: dict | None) -> None:

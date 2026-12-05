@@ -62,7 +62,7 @@ def materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> N
                 break
             pid = row["project_id"]
             try:
-                roll = rollup_builder.build_request_rollup(dst, pid, cfg=cfg)
+                roll = rollup_builder.build_request_rollup(dst, pid, cfg=cfg, deadline=deadline)
                 payload = json.dumps(roll, ensure_ascii=False, sort_keys=True)
             except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError, OverflowError):
                 roll = payload = None

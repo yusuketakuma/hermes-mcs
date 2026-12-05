@@ -13,6 +13,7 @@ import extract_llm_source_contract
 import extract_llm_store
 
 import patient_context_quality_controller
+from inference_version import VERSION_KEY
 import patient_context_quality_receipts
 import patient_context_refresh_readiness
 import patient_context_refresh_sources
@@ -935,11 +936,31 @@ def test_summary_high_repair_retains_response_receipt_for_resume(repair, monkeyp
     assert run('synthetic-next-night') == ('held', None) and len(posts) == 1
 
 
-def test_budget_unavailable_does_not_spend_repair(repair):
+def test_local_summary_repair_is_deterministic_and_spends_nothing(repair):
+    led, run, facts, _, sent, enabled, _ = repair
+    enabled[0] = False
+    status, candidate = run()
+    assert status == 'candidate' and candidate['fact_ids'] == [facts[1]['id'], facts[0]['id']]
+    assert 'repair_ref' not in candidate
+    assert not sent
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR)
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR_CANDIDATE)
+    assert not led.artifacts('cloud_usage_reserve', project_id=1)
+
+
+def test_local_summary_repair_is_not_repeated_after_its_candidate_fails(repair):
     led, run, _, _, sent, enabled, _ = repair
     enabled[0] = False
-    # With the cloud off for the unit, the repair is not asked and spends nothing.
-    assert run() == ('cloud_off', None) and not sent and not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR)
+    status, candidate = run()
+    assert status == 'candidate'
+    identity = candidate['identity']
+    with led.db:
+        led.artifact_add_tx(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+            meta={VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION,
+                  'input_key': identity['input_key'], 'candidate_key': identity['candidate_key'],
+                  'failure_key': identity['failure_key'], 'audit_key': identity['audit_key']})
+    assert run() == ('failed', None)
+    assert not sent and not led.artifacts(patient_context_refresh_state.QUALITY_REPAIR)
 
 
 def test_exact_repair_prompt_over_cost_cap_does_not_spend_repair(repair, monkeypatch):

@@ -914,16 +914,16 @@ def test_supported_runtime_precheck_refuses_unreadable_branch_ref(updater, tmp_p
 
     def unreadable_branch(argv, *args, **kwargs):
         calls.append(argv)
-        if argv[:3] == ["git", "-C", str(checkout)] and argv[3:4] == ["symbolic-ref"]:
+        if argv[:3] == ["/usr/bin/git", "-C", str(checkout)] and argv[3:4] == ["symbolic-ref"]:
             return subprocess.CompletedProcess(argv, 128, "", "synthetic unreadable branch ref")
         return run(argv, *args, **kwargs)
 
     monkeypatch.setattr(updater.subprocess, "run", unreadable_branch)
     assert updater._migration_checkout_problem({}) == "hermes_checkout_unreadable"
     assert any(argv[3:4] == ["symbolic-ref"] for argv in calls)
-    assert all(argv[0] in ("git", str(venv / "bin/python3")) for argv in calls)
+    assert all(argv[0] in ("/usr/bin/git", str(venv / "bin/python3")) for argv in calls)
     assert all(argv[3] in ("rev-parse", "symbolic-ref", "status", "ls-files")
-               for argv in calls if argv[0] == "git")
+               for argv in calls if argv[0] == "/usr/bin/git")
     assert (checkout / "f").read_text() == "0"
     assert (venv / "synthetic-deps").read_text() == "installed dependencies"
     assert not list(checkout.glob("venv.pre-python314*"))
@@ -996,7 +996,7 @@ def test_unreadable_hermes_index_stops_before_environment_changes(
     run = updater.subprocess.run
 
     def unreadable_index(argv, *args, **kwargs):
-        if argv[:4] == ["git", "-C", str(checkout), "ls-files"]:
+        if argv[:4] == ["/usr/bin/git", "-C", str(checkout), "ls-files"]:
             return subprocess.CompletedProcess(argv, 128, "", "synthetic unreadable index")
         return run(argv, *args, **kwargs)
 

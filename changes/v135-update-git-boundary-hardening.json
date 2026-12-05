@@ -1,0 +1,19 @@
+{
+ "category": "fixed",
+ "title": "更新時のGit実行と隠れた作業ツリー変更の確認を修正",
+ "summary": "Git の assume-unchanged や skip-worktree で status に出ない tracked ファイルの変更があると、更新がその変更を見逃して進む場合がありました。更新の事前確認と完了確認はこの隠れた変更も未解決の変更として扱い、適用・復帰・中断復旧の破壊的な Git 操作の前に止まります。実行方法の移行で使う Hermes 側 checkout と独立した復旧の見張りは、PATH や継承した Git 設定に左右されない固定の Git 実行環境を使います。",
+ "upgrade": "この版の導入自体は古い更新支援が行うため、この修正は導入後の mcs update から有効です。assume-unchanged や skip-worktree の印で更新が止まるときは、内容を戻すか git update-index --no-assume-unchanged / --no-skip-worktree で印を外して再実行してください。復旧の見張りの更新が必要な場合は、更新後に承認を得て install.sh を --no-services 付きで再実行してください。",
+ "details": [
+  "git status --porcelain -uno が空でも、git ls-files -v が assume-unchanged や skip-worktree などの通常ではない index 印を示すときは、更新対象のツリーを clean と判定しません。",
+  "Python 3.14 実行環境の移行と復帰で Hermes checkout を読み書きする Git は /usr/bin/git を使い、GIT_ 環境変数・system/global 設定・hook・proxy・対話入力の引き継ぎを止めます。",
+  "独立した復旧の見張りの Git も同じ固定の実行環境を使います。対象 checkout の読み取り・reset はローカルの一時リポジトリを使う合成検証で確認しています。",
+  "新しい .git/index.lock がある中断復旧はロックを消さず失敗として報告し、古い lock だけを従来どおり掃除してから reset へ進むことを実 Git で確認しています。"
+ ],
+ "refs": [
+  "mcs/ops/update/update_repository.py",
+  "mcs/ops/update/update_runtime_migration.py",
+  "mcs/ops/update/update_preflight.py",
+  "deployment/recovery/mcs_recovery_core.py",
+  "tests/ops/test_update_git_integration.py"
+ ]
+}

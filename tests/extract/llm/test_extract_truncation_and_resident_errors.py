@@ -1,5 +1,6 @@
 """Regressions for the v4 extractor and drug_map (synthetic only)."""
 import extract_llm_context
+import extract_llm_engine
 import extract_llm_prepare
 import extract_llm_provider
 import extract_llm_qc
@@ -343,3 +344,52 @@ def test_cloud_pool_sync_failure_relogs_only_after_a_full_completion(monkeypatch
     failures = [item for item in events if item.get("event") == "cloud_pool_sync_error"]
     assert len(failures) == 2   # once per streak, not per sync call
     assert "synthetic-private-error-detail" not in output
+
+def _splitting_model(body, notes, calls, *, rejection=None):
+    def model(prompt, **kwargs):
+        piece = prompt.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        calls.append(piece)
+        if len(piece) > len(body) // 2:
+            note = {"status": 200, "finish_reason": "stop"} if rejection is None else {
+                "status": 400, "finish_reason": None, "rejection": rejection}
+            extract_llm._note_list().append(note)
+            return None
+        return {"symptoms": [], "summary": "完全合成の抽出"}
+    return model
+
+
+def _patch_engine_call(monkeypatch, model):
+    monkeypatch.setattr(extract_llm, "_llm_call", model)
+    monkeypatch.setattr(extract_llm_engine, '_llm_call', extract_llm._llm_call)
+    monkeypatch.setattr(extract_llm_runner, '_llm_call', extract_llm._llm_call)
+
+
+def test_malformed_local_json_replans_finer_instead_of_failing_whole_source(monkeypatch):
+    body = "".join(f"完全合成の記録{i:02d}です。" for i in range(12))
+    notes, calls = [], []
+    _patch_engine_call(monkeypatch, _splitting_model(body, notes, calls))
+    meta = {}
+    result = extract_llm.llm_extract(body, hints={}, meta_out=meta)
+    assert isinstance(result, dict)
+    assert calls[0] == body and len(calls) > 1 and all(len(piece) < len(body) for piece in calls[1:])
+    assert meta["length_resplits"] == 1
+
+
+def test_context_overflow_rejection_replans_finer_instead_of_failing_whole_source(monkeypatch):
+    body = "".join(f"完全合成の記録{i:02d}です。" for i in range(12))
+    notes, calls = [], []
+    _patch_engine_call(monkeypatch, _splitting_model(body, notes, calls, rejection="context_overflow"))
+    meta = {}
+    result = extract_llm.llm_extract(body, hints={}, meta_out=meta)
+    assert isinstance(result, dict)
+    assert calls[0] == body and len(calls) > 1
+    assert meta["length_resplits"] == 1
+
+
+def test_anordinary_http_rejection_does_not_replan_as_context_overflow(monkeypatch):
+    body = "完全合成の短い記録です。"
+    notes, calls = [], []
+    _patch_engine_call(monkeypatch, _splitting_model(body, notes, calls, rejection="http_rejection"))
+    meta = {}
+    assert extract_llm.llm_extract(body, hints={}, meta_out=meta) is None
+    assert calls == [body] and "length_resplits" not in meta

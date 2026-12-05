@@ -161,6 +161,8 @@ def _integrity_note(response, kind: str = "first", probe: int = 0,
         # the probe died before any body send: probe-run evidence only,
         # never a first/repair call in the summary's call accounting
         note["probe_only"] = True
+    if response is not None and response.get("rejection") in ("context_overflow", "http_rejection"):
+        note["rejection"] = response["rejection"]
     if type((err_out or {}).get("slot_wait_ms")) is int:
         note["slot_wait_ms"] = err_out["slot_wait_ms"]
         note["slot_wait_confirmed"] = err_out.get("slot_wait_confirmed")

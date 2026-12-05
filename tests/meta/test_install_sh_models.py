@@ -43,9 +43,12 @@ def test_llama_start_requires_a_nonempty_model_list_and_rerun_rechecks_it(tmp_pa
 
 @pytest.mark.parametrize(("mem_gib", "chip", "filename", "model_name"), [
     (16, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
-    (32, "Apple M4", "Qwen3.8-27B-UD-Q4_K_M.gguf", "Qwen3.8-27B"),
-    (48, "Apple M4 Pro", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "Qwen3.6-35B-A3B"),
-    (128, "Apple M4 Pro", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "Qwen3.6-35B-A3B"),
+    (24, "Apple M4", "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-IQ3_XXS"),
+    (32, "Apple M4", "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-IQ4_XS"),
+    (36, "Apple M4 Max", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q4_K_XL"),
+    (48, "Apple M4 Pro", "Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q6_K"),
+    (64, "Apple M4 Max", "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q8_K_XL"),
+    (96, "Apple M3 Ultra", "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q8_K_XL"),
 ])
 def test_mac_memory_and_chip_select_qwen_model(tmp_path, mem_gib, chip, filename, model_name):
     home, hermes_home, stub_root, env = _world(tmp_path)
@@ -53,6 +56,8 @@ def test_mac_memory_and_chip_select_qwen_model(tmp_path, mem_gib, chip, filename
     r = _run(env, hermes_home)
     assert r.returncode == 0, r.stderr
     assert (hermes_home / "models" / filename).read_text() == "stub-model-bytes\n"
+    if "00001-of-00002" in filename:
+        assert (hermes_home / "models" / filename.replace("00001-of-00002", "00002-of-00002")).read_text() == "stub-model-bytes\n"
     plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
     assert filename in plist.read_text()
     cfg = json.loads((home / ".mcs" / "config.json").read_text())
@@ -68,6 +73,60 @@ def test_explicit_model_choice_overrides_hardware_detection(tmp_path):
     assert (hermes_home / "models" / "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf").read_text() == "stub-model-bytes\n"
     cfg = json.loads((home / ".mcs" / "config.json").read_text())
     assert cfg["local_llm"]["model"] == "Qwen3.6-35B-A3B"
+
+
+def test_qwen4_plist_uses_engram_mtp_and_nonthinking_settings(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_MEMSIZE": str(32 * 1024**3), "STUB_CPU_BRAND": "Apple M4"}
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    plist = (home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist").read_text()
+    for fragment in (
+        "<string>--load-mode</string><string>mmap</string>",
+        "<string>--lazy-mode</string><string>on</string>",
+        "<string>-ot</string><string>per_layer_token_embd=CPU</string>",
+        "<string>--spec-type</string><string>draft-mtp</string>",
+        "<string>--spec-draft-n-max</string><string>2</string>",
+        "<string>--reasoning</string><string>off</string>",
+        "<string>--top-p</string><string>0.8</string>",
+        "<string>--presence-penalty</string><string>1.5</string>",
+    ):
+        assert fragment in plist
+    assert "__MODEL_EXTRA_ARGS__" not in plist
+
+
+def test_qwen4_requires_llama_cpp_1_1_1_before_model_download(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_MEMSIZE": str(32 * 1024**3), "STUB_CPU_BRAND": "Apple M4",
+           "STUB_LLAMA_VERSION": "1.1.0"}
+    r = _run(env, hermes_home)
+    assert r.returncode == 1
+    assert "Qwen4 には llama.cpp 1.1.1 以降が必要です" in r.stderr
+    assert not (hermes_home / "models" / "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf.part").exists()
+
+
+def test_qwen3_plist_keeps_ngram_simple_without_qwen4_arguments(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_MEMSIZE": str(16 * 1024**3), "STUB_CPU_BRAND": "Apple M4"}
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    plist = (home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist").read_text()
+    assert "<string>--spec-type</string><string>ngram-simple</string>" in plist
+    assert "draft-mtp" not in plist
+    assert "per_layer_token_embd" not in plist
+    assert "__MODEL_EXTRA_ARGS__" not in plist
+
+
+def test_explicit_qwen4_quant_choice_is_accepted(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "MCS_LOCAL_MODEL": "qwen4-35b-a3b-q6k"}
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert (hermes_home / "models" / "Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf").read_text() == "stub-model-bytes\n"
+    cfg = json.loads((home / ".mcs" / "config.json").read_text())
+    assert cfg["local_llm"]["model"] == "Qwen4-35B-A3B-UD-Q6_K"
+    plist = (home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist").read_text()
+    assert "<string>--alias</string><string>Qwen4-35B-A3B-UD-Q6_K</string>" in plist
 
 
 def test_invalid_explicit_model_choice_is_rejected_before_changes(tmp_path):
@@ -479,7 +538,7 @@ def test_model_download_is_pinned_and_verified_by_default(tmp_path):
     pinned = re.findall(
         r"(?:^|\n|')([^\s'\n]+\.gguf)\|(https://huggingface\.co/[^|\n]+/resolve/[0-9a-f]{40}/[^|\n]+\.gguf)\|([0-9a-f]{64})\|([0-9]+)",
         text)
-    assert len(pinned) == 12
+    assert len(pinned) == 22
     assert all(len(entry[2]) == 64 and int(entry[3]) > 0 for entry in pinned)
     home, hermes_home, stub_root, env = _world(tmp_path)
     del env["MCS_MODEL_SHA256"]

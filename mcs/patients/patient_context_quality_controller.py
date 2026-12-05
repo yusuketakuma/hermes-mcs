@@ -22,6 +22,12 @@ import writer_lock
 _note = patient_context_refresh_state.record_quality_detail
 
 
+# Local servers vary in structured-output support. Start optimistically with json_object,
+# but remember a rejection per endpoint/model and degrade only that server to plain.
+_FORMAT_REJECT_STATUSES = (400, 404, 422)
+_FORMAT_MODES = {}
+
+
 # The coarse stop of a repair that ended without a candidate and named no finer gate.
 _REPAIR_STOPS = {"held": "repair_evidence_held", "unknown": "repair_slot_unknown", "deferred": "repair_deferred"}
 
@@ -70,7 +76,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             for fact_id, answer in answers.items():
                 choice = answer["choice"]
                 if choice == "ambiguous":
-                    return "held", None
+                    return "failed", None
                 if fact_id in selected and choice in ("not_supported", "contradicts"):
                     rejected.add(fact_id)
                     failures.append({"fact_id": fact_id, "code": choice})
@@ -87,7 +93,9 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     if not receipt_fence() or not current():
         return "deferred", None
     failures, missing, rejected = evidence
-    if not failures or len(missing) > context_selection.MAX_SUMMARY:
+    if len(missing) > context_selection.MAX_SUMMARY:
+        return "failed", None
+    if not failures:
         return "held", None
     allowed = selected | missing
     try:
@@ -156,6 +164,28 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             return "held", None
         return "candidate", {"fact_ids": ids, "identity": next_identity}
     if cloud_mode != "on":
+        if not spent:
+            ids = context_selection.repaired_summary_selection(by_id, selected, missing, rejected)
+            if ids is None or set(ids) == selected:
+                return "failed", None
+            repaired = [{"text": context_selection.summary_text(by_id[fid]), "fact_ids": [fid]} for fid in ids]
+            if not current():
+                return "deferred", None
+            ledger.db.execute("BEGIN")
+            try:
+                captured = patient_context_refresh_sources._quality_capture(
+                    ledger.db, pid, extract_llm.load_config(), workday_id, repaired, assessment,
+                    display_projection, source_keys=source_keys)
+            except (TypeError, ValueError, KeyError):
+                return "held", None
+            finally:
+                ledger.db.rollback()
+            next_identity = captured["identity"]
+            if next_identity["input_key"] != identity["input_key"] or not current():
+                return "held", None
+            if patient_context_quality_receipts._quality_failed(ledger.db, pid, next_identity):
+                return "failed", None
+            return "candidate", {"fact_ids": ids, "identity": next_identity}
         _note("cloud_off")
         return "cloud_off", None
     if len(prompt) > context_plan.MAX_PROMPT_CHARS:
@@ -1371,12 +1401,21 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         # the turn wait (lane 2's request) may precede the send: the call
         # window applies from the send, and a turn won with less than a
         # call left is reported busy rather than sent to time out
-        response = chat(prompt,
-                                         endpoint=endpoint, model=model, timeout=patient_context_refresh_state.CALL_SECONDS,
-                                         max_tokens=1600, deadline=deadline,
-                                         response_format={"type": "json_object"},
-                                         extra_payload={"id_slot": local_llm.request_slot()},
-                                         error_out=err, turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN)
+        format_key = (endpoint, model)
+        fmt = _FORMAT_MODES.get(format_key, "object")
+        while True:
+            response_format = {"type": "json_object"} if fmt == "object" else None
+            response = chat(prompt,
+                            endpoint=endpoint, model=model, timeout=patient_context_refresh_state.CALL_SECONDS,
+                            max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
+                            response_format=response_format,
+                            extra_payload={"id_slot": local_llm.request_slot()},
+                            error_out=err, turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN)
+            if (response_format is not None and response is not None
+                    and response.get("status") in _FORMAT_REJECT_STATUSES):
+                fmt = _FORMAT_MODES[format_key] = "plain"
+                continue
+            break
     if response and response.get("admission"):
         raise patient_context_refresh_state.Deferred("patient_context_admission_deferred")
     if provider is None and response is None and err.get("kind") in ("busy", "unreachable", "not_sent"):

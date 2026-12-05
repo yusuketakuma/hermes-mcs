@@ -13,6 +13,8 @@ reviews:
     drafts: false
     auto_incremental_review: true
     auto_pause_after_reviewed_commits: 20  # 既定5。Autofix の往復で自動レビューが止まらないように
+    base_branches:                         # 既定ブランチに加えて、実装グループ宛ての作業 PR もレビューする
+      - "^group/.*$"
 
   path_filters:
     - "!adapters/sdc/contracts/**"   # CSDC契約のbyte一致固定コピー(手修正不可)
@@ -50,7 +52,9 @@ reviews:
         - Lock files must keep pinned versions and hashes.
     - path: ".github/workflows/**"
       instructions: |
-        - Agent workflows must never check out or run PR code; triggers run from the default-branch definition.
+        - Privileged triggers (pull_request_target, workflow_run, schedule) run from the default branch definition (also for PRs into group/*), not the PR's.
+        - Privileged agent/control jobs (pull_request_target, workflow_run, schedule, or with write permissions) that judge or route PRs must never check out or run PR code.
+          Exception: the repair job (agent-claude-repair.yml) may fetch the PR branch after its eligibility check passes. Ordinary pull_request CI with read-only permissions may check out PR code.
         - permissions must be explicit and minimal; actions pinned by full SHA; respect vars.AUTOMATION_ENABLED.
 
   # 修正の書き手は CodeRabbit。PR ごとの継続 Autofix は coderabbit-autofix.yml がコメントで有効にする。
