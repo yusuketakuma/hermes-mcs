@@ -294,6 +294,22 @@ def _wait_api_lock(root):
         time.sleep(SENDER_BUSY_WAIT)
 
 
+def _text_content(text, layout):
+    """The message for one text: まとめ配信 is drawn as Flex, and sent as its plain lines when the
+    drawing does not fit Flex's limits; every other text is sent as it is."""
+    if layout != "summary":
+        return {"type": "text", "text": text}
+    import summary_markup
+    from .cards import summary_flex
+    from .client import _validate_content
+    try:
+        content = summary_flex(text)
+        _validate_content(content)
+        return content
+    except (ClientError, ValueError, TypeError):
+        return {"type": "text", "text": summary_markup.plain(text)[:2000]}
+
+
 def send(root, target):
     """Send one text (+ sealed files); failures that provably sent nothing carry not_sent."""
     stage = "local"
@@ -328,7 +344,7 @@ def send(root, target):
         # The collector journals its in-flight marker before invoking this single attempt.
         with _wait_api_lock(scope["data_root"]):
             stage = "first"
-            client.send_message({"type": "text", "text": content}, channel_id=room)
+            client.send_message(_text_content(content, payload.get("layout")), channel_id=room)
             stage = "accepted"
             for blob, name in blobs:
                 fid = client.upload_file(blob, name)

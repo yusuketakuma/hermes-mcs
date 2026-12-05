@@ -31,6 +31,7 @@ from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name
 from notify_render import live_notification_rows
 from structured_view import structured_summary
+import summary_markup as markup
 from summary_schedule import due_slot, next_slot, settings as settings
 
 KIND = "periodic_summary"          # the artifact kind and the outbox kind
@@ -41,6 +42,8 @@ SUMMARY_CAP = 200         # characters of one entry's summary in the chat text
 TITLES = {"pharmacy": "薬局に関係する内容", "own": "{own}に関係する内容",
           "admission": "入院の連絡", "eol": "ご逝去・お看取り",
           "unsummarized": "要約がまだない投稿"}
+SHORT = {"pharmacy": "薬局", "own": "{own}", "admission": "入院", "eol": "ご逝去・お看取り", "unsummarized": "要約待ち"}
+ICONS = {"pharmacy": "💊", "own": "🏠", "admission": "🏥", "eol": "🕊", "unsummarized": "⏳"}
 # requests.to spellings that address a pharmacy (signal_detectors.PHARM_TARGET_SQL)
 _PHARMACY_WORDS = re.compile(r"薬剤師|薬局|調剤")
 _PHARMACY_TEXT = re.compile(r"薬剤師|薬局|調剤|処方|残薬|一包化")
@@ -148,36 +151,48 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
     return record
 
 
-def render_text(db, record) -> str:
-    """The record as one plain chat text; patient names are resolved here, not stored."""
+def _when(moment, today) -> str:
+    return f"{moment:%H:%M}" if moment.date() == today else f"{moment.month}/{moment.day} {moment:%H:%M}"
+
+
+def render_text(db, record, *, subtext: bool = False) -> str:
+    """The record as the chat text, in ``summary_markup``'s line grammar: a title, one line of
+    counts, then each section's posts and the notes. Patient names are resolved here, not stored.
+    ``subtext`` writes the notes in Discord's small text."""
     slot = datetime.fromisoformat(record["slot"])
     end = datetime.fromtimestamp(record["until"], JST)
-    lines = [f"【🗒 MCS まとめ配信（{slot:%m-%d %H:%M}）】",
-             f"{slot:%H:%M}のまとめです。" + (f"新しい投稿は{record['total']}件。" if record["total"]
-                                          else "新しい投稿はありません。")]
-    for key, title in TITLES.items():
-        entries = [e for e in record["entries"] if e["section"] == key]
+    own = plain_notice(record["own"], 30) or "自事業所"
+    grouped = {key: [e for e in record["entries"] if e["section"] == key] for key in TITLES}
+    counts = [f"{ICONS[key]} {SHORT[key].format(own=own)} {len(found)}" for key, found in grouped.items() if found]
+    if record["other"]:
+        counts.append(f"その他 {record['other']}")
+    lines = [markup.title(f"🗒 MCS まとめ配信　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"),
+             f"新着 {record['total']}件" + ("　｜　" + "　".join(counts) if counts else "")
+             if record["total"] else "新しい投稿はありません。"]
+    for key, entries in grouped.items():
         if not entries:
             continue
-        lines.append("■ " + title.format(own=plain_notice(record["own"], 30) or "自事業所") + f"（{len(entries)}件）")
+        lines += ["", markup.section(f"{ICONS[key]} {TITLES[key].format(own=own)}（{len(entries)}件）")]
         for entry in entries:
-            posted = datetime.fromtimestamp(entry["posted_at"], JST)
             who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
-            who += f"（{posted:%H:%M}）" if posted.date() == end.date() else f"（{posted:%m-%d %H:%M}）"
-            lines.append(f"・{who}" if key == "unsummarized" else
-                         f"・{who}— {plain_notice(entry['summary'], SUMMARY_CAP) or '要約なし（本文を確認してください）'}")
+            summary = None if key == "unsummarized" else (
+                plain_notice(entry["summary"], SUMMARY_CAP) or "要約なし（本文を確認してください）")
+            lines.append(markup.entry(markup.literal(who), _when(datetime.fromtimestamp(entry["posted_at"], JST), end.date()),
+                                      summary and markup.literal(summary)))
+    notes = []
     if record["other"]:
-        lines.append(f"薬局に関係しない投稿は{record['other']}件でした。")
+        notes.append(f"薬局に関係しない投稿は{record['other']}件でした。")
     if record["attachment_only"]:
-        lines.append(f"添付だけの投稿は{record['attachment_only']}件ありました（添付の中身は読んでいません）。")
+        notes.append(f"添付だけの投稿は{record['attachment_only']}件ありました（添付の中身は読んでいません）。")
     if record.get("unfetched"):
-        lines.append(f"本文をまだ取得できていない投稿が{record['unfetched']}件あります（内容は確認できていません）。")
+        notes.append(f"本文をまだ取得できていない投稿が{record['unfetched']}件あります（内容は確認できていません）。")
     if record.get("skipped"):
-        lines.append(f"前回のまとめから24時間以上あいたため、それより前の{record['skipped']}件は対象にしていません。")
+        notes.append(f"前回のまとめから24時間以上あいたため、それより前の{record['skipped']}件は対象にしていません。")
     if record.get("upcoming"):
         upcoming = datetime.fromisoformat(record["upcoming"])
-        day = "" if upcoming.date() == end.date() else f"{upcoming:%m-%d} "
-        lines.append(f"{end:%H:%M}以降の投稿は、次回（{day}{upcoming:%H:%M}）のまとめで確認します。")
+        notes.append(f"{end:%H:%M}以降の投稿は、次回（{_when(upcoming, end.date())}）のまとめで確認します。")
+    if notes:
+        lines += ["", *(markup.note(text, subtext=subtext) for text in notes)]
     return "\n".join(lines)
 
 
@@ -207,12 +222,13 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     upcoming = next_slot(s, now)
     record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
                   skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
-    text = render_text(db, record)
+    target = notify_sender.target(cfg or {}, KIND)
+    text = render_text(db, record, subtext=(target or "").startswith("discord:"))
     with db:
         db.execute("BEGIN IMMEDIATE")
         if mcs_queries.latest_artifact(db, KIND)[0] != last_id:
             return 0
         ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
-        if notify_sender.target(cfg or {}, KIND) is not None:
+        if target is not None:
             ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"]})
     return 1

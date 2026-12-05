@@ -228,9 +228,11 @@ _DIRECT_ENTRIES = ("/lineworks_adapter/__main__.py", "/mcs_standalone/__main__.p
 def send(argv: list[str], content: str,
           files: list[tuple[str, str]] | None = None,
           deadline: float | None = None,
-          attachment_pins: dict[str, str] | None = None) -> None:
+          attachment_pins: dict[str, str] | None = None,
+          layout: str | None = None) -> None:
     """One chunk via `hermes send` (body on stdin; attachments as MEDIA:
-    references — the adapter owns upload limits and mention policy)."""
+    references — the adapter owns upload limits and mention policy).
+    ``layout`` names the line grammar of ``content`` for a direct sender that can draw it."""
     direct = len(argv) > 1 and argv[1].endswith(_DIRECT_ENTRIES)
     if direct:
         sealed = []
@@ -254,7 +256,8 @@ def send(argv: list[str], content: str,
                 raise SendFailed("attachment_mismatch")
             sealed.append({"name": name, "path": path, "bytes": size,
                            "sha256": digest})
-        body = json.dumps({"text": content, "files": sealed}, ensure_ascii=False)
+        body = json.dumps({"text": content, "files": sealed, **({"layout": layout} if layout else {})},
+                          ensure_ascii=False)
     else:
         body = _compose_body(content, files)
     timeout = send_budget(deadline)

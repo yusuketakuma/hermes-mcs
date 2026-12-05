@@ -439,3 +439,40 @@ def test_a_file_swapped_outside_after_the_check_is_never_read(tmp_path, monkeypa
            "sha256": hashlib.sha256(blob).hexdigest()}
     with pytest.raises(ValueError, match="^slack_attachment_mismatch$"):
         st._files(tmp_path, {"text": "x", "files": [pin]})
+
+
+SUMMARY = "\n".join([
+    "## 🗒 MCS まとめ配信　10/1（木）12:00",
+    "新着 3件　｜　💊 薬局 2　その他 1",
+    "",
+    "**💊 薬局に関係する内容（2件）**",
+    "• **合成 太郎** （11:13）　残薬の確認 *至急* <!channel>",
+    "• **合成 花子** （11:20）",
+    "",
+    "※ 薬局に関係しない投稿は1件でした。"])
+
+
+def test_a_summary_is_drawn_as_blocks_and_staff_text_stays_literal(config, tmp_path, monkeypatch):
+    client = Client()
+    wire_client(monkeypatch, client)
+    outcome = asyncio.run(standalone.send(tmp_path, "slack:C_SYNTHETIC", {"text": SUMMARY, "layout": "summary"}))
+    assert outcome["result"] == "delivered"
+    post = next(kwargs for op, kwargs in client.calls if op == "create")
+    blocks = post["blocks"]
+    assert [block["type"] for block in blocks] == ["header", "rich_text", "divider", "rich_text", "context"]
+    assert blocks[0]["text"] == {"type": "plain_text", "text": "🗒 MCS まとめ配信　10/1（木）12:00"}
+    title, posts = blocks[3]["elements"]
+    assert title["elements"] == [{"type": "text", "text": "💊 薬局に関係する内容（2件）", "style": {"bold": True}}]
+    assert posts["style"] == "bullet" and posts["elements"][0]["elements"] == [
+        {"type": "text", "text": "合成 太郎", "style": {"bold": True}},
+        {"type": "text", "text": "（11:13）　残薬の確認 *至急* <!channel>"}]          # text runs: never mrkdwn
+    assert posts["elements"][1]["elements"] == [{"type": "text", "text": "合成 花子", "style": {"bold": True}},
+                                                {"type": "text", "text": "（11:20）"}]
+    assert blocks[4]["elements"] == [{"type": "plain_text", "text": "※ 薬局に関係しない投稿は1件でした。"}]
+    # the notification text is the same lines without markup, escaped as every other text send
+    assert post["text"].startswith("🗒 MCS まとめ配信") and "**" not in post["text"] and "<!channel>" not in post["text"]
+    assert not post["mrkdwn"]
+    # every other text keeps the plain send
+    client.calls.clear()
+    asyncio.run(standalone.send(tmp_path, "slack:C_SYNTHETIC", {"text": SUMMARY}))
+    assert "blocks" not in next(kwargs for op, kwargs in client.calls if op == "create")

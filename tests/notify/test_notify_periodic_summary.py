@@ -122,7 +122,7 @@ def test_once_per_slot_into_the_dedicated_channel_only(led):
     assert (record["since"], record["until"]) == (T - 3600, T)
     [ev] = _events(led)
     assert ev["route"] == "text" and ev["project_id"] is None
-    assert "12:00のまとめです。新しい投稿はありません。" in _text(led)
+    assert "新しい投稿はありません。" in _text(led)
     assert "12:03以降の投稿は、次回（13:00）のまとめで確認します。" in _text(led)
     assert notify_sender.target(ON, "periodic_summary") == "discord:2"
     assert notify_sender.target(ON, "new_messages") == "discord:1"
@@ -174,14 +174,14 @@ def test_sections_counts_and_one_place_per_post(led):
     led.db.commit()
     assert summary.maybe_issue(led, ON, now=T) == 1
     text = _text(led)
-    assert "新しい投稿は10件。" in text
-    assert ("■ 薬局に関係する内容（3件）\n・合成 太郎（11:13）— 便秘薬の服用後に排便あり\n"
-            "・合成 太郎（11:21）— 残薬の確認をお願いしたい\n・合成 太郎（11:26）— 薬剤師へ確認依頼") in text
-    assert "■ みどり薬局に関係する内容（1件）\n・合成 花子（11:14）— 契約書を家族へ渡した" in text
-    assert ("■ 入院の連絡（2件）\n・合成 太郎（11:16）— 総合病院へ入院。合成薬Aは継続\n"
-            "・合成 太郎（11:28）— 区分: 入院") in text   # no summary text: the card's lines
-    assert "■ ご逝去・お看取り（1件）\n・合成 花子（11:18）— 自宅でお看取り" in text
-    assert "■ 要約がまだない投稿（1件）\n・合成 太郎（11:24）" in text
+    assert "新着 10件" in text
+    assert ("**💊 薬局に関係する内容（3件）**\n• **合成 太郎** （11:13）　便秘薬の服用後に排便あり\n"
+            "• **合成 太郎** （11:21）　残薬の確認をお願いしたい\n• **合成 太郎** （11:26）　薬剤師へ確認依頼") in text
+    assert "**🏠 みどり薬局に関係する内容（1件）**\n• **合成 花子** （11:14）　契約書を家族へ渡した" in text
+    assert ("**🏥 入院の連絡（2件）**\n• **合成 太郎** （11:16）　総合病院へ入院。合成薬Aは継続\n"
+            "• **合成 太郎** （11:28）　区分: 入院") in text   # no summary text: the card's lines
+    assert "**🕊 ご逝去・お看取り（1件）**\n• **合成 花子** （11:18）　自宅でお看取り" in text
+    assert "**⏳ 要約がまだない投稿（1件）**\n• **合成 太郎** （11:24）" in text
     assert "薬局に関係しない投稿は1件でした。" in text
     assert "添付だけの投稿は1件ありました（添付の中身は読んでいません）。" in text
     for absent in ("秘密の本文", "前の投稿", "履歴取得の投稿", "入浴介助", "ありません"):
@@ -203,7 +203,7 @@ def test_only_statements_about_the_patient_now_pick_a_section(led):
     _post(led, 102, T - 400, facts={"summary": "本日入院", "event_records": [{"kind": "admission"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     text = _text(led)
-    assert "■ 入院の連絡（1件）\n・患者A（11:56）— 本日入院" in text
+    assert "**🏥 入院の連絡（1件）**\n• **患者A** （11:56）　本日入院" in text
     assert "薬局に関係しない投稿は2件でした。" in text and "ご逝去" not in text
 
 
@@ -221,7 +221,7 @@ def test_posts_the_patient_notification_leaves_out_are_left_out(led):
     led.db.commit()
     assert summary.maybe_issue(led, {**ON, "notify_max_age_h": 2}, now=T) == 1
     text = _text(led)
-    assert "新しい投稿は1件。" in text and "合成 花子" not in text
+    assert "新着 1件" in text and "合成 花子" not in text
 
 
 def test_next_window_starts_where_the_last_record_ended(led):
@@ -235,7 +235,7 @@ def test_next_window_starts_where_the_last_record_ended(led):
     assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
     second = _records(led)[-1]
     assert second["since"] == T
-    assert "新しい投稿は1件。" in _text(led) and "一度伝えた内容" not in _text(led)
+    assert "新着 1件" in _text(led) and "一度伝えた内容" not in _text(led)
 
 
 def test_a_long_gap_is_limited_to_a_day_and_counts_what_it_skips(led):
@@ -259,12 +259,12 @@ def test_a_post_waiting_for_extraction_moves_to_the_next_summary(led):
     assert summary.maybe_issue(led, ON, now=T) == 1
     assert _records(led)[0]["until"] == T - 300
     first = _text(led)
-    assert "新しい投稿は1件。" in first and "後の投稿" not in first
+    assert "新着 1件" in first and "後の投稿" not in first
     assert "11:58以降の投稿は、次回（13:00）のまとめで確認します。" in first
     assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
     text = _text(led)
-    assert "新しい投稿は2件。" in text and "後の投稿" in text
-    assert "■ 要約がまだない投稿（1件）" in text         # waited past the grace period
+    assert "新着 2件" in text and "後の投稿" in text
+    assert "**⏳ 要約がまだない投稿（1件）**" in text         # waited past the grace period
 
 
 def test_only_waiting_posts_delay_the_slot_instead_of_reporting_zero(led):
@@ -272,7 +272,7 @@ def test_only_waiting_posts_delay_the_slot_instead_of_reporting_zero(led):
     _post(led, 100, T - 300)
     assert summary.maybe_issue(led, ON, now=T) == 0
     assert summary.maybe_issue(led, ON, now=T + summary.GRACE_S) == 1
-    assert "■ 要約がまだない投稿（1件）" in _text(led)
+    assert "**⏳ 要約がまだない投稿（1件）**" in _text(led)
 
 
 def test_tick_hook_and_text_relay(led, monkeypatch):
@@ -286,7 +286,7 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
     [ev] = _events(led)
     monkeypatch.setattr(notify_flush, "_config", lambda: ON)
     text, files = notify_flush._format_event(led, ev)
-    assert text.startswith("【🗒 MCS まとめ配信（10-01 12:00）】") and files == []
+    assert text.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n新しい投稿はありません。") and files == []
     # an older summary is still sent after a newer one was issued: each covers different posts
     led.outbox_add("periodic_summary", None, {"text": "newer", "slot": "x"})
     assert notify_flush._format_event(led, ev)[0] == text
@@ -333,7 +333,7 @@ def test_a_card_line_too_long_for_the_chat_is_not_cut(led, monkeypatch):
     long_line = "依頼: 薬局へ確認 " * 30 + "（血圧が160を超えた場合）"
     monkeypatch.setattr(summary, "structured_summary", lambda *a, **k: ([long_line, "区分: 入院"], None))
     assert summary.maybe_issue(led, ON, now=T) == 1
-    assert "・合成 太郎（11:53）— 要約なし（本文を確認してください）" in _text(led)
+    assert "• **合成 太郎** （11:53）　要約なし（本文を確認してください）" in _text(led)
     assert "血圧" not in _text(led) and "依頼" not in _text(led)
 
 
@@ -413,3 +413,101 @@ def test_unverifiable_provider_settings_still_stop_the_flush(monkeypatch):
     monkeypatch.setattr(notify_flush.mcs_util, "_load_config", unverifiable)
     with pytest.raises(notify_flush.mcs_util.ProviderSettingsUnreadable):
         notify_flush._config()          # never empty defaults that would turn waiting cards into text
+
+
+SAMPLE = "\n".join([
+    "## 🗒 MCS まとめ配信　10/1（木）12:00",
+    "新着 5件　｜　💊 薬局 2　🏥 入院 1　その他 2",
+    "",
+    "**💊 薬局に関係する内容（2件）**",
+    "• **合成 太郎** （11:13）　残薬の確認をお願いしたい",
+    "• **合成 花子** （9/30 21:40）　一包化の変更を希望",
+    "",
+    "**🏥 入院の連絡（1件）**",
+    "• **合成 次郎** （11:16）　総合病院へ入院",
+    "",
+    "※ 薬局に関係しない投稿は2件でした。",
+    "※ 12:03以降の投稿は、次回（13:00）のまとめで確認します。"])
+
+
+def test_the_chat_text_leads_with_counts_and_marks_names_sections_and_notes(led):
+    _patient(led, 1, name="合成 太郎")
+    _post(led, 100, T - 2400, facts={"summary": "残薬の確認をお願いしたい"})
+    _post(led, 101, T - 1800, facts={"summary": "来週の訪問日程"})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    lines = _text(led).split("\n")
+    assert lines[0] == "## 🗒 MCS まとめ配信　10/1（木）12:00"
+    assert lines[1] == "新着 2件　｜　💊 薬局 1　その他 1"
+    assert lines[3:5] == ["**💊 薬局に関係する内容（1件）**", "• **合成 太郎** （11:23）　残薬の確認をお願いしたい"]
+    assert all(line.startswith("-# ※ ") for line in lines[6:]) and len(lines) > 6     # Discord: small text
+    # every other destination has no small-text syntax: the notes are plain ※ lines
+    other = summary.render_text(led.db, _records(led)[-1]).split("\n")
+    assert other[:6] == lines[:6] and all(line.startswith("※ ") for line in other[6:])
+
+
+def test_staff_text_cannot_draw_markup(led):
+    _patient(led, 1, name="合成*太郎_")
+    _post(led, 100, T - 600, facts={"summary": "残薬 **至急** _確認_ [薬局](https://example.invalid) ~~中止~~"})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    line = next(row for row in _text(led).split("\n") if row.startswith("• "))
+    assert line.count("*") == 4 and "_" not in line and "](" not in line and "~~" not in line
+
+
+def test_the_grammar_reads_back_and_strips_to_plain_lines():
+    import summary_markup
+    kinds = [row[0] for row in summary_markup.parse(SAMPLE)]
+    assert kinds == ["title", "line", "gap", "section", "entry", "entry", "gap", "section", "entry", "gap", "note", "note"]
+    assert summary_markup.parse(SAMPLE)[5] == ("entry", "合成 花子", "（9/30 21:40）", "一包化の変更を希望")
+    assert summary_markup.parse("-# ※ 注記") == [("note", "※ 注記")]
+    plain = summary_markup.plain(SAMPLE)
+    assert "*" not in plain and "#" not in plain
+    assert "■ 💊 薬局に関係する内容（2件）\n・合成 太郎（11:13）　残薬の確認をお願いしたい" in plain
+
+
+def test_long_summaries_are_cut_between_lines_and_keep_their_section_title():
+    import summary_markup
+    assert summary_markup.chunks(SAMPLE, 1900) == [SAMPLE]
+    parts = summary_markup.chunks(SAMPLE, 110)
+    assert all(len(part) <= 110 for part in parts) and len(parts) > 2
+    assert not any(part.split("\n")[-1].startswith("**") for part in parts)     # no bare title at the end
+    assert any("**💊 薬局に関係する内容（2件）**\n• **合成 太郎**" in part for part in parts)
+    # the second post moved to its own message: the title is repeated as a continuation
+    assert any(part.startswith("**💊 薬局に関係する内容（2件）（続き）**\n• **合成 花子**") for part in parts)
+    rejoined = [line for part in parts for line in part.split("\n") if line and "（続き）" not in line]
+    assert rejoined == [line for line in SAMPLE.split("\n") if line]
+
+
+def test_the_flush_cuts_a_summary_for_its_transport(led, monkeypatch, tmp_path):
+    import summary_markup
+    _patient(led, 1, name="合成 太郎")
+    for n in range(40):
+        _post(led, 100 + n, T - 3000 + n * 30, facts={"summary": f"残薬の確認 {n} " + "あ" * 60})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    text = _text(led)
+    wide = summary_markup.chunks(text, notify_flush.TEXT_CHUNK_WIDTH)
+    assert len(summary_markup.chunks(text, notify_flush.SUMMARY_FLEX_WIDTH)) > len(wide) > 1
+    seen = []
+    monkeypatch.setattr(notify_sender, "send", lambda argv, chunk, files, **kw: seen.append((chunk, kw.get("layout"))))
+    monkeypatch.setattr(notify_flush, "_config", lambda: ON)
+    exe = tmp_path / "hermes"
+    exe.write_text("#!/bin/sh\nexit 0\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(exe))
+    notify_flush.flush(led)
+    assert [chunk for chunk, _layout in seen] == wide and {layout for _chunk, layout in seen} == {"summary"}
+    assert all(chunk.startswith(("## ", "**")) for chunk, _layout in seen)
+
+
+def test_only_a_direct_sender_is_told_the_layout(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    bodies = []
+    monkeypatch.setattr(notify_sender.subprocess, "run", lambda argv, input, **kw: bodies.append(input) or SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    notify_sender.send([sys.executable, "/synthetic/lineworks_adapter/__main__.py", "send"], SAMPLE, layout="summary")
+    notify_sender.send(["hermes", "send"], SAMPLE, layout="summary")
+    notify_sender.send([sys.executable, "/synthetic/mcs_standalone/__main__.py", "send"], "合成の通知")
+    assert json.loads(bodies[0]) == {"text": SAMPLE, "files": [], "layout": "summary"}
+    # `hermes send` takes the text itself: its Markdown is what Slack and Discord draw
+    assert bodies[1].startswith("## 🗒 MCS まとめ配信") and "**💊 薬局に関係する内容（2件）**" in bodies[1]
+    assert json.loads(bodies[2]) == {"text": "合成の通知", "files": []}

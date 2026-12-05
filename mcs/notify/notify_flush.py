@@ -29,6 +29,7 @@ import mcs_util
 import notify_sender
 import signal_notices
 import signal_store
+import summary_markup
 import summary_schedule
 import semantic_send_gate
 import semantic_render
@@ -37,6 +38,7 @@ from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
 TEXT_CHUNK_WIDTH = 1900
+SUMMARY_FLEX_WIDTH = 900
 
 
 def _config() -> dict:
@@ -252,6 +254,8 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
     _owned_progress(ev, i, sent_ids, fingerprint, i + 1)
     try:
         kwargs = {"attachment_pins": attachment_pins} if attachment_pins is not None else {}
+        if ev["kind"] == "periodic_summary":
+            kwargs["layout"] = "summary"       # the direct senders draw summary_markup's lines
         notify_sender.send(argv, chunk, files, deadline=deadline, **kwargs)
     except (notify_sender.SendFailed, notify_sender.SendUsage) as error:
         # Refund only our own still-current in-flight marker. Another
@@ -521,6 +525,9 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
             attachment_pins[path] = next(iter(hashes))
     chunks = (semantic_render.semantic_chunks(content, TEXT_CHUNK_WIDTH)
               if ev["kind"] == "semantic_notice" else
+              # cut between lines; a LINE WORKS Flex body holds 1,000 characters
+              summary_markup.chunks(content, SUMMARY_FLEX_WIDTH if target.startswith("lineworks:") else TEXT_CHUNK_WIDTH)
+              if ev["kind"] == "periodic_summary" else
               [content[i:i + TEXT_CHUNK_WIDTH]
                for i in range(0, len(content), TEXT_CHUNK_WIDTH)])
     # resume at the first unacknowledged chunk — a crash after a

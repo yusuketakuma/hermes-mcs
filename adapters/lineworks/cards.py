@@ -180,6 +180,35 @@ def _text_node(value, style=None):
     return {"type": "text", "text": value or "MCS", "wrap": True, **(style or {})}
 
 
+BOLD_STYLE = {"weight": "bold"}
+
+
+def summary_flex(text):
+    """One まとめ配信 message as Flex: the title large and bold, each section behind a rule as a
+    bold title, every post as its patient line in bold over the summary, the notes small and grey."""
+    import summary_markup
+    nodes = []
+    for row in summary_markup.parse(text):
+        kind = row[0]
+        if kind == "title":
+            nodes.append(_text_node(row[1], HEADING_STYLE))
+        elif kind == "section":
+            nodes += [SEPARATOR, _text_node(row[1], BOLD_STYLE)]
+        elif kind == "entry":
+            nodes.append(_text_node(row[1] + row[2], BOLD_STYLE))
+            if row[3]:
+                nodes.append(_text_node(row[3]))
+        elif kind == "note":
+            nodes.append(_text_node(row[1], META_STYLE))
+        elif kind == "line":
+            nodes.append(_text_node(row[1]))
+    if not nodes:
+        raise ValueError("lineworks_summary_empty")
+    alt = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", summary_markup.plain(text)).split()) or "MCS"
+    return {"type": "flex", "altText": alt[:399] + "…" if len(alt) > 400 else alt, "contents": {
+        "type": "bubble", "body": {"type": "box", "layout": "vertical", "contents": nodes}}}
+
+
 def _provider_box(item, quiet=False, display_version=None):
     """Known public logo icons and shared state marks; no clinical inference."""
     import processing_route
