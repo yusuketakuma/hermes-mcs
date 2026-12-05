@@ -202,14 +202,16 @@ def send_profile(root, cfg, destination):
     """The binding profile that must send to the created channel; None for a channel this setup did not create.
 
     The channel's creator bot is a member whatever happened to the invites, so a channel ID the
-    operator set by hand after an unknown invite, or a channel created in the other runtime, is
-    served as long as the configured Slack team/application/profile is still the creator's."""
+    operator set by hand after an unknown outcome, or a channel created in the other runtime, is
+    served as long as the configured Slack team/application/profile is still the creator's. A
+    blocked record (the channel failed its own checks) is never served."""
     state = read(root)
     if state is None or state['record']['id'] is None or destination != 'slack:' + state['record']['id']:
         return None
     scope = ((cfg.get('notify') or {}).get('slack') or {}) if isinstance(cfg.get('notify'), dict) else {}
     binding = {key: scope.get(key) for key in ('team_id', 'application_id', 'profile')} \
         if isinstance(scope, dict) else None
-    if binding != state['binding']:
+    # a blocked record failed a check of the channel itself (private, not archived, not shared)
+    if state['state'] in ('pending', 'blocked') or binding != state['binding']:
         raise ValueError('slack_setup_summary_profile_unverified')
     return binding['profile']

@@ -139,6 +139,11 @@ def test_a_channel_id_set_by_hand_after_an_unknown_invite_is_served(tmp_path, mo
     argv = notify_sender.send_argv(cfg, cfg['periodic_summary']['target'], str(tmp_path / 'config.json'),
                                    kind='periodic_summary')
     assert argv[:3] == ['synthetic-hermes', '-p', 'synthetic']
+    state['state'], state['reason'] = 'blocked', 'slack_setup_channel_unverified'
+    summary.save(tmp_path, state)
+    with pytest.raises(notify_sender.SendFailed, match='summary_profile_unverified'):
+        notify_sender.send_argv(cfg, cfg['periodic_summary']['target'], str(tmp_path / 'config.json'),
+                                kind='periodic_summary')
 
 
 def test_a_check_that_failed_before_any_write_is_asked_again_from_the_current_config(tmp_path):
