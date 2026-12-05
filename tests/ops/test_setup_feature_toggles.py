@@ -126,12 +126,16 @@ def test_drug_information_check_switch_is_validated():
     assert not errors and not any("drug_info_watch" in w for w in warnings)
 
 
-def test_stamp_sending_is_asked_only_when_it_could_take_effect():
+def test_stamp_sending_can_be_turned_off_before_the_account_is_set_but_not_on():
     gate = dict((item[0], item[4]) for _, item in _items())["stamps.enabled"]
     cfg = {"notify": {"interactive": "slack"}, "stamps": {"operators": ["slack:T1:U1"]}}
-    assert not gate(cfg)  # the MCS account id is still missing, so turning it on could not be saved
-    cfg["mcs_account_user_id"] = 7
     assert gate(cfg)
+    assert setup_wizard.item_problem(cfg, "stamps.enabled", False) is None
+    assert setup_wizard.item_problem(cfg, "stamps.enabled", True) is None  # unset default: stores nothing
+    cfg["stamps"]["enabled"] = False
+    assert "ユーザーID" in setup_wizard.item_problem(cfg, "stamps.enabled", True)
+    cfg["mcs_account_user_id"] = 7
+    assert setup_wizard.item_problem(cfg, "stamps.enabled", True) is None
     cfg["notify"]["interactive"] = "off"
     assert not gate(cfg)
 
@@ -152,6 +156,33 @@ def test_patient_context_kept_under_its_earlier_name_is_edited_there(monkeypatch
     assert setup_wizard.stored_key(cfg, "extract.patient_context.enabled") == "extract.patient_context.enabled"
 
 
+def test_going_back_restores_the_block_that_was_answered(monkeypatch):
+    cfg = {"mcs_login_id": "synthetic", "notify_target": "local", "semantic": {"mode": "off"},
+           "extract": {"patient_context": {"enabled": False},
+                       "patient_context_nightly": {"enabled": True, "publication": False}}}
+    answers = iter(["-", "b"])
+    seen = []
+
+    def answer(prompt):
+        key = prompt.split("設定項目: ", 1)[1].split()[0].rstrip(":")
+        if key.startswith("extract.patient_context") and len(seen) < 2:
+            seen.append(key)
+            return next(answers)
+        if seen == ["extract.patient_context.enabled", "extract.patient_context_nightly.publication"]:
+            seen.append("restored")
+            assert cfg["extract"]["patient_context"] == {"enabled": False}
+            raise KeyboardInterrupt
+        return "2" if key == "setup_detail" else ""
+
+    monkeypatch.setattr("builtins.input", answer)
+    try:
+        setup_wizard.wizard(cfg)
+    except KeyboardInterrupt:
+        pass
+    assert seen[-1] == "restored"
+    assert cfg["extract"]["patient_context_nightly"] == {"enabled": True, "publication": False}
+
+
 def test_automatic_update_is_not_chosen_here_once_updates_use_their_own_consent(monkeypatch):
     monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: True)
     assert "mcs update" in setup_wizard.item_problem({}, "update.mode", "auto")
@@ -159,3 +190,18 @@ def test_automatic_update_is_not_chosen_here_once_updates_use_their_own_consent(
     monkeypatch.setattr(setup_wizard, "_update_consent_managed", lambda: False)
     assert setup_wizard.item_problem({}, "update.mode", "auto") is None
     assert "auto-disable" in setup_wizard.FEATURES["update.mode"][1]
+
+
+def test_update_choice_uses_the_update_command_check(monkeypatch, tmp_path):
+    import runtime_entry
+    from adapters.sdc import release_auto_state
+    from adapters.sdc.storage import Store
+    root = tmp_path / "control"
+    monkeypatch.setattr(runtime_entry, "control_root", lambda *a: root)
+    assert setup_wizard._update_consent_managed() is False     # never updated
+    with Store(root, create=True):
+        pass
+    assert setup_wizard._update_consent_managed() is False     # a manual update left the folder only
+    with Store(root) as store:
+        store.write(release_auto_state.OWNER_NAME, {"broken": True})
+    assert setup_wizard._update_consent_managed() is True      # an owner state, even unreadable, governs

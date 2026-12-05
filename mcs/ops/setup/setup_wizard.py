@@ -65,12 +65,10 @@ def _reply_cards_apply(cfg):
     return _discord_on(cfg) and get_key(cfg, "notify.card_thread") is True
 
 
-def _stamps_ready(cfg):
-    """Sending needs cards, an operator and the MCS account id; without them the choice could not take effect."""
-    import mcs_account
+def _stamp_operators_set(cfg):
+    """Sending needs cards and an operator; without them the choice could not take effect."""
     from stamp_contract import operator_set
-    return (_cards_on(cfg) and bool(operator_set(cfg.get("stamps")))
-            and mcs_account.account_user_id(cfg) is not None)
+    return _cards_on(cfg) and bool(operator_set(cfg.get("stamps")))
 
 
 def _ocr_on(cfg):
@@ -82,10 +80,10 @@ def _patient_context_on(cfg):
 
 
 def _update_consent_managed():
-    """This Mac's updates moved to the release owner state, where automatic apply has its own consent."""
-    import os
+    """The release owner state governs automatic apply here, the same check the update command makes."""
+    import release_auto_status
     from runtime_entry import control_root
-    return os.path.isdir(control_root())
+    return release_auto_status.legacy_auto_blocked_at(str(control_root()))
 
 
 def _installed_ocr():
@@ -208,7 +206,7 @@ WIZARD = [
     ("通知カードからのMCS操作", [
         ("stamps.enabled", "bool", True,
          "通知カードからMCSへスタンプを送れるようにしますか？",
-         _stamps_ready),
+         _stamp_operators_set),
     ]),
     ("取り込む投稿と履歴", [
         ("self_posts", "bool", False,
@@ -465,6 +463,12 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     here. The full validation before saving still covers the other combinations."""
     from mcs_config import validate_config
     unanswered = value is UNSET or value is None
+    if key == "stamps.enabled" and value is True and has_key(cfg, key):
+        # Only an explicit true needs the account id; the unset default and false are always accepted.
+        import mcs_account
+        if mcs_account.account_user_id(cfg) is None:
+            return ("MCSアカウントのユーザーIDが未設定のため、オンを保存できません。"
+                    "いいえを選ぶか、MCSへのログイン設定でユーザーIDを登録してから設定してください。")
     if key == "update.mode" and value == "auto" and _update_consent_managed():
         return ("このMacの自動更新は、登録した同意で管理しています。ここでは自動の適用を選べません。"
                 "知らせるだけにするか、mcs update の自動更新の手順で同意を確認してください。")
@@ -724,7 +728,7 @@ def wizard(cfg: dict):
             index += 1
             continue
         if title != last_title:
-            visited = {entries[pos][0] for pos, _, _ in history}
+            visited = {entries[pos][0] for pos, *_ in history}
             step = len(visited | {title})
             total = len(visited | {section for section, item in entries[index:] if visible(item)})
             print(f"\n【手順 {step}】{title}（現在の選択では全{total}段階）")
@@ -761,8 +765,8 @@ def wizard(cfg: dict):
                 if not history:
                     print("    これ以上前の項目はありません。")
                     continue
-                index, was_present, value = history.pop()
-                set_key(cfg, stored_key(cfg, entries[index][1][0]), value if was_present else UNSET)
+                index, path, was_present, value = history.pop()
+                set_key(cfg, path, value if was_present else UNSET)
                 break
             if key in ("notify.slack.project_ids", "notify.discord.project_ids") \
                     and cfg.get("runtime_mode") == "standalone":
@@ -775,13 +779,13 @@ def wizard(cfg: dict):
             if problem:
                 print(f"    {problem}")
                 continue
-            history.append((index, old_present, old_value))
+            history.append((index, stored, old_present, old_value))
             if key in FOLLOWS_RELEASE_DEFAULT and not old_present and answer == default:
                 answer = UNSET
             set_key(cfg, stored, answer)
             index += 1
             break
-    return len({entries[pos][0] for pos, _, _ in history}) + 1
+    return len({entries[pos][0] for pos, *_ in history}) + 1
 
 def wizard_optional_features(cfg: dict, *, interactive: bool | None = None) -> None:
     """Choose per optional feature whether its setup guidance follows the release default.

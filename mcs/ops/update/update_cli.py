@@ -252,16 +252,8 @@ def _v3_auto_blocked() -> bool:
     control root未作成=未移行のみFalse。dirがあるのにStoreが開けない・
     owner stateが読めない場合はTrue — 状態不明でlegacy経路を開かない。
     """
-    root = _v3_state_root()
-    if root is None or not os.path.isdir(root):
-        return False
-    try:
-        from adapters.sdc.storage import Store
-        import release_auto_status as v3_status
-        with Store(root) as store:
-            return v3_status.legacy_auto_blocked(store)
-    except Exception:
-        return True
+    import release_auto_status as v3_status
+    return v3_status.legacy_auto_blocked_at(_v3_state_root())
 
 
 def _v3_status_dto():
