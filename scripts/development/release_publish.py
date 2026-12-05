@@ -489,12 +489,17 @@ def verify_register(authorize_path, observation_path, pins_path, output):
                    if type(a) is dict}
     obs_assets = {a.get('name'): a for a in obs.get('assets') or []
                   if type(a) is dict}
-    vassets = []
     for name in sorted(_REGISTER_ASSET_NAMES):
-        pa = plan_assets.get(name)
-        oa = obs_assets.get(name)
-        _require(pa is not None and oa is not None,
+        _require(plan_assets.get(name) is not None
+                 and obs_assets.get(name) is not None,
                  'ASSET_MISSING:' + name)
+    # registerのexact asset照合は説明画像を含む公開集合全体が対象。
+    # plan/observation双方で同一名・sha256・size・asset_idを要求する。
+    _require(set(plan_assets) == set(obs_assets), 'ASSET_SET_MISMATCH')
+    vassets = []
+    for name in sorted(plan_assets):
+        pa = plan_assets[name]
+        oa = obs_assets[name]
         _require(oa.get('sha256') == pa.get('sha256')
                  and oa.get('size') == pa.get('size'),
                  'ASSET_MISMATCH:' + name)

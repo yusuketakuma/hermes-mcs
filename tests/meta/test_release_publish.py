@@ -804,7 +804,8 @@ def test_verify_register_execute_builds_verification(tmp_path, monkeypatch):
     assert v['verifier_closure_sha256'] == 'a' * 64
     assert v['toolchain_sha256'] == 'b' * 64
     names = [a['name'] for a in v['assets']]
-    assert names == sorted(names) and len(names) == 5
+    assert names == sorted(names) and len(names) == 6
+    assert 'notes.png' in names
     assert all(a['verified'] is True for a in v['assets'])
     assert body['expected_revision'] == 2
     assert body['fencing_token'] == 7
