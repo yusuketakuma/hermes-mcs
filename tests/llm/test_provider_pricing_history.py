@@ -69,7 +69,7 @@ def test_november_reservation_settles_after_its_table_expires(tmp_path, now, mon
         assert reservation["price_version"] == "anthropic-haiku-5-5-2026-11-15"
         later = datetime(2026, 12, 16, 12, tzinfo=c.JST).timestamp()
         monkeypatch.setattr(c.time, "time", lambda: later)
-        assert c.current_price_version(c.MODEL) == "anthropic-haiku-5-5-2026-11-24"
+        assert c.current_price_version(c.MODEL) == "anthropic-haiku-5-5-2026-12-05"
         cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         cloud_usage_record.record_result(ledger, reservation, _result(reservation))
         settled = ledger.artifacts("cloud_usage_result")

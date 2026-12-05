@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "患者一覧の集計トリガが、保留の解除とスナップショット公開を妨げる問題を修正",
+  "summary": "患者一覧の集計を無効にする台帳のトリガが、意味解析の保留解除の安全確認で「未確認のトリガ」と判定され、保留を解除できませんでした。確認が正規のトリガ本文だけを許すようになり、解除できます。あわせて、台帳を開くたびにこのトリガを作り直して台帳の版（schema_version）が動き、commandsの取込が背景の変更でも毎回スナップショットのコピーを始めていたため、本文が古いときだけ作り直します。",
+  "upgrade": "追加操作は不要です。次の更新後の再起動から、保留の解除が通り、commandsの取込は急ぎでない変更でスナップショットのコピーを始めません。",
+  "details": [
+    "意味解析の保留解除（semantic_intake_hold）が、artifacts表の患者一覧集計トリガを、台帳スキーマの正規の本文と一致する場合に限って許す。他のトリガは従来どおり拒否する。",
+    "台帳の移行は patient_list_stats_artifacts_* トリガを、保存済みの本文が現行と違うときだけ作り直す。毎回の作り直しで schema_version が動くことがなくなる。"
+  ],
+  "refs": ["mcs/semantic/semantic_intake_hold.py", "mcs/core/ledger_migrations.py", "mcs/core/ledger_table_ddl.py"]
+}

@@ -140,6 +140,9 @@ PATIENT_LIST_STATS_TRIGGERS = dict((
     _stats_rollup_proof_trigger("delete"),
 ))
 
+# The same text with whitespace collapsed, for readers that audit stored triggers.
+PATIENT_LIST_STATS_TRIGGER_SQL = {name: " ".join(ddl.split()) for name, ddl in PATIENT_LIST_STATS_TRIGGERS.items()}
+
 
 NOTIFICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS notification_cards(

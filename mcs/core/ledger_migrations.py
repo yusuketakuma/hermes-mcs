@@ -344,12 +344,12 @@ def _install_stats_triggers(db):
     """Install each list-stats trigger only when it is missing or its definition changed."""
     # Every open runs this; any DDL moves the schema cookie, which the snapshot
     # change marker treats as urgent, so an unchanged trigger is left alone.
+    # Trigger names match without case, so a differently cased copy is replaced too.
     installed = dict(db.execute(
-        "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND tbl_name IN "
-        "('messages','message_revisions','attachments','artifacts')").fetchall())
+        "SELECT lower(name),sql FROM main.sqlite_schema WHERE type='trigger'").fetchall())
     for name, ddl in PATIENT_LIST_STATS_TRIGGERS.items():
         if installed.get(name) != ddl:
-            db.execute(f"DROP TRIGGER IF EXISTS {name}")
+            db.execute(f"DROP TRIGGER IF EXISTS main.{name}")
             db.execute(ddl)
 
 

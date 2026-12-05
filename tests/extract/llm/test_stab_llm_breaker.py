@@ -205,11 +205,18 @@ def test_answer_after_same_run_outage_clears_marker(tmp_path, monkeypatch):
         db.save_messages([_message(mid=i, body=f"体温3{i}度") for i in (1, 2)])
         monkeypatch.setattr(extract_llm, "_llm_up", lambda **kw: True)
         monkeypatch.setattr(extract_llm_runner, '_llm_up', extract_llm._llm_up)
-        replies = iter([{"text": None, "finish_reason": None, "usage": None,
-                         "status": 503},
-                        {"text": "not-json", "finish_reason": "stop",
-                         "usage": None, "status": 200}])
-        monkeypatch.setattr(local_llm, "chat", lambda prompt, **kw: next(replies))
+        down = {"text": None, "finish_reason": None, "usage": None, "status": 503}
+        calls = []
+
+        def chat(prompt, **kw):
+            # A format failure is split down to single characters, so every
+            # later call keeps answering with the unusable body.
+            calls.append(prompt)
+            if len(calls) == 1:
+                return down
+            return {"text": "not-json", "finish_reason": "stop", "usage": None, "status": 200}
+
+        monkeypatch.setattr(local_llm, "chat", chat)
         res = extract_llm.run_pending(db, limit=2, budget_s=900, workers=1)
         assert res["deferred"] == 1 and res["failed"] == 1
         health = llm_availability.llm_health(db.db)
@@ -230,9 +237,17 @@ def test_outage_after_same_run_recovery_is_recorded(tmp_path, monkeypatch):
         monkeypatch.setattr(extract_llm, "_llm_up", lambda **kw: True)
         monkeypatch.setattr(extract_llm_runner, '_llm_up', extract_llm._llm_up)
         down = {"text": None, "finish_reason": None, "usage": None, "status": 503}
-        replies = iter([down, {"text": "not-json", "finish_reason": "stop",
-                               "usage": None, "status": 200}, down])
-        monkeypatch.setattr(local_llm, "chat", lambda prompt, **kw: next(replies))
+        calls = []
+
+        def chat(prompt, **kw):
+            # The unusable body of the second post is split into pieces that
+            # all answer the same way; the last post meets the outage again.
+            calls.append(prompt)
+            if len(calls) == 1 or "体温31度" in prompt:
+                return down
+            return {"text": "not-json", "finish_reason": "stop", "usage": None, "status": 200}
+
+        monkeypatch.setattr(local_llm, "chat", chat)
         res = extract_llm.run_pending(db, limit=3, budget_s=900, workers=1)
         assert res["deferred"] == 2 and res["failed"] == 1
         assert llm_availability.llm_down_since(db.db) is not None
