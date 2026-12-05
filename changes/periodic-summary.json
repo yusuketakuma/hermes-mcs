@@ -11,11 +11,13 @@
     "抽出がまだ終わっていない投稿は次回に回し、15分たっても抽出結果がない投稿は「要約がまだない投稿」として患者名と時刻だけを出す。",
     "まとめの記録（台帳の artifacts、kind=periodic_summary）は患者IDと要約を持ち、患者名は持たない。",
     "祝日は自動では判定しない。periodic_summary.holidays に日付を並べる。",
-    "MCS のスタンプ（見ました）は押さない。"
+    "MCS のスタンプ（見ました）は押さない。",
+    "ローカルの患者ワークスペースに画面「まとめ配信」を追加。保存したまとめを新しい順に表示し、閲覧範囲外の患者の投稿は件数だけを出す。常駐モードでは表示した患者を閲覧記録に残す。"
   ],
   "refs": [
     "mcs/notify/notify_periodic_summary.py",
     "mcs/core/summary_schedule.py",
-    "mcs/notify/notify_sender.py"
+    "mcs/notify/notify_sender.py",
+    "mcs/views/periodic_summary_view.py"
   ]
 }
