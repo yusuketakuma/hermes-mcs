@@ -16,8 +16,6 @@
     "mcs/patients/rollup.py",
     "mcs/signals/signal_list_stats.py",
     "mcs/signals/mcs_signals.py",
-    "mcs/views/local_chat_view.py",
-    "mcs/core/mcs_util.py",
-    "adapters/common/envelopes.py"
+    "mcs/views/local_chat_view.py"
   ]
 }

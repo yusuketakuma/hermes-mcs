@@ -1,7 +1,8 @@
 """患者一覧のopen signal件数をproof付きで保存・読取りする。"""
+import hashlib
+import json
 import time
 
-from mcs_util import payload_hash
 from self_identity import latest_self_profile
 from signal_policy import approved_policy
 from signal_store import latest_signal_states
@@ -29,7 +30,10 @@ def settings_digest(db, cfg) -> str:
     }
     approved = approved_policy(db)
     policy = approved[1].get("policy") if approved is not None else None
-    return payload_hash({"config": config, "identity": identity, "policy": policy})
+    raw = json.dumps({"config": config, "identity": identity, "policy": policy},
+                     sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                     allow_nan=False).encode("ascii")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def write_open_counts_tx(db, cfg, complete_eval_at, now=None, latest=None) -> None:
