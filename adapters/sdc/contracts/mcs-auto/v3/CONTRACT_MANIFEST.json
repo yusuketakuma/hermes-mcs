@@ -3,7 +3,7 @@
   "document_version": "3.0",
   "created_date": "2026-11-10",
   "status": "specification_not_production_authority",
-  "bundle_digest": "5ae18bb7a00f573fcbfb29506ca6ffac7e90aba4c30d52b916f3cfc5946bbd2c",
+  "bundle_digest": "dab9c7adfd1097da34532942cb617402ee7510a94b1e5a4872ef927eacf0c00a",
   "entries": [
     {
       "path": "03_CONTRACTS.md",
@@ -22,8 +22,8 @@
     },
     {
       "path": "contracts/FIELD_CATALOG.md",
-      "sha256": "ffb310e8a85b7f88f2c7493c8c1dd608e24fc32ce792aa608caa991a7b5fccdb",
-      "size": 55134
+      "sha256": "d5da380eb5a4af966d778bb01d7441ce028d72be2a8e944eebeb602ecf9c178c",
+      "size": 56210
     },
     {
       "path": "contracts/README.md",
