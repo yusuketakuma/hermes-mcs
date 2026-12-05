@@ -291,8 +291,9 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
         current = config()
         if summary_schedule.turned_off(current):
             raise semantic_send_gate.StaleSend("periodic_summary_disabled")
-        if summary_schedule.settings(current) is None:
-            # a mistyped schedule stops new summaries; the queued one waits until it is fixed
+        if summary_schedule.settings(current) is None and not ev["progress"]:
+            # a mistyped schedule stops new summaries; a queued one not yet started waits until it is
+            # fixed (a partly sent one finishes: its remaining chunks do not depend on the schedule)
             raise semantic_send_gate.DeferredSend("periodic_summary_config_invalid")
     if ev["kind"] in ("task_reminder", "daily_digest", "periodic_summary"):
         # Frozen text like semantic_notice — sanitized at enqueue time

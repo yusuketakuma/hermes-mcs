@@ -291,6 +291,8 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
     monkeypatch.setattr(notify_flush, "_config", lambda: broken)
     with pytest.raises(DeferredSend, match="periodic_summary_config_invalid"):
         notify_flush._format_event(led, ev)
+    started = {**dict(ev), "progress": json.dumps({"sent": 1})}
+    assert notify_flush._format_event(led, started)[0] == text
 
 
 @pytest.mark.parametrize("hermes", [True, False])
