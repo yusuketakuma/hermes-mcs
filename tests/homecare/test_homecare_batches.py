@@ -211,7 +211,10 @@ def test_batch_routes_list_filter_plan_and_revert_with_their_error_codes(db):
     reassign = visit_batches.apply(db, REGISTRY, "core.reassign", [{
         "op": "update", "visit_id": elsewhere["visit_id"], "values": {"start_time": "09:00"},
         "expected_version": elsewhere["version"]}], actor=actor)["batch"]
-    ids = lambda params: [row["batch_id"] for row in _read(db, "visit-batches", params)["items"]]
+
+    def ids(params):
+        return [row["batch_id"] for row in _read(db, "visit-batches", params)["items"]]
+
     assert ids({}) == [reassign["batch_id"], cancel["batch_ids"][0]]
     assert ids({"absence": str(absence["absence_id"])}) == cancel["batch_ids"]
     assert ids({"visit": str(elsewhere["visit_id"])}) == [reassign["batch_id"]]
