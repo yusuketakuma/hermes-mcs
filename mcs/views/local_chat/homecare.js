@@ -25,7 +25,7 @@ const STAFF_FORM = [
   ["tailscale_login", "Tailscale のログイン名"], ["admin", "管理者（職員の登録・変更ができる）", "checkbox", false],
   ["active", "在籍", "checkbox", true]];
 const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
-  already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", not_linked: "対応付けが見つかりません。読み直してください。",
+  already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
@@ -306,6 +306,53 @@ async function loadStaff() {
     hc.actor = hc.user?.staff_id ?? null; select.value = hc.actor == null ? "" : String(hc.actor); select.disabled = true;
   }
 }
+const IDENTITY_KINDS = {slack_user: "Slack", discord_user: "Discord", lineworks_user: "LINE WORKS", mcs_sender: "MCS"};
+function identityManager(person, refresh) {
+  const wrap = el("div"), form = recordForm("staff", STAFF_FORM, person, refresh), section = el("section", null, "hc-identities");
+  wrap.append(form, section);
+  section.append(el("h3", "外部の利用者ID"));
+  const me = hc.staff.find(s => s.staff_id === hc.actor), canManage = Boolean(me?.admin);
+  const active = (person.identities || []).filter(row => !row.ended_at);
+  if (!active.length) section.append(el("p", "登録されている外部IDはありません。", "state-note"));
+  const list = el("ul", null, "hc-identity-list");
+  for (const row of active) {
+    const item = el("li"), end = el("button", "終了", "reply-link");
+    item.append(`${IDENTITY_KINDS[row.kind] || row.kind}: ${row.external_id}`);
+    if (canManage) {
+      end.type = "button";
+      end.onclick = async () => {
+        if (!globalThis.confirm(`${person.name}の${IDENTITY_KINDS[row.kind] || row.kind} IDの対応を終了します。`)) return;
+        try {await hcPost("identity.end", {id: row.identity_id}, {quiet: true}); await refresh();}
+        catch (error) {globalThis.alert(error.message || "終了できませんでした");}
+      };
+      item.append(" ", end);
+    }
+    list.append(item);
+  }
+  if (active.length) section.append(list);
+  if (!canManage) {
+    section.append(el("p", "外部IDの登録・終了は管理者だけができます。", "state-note"));
+    return wrap;
+  }
+  const formNode = el("form", null, "hc-form"), kind = el("select"), external = el("input"), save = el("button", "IDを登録", "button button-primary"), message = el("p", null, "state-note");
+  for (const [value, label] of Object.entries(IDENTITY_KINDS)) {const option = el("option", label); option.value = value; kind.append(option);}
+  external.name = "external_id"; external.maxLength = 200; external.autocomplete = "off";
+  const kindLabel = el("label", null, "hc-field"), externalLabel = el("label", null, "hc-field");
+  kindLabel.append(el("span", "種類"), kind);
+  externalLabel.append(el("span", "外部ID"), external);
+  formNode.append(kindLabel, externalLabel, save, message);
+  section.append(el("p", "Slackは teamID:userID、LINE WORKSは teamID:userID、DiscordはユーザーID、MCSは送信者IDを入力します。", "state-note"), formNode);
+  formNode.onsubmit = async event => {
+    event.preventDefault(); save.disabled = true; message.textContent = "";
+    try {
+      await hcPost("identity.create", {values: {staff_id: person.staff_id, kind: kind.value, external_id: external.value}}, {quiet: true});
+      await refresh();
+    } catch (error) {
+      message.textContent = error.message || "登録できませんでした"; save.disabled = false;
+    }
+  };
+  return wrap;
+}
 function showStaff() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("職員", "操作者と担当職員の名簿");
@@ -321,7 +368,7 @@ function showStaff() {
     const name = el("span", person.name); if (person.kana) name.append(el("small", person.kana));
     const held = el("span", null, "chips"); held.append(...person.qualifications.map(code => chip(qualificationLabel(code), "info")));
     body.append(expandRow([name, held, person.admin ? chip("管理者", "warn") : "", person.tailscale_login,
-      person.active ? chip("在籍", "done") : chip("退職", "muted")], () => recordForm("staff", STAFF_FORM, person, refresh), 5));
+      person.active ? chip("在籍", "done") : chip("退職", "muted")], () => identityManager(person, refresh), 5));
   }
   const intro = firstRun ? [el("p", hc.resident ? `最初に自分を職員として登録してください。今の Tailscale のログイン（${hc.login}）がこの人に結び付き、管理者になります。` : "最初に自分を職員として登録してください。登録した人がそのまま操作者と管理者になります。", "state-note")] : [];
   const sessionActions = [add.button];

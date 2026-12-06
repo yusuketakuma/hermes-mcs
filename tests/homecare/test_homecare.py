@@ -139,7 +139,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13),
         ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
@@ -1672,7 +1672,7 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     resident = patient(db, clerk["staff_id"], name="合成 入居")
     ending = patient(db, clerk["staff_id"], name="合成 入居終了予定")
     future = patient(db, clerk["staff_id"], name="合成 入居予定")
-    today = date.today()
+    today = date.fromisoformat(visits.site_today())
     yesterday = (today - timedelta(days=1)).isoformat()
     tomorrow = (today + timedelta(days=1)).isoformat()
     now = time.time()

@@ -17,6 +17,7 @@ import homecare_rounds
 import homecare_schedule
 import homecare_outputs
 import homecare_scope
+import homecare_identities
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -28,7 +29,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert"})
+                    "batch_nothing_to_revert", "identity_already_linked"})
 
 
 def _no_items(_ids):
@@ -60,7 +61,10 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
     if route == "meta":
         return registry.describe()
     if route == "staff":
-        return {"items": records.staff_list(db)}
+        items = records.staff_list(db)
+        for row in items:
+            row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
+        return {"items": items}
     if route == "facilities":
         return {"items": homecare_facilities.list_facilities(db)}
     if route == "facility-candidates":
@@ -275,6 +279,12 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": records.update(db, kind, _id(body.get("id")), body.get("values"),
                                          expected_version=body.get("expected_version"), actor=actor,
                                          registry=registry)}
+    if op == "identity.create":
+        values = body.get("values") if isinstance(body.get("values"), dict) else body
+        return {"record": homecare_identities.create(db, _id(values.get("staff_id")), values.get("kind"),
+                                                     values.get("external_id"), actor=actor)}
+    if op == "identity.end":
+        return {"record": homecare_identities.end(db, _id(body.get("id")), actor=actor)}
     if op == "session.signout":
         # The member signs out the session token they hold; an empty or unknown token is simply not revoked.
         import homecare_sessions
