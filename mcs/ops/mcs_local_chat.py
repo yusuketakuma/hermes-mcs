@@ -531,7 +531,10 @@ class ChatHandler(BaseHTTPRequestHandler):
         finally:
             db.close()
         projects = set(resolved["projects"])
-        return projects if allowed is None else set(allowed) & projects
+        if allowed is not None:
+            projects &= set(allowed)
+        # Positive ids only: one impossible id keeps the shared SQL scope valid when the ledger scope is empty.
+        return projects or {-1}
 
     def _mcs(self, route, query):
         try:

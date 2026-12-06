@@ -242,13 +242,14 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     seen = []
     def fake_response(snapshot, allowed, route, query):
         seen.append((route, allowed))
-        assert allowed == {1}
+        assert allowed == {-1} if not resolved["projects"] else allowed == {1}
         if route == "followups":
             return {"items": [{"project_id": 1}], "not_counted": [], "next_cursor": None}
         return {"items": [{"id": 1, "total": 1, "sections": [
             {"key": "pharmacy", "entries": [{"project_id": 1}]}]}], "next_cursor": None}
     monkeypatch.setattr(chat, "response", fake_response)
-    monkeypatch.setattr(chat.homecare_api, "read", lambda *args, **kwargs: {"projects": [1], "patients": [7]})
+    resolved = {"projects": [1], "patients": [7]}
+    monkeypatch.setattr(chat.homecare_api, "read", lambda *args, **kwargs: resolved)
     class FakeDb:
         def close(self):
             pass
@@ -260,6 +261,12 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
         obj.do_GET()
         assert result[0][0] == 200
     assert seen == [("followups", {1}), ("summaries", {1})]
+    resolved["projects"] = []
+    obj, result = handler("/synthetic-capability/api/followups?scope=home")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    assert result[0][0] == 200 and seen[-1] == ("followups", {-1})
 
 
 def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
