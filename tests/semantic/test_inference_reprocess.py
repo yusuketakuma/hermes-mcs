@@ -1001,7 +1001,8 @@ def test_continuous_arrivals_and_adoptions_do_not_starve_the_existing_keyset(sto
     monkeypatch.setattr(drain,'_process_job',lambda *a,**k: pytest.fail('planner dispatched an API worker'))
     monkeypatch.setattr(drain,'_reprocess_patient_state',lambda *a: 'pending')
     monkeypatch.setattr(semantic_reprocess, '_reprocess_patient_state', drain._reprocess_patient_state)
-    previous = _replay(store,limit=7)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    previous = _replay(store,uncapped,limit=7)
     initial = dict(_job(store,1))
     assert previous['cursor']==7 and previous['upper']==120
     seed_highwaters = [previous['seed_cursor']]
@@ -1010,7 +1011,7 @@ def test_continuous_arrivals_and_adoptions_do_not_starve_the_existing_keyset(sto
         store.db.execute('BEGIN IMMEDIATE')
         with store.db:
             store.bump_inference_analysis_epoch_tx()
-        report = _replay(store,limit=7)
+        report = _replay(store,uncapped,limit=7)
         assert report['processed']<=7 and not report['complete']
         if report['phase']==previous['phase'] and report['upper']==previous['upper']:
             assert report['cursor']>=previous['cursor']
@@ -2108,3 +2109,39 @@ def test_reprocess_target_growth_keeps_attempts_backoff_and_fences_old_token(sto
     assert grown['state'] == 'pending' and grown['attempts'] == 2
     assert grown['next_try'] == pytest.approx(later)
     assert not runtime.job_matches(store, token)
+
+
+def test_reprocess_daily_cap_pauses_without_losing_the_keyset_cursor(store):
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=0)
+    report = _replay(store, cfg, limit=10)
+    assert report['processed'] == 2 and report['cap_total'] == 2
+    assert report['cursor'] == 2 and report['cap_wait_until'] is not None
+    assert _job(store, 1) is not None and _job(store, 2) is not None and _job(store, 3) is None
+    waiting = _replay(store, cfg, limit=10)
+    assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
+    assert waiting['cursor'] == 2 and _job(store, 3) is None
+
+
+def test_reprocess_patient_cap_defers_later_roots_until_the_next_window(store):
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    report = _replay(store, cfg, limit=10)
+    assert report['counts']['cap_deferred'] == 2
+    assert report['cursor'] == report['seed_cursor'] == 1
+    assert report['cap_wait_until'] is not None
+    assert _job(store, 1) is not None and _job(store, 2) is None and _job(store, 3) is None
+    waiting = _replay(store, cfg, limit=10)
+    assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
+
+
+def test_reprocess_cap_config_is_validated():
+    scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off'))
+    assert not errors and scfg['reprocess_daily_job_limit'] == 200
+    assert scfg['reprocess_patient_daily_limit'] == 20
+    for key, value in (('reprocess_daily_job_limit', -1), ('reprocess_patient_daily_limit', 1001),
+                       ('reprocess_daily_job_limit', 1.5)):
+        _scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off', **{key: value}))
+        assert f'config: semantic_{key}_invalid' in errors

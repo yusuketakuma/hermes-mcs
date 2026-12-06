@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "過去投稿の再処理に日次・患者ごとの上限を付ける",
+  "summary": "過去投稿のsemantic再処理は、1日200件・1患者20件を既定の上限にして翌日へ送ります。新着投稿や1件の明示的な再実行はこの上限の対象外です。上限に達した処理は飛ばしたことにせず、翌日に同じ位置から再開します。",
+  "upgrade": "通常は追加操作は不要です。上限を変える場合はconfig.jsonのsemanticにreprocess_daily_job_limitとreprocess_patient_daily_limitを整数で設定します。0は上限なしです。",
+  "details": [
+    "対象は過去投稿の再処理パスがsemantic jobへ再採用する実行回数で、新着投稿の処理やJevの既存の日次予算とは別です。",
+    "日次上限では同じkeysetカーソルを保ったままcap_waitingへ入り、患者上限では延期した最初の投稿へ戻って翌日を待つため、上限到達を完了と誤表示しません。",
+    "上限の待ち状態は進捗にcap_waitingとして残ります。運用上限はproof generationや実行世代に入れず、解析結果の現行性だけでは再処理を起こし直しません。"
+  ],
+  "refs": [
+    "#740",
+    "mcs/semantic/semantic_policy.py",
+    "mcs/semantic/semantic_reprocess.py",
+    "docs/development/REPROCESS_CAPS.md",
+    "tests/semantic/test_inference_reprocess.py"
+  ]
+}

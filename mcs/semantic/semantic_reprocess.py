@@ -6,6 +6,7 @@ import copy
 import math
 import sqlite3
 import time
+from datetime import datetime, timedelta
 from inference_version import (CURRENT_VERSION, VERSION_KEY, is_current)
 import semantic_runtime as runtime
 from semantic_policy import (JOB_KIND, primary_verdicts_consumed, runtime_config)
@@ -240,6 +241,32 @@ def _reprocess_bookmark_sealed(ledger, old_progress, epochs, version, changes, c
                 and _reprocess_proof_time_valid(old_progress, time.time()))
 
 
+def _reprocess_next_day(now):
+    """Local midnight after ``now``, the deterministic cap reset boundary."""
+    day = datetime.fromtimestamp(now).date() + timedelta(days=1)
+    return datetime.combine(day, datetime.min.time()).timestamp()
+
+
+def _reprocess_cap_state(progress, now):
+    """Mutable per-day adoption counts stored in scheduler progress."""
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    patients = progress.get("cap_patients")
+    valid_patients = isinstance(patients, dict) and all(
+        type(key) in (int, str) and str(key).isdigit() and type(value) is int and value >= 0
+        for key, value in patients.items())
+    deferred = progress.get("cap_deferred_ids", [])
+    valid_deferred = isinstance(deferred, list) and all(type(mid) is int and mid > 0 for mid in deferred)
+    valid_total = type(progress.get("cap_total")) is int and progress.get("cap_total", -1) >= 0
+    wait = progress.get("cap_wait_until")
+    valid_wait = wait is None or type(wait) in (int, float) and math.isfinite(wait) and 0 <= wait < 1e12
+    if progress.get("cap_day") != day or not valid_patients or not valid_deferred or not valid_total or not valid_wait:
+        progress.update(cap_day=day, cap_total=0, cap_patients={}, cap_wait_until=None,
+                        cap_deferred_ids=[])
+    else:
+        progress["cap_patients"] = {int(key): value for key, value in patients.items()}
+    return progress
+
+
 @semantic_transport.with_local_model_scope
 def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     """Advance a finite keyset pass; input races never erase its accepted cursor."""
@@ -281,7 +308,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                     'upper': live_upper,
                     'cursor': 0, 'seed_cursor': 0, 'phase': 'seed', 'counts': {}}
     counters = {'current', 'current_skipped', 'pending', 'repair_required', 'held', 'failed', 'permission',
-                'scope', 'paused', 'deleted', 'body_unavailable', 'empty_body'}
+                'scope', 'paused', 'deleted', 'body_unavailable', 'empty_body', 'cap_deferred'}
     if (progress.get('phase') not in ('seed', 'verify', 'verify_patients', 'waiting', 'complete')
             or any(type(progress.get(key)) is not int or not 0 <= progress[key] < 2**63
                    for key in ('cursor', 'upper'))
@@ -290,7 +317,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             or any(key not in counters or type(value) is not int or not 0 <= value < 2**63
                    for key, value in progress['counts'].items())):
         return {'status': 'invalid_progress', 'complete': False}
-    progress = {**progress, 'counts': dict(progress['counts'])}
+    progress = copy.deepcopy(progress)
     progress.setdefault('seed_cursor', progress['cursor'] if progress['phase'] == 'seed' else progress['upper'])
     if type(progress['seed_cursor']) is not int or not 0 <= progress['seed_cursor'] < 2**63:
         return {'status': 'invalid_progress', 'complete': False}
@@ -479,6 +506,19 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                     progress['phase'] = 'complete' if progress['complete'] else 'waiting'
             sched['inference_reprocess'] = progress
         return {'status': progress['phase'], 'processed': processed, **progress}
+    cap_state = _reprocess_cap_state(progress, now)
+    wait_until = cap_state.get('cap_wait_until')
+    if progress['phase'] == 'seed' and type(wait_until) in (int, float) and now < wait_until:
+        progress['remaining_stages'] = ['reprocess_cap_window']
+        with _sched_update(ledger) as sched:
+            if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
+                                              epochs=epochs, version=version, changes=changes):
+                return {'status': 'source_changed', 'complete': False, 'processed': 0}
+            sched['inference_reprocess'] = progress
+        return {'status': 'cap_waiting', 'processed': 0, **progress}
+    if type(wait_until) in (int, float) and now >= wait_until:
+        cap_state['cap_wait_until'] = None
+
     rows = ledger.db.execute(
         'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
         'p.project_id AS patient_id,p.fetch_reason FROM messages m '
@@ -486,6 +526,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         'WHERE m.message_id>? AND m.message_id<=? ORDER BY m.message_id LIMIT ?',
         (progress['cursor'], progress['upper'], limit)).fetchall()
     planned, sources = [], {}
+    cap_stopped = False
     # Without a reader of the job results the pass still observes coverage
     # but queues nothing; enabling one changes the proof generation and the
     # next round seeds what it then finds outdated.
@@ -523,10 +564,23 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                 reasons = [reason for reason in _REPROCESS_REASON_ORDER
                            if reason in set(reasons) | {'legacy_registry'}]
             if reasons:
+                daily_limit = scfg.get('reprocess_daily_job_limit', 0)
+                patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
+                patient_count = cap_state['cap_patients'].get(row['project_id'], 0)
+                if daily_limit and cap_state['cap_total'] >= daily_limit:
+                    cap_state['cap_wait_until'] = _reprocess_next_day(now)
+                    cap_stopped = True
+                    break
+                if patient_limit and patient_count >= patient_limit:
+                    cap_state.setdefault('cap_deferred_ids', []).append(row['message_id'])
+                    planned.append((row, 'cap_deferred', None))
+                    continue
                 arrival = _reprocess_arrival_event(
                     ledger.db, row['project_id'], [row['message_id']],
                     old['state'] if old is not None else None, pl)
                 replay = (sources[key], arrival, reasons)
+                cap_state['cap_total'] += 1
+                cap_state['cap_patients'][row['project_id']] = patient_count + 1
         planned.append((row, state, replay))
     with _sched_update(ledger) as sched:
         if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
@@ -540,11 +594,18 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             progress['cursor'] = row['message_id']
             if progress['phase'] == 'seed':
                 progress['seed_cursor'] = row['message_id']
-        if len(planned) == len(rows) and (len(rows) < limit or progress['cursor'] >= progress['upper']):
+        if not cap_stopped and len(planned) == len(rows) and (len(rows) < limit or progress['cursor'] >= progress['upper']):
             if progress['phase'] == 'seed':
-                progress['seed_cursor'] = max(progress['seed_cursor'], progress['upper'])
-                progress.update(phase='verify', cursor=0, counts={}, dirty=False, verify_epochs=dict(epochs),
-                                proof_generation=proof_generation)
+                deferred_ids = cap_state.get('cap_deferred_ids') or []
+                if deferred_ids:
+                    restart = max(0, min(deferred_ids) - 1)
+                    progress['cursor'] = progress['seed_cursor'] = restart
+                    progress['cap_wait_until'] = _reprocess_next_day(now)
+                    cap_state['cap_deferred_ids'] = []
+                else:
+                    progress['seed_cursor'] = max(progress['seed_cursor'], progress['upper'])
+                    progress.update(phase='verify', cursor=0, counts={}, dirty=False, verify_epochs=dict(epochs),
+                                    proof_generation=proof_generation)
             else:
                 progress['coverage'] = {'counts': progress['counts'], 'observed_at': time.time(),
                                        'upper': progress['upper'], **epochs}

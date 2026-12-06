@@ -132,6 +132,7 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
            "nomatch_threshold": jev.NOMATCH_THRESHOLD,
            "delayed_notice_seconds": 900,
            "project_ids": [], "until": None,
+           "reprocess_daily_job_limit": 200, "reprocess_patient_daily_limit": 20,
            "extra_propositions": []}
     block = cfg.get("semantic", {})
     if not isinstance(block, dict):
@@ -206,6 +207,8 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
             out["mode"] = "off"
         out["model"] = jev.resolve_model(block["model"]) or jev.JEV_MODEL
     for key, lo, hi in (("daily_request_budget", 0, jev.DAILY_REQUEST_BUDGET_MAX),
+                        ("reprocess_daily_job_limit", 0, 10000),
+                        ("reprocess_patient_daily_limit", 0, 1000),
                         ("max_questions_per_request", 1, 48),
                         ("max_attempts_per_try", 1, CLOUD_MAX_ATTEMPTS),
                         ("delayed_notice_seconds", 60, 86400)):
