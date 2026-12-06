@@ -1,0 +1,11 @@
+{
+  "category": "added",
+  "title": "まとめ配信を施設・ユニット・個人宅で絞れるようにする",
+  "summary": "まとめ配信と確認表示の範囲指定で、在宅台帳の施設ID・ユニットID・個人宅を使えるようにしました。台帳にあってMCS患者と未対応の入居者は件数だけ表示します。",
+  "upgrade": "追加操作は不要です。範囲指定では facility:ID、unit:ID、home を使えます。",
+  "details": [
+    "在宅台帳がない環境や読めない環境では、範囲を空にせず原因を対象行に表示します。",
+    "担当者名による mine の判定は従来の通知側の仕組みのままです。"
+  ],
+  "refs": ["mcs/notify/notify_digest.py", "tests/notify/test_notify_digest.py"]
+}

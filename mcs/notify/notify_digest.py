@@ -48,7 +48,7 @@ NOTICE_BUDGET = 1900     # relayed text notice (one chat message)
 # candidate count's (design #13: 期限・予定・依頼は含めない)
 EXCLUDED_SIGNALS = frozenset({"request_overdue", "request_aging",
                               "rx_period_expiry", "rx_period_lapsed"})
-SCOPE_HELP = "全体 / 担当 / 施設:名前 / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
+SCOPE_HELP = "全体 / 担当 / 施設:名前 / facility:ID / unit:ID / home / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
 
 
 def settings(cfg) -> dict | None:
@@ -75,7 +75,7 @@ def _scope_token(tok):
 def parse_scope(text) -> dict | str:
     """``all mine station:X project:1,2 days:3`` -> filter dict, or a JA
     error string. Kinds combine with AND; repeated station/project OR."""
-    out = {"mine": False, "stations": [], "projects": [], "days": 1}
+    out = {"mine": False, "stations": [], "projects": [], "days": 1, "homecare": []}
     for tok in str(text or "").split():
         key, val = _scope_token(tok)
         # only full-width digits and comma: NFKC would also turn ² into 2
@@ -86,6 +86,10 @@ def parse_scope(text) -> dict | str:
             out["mine"] = True
         elif key in ("station", "施設") and val:
             out["stations"].append(val[:60])
+        elif key in ("home", "個人宅") and not val:
+            out["homecare"].append("home")
+        elif key in ("facility", "unit") and num.isascii() and num.isdigit() and int(num) > 0:
+            out["homecare"].append(f"{key}:{int(num)}")
         elif key in ("project", "患者") and val:
             try:
                 ids = [int(v) for v in num.split(",")
@@ -105,23 +109,50 @@ def parse_scope(text) -> dict | str:
             out["days"] = days
         else:
             return f"絞込みを解釈できません: {tok[:40]}（{SCOPE_HELP}）"
+    if len(out["homecare"]) > 1:
+        return "facility・unit・homeの指定は1つだけにしてください。"
     return out
 
 
-def _scope_label(flt, name) -> str:
+def _scope_label(flt, name, meta=None) -> str:
     parts = []
     if flt["mine"]:
         parts.append(f"担当（記録上: {plain_notice(name, 30) or '不明'}）")
     if flt["stations"]:
         parts.append("施設 " + "・".join(plain_notice(s, 30)
                                          for s in flt["stations"]))
+    if flt.get("homecare"):
+        scope = flt["homecare"][0]
+        kind, _, value = scope.partition(":")
+        parts.append({"home": "個人宅", "facility": "施設ID " + value, "unit": "ユニットID " + value}[kind])
     if flt["projects"]:
         parts.append("患者ID " + ",".join(map(str, flt["projects"][:5]))
                      + ("…" if len(flt["projects"]) > 5 else ""))
-    return " / ".join(parts) or "全患者"
+    label = " / ".join(parts) or "全患者"
+    meta = meta or {}
+    if meta.get("homecare_state") == "missing":
+        label += "（在宅台帳なし）"
+    elif meta.get("homecare_state") == "unreadable":
+        label += "（在宅台帳を読めません）"
+    elif meta.get("unlinked"):
+        label += f"（台帳未紐付け {meta['unlinked']}件）"
+    return label
 
 
-def scope_projects(db, flt, name=None, allowed=None) -> set | None:
+def _open_homecare():
+    """Read-only home-care ledger connection, or ``(None, missing|unreadable)``."""
+    import mcs_util
+    import homecare_store
+    path = homecare_store.default_path(mcs_util.HOME)
+    if not path.exists():
+        return None, "missing"
+    try:
+        return homecare_store.connect_readonly(path), "ok"
+    except Exception:
+        return None, "unreadable"
+
+
+def scope_projects(db, flt, name=None, allowed=None, *, homecare=None, scope_meta=None) -> set | None:
     """Live project ids the filter keeps (None = unrestricted). ``allowed``
     is the caller's project scope and always applies."""
     keep = None if allowed is None else set(allowed)
@@ -141,6 +172,27 @@ def scope_projects(db, flt, name=None, allowed=None) -> set | None:
             if any(s in (r["station_name"] or "") for s in flt["stations"]))
     if flt["projects"]:
         narrow(flt["projects"])
+    if flt.get("homecare"):
+        own_connection = homecare is None
+        hc, state = _open_homecare() if own_connection else (homecare, "ok")
+        if hc is None:
+            narrow([])
+            if scope_meta is not None:
+                scope_meta["homecare_state"] = state
+        else:
+            try:
+                import homecare_scope
+                candidates = keep if keep is not None else {
+                    row[0] for row in db.execute("SELECT project_id FROM patients")}
+                resolved = homecare_scope.scope_projects(
+                    hc, flt["homecare"][0], mcs_projects=candidates)
+                narrow(resolved["projects"])
+                if scope_meta is not None:
+                    scope_meta.update(unlinked=resolved["unlinked"], unlinked_mcs=resolved["unlinked_mcs"],
+                                      as_of=resolved["as_of"], homecare_state="ok")
+            finally:
+                if own_connection:
+                    hc.close()
     return keep
 
 
@@ -262,7 +314,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     import notify_task_views
     import notify_patient_summary
     flt = flt or parse_scope("")
-    keep = scope_projects(db, flt, name, allowed)
+    scope_meta = {}
+    keep = scope_projects(db, flt, name, allowed, scope_meta=scope_meta)
     live = {r[0] for r in db.execute(
         "SELECT project_id FROM patients WHERE COALESCE(is_archived,0)=0")}
     # archived patients stay listed, after the active ones and marked;
@@ -331,7 +384,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                    (("期限切れ", len(late)), ("本日期限", len(due)))))
     containers = [
         {"type": "heading", "text": title},
-        {"type": "text", "text": f"対象: {_scope_label(flt, name)} {patients}人・{span}"
+        {"type": "text", "text": f"対象: {_scope_label(flt, name, scope_meta)} {patients}人・{span}"
                                  f"\n{summary}"}]
 
     line_projects = {}
