@@ -41,6 +41,12 @@ ASIDE_CAP = 3            # asides list their first rows and count the rest; the 
 _MED_SIGN = {'start': '＋', 'stop': '－', 'increase': '↑', 'decrease': '↓', 'change': '→'}
 _HEARSAY_KINDS = ('patient_context', 'symptom', 'event', 'event_record')
 _HEARSAY_MARK = '（伝聞）'
+# Dosing times a medication row writes. The marks are drawn only when every word of the
+# written frequency and timing is one of these, so a time the reader cannot place is never guessed.
+_DOSE_TIMES = (('朝', '朝'), ('昼', '昼'), ('夕', '夕'), ('寝', '眠前|就寝前|就寝時|寝る前'))
+_DOSE_FILLER = re.compile(r'食(?:直?[前後間])?|[1１一2２二3３三4４四]日?回|1日|１日|分[1-4１-４]|[・、,／/\s　とに]|服用|内服')
+_WEEKDAYS = '月火水木金土日'
+_WRITTEN_WEEKDAY = re.compile(r'[（(]([月火水木金土日])(?:曜日?)?[）)]')
 _INLINE_KINDS = ('measurement', 'lab', 'symptom', 'event', 'event_record', 'appointment')
 _INLINE_MAX = 24
 _NUMBER = re.compile(r'[0-9０-９]')
@@ -85,13 +91,43 @@ def _blood_pressure(rows):
     return [merged if row is high else row for row in rows if row is not low]
 
 
+def _dose_times(row):
+    """``朝●昼○夕●寝○`` for a medication being taken whose written times are all known words, else ''."""
+    if row.fields.get('action') == 'stop' or row.fields.get('prn') is True:
+        return ''
+    rest = ''.join(str(row.fields.get(key) or '') for key in ('freq', 'timing'))
+    taken = set()
+    if '毎食' in rest:
+        taken.update('朝昼夕')
+        rest = rest.replace('毎食', '食')
+    for mark, words in _DOSE_TIMES:
+        if re.search(words, rest):
+            taken.add(mark)
+            rest = re.sub(words, '', rest)
+    if not taken or _DOSE_FILLER.sub('', rest):
+        return ''
+    return ''.join(mark + ('●' if mark in taken else '○') for mark, _ in _DOSE_TIMES)
+
+
+def _week_mark(row):
+    """``・・水・・・・`` (Monday first) for a planned row whose date writes one weekday, else ''."""
+    if row.state.get('status') != 'planned':
+        return ''
+    days = set(_WRITTEN_WEEKDAY.findall(str(row.fields.get('date_text') or row.fields.get('date') or '')))
+    return ''.join(day if day in days else '・' for day in _WEEKDAYS) if len(days) == 1 else ''
+
+
 def _text(row, zone):
     if zone == _CONDITIONAL:
         plain = replace(row, fields={key: value for key, value in row.fields.items() if key != 'condition'})
         return f"{row.fields['condition']} → {_field_text(plain)}"
     text = _field_text(row)
-    if zone == 'medication' and row.kind == 'medication' and row.fields.get('action') in _MED_SIGN:
-        text = f"{_MED_SIGN[row.fields['action']]} {text}"
+    if zone == 'medication' and row.kind == 'medication':
+        if row.fields.get('action') in _MED_SIGN:
+            text = f"{_MED_SIGN[row.fields['action']]} {text}"
+        text = ' '.join(filter(None, (text, _dose_times(row))))
+    if zone == 'services':
+        text = ' '.join(filter(None, (text, _week_mark(row))))
     if zone == 'unverified':
         if row.domain == 'request_instruction_progress':
             text = '依頼候補 ' + text

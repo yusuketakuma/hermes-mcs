@@ -79,7 +79,7 @@ def test_a_post_reads_summary_then_actions_then_changes_then_asides(tmp_path):
         '💊 薬:\n　・＋ 合成薬エー 500mg[開始]（頓服）\n　・－ 合成薬ビー[中止]',
         '🌡 測定: 体温 37.8℃ ・ 心拍数 96回/分 ・ 血圧 102/58mmHg ・ SpO2 93%',
         '🩺 状態:\n　・咳 ・ 痰\n　・食事は半分ほどです',
-        '📅 予定・出来事: 訪問(本日14時) ・ 受診/検査(12/9（水）10時)(予定)',
+        '📅 予定・出来事:\n　・訪問(本日14時)\n　・受診/検査(12/9（水）10時)(予定) ・・水・・・・',
         '🗣 伝聞: 夜間に2回起きてトイレに行ったとのこと',
         '👪 ご家族・ほかの方: 長女さん自身も腰痛で通院中',
         '❔ 原文で確かめる 1件: 受診/検査(対象:家族)']
@@ -244,3 +244,33 @@ def test_screen_zones_point_at_the_source_in_utf16_offsets():
     assert [item['spans'] for item in records[0]['items']][-1] == []      # a carried line quotes nothing
     # a body that no longer holds the quote at that place gets no highlight
     assert local_chat_view._summary_zones(zones, '別の本文')[1]['items'][0]['spans'] == []
+
+
+def test_dosing_times_are_drawn_only_when_every_written_word_is_a_known_time():
+    written = {'朝夕食後': ' 朝●昼○夕●寝○', '毎食後': ' 朝●昼●夕●寝○', '夕食後と眠前': ' 朝○昼○夕●寝●',
+               '1日1回朝食後': ' 朝●昼○夕○寝○', '就寝前': ' 朝○昼○夕○寝●',
+               # a count without times, a word the reader cannot place, clock times: no marks
+               '1日3回': '', '朝のみ': '', '8時と20時': ''}
+    body = ''.join(f'合成薬{index}を{text}で継続。' for index, text in enumerate(written))
+    meds = [{'name': f'合成薬{index}', 'action': 'none', 'status': 'current', 'freq': text,
+             'evidence': f'合成薬{index}を{text}で継続'} for index, text in enumerate(written)]
+    assert _tiered({'meds': meds}, body) == ['💊 薬:\n' + '\n'.join(
+        f'　・合成薬{index}（{text}）{marks}' for index, (text, marks) in enumerate(written.items()))]
+    # a stopped or as-needed medication has no times to draw
+    body = '合成薬エーの朝食後は中止。合成薬ビーを朝食後に頓用。'
+    assert _tiered({'meds': [
+        {'name': '合成薬エー', 'action': 'stop', 'status': 'current', 'timing': '朝食後', 'evidence': '合成薬エーの朝食後は中止'},
+        {'name': '合成薬ビー', 'action': 'none', 'status': 'current', 'timing': '朝食後', 'prn': True,
+         'evidence': '合成薬ビーを朝食後に頓用'}]}, body) == [
+        '💊 薬:\n　・－ 合成薬エー[中止]（朝食後）\n　・合成薬ビー（朝食後・頓服）']
+
+
+def test_a_planned_date_marks_its_weekday_only_when_the_weekday_is_written():
+    body = '次回訪問は12/9（水）10時、採血予定です。12/11に訪問予定です。12/2（水）に訪問しました。'
+    assert _tiered({'event_records': [
+        {'kind': 'exam', 'subject': 'patient', 'status': 'planned', 'date_text': '12/9（水）10時',
+         'evidence': '次回訪問は12/9（水）10時、採血予定'},
+        {'kind': 'visit', 'subject': 'patient', 'status': 'planned', 'date_text': '12/11', 'evidence': '12/11に訪問予定'},
+        {'kind': 'visit', 'subject': 'patient', 'status': 'current', 'date_text': '12/2（水）',
+         'evidence': '12/2（水）に訪問しました'}]}, body) == [
+        '📅 予定・出来事:\n　・訪問(12/11)(予定) ・ 訪問(12/2（水）)\n　・受診/検査(12/9（水）10時)(予定) ・・水・・・・']
