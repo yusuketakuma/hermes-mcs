@@ -249,8 +249,8 @@ def _head_ranked(llm: dict | None, v1: dict, urgency: str | None = None,
     summary = llm.get("summary")
     if isinstance(summary, str) and summary.strip():
         lines.append((1, summary.strip()))
-    pts = [p.strip() for p in _items(llm, "points")
-           if isinstance(p, str) and p.strip()]
+    pts = list(dict.fromkeys(p.strip() for p in _items(llm, "points")
+                             if isinstance(p, str) and p.strip()))
     if pts:
         lines.append((1, "要点: " + " / ".join(pts)))
     # LLM omissions can encode negation, subject or temporal exclusions.

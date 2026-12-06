@@ -549,3 +549,67 @@ def test_grouped_card_never_attaches_a_detail_the_validated_context_reader_rejec
         'evidence': '服薬管理: 一包化済み。',
         'details': [{'key': 'storage_place', 'value': '薬箱', 'evidence': '薬は薬箱で保管している。'}]}]})
     assert lines == ['薬剤: 服薬管理: 一包化済み。']
+
+
+def test_grouped_render_shows_rows_that_read_the_same_once():
+    body = '合成家族より。架空の訪問がありました。架空の訪問の後に受診。家族と受診しました。'
+    frame = post_summary.post_summary_from_documents({}, {'event_records': [
+        {'kind': 'visit', 'subject': 'family', 'unverified': True, 'evidence': '架空の訪問がありました'},
+        {'kind': 'visit', 'subject': 'family', 'evidence': '架空の訪問の後に受診'},
+        {'kind': 'visit', 'subject': 'family', 'unverified': True, 'evidence': '架空の訪問の後に受診'},
+        {'kind': 'exam', 'subject': 'family', 'unverified': True, 'evidence': '架空の訪問の後に受診'},
+        {'kind': 'exam', 'subject': 'family', 'unverified': True, 'evidence': '家族と受診しました'},
+        {'kind': 'exam', 'subject': 'unknown', 'unverified': True, 'evidence': '家族と受診しました'},
+    ]}, body=body, legacy_lines=['legacy'])
+    assert len(frame.groups[0].rows) == 6  # the IR keeps every record and its evidence
+    assert post_summary.render_post_summary(frame) == [
+        'サービス・予定・移行:\n'
+        '　・訪問(対象:家族)\n'
+        '　・受診/検査（未確認）(対象:家族)\n'
+        '　・受診/検査（未確認）(対象:未確認)']
+
+
+def test_observation_without_a_measured_value_reads_as_a_described_state():
+    body = '合成家族より。今日は穏やかに眠っていた。体重は41kgでした。'
+    frame = post_summary.post_summary_from_documents({}, {'patient_context': [
+        {'category': 'observations', 'text': '今日は穏やかに眠っていた', 'evidence': '今日は穏やかに眠っていた',
+         'subject': 'patient'},
+        {'category': 'observations', 'text': '体重は41kgでした', 'evidence': '体重は41kgでした',
+         'subject': 'patient'},
+    ]}, body=body, legacy_lines=['legacy'])
+    rendered = post_summary.render_post_summary(frame)
+    assert rendered == ['バイタル・測定: 体重は41kgでした', '状態変化: 今日は穏やかに眠っていた']
+
+
+def test_observation_with_a_value_detail_stays_a_measurement():
+    body = '合成看護師より。体重はいつも通りでした。'
+    frame = post_summary.post_summary_from_documents({}, {'patient_context': [
+        {'category': 'observations', 'text': '体重はいつも通り', 'evidence': '体重はいつも通りでした',
+         'subject': 'patient', 'details': [
+             {'key': 'observation_name', 'value': '体重', 'evidence': '体重はいつも通りでした'},
+             {'key': 'value', 'value': 'いつも通り', 'evidence': '体重はいつも通りでした'}]},
+    ]}, body=body, legacy_lines=['legacy'])
+    assert [group.label for group in frame.groups] == ['バイタル・測定']
+
+
+def test_one_quote_filed_under_two_context_categories_is_one_row():
+    body = '合成看護師より。穏やかに過ごせた。'
+    frame = post_summary.post_summary_from_documents({}, {'patient_context': [
+        {'category': 'preferences', 'text': '穏やかに過ごせた', 'evidence': '穏やかに過ごせた', 'subject': 'patient'},
+        {'category': 'course', 'text': '穏やかに過ごせた', 'evidence': '穏やかに過ごせた', 'subject': 'patient'},
+    ]}, body=body, legacy_lines=['legacy'])
+    assert post_summary.render_post_summary(frame) == ['生活・家族・連絡: 穏やかに過ごせた']
+
+
+def test_repeated_point_is_listed_once(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash','体温は37.1℃')")
+        content = {'points': ['合成要点', '別の要点', '合成要点'], 'vitals': {'bt': 37.1}}
+        store.artifact_add('extract_llm', json.dumps(content), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        assert '要点: 合成要点 / 別の要点' in structured_view.structured_lines(store.db, 1, grouped=True)
+    finally:
+        store.close()
