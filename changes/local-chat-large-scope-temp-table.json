@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "患者範囲が大きい画面で一覧の読取りが失敗・遅くなる問題を修正",
+  "summary": "施設・在宅の利用で患者範囲が600人を超えても、ローカル画面の患者一覧と対応待ち一覧がSQLiteの変数上限に当たらず読めます。対応待ちの最初のページは患者数ではなくページ件数に応じて読みます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "画面が受け取った患者範囲をSQL変数へ1件ずつ展開せず、読取り接続ごとの一時表へ入れて参照します。",
+    "患者一覧・対応待ち一覧・未取得患者の一覧・返信確認の走査で同じ一時表の仕組みを使います。",
+    "対応待ち一覧の並び順に合う索引へ既存台帳を移行し、1ページ目と次ページの読取りで全件の並べ替えを避けます。"
+  ],
+  "refs": [
+    "mcs/views/scope_temp.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/views/followup_items.py",
+    "mcs/views/response_observation_view.py",
+    "mcs/core/ledger_table_ddl.py",
+    "mcs/core/ledger_migrations.py",
+    "mcs/views/mcs_view.py"
+  ]
+}

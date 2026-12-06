@@ -982,7 +982,12 @@ def _parse_args():
                     help="drain cmd/cmd_int command traffic only — no "
                          "adapter, network, ingest, derive or notify; "
                          "the interactive-card watcher job uses this")
+    ap.add_argument("--snapshot-only", action="store_true",
+                    help="publish the commands snapshot only — no adapter, "
+                         "network, ingest, derive or notify")
     args = ap.parse_args()
+    if args.commands_only and args.snapshot_only:
+        ap.error("--commands-only and --snapshot-only cannot be combined")
     if args.watchdog_grace is not None and not 1 <= args.watchdog_grace <= 3600:
         ap.error("--watchdog-grace must be 1..3600")
     return args
@@ -1197,7 +1202,7 @@ def _main() -> int:
         # An empty queue between recovery passes needs no run lock and no ledger.
         print(json.dumps({"ok": True, "commands": 0, "idle": True}))
         return 0
-    collecting = not args.commands_only and not args.jobs_only
+    collecting = not args.commands_only and not args.snapshot_only and not args.jobs_only
     lock_fd = _acquire_or_refuse(args, deadline, collecting)
     if lock_fd is None:
         return 3
@@ -1210,7 +1215,8 @@ def _main() -> int:
         return 3
 
     if deadline is None:
-        deadline = time.monotonic() + RUN_DEADLINE_S
+        deadline = time.monotonic() + (
+            run_command_modes.SNAPSHOT_PUBLISH_WINDOW_S if args.snapshot_only else RUN_DEADLINE_S)
     elif time.monotonic() >= deadline:
         os.close(lock_fd)
         print(json.dumps({"ok": False, "error": "run_deadline_exceeded"}))
@@ -1224,6 +1230,8 @@ def _main() -> int:
         return run_command_modes._consent_only(lock_fd, args.commands_only)
     if args.commands_only:
         return run_command_modes._commands_only(lock_fd, deadline, _CODE_STAMP)
+    if args.snapshot_only:
+        return run_command_modes._snapshot_only(lock_fd, deadline)
     opened = _open_run(args, deadline, lock_fd)
     if opened is None:
         return 1

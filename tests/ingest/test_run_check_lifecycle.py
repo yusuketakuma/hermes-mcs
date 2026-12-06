@@ -690,13 +690,10 @@ def test_run_lock_lost_ends_tick_without_later_stages(
 
 @pytest.mark.parametrize(("state", "code", "cleared"), [
     (None, 1, False), ("deferred", 0, False), ("published", 0, True), ("retry_deferred", 0, False)])
-def test_commands_snapshot_keeps_original_deadline_and_dirty_on_failure(
+def test_snapshot_worker_uses_independent_deadline_and_clears_dirty_only_on_publish(
         tmp_path, monkeypatch, capsys, state, code, cleared):
     import maintenance
     import notify_cards
-    import notify_card_maintenance
-    import notify_cmds
-    import notify_spool
 
     class FakeLedger:
         def __init__(self, path):
@@ -707,15 +704,6 @@ def test_commands_snapshot_keeps_original_deadline_and_dirty_on_failure(
 
     monkeypatch.setattr(run_command_modes, "Ledger", FakeLedger)
     monkeypatch.setattr(run_snapshot_gate, "_db_identity", lambda ledger: ("synthetic", 1, 1))
-    monkeypatch.setattr(run_command_modes, "load_config", lambda *a: {})
-    monkeypatch.setattr(run_check, "_hard_deadline", lambda: None)
-    for name in ("ensure_dirs", "recover", "publish_flags", "publish_restore_holds"):
-        monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
-    for name in ("restore_awaiting_consent", "restore_pending"):
-        monkeypatch.setattr(notify_spool, name, lambda *a, **kw: None)
-    monkeypatch.setattr(command_drain, "drain_commands", lambda *a, **kw: None)
-    monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **kw: None)
-    monkeypatch.setattr(notify_card_maintenance, "gc", lambda *a, **kw: None)
     monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda ledger: 42)
     clears, calls = [], []
     monkeypatch.setattr(notify_cards, "clear_snapshot_dirty", lambda *a: clears.append(a))
@@ -733,25 +721,19 @@ def test_commands_snapshot_keeps_original_deadline_and_dirty_on_failure(
         return state
     monkeypatch.setattr(maintenance, "refresh_snapshot", refresh)
     fd = os.open(str(tmp_path / "synthetic.lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    deadline = time.monotonic() - 1
-    assert run_command_modes._commands_only(fd, deadline, run_check._CODE_STAMP) == code
-    assert calls == [(True, deadline, True)]       # only the commands worker opts in
+    deadline = time.monotonic() + run_command_modes.SNAPSHOT_PUBLISH_WINDOW_S
+    assert run_command_modes._snapshot_only(fd, deadline) == code
+    assert calls == [(True, deadline, True)]
     assert bool(clears) is cleared
-    out = capsys.readouterr().out
-    assert ("snapshot_publish_failed" in out) is (state is None)
-    result = json.loads(out)
+    result = json.loads(capsys.readouterr().out)
+    assert ("snapshot_publish_failed" in result["errors"]) is (state is None)
     if state == "retry_deferred":
-
-        # no copy started: not a publish, not a failure, the dirty mark stays
         assert result["snapshot"] is False and result["snapshot_state"] == "retry_deferred"
         assert (result["snapshot_retry_reason"], result["snapshot_retry_after_s"]) \
             == ("snapshot_retry_cooldown", 120.5)
         assert result["ok"] is True and not result["errors"]
     else:
         assert "snapshot_retry_reason" not in result
-    # every step that can hold the writer reports how long it took
-    assert set(json.loads(out)["stage_elapsed_s"]) == {
-        "cmd_recover", "cmd_drain", "cmd_int_drain", "cmd_int_drain_again", "cmd_card_gc", "cmd_snapshot"}
 
 
 def test_commands_housekeeping_yields_run_lock_to_queued_tick(
