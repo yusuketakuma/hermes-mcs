@@ -1672,7 +1672,7 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     resident = patient(db, clerk["staff_id"], name="合成 入居")
     ending = patient(db, clerk["staff_id"], name="合成 入居終了予定")
     future = patient(db, clerk["staff_id"], name="合成 入居予定")
-    today = date.today()
+    today = date.fromisoformat(visits.site_today())
     yesterday = (today - timedelta(days=1)).isoformat()
     tomorrow = (today + timedelta(days=1)).isoformat()
     now = time.time()
