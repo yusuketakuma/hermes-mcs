@@ -45,11 +45,12 @@ function tabs(items, current, onPick) {
 }
 // One work/communication item as a compact row. Screens fill `badges`, `meta` and `actions` with their own words;
 // the shape (patient, reason, time, actions, one activation path) stays the same so rows do not diverge by source.
-function itemRow(item, {title = "", reason = "", time = null, badges = [], meta = "", actions = [], onOpen = null} = {}) {
+function itemRow(item, {title = "", reason = "", time = null, badges = [], place = "", meta = "", actions = [], onOpen = null} = {}) {
   const row = el("article", null, "item-row");
   row.dataset.item = item?.item_id || item?.id || "";
   const head = el("div", null, "item-row-head"), patient = item?.patient_name || title || "患者不明";
   head.append(el("b", patient, "item-patient"), ...badges);
+  if (place) head.append(el("span", place, "item-place"));
   const when = time == null ? "" : postTime(time);
   if (when) head.append(el("time", when, "item-time"));
   row.append(head);

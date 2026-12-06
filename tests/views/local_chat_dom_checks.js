@@ -1675,6 +1675,7 @@ async function checkTodayScreen() {
   let marksFail = true;
   sandbox.api = async kind => {
     if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
+    if (kind === "hc/mcs-context") return {projects: {1: {kind: "patient_room", residents: [{patient_id: 7, name: "合成 花子", facility_name: "合成施設", unit_name: "北棟", room_label: "101", absence_kind: null}]}}};
     if (marksFail) throw new Error("x");
     return {items: [{item_id: item.item_id, action: "confirmed"}]};
   };
@@ -1684,6 +1685,7 @@ async function checkTodayScreen() {
   await run("showToday()");
   const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  assert.match(content(byId("panel-view")), /合成施設 \/ 北棟 \/ 101/);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
   run("hc.enabled = false");
 }

@@ -17,6 +17,7 @@ import homecare_rounds
 import homecare_schedule
 import homecare_outputs
 import homecare_scope
+import homecare_mcs_context
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -95,6 +96,13 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
                                                  actor=None if actor in (None, "") else _id(actor))
         return {"scope": scope, "projects": sorted(resolved["projects"]), "patients": sorted(resolved["patients"]),
                 "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
+    if route == "mcs-context":
+        raw = params.get("projects", "")
+        ids = []
+        for value in raw.split(",")[:200]:
+            if value.isascii() and value.isdigit():
+                ids.append(int(value))
+        return {"projects": homecare_mcs_context.projects(db, ids, on_date=visits.site_today())}
     if route == "followup-marks":
         raw = params.get("items", "")
         return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}

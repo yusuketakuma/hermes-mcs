@@ -50,6 +50,18 @@ def test_an_ended_link_is_not_current_anywhere(db):
     assert homecare_mcs_context.projects(db, [11], on_date="2026-10-01") == {}
 
 
+def test_mcs_context_route_reads_places_for_display_without_storing_them(db):
+    me = _staff(db)
+    one = _patient(db, me)
+    links.link(db, one, 11, actor=me)
+    answer = _read(db, "mcs-context", projects="11,13,bad")
+    assert answer["projects"][11]["kind"] == "patient_room"
+    assert answer["projects"][11]["residents"] == [
+        {"patient_id": one, "name": "合成 花子", "facility_name": None, "unit_name": None,
+         "room_label": "", "absence_kind": None}]
+    assert 13 not in answer["projects"]
+
+
 def test_a_one_resident_group_room_never_names_that_resident(db):
     me = _staff(db)
     one = _patient(db, me)

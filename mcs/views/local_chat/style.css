@@ -280,6 +280,7 @@ main:focus { outline: none; }
 .item-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .item-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .item-patient { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-place { flex-shrink: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
 .item-time { margin-left: auto; flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
 .item-reason { margin: 8px 0 0; line-height: 1.55; }
 .item-meta { margin: 5px 0 0; color: var(--muted); font-size: var(--fs-xs); }

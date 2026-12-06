@@ -1104,6 +1104,22 @@ function showMissingScreen(place) {
 }
 hcScreens.register("today", {label: "今日", order: 10, show: options => showToday(options), available: () => true, listKind: "none"});
 
+function projectPlace(context) {
+  if (!context) return "";
+  const residents = context.residents || [], first = residents[0] || {};
+  const place = [first.facility_name, first.unit_name, first.room_label].filter(Boolean).join(" / ");
+  if (!place) return context.kind === "facility_group" ? "施設の場所は未登録" : "個人宅";
+  return residents.length > 1 ? `${place}（${residents.length}人）` : place;
+}
+
+async function loadProjectPlaces(items) {
+  if (!hc.enabled) return {};
+  const ids = [...new Set(items.map(item => item.project_id).filter(Boolean))].slice(0, 200);
+  if (!ids.length) return {};
+  try {return (await api("hc/mcs-context", {projects: ids.join(",")})).projects || {};}
+  catch {return {};}
+}
+
 function detailActionCopies(actions) {
   return actions.map(button => {const copy = el("button", button.textContent, button.className); copy.type = "button"; copy.disabled = button.disabled; copy.onclick = button.onclick; return copy;});
 }
@@ -1168,6 +1184,7 @@ async function showToday() {
     }
     const marksByItem = {};
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
+    const places = await loadProjectPlaces(data.items);
     for (const item of data.items) {
       const actions = [];
       if (hc.enabled && item.item_id) {
@@ -1192,7 +1209,7 @@ async function showToday() {
         if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
       };
       const row = itemRow(item, {
-        badges, time: item.first_seen_at, actions, meta: `検出 ${postTime(item.first_seen_at)}`,
+        badges, place: projectPlace(places[item.project_id]), time: item.first_seen_at, actions, meta: `検出 ${postTime(item.first_seen_at)}`,
         onOpen: () => openFollowupItemDetail(item, {title: labels[item.kind] || item.kind, openSource, actions})
       });
       list.append(row);
