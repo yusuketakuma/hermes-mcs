@@ -1,0 +1,30 @@
+{
+  "category": "added",
+  "title": "施設の単位ごとの巡回と配薬期間を記録できるようにする",
+  "summary": "施設に種別・住所・訪問周期・連絡先、単位に表示順、入居者に居室と巡回順を登録できるようになりました。単位ごとにその日の訪問診療の巡回を作り、対象の入居者を選んで複数人の訪問を一度に登録・実施できます。入院・外泊・短期入所・休止の期間も記録でき、その日の訪問に表示されます。処方の薬剤ごとに配薬開始日と終了日を登録・表示できます。",
+  "upgrade": "既存の台帳は自動で移行されます。既存の訪問や処方は変わらず、配薬期間は必要な薬剤から登録できます。",
+  "details": [
+    "巡回は施設・単位・日付・担当・訪問種別を1回の操作で登録し、入居者ごとの訪問と同じトランザクションで作ります。まとめて実施済みにする操作も1つのトランザクションで監査に残ります。",
+    "日の訪問一覧では巡回を施設・単位ごとに束ねて表示し、入居者は居室と巡回順に並びます。",
+    "訪問ルートでは1つの巡回を1つの停車地として扱い、施設の住所の位置検索を施設ごとに再利用します。滞在時間は入居者数から計算します。",
+    "入院・外泊・短期入所・休止は開始日と終了日で記録し、訪問当日に該当する患者へ表示します。MCS投稿からの自動候補化は後続です。",
+    "配薬期間は処方の薬剤行ごとの任意項目で、未登録の既存処方は空のまま扱います。"
+  ],
+  "refs": [
+    "#560",
+    "#562",
+    "#564",
+    "#565",
+    "#568",
+    "mcs/homecare/core/migrations/0008_facility_rounds.sql",
+    "mcs/homecare/pharmacy/migrations/0002_dispensing_periods.sql",
+    "mcs/homecare/core/homecare_rounds.py",
+    "mcs/homecare/core/homecare_absences.py",
+    "mcs/homecare/core/homecare_route.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/homecare/test_homecare.py",
+    "tests/homecare/test_homecare_facilities.py"
+  ]
+}

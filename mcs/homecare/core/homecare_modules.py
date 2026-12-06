@@ -31,21 +31,36 @@ class Module:
     visit_kinds: dict[str, str] = field(default_factory=dict)
     # A kind listed here is a clinical record once done: only staff with one of these qualifications record it.
     done_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Forward-compatible declaration slots of the module contract. The core owns their common handling;
+    # a module supplies only namespaced codes and labels while the individual feature issues fill in behavior.
+    notices: dict[str, str] = field(default_factory=dict)
+    schedule_checks: dict[str, str] = field(default_factory=dict)
+    importers: dict[str, str] = field(default_factory=dict)
+    suggesters: dict[str, str] = field(default_factory=dict)
+    drafters: dict[str, str] = field(default_factory=dict)
+    outputs: dict[str, str] = field(default_factory=dict)
+    event_kinds: dict[str, str] = field(default_factory=dict)
+    system_actors: dict[str, str] = field(default_factory=dict)
     api: object = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):
             raise ValueError(f"bad module name: {self.name}")
-        for code in (*self.qualifications, *self.roles, *self.visit_kinds, *self.done_requires):
-            if not code.startswith(self.name + "."):
-                raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        declared = (self.qualifications, self.roles, self.visit_kinds, self.done_requires,
+                    self.notices, self.schedule_checks, self.importers, self.suggesters,
+                    self.drafters, self.outputs, self.event_kinds, self.system_actors)
+        for codes in declared:
+            for code in codes:
+                if not code.startswith(self.name + "."):
+                    raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
 
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
-              visit_kinds={"core.other": "その他の訪問"})
+              visit_kinds={"core.other": "その他の訪問"},
+              system_actors={"core.import": "取込", "core.suggestions": "候補の作成"})
 
 
 class Registry:
@@ -61,6 +76,9 @@ class Registry:
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
+        for slot in ("notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
+                     "event_kinds", "system_actors"):
+            setattr(self, slot, {code: label for module in self.modules for code, label in getattr(module, slot).items()})
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
             if not set(codes) <= set(self.qualifications):
                 raise ValueError("a role or visit kind requires an unknown qualification")
@@ -72,7 +90,20 @@ class Registry:
                 "roles": {code: {"label": role.label, "requires": list(role.requires), "single": role.single}
                           for code, role in self.roles.items()},
                 "visit_kinds": self.visit_kinds,
-                "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()}}
+                "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},
+                "notices": self.notices,
+                "schedule_checks": self.schedule_checks,
+                "importers": self.importers,
+                "suggesters": self.suggesters,
+                "drafters": self.drafters,
+                "outputs": self.outputs,
+                "event_kinds": self.event_kinds}
+
+    def system_actor(self, code):
+        """The label of a declared non-human actor; client requests cannot invent one."""
+        if code not in self.system_actors:
+            raise ValueError("unknown_system_actor")
+        return self.system_actors[code]
 
     def module(self, name):
         """An enabled module that has its own routes; anything else is refused."""

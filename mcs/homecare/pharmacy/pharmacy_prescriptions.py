@@ -8,7 +8,7 @@ from homecare_records import InvalidFields, calendar_date, get, require_actor, t
 from homecare_store import Conflict, audit, transaction
 
 FIELDS = ("patient_id", "issued_on", "institution", "prescriber", "note", "lines")
-LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days")
+LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on")
 MAX_LINES = 30
 _CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
 _SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
@@ -54,6 +54,12 @@ def _clean_line(line, bad, where):
     row["days"] = line.get("days")
     if row["days"] is not None and (type(row["days"]) is not int or not 1 <= row["days"] <= 365):
         errors.append("days")
+    for field in ("started_on", "ended_on"):
+        row[field] = line.get(field) or None
+        if row[field] is not None and not calendar_date(row[field]):
+            errors.append(field)
+    if row["started_on"] is not None and row["ended_on"] is not None and row["ended_on"] < row["started_on"]:
+        errors.extend(("started_on", "ended_on"))
     bad.extend(f"{where}.{field}" for field in errors)
     return row
 
@@ -75,20 +81,45 @@ def _write_lines(db, prescription_id, lines):
                     for position, line in enumerate(lines, 1)])
 
 
+def create_tx(db, values, *, actor):
+    """The checked prescription creation inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("prescription write outside transaction")
+    require_actor(db, actor)
+    row, lines = _clean(db, values)
+    now = time.time()
+    prescription_id = db.execute(
+        f"INSERT INTO pharmacy_prescriptions({','.join(row)},created_at,updated_at) VALUES"
+        f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
+    _write_lines(db, prescription_id, lines)
+    created = prescription(db, prescription_id)
+    audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
+    return created
+
+
 def create(db, values, *, actor):
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     with transaction(db):
-        require_actor(db, actor)
-        row, lines = _clean(db, values)
-        now = time.time()
-        prescription_id = db.execute(
-            f"INSERT INTO pharmacy_prescriptions({','.join(row)},created_at,updated_at) VALUES"
-            f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
-        _write_lines(db, prescription_id, lines)
-        created = prescription(db, prescription_id)
-        audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
-    return created
+        return create_tx(db, values, actor=actor)
+
+
+def update_tx(db, prescription_id, values, *, expected_version, actor):
+    """The checked prescription replacement inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("prescription write outside transaction")
+    require_actor(db, actor)
+    before = prescription(db, prescription_id)
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    row, lines = _clean(db, {field: before[field] for field in FIELDS} | values)
+    db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},"
+               "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
+               (*row.values(), time.time(), prescription_id, expected_version))
+    _write_lines(db, prescription_id, lines)
+    after = prescription(db, prescription_id)
+    audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
+    return after
 
 
 def update(db, prescription_id, values, *, expected_version, actor):
@@ -96,18 +127,7 @@ def update(db, prescription_id, values, *, expected_version, actor):
     if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values:
         raise InvalidFields(["values"])
     with transaction(db):
-        require_actor(db, actor)
-        before = prescription(db, prescription_id)
-        if before["version"] != expected_version:
-            raise Conflict("version_conflict")
-        row, lines = _clean(db, {field: before[field] for field in FIELDS} | values)
-        db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},"
-                   "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
-                   (*row.values(), time.time(), prescription_id, expected_version))
-        _write_lines(db, prescription_id, lines)
-        after = prescription(db, prescription_id)
-        audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
-    return after
+        return update_tx(db, prescription_id, values, expected_version=expected_version, actor=actor)
 
 
 def for_patient(db, patient_id, *, limit=20, offset=0):

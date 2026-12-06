@@ -134,6 +134,17 @@ def audit(db, actor, kind, entity_id, before, after):
                 None if after is None else json.dumps(after, ensure_ascii=False, sort_keys=True)))
 
 
+def system_audit(db, registry, system, kind, entity_id, before, after, source=None):
+    """Audit a write by a declared non-human actor, never by a synthetic staff member."""
+    registry.system_actor(system)
+    db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json,system_code,source_json) "
+               "VALUES(?,NULL,?,?,?,?,?,?)",
+               (time.time(), kind, entity_id,
+                None if before is None else json.dumps(before, ensure_ascii=False, sort_keys=True),
+                None if after is None else json.dumps(after, ensure_ascii=False, sort_keys=True),
+                system, None if source is None else json.dumps(source, ensure_ascii=False, sort_keys=True)))
+
+
 @contextmanager
 def read_snapshot(db):
     """One read transaction, so a page of records and their lines come from the same ledger state."""

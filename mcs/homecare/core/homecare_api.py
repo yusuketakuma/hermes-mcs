@@ -10,7 +10,9 @@ import homecare_store
 import homecare_route as route
 import homecare_team as team
 import homecare_followups
+import homecare_absences
 import homecare_facilities
+import homecare_rounds
 import homecare_scope
 import homecare_visits as visits
 from homecare_records import record_id as _id
@@ -20,7 +22,7 @@ from homecare_store import read_snapshot
 ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found",
                     "project_not_allowed", "route_unavailable", "route_failed",
-                    "too_many_stops", "bad_request", "bad_scope", "already_resident"})
+                    "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits"})
 
 
 def _no_items(_ids):
@@ -55,6 +57,12 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         return {"items": records.staff_list(db)}
     if route == "facilities":
         return {"items": homecare_facilities.list_facilities(db)}
+    if route == "facility-candidates":
+        return {"items": homecare_facilities.candidates(db)}
+    if route == "rounds":
+        facility = params.get("facility")
+        return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
+                                                 facility_id=None if facility in (None, "") else _id(facility))}
     if route == "scope":
         # ``mine`` needs the member it belongs to; the resident server puts its session's staff id in ``actor``.
         scope, actor = params.get("scope", "all"), params.get("actor")
@@ -80,6 +88,7 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
                 if project in scope else {"project_id": project, "patient_name": None},
                 "history": links.history(db, patient_id),
                 "team": team.current(db, patient_id),
+                "absences": homecare_absences.for_patient(db, patient_id),
                 "candidates": [] if project else links.candidates(db, patient_id, scope.values())}
     if route == "linked":
         project = _id(params.get("project"))
@@ -129,10 +138,34 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
                           staff_id=None if staff in (None, "") else _id(staff))
     if op == "facility.create":
         return {"record": homecare_facilities.create_facility(db, body.get("values"), actor=actor)}
+    if op == "facility.update":
+        return {"record": homecare_facilities.update_facility(db, _id(body.get("id")), body.get("values"),
+                                                              expected_version=body.get("expected_version"), actor=actor)}
+    if op == "facility.import":
+        return {"record": homecare_facilities.import_candidates(db, body.get("values"), actor=actor)}
     if op == "facility-unit.create":
         return {"record": homecare_facilities.create_unit(db, body.get("values"), actor=actor)}
+    if op == "facility-contact.create":
+        return {"record": homecare_facilities.create_contact(db, body.get("values"), actor=actor)}
+    if op == "facility-contact.update":
+        return {"record": homecare_facilities.update_contact(db, _id(body.get("id")), body.get("values"),
+                                                             expected_version=body.get("expected_version"), actor=actor)}
+    if op == "round.create":
+        return {"record": homecare_rounds.create(db, registry, body.get("values"), actor=actor)}
+    if op in ("round.complete", "round.cancel"):
+        return {"record": homecare_rounds.set_status(db, registry, _id(body.get("id")),
+                                                     "done" if op == "round.complete" else "cancelled", actor=actor)}
+    if op == "absence.start":
+        return {"record": homecare_absences.create(db, body.get("values"), actor=actor)}
+    if op == "absence.end":
+        return {"record": homecare_absences.end(db, _id(body.get("id")), body.get("ended_on"), actor=actor)}
+    if op == "absence.cancel-visits":
+        return {"record": homecare_absences.cancel_visits(db, registry, _id(body.get("id")), actor=actor)}
     if op == "residency.start":
         return {"record": homecare_facilities.start_residency(db, body.get("values"), actor=actor)}
+    if op == "residency.update":
+        return {"record": homecare_facilities.update_residency(db, _id(body.get("id")), body.get("values"),
+                                                               expected_version=body.get("expected_version"), actor=actor)}
     if op == "residency.end":
         return {"record": homecare_facilities.end_residency(db, _id(body.get("id")), body.get("ended_on"), actor=actor)}
     if op == "followup.mark":
