@@ -593,3 +593,4 @@ def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkey
     monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     flt = notify_digest.parse_scope("mine")
     assert notify_digest.scope_projects(led.db, flt, name="別名", actor="slack:T:U") == {2}
+    assert "error" not in notify_digest.view(led.db, {}, "mine", name="", actor="slack:T:U")

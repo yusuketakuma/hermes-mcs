@@ -154,6 +154,22 @@ def _open_homecare():
         return None, "unreadable"
 
 
+def _staff_for_actor(actor):
+    """The verified home-care staff id for a chat actor, or None when unavailable."""
+    if not actor:
+        return None
+    hc, _state = _open_homecare()
+    if hc is None:
+        return None
+    try:
+        import homecare_identities
+        return homecare_identities.staff_for_actor(hc, actor)
+    except (sqlite3.Error, RuntimeError, OSError):
+        return None
+    finally:
+        hc.close()
+
+
 def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=None) -> set | None:
     """Live project ids the filter keeps (None = unrestricted). ``allowed``
     is the caller's project scope and always applies."""
@@ -168,18 +184,16 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
             "SELECT project_id, assignee FROM requests "
             "WHERE status IN ('open','in_progress')")
             if assignee_matches(r["assignee"], name)}
-        if actor:
+        staff_id = _staff_for_actor(actor)
+        if staff_id is not None:
             hc, state = _open_homecare()
             if hc is not None:
                 try:
-                    import homecare_identities
                     import homecare_scope
-                    staff_id = homecare_identities.staff_for_actor(hc, actor)
-                    if staff_id is not None:
-                        candidates = keep if keep is not None else {
-                            row[0] for row in db.execute("SELECT project_id FROM patients")}
-                        mine |= homecare_scope.scope_projects(
-                            hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"]
+                    candidates = keep if keep is not None else {
+                        row[0] for row in db.execute("SELECT project_id FROM patients")}
+                    mine |= homecare_scope.scope_projects(
+                        hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"]
                 except (sqlite3.Error, RuntimeError, OSError):
                     pass
                 finally:
@@ -612,7 +626,7 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     flt = parse_scope(scope_text)
     if isinstance(flt, str):
         return {"error": flt}
-    if flt["mine"] and not " ".join(str(name or "").split()):
+    if flt["mine"] and not " ".join(str(name or "").split()) and _staff_for_actor(actor) is None:
         return {"error": "担当で絞るには名前が必要です。名前欄に入力してください。"}
     now = time.time() if now is None else now
     shown: set = set()

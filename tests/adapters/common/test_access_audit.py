@@ -105,11 +105,15 @@ def test_summary_text_records_shown_patients_and_its_failures(tmp_path, monkeypa
 def test_native_summary_entries_share_the_recorded_answer(
         tmp_path, monkeypatch, transport, scope_id, expected_actor):
     from adapters.common import summary
-    monkeypatch.setattr(summary, "answer", lambda *a, **k: {"text": "合成", "parts": {},
-                                                           "project_ids": [3]})
+    seen = []
+    def fake_answer(*a, **k):
+        seen.append(k)
+        return {"text": "合成", "parts": {}, "project_ids": [3]}
+    monkeypatch.setattr(summary, "answer", fake_answer)
     settings = {**_settings(tmp_path), "snapshot": str(tmp_path / "s.db"), "project_ids": frozenset({3})}
     who = {"transport": transport, "user": "U9", "scope_id": scope_id}
     assert summary.answer_recorded(settings, "all", **who)["text"] == "合成"
+    assert seen[-1]["actor"] == expected_actor
     entry, = access_log.read(tmp_path)
     assert (entry["actor"], entry["op"], entry["patients"]) == (expected_actor, "summary", [3])
     missing = {**settings, "inbox": str(tmp_path / "gone" / "cmd")}

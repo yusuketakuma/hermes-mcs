@@ -51,7 +51,7 @@ def _config(snapshot: Path) -> dict:
 
 def answer(snapshot, text: str, *, name: str = "", allowed=None,
            dialect: str = "plain", now: float | None = None,
-           names: bool = True) -> dict:
+           names: bool = True, actor=None) -> dict:
     """{"text", "parts", "project_ids"} for the scope in ``text`` or {"error"}.
     ``names`` False keeps patient names out (project ids only)."""
     path = Path(snapshot)
@@ -69,7 +69,7 @@ def answer(snapshot, text: str, *, name: str = "", allowed=None,
             db.row_factory = sqlite3.Row
             got = notify_digest.view(db, _config(path), scope or "all",
                                      name=typed or name, allowed=allowed,
-                                     now=now, names=names)
+                                     now=now, names=names, actor=actor)
         finally:
             db.close()
     except (sqlite3.Error, OSError):
@@ -96,12 +96,12 @@ def answer_recorded(settings, text: str, *, transport: str, user, channel=None, 
     Every summary entry shares this, so a shown summary always has a record
     and one that cannot be recorded is withheld.
     """
-    from .access import record_access
+    from .access import actor as access_actor, record_access
     from .projects import summary_scope
-    got = answer(settings["snapshot"], text, name=name, allowed=summary_scope(settings),
-                 dialect=dialect, names=names)
-    failed = "error" in got
     identity = {"transport": transport, "user_id": user, "chat_id": channel, "scope_id": scope_id}
+    got = answer(settings["snapshot"], text, name=name, allowed=summary_scope(settings),
+                 dialect=dialect, names=names, actor=access_actor(identity))
+    failed = "error" in got
     recorded = record_access(settings, identity, op="summary",
                              patients=() if failed else got.get("project_ids", ()),
                              outcome="summary_unavailable" if failed else "ok")
