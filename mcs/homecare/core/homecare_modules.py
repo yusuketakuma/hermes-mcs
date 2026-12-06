@@ -21,7 +21,7 @@ class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
     ``api`` is the module's own routes under api/hc/<name>/: an object with ``read(db, route, params)``,
-    ``write(db, op, body, *, actor)`` and ``sheet(db, patient_id)`` (its part of the visit sheet).
+    ``write(db, op, body, *, actor)`` and, when it has a part of the visit sheet, ``sheet(db, patient_id)``.
     """
     name: str
     label: str

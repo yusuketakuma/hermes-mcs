@@ -561,11 +561,11 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     with pytest.raises(ValueError, match="project_not_allowed"):
         homecare_api.read(db, "linked", {"project": "11"}, registry=REGISTRY, mcs_patients=lambda: [])
     read = homecare_api.read(db, "patient", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients=scope)
-    assert read["mcs"] == {"project_id": 11, "patient_name": "合成 花子"} and read["candidates"] == []
+    assert read["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "kind": "patient_room"} and read["candidates"] == []
     assert [member["role"] for member in read["team"]] == ["pharmacy.primary_pharmacist"]
     outside = homecare_api.read(db, "patient", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                                 mcs_patients=lambda: [])
-    assert outside["mcs"] == {"project_id": 11, "patient_name": None}
+    assert outside["mcs"] == {"project_id": 11, "patient_name": None, "kind": "patient_room"}
     assert homecare_api.read(db, "patients", {"q": "ハナコ"}, registry=REGISTRY,
                              mcs_patients=scope)["items"][0]["project_id"] == 11
     assert homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope) == REGISTRY.describe()
@@ -928,7 +928,7 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     # The linked room has left the current snapshot scope: no name is returned, but its id is.
     monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
-    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None}
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None, "kind": "patient_room"}
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", None, [1, 2])]
@@ -949,7 +949,7 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     links.unlink(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成修正")
     db.close()
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
-    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None}
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None, "kind": None}
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries[-2:]] == [
         ("homecare.patients", None, [2]), ("homecare.patient", None, [1, 2])]
@@ -1210,10 +1210,10 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
     assert sheet["recent_visits"][0]["visit_id"] == done["record"]["visit_id"]
     assert sheet["modules"]["pharmacy"]["prescriptions"][0]["lines"][0]["drug_name"] == "合成錠A"
     # 2026-11-01 with no start time: from the start of that day in Japan.
-    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800}
+    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800, "kind": "patient_room"}
     outside = homecare_api.read(db, "sheet", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                                 mcs_patients=lambda: [])
-    assert outside["mcs"] == {"project_id": None, "patient_name": None, "since": None}
+    assert outside["mcs"] == {"project_id": None, "patient_name": None, "since": None, "kind": None}
     listed = homecare_api.read(db, "pharmacy/prescriptions", {"patient": str(row["patient_id"])},
                                registry=REGISTRY, mcs_patients=scope)
     assert len(listed["items"]) == 1 and listed["more"] is False

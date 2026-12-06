@@ -1253,6 +1253,46 @@ async function checkOpenMcsMissingKeepsTarget() {
   await run("openMcs(22)");
   assert.equal(new URLSearchParams(sandbox.location.hash.slice(1)).get("project"), "22");
 }
+// ---------- MCS links to a facility group room (homecare.js: chip, sheet card, link form) ----------
+async function checkGroupLinkScreens() {
+  const run = code => vm.runInContext(code, sandbox), chips = document.getElementById("patient-chips");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; state.project = 13');
+  // A group room gets one chip with its resident count, never one chip per resident.
+  const residents = [1, 2, 3].map(id => ({patient_id: id, name: `合成 入居者${id}`}));
+  sandbox.api = async () => ({kind: "facility_group", patient: null, patients: residents});
+  await run("showLinkedPharmacyPatient(13)");
+  assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["施設グループ（入居者3名）"]);
+  sandbox.api = async () => ({kind: "patient_room", patient: residents[0], patients: [residents[0]]});
+  await run("showLinkedPharmacyPatient(13)");
+  assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["台帳: 合成 入居者1"]);
+  // A resident's sheet shows a shared room's brief under a notice that other residents' posts are in it.
+  sandbox.api = async () => ({sections: []});
+  const shared = content(run('mcsCard({project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}, () => true)'));
+  assert.match(shared, /見本ホーム（施設グループ（入居者3名））/);
+  assert.match(shared, /施設グループ（入居者3名）で共有しています。ほかの入居者についての投稿も含まれます。/);
+  assert.doesNotMatch(content(run('mcsCard({project_id: 11, patient_name: "合成 花子", kind: "patient_room"}, () => true)')), /共有/);
+  // Linking a group room by its ID asks first; a refusal sends nothing.
+  let posted = [], dialog = "";
+  sandbox.fetch = async (route, init) => {posted.push([route, JSON.parse(init.body)]); return reply({ok: true});};
+  sandbox.api = async kind => kind === "hc/linked" ? {kind: "facility_group", patient: null, patients: []}
+    : kind === "hc/patients" ? {items: []} : {mcs: {project_id: null}, candidates: []};
+  const linkBox = run('el("div")');
+  run("mcsLink")(linkBox, 7, {mcs: {project_id: null}, candidates: []}, async () => {}, () => true);
+  const form = linkBox.querySelector("form");
+  form.querySelector("input").value = "13";
+  sandbox.confirm = text => {dialog = text; return false;};
+  await form.onsubmit({preventDefault() {}}); await settle();
+  assert.match(dialog, /施設グループです。複数の入居者で同じ部屋を共有/);
+  assert.deepEqual(posted, [], "a refused confirmation links nothing");
+  sandbox.confirm = () => true;
+  await form.onsubmit({preventDefault() {}}); await settle();
+  assert.deepEqual(posted.map(([route, body]) => [route, body.patient, body.project]), [["api/hc/link", 7, 13]]);
+  // The linked state names the shared room as a group.
+  run("mcsLink")(linkBox, 7, {mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}, candidates: []}, async () => {}, () => true);
+  assert.match(content(linkBox), /見本ホーム（MCS ID 13）を施設グループ（入居者3名）として対応付けています。/);
+  sandbox.confirm = () => false; sandbox.fetch = () => new Promise(() => {});
+  run("hc.enabled = false; state.project = null");
+}
 
 function checkVocabularyFallbacks() {
   // A pre-restart server sends no vocabulary; the fallback labels must be the Python table.
@@ -1367,6 +1407,7 @@ async function checkTodayScreen() {
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
+  await checkGroupLinkScreens();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
