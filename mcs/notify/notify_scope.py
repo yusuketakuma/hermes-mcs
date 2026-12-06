@@ -148,24 +148,76 @@ def route_epoch(cfg: dict) -> int:
     return v if type(v) is int and v > 0 else 1
 
 
+def valid_route_id(route_id) -> bool:
+    return isinstance(route_id, str) and bool(route_id.strip()) and len(route_id.strip()) <= 100 \
+        and not any(ord(char) < 32 for char in route_id)
+
+
+def route_scope(route: dict | None) -> dict | None:
+    """The legacy delivery-scope shape of one canonical route."""
+    if route is None:
+        return None
+    transport = route["transport"]
+    out = {k: route[k] for k in scope_fields(transport)}
+    if transport in ("slack", "lineworks"):
+        out["transport"] = transport
+    return out
+
+
+def canonical_route(route_id, transport: str, values: dict) -> dict | None:
+    """One delivery route, or None when its destination is partial or contradictory."""
+    if not valid_route_id(route_id) or transport not in SUPPORTED_TRANSPORTS \
+            or not isinstance(values, dict):
+        return None
+    out = {"route_id": route_id.strip(), "transport": transport}
+    for key in scope_fields(transport):
+        value = values.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        out[key] = value.strip()
+    if transport in ("slack", "lineworks") and "guild_id" in values:
+        return None
+    return out
+
+
+def default_route(cfg: dict) -> dict | None:
+    """The configured legacy destination as canonical route ``default``."""
+    transport = active_transport(cfg)
+    return canonical_route("default", transport, notify_cfg(cfg).get(transport))
+
+
+def routes(cfg: dict) -> tuple[dict, ...]:
+    """Canonical delivery routes, with the legacy destination first as ``default``.
+
+    Extra routes come from ``notify.routes``. Invalid extra entries are ignored
+    here because configuration validation is the boundary that reports them;
+    the legacy default keeps its exact delivery behavior either way.
+    """
+    found = []
+    default = default_route(cfg)
+    if default is not None:
+        found.append(default)
+    seen = {route["route_id"] for route in found}
+    entries = notify_cfg(cfg).get("routes", [])
+    if not isinstance(entries, list):
+        return tuple(found)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        route_id = entry.get("route_id")
+        if not isinstance(route_id, str) or route_id.strip() in seen:
+            continue
+        route = canonical_route(route_id, entry.get("transport"), entry)
+        if route is not None:
+            found.append(route)
+            seen.add(route["route_id"])
+    return tuple(found)
+
+
 def delivery_scope(cfg: dict) -> dict | None:
     """The notification destination the runner addresses — all four fields
     required; a partial scope is a config error, never a fallback."""
-    transport = active_transport(cfg)
-    d = notify_cfg(cfg).get(transport)
-    if not isinstance(d, dict):
-        return None
-    out = {}
-    for k in scope_fields(transport):
-        v = d.get(k)
-        if not isinstance(v, str) or not v.strip():
-            return None
-        out[k] = v.strip()
-    if transport in ("slack", "lineworks"):
-        if "guild_id" in d:
-            return None
-        out["transport"] = transport
-    return out
+    return route_scope(default_route(cfg))
 
 
 def retired_transports(cfg) -> tuple[str, ...]:

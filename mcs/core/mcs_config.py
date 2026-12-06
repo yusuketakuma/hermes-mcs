@@ -396,6 +396,43 @@ def validate_notify(ntf: dict) -> list[str]:
                         for k, v in names.items())):
                     errors.append("notify.lineworks.user_names: {userId: 表示名(40字以内)}の形式で指定してください")
                 errors.extend(_project_scope_errors("lineworks", d))
+    if "routes" in ntf:
+        entries = ntf["routes"]
+        if not isinstance(entries, list):
+            errors.append("notify.routes: 通知経路のリストを指定してください")
+        else:
+            seen = set()
+            for index, entry in enumerate(entries):
+                prefix = f"notify.routes[{index}]"
+                if not isinstance(entry, dict):
+                    errors.append(f"{prefix}: JSONオブジェクト（キーと値の組）を指定してください")
+                    continue
+                route_id = entry.get("route_id")
+                if not isinstance(route_id, str) or not route_id.strip() or len(route_id.strip()) > 100 \
+                        or any(ord(char) < 32 for char in route_id):
+                    errors.append(f"{prefix}.route_id: 100字以内の空でない文字列を指定してください")
+                else:
+                    normalized = route_id.strip()
+                    if normalized == "default" or normalized in seen:
+                        errors.append(f"{prefix}.route_id: 既存のdefaultと重ならない一意な名前を指定してください")
+                    seen.add(normalized)
+                transport = entry.get("transport")
+                tenant = {"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(transport)
+                if tenant is None:
+                    errors.append(f'{prefix}.transport: "discord"、"slack"、"lineworks"から選んでください')
+                    continue
+                required = ("profile", "application_id", tenant, "channel_id")
+                allowed = {"route_id", "transport", *required}
+                extra = sorted(set(entry) - allowed
+                               - ({"guild_id"} if transport in ("slack", "lineworks") else set()))
+                if extra:
+                    errors.append(f"{prefix}: 使えない項目があります（{', '.join(extra)}）")
+                errors.extend(
+                    f"{prefix}.{key}: 空でない文字列を指定してください"
+                    for key in required
+                    if not isinstance(entry.get(key), str) or not entry[key].strip())
+                if transport in ("slack", "lineworks") and "guild_id" in entry:
+                    errors.append(f"{prefix}.guild_id: この項目は使えません（{transport}ではteam_idを指定してください）")
     return errors
 
 

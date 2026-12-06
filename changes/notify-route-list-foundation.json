@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "通知経路を一覧で持てる内部基盤を追加する",
+  "summary": "通知設定に複数経路を表す内部の正規形を追加しました。既存の通知先はdefault経路として今までどおり使われ、配送自体は従来の1経路のままです。",
+  "upgrade": "追加操作は不要です。既存の通知設定は変えずに使えます。notify.routesを設定した場合は、経路名・接続種別・宛先の必須項目が検査されます。",
+  "details": [
+    "既存のnotify.discord・notify.slack・notify.lineworksはroute_idがdefaultの経路として読みます。",
+    "追加経路はnotify.routesに一覧で持ち、route_idの重複や宛先項目の欠落を設定検査で拒否します。"
+  ],
+  "refs": [
+    "#543",
+    "mcs/notify/notify_scope.py",
+    "mcs/core/mcs_config.py",
+    "tests/notify/test_notify_routes.py"
+  ]
+}

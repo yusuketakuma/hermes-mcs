@@ -1,0 +1,50 @@
+"""Canonical notification routes keep the legacy default exact while carrying extra destinations."""
+import mcs_config
+import notify_scope
+
+
+def cfg():
+    return {"notify": {
+        "interactive": "discord",
+        "discord": {"profile": "bot", "application_id": "app", "guild_id": "guild", "channel_id": "cards"},
+        "routes": [
+            {"route_id": "team", "transport": "slack", "profile": "bot", "application_id": "app",
+             "team_id": "team", "channel_id": "shared"},
+            {"route_id": "broken", "transport": "slack", "profile": "bot", "application_id": "app",
+             "team_id": "team"},
+        ],
+    }}
+
+
+def test_legacy_default_scope_is_unchanged_and_extra_routes_are_canonical():
+    found = notify_scope.routes(cfg())
+    assert notify_scope.delivery_scope(cfg()) == {
+        "profile": "bot", "application_id": "app", "guild_id": "guild", "channel_id": "cards"}
+    assert found[0] == {
+        "route_id": "default", "transport": "discord", "profile": "bot", "application_id": "app",
+        "guild_id": "guild", "channel_id": "cards"}
+    assert found[1] == {
+        "route_id": "team", "transport": "slack", "profile": "bot", "application_id": "app",
+        "team_id": "team", "channel_id": "shared"}
+    assert [route["route_id"] for route in found] == ["default", "team"]
+
+
+def test_duplicate_or_default_extra_route_ids_do_not_shadow_the_legacy_default():
+    value = cfg()
+    extra = dict(value["notify"]["routes"][0])
+    extra["route_id"] = "default"
+    value["notify"]["routes"] = [extra]
+    assert [route["route_id"] for route in notify_scope.routes(value)] == ["default"]
+    assert notify_scope.route_scope(notify_scope.routes(value)[0]) == notify_scope.delivery_scope(value)
+
+
+def test_validate_notify_routes_rejects_bad_shapes_without_rejecting_valid_routes():
+    valid = cfg()["notify"]
+    valid["routes"] = valid["routes"][:1]
+    assert not mcs_config.validate_notify(valid)
+    bad = {"routes": [{"route_id": "default", "transport": "slack", "profile": "p",
+                       "application_id": "a", "team_id": "t", "channel_id": "c", "unexpected": True}]}
+    errors = mcs_config.validate_notify(bad)
+    assert any("routes[0].route_id" in error for error in errors)
+    assert any("unexpected" in error for error in errors)
+    assert any("routes" in error for error in mcs_config.validate_notify({"routes": {}}))
