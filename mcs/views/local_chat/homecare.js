@@ -1116,11 +1116,11 @@ function projectPlace(context) {
   const residents = context.residents || [];
   const keys = ["facility_name", "unit_name", "room_label"];
   const parts = [];
-  if (residents.length === 1) parts.push(...keys.map(key => residents[0][key]).filter(Boolean));
-  else for (const key of keys) {
+  for (const key of keys) {
     const values = new Set(residents.map(row => row[key] || ""));
-    if (values.size !== 1 || !values.values().next().value) break;
-    parts.push(values.values().next().value);
+    if (values.size !== 1) break;
+    const value = values.values().next().value;
+    if (value) parts.push(value);
   }
   const place = parts.join(" / ");
   if (!place) return context.kind === "facility_group" ? "施設の場所は未登録" : "個人宅";
