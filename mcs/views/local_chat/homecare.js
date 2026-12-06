@@ -1639,14 +1639,23 @@ function renderPatientViewSwitch() {
     box.append(button);
   }
 }
+function placeScopeBar() {
+  const bar = $("hc-scope-bar"), dock = $("scope-dock"), tools = $("hc-tools");
+  if (!bar || !dock || !tools) return;
+  const mobile = Boolean(globalThis.matchMedia?.("(max-width: 699px)")?.matches);
+  if (mobile) {dock.append(bar); dock.hidden = !hc.enabled;}
+  else {tools.append(bar); dock.hidden = true;}
+}
+globalThis.matchMedia?.("(max-width: 699px)")?.addEventListener?.("change", placeScopeBar);
 function validScope(value) {
   return value === "all" || value === "mine" || value === "home" || /^facility:\d+$/.test(value || "") || /^unit:\d+$/.test(value || "");
 }
 async function loadScopeBar() {
   const select = $("hc-scope");
   const label = select.closest("label") || select.parentNode;
-  if (!hc.enabled) {if (label) label.hidden = true; $("scope-outside").hidden = true; return;}
+  if (!hc.enabled) {if (label) label.hidden = true; $("scope-outside").hidden = true; placeScopeBar(); return;}
   if (label) label.hidden = false;
+  placeScopeBar();
   const startup = hashParams().get("scope");
   if (validScope(startup)) hc.scope = startup;
   let facilities = [];

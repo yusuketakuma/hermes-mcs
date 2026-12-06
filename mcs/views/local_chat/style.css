@@ -287,6 +287,14 @@ main:focus { outline: none; }
 .item-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
 .item-detail h2 { margin-top: 0; }
 .item-detail-reason { padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.hc-scope-bar { display: contents; }
 .hc-scope { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--muted); }
 .hc-scope select { max-width: 15em; }
 .scope-outside { font-size: var(--fs-xs); color: var(--muted); }
+.scope-dock { display: none; }
+@media (max-width: 699px) {
+  .scope-dock:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--bg-soft); }
+  .scope-dock .hc-scope { flex: 1; min-width: 0; }
+  .scope-dock .hc-scope select { flex: 1; min-width: 0; font-size: var(--fs-lg); padding: 6px 8px; }
+  .scope-dock .scope-outside { flex-shrink: 0; }
+}
