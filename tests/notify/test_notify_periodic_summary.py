@@ -539,6 +539,11 @@ def test_facility_resident_lines_carry_place_and_absence_without_storing_names(l
         record.update(slot="2026-10-01T12:00:00+09:00", upcoming=None, skipped=0)
         text = summary.render_text(led.db, record, homecare=hc)
         assert "合成 花子（光の苑 北棟 101・入院中）" in text
+        initial = summary.render_text(led.db, record, homecare=hc, privacy="initial")
+        assert "合○ 花○（光の苑 北棟・入院中）" in initial and "101" not in initial
+        minimal = summary.render_text(led.db, record, homecare=hc, privacy="minimal")
+        line = next(row for row in minimal.split("\n") if row.startswith("💊 "))
+        assert line.startswith("💊 **患者記録**") and "残薬の確認" not in line and "光の苑" not in line
     finally:
         hc.close()
 
@@ -570,6 +575,21 @@ def test_maybe_issue_reads_the_sites_homecare_ledger_without_an_injected_connect
     _post(led, 100, T - 600, pid=11, facts={"summary": "残薬の確認"})
     assert summary.maybe_issue(led, ON, now=T) == 1
     assert "合成 花子（光の苑 北棟 101）" in _text(led)
+
+
+def test_maybe_issue_applies_the_configured_preview_privacy(led, tmp_path, monkeypatch):
+    root = tmp_path / "site"
+    hc = _homecare_ledger(root / "data")
+    _resident(hc, "台帳 花子", "101", link=11)
+    hc.close()
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    _patient(led, 11, name="合成 花子")
+    _post(led, 100, T - 600, pid=11, facts={"summary": "残薬の確認"})
+    private = {**ON, "notify": {"preview_privacy": "minimal"}}
+    assert summary.maybe_issue(led, private, now=T) == 1
+    line = next(row for row in _text(led).split("\n") if row.startswith("💊 "))
+    assert line.startswith("-# ") is False and "**患者記録**" in line and "残薬の確認" not in line
 
 
 def test_the_flush_reads_an_unreadable_config_once_as_unknown(monkeypatch, tmp_path):

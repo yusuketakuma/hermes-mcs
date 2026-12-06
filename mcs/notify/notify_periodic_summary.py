@@ -32,6 +32,7 @@ from mcs_config import positive_number_problem
 from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name
+from notify_preview import masked_name, preview_privacy
 from notify_render import live_notification_rows
 from structured_view import structured_summary
 import homecare_mcs_context
@@ -191,11 +192,13 @@ def _when(moment, today) -> str:
 _ABSENCE_LABELS = {"hospital": "入院中", "overnight": "外泊中", "short_stay": "短期入所中", "pause": "休止中"}
 
 
-def _homecare_suffix(project, base) -> str:
+def _homecare_suffix(project, base, privacy) -> str:
     """A compact place/status suffix; a facility group is never drawn as if it were one resident."""
     if not isinstance(project, dict) or not project.get("residents"):
         return ""
     residents = project["residents"]
+    if privacy == "minimal":
+        return ""
     if project.get("kind") == "facility_group":
         facilities = sorted({r.get("facility_name") for r in residents if r.get("facility_name")})
         facility = facilities[0] if len(facilities) == 1 else "複数施設" if facilities else "施設"
@@ -203,15 +206,15 @@ def _homecare_suffix(project, base) -> str:
             facility = "施設"
         return f"（{facility}グループ・入居者{len(residents)}名・入居者未仕分け）"
     resident = residents[0]
-    place = " ".join(part for part in (resident.get("facility_name"), resident.get("unit_name"),
-                                       resident.get("room_label")) if part)
+    room = resident.get("room_label") if privacy == "full" else ""
+    place = " ".join(part for part in (resident.get("facility_name"), resident.get("unit_name"), room) if part)
     parts = [place] if place else []
     if resident.get("absence_kind") in _ABSENCE_LABELS:
         parts.append(_ABSENCE_LABELS[resident["absence_kind"]])
     return f"（{'・'.join(parts)}）" if parts else ""
 
 
-def render_text(db, record, *, subtext: bool = False, homecare=None) -> str:
+def render_text(db, record, *, subtext: bool = False, homecare=None, privacy="full") -> str:
     """The record as the chat text, in ``summary_markup``'s line grammar: a title, one line of
     counts that names every icon, each post led by its icon, and one line of notes. Patient names
     are resolved here, not stored. ``subtext`` writes the notes in Discord's small text."""
@@ -228,8 +231,12 @@ def render_text(db, record, *, subtext: bool = False, homecare=None) -> str:
     for key, entries in grouped.items():
         for entry in entries:
             who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
-            who += _homecare_suffix(homecare_mcs_context.resolve(homecare, entry.get("homecare")), who)
-            summary = None if key == "unsummarized" else (
+            if privacy == "minimal":
+                who = "施設グループ" if (entry.get("homecare") or {}).get("kind") == "facility_group" else "患者記録"
+            elif privacy == "initial" and (entry.get("homecare") or {}).get("kind") != "facility_group":
+                who = masked_name(who)
+            who += _homecare_suffix(homecare_mcs_context.resolve(homecare, entry.get("homecare")), who, privacy)
+            summary = None if key == "unsummarized" or privacy == "minimal" else (
                 plain_notice(entry["summary"], SUMMARY_CAP) or "要約なし（本文を確認してください）")
             lines.append(markup.entry(SECTIONS[key][0], markup.literal(who),
                                       _when(datetime.fromtimestamp(entry["posted_at"], JST), end.date()),
@@ -288,7 +295,8 @@ def maybe_issue(ledger, cfg, now=None) -> int:
         record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
                       skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
         target = notify_sender.target(cfg or {}, KIND)
-        text = render_text(db, record, subtext=(target or "").startswith("discord:"), homecare=homecare)
+        text = render_text(db, record, subtext=(target or "").startswith("discord:"), homecare=homecare,
+                           privacy=preview_privacy(cfg))
     finally:
         if homecare is not None:
             homecare.close()
