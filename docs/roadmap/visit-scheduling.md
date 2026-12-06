@@ -78,43 +78,39 @@
 
 | 段 | 件数 | 版 |
 | --- | --- | --- |
-| 段0 下調べと設計 | 9 | v1.5.0〜v1.7.0 |
-| 段1 処方から見込み日とお知らせ | 13 | v1.6.0〜v1.10.0 |
-| 段2 レセコンからの取込 | 9 | v1.7.0〜v1.11.0 |
-| 段3 予定の基盤 | 14 | v1.7.0〜v1.11.0 |
-| 段4 地図・ルート・予定の提案 | 12 | v1.9.0〜v1.12.0 |
-| 段5 患者の情報 | 6 | v1.8.0〜v1.11.0 |
-| 段6 出力と実績 | 7 | v1.8.0〜v1.11.0 |
-| 段7 ローカル推論で先回りする | 22 | v1.9.0〜v1.13.0 |
-| 段8 周辺の機能と外への共有 | 16 | v1.10.0〜v1.13.0 |
+| 段0 下調べと設計 | 9 | v1.5.0〜v1.9.0 |
+| 段1 処方から見込み日とお知らせ | 13 | v1.9.0〜v1.11.0 |
+| 段2 レセコンからの取込 | 9 | v1.9.0〜v1.13.0 |
+| 段3 予定の基盤 | 14 | v1.9.0〜v1.12.0 |
+| 段4 地図・ルート・予定の提案 | 12 | v1.10.0〜v1.12.0 |
+| 段5 患者の情報 | 6 | v1.10.0〜v1.12.0 |
+| 段6 出力と実績 | 7 | v1.10.0〜v1.13.0 |
+| 段7 ローカル推論で先回りする | 22 | v1.11.0〜v1.13.0 |
+| 段8 周辺の機能と外への共有 | 16 | v1.13.0 |
 
-承認済みの版の順（[画面構成と読取りの計画](multi-patient-ux.md#版の全体計画)）と、前からある issue の版は動かしていません。この計画の issue を、依存の順に v1.5.0〜v1.13.0 へ置きました。
+版の正本は issue の版ラベルです。2026-12-07 の再編では、予定・処方の土台を v1.9.0、訪問運用と出力を v1.10.0、推論を使った業務支援を v1.11.0、事業所運営と高度な推論を v1.12.0、外部連携と送出を v1.13.0 に寄せました。
 
-| 版 | 主題 | この計画 | 前からある issue と合わせて |
+| 版 | 主題 | この計画 | open issue 全体 |
 | --- | --- | --- | --- |
 | v1.5.0 | 下調べと設計（仕様の入手条件、数え方、契約、合成データ、推論の共通の形、運営会社への照会、聞き取りの一覧） | 8件 | 25件 |
-| v1.6.0 | 処方から見込み日とお知らせ（手入力の処方だけで動く範囲） | 10件 | 24件 |
-| v1.7.0 | 取込口・候補の器・書込みの整理（#447〜#457 の基盤と同じ版） | 7件 | 26件 |
-| v1.8.0 | 取込の反映と受付一覧、訪問以外の予定、不在の期間、関係する事業所、出力の土台 | 8件 | 26件 |
-| v1.9.0 | 予定のカレンダー、患者の都合、予定チェック、予定表、訪問の前の1枚（推論なし）、推論の評価 | 14件 | 25件 |
-| v1.10.0 | 地図とルート、写真・ファイル、相手ごとの予定表、月の実績、外へ送る操作の契約 | 15件 | 24件 |
-| v1.11.0 | 予定の提案、勤務の表と拠点、MCS の投稿からの候補、読み取りと下書き（ローカル推論の最初の機能） | 18件 | 18件 |
-| v1.12.0 | 推論の2つ目の群、実績から学ぶ、災害の備え、連携の入口、事業所の数字 | 17件 | 17件 |
-| v1.13.0 | 外へ知らせる（所有者が選んだ経路だけ）、言葉で予定、周辺の機能 | 11件 | 11件 |
+| v1.6.0 | 締める・担当で受ける（この計画の実装はなし） | 0件 | 16件 |
+| v1.7.0 | 安全基盤・作業の器・施設の土台（書込み整理のみ） | 2件 | 21件 |
+| v1.8.0 | 施設で回す・静かに分ける（この計画の実装はなし） | 0件 | 18件 |
+| v1.9.0 | 予定・処方の土台（見込み日、予定の基盤、候補・取込の器） | 24件 | 24件 |
+| v1.10.0 | 訪問運用と出力（受付一覧、カレンダー操作、まとめ書き、地図、予定表） | 19件 | 25件 |
+| v1.11.0 | 推論を使った業務支援（OCR、下書き、予定提案、勤務・拠点） | 23件 | 26件 |
+| v1.12.0 | 事業所運営と高度な推論（実績から学ぶ、災害の備え、連携調査） | 17件 | 27件 |
+| v1.13.0 | 外部連携と送出（宛先と同意、外部カレンダー、外への知らせ） | 15件 | 15件 |
 
-v1.5.0〜v1.10.0 は、前からある issue と合わせると1版 24〜26件になり、目安（1版 15〜20件）を超えます。大きい issue を分けた結果でもありますが、どの版も期間は延びます。
-所有者は 2026-12-02 に、この置き方のままにすると決めました。
+`版未定` の親 issue #618 は件数に含めません。v1.9.0 以降は1版あたり15〜20件の目安を超える版がありますが、主題をまたぐ混入を減らすことを優先します。
 
 版の中の順（先に入れるもの → 使う側）:
 
-- v1.6.0: #629 → #681 → #682・#683 → #624 → #626 → #627 → #625 → #628 → #630
-- v1.7.0: #691 → #692 → #631・#632 → #633 → #634。#684 は #453 の後
-- v1.8.0: #441 の規則 → #639 → #441 の警告 → #641。#436 → #688 → #637。#705 は #642・#572 の印刷より前
-- v1.9.0: #640 → #646。#645・#651・#643 → #644。#435 → #703。#436 → #638。#705 → #650
-- v1.10.0: #697 → #647 → #648 → #698。#649 → #704 → #708 → #653。#672 → #720。#650 → #660
-- v1.11.0: #709 → #652。#708 → #710。#654 → #711。#658 → #699。#656 → #695。#660 → #707
-- v1.12.0: #709 → #713・#715・#716・#717。#700 → #701。#722 → #669 → #723
-- v1.13.0: #678 の答え → #677。#720・#726 → #674
+- v1.9.0: #631・#632 → #633・#634 → #681〜#684 → #624 → #626・#627・#625・#628・#630 → #639〜#646
+- v1.10.0: #687・#688 → #637。#693 → #694。#697 → #647・#648。#705 → #650・#660・#661。#685・#651・#654・#703 は運用面へ載せる
+- v1.11.0: #636 で評価の器を作り、#704・#708・#653 → #710。#709・#652 → #663・#655。#658 → #699、#656・#695 → 急な訪問・当番の面
+- v1.12.0: #721・#722 で連携と名簿の前提を確かめ、#712〜#717・#700・#701・#671・#669・#723・#666・#702 へ進む
+- v1.13.0: #720・#726 → #674・#677。#667・#668・#675・#673・#724 は所有者が選んだ経路だけにする
 
 実装グループの上限（`docs/development/GITHUB_WORKFLOW.md`「実装グループ」）に従い、版の中の群ごとに1つのグループから始めて、上限に達したら分けます。
 
@@ -165,7 +161,7 @@ v1.5.0〜v1.10.0 は、前からある issue と合わせると1版 24〜26件�
 
 | 計画 ID | issue | 段 | 版 | 規模 | 内容 |
 | --- | --- | --- | --- | --- | --- |
-| VS-00 | [#618](https://github.com/yusuketakuma/hermes-mcs/issues/618) | 親（roadmap） | v1.13.0 | — | 訪問の予定・処方・残薬の見込みを1つの流れにし、ローカル推論で入力を先回りする |
+| VS-00 | [#618](https://github.com/yusuketakuma/hermes-mcs/issues/618) | 親（roadmap） | 版未定 | — | 訪問の予定・処方・残薬の見込みを1つの流れにし、ローカル推論で入力を先回りする |
 | VS-01 | [#619](https://github.com/yusuketakuma/hermes-mcs/issues/619) | 段0 | v1.5.0 | S | レセコン連携（NSIPS）の仕様の入手条件・利用条件と、レセコン側の出力設定を確かめる |
 | VS-02 | [#620](https://github.com/yusuketakuma/hermes-mcs/issues/620) | 段0 | v1.5.0 | M | 職種モジュールの契約を広げ、見込み日・お知らせ・予定チェック・取込を core を変えずに足せる形にする |
 | VS-03 | [#621](https://github.com/yusuketakuma/hermes-mcs/issues/621) | 段0 | v1.5.0 | S | 「次回処方の見込み日」「薬が切れる見込み日」の数え方を決める |
@@ -174,60 +170,60 @@ v1.5.0〜v1.10.0 は、前からある issue と合わせると1版 24〜26件�
 | VS-101 | [#678](https://github.com/yusuketakuma/hermes-mcs/issues/678) | 段0 | v1.5.0 | S | MCS への投稿について運営会社へ照会し、答えが出るまで止める issue を決める |
 | VS-102 | [#679](https://github.com/yusuketakuma/hermes-mcs/issues/679) | 段0 | v1.5.0 | S | 予定・処方まわりで実証先に聞く項目を1枚にまとめ、既存の聞き取りと同じ機会に行う |
 | VS-103 | [#680](https://github.com/yusuketakuma/hermes-mcs/issues/680) | 段0 | v1.5.0 | M | この計画の文書を docs/roadmap/ に置き、版の全体計画の表とラベルの定義（版・homecare）を更新する |
-| VS-10 | [#624](https://github.com/yusuketakuma/hermes-mcs/issues/624) | 段1 | v1.6.0 | M | 処方履歴から「次回処方の見込み日」「薬が切れる見込み日」を出す読取りを作る |
-| VS-11 | [#625](https://github.com/yusuketakuma/hermes-mcs/issues/625) | 段1 | v1.6.0 | M | 患者の一覧に、直近の処方・次回処方の見込み・次の訪問・薬が切れる見込みを並べる |
-| VS-12 | [#626](https://github.com/yusuketakuma/hermes-mcs/issues/626) | 段1 | v1.6.0 | M | 台帳から出す「お知らせ」の器を作り、次の訪問が決まっていない患者を「今日」に出す |
-| VS-13 | [#627](https://github.com/yusuketakuma/hermes-mcs/issues/627) | 段1 | v1.6.0 | M | 処方箋の未着・訪問前の薬切れ・処方に対する予定の未作成・届く見込みの到着状況をお知らせに足す |
-| VS-14 | [#628](https://github.com/yusuketakuma/hermes-mcs/issues/628) | 段1 | v1.6.0 | M | 患者ごとのカレンダーに処方日・訪問日・見込み日を重ね、見込み日を手で直せるようにする |
-| VS-15 | [#629](https://github.com/yusuketakuma/hermes-mcs/issues/629) | 段1 | v1.6.0 | M | 処方の入力を速くする（前回の複製・マスター検索）と、一包化・混合・コメントの項目を足す |
-| VS-16 | [#630](https://github.com/yusuketakuma/hermes-mcs/issues/630) | 段1 | v1.6.0 | M | 前回の処方との違い（追加・中止・用量や日数の変更）を出す |
-| VS-104 | [#681](https://github.com/yusuketakuma/hermes-mcs/issues/681) | 段1 | v1.6.0 | S | 誤って入れた処方・出し直しで不要になった処方を取り消せるようにする（行は消さず、見込み日・お知らせ・違いの計算から外す） |
-| VS-105 | [#682](https://github.com/yusuketakuma/hermes-mcs/issues/682) | 段1 | v1.6.0 | M | 処方元（医療機関・診療科）を1つの記録にまとめ、表記ゆれで見込み日が割れないようにする |
-| VS-106 | [#683](https://github.com/yusuketakuma/hermes-mcs/issues/683) | 段1 | v1.6.0 | M | 処方の行に区分（毎日・頓用・外用）・服用の時点・1日の量を持たせ、用法の文字から規則で読んで埋める |
-| VS-06 | [#631](https://github.com/yusuketakuma/hermes-mcs/issues/631) | 段0 | v1.7.0 | L | 候補（確認待ちの提案）の表と、採用・不採用の経路を作る |
-| VS-107 | [#684](https://github.com/yusuketakuma/hermes-mcs/issues/684) | 段1 | v1.7.0 | S | 処方の内容を文字で写し（申し送り用）、履歴のどの処方からでも新しい処方の下書きを作れるようにする |
-| VS-20 | [#632](https://github.com/yusuketakuma/hermes-mcs/issues/632) | 段2 | v1.7.0 | L | 外のシステムのファイルを受ける取込口（受けるフォルダ・検疫・重複の排除・取込の記録）を職種共通で作る |
-| VS-21 | [#633](https://github.com/yusuketakuma/hermes-mcs/issues/633) | 段2 | v1.7.0 | M | レセコンの書き出し（NSIPS）を読む解析器を標準ライブラリで作る |
-| VS-22 | [#634](https://github.com/yusuketakuma/hermes-mcs/issues/634) | 段2 | v1.7.0 | M | 外のシステムの患者番号を台帳の患者に結ぶ（候補を出し、人が確定する） |
+| VS-10 | [#624](https://github.com/yusuketakuma/hermes-mcs/issues/624) | 段1 | v1.9.0 | M | 処方履歴から「次回処方の見込み日」「薬が切れる見込み日」を出す読取りを作る |
+| VS-11 | [#625](https://github.com/yusuketakuma/hermes-mcs/issues/625) | 段1 | v1.9.0 | M | 患者の一覧に、直近の処方・次回処方の見込み・次の訪問・薬が切れる見込みを並べる |
+| VS-12 | [#626](https://github.com/yusuketakuma/hermes-mcs/issues/626) | 段1 | v1.9.0 | M | 台帳から出す「お知らせ」の器を作り、次の訪問が決まっていない患者を「今日」に出す |
+| VS-13 | [#627](https://github.com/yusuketakuma/hermes-mcs/issues/627) | 段1 | v1.9.0 | M | 処方箋の未着・訪問前の薬切れ・処方に対する予定の未作成・届く見込みの到着状況をお知らせに足す |
+| VS-14 | [#628](https://github.com/yusuketakuma/hermes-mcs/issues/628) | 段1 | v1.9.0 | M | 患者ごとのカレンダーに処方日・訪問日・見込み日を重ね、見込み日を手で直せるようにする |
+| VS-15 | [#629](https://github.com/yusuketakuma/hermes-mcs/issues/629) | 段1 | v1.9.0 | M | 処方の入力を速くする（前回の複製・マスター検索）と、一包化・混合・コメントの項目を足す |
+| VS-16 | [#630](https://github.com/yusuketakuma/hermes-mcs/issues/630) | 段1 | v1.9.0 | M | 前回の処方との違い（追加・中止・用量や日数の変更）を出す |
+| VS-104 | [#681](https://github.com/yusuketakuma/hermes-mcs/issues/681) | 段1 | v1.9.0 | S | 誤って入れた処方・出し直しで不要になった処方を取り消せるようにする（行は消さず、見込み日・お知らせ・違いの計算から外す） |
+| VS-105 | [#682](https://github.com/yusuketakuma/hermes-mcs/issues/682) | 段1 | v1.9.0 | M | 処方元（医療機関・診療科）を1つの記録にまとめ、表記ゆれで見込み日が割れないようにする |
+| VS-106 | [#683](https://github.com/yusuketakuma/hermes-mcs/issues/683) | 段1 | v1.9.0 | M | 処方の行に区分（毎日・頓用・外用）・服用の時点・1日の量を持たせ、用法の文字から規則で読んで埋める |
+| VS-06 | [#631](https://github.com/yusuketakuma/hermes-mcs/issues/631) | 段0 | v1.9.0 | L | 候補（確認待ちの提案）の表と、採用・不採用の経路を作る |
+| VS-107 | [#684](https://github.com/yusuketakuma/hermes-mcs/issues/684) | 段1 | v1.9.0 | S | 処方の内容を文字で写し（申し送り用）、履歴のどの処方からでも新しい処方の下書きを作れるようにする |
+| VS-20 | [#632](https://github.com/yusuketakuma/hermes-mcs/issues/632) | 段2 | v1.9.0 | L | 外のシステムのファイルを受ける取込口（受けるフォルダ・検疫・重複の排除・取込の記録）を職種共通で作る |
+| VS-21 | [#633](https://github.com/yusuketakuma/hermes-mcs/issues/633) | 段2 | v1.9.0 | M | レセコンの書き出し（NSIPS）を読む解析器を標準ライブラリで作る |
+| VS-22 | [#634](https://github.com/yusuketakuma/hermes-mcs/issues/634) | 段2 | v1.9.0 | M | 外のシステムの患者番号を台帳の患者に結ぶ（候補を出し、人が確定する） |
 | VS-114 | [#691](https://github.com/yusuketakuma/hermes-mcs/issues/691) | 段3 | v1.7.0 | S | 台帳の書込みを、トランザクションを開く外側と、開いた中で呼べる内側に分ける |
 | VS-115 | [#692](https://github.com/yusuketakuma/hermes-mcs/issues/692) | 段3 | v1.7.0 | M | 有効なモジュールの一覧を設定の1か所で決め、人でない実行者（定期ジョブ・取込）の書込みの名乗り方と監査の残し方を決める |
-| VS-23 | [#637](https://github.com/yusuketakuma/hermes-mcs/issues/637) | 段2 | v1.8.0 | L | 処方箋の受付一覧（届いた・届いていない・結べない）を作り、一覧から予定を作れるようにする |
-| VS-110 | [#687](https://github.com/yusuketakuma/hermes-mcs/issues/687) | 段2 | v1.8.0 | M | 取込の定期ジョブを登録する（Hermes の経路と独立実行の両方、間隔・止め方・失敗時） |
-| VS-111 | [#688](https://github.com/yusuketakuma/hermes-mcs/issues/688) | 段2 | v1.8.0 | M | 取込の記録を処方履歴へ反映する（手入力との重なり・訂正・やり直し、人でない実行者の監査） |
-| VS-30 | [#639](https://github.com/yusuketakuma/hermes-mcs/issues/639) | 段3 | v1.8.0 | M | 訪問以外の予定（会議・研修・休み・店内の業務）を予定に持つ |
-| VS-33 | [#641](https://github.com/yusuketakuma/hermes-mcs/issues/641) | 段3 | v1.8.0 | M | 入院・一時休止を期間で持ち、期間中の予定とお知らせを止める（個人宅を含む全患者） |
-| VS-116 | [#693](https://github.com/yusuketakuma/hermes-mcs/issues/693) | 段3 | v1.8.0 | M | 訪問をまとめて書く共通の束（複数の訪問の作成・移動・担当替えを1回の操作で書き、まとめて取り消せる）を作る |
-| VS-50 | [#642](https://github.com/yusuketakuma/hermes-mcs/issues/642) | 段5 | v1.8.0 | L | 関係する事業所（医療機関・訪問看護・居宅介護支援など）と担当者の連絡先を台帳に持ち、患者に結ぶ |
-| VS-128 | [#705](https://github.com/yusuketakuma/hermes-mcs/issues/705) | 段6 | v1.8.0 | M | 出力の土台（印刷用の表示・CSV・出力の記録）を作る |
-| VS-108 | [#685](https://github.com/yusuketakuma/hermes-mcs/issues/685) | 段1 | v1.9.0 | M | 連休・年末年始の前に、休みの間に見込み日が来る患者と、前倒しで要る処方・訪問をまとめて出す |
+| VS-23 | [#637](https://github.com/yusuketakuma/hermes-mcs/issues/637) | 段2 | v1.10.0 | L | 処方箋の受付一覧（届いた・届いていない・結べない）を作り、一覧から予定を作れるようにする |
+| VS-110 | [#687](https://github.com/yusuketakuma/hermes-mcs/issues/687) | 段2 | v1.10.0 | M | 取込の定期ジョブを登録する（Hermes の経路と独立実行の両方、間隔・止め方・失敗時） |
+| VS-111 | [#688](https://github.com/yusuketakuma/hermes-mcs/issues/688) | 段2 | v1.10.0 | M | 取込の記録を処方履歴へ反映する（手入力との重なり・訂正・やり直し、人でない実行者の監査） |
+| VS-30 | [#639](https://github.com/yusuketakuma/hermes-mcs/issues/639) | 段3 | v1.9.0 | M | 訪問以外の予定（会議・研修・休み・店内の業務）を予定に持つ |
+| VS-33 | [#641](https://github.com/yusuketakuma/hermes-mcs/issues/641) | 段3 | v1.9.0 | M | 入院・一時休止を期間で持ち、期間中の予定とお知らせを止める（個人宅を含む全患者） |
+| VS-116 | [#693](https://github.com/yusuketakuma/hermes-mcs/issues/693) | 段3 | v1.10.0 | M | 訪問をまとめて書く共通の束（複数の訪問の作成・移動・担当替えを1回の操作で書き、まとめて取り消せる）を作る |
+| VS-50 | [#642](https://github.com/yusuketakuma/hermes-mcs/issues/642) | 段5 | v1.9.0 | L | 関係する事業所（医療機関・訪問看護・居宅介護支援など）と担当者の連絡先を台帳に持ち、患者に結ぶ |
+| VS-128 | [#705](https://github.com/yusuketakuma/hermes-mcs/issues/705) | 段6 | v1.10.0 | M | 出力の土台（印刷用の表示・CSV・出力の記録）を作る |
+| VS-108 | [#685](https://github.com/yusuketakuma/hermes-mcs/issues/685) | 段1 | v1.10.0 | M | 連休・年末年始の前に、休みの間に見込み日が来る患者と、前倒しで要る処方・訪問をまとめて出す |
 | VS-26 | [#638](https://github.com/yusuketakuma/hermes-mcs/issues/638) | 段2 | v1.9.0 | M | 訪問時の残りの日数から、配達薬の服用開始の見込みと手元の薬が切れる見込みを補正する |
-| VS-112 | [#689](https://github.com/yusuketakuma/hermes-mcs/issues/689) | 段2 | v1.9.0 | S | 取込の健全さ（止まっている・件数が急に減った・解析できない記録が増えた）を「今日」のお知らせに出す |
+| VS-112 | [#689](https://github.com/yusuketakuma/hermes-mcs/issues/689) | 段2 | v1.10.0 | S | 取込の健全さ（止まっている・件数が急に減った・解析できない記録が増えた）を「今日」のお知らせに出す |
 | VS-32 | [#640](https://github.com/yusuketakuma/hermes-mcs/issues/640) | 段3 | v1.9.0 | M | 患者の都合（訪問できない曜日・時間帯）と訪問の頻度の目安を台帳に持つ |
 | VS-74 | [#643](https://github.com/yusuketakuma/hermes-mcs/issues/643) | 段3 | v1.9.0 | M | 医師の往診など他の事業所の訪問予定を患者に持ち、自分たちの予定と見込み日に使う |
 | VS-31 | [#644](https://github.com/yusuketakuma/hermes-mcs/issues/644) | 段3 | v1.9.0 | M | 予定のカレンダーを作る（職員ごとの列・週・月、絞り込み） |
 | VS-35 | [#646](https://github.com/yusuketakuma/hermes-mcs/issues/646) | 段3 | v1.9.0 | M | 期間を選んで予定をまとめて確かめる「予定チェック」を作る（重なり・入れ忘れ・回数の超過） |
-| VS-40 | [#635](https://github.com/yusuketakuma/hermes-mcs/issues/635) | 段4 | v1.9.0 | S | 地図の出し方（地図の画像の出どころ・利用条件・外へ出る情報）と、災害の想定区域のデータを確かめる |
+| VS-40 | [#635](https://github.com/yusuketakuma/hermes-mcs/issues/635) | 段4 | v1.10.0 | S | 地図の出し方（地図の画像の出どころ・利用条件・外へ出る情報）と、災害の想定区域のデータを確かめる |
 | VS-34 | [#645](https://github.com/yusuketakuma/hermes-mcs/issues/645) | 段5 | v1.9.0 | M | 患者に短い印（タグ）と基本の項目（性別・開始日・外の患者番号の表示）を足す |
-| VS-126 | [#703](https://github.com/yusuketakuma/hermes-mcs/issues/703) | 段5 | v1.9.0 | S | 訪問に、自由に書けるメモの欄と保存を足す（推論なし） |
-| VS-60 | [#650](https://github.com/yusuketakuma/hermes-mcs/issues/650) | 段6 | v1.9.0 | L | 日・週・月の予定表を、出力の土台の上に帳票として作る |
-| VS-73 | [#651](https://github.com/yusuketakuma/hermes-mcs/issues/651) | 段6 | v1.9.0 | M | 予定の行に、その訪問の準備の状態（処方の到着・調剤・監査・セット）を出す |
-| VS-80 | [#636](https://github.com/yusuketakuma/hermes-mcs/issues/636) | 段7 | v1.9.0 | M | 台帳まわりの推論（候補の抽出・書類の読み取り・下書き）の完全合成の評価と、枠の待ち時間の測定を作る |
-| VS-84 | [#654](https://github.com/yusuketakuma/hermes-mcs/issues/654) | 段7 | v1.9.0 | M | 訪問の前に読む1枚を作る（前回からの MCS の変化・処方の違い・見込み日を決まった並べ方でまとめる） |
+| VS-126 | [#703](https://github.com/yusuketakuma/hermes-mcs/issues/703) | 段5 | v1.10.0 | S | 訪問に、自由に書けるメモの欄と保存を足す（推論なし） |
+| VS-60 | [#650](https://github.com/yusuketakuma/hermes-mcs/issues/650) | 段6 | v1.10.0 | L | 日・週・月の予定表を、出力の土台の上に帳票として作る |
+| VS-73 | [#651](https://github.com/yusuketakuma/hermes-mcs/issues/651) | 段6 | v1.10.0 | M | 予定の行に、その訪問の準備の状態（処方の到着・調剤・監査・セット）を出す |
+| VS-80 | [#636](https://github.com/yusuketakuma/hermes-mcs/issues/636) | 段7 | v1.11.0 | M | 台帳まわりの推論（候補の抽出・書類の読み取り・下書き）の完全合成の評価と、枠の待ち時間の測定を作る |
+| VS-84 | [#654](https://github.com/yusuketakuma/hermes-mcs/issues/654) | 段7 | v1.10.0 | M | 訪問の前に読む1枚を作る（前回からの MCS の変化・処方の違い・見込み日を決まった並べ方でまとめる） |
 | VS-109 | [#686](https://github.com/yusuketakuma/hermes-mcs/issues/686) | 段1 | v1.10.0 | M | 台帳のお知らせの件数を、日次一覧と勤務開始の差分（#537）に載せる |
 | VS-117 | [#694](https://github.com/yusuketakuma/hermes-mcs/issues/694) | 段3 | v1.10.0 | M | 予定のカレンダーに時間の軸・空きの検索・予定の移動と担当替えの操作を足す |
 | VS-41 | [#647](https://github.com/yusuketakuma/hermes-mcs/issues/647) | 段4 | v1.10.0 | M | 患者の位置を地図に出す（患者マップ） |
 | VS-42 | [#648](https://github.com/yusuketakuma/hermes-mcs/issues/648) | 段4 | v1.10.0 | M | ルートの表を広げる（区間ごとの移動時間と合計、午前・午後） |
 | VS-120 | [#697](https://github.com/yusuketakuma/hermes-mcs/issues/697) | 段4 | v1.10.0 | M | 位置の台帳を作る（患者と出発地の座標の保存、まとめて検索、決まらなかった住所の記録、手での修正、外へ送った事実の記録） |
-| VS-121 | [#698](https://github.com/yusuketakuma/hermes-mcs/issues/698) | 段4 | v1.10.0 | M | ルートの道の線と、職員ごとのルートの重ね表示、地図アプリで開くリンクを作る |
-| VS-51 | [#649](https://github.com/yusuketakuma/hermes-mcs/issues/649) | 段5 | v1.10.0 | L | 患者ごとの写真・ファイル（玄関や駐車位置、指示書など）を台帳の横に安全に保存する |
-| VS-127 | [#704](https://github.com/yusuketakuma/hermes-mcs/issues/704) | 段5 | v1.10.0 | M | 患者のファイルの写し・復元・保存期間の決まりを作る（data/homecare_files/） |
+| VS-121 | [#698](https://github.com/yusuketakuma/hermes-mcs/issues/698) | 段4 | v1.11.0 | M | ルートの道の線と、職員ごとのルートの重ね表示、地図アプリで開くリンクを作る |
+| VS-51 | [#649](https://github.com/yusuketakuma/hermes-mcs/issues/649) | 段5 | v1.11.0 | L | 患者ごとの写真・ファイル（玄関や駐車位置、指示書など）を台帳の横に安全に保存する |
+| VS-127 | [#704](https://github.com/yusuketakuma/hermes-mcs/issues/704) | 段5 | v1.11.0 | M | 患者のファイルの写し・復元・保存期間の決まりを作る（data/homecare_files/） |
 | VS-61 | [#660](https://github.com/yusuketakuma/hermes-mcs/issues/660) | 段6 | v1.10.0 | M | 渡す相手ごとの予定表（患者・家族向け、施設向け、関係する事業所向け）を作る |
 | VS-63 | [#661](https://github.com/yusuketakuma/hermes-mcs/issues/661) | 段6 | v1.10.0 | M | 月の訪問の実績を確かめる面（予定と実施の突合、個人宅と施設の別の件数、一覧と集計の出力）を作る |
-| VS-82 | [#653](https://github.com/yusuketakuma/hermes-mcs/issues/653) | 段7 | v1.10.0 | L | FAX や写真で届いた処方箋を上げ、元の画像と並べて処方を入力できるようにする |
-| VS-131 | [#708](https://github.com/yusuketakuma/hermes-mcs/issues/708) | 段7 | v1.10.0 | M | 台帳のファイルを OCR にかける入口を作る（読んだ文字は台帳の側に置き、原本DBへ流さない） |
-| VS-93 | [#672](https://github.com/yusuketakuma/hermes-mcs/issues/672) | 段8 | v1.10.0 | M | 予定を外へ知らせる経路（メール・SMS・MCS への投稿・外のカレンダー）と、オンラインの面談・現在地の扱いを、安全の決まりに照らして決める |
-| VS-143 | [#720](https://github.com/yusuketakuma/hermes-mcs/issues/720) | 段8 | v1.10.0 | S | 外へ送る操作の共通の契約（宛先の確かめ・人の承認・送った記録・失敗時・止め方）を1つの文書にする |
-| VS-144 | [#721](https://github.com/yusuketakuma/hermes-mcs/issues/721) | 段8 | v1.10.0 | S | 外のシステムとの連携で要るものを実証先に聞き、ファイルのやり取りで足りるかを決める |
+| VS-82 | [#653](https://github.com/yusuketakuma/hermes-mcs/issues/653) | 段7 | v1.11.0 | L | FAX や写真で届いた処方箋を上げ、元の画像と並べて処方を入力できるようにする |
+| VS-131 | [#708](https://github.com/yusuketakuma/hermes-mcs/issues/708) | 段7 | v1.11.0 | M | 台帳のファイルを OCR にかける入口を作る（読んだ文字は台帳の側に置き、原本DBへ流さない） |
+| VS-93 | [#672](https://github.com/yusuketakuma/hermes-mcs/issues/672) | 段8 | v1.13.0 | M | 予定を外へ知らせる経路（メール・SMS・MCS への投稿・外のカレンダー）と、オンラインの面談・現在地の扱いを、安全の決まりに照らして決める |
+| VS-143 | [#720](https://github.com/yusuketakuma/hermes-mcs/issues/720) | 段8 | v1.13.0 | S | 外へ送る操作の共通の契約（宛先の確かめ・人の承認・送った記録・失敗時・止め方）を1つの文書にする |
+| VS-144 | [#721](https://github.com/yusuketakuma/hermes-mcs/issues/721) | 段8 | v1.12.0 | S | 外のシステムとの連携で要るものを実証先に聞き、ファイルのやり取りで足りるかを決める |
 | VS-113 | [#690](https://github.com/yusuketakuma/hermes-mcs/issues/690) | 段2 | v1.11.0 | M | 届いた処方から、次の訪問・配達の予定の候補を規則で出す |
 | VS-36 | [#656](https://github.com/yusuketakuma/hermes-mcs/issues/656) | 段3 | v1.11.0 | M | 職員の勤務の表（シフト）を作り、予定と重ねて見る |
 | VS-37 | [#657](https://github.com/yusuketakuma/hermes-mcs/issues/657) | 段3 | v1.11.0 | L | 拠点（店舗）を台帳に持ち、職員・患者・予定を拠点で絞り、拠点をまたいで見る |
@@ -245,7 +241,7 @@ v1.5.0〜v1.10.0 は、前からある issue と合わせると1版 24〜26件�
 | VS-132 | [#709](https://github.com/yusuketakuma/hermes-mcs/issues/709) | 段7 | v1.11.0 | M | MCS の投稿から、入院・退院・転院と書式どおりの訪問予定を、規則で台帳の候補にする |
 | VS-133 | [#710](https://github.com/yusuketakuma/hermes-mcs/issues/710) | 段7 | v1.11.0 | L | OCR の文字から、処方の入力の下書きを作る |
 | VS-134 | [#711](https://github.com/yusuketakuma/hermes-mcs/issues/711) | 段7 | v1.11.0 | M | 訪問の前の1枚に、重なった確認事項を束ねる推論の段を足す |
-| VS-145 | [#722](https://github.com/yusuketakuma/hermes-mcs/issues/722) | 段8 | v1.11.0 | S | 近くの事業所の公開の名簿の入手の方法・利用条件・更新の頻度を確かめる |
+| VS-145 | [#722](https://github.com/yusuketakuma/hermes-mcs/issues/722) | 段8 | v1.12.0 | S | 近くの事業所の公開の名簿の入手の方法・利用条件・更新の頻度を確かめる |
 | VS-45 | [#666](https://github.com/yusuketakuma/hermes-mcs/issues/666) | 段4 | v1.12.0 | M | 災害のときに確かめる患者の一覧（優先の順つき）を作る |
 | VS-123 | [#700](https://github.com/yusuketakuma/hermes-mcs/issues/700) | 段4 | v1.12.0 | L | 期間の提案（週・月の単位で、患者ごとの訪問日の案を出す）を作る |
 | VS-124 | [#701](https://github.com/yusuketakuma/hermes-mcs/issues/701) | 段4 | v1.12.0 | M | 急な欠勤のときに、その職員の予定を他の職員・別の日へ振り直す案を出す |
@@ -259,8 +255,8 @@ v1.5.0〜v1.10.0 は、前からある issue と合わせると1版 24〜26件�
 | VS-138 | [#715](https://github.com/yusuketakuma/hermes-mcs/issues/715) | 段7 | v1.12.0 | M | MCS に書かれた薬の言及と台帳の処方を照合し、違いを確認の候補にする |
 | VS-139 | [#716](https://github.com/yusuketakuma/hermes-mcs/issues/716) | 段7 | v1.12.0 | M | MCS の投稿者と投稿から、関係する事業所・担当者の候補と、交代の候補を出す |
 | VS-140 | [#717](https://github.com/yusuketakuma/hermes-mcs/issues/717) | 段7 | v1.12.0 | M | 処方提案・照会の後の返事を MCS の投稿から拾い、候補として連絡の記録に結ぶ |
-| VS-67 | [#667](https://github.com/yusuketakuma/hermes-mcs/issues/667) | 段8 | v1.12.0 | M | 他のシステムとつなぐ入口（予定の読取り、患者・施設の登録）を、取込と書き出しの決まりの上に作る |
-| VS-68 | [#668](https://github.com/yusuketakuma/hermes-mcs/issues/668) | 段8 | v1.12.0 | M | 職員が自分の予定を端末のカレンダーで見られる出力（患者の名前を出さない既定）を作る |
+| VS-67 | [#667](https://github.com/yusuketakuma/hermes-mcs/issues/667) | 段8 | v1.13.0 | M | 他のシステムとつなぐ入口（予定の読取り、患者・施設の登録）を、取込と書き出しの決まりの上に作る |
+| VS-68 | [#668](https://github.com/yusuketakuma/hermes-mcs/issues/668) | 段8 | v1.13.0 | M | 職員が自分の予定を端末のカレンダーで見られる出力（患者の名前を出さない既定）を作る |
 | VS-69 | [#669](https://github.com/yusuketakuma/hermes-mcs/issues/669) | 段8 | v1.12.0 | M | 事業所の数字（新規・終了・訪問の件数の推移、依頼元ごとの件数）と、新しい依頼の受け入れの経過を持つ |
 | VS-146 | [#723](https://github.com/yusuketakuma/hermes-mcs/issues/723) | 段8 | v1.12.0 | S | 依頼元ごとの面（関係する患者・依頼の経過・挨拶の記録）を作る |
 | VS-87 | [#670](https://github.com/yusuketakuma/hermes-mcs/issues/670) | 段7 | v1.13.0 | M | 言葉で予定を組む（「来週火曜の午後に3人を回る予定を入れて」から予定の案を作り、確かめて確定する） |
