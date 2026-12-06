@@ -32,6 +32,12 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
+  already_absent: "この期間に重なる入院・外泊・休止が、すでに登録されています。",
+  round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
+  round_has_done_visits: "実施済みの訪問がある巡回は取り消せません。",
+  batch_stale: "確認のあとで予定が変わりました。読み直してから、もう一度確かめてください。",
+  batch_already_reverted: "このまとめ操作は、すでに元に戻されています。",
+  batch_revert_not_allowed: "このまとめ操作は元に戻せません。",
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
