@@ -559,6 +559,19 @@ def test_a_facility_group_line_is_not_attributed_to_one_resident(led, tmp_path):
         hc.close()
 
 
+def test_maybe_issue_reads_the_sites_homecare_ledger_without_an_injected_connection(led, tmp_path, monkeypatch):
+    root = tmp_path / "site"
+    hc = _homecare_ledger(root / "data")
+    _resident(hc, "台帳 花子", "101", link=11)
+    hc.close()
+    import mcs_util
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    _patient(led, 11, name="合成 花子")
+    _post(led, 100, T - 600, pid=11, facts={"summary": "残薬の確認"})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    assert "合成 花子（光の苑 北棟 101）" in _text(led)
+
+
 def test_the_flush_reads_an_unreadable_config_once_as_unknown(monkeypatch, tmp_path):
     path = tmp_path / "config.json"
     path.write_text("{broken")
