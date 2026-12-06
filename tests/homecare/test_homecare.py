@@ -103,6 +103,11 @@ def test_enabled_modules_have_one_configured_source():
     assert homecare_catalog.configured(cfg) == ("pharmacy",)
     argv = chat.resident_argv(cfg, "/合成/root")
     assert argv.count("--homecare-module") == 1 and "pharmacy" in argv
+    # A config that names no modules (every install before this setting existed) is pharmacy only, not an error.
+    for unset in ({}, {"homecare": {}}, {"homecare": None}, None):
+        assert homecare_catalog.configured(unset) == ("pharmacy",)
+    plain = {key: value for key, value in cfg.items() if key != "homecare"}
+    assert chat.resident_argv(plain, "/合成/root").count("--homecare-module") == 1
     for modules in ([], ["pharmacy", "pharmacy"], ["unknown"], "pharmacy"):
         bad = {**cfg, "homecare": {"modules": modules}}
         if modules == ["unknown"]:
