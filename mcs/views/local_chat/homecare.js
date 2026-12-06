@@ -356,8 +356,17 @@ function identityManager(person, refresh) {
       }
       picker.disabled = !rows.length;
     };
-    kind.onchange = fillCandidates;
-    picker.onchange = () => {if (picker.value) external.value = picker.value;};
+    let picked = false;
+    kind.onchange = () => {
+      if (picked) external.value = "";
+      picked = false;
+      fillCandidates();
+    };
+    picker.onchange = () => {
+      picked = Boolean(picker.value);
+      if (picker.value) external.value = picker.value;
+    };
+    external.oninput = () => {picked = false;};
     fillCandidates();
     const kindLabel = el("label", null, "hc-field"), pickerLabel = el("label", null, "hc-field"), externalLabel = el("label", null, "hc-field");
     kindLabel.append(el("span", "種類"), kind);
