@@ -29,6 +29,13 @@ def write_reply_stats_tx(db, project_id, *, rollup_artifact_id, cfg, counts):
          counts["requests"], counts["not_found"], counts["unknown"], time.time()))
 
 
+def current_proof_sql(proof):
+    """SQL holding when ``proof`` is the current, unexpired rollup behind a stats row; binds the time now."""
+    return (f"{proof}.kind='patient_rollup' AND " + inference.current_meta_pred(f"{proof}.meta") +
+            f" AND json_type({proof}.meta,'$.valid_until') IN ('integer','real')"
+            f" AND json_extract({proof}.meta,'$.valid_until')>?")
+
+
 def current_reply_rows(db, project_ids, digest):
     """Valid list-count rows keyed by project.
 
@@ -45,9 +52,7 @@ def current_reply_rows(db, project_ids, digest):
         "FROM patient_list_stats s JOIN artifacts a "
         "ON a.artifact_id=s.rollup_artifact_id AND a.project_id=s.project_id "
         f"WHERE s.project_id IN ({marks}) AND s.schema_version=? AND s.settings_digest=? "
-        "AND a.kind='patient_rollup' AND " + inference.current_meta_pred("a.meta") +
-        " AND json_type(a.meta,'$.valid_until') IN ('integer','real')"
-        " AND json_extract(a.meta,'$.valid_until')>?",
+        "AND " + current_proof_sql("a"),
         (*ids, SCHEMA_VERSION, digest, time.time())).fetchall()
     return {row[0]: {"rollup_artifact_id": row[1], "message_count": row[2], "latest_at": row[3],
                      "requests": row[4], "not_found": row[5], "unknown": row[6], "valid_until": row[7]}
@@ -55,13 +60,17 @@ def current_reply_rows(db, project_ids, digest):
 
 
 def projects_missing_current_rows(db, digest):
-    """Patients whose current rollup has no valid proof-bearing stats row."""
+    """Patients whose current rollup has no valid proof-bearing stats row, latest activity first.
+
+    The derive step rebuilds these within its deadline, so the patients the
+    list shows first (by latest post) get their rows ahead of the rest."""
     rows = db.execute(
-        "SELECT a.project_id,a.artifact_id,"
+        "SELECT a.project_id,"
         "s.project_id IS NOT NULL AND json_type(a.meta,'$.valid_until') IN ('integer','real')"
-        " AND json_extract(a.meta,'$.valid_until')>? "
+        " AND json_extract(a.meta,'$.valid_until')>?,"
+        "(SELECT max(m.posted_at_ts) FROM messages m WHERE m.project_id=a.project_id) AS latest "
         "FROM artifacts a LEFT JOIN patient_list_stats s "
         "ON s.project_id=a.project_id AND s.rollup_artifact_id=a.artifact_id AND s.schema_version=? AND s.settings_digest=? "
         "WHERE a.kind='patient_rollup' AND " + inference.current_meta_pred("a.meta") +
-        " ORDER BY a.project_id", (time.time(), SCHEMA_VERSION, digest)).fetchall()
-    return [row[0] for row in rows if not row[2]]
+        " ORDER BY latest IS NULL,latest DESC,a.project_id", (time.time(), SCHEMA_VERSION, digest)).fetchall()
+    return [row[0] for row in rows if not row[1]]

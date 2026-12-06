@@ -16,8 +16,8 @@ def materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> N
 
     Every row is the output of the same function a live read would run on this
     exact snapshot; the coverage rows are keyed by the settings fingerprint.
-    Missing rows (deadline or per-patient failure) simply fall back to live
-    reads. A catastrophic failure drops both tables rather than publishing
+    Missing rows (deadline or per-patient failure) fall back to live reads
+    when one patient is opened; the patient list shows them as not counted. A catastrophic failure drops both tables rather than publishing
     partial state under a false key, but never fails the publish itself."""
     import json
 
@@ -59,7 +59,10 @@ def materialize_read_model(dst: sqlite3.Connection, deadline: float | None) -> N
             dst.execute("CREATE TABLE patient_list_identity("
                         "project_id INTEGER PRIMARY KEY,heading TEXT NOT NULL,"
                         "is_group INTEGER NOT NULL,group_name TEXT NOT NULL)")
-        rows = dst.execute("SELECT project_id FROM patients ORDER BY project_id").fetchall()
+        # Latest activity first, as the patient list opens: a deadline leaves the rows it shows last unbuilt.
+        rows = dst.execute(
+            "SELECT p.project_id,(SELECT max(m.posted_at_ts) FROM messages m WHERE m.project_id=p.project_id) "
+            "AS latest FROM patients p ORDER BY latest IS NULL,latest DESC,p.project_id").fetchall()
         for row in rows:
             if deadline is not None and monotonic() >= deadline:
                 break
