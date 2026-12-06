@@ -225,6 +225,7 @@ def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
     sig = mcs_signals.current_open(led.db)["items"][0]
     assert sig["type"] == "posting_silence" and sig["project_id"] == 1
     assert sig["context"]["observed_zero"] is True and sig["context"]["fetch_state"] == "complete"
+    assert sig["context"]["baseline_posts"] == 4  # the silent days are not part of the ordinary rhythm
     assert "取得完了済み" in sig["note"]
 
 

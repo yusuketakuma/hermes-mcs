@@ -207,16 +207,17 @@ def _posting_silence(db, now, th, sig_cfg):
         if row["fetch_state"] != "complete":
             continue
         pid = row["project_id"]
-        baseline_end = now - th["silence_min_days"] * DAY_S
-        baseline = db.execute(
-            "SELECT COUNT(*) FROM messages WHERE project_id=? AND posted_at_ts>=? AND posted_at_ts<?",
-            (pid, baseline_end - baseline_s, baseline_end)).fetchone()[0]
-        if baseline < th["silence_min_posts"]:
-            continue
         last = db.execute(
             "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? AND posted_at_ts<?",
             (pid, now)).fetchone()[0]
         if last is None:
+            continue
+        # The baseline ends at the last observed post; counting the silent days as part of
+        # the ordinary rhythm would dilute exactly the cessation this detector looks for.
+        baseline = db.execute(
+            "SELECT COUNT(*) FROM messages WHERE project_id=? AND posted_at_ts>=? AND posted_at_ts<=?",
+            (pid, last - baseline_s, last)).fetchone()[0]
+        if baseline < th["silence_min_posts"]:
             continue
         silence_days = (now - last) / DAY_S
         ordinary_gap = th["silence_baseline_days"] / baseline
