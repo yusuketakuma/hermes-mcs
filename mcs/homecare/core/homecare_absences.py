@@ -66,6 +66,21 @@ def end(db, absence_id, ended_on, *, actor):
     return after
 
 
+def cancel_visits(db, registry, absence_id, *, actor):
+    """Cancel every still-planned visit inside one absence in the same transaction, visit by visit in the audit."""
+    import homecare_visits as visits
+    with homecare_store.transaction(db):
+        records.require_actor(db, actor)
+        row = absence(db, absence_id)
+        planned = db.execute(
+            "SELECT visit_id,version FROM visits WHERE patient_id=? AND status='planned' AND visit_date>=? "
+            "AND (? IS NULL OR visit_date<=?) ORDER BY visit_date,visit_id",
+            (row["patient_id"], row["started_on"], row["ended_on"], row["ended_on"])).fetchall()
+        updated = [visits.update_tx(db, registry, visit["visit_id"], {"status": "cancelled"},
+                                    expected_version=visit["version"], actor=actor) for visit in planned]
+    return {"absence": row, "visits": updated}
+
+
 def for_patient(db, patient_id):
     """A patient's absence periods, current or future first."""
     records.get(db, "patient", patient_id)

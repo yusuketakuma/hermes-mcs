@@ -159,6 +159,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_absences.create(db, body.get("values"), actor=actor)}
     if op == "absence.end":
         return {"record": homecare_absences.end(db, _id(body.get("id")), body.get("ended_on"), actor=actor)}
+    if op == "absence.cancel-visits":
+        return {"record": homecare_absences.cancel_visits(db, registry, _id(body.get("id")), actor=actor)}
     if op == "residency.start":
         return {"record": homecare_facilities.start_residency(db, body.get("values"), actor=actor)}
     if op == "residency.update":

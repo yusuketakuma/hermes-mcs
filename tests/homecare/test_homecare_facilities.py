@@ -329,3 +329,19 @@ def test_candidate_import_refuses_residents_at_different_addresses_without_parti
             "facility": {"name": "合成施設"}, "started_on": TODAY,
             "residents": [{"patient_id": first}, {"patient_id": second}]}})
     assert db.execute("SELECT count(*) FROM facilities").fetchone()[0] == 0
+
+
+def test_absence_cancels_only_planned_visits_inside_its_period(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 休止")
+    inside = _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                                    "visit_date": "2026-06-16"}})["record"]
+    outside = _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                                     "visit_date": "2026-06-20"}})["record"]
+    absence = _write(db, "absence.start", {"actor": actor, "values": {"patient_id": patient, "kind": "hospital",
+                                                                      "started_on": "2026-06-15"}})["record"]
+    _write(db, "absence.end", {"actor": actor, "id": absence["absence_id"], "ended_on": "2026-06-18"})
+    result = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    assert [row["visit_id"] for row in result["visits"]] == [inside["visit_id"]]
+    statuses = {row["visit_id"]: row["status"] for row in db.execute("SELECT visit_id,status FROM visits")}
+    assert statuses == {inside["visit_id"]: "cancelled", outside["visit_id"]: "planned"}

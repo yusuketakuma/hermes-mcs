@@ -478,6 +478,13 @@ async function patientAbsences(box, patientId, reload, current) {
     row.append(el("span", `${ABSENCE_KINDS[absence.kind] || absence.kind}${active ? "（現在）" : ""}`),
                el("span", `${dayLabel(absence.started_on)}から${absence.ended_on ? `${dayLabel(absence.ended_on)}まで` : ""}`, "hc-quiet"));
     if (absence.note) row.append(el("span", absence.note, "hc-quiet"));
+    const cancel = el("button", "期間内の予定を取り消す", "text-button"); cancel.type = "button";
+    cancel.onclick = async () => {
+      if (!confirm("この期間内の予定済みの訪問を取り消します。よろしいですか？")) return;
+      try {await hcPost("absence.cancel-visits", {id: absence.absence_id}); await reload();}
+      catch (error) {fail(error);}
+    };
+    row.append(cancel);
     if (!absence.ended_on) {
       const end = el("input"); end.type = "date"; end.value = today; end.required = true; end.setAttribute("aria-label", "最終日");
       const button = el("button", "終了を記録"); button.type = "submit";
