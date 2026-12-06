@@ -73,3 +73,5 @@ python3 mcs_refstats.py capture --stat inflow
 ```
 
 結果から設計を変えたときは、対応するissueへ「どの設計を変えたか」と「変えないと決めた点の理由」だけを書きます。計測の生データは公開しません。
+
+画面構成の聞き取り（#585）には、`docs/prototypes/mp103-local-chat/INTERVIEW.md` の進め方と記録票を使います。
