@@ -26,24 +26,26 @@ def batch(db, batch_id):
     return answer
 
 
-def list_batches(db, *, visit_id=None, day=None, kind=None, limit=50):
-    """Recent batches, optionally narrowed to one visit, visit day or kind."""
-    where, params = [], []
-    join = ""
+def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, limit=50):
+    """Recent batches with their item count, optionally narrowed to one visit, visit day, kind or source absence."""
+    where, params, item = [], [], []
     if visit_id is not None:
-        join = "JOIN visit_batch_items i ON i.batch_id=b.batch_id"
-        where.append("i.visit_id=?")
+        item.append("i.visit_id=?")
         params.append(visit_id)
     if day:
-        join = join or "JOIN visit_batch_items i ON i.batch_id=b.batch_id JOIN visits v USING(visit_id)"
-        if "JOIN visits" not in join:
-            join += " JOIN visits v USING(visit_id)"
-        where.append("v.visit_date=?")
+        item.append("v.visit_date=?")
         params.append(day)
+    if item:
+        where.append("EXISTS (SELECT 1 FROM visit_batch_items i JOIN visits v USING(visit_id) WHERE i.batch_id=b.batch_id AND "
+                     + " AND ".join(item) + ")")
     if kind:
         where.append("b.kind=?")
         params.append(kind)
-    sql = "SELECT DISTINCT b.*, s.name AS actor_name FROM visit_batches b JOIN staff s ON s.staff_id=b.actor_staff_id " + join
+    if absence_id is not None:
+        where.append("json_extract(b.source_json,'$.absence_id')=?")
+        params.append(absence_id)
+    sql = ("SELECT b.*, s.name AS actor_name, (SELECT count(*) FROM visit_batch_items c WHERE c.batch_id=b.batch_id) "
+           "AS item_count FROM visit_batches b JOIN staff s ON s.staff_id=b.actor_staff_id")
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY b.at DESC,b.batch_id DESC LIMIT ?"
@@ -97,9 +99,9 @@ def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=
             if action == "create":
                 row = visits.create_tx(db, registry, values, actor=actor)
             elif action == "update":
-                before = visits.visit(db, operation.get("visit_id"))
-                if type(operation.get("expected_version")) is not int:
+                if type(operation.get("visit_id")) is not int or type(operation.get("expected_version")) is not int:
                     raise records.InvalidFields(["operations"])
+                before = visits.visit(db, operation.get("visit_id"))
                 row = visits.update_tx(db, registry, operation.get("visit_id"), values,
                                        expected_version=operation.get("expected_version"), actor=actor)
             else:
@@ -130,12 +132,16 @@ def revert_plan(db, batch_id):
     current = batch(db, batch_id)
     rows = []
     for item in current["items"]:
-        row = db.execute("SELECT status,version FROM visits WHERE visit_id=?", (item["visit_id"],)).fetchone()
+        row = db.execute("SELECT v.status,v.version,r.status AS round_status FROM visits v "
+                         "LEFT JOIN visit_rounds r USING(round_id) WHERE v.visit_id=?", (item["visit_id"],)).fetchone()
         reason = None
         if row["version"] != item["after_version"]:
+            # This also covers an item an earlier partial revert of the same batch already restored.
             reason = "changed_after_batch"
         elif row["status"] == "done":
             reason = "already_done"
+        elif row["round_status"] not in (None, "planned"):
+            reason = "round_not_planned"
         rows.append({**item, "revertible": reason is None, "skip_reason": reason})
     return {"batch": current, "items": rows}
 
@@ -145,7 +151,9 @@ def _values_before(row):
 
 
 def revert(db, registry, batch_id, *, actor):
-    """Reverse the still-unchanged planned items of one batch in one transaction, as a core.revert batch."""
+    """Reverse the still-unchanged planned items of one batch in one transaction, as a core.revert batch.
+
+    The batch is marked reverted only when nothing was skipped, so a partly reverted batch stays confirmed."""
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         plan = revert_plan(db, batch_id)
@@ -155,6 +163,9 @@ def revert(db, registry, batch_id, *, actor):
         if original["status"] != "confirmed":
             raise homecare_store.Conflict("batch_already_reverted")
         reversible = [item for item in plan["items"] if item["revertible"]]
+        skipped = [item for item in plan["items"] if not item["revertible"]]
+        if not reversible:
+            raise homecare_store.Conflict("batch_nothing_to_revert")
         reverse_id = db.execute("INSERT INTO visit_batches(kind,actor_staff_id,at,source_json) VALUES('core.revert',?,?,?)",
                                 (actor, time.time(), json.dumps({"reverts": batch_id}, separators=(",", ":")))).lastrowid
         written = []
@@ -171,12 +182,10 @@ def revert(db, registry, batch_id, *, actor):
                        (reverse_id, row["visit_id"], "update",
                         json.dumps(before, ensure_ascii=False, separators=(",", ":")), row["version"], index))
             written.append(row)
-        now = time.time()
-        db.execute("UPDATE visit_batches SET status='reverted',reverted_by=?,reverted_at=? WHERE batch_id=?",
-                   (actor, now, batch_id))
+        if not skipped:
+            db.execute("UPDATE visit_batches SET status='reverted',reverted_by=?,reverted_at=? WHERE batch_id=?",
+                       (actor, time.time(), batch_id))
         homecare_store.audit(db, actor, "visit_batch.revert", batch_id, original,
                              {"reverted_items": [row["visit_id"] for row in written],
-                              "skipped": [{key: item[key] for key in ("visit_id", "skip_reason")}
-                                          for item in plan["items"] if not item["revertible"]]})
-    return {"batch": batch(db, batch_id), "reverted": written,
-            "skipped": [item for item in plan["items"] if not item["revertible"]]}
+                              "skipped": [{key: item[key] for key in ("visit_id", "skip_reason")} for item in skipped]})
+    return {"batch": batch(db, batch_id), "reverted": written, "skipped": skipped}
