@@ -121,7 +121,7 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     now = time.time() if now is None else now
     params = []
     sql = ("SELECT f.item_id,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
-           "f.last_seen_at,p.patient_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,CAST(f.first_seen_at AS INTEGER) AS _seen,"
+           "f.last_seen_at,p.patient_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
            "f.item_id AS _key FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
            "WHERE f.closed_at IS NULL")
     if kinds is not None:
@@ -134,8 +134,8 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     if scope is not None:
         import scope_temp
         sql += " AND f.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
-    sql = f"SELECT * FROM ({sql}) WHERE 1=1"
-    result = view._page(sql, params, ["_rank", "_seen", "_key"], ["local-chat-followups", scope, kinds],
+    result = view._page(sql, params, ["f.priority", "f.first_seen_at", "f.item_id"],
+                        ["local-chat-followups", scope, kinds],
                         100, cursor, key_fields=("_rank", "_seen", "_key"), ascending=True)
     for row in result["items"]:
         title, reason = KIND_TITLES[row["kind"]]

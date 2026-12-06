@@ -2,6 +2,7 @@
 """Local snapshot queries and explicit human-approved inbox commands (JSON CLI)."""
 import base64
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -105,6 +106,7 @@ class View:
                 if decoded["binding"] != binding or not isinstance(key, list) \
                         or len(key) != len(columns) \
                         or any((type(k) is not int or not -(2**63) <= k < 2**63)
+                               and not (type(k) is float and math.isfinite(k))
                                and not (type(k) is str and len(k) <= 200) for k in key):
                     raise ValueError
             except (ValueError, TypeError, KeyError, RecursionError):

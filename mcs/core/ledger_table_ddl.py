@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS followup_items(
   last_seen_at REAL NOT NULL,
   closed_at REAL);
 CREATE INDEX IF NOT EXISTS idx_followup_items_open
-  ON followup_items(closed_at,priority,last_seen_at,project_id);
+  ON followup_items(closed_at,priority,first_seen_at,item_id);
 CREATE INDEX IF NOT EXISTS idx_followup_items_project
   ON followup_items(project_id,closed_at,priority);
 """
