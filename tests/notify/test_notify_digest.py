@@ -568,3 +568,28 @@ def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, mo
     flt = notify_digest.parse_scope("facility:1")
     parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
     assert "対象: 施設ID 1（在宅台帳を読めません） 0人" in notify_digest.parts_text(parts, "plain")
+
+
+def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkeypatch):
+    import homecare_catalog
+    import homecare_identities
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    admin = homecare_records.create(hc, "staff", {"name": "合成 管理者", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=None, registry=registry)
+    person = homecare_records.create(hc, "patient", {"name": "合成 受持", "phone": "000-0000-0000"},
+                                     actor=admin["staff_id"], registry=registry)
+    now = 1000.0
+    with hc:
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                   (person["patient_id"], admin["staff_id"], "core.clerk", now, admin["staff_id"]))
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (person["patient_id"], 2, "link", admin["staff_id"], now))
+    homecare_identities.create(hc, admin["staff_id"], "slack_user", "T:U", actor=admin["staff_id"])
+    hc.close()
+    _patient(led, pid=2)
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    flt = notify_digest.parse_scope("mine")
+    assert notify_digest.scope_projects(led.db, flt, name="別名", actor="slack:T:U") == {2}

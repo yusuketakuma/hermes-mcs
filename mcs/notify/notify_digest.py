@@ -154,7 +154,7 @@ def _open_homecare():
         return None, "unreadable"
 
 
-def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None) -> set | None:
+def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=None) -> set | None:
     """Live project ids the filter keeps (None = unrestricted). ``allowed``
     is the caller's project scope and always applies."""
     keep = None if allowed is None else set(allowed)
@@ -164,10 +164,27 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None) -> set 
         keep = set(ids) if keep is None else keep & set(ids)
 
     if flt["mine"]:
-        narrow(r["project_id"] for r in db.execute(
+        mine = {r["project_id"] for r in db.execute(
             "SELECT project_id, assignee FROM requests "
             "WHERE status IN ('open','in_progress')")
-            if assignee_matches(r["assignee"], name))
+            if assignee_matches(r["assignee"], name)}
+        if actor:
+            hc, state = _open_homecare()
+            if hc is not None:
+                try:
+                    import homecare_identities
+                    import homecare_scope
+                    staff_id = homecare_identities.staff_for_actor(hc, actor)
+                    if staff_id is not None:
+                        candidates = keep if keep is not None else {
+                            row[0] for row in db.execute("SELECT project_id FROM patients")}
+                        mine |= homecare_scope.scope_projects(
+                            hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"]
+                except (sqlite3.Error, RuntimeError, OSError):
+                    pass
+                finally:
+                    hc.close()
+        narrow(mine)
     if flt["stations"]:
         narrow(r["project_id"] for r in db.execute(
             "SELECT project_id, station_name FROM patients")
@@ -311,7 +328,7 @@ def _stale_open_unacked(db, now: float, *, latest=_UNREAD) -> list:
 def build(db, cfg, since: float, until: float, flt=None, *,
           names: bool = False, name: str | None = None,
           allowed=None, private: bool = False, shown: set | None = None,
-          scope_state: dict | None = None) -> dict:
+          scope_state: dict | None = None, actor=None) -> dict:
     """The summary display model for [since, until). ``flt`` is a
     parse_scope dict (None = all); ``names`` shows patient names next to
     project ids; ``allowed`` is the caller's project scope; ``shown``
@@ -321,7 +338,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     import notify_patient_summary
     flt = flt or parse_scope("")
     scope_meta = {}
-    keep = scope_projects(db, flt, name, allowed, scope_meta=scope_meta)
+    keep = scope_projects(db, flt, name, allowed, scope_meta=scope_meta, actor=actor)
     if scope_state is not None:
         scope_state.update(scope_meta)
     live = {r[0] for r in db.execute(
@@ -588,7 +605,7 @@ def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None
 
 
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
-         names: bool = True) -> dict:
+         names: bool = True, actor=None) -> dict:
     """The clicker-only 📊 view: the scope's window ending now, patient
     names shown unless ``names`` is False (an entry whose answer is not
     proven private), caller scope enforced."""
@@ -600,7 +617,7 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     now = time.time() if now is None else now
     shown: set = set()
     parts = build(db, cfg, now - flt["days"] * DAY_S, now, flt, names=names,
-                  name=name, allowed=allowed, private=True, shown=shown)
+                  name=name, allowed=allowed, private=True, shown=shown, actor=actor)
     return {"parts": parts, "project_ids": sorted(shown)}
 
 
