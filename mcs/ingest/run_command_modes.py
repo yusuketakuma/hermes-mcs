@@ -230,9 +230,9 @@ def _snapshot_only(lock_fd, deadline) -> int:
 def _commands_only(lock_fd, deadline, code_stamp) -> int:
     """Interactive-notification command worker: drains data/cmd (shared
     queue — operator card_resolve lives there) and data/cmd_int, repairs
-    published state, and publishes the snapshot for an urgent change
-    (command receipts and the like) while notification receipts/renders
-    dirtied it; background changes are left to the tick. Deliberately no adapter, no auth, no
+    published state, and starts the independent snapshot publisher when
+    notification receipts/renders dirtied it or a background publish is due.
+    Deliberately no adapter, no auth, no
     ingest, no derive, no notify_flush run, no health write — it exists so
     a card interaction never waits a whole tick (RC05/RC20).
 
