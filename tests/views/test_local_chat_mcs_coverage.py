@@ -243,18 +243,30 @@ def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch,
     assert builds[-2:] == ["y", "y"]
 
 
-def test_patient_list_reads_reply_checks_for_the_whole_page(snapshot, monkeypatch, tmp_path):
+def test_patient_list_reads_reply_checks_built_ahead_without_building_in_the_request(snapshot, monkeypatch, tmp_path):
     import patient_context_view
-    snapshot = _live_read_snapshot(snapshot, tmp_path)
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
+    # The published snapshot carries every patient's counts: the first list after it builds nothing.
     items = chat.response(snapshot, None, "patients", "")["items"]
     by = {item["project_id"]: item["replies"] for item in items}
-    assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == [2, 1, 4, 3]
-    assert by[1] == chat.response(snapshot, None, "counts", "project=1")["replies"]     # the same reading
-    assert by[1]["state"] == "partial" and by[1]["requests"] == 0
+    assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == []
     assert all(row["state"] != "not_computed" for row in by.values())
+    for pid in by:
+        assert by[pid] == chat.response(snapshot, None, "counts", f"project={pid}")["replies"]   # the same reading
+    assert by[1]["state"] == "partial" and by[1]["requests"] == 0 and builds == []
+
+    # Without counts built ahead the list still builds nothing and says so instead of showing 0.
+    local_chat_view._CACHE.clear()
+    live = _live_read_snapshot(snapshot, tmp_path)
+    items = chat.response(live, None, "patients", "")["items"]
+    assert builds == [] and all(item["replies"] == local_chat_view.NOT_COMPUTED for item in items)
+    # Opening the patient builds its counts once; the list then shows the same reading.
+    opened = chat.response(live, None, "counts", "project=1")["replies"]
+    assert builds == [1] and opened["requests"] == 0
+    again = {item["project_id"]: item["replies"] for item in chat.response(live, None, "patients", "")["items"]}
+    assert again[1] == opened and again[2] == local_chat_view.NOT_COMPUTED and builds == [1]
 
 
 def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):

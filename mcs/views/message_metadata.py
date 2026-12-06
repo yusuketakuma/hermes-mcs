@@ -1,23 +1,18 @@
 """Present non-stamp post flags and resolve their existing self-identity checks."""
 from __future__ import annotations
 
+from addressee import mention_hit
 from local_chat_vocabulary import ACQUISITION_STATES
 
 
 def mentions_self(metadata, self_id) -> bool | None:
     """本人の送信者ID宛のuserメンションがあるか。未取得・不正・本人ID不明は None。"""
-    if metadata["mentions"] is None or self_id is None:
-        return None
-    return any(m["type"] == "user" and m["id"] == self_id
-               for m in metadata["mentions"])
+    return mention_hit(metadata, user_ids=frozenset(() if self_id is None else (self_id,)))
 
 
 def mentions_own_station(metadata, station_ids) -> bool | None:
     """自局ステーション宛のstationメンションがあるか。未取得・不正・自局不明は None。"""
-    if metadata["mentions"] is None or not station_ids:
-        return None
-    return any(m["type"] == "station" and m["id"] in station_ids
-               for m in metadata["mentions"])
+    return mention_hit(metadata, station_ids=frozenset(station_ids or ()))
 
 
 _UNSET = object()      # an omitted preloaded self_sender_id; None means "self unknown"

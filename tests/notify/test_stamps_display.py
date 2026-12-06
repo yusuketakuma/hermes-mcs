@@ -174,7 +174,7 @@ def test_addressed_to_me_requires_same_thread_reply_or_self_stamp(led):
     _post(led, 130, OTHER, ts=NOW - 5000)          # others' stamp only
     _post(led, 140, OTHER, ts=NOW - 5000)          # my stamp
     _post(led, 150, OTHER, ts=NOW - 5000)          # mention to someone else
-    _post(led, 160, OTHER, ts=NOW - 5000)          # station mention
+    _post(led, 160, OTHER, ts=NOW - 5000)          # station mention, own stations unknown
     _post(led, 170, OTHER, ts=NOW - 5000)          # invalid mentions
     _post(led, 180, OTHER, ts=NOW - 5000)          # my reply BEFORE the mention
     _post(led, 181, SELF, ts=NOW - 6000, parent=180)
@@ -192,8 +192,9 @@ def test_addressed_to_me_requires_same_thread_reply_or_self_stamp(led):
     assert sec.count("・project 1 自事業所の職員宛・") == 1
     assert "自分の返信観測なし・本人スタンプ観測なし" in sec
     assert "自分宛・1時間経過・自分の返信観測なし・本人スタンプ未取得" in sec
-    assert "他の施設宛: 1投稿" in sec
-    assert "宛先不明: 1投稿" in sec
+    # Without own station IDs nothing was compared: undetermined, not another facility's.
+    assert "他の施設宛" not in sec
+    assert "宛先不明: 2投稿" in sec
     assert "記録が見つからない≠対応がなかった" not in sec
     assert "合成同名" not in sec and "本文" not in sec
     # 同じ表示は publish 設定に依らない（capture の値を読むだけ）
@@ -230,8 +231,7 @@ def test_own_station_and_staff_mentions_are_split_from_other_stations(led):
     assert sec.count("・project 1 ") == 3
     assert addressed_to_us(led.db, 120) is True
     assert addressed_to_us(led.db, 130) is False
-    assert addressed_to_us(led.db, 140, request_to="薬局") is True
-    assert addressed_to_us(led.db, 140, request_to="医師") is False
+    assert addressed_to_us(led.db, 140) is False
     assert addressed_to_us(led.db, 150) is None
 
 

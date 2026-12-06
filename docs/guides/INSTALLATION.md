@@ -580,13 +580,14 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify_max_age_h` | num | なし | この時間より古い投稿は通知しない。設定時は期間内の新規取込みを既読でも通知（既読投稿は投稿時刻が必要） |
 | `notify_all_replies` | bool | false | 新しく取得した返信を既読でも通知。通知期間（`notify_max_age_h`）は返信にも適用する。初回認識前の投稿、初回認識したグループで投稿時刻が不明のもの、履歴の一括取込みは対象外 |
 | `hermes_bin` | str | 自動検出 | `hermes` コマンドのパス |
-| `daily_digest.enabled` | bool | `false` | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
+| `daily_digest.enabled` | bool | `false`（版の既定に従う） | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
 | `daily_digest.hour_jst` | int(0-23) | `8` | 日次ダイジェストを送る時刻（JST。この時刻以降の最初の実行で1日1回） |
 | `daily_digest.include_names` | bool | `false` | 一覧の project ID に患者名を添える（送信先は `notify_target`） |
-| `periodic_summary.enabled` | bool | `false` | まとめ配信（前回のまとめ以降に届いた投稿の要約。患者名を含む）を使う |
+| `periodic_summary.enabled` | bool | `false`（版の既定に従う） | まとめ配信（前回のまとめ以降に届いた投稿の要約。患者名を含む）を使う |
 | `periodic_summary.target` | str | なし | まとめ配信の専用の送り先（`slack:<チャンネルID>`・`discord:<チャンネルID>`・`lineworks:<トークルームID>`）。Slack は `slack:new` で非公開チャンネル `mcs-matome` を自動作成して、そのIDに置き換える。Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作って指定する。未設定ならチャットへは送らず、記録だけ残す。患者ごとの通知先へは送らない |
 | `periodic_summary.schedule` | list | 毎日 8:00〜20:00 に60分おき | まとめを出す時刻のルール。各ルールは `days`（`all`・`weekday`＝月〜金で `holidays` 以外・`holiday`＝土日と `holidays`、既定 `all`）と、`times`（例 `["07:30"]`）か `start`・`end`・`interval_min`（10〜720分）のどちらか。JST。書き方は [USER_GUIDE](USER_GUIDE.md) の「まとめ配信」 |
 | `periodic_summary.holidays` | list | `[]` | 土日と同じ扱いにする日付（例 `["2027-01-01"]`）。祝日は自動では判定しない |
+| `followup_items.retention_days` | int | 180 | 「今日」の対応待ちで、対象が解消して閉じた項目を残す日数（1以上の整数）。過ぎた項目は次の派生処理で削除する。開いている項目は消さない |
 | `self_posts` | bool | `false` | 自分の投稿も取り込んで通知（latest probe 経由） |
 | `metadata_shadow` | bool | `false` | 監視対象のスタンプを保存のみ再取得。未読保持の実証と監視集合・予算の運用合意後に限り有効化する。shadowの反応値はカード・digest・CLIの反応表示に出さず、CLIでは取得状態・日時・理由のみ参照できる |
 | `metadata_refresh_publish` | bool | `false` | `metadata_shadow`の再取得が成功した値をカード・digest・CLIの反応表示へ反映する。失敗時と保存済みのshadow値は反映しない。未読保持の実証と`mcs/views/metadata_report.py`での照合後に限り有効化する |
@@ -595,7 +596,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `discover_archived` | bool | `false` | アーカイブ済み患者も収集対象にする |
 | `trickle_pages` | int(1-40) | `3` | 1回の実行で履歴を遡るページ数 |
 | `job_budget_seconds` | num | 既定 | 内部処理の時間予算・秒 |
-| `signals.notify` | bool | `false` | アラートを通知に出す |
+| `signals.notify` | bool | `false`（版の既定に従う） | アラートを通知に出す |
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
 | `signals.self_reaction_response` | bool | `false`（版の既定に従う） | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
@@ -623,6 +624,8 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 監査注記 |
 | `semantic.daily_request_budget` | int | 自動modeは10000、明示modeは0 | 日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000 |
 | `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
+| `semantic.reprocess_daily_job_limit` | int | 200 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
+| `semantic.reprocess_patient_daily_limit` | int | 20 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
 | `update.mode` | choice | `off`（版の既定に従う） | `off`/`notify`/`auto` — 自己更新ポリシー。更新の所有者状態があるMac（`mcs update` の自動更新で管理している場合）では自動の適用はその状態に従い、ウィザードでは `auto` を選べない（止めるときは `mcs update auto-disable`） |
 | `update.auto_delay_h` | num | — | auto 時の適用遅延（0=検出次第即適用） |
 | `update.include_prerelease` | bool | `false` | プレリリースを更新対象に含める |

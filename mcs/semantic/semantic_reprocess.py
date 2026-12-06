@@ -6,7 +6,8 @@ import copy
 import math
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
+from site_time import JST
 from inference_version import (CURRENT_VERSION, VERSION_KEY, is_current)
 import semantic_runtime as runtime
 from semantic_policy import (JOB_KIND, primary_verdicts_consumed, runtime_config)
@@ -242,14 +243,17 @@ def _reprocess_bookmark_sealed(ledger, old_progress, epochs, version, changes, c
 
 
 def _reprocess_next_day(now):
-    """Local midnight after ``now``, the deterministic cap reset boundary."""
-    day = datetime.fromtimestamp(now).date() + timedelta(days=1)
-    return datetime.combine(day, datetime.min.time()).timestamp()
+    """JST midnight after ``now``, the deterministic cap reset boundary."""
+    return semantic_store._jst_day_start(now) + 86400
 
 
 def _reprocess_cap_state(progress, now):
-    """Mutable per-day adoption counts stored in scheduler progress."""
-    day = datetime.fromtimestamp(now).date().isoformat()
+    """Mutable per-JST-day adoption counts stored in scheduler progress.
+
+    A new day resets only the counters. Posts deferred by the per-patient
+    cap stay recorded, and a seed pass resumes from the first of them, so a
+    daily-cap stop on a later post never skips them in this round."""
+    day = datetime.fromtimestamp(now, JST).date().isoformat()
     patients = progress.get("cap_patients")
     valid_patients = isinstance(patients, dict) and all(
         type(key) in (int, str) and str(key).isdigit() and type(value) is int and value >= 0
@@ -259,9 +263,15 @@ def _reprocess_cap_state(progress, now):
     valid_total = type(progress.get("cap_total")) is int and progress.get("cap_total", -1) >= 0
     wait = progress.get("cap_wait_until")
     valid_wait = wait is None or type(wait) in (int, float) and math.isfinite(wait) and 0 <= wait < 1e12
-    if progress.get("cap_day") != day or not valid_patients or not valid_deferred or not valid_total or not valid_wait:
+    if not valid_patients or not valid_deferred or not valid_total or not valid_wait:
         progress.update(cap_day=day, cap_total=0, cap_patients={}, cap_wait_until=None,
                         cap_deferred_ids=[])
+    elif progress.get("cap_day") != day:
+        progress.update(cap_day=day, cap_total=0, cap_patients={}, cap_wait_until=None)
+        if deferred and progress['phase'] == 'seed':
+            restart = min(progress['cursor'], min(deferred) - 1)
+            progress.update(cursor=restart, seed_cursor=min(progress['seed_cursor'], restart),
+                            cap_deferred_ids=[])
     else:
         progress["cap_patients"] = {int(key): value for key, value in patients.items()}
     return progress

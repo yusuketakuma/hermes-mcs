@@ -37,8 +37,10 @@ def _optional_work_deadline(ledger, result, deadline: float,
         source_db = ledger.db.execute("PRAGMA database_list").fetchone()[2]
         released = maintenance.snapshot_publish_deferrable(
             source_db, now=finish_at, deadline=min(work_deadline, time.monotonic() + 10))
+        # Compared as the sum, the way a caller builds the boundary: the difference
+        # rounds below the gate for some clock values and released a reserve that fits.
         if (not released and finish_deadline is not None
-                and finish_deadline - work_deadline < snapshots.SNAPSHOT_MIN_WINDOW_GATE_S):
+                and finish_deadline < work_deadline + snapshots.SNAPSHOT_MIN_WINDOW_GATE_S):
             # A large ledger's verify reserve is shorter than the window a
             # gated publish needs before its copy, so the finish would only
             # defer at the window check: the reserve could never be used.

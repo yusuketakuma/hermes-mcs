@@ -91,12 +91,14 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     if "reply-stats-table" not in store:
         store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
     stats_joins = ""
-    reply_waiting = "0"
+    # A count is known only from a row the patient's own heading counts would also read (``_replies``
+    # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
+    reply_sources = []
+    now = time.time()
     if settings[0] is not None and store["reply-stats-table"]:
         import patient_list_stats
-        import inference_version as inference
-        params.extend([patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0])])
-        proof = inference.current_meta_pred("proof.meta")
+        params.extend([patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0]), now])
+        proof = patient_list_stats.current_proof_sql("proof")
         count_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.message_count END,"
                      + count_sql + ")")
         latest_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.latest_at END,"
@@ -105,10 +107,15 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         LEFT JOIN patient_list_stats ls ON ls.project_id=p.project_id
           AND ls.schema_version=? AND ls.settings_digest=?
         LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
-          AND proof.project_id=p.project_id AND proof.kind='patient_rollup' AND {proof}"""
-        reply_waiting = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL "
-                         "THEN ls.not_found+ls.unknown END,0)")
-    signal_count = "0"
+          AND proof.project_id=p.project_id AND {proof}"""
+        reply_sources.append("WHEN proof.artifact_id IS NOT NULL THEN ls.not_found+ls.unknown")
+    if sort == "waiting" and _reply_counts_expire(view):
+        params.append(now)
+        stats_joins += """
+        LEFT JOIN patient_reply_counts rc ON rc.project_id=p.project_id AND rc.valid_until>?"""
+        reply_sources.append("WHEN rc.project_id IS NOT NULL THEN rc.not_found+rc.unknown")
+    reply_waiting = f"CASE {' '.join(reply_sources)} END" if reply_sources else "NULL"
+    signal_count = "NULL"
     if sort == "waiting" and settings[0] is not None and table_exists(view.db, "patient_signal_stats"):
         import signal_list_stats
         import mcs_signals
@@ -122,8 +129,10 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
             stats_joins += """
         LEFT JOIN patient_signal_stats ss ON ss.project_id=p.project_id
           AND ss.schema_version=? AND ss.complete_eval_at=? AND ss.settings_digest=?"""
-            signal_count = "COALESCE(ss.open_count,0)"
-    waiting_sql = f"({reply_waiting}+{signal_count})"
+            signal_count = "ss.open_count"
+    # Patients with both counts known sort first by their total; the rest follow by what is known of it.
+    waiting_sql = (f"({reply_waiting}+{signal_count}) IS NOT NULL AS _waiting_known,"
+                   f"COALESCE({reply_waiting},0)+COALESCE({signal_count},0)")
     sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
         p.history_floor,p.is_archived,{optional},
         {count_sql} AS message_count,
@@ -146,8 +155,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     if sort == "name":
         columns, key_fields, ascending = ["_name_key", "_key"], ("_name_key", "_key"), True
     elif sort == "waiting":
-        columns = ["_waiting", "_activity", "_key"]
-        key_fields, ascending = ("_waiting", "_activity", "_key"), False
+        columns = ["_waiting_known", "_waiting", "_activity", "_key"]
+        key_fields, ascending = ("_waiting_known", "_waiting", "_activity", "_key"), False
     else:
         columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
     page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query],
@@ -165,11 +174,34 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     return {"snapshot": view.meta, **page}
 
 
+def _reply_counts_expire(view):
+    """Whether this snapshot's publish-time reply counts carry their expiry (older ones are not used)."""
+    store = _generation_store(view)
+    if "reply-counts-expire" not in store:
+        store["reply-counts-expire"] = any(
+            row[1] == "valid_until" for row in view.db.execute("PRAGMA table_info(patient_reply_counts)"))
+    return store["reply-counts-expire"]
+
+
+def _fetch_reason(reason):
+    """``(code, label)`` of a stored fetch reason; a spelling this version does not know is shown as undetermined."""
+    code = None if reason is None else reason if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
+    return code, None if code is None else "理由を判別できません" if code == "other" else notify_views.fetch_reason_ja(code)
+
+
 def followups(view, allowed, *, cursor=None, kinds=None):
-    """One page of open machine-computed follow-up rows in the caller's scope."""
+    """One page of open machine-computed follow-up rows in the caller's scope, with the uncounted patients.
+
+    The first page also lists the in-scope patients whose fetch is not complete, labelled like the patient
+    list, because their follow-ups may simply not have been read yet."""
     import followup_items
-    page = followup_items.rows(view.db, cursor=cursor, kinds=kinds, projects=allowed)
-    return {"snapshot": view.meta, **page}
+    page = followup_items.page(view, allowed, cursor=cursor, kinds=kinds)
+    uncounted = []
+    if not cursor:
+        for row in followup_items.not_counted(view, allowed):
+            label = _fetch_reason(row.pop("fetch_reason"))[1]  # the stored spelling itself is not returned
+            uncounted.append({**row, "fetch_reason_label": label})
+    return {"snapshot": view.meta, **page, "not_counted": uncounted}
 
 
 def _patient(view, row, signals, settings):
@@ -178,8 +210,7 @@ def _patient(view, row, signals, settings):
     db, pid = view.db, row["project_id"]
     result = {key: row[key] for key in _PATIENT_COLUMNS}
     heading, identity = _identity(view, pid)
-    reason = row["fetch_reason"]
-    code = None if reason is None else reason if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
+    code, label = _fetch_reason(row["fetch_reason"])
     try:
         capture = initial_import_state.load(db, pid) if row["initial_import"] is not None else None
         phase = None if capture is None else capture["capture_phase"]
@@ -191,11 +222,10 @@ def _patient(view, row, signals, settings):
         station_name=_text(row["station_name"], 200), disease=_text(row["disease"], 500),
         # The medical-room page only: a group room's address is not derived from its ID.
         mcs_url=None if identity["group"] else project_url(pid),
-        fetch_reason=code, fetch_reason_label=None if code is None else "理由を判別できません"
-        if code == "other" else notify_views.fetch_reason_ja(code),
+        fetch_reason=code, fetch_reason_label=label,
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
-        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings))
+        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, build=False))
     return result
 
 
@@ -662,40 +692,47 @@ def _stored_reply_row(view, project, cfg):
     return row if row is not None and time.time() < row["valid_until"] else None
 
 
-def _replies(view, project, settings):
-    """One patient's request-reply counts, read from the derived row when current and otherwise
-    built once per snapshot generation and reading of the settings."""
+# A patient-list row whose counts were not built ahead of the request: shown as not counted, never as 0.
+NOT_COMPUTED = {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
+
+
+def _replies(view, project, settings, *, build=True):
+    """One patient's request-reply counts, read from the derived rows when current; otherwise built
+    once per snapshot generation and reading of the settings, or ``not_computed`` without ``build``."""
     store = _generation_store(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
     if key in store and time.time() < store[key][1]:
         return store[key][0]
-    replies, kept, valid_until = _build_replies(view, project, settings[0])
+    replies, kept, valid_until = _build_replies(view, project, settings[0], build=build)
     if kept:
         store[key] = (replies, valid_until)
     return replies
 
 
-def _build_replies(view, project, cfg):
-    """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
-    card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
-    counts stay a lower bound."""
-    import patient_context_view as pcv
-
-    counts = None
+def _stored_reply_counts(view, project, cfg):
+    """``(requests, not_found, unknown, valid_until)`` built ahead of the request, or None: the derive
+    step's proof-bound row first, then the snapshot's publish-time row (unused when it has no expiry)."""
     stored = _stored_reply_row(view, project, cfg)
     if stored is not None:
-        counts = (stored["requests"], stored["not_found"], stored["unknown"], stored["valid_until"])
-    elif _snapshot_table_exists(view, "patient_reply_counts"):
-        try:
-            row = view.db.execute("SELECT requests,not_found,unknown,valid_until FROM patient_reply_counts "
-                                  "WHERE project_id=? AND valid_until>?", (project, time.time())).fetchone()
-        except sqlite3.OperationalError as error:
-            # A snapshot published before the rows carried their expiry: count from the posts.
-            if "no such column" not in str(error):
-                raise
-            row = None
-        counts = tuple(row) if row is not None else None
+        return stored["requests"], stored["not_found"], stored["unknown"], stored["valid_until"]
+    if not _reply_counts_expire(view):
+        return None
+    row = view.db.execute("SELECT requests,not_found,unknown,valid_until FROM patient_reply_counts "
+                          "WHERE project_id=? AND valid_until>?", (project, time.time())).fetchone()
+    return tuple(row) if row is not None else None
+
+
+def _build_replies(view, project, cfg, *, build=True):
+    """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
+    card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
+    counts stay a lower bound. Without ``build`` a patient with no stored counts is ``not_computed``."""
+    import patient_context_view as pcv
+
+    counts = _stored_reply_counts(view, project, cfg)
+    if counts is None and not build:
+        # Not kept: the patient's own heading counts build it within this generation.
+        return dict(NOT_COMPUTED), False, None
     if counts is not None:
         requests_total, not_found, unknown, valid_until = counts
     else:

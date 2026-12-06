@@ -23,13 +23,18 @@ CREATE TABLE patient_residencies (
   patient_id INTEGER NOT NULL REFERENCES patients(patient_id),
   facility_id INTEGER NOT NULL REFERENCES facilities(facility_id),
   unit_id INTEGER REFERENCES facility_units(unit_id),
-  started_on TEXT NOT NULL CHECK (started_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-  ended_on TEXT CHECK (ended_on IS NULL OR ended_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  -- Calendar days at the site; date(x) IS x refuses 2026-13-99 and 2026-02-31 alike.
+  -- ended_on is the last day of residence.
+  started_on TEXT NOT NULL CHECK (date(started_on) IS started_on),
+  ended_on TEXT CHECK (ended_on IS NULL OR date(ended_on) IS ended_on),
   note TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 200),
   CHECK (ended_on IS NULL OR ended_on >= started_on),
   FOREIGN KEY (unit_id, facility_id) REFERENCES facility_units(unit_id, facility_id)
 );
-CREATE INDEX patient_residencies_current
-  ON patient_residencies(facility_id, unit_id, patient_id) WHERE ended_on IS NULL;
+CREATE INDEX patient_residencies_place
+  ON patient_residencies(facility_id, unit_id, started_on);
+-- A patient lives in one facility at a time: at most one residency is left open.
+CREATE UNIQUE INDEX patient_residencies_open
+  ON patient_residencies(patient_id) WHERE ended_on IS NULL;
 CREATE INDEX patient_residencies_patient
   ON patient_residencies(patient_id, ended_on);

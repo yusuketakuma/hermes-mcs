@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from adapters.sdc import release_auto_contract as contract
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -708,7 +710,8 @@ def test_publish_rejects_asset_mismatch(tmp_path):
     assert result.returncode == 0
 
 
-def test_publish_execute_happy_path(tmp_path, monkeypatch):
+def _publish_execute(tmp_path, monkeypatch, final):
+    """実行modeのpublishを合成GitHub応答で走らせる。``final``は公開後に読み直したrelease。"""
     module = _load_cli()
     monkeypatch.setenv('MCS_PUBLISH_EXECUTE', '1')
     monkeypatch.setenv('MCS_PUBLISH_OIDC_TOKEN', 'tok')
@@ -752,8 +755,7 @@ def test_publish_execute_happy_path(tmp_path, monkeypatch):
         return release
 
     def fake_get(repo, rid, token, **kw):
-        return {'id': rid, 'draft': False, 'prerelease': False,
-                'immutable': True, 'tag_name': 'v1.2.3'}
+        return {'id': rid, **final}
 
     monkeypatch.setattr(module._api, 'github_get_tag_ref', fake_tag_ref)
     monkeypatch.setattr(module._api, 'github_find_release_by_tag', fake_find)
@@ -768,6 +770,12 @@ def test_publish_execute_happy_path(tmp_path, monkeypatch):
     module.main(['publish', '--authorize', str(auth),
                  '--assets-dir', str(assets_dir), '--pins', str(pins),
                  '--output', str(out)])
+    return out, calls
+
+
+def test_publish_execute_happy_path(tmp_path, monkeypatch):
+    out, calls = _publish_execute(tmp_path, monkeypatch, {
+        'draft': False, 'prerelease': False, 'immutable': True, 'tag_name': 'v1.2.3'})
     obs = json.loads(out.read_text())
     assert obs['dry_run'] is False
     assert obs['github_release_id'] == 42
@@ -775,6 +783,16 @@ def test_publish_execute_happy_path(tmp_path, monkeypatch):
     assert len(obs['assets']) == 6
     assert 'create' in calls and 'publish' in calls
     assert ('upload', 'hermes-mcs.bundle') in calls
+
+
+@pytest.mark.parametrize('immutable', [{'immutable': False}, {'immutable': None}, {}, {'immutable': 'true'}])
+def test_publish_requires_an_observed_immutable_release(tmp_path, monkeypatch, immutable):
+    """registerのimmutableはconst true。公開後の読み直しでtrueを観測できなければ、
+    項目の欠落も含めてobservationを書かずに止める(falseとみなさず、trueともみなさない)。"""
+    with pytest.raises(SystemExit, match='RELEASE_NOT_IMMUTABLE'):
+        _publish_execute(tmp_path, monkeypatch, {
+            'draft': False, 'prerelease': False, 'tag_name': 'v1.2.3', **immutable})
+    assert not (tmp_path / 'obs.json').exists()
 
 
 def _observation(tmp_path, auth_path):

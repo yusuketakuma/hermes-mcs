@@ -1,4 +1,6 @@
 """The setup wizard asks every user-facing on/off feature by section, with an explanation and the recommended value."""
+import copy
+
 import setup_wizard
 from mcs_config import validate_config
 
@@ -182,6 +184,38 @@ def test_going_back_restores_the_block_that_was_answered(monkeypatch):
         pass
     assert seen[-1] == "restored"
     assert cfg["extract"]["patient_context_nightly"] == {"enabled": True, "publication": False}
+
+
+def test_going_back_keeps_a_block_that_was_empty_before_the_answer(monkeypatch):
+    import patient_context_refresh_state
+    cfg = {"mcs_login_id": "synthetic", "notify_target": "local", "semantic": {"mode": "off"},
+           "extract": {"patient_context": {},
+                       "patient_context_nightly": {"enabled": False, "publication": False}}}
+    before = copy.deepcopy(cfg)
+    held = cfg  # callers keep this reference, so the restore happens in place
+    assert patient_context_refresh_state.options(cfg)["enabled"] is True
+    seen = []
+
+    def answer(prompt):
+        key = prompt.split("設定項目: ", 1)[1].split()[0].rstrip(":")
+        if key == "extract.patient_context.enabled":
+            seen.append(key)
+            if len(seen) > 1:
+                raise KeyboardInterrupt  # asked again after going back
+            return "2"
+        if seen == ["extract.patient_context.enabled"]:
+            seen.append("back")
+            return "b"
+        return "2" if key == "setup_detail" else ""
+
+    monkeypatch.setattr("builtins.input", answer)
+    try:
+        setup_wizard.wizard(cfg)
+    except KeyboardInterrupt:
+        pass
+    assert seen == ["extract.patient_context.enabled", "back", "extract.patient_context.enabled"]
+    assert held is cfg and cfg["extract"] == before["extract"]
+    assert patient_context_refresh_state.options(cfg)["enabled"] is True
 
 
 def test_automatic_update_is_not_chosen_here_once_updates_use_their_own_consent(monkeypatch):

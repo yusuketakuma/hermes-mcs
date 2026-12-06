@@ -13,6 +13,7 @@ PROFESSION_TARGET_WORDS = {
     "看護師": ("看護師", "訪問看護", "ステーション"),
     "医師": ("医師", "先生", "クリニック"),
 }
+DEFAULT_PROFESSION = "薬剤師"
 
 
 @dataclass(frozen=True)
@@ -35,17 +36,19 @@ def own_target_words(sig_cfg, db) -> TargetWords:
     """Resolve target words for the configured/fetched professions.
 
     ``signals.request_targets`` keeps its existing exact-match meaning;
-    profession words keep the existing substring-match meaning. The default
-    pharmacist configuration therefore matches the former PHARM_TARGET_SQL.
+    profession words keep the existing substring-match meaning. A profession
+    selects the words of every table key it contains (管理薬剤師 → 薬剤師).
+    Professions outside the table add nothing, and when none is in the table
+    the pharmacist words stay the default, so a pharmacy keeps the former
+    PHARM_TARGET_SQL whatever specialist names its fetched profile lists.
     """
     _orgs, professions, exact = self_sets(sig_cfg, db)
+    keys = [key for key in PROFESSION_TARGET_WORDS
+            if any(key in profession for profession in professions)] or [DEFAULT_PROFESSION]
     role = []
-    # An empty profession list suppresses pharmacist-authored response
-    # evidence, but historically it did not suppress the target vocabulary
-    # itself. Keep that backward-compatible default here.
-    for profession in professions or ("薬剤師",):
-        for word in PROFESSION_TARGET_WORDS.get(profession, (profession,)):
-            if word and word not in role:
+    for key in keys:
+        for word in PROFESSION_TARGET_WORDS[key]:
+            if word not in role:
                 role.append(word)
     exact_words = []
     for word in exact:
@@ -67,8 +70,10 @@ def target_sql(column_sql: str, words: TargetWords) -> TargetSQL:
     clauses = []
     params = []
     for word in words.role_words:
-        clauses.append(f"{column_sql} LIKE ?")
-        params.append(f"%{word}%")
+        # instr() is a literal, case-sensitive substring test like
+        # target_text_matches; LIKE would treat %/_ as wildcards.
+        clauses.append(f"instr({column_sql}, ?) > 0")
+        params.append(word)
     if words.exact_targets:
         marks = ",".join("?" for _ in words.exact_targets)
         clauses.append(f"{column_sql} IN ({marks})")
@@ -81,28 +86,38 @@ def target_sql(column_sql: str, words: TargetWords) -> TargetSQL:
 _UNSET = object()
 
 
-def _mention_hit(metadata, self_id, own_user_ids, station_ids) -> bool | None:
-    if metadata["mentions"] is None:
+def mention_hit(metadata, *, user_ids=None, station_ids=None) -> bool | None:
+    """Whether stored MCS mentions name any of the given user or station IDs.
+
+    ``None`` for an ID set means that mention type is not asked; an empty set
+    means it is asked but the own IDs are unknown, so such a mention stays
+    undecided instead of counting as negative evidence. The result is
+    ``None`` when mentions are unfetched/invalid, when no asked set is known,
+    or when only undecided mentions remain.
+    """
+    mentions = metadata["mentions"]
+    asked = {kind: ids for kind, ids in (("user", user_ids), ("station", station_ids))
+             if ids is not None}
+    if mentions is None or not any(asked.values()):
         return None
-    users = set(own_user_ids or ())
-    if self_id is not None:
-        users.add(self_id)
-    if not users and not station_ids:
-        return None
-    return any((m["type"] == "user" and m["id"] in users)
-               or (m["type"] == "station" and m["id"] in station_ids)
-               for m in metadata["mentions"])
+    undecided = False
+    for m in mentions:
+        ids = asked.get(m["type"])
+        if ids is None:
+            continue
+        if m["id"] in ids:
+            return True
+        undecided = undecided or not ids
+    return None if undecided else False
 
 
-def addressed_to_us(db, message_id, *, request_to=None, sig_cfg=None,
-                    metadata=None, self_id=_UNSET, own_user_ids=None,
-                    station_ids=None) -> bool | None:
-    """Whether a post is addressed to the user or their own office.
+def addressed_to_us(db, message_id, *, metadata=None, self_id=_UNSET,
+                    own_user_ids=None, station_ids=None) -> bool | None:
+    """Whether MCS mentions address a post to the user or their own office.
 
-    ``request_to=None`` means there is no extracted target text to use.
-    The result is ``True`` when either the MCS mention metadata or that text
-    matches, ``False`` only when the usable evidence is negative, and ``None``
-    when a decisive mention observation or own-office identity is missing.
+    The own office is the user, the own-station roster and the own stations.
+    ``False`` only when every relevant mention was decidable and none hit;
+    ``None`` when mentions or the needed own identities are unknown.
     Keyword-only preloaded values keep callers that scan many rows from
     repeating identity and metadata reads.
     """
@@ -114,15 +129,8 @@ def addressed_to_us(db, message_id, *, request_to=None, sig_cfg=None,
         own_user_ids = self_identity.own_sender_ids(db)
     if station_ids is None:
         station_ids = self_identity.own_station_ids(db)
-    mention = _mention_hit(metadata, self_id, own_user_ids, station_ids)
-    if mention is True:
-        return True
-    target = None
-    if request_to is not None:
-        target = target_text_matches(
-            request_to, own_target_words(sig_cfg, db))
-        if target is True:
-            return True
-    if mention is None:
-        return None
-    return False
+    users = set(own_user_ids)
+    if self_id is not None:
+        users.add(self_id)
+    return mention_hit(metadata, user_ids=frozenset(users),
+                       station_ids=frozenset(station_ids))

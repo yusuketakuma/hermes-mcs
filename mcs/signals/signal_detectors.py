@@ -527,8 +527,8 @@ def _pharmacist_inquiry(db, now, th, sig_cfg):
     orgs, _, _ = self_sets(sig_cfg, db)
     if not orgs:
         return
-    target = target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')",
-                        own_target_words(sig_cfg, db))
+    # The exact PHYSICIAN_TARGETS check below is the whole target filter;
+    # own-office words are not consulted for outgoing inquiries.
     own = " OR ".join(f"{_member_sql('m.organization')}>0" for _ in orgs)
     # streamed: one statement consumed before any other read
     rows = db.execute(
@@ -550,10 +550,9 @@ def _pharmacist_inquiry(db, now, th, sig_cfg):
               AND ({own})
               AND {ITEM_CONFIRMED_SQL}
               AND {REQ_ACTIONABLE_SQL}
-              AND NOT {target.sql}
             ORDER BY m.project_id, m.message_id""",
         (now - th["fyi_max_age_d"] * DAY_S,
-         now - th["request_response_days"] * DAY_S, *orgs, *target.params))
+         now - th["request_response_days"] * DAY_S, *orgs))
     groups = {}
     for pid, mid, ts, target, act, quote, meds in rows:
         if not isinstance(target, str) or target.strip() not in PHYSICIAN_TARGETS:
