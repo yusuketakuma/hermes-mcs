@@ -1,5 +1,6 @@
 """受信箱に出す対応待ち項目を派生表へ同期する。"""
 import secrets
+import sqlite3
 import time
 
 import signal_store
@@ -29,6 +30,7 @@ def _desired(db, cfg, now):
         rows[f"{kind}:{key}"] = dict(kind=kind, project_id=state["project_id"], signal_key=key,
                                      priority=10 if kind == "signal" else 8)
     try:
+        import clinical_urgency
         import followup_queue
         import self_identity
         self_id = self_identity.self_sender_id(db)
@@ -38,9 +40,22 @@ def _desired(db, cfg, now):
             key = f"mention:{row['message_id']}"
             rows[key] = dict(kind="mention", project_id=row["project_id"], message_id=row["message_id"],
                              priority=5)
-    except Exception:
-        # Address detection depends on capture metadata that may not exist in an old DB;
-        # signal rows above remain durable rather than the whole derive step failing.
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        for task in followup_queue.task_due_rows(db, today, active):
+            if task["due_date"] and task["due_date"] <= today:
+                rows[f"task:{task['request_id']}"] = dict(
+                    kind="task", project_id=task["project_id"],
+                    priority=4 if task["due_date"] < today else 6)
+        for post in followup_queue.recent_posts(db, now, active, ""):
+            if clinical_urgency.message_urgency(db, post["message_id"]):
+                rows[f"urgent:{post['message_id']}"] = dict(
+                    kind="urgent", project_id=post["project_id"], message_id=post["message_id"], priority=3)
+        for post in followup_queue.own_unreacted_rows(db, now, active, self_id)["rows"]:
+            rows[f"own_unreacted:{post['message_id']}"] = dict(
+                kind="own_unreacted", project_id=post["project_id"], message_id=post["message_id"], priority=20)
+    except (sqlite3.Error, TypeError, KeyError, ValueError):
+        # Older partially migrated fixture DBs can lack an optional source table;
+        # durable signal rows above still synchronize instead of disabling the inbox.
         pass
     return rows
 

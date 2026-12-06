@@ -51,7 +51,7 @@ def urgent_rows(db, since, until, ok, floor=None, rows=None):
 def task_due_rows(db, today, ok, mine_name=None):
     """Open task rows visible to the scope; ``mine_name`` applies the recorded assignee match."""
     return [t for t in db.execute(
-        "SELECT project_id, assignee, due_date FROM requests "
+        "SELECT request_id, project_id, assignee, due_date FROM requests "
         "WHERE status IN ('open','in_progress') ORDER BY request_id")
         if ok(t["project_id"])
         and (mine_name is None or assignee_matches(t["assignee"], mine_name))]
