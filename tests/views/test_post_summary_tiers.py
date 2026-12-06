@@ -13,7 +13,7 @@ def _frame(llm, body, **kwargs):
 
 
 def _tiered(llm, body, **kwargs):
-    return post_summary_tiers.render_tiered(_frame(llm, body), **kwargs)
+    return post_summary_tiers.render_tiered(_frame(llm, body), **kwargs)[0]
 
 
 def _lines(tmp_path, body, llm, *, project_type=None, **kwargs):
@@ -105,7 +105,7 @@ def test_rows_that_read_the_same_are_one_item_and_a_confirmed_reading_drops_its_
         {'kind': 'exam', 'subject': 'unknown', 'unverified': True, 'evidence': '家族と受診しました'},
     ]}, body)
     assert len(frame.groups[0].rows) == 6  # the IR keeps every record and its evidence
-    assert post_summary_tiers.render_tiered(frame) == [
+    assert post_summary_tiers.render_tiered(frame)[0] == [
         '👪 ご家族・ほかの方: 訪問',
         '❔ 原文で確かめる 2件: 受診/検査(対象:家族) ・ 受診/検査(対象:未確認)']
     zones = {zone.key: zone for zone in post_summary_tiers.tiers(frame)}
@@ -144,7 +144,7 @@ def test_an_aside_lists_three_rows_and_counts_the_rest():
     frame = _frame({'patient_context': [
         {'category': 'living', 'text': f'合成の用事{n}がある', 'evidence': f'長女さんは合成の用事{n}があるとのこと',
          'subject': 'family'} for n in range(1, 6)]}, body)
-    assert post_summary_tiers.render_tiered(frame) == [
+    assert post_summary_tiers.render_tiered(frame)[0] == [
         '👪 ご家族・ほかの方:\n　・長女さんは合成の用事1があるとのこと\n　・長女さんは合成の用事2があるとのこと\n'
         '　・長女さんは合成の用事3があるとのこと\n　・ほか2件']
     zone, = post_summary_tiers.tiers(frame)
@@ -163,7 +163,7 @@ def test_each_medication_change_carries_its_sign_and_its_word():
 
 def test_a_blood_pressure_pair_is_one_reading_with_both_quotes():
     frame = _frame({'vitals': {'sbp': 120, 'dbp': 70, 'bt': 36.5}}, '血圧は120/70、体温は36.5℃でした。')
-    assert post_summary_tiers.render_tiered(frame) == ['🌡 測定: 体温 36.5℃ ・ 血圧 120/70mmHg']
+    assert post_summary_tiers.render_tiered(frame)[0] == ['🌡 測定: 体温 36.5℃ ・ 血圧 120/70mmHg']
     zone, = post_summary_tiers.tiers(frame)
     pressure = next(item for item in zone.items if item.text.startswith('血圧'))
     assert len(pressure.rows[0].evidence_refs) == 2
@@ -194,7 +194,7 @@ def test_a_detail_line_the_frame_cannot_hold_closes_its_zone(tmp_path):
         'details': [{'key': 'storage_place', 'value': '薬箱', 'evidence': '薬は薬箱で保管している。'}]}]},
         tiered=True) == ['💊 薬:\n　・薬は薬箱で保管している。\n　・服薬管理（保管場所）: 「薬箱」', '🩺 状態: 転倒']
     frame = _frame({'symptoms': [{'text': '咳', 'evidence': '咳がある'}]}, '咳がある。')
-    assert post_summary_tiers.render_tiered(frame, carried={'measurements': ['閾値超過の測定値: SpO2 88']}) == [
+    assert post_summary_tiers.render_tiered(frame, carried={'measurements': ['閾値超過の測定値: SpO2 88']})[0] == [
         '🌡 測定: 閾値超過の測定値: SpO2 88', '🩺 状態: 咳']
 
 
@@ -212,8 +212,8 @@ def test_a_post_without_rows_or_over_the_line_budget_keeps_its_legacy_lines(tmp_
     assert _lines(tmp_path, '合成の本文', {'summary': '合成の概要', 'points': ['合成要点']}, tiered=True) == [
         '合成の概要', '要点: 合成要点']
     frame = _frame({'symptoms': [{'text': '咳', 'evidence': '咳がある'}]}, '咳がある。')
-    assert post_summary_tiers.render_tiered(frame, ['合成の概要' * 3], max_chars=10) == ['legacy']
-    assert post_summary_tiers.render_tiered(frame, max_chars=10) == ['🩺 状態: 咳']
+    assert post_summary_tiers.render_tiered(frame, ['合成の概要' * 3], max_chars=10)[0] == ['legacy']
+    assert post_summary_tiers.render_tiered(frame, max_chars=10)[0] == ['🩺 状態: 咳']
 
 
 def test_a_relayed_request_medication_change_and_reading_keep_their_zone():
@@ -227,3 +227,20 @@ def test_a_relayed_request_medication_change_and_reading_keep_their_zone():
         'vitals': {'bt': 37.2},
         'symptoms': [{'text': '咳', 'evidence': '咳が出ているとのこと'}]}, body) == [
         '📌 薬剤師へ残薬を確認', '💊 薬: － 合成薬ビー[中止]（伝聞）', '🌡 測定: 体温 37.2℃', '🗣 伝聞: 咳']
+
+
+def test_screen_zones_point_at_the_source_in_utf16_offsets():
+    import local_chat_view
+    body = '🙂合成の看護師です。咳がある。体温は37.1℃。'
+    frame = _frame({'symptoms': [{'text': '咳', 'evidence': '咳がある'}], 'vitals': {'bt': 37.1}}, body)
+    _, zones = post_summary_tiers.render_tiered(frame, carried={'measurements': ['閾値超過の測定値: 合成']})
+    records = local_chat_view._summary_zones(zones, body)
+    assert [(zone['key'], zone['label'], zone['more']) for zone in records] == [
+        ('measurements', '🌡 測定', 0), ('condition', '🩺 状態', 0)]
+    cough = records[1]['items'][0]
+    # the emoji before the quote is two UTF-16 units, as in the browser's string
+    start, end = cough['spans'][0]
+    assert (cough['text'], body.encode('utf-16-le')[start * 2:end * 2].decode('utf-16-le')) == ('咳', '咳がある')
+    assert [item['spans'] for item in records[0]['items']][-1] == []      # a carried line quotes nothing
+    # a body that no longer holds the quote at that place gets no highlight
+    assert local_chat_view._summary_zones(zones, '別の本文')[1]['items'][0]['spans'] == []

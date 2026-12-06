@@ -11,12 +11,15 @@
     "グループの部屋で対象者を確かめられない項目は、欄の見出しか項目に「対象未確認」を付ける。",
     "伝聞の欄は、根拠の引用に「とのこと」「そうです」などの表現がある状態・出来事の記述だけを対象にする。伝聞の依頼は「📌」のまま、伝聞の薬の変更は薬の欄のまま「（伝聞）」を付ける。",
     "言い換えの要点（意味が同じで文言が違うもの）はまとめない。",
+    "ローカルのチャット画面の「記録の要約」は、見出しに欄ごとの件数を出し、項目を選ぶと根拠の箇所が本文の中で色づく。API の投稿に `summary_zones`（欄・項目・本文中の位置）を追加した。`summary_lines` は残る。",
     "README の Slack・LINE WORKS の画面例は従来の並びのままで、再生成していない。"
   ],
   "refs": [
     "mcs/views/post_summary_tiers.py",
     "mcs/views/structured_view.py",
     "mcs/notify/notify_card_identity.py",
-    "mcs/notify/notify_cards.py"
+    "mcs/notify/notify_cards.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/views/local_chat/app.js"
   ]
 }

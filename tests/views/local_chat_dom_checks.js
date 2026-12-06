@@ -964,6 +964,33 @@ function checkPostSummaryFrame() {
   assert.match(content(footer), /要約済/);
   assert.match(content(footer), /スタンプ 👍1/);
 }
+function checkPostSummaryZones() {
+  // With zones the closed heading counts each zone, and an item that quotes the post marks those words in the body.
+  const text = "🙂合成本文。咳がある。体温は37.1℃。";
+  const at = quote => [text.indexOf(quote), text.indexOf(quote) + quote.length];
+  const row = {message_id: 11, sender_name: "合成 看護師", posted_at_ts: 1759270800, body_text: text, body_state: "full", body_complete: true,
+    summary_lines: ["合成の概要", "🌡 測定: 体温 37.1℃", "🩺 状態: 咳"], summary_state: "done",
+    summary_zones: [{key: "headline", label: "", more: 0, items: [{text: "合成の概要", inline: false, spans: []}]},
+      {key: "measurements", label: "🌡 測定", more: 0, items: [{text: "体温 37.1℃", inline: true, spans: [at("37.1℃")]}]},
+      {key: "others", label: "👪 ご家族・ほかの方", more: 2, items: [{text: "咳", inline: true, spans: [at("咳がある")]}]}]};
+  const node = vm.runInContext("post", sandbox)(row, true);
+  const contentBox = find(node, child => child.className === "post-content");
+  const summary = find(contentBox, child => child.className === "post-summary"), body = contentBox.children[1];
+  assert.equal(summary.open, true);                       // the detail opens the summary; the timeline keeps it closed
+  assert.equal(vm.runInContext("post", sandbox)(row, false).querySelector(".post-summary").open, false);
+  assert.deepEqual(summary.querySelectorAll(".zone-count").map(child => [child.textContent, child.className]),
+    [["🌡 1", "zone-count zone-change"], ["👪 3", "zone-count zone-aside"]]);
+  assert.deepEqual(summary.querySelectorAll(".zone").map(child => child.className), ["zone zone-head", "zone zone-change", "zone zone-aside"]);
+  assert.match(content(summary), /ほか2件/);
+  assert.equal(summary.querySelectorAll(".zone-source").length, 2);   // the headline quotes nothing, so it is not a button
+  const [reading, cough] = summary.querySelectorAll(".zone-source");
+  reading.onclick();
+  assert.deepEqual(body.children.map(child => [child.tagName, child.textContent]), [["#text", "🙂合成本文。咳がある。体温は"], ["mark", "37.1℃"], ["#text", "。"]]);
+  cough.onclick();
+  assert.deepEqual(body.querySelectorAll("mark").map(child => child.textContent), ["咳がある"]);
+  cough.onclick();                                       // pressing the marked item again clears the marks
+  assert.deepEqual(body.children.map(child => [child.tagName, child.textContent]), [["#text", text]]);
+}
 
 // ---------- Resident-screen write paths (ops.js): stamps, requests and their receipts ----------
 const settle = async () => {for (let i = 0; i < 30; i++) await tick();};
@@ -1322,7 +1349,7 @@ async function checkSummaryScreen() {
     assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
   } finally {sandbox.openMcs = realOpen;}
 }
-async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
+async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen();
   assert.deepEqual(storageUses, [], "browser storage used");

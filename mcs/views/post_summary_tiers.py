@@ -104,8 +104,11 @@ def _text(row, zone):
     return text
 
 
-def tiers(frame):
-    """Sort the frame's rows into zones; rows that read the same in a zone are one item."""
+def tiers(frame, carried=None):
+    """Sort the frame's rows into zones; rows that read the same in a zone are one item.
+
+    ``carried`` maps a zone to detail lines the frame cannot represent; they close that zone unchanged."""
+    carried = carried or {}
     placed = {}
     rows = _blood_pressure([row for group in frame.groups for row in group.rows])
     statements = set()
@@ -137,7 +140,10 @@ def tiers(frame):
             # a candidate that repeats a confirmed line adds nothing to check
             items = {item: found for item, found in items.items()
                      if not all((_field_text(row), row.subject) in shown for row in found)}
+        extra = tuple(TierItem(line, ()) for line in carried.get(key, ()))
         if not items:
+            if extra:
+                zones.append(TierZone(key, labels[key], extra))
             continue
         # the count tells how much the original holds beyond the listed rows
         label = labels[key] + (f' {len(items)}件' if key == 'unverified' else '')
@@ -150,34 +156,37 @@ def tiers(frame):
         zones.append(TierZone(key, label, tuple(
             TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
                      inline=found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX)
-            for (text, unknown), found in listed), more=len(items) - len(listed)))
+            for (text, unknown), found in listed) + extra, more=len(items) - len(listed)))
     return tuple(zones)
 
 
-def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None):
-    """Lines for the tiered summary: the headline, one line per request, one block per zone.
-
-    ``carried`` maps a zone to detail lines the frame cannot represent; they close that zone unchanged.
-    Returns the frame's legacy lines when it holds no rows or a line exceeds the budget."""
-    if not frame.fits or not frame.groups:
-        return list(frame.legacy_lines)
-    lines = list(headline)
-    zones = {zone.key: zone for zone in tiers(frame)}
-    carried = carried or {}
-    for key, label in _zone_labels().items():
-        zone = zones.get(key, TierZone(key, label, ()))
-        if key in (_ACTION, _CONDITIONAL):
+def zone_lines(zones):
+    """The zones as summary lines: one line per request, one block per other zone."""
+    lines = []
+    for zone in zones:
+        if zone.key in (_ACTION, _CONDITIONAL):
             lines.extend(f'{zone.label} {item.text}' for item in zone.items)
             continue
         inline = ' ・ '.join(item.text for item in zone.items if item.inline)
-        rows = ([inline] if inline else []) + [item.text for item in zone.items if not item.inline]
+        listed = [item for item in zone.items if not item.inline]
+        # rows the frame holds come first, then the count of unlisted ones, then carried detail lines
+        rows = ([inline] if inline else []) + [item.text for item in listed if item.rows]
         if zone.more:
             rows.append(f'ほか{zone.more}件')
-        rows.extend(carried.get(key, ()))
-        if not rows:
-            continue
+        rows.extend(item.text for item in listed if not item.rows)
         lines.append(f'{zone.label}: {rows[0]}' if len(rows) == 1
                      else f'{zone.label}:\n' + '\n'.join('　・' + row for row in rows))
-    if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
-        return list(frame.legacy_lines)
     return lines
+
+
+def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None):
+    """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
+
+    Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
+    if not frame.fits or not frame.groups:
+        return list(frame.legacy_lines), ()
+    zones = tiers(frame, carried)
+    lines = [*headline, *zone_lines(zones)]
+    if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
+        return list(frame.legacy_lines), ()
+    return lines, zones
