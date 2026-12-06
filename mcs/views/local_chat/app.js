@@ -111,7 +111,7 @@ document.addEventListener?.("input", markSnapshotInput, true);
 document.addEventListener?.("change", markSnapshotInput, true);
 function snapshotEditing() {
   return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
-    .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
+    .some(input => input.dataset.snapshotDirty === "1");
 }
 async function reloadMcsSnapshotData() {
   await loadPatients();
