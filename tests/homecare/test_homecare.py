@@ -1691,7 +1691,7 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     resident = patient(db, clerk["staff_id"], name="合成 入居")
     ending = patient(db, clerk["staff_id"], name="合成 入居終了予定")
     future = patient(db, clerk["staff_id"], name="合成 入居予定")
-    today = date.today()
+    today = date.fromisoformat(visits.site_today())
     yesterday = (today - timedelta(days=1)).isoformat()
     tomorrow = (today + timedelta(days=1)).isoformat()
     now = time.time()
@@ -1720,7 +1720,7 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     assert homecare_facilities.list_facilities(db)[0]["residents"] == 2
     home_scope = homecare_scope.scope_projects(db, "home", mcs_projects={101, 102, 103})
     assert home_scope["patients"] == frozenset({mine["patient_id"], home["patient_id"], future["patient_id"]})
-    assert home_scope["projects"] == frozenset({101, 102})
+    assert home_scope["projects"] == frozenset({101})
     assert home_scope["unlinked"] == 2 and home_scope["unlinked_mcs"] == 1
     with pytest.raises(ValueError, match="actor_required"):
         homecare_scope.scope_projects(db, "mine")

@@ -19,13 +19,13 @@ pytestmark = pytest.mark.usefixtures("pinned_clock")
 
 
 @pytest.mark.parametrize("raw,want", [
-    ("", {"mine": False, "stations": [], "projects": [], "days": 1}),
-    ("all", {"mine": False, "stations": [], "projects": [], "days": 1}),
+    ("", {"mine": False, "stations": [], "projects": [], "days": 1, "homecare": []}),
+    ("all", {"mine": False, "stations": [], "projects": [], "days": 1, "homecare": []}),
     ("mine station:みどり station:あおば project:3,4 days:7",
      {"mine": True, "stations": ["みどり", "あおば"], "projects": [3, 4],
-      "days": 7}),
+      "days": 7, "homecare": []}),
     ("担当 施設:みどり 日数:2",
-     {"mine": True, "stations": ["みどり"], "projects": [], "days": 2}),
+     {"mine": True, "stations": ["みどり"], "projects": [], "days": 2, "homecare": []}),
 ])
 def test_parse_scope(raw, want):
     assert notify_digest.parse_scope(raw) == want

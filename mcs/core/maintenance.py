@@ -592,7 +592,7 @@ def refresh_snapshot(db_path: str, *, force: bool = False, dirty: bool = False,
     marker is taken BEFORE the copy: a write landing in between only
     makes the next tick publish again.
 
-    ``commands_retry`` (the commands worker only): after its publish failed, a
+    ``commands_retry`` (the commands snapshot publisher): after its publish failed, a
     background retry of the same change (rows only appended since that
     attempt) waits SNAPSHOT_MIN_INTERVAL_S from the failure and returns
     'retry_deferred' without copying. Without ``force`` it publishes only an
@@ -665,15 +665,14 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
                                      signature_s=round(signature_s, 3),
                                      total_s=round(time.perf_counter() - total_started, 3))
             return "retry_deferred"
-    # Commands worker: only an urgent change is worth its gated copy. A background
-    # dirty mark or appended rows wait for the tick's finish_snapshot, which also
-    # publishes them; releasing the run lock for a full copy here lets that tick
-    # take the lock past the gate's reacquire wait and voids the whole copy.
-    # A missing or SNAPSHOT_MAX_AGE_S-old copy is urgent too: ticks that never
-    # reach finish_snapshot (session loss, crash, restart pause) must not leave
-    # readers without any refresh.
-    # Any change waits at most SNAPSHOT_MIN_INTERVAL_S: on a large ledger the
-    # tick's finish has no window left for a gated publish.
+    # Commands snapshot publisher: only an urgent change is worth copying
+    # immediately. A background dirty mark or appended rows wait for the
+    # interval; the independent publisher has a wider window than the tick,
+    # but still bounds each copy so a wedged child cannot run forever.
+    # A missing or SNAPSHOT_MAX_AGE_S-old copy is urgent too: crashes or
+    # restart pauses must not leave readers without any refresh.
+    # Any change waits at most SNAPSHOT_MIN_INTERVAL_S even when a large
+    # ledger's tick has no window left for its own gated publish.
     urgent_commands = commands_retry and (
         dirty and (not _published_copy_fresh(prev, dest, now)
                    or sig is not None and not _rows_appended_only(prev.get("sig"), sig))

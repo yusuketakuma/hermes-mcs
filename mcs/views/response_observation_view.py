@@ -146,8 +146,8 @@ def get_response_observation_list(
         "WHERE COALESCE(p.is_archived,0)=0 AND m.body_state IS NOT 'deleted'")
     params = []
     if scope is not None:
-        sql += " AND m.project_id IN (" + ",".join("?" for _ in scope) + ")"
-        params.extend(scope)
+        import scope_temp
+        sql += " AND m.project_id IN (SELECT project_id FROM " + scope_temp.project_table(db, sorted(scope)) + ")"
     if key is not None:
         sql += " AND m.message_id<?"
         params.append(key)

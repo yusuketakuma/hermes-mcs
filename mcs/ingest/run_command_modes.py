@@ -21,6 +21,13 @@ from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME
 # and retakes the same lock the entry point acquired
 LOCKFILE = RUN_LOCK
 
+# A commands snapshot releases the writer lock for the copy and validation,
+# so that slow work need not fit the collection run's 8-minute budget. Keep a
+# separate finite bound: large ledgers can exceed the copy+verify+reacquire
+# time that fits inside the collection deadline, while a wedged child still
+# cannot run forever.
+SNAPSHOT_PUBLISH_WINDOW_S = 900.0
+
 
 def commands_idle() -> bool:
     """Whether a commands-only run would find nothing to do, read before the run lock:
@@ -130,12 +137,102 @@ def _consent_only(lock_fd, commands_only=False) -> int:
     return 0 if result["ok"] else 1
 
 
+def _spawn_snapshot_publish() -> bool:
+    """Start the independent snapshot publisher without tying it to this interactive pass."""
+    try:
+        import subprocess
+        import sys
+        import update_launch
+        from run_log_install import current_helper, helper_path
+        data_dir = os.path.join(HOME, "data")
+        helper = current_helper(HOME, installed=helper_path)
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_check.py")
+        env = update_launch.launch_environment(os.environ, detached=True)
+        subprocess.Popen(
+            [sys.executable, "-I", helper, "exec", "--data-dir", data_dir, "--",
+             sys.executable, script, "--json", "--snapshot-only"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=env, close_fds=True, start_new_session=True)
+        return True
+    except Exception:
+        return False
+
+
+def _snapshot_result(ledger, result, state, dirty):
+    import notify_cards
+    result["snapshot"] = state is not None and state != "retry_deferred"
+    result["snapshot_state"] = state
+    if state == "retry_deferred":
+        import snapshots
+        timing = snapshots.last_timing()
+        result["snapshot_retry_reason"] = timing.get("retry_reason")
+        result["snapshot_retry_after_s"] = timing.get("retry_after_s")
+    elif state == "published" and dirty:
+        notify_cards.clear_snapshot_dirty(ledger, dirty)
+    elif state is None:
+        import snapshots
+        result["snapshot_failure"] = snapshots.last_failure()
+        result["ok"] = False
+        result["errors"].append("snapshot_publish_failed")
+
+
+def _snapshot_only(lock_fd, deadline) -> int:
+    """Publish a commands snapshot in a process independent of interactive command intake."""
+    import notify_cards
+    try:
+        ledger = Ledger(DB)
+    except Exception:
+        os.close(lock_fd)
+        print(json.dumps({"ok": False, "error": "ledger_init_failed"}))
+        return 1
+    result = {"ok": True, "errors": []}
+    gate_state = {"allowed": False, "attempted": False}
+    try:
+        db_baseline = run_snapshot_gate._db_identity(ledger)
+        dirty = notify_cards.snapshot_dirty(ledger)
+        state = maintenance.refresh_snapshot(
+            DB, dirty=bool(dirty), deadline=deadline, commands_retry=True,
+            verification_context=run_snapshot_gate._verification_context_factory(
+                ledger, lock_fd, gate_state, db_baseline))
+        _snapshot_result(ledger, result, state, dirty)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["ok"] else 1
+    except run_snapshot_gate._SnapshotGateUnverified as error:
+        run_snapshot_gate._record_gate_failure(result, gate_state)
+        import snapshots
+        failure = snapshots.last_failure()
+        if (gate_state.get("reason") == "run_lock_timeout"
+                and isinstance(error.__cause__, writer_lock.RunLockLost)
+                and failure.get("reason") is None):
+            result["snapshot_state"] = "deferred"
+            result["snapshot_deferred"] = "run_lock_contention"
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        if failure:
+            result["snapshot_failure"] = failure
+        result["ok"] = False
+        result["errors"].append("snapshot_gate_unverified")
+        print(json.dumps(result, ensure_ascii=False))
+        return 1
+    except Exception as e:
+        print(json.dumps({"ok": False,
+                          "error": f"crash:{type(e).__name__}",
+                          "crash_site": collection_diagnostics.crash_site(e)}))
+        return 1
+    finally:
+        try:
+            ledger.close()
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
+
+
 def _commands_only(lock_fd, deadline, code_stamp) -> int:
     """Interactive-notification command worker: drains data/cmd (shared
     queue — operator card_resolve lives there) and data/cmd_int, repairs
-    published state, and publishes the snapshot for an urgent change
-    (command receipts and the like) while notification receipts/renders
-    dirtied it; background changes are left to the tick. Deliberately no adapter, no auth, no
+    published state, and starts the independent snapshot publisher when
+    notification receipts/renders dirtied it or a background publish is due.
+    Deliberately no adapter, no auth, no
     ingest, no derive, no notify_flush run, no health write — it exists so
     a card interaction never waits a whole tick (RC05/RC20).
 
@@ -227,57 +324,14 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
         dirty = notify_cards.snapshot_dirty(ledger)
         if dirty or maintenance.commands_background_publish_due():
-            # an urgent change, or any change once the last publish is
-            # SNAPSHOT_MIN_INTERVAL_S old; otherwise 'deferred' (kept)
-            gate_state = {"allowed": False, "attempted": False}
-            state = _run_stage(result, "cmd_snapshot", deadline, lambda: maintenance.refresh_snapshot(
-                DB, dirty=bool(dirty), deadline=deadline, commands_retry=True,
-                verification_context=run_snapshot_gate._verification_context_factory(
-                    ledger, lock_fd, gate_state, db_baseline)), required=True)
-            result["snapshot"] = state is not None and state != "retry_deferred"
-            result["snapshot_state"] = state
-            if state == "retry_deferred":
-                # No copy started: the same change failed recently. Not a new failure,
-                # the dirty mark stays and the receipts already applied keep their result.
-                import snapshots
-                timing = snapshots.last_timing()
-                result["snapshot_retry_reason"] = timing.get("retry_reason")
-                result["snapshot_retry_after_s"] = timing.get("retry_after_s")
-            elif state == "published" and dirty:
-                notify_cards.clear_snapshot_dirty(ledger, dirty)
-            elif state is None:
-                import snapshots
-                result["snapshot_failure"] = snapshots.last_failure()
+            if _spawn_snapshot_publish():
+                result["snapshot_state"] = "spawned"
+            else:
+                result["snapshot_state"] = "spawn_failed"
                 result["ok"] = False
-                result["errors"].append("snapshot_publish_failed")
+                result["errors"].append("snapshot_publish_spawn_failed")
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["ok"] else 1
-    except run_snapshot_gate._SnapshotGateUnverified as error:
-        run_snapshot_gate._record_gate_failure(result, gate_state)
-        import snapshots
-        failure = snapshots.last_failure()
-        if (gate_state.get("reason") == "run_lock_timeout"
-                and isinstance(error.__cause__, writer_lock.RunLockLost)
-                and failure.get("reason") is None):
-            # Another run (a tick, the updater) took the released lock and
-            # outlasted the bounded reacquire after a clean copy: lock
-            # contention, not a broken gate. Writes stay forbidden and the
-            # dirty mark stays for a later publish. The cause is the lost
-            # lock only when the copy and validation did not raise (a raised
-            # error becomes the cause instead), and a returned copy or
-            # validation failure always records a reason; a cleanup-only
-            # mark (cleanup_pending, cleanup_failed) has none. Any other
-            # combination stays an error below.
-            result["snapshot_state"] = "deferred"
-            result["snapshot_deferred"] = "run_lock_contention"
-            print(json.dumps(result, ensure_ascii=False))
-            return 0 if result["ok"] else 1
-        if failure:
-            result["snapshot_failure"] = failure
-        result["ok"] = False
-        result["errors"].append("snapshot_gate_unverified")
-        print(json.dumps(result, ensure_ascii=False))
-        return 1
     except Exception as e:
         # exception text can embed paths/user data — type name only,
         # matching the tick's outermost boundary

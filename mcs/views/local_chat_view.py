@@ -95,6 +95,10 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
     reply_sources = []
     now = time.time()
+    scope_ids = _waiting_candidate_ids(view, allowed, query) if sort == "waiting" else []
+    if sort == "waiting" and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
+        stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
+        reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
     if settings[0] is not None and store["reply-stats-table"]:
         import patient_list_stats
         params.extend([patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0]), now])
@@ -143,8 +147,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
-        sql += " AND p.project_id IN (" + ",".join("?" for _ in allowed) + ")"
-        params.extend(scope)
+        import scope_temp
+        sql += " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
     register_search_fold(view.db)
     for term in query.split():
         sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
@@ -181,6 +185,65 @@ def _reply_counts_expire(view):
         store["reply-counts-expire"] = any(
             row[1] == "valid_until" for row in view.db.execute("PRAGMA table_info(patient_reply_counts)"))
     return store["reply-counts-expire"]
+
+
+def _chunked(ids, size=500):
+    for start in range(0, len(ids), size):
+        yield ids[start:start + size]
+
+
+def _valid_waiting_reply_projects(view, ids, digest, now):
+    """Projects whose reply waiting count the waiting sort can already read from stored rows."""
+    valid = set()
+    if table_exists(view.db, "patient_list_stats"):
+        import patient_list_stats
+        for chunk in _chunked(ids):
+            valid.update(patient_list_stats.current_reply_rows(view.db, chunk, digest))
+    if _reply_counts_expire(view):
+        for chunk in _chunked(ids):
+            marks = ",".join("?" for _ in chunk)
+            valid.update(row[0] for row in view.db.execute(
+                f"SELECT project_id FROM patient_reply_counts WHERE project_id IN ({marks}) AND valid_until>?",
+                (*chunk, now)))
+    return valid
+
+
+def _waiting_candidate_ids(view, allowed, query):
+    """Patient ids the waiting list's scope and search terms keep, without loading their rows."""
+    params = []
+    sql = "SELECT p.project_id FROM patients p WHERE 1=1"
+    if allowed is not None:
+        import scope_temp
+        sql += " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+    register_search_fold(view.db)
+    for term in query.split():
+        sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
+        params.extend((search_fold(term), term))
+    return [row[0] for row in view.db.execute(sql, params)]
+
+
+def _live_waiting_reply_table(view, ids, settings, now):
+    """One-call temp table of live reply waiting counts for patients without usable stored rows.
+
+    The waiting sort is wrong when a row is displayed with a live count but ordered as unknown.
+    Building only the missing rows keeps the derived-row path cheap, while the transitional
+    fallback still orders by the same number the row is about to show."""
+    if not ids:
+        return False
+    import patient_list_stats
+    digest = patient_list_stats.settings_digest(settings[0])
+    missing = sorted(set(ids) - _valid_waiting_reply_projects(view, ids, digest, now))
+    if not missing:
+        return False
+    rows = []
+    for project in missing:
+        replies = _replies(view, project, settings)
+        if type(replies.get("not_found")) is int and type(replies.get("unknown")) is int:
+            rows.append((project, replies["not_found"] + replies["unknown"]))
+    view.db.execute("DROP TABLE IF EXISTS live_reply_waiting")
+    view.db.execute("CREATE TEMP TABLE live_reply_waiting(project_id INTEGER PRIMARY KEY,waiting INTEGER NOT NULL)")
+    view.db.executemany("INSERT INTO live_reply_waiting(project_id,waiting) VALUES(?,?)", rows)
+    return True
 
 
 def _fetch_reason(reason):
@@ -225,7 +288,7 @@ def _patient(view, row, signals, settings):
         fetch_reason=code, fetch_reason_label=label,
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
-        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, build=False))
+        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings))
     return result
 
 
@@ -692,19 +755,15 @@ def _stored_reply_row(view, project, cfg):
     return row if row is not None and time.time() < row["valid_until"] else None
 
 
-# A patient-list row whose counts were not built ahead of the request: shown as not counted, never as 0.
-NOT_COMPUTED = {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
-
-
-def _replies(view, project, settings, *, build=True):
-    """One patient's request-reply counts, read from the derived rows when current; otherwise built
-    once per snapshot generation and reading of the settings, or ``not_computed`` without ``build``."""
+def _replies(view, project, settings):
+    """One patient's request-reply counts, read from the derived rows when current and otherwise
+    built once per snapshot generation and reading of the settings."""
     store = _generation_store(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
     if key in store and time.time() < store[key][1]:
         return store[key][0]
-    replies, kept, valid_until = _build_replies(view, project, settings[0], build=build)
+    replies, kept, valid_until = _build_replies(view, project, settings[0])
     if kept:
         store[key] = (replies, valid_until)
     return replies
@@ -723,16 +782,13 @@ def _stored_reply_counts(view, project, cfg):
     return tuple(row) if row is not None else None
 
 
-def _build_replies(view, project, cfg, *, build=True):
+def _build_replies(view, project, cfg):
     """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
     card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
-    counts stay a lower bound. Without ``build`` a patient with no stored counts is ``not_computed``."""
+    counts stay a lower bound."""
     import patient_context_view as pcv
 
     counts = _stored_reply_counts(view, project, cfg)
-    if counts is None and not build:
-        # Not kept: the patient's own heading counts build it within this generation.
-        return dict(NOT_COMPUTED), False, None
     if counts is not None:
         requests_total, not_found, unknown, valid_until = counts
     else:

@@ -7,7 +7,7 @@ format and size limits. Counts, ids and (opt-in / private view only)
 patient names — never bodies or summaries. Recorded fetch gaps are
 always shown. A scope narrows the patients: ``all`` / ``mine`` (open
 tasks assigned to the clicker, as recorded) / ``station:<name>`` /
-``project:<id,...>`` / ``days:<1-7>``. Off unless
+``project:<id,...>`` / ``facility:<id>`` / ``unit:<id>`` / ``home`` / ``days:<1-7>``. Off unless
 ``daily_digest.enabled``; the ``notify_outbox`` row is the durable
 once-per-day marker (``payload.date``).
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -48,7 +49,7 @@ NOTICE_BUDGET = 1900     # relayed text notice (one chat message)
 # candidate count's (design #13: 期限・予定・依頼は含めない)
 EXCLUDED_SIGNALS = frozenset({"request_overdue", "request_aging",
                               "rx_period_expiry", "rx_period_lapsed"})
-SCOPE_HELP = "全体 / 担当 / 施設:名前 / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
+SCOPE_HELP = "全体 / 担当 / 施設:名前 / facility:ID / unit:ID / home / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
 
 
 def settings(cfg) -> dict | None:
@@ -75,7 +76,7 @@ def _scope_token(tok):
 def parse_scope(text) -> dict | str:
     """``all mine station:X project:1,2 days:3`` -> filter dict, or a JA
     error string. Kinds combine with AND; repeated station/project OR."""
-    out = {"mine": False, "stations": [], "projects": [], "days": 1}
+    out = {"mine": False, "stations": [], "projects": [], "days": 1, "homecare": []}
     for tok in str(text or "").split():
         key, val = _scope_token(tok)
         # only full-width digits and comma: NFKC would also turn ² into 2
@@ -86,6 +87,11 @@ def parse_scope(text) -> dict | str:
             out["mine"] = True
         elif key in ("station", "施設") and val:
             out["stations"].append(val[:60])
+        elif key in ("home", "個人宅") and not val:
+            out["homecare"].append("home")
+        elif (key in ("facility", "unit") and num.isascii() and num.isdigit()
+                and len(num) <= 15 and int(num) > 0):
+            out["homecare"].append(f"{key}:{int(num)}")
         elif key in ("project", "患者") and val:
             try:
                 ids = [int(v) for v in num.split(",")
@@ -105,23 +111,50 @@ def parse_scope(text) -> dict | str:
             out["days"] = days
         else:
             return f"絞込みを解釈できません: {tok[:40]}（{SCOPE_HELP}）"
+    if len(out["homecare"]) > 1:
+        return "facility・unit・homeの指定は1つだけにしてください。"
     return out
 
 
-def _scope_label(flt, name) -> str:
+def _scope_label(flt, name, meta=None) -> str:
     parts = []
     if flt["mine"]:
         parts.append(f"担当（記録上: {plain_notice(name, 30) or '不明'}）")
     if flt["stations"]:
         parts.append("施設 " + "・".join(plain_notice(s, 30)
                                          for s in flt["stations"]))
+    if flt.get("homecare"):
+        scope = flt["homecare"][0]
+        kind, _, value = scope.partition(":")
+        parts.append({"home": "個人宅", "facility": "施設ID " + value, "unit": "ユニットID " + value}[kind])
     if flt["projects"]:
         parts.append("患者ID " + ",".join(map(str, flt["projects"][:5]))
                      + ("…" if len(flt["projects"]) > 5 else ""))
-    return " / ".join(parts) or "全患者"
+    label = " / ".join(parts) or "全患者"
+    meta = meta or {}
+    if meta.get("homecare_state") == "missing":
+        label += "（在宅台帳なし）"
+    elif meta.get("homecare_state") == "unreadable":
+        label += "（在宅台帳を読めません）"
+    elif meta.get("unlinked_mcs"):
+        label += f"（範囲未確認 {meta['unlinked_mcs']}件）"
+    return label
 
 
-def scope_projects(db, flt, name=None, allowed=None) -> set | None:
+def _open_homecare():
+    """Read-only home-care ledger connection, or ``(None, missing|unreadable)``."""
+    import mcs_util
+    import homecare_store
+    path = homecare_store.default_path(mcs_util.HOME)
+    if not path.exists():
+        return None, "missing"
+    try:
+        return homecare_store.connect_readonly(path), "ok"
+    except (sqlite3.Error, RuntimeError, OSError):
+        return None, "unreadable"
+
+
+def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None) -> set | None:
     """Live project ids the filter keeps (None = unrestricted). ``allowed``
     is the caller's project scope and always applies."""
     keep = None if allowed is None else set(allowed)
@@ -141,6 +174,30 @@ def scope_projects(db, flt, name=None, allowed=None) -> set | None:
             if any(s in (r["station_name"] or "") for s in flt["stations"]))
     if flt["projects"]:
         narrow(flt["projects"])
+    if flt.get("homecare"):
+        hc, state = _open_homecare()
+        if hc is None:
+            narrow([])
+            if scope_meta is not None:
+                scope_meta["homecare_state"] = state
+        else:
+            try:
+                import homecare_scope
+                candidates = keep if keep is not None else {
+                    row[0] for row in db.execute("SELECT project_id FROM patients")}
+                try:
+                    resolved = homecare_scope.scope_projects(
+                        hc, flt["homecare"][0], mcs_projects=candidates)
+                except (sqlite3.Error, RuntimeError, OSError):
+                    narrow([])
+                    if scope_meta is not None:
+                        scope_meta["homecare_state"] = "unreadable"
+                else:
+                    narrow(resolved["projects"])
+                    if scope_meta is not None:
+                        scope_meta.update(unlinked_mcs=resolved["unlinked_mcs"], homecare_state="ok")
+            finally:
+                hc.close()
     return keep
 
 
@@ -253,7 +310,8 @@ def _stale_open_unacked(db, now: float, *, latest=_UNREAD) -> list:
 
 def build(db, cfg, since: float, until: float, flt=None, *,
           names: bool = False, name: str | None = None,
-          allowed=None, private: bool = False, shown: set | None = None) -> dict:
+          allowed=None, private: bool = False, shown: set | None = None,
+          scope_state: dict | None = None) -> dict:
     """The summary display model for [since, until). ``flt`` is a
     parse_scope dict (None = all); ``names`` shows patient names next to
     project ids; ``allowed`` is the caller's project scope; ``shown``
@@ -262,7 +320,10 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     import notify_task_views
     import notify_patient_summary
     flt = flt or parse_scope("")
-    keep = scope_projects(db, flt, name, allowed)
+    scope_meta = {}
+    keep = scope_projects(db, flt, name, allowed, scope_meta=scope_meta)
+    if scope_state is not None:
+        scope_state.update(scope_meta)
     live = {r[0] for r in db.execute(
         "SELECT project_id FROM patients WHERE COALESCE(is_archived,0)=0")}
     # archived patients stay listed, after the active ones and marked;
@@ -331,7 +392,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                    (("期限切れ", len(late)), ("本日期限", len(due)))))
     containers = [
         {"type": "heading", "text": title},
-        {"type": "text", "text": f"対象: {_scope_label(flt, name)} {patients}人・{span}"
+        {"type": "text", "text": f"対象: {_scope_label(flt, name, scope_meta)} {patients}人・{span}"
                                  f"\n{summary}"}]
 
     line_projects = {}
@@ -515,7 +576,7 @@ def _daily_since(cfg, since, until):
     return since
 
 
-def daily_parts(db, cfg, since: float, until: float) -> dict:
+def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None = None) -> dict:
     """The daily summary's display model (the card notice). Names only
     when ``include_names``; scope from ``daily_digest.scope``."""
     s = settings(cfg) or {}
@@ -523,7 +584,7 @@ def daily_parts(db, cfg, since: float, until: float) -> dict:
     if isinstance(flt, str) or flt["mine"]:
         flt = parse_scope("")          # mine needs a clicker; validated in setup
     return build(db, cfg, _daily_since(cfg, since, until), until, flt,
-                 names=s.get("include_names") is True)
+                 names=s.get("include_names") is True, scope_state=scope_state)
 
 
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
@@ -580,7 +641,10 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
     since = _daily_since(cfg, since, now)
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer queued a digest meanwhile
-    parts = daily_parts(db, cfg, since, now)
+    scope_state = {}
+    parts = daily_parts(db, cfg, since, now, scope_state=scope_state)
+    if scope_state.get("homecare_state") in ("missing", "unreadable"):
+        return 0
     with db:
         db.execute("BEGIN IMMEDIATE")
         if last_digest()[0] != seen:

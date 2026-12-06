@@ -46,18 +46,24 @@ def _chunk_generation(model: str, prompt_template: str, *, chunk_size: int = 300
     return f"inference:{CURRENT_VERSION}|{model}|{sf.text_sha256(prompt_template)[:16]}|plan:{clinical_chunking.PLAN_VERSION}|size:{chunk_size}"
 
 
+def _v2_chunk_generation(model: str, chunk_size: int = 3000, *,
+                         request_following: bool = False) -> str:
+    """Generation spelling of one v2 extraction meaning, never live prompt text."""
+    meaning = v2_meaning_generation(request_following=request_following)
+    digests = _FACT_V2_MEANING_ONE_PROMPT_DIGESTS.get(meaning)
+    if digests:
+        return _legacy_chunk_generation(model, digests[0], chunk_size)
+    return (f'inference:{CURRENT_VERSION}|{model}|meaning:{meaning}'
+            f'|plan:{clinical_chunking.PLAN_VERSION}|size:{chunk_size}')
+
+
 def v2_generation(model: str | None = None) -> str:
     """Meaning identity of the default v2 extraction for one producer model.
 
     Generation 1 keeps its original spelling byte-for-byte; the prompt digest
     in that spelling is a compatibility token, not live prompt evidence."""
     selected = semantic_transport.llm_model() if model is None else model
-    meaning = v2_meaning_generation()
-    digests = _FACT_V2_MEANING_ONE_PROMPT_DIGESTS.get(meaning)
-    if digests:
-        return _legacy_chunk_generation(selected, digests[0], 3000)
-    return (f'inference:{CURRENT_VERSION}|{selected}|meaning:{meaning}'
-            f'|plan:{clinical_chunking.PLAN_VERSION}|size:3000')
+    return _v2_chunk_generation(selected, 3000)
 
 
 def _row_generation(prompt_template: str, chunk_size: int = 3000):
@@ -665,7 +671,7 @@ def extract_facts_v2(llm_fn, member: dict,
     _persist_manifest(ledger, project_id, message_id, model,
                       source_fp, manifest, len(source))
     cache_schema = SCHEMA_VERSION_V2 + ("/coverage-retry" if retry_coverage else "")
-    generation = _chunk_generation(model, prompt_template, chunk_size=chunk_size)
+    generation = _v2_chunk_generation(model, chunk_size, request_following=request_following)
     cached = _cached_chunks((ledger.db if ledger is not None else None), project_id, message_id, source_fp,
                             body_hash, revision, specs, source,
                             kind=KIND_CHUNK_V2, schema=cache_schema,
@@ -945,8 +951,8 @@ def repair_facts_v2(llm_fn, member: dict, doc: dict,
         raise ValueError("coverage_missing must be boolean")
     generation_detail = {}
     if request_following:
-        generation_detail["generation"] = _chunk_generation(
-            semantic_transport.llm_model(), semantic_llm._FACT_V2_REQUEST_FOLLOWING_PROMPT, chunk_size=chunk_size)
+        generation_detail["generation"] = _v2_chunk_generation(
+            semantic_transport.llm_model(), chunk_size, request_following=True)
     # Only one return runs per call, so the early exits share this dict.
     unchanged = {"doc": doc, "repaired": False, "repaired_fact_ids": [],
                  "owner_chunk_ids": [], **generation_detail}

@@ -114,6 +114,26 @@ def _live_read_snapshot(snapshot, tmp_path):
     return copy
 
 
+def _reply_counts_snapshot(snapshot, tmp_path):
+    """A snapshot copy carrying the publish-time reply-count rows."""
+    import shutil
+    import sqlite3 as _sqlite3
+    copy = str(tmp_path / "counts-snapshot.db")
+    shutil.copyfile(snapshot, copy)
+    db = _sqlite3.connect(copy)
+    try:
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS patient_reply_counts("
+                       "project_id INTEGER PRIMARY KEY,requests INTEGER NOT NULL,"
+                       "not_found INTEGER NOT NULL,unknown INTEGER NOT NULL,valid_until REAL NOT NULL)")
+            db.execute("DELETE FROM patient_reply_counts")
+            db.executemany("INSERT INTO patient_reply_counts VALUES(?,?,?,?,?)",
+                           [(pid, 0, 0, 0, time.time() + 3600) for pid in (1, 2, 3, 4)])
+    finally:
+        db.close()
+    return copy
+
+
 def _message(snapshot, mid, project=1):
     return chat.response(snapshot, None, "evidence", f"project={project}&message={mid}")["message"]
 
@@ -248,25 +268,27 @@ def test_patient_list_reads_reply_checks_built_ahead_without_building_in_the_req
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
-    # The published snapshot carries every patient's counts: the first list after it builds nothing.
-    items = chat.response(snapshot, None, "patients", "")["items"]
+    # With counts carried in the snapshot, the first list builds nothing.
+    counted = _reply_counts_snapshot(snapshot, tmp_path)
+    items = chat.response(counted, None, "patients", "")["items"]
     by = {item["project_id"]: item["replies"] for item in items}
     assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == []
     assert all(row["state"] != "not_computed" for row in by.values())
     for pid in by:
-        assert by[pid] == chat.response(snapshot, None, "counts", f"project={pid}")["replies"]   # the same reading
+        assert by[pid] == chat.response(counted, None, "counts", f"project={pid}")["replies"]   # the same reading
     assert by[1]["state"] == "partial" and by[1]["requests"] == 0 and builds == []
 
-    # Without counts built ahead the list still builds nothing and says so instead of showing 0.
+    # Without counts built ahead the list uses the one-version fallback: build each visible patient once,
+    # never showing an uncomputed row as 0.
     local_chat_view._CACHE.clear()
     live = _live_read_snapshot(snapshot, tmp_path)
     items = chat.response(live, None, "patients", "")["items"]
-    assert builds == [] and all(item["replies"] == local_chat_view.NOT_COMPUTED for item in items)
-    # Opening the patient builds its counts once; the list then shows the same reading.
+    assert sorted(builds) == [1, 2, 3, 4]
+    assert all(item["replies"]["state"] != "not_computed" for item in items)
     opened = chat.response(live, None, "counts", "project=1")["replies"]
-    assert builds == [1] and opened["requests"] == 0
+    assert opened["requests"] == 0 and sorted(builds) == [1, 2, 3, 4]
     again = {item["project_id"]: item["replies"] for item in chat.response(live, None, "patients", "")["items"]}
-    assert again[1] == opened and again[2] == local_chat_view.NOT_COMPUTED and builds == [1]
+    assert again[1] == opened and sorted(builds) == [1, 2, 3, 4]
 
 
 def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):
@@ -729,7 +751,7 @@ def test_sender_search_reaches_posts_past_the_body_matches(tmp_path):
         chat.response(snapshot, {1}, "senders", "project=1&q=%20%E3%80%80")
 
 
-def test_reply_checks_follow_the_settings_the_tab_reads(snapshot, monkeypatch):
+def test_reply_checks_follow_the_settings_the_tab_reads(snapshot, monkeypatch, tmp_path):
     # Within one snapshot a settings change re-judges completeness: list, heading and the 連絡・返答の確認 tab agree.
     import mcs_util
     import patient_context_view
@@ -746,6 +768,7 @@ def test_reply_checks_follow_the_settings_the_tab_reads(snapshot, monkeypatch):
     monkeypatch.setattr(patient_context_view, "evidence", evidence)
     import patient_context_refresh
     real_coverage = patient_context_refresh.inference_coverage
+    snapshot = _reply_counts_snapshot(snapshot, tmp_path)
 
     def coverage(db, pid, cfg):
         cov = real_coverage(db, pid, cfg)

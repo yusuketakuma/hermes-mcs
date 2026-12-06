@@ -183,7 +183,7 @@ function replyBreakdown(replies, lowerBound = false) {
     replies.unknown && `確認できない ${replies.unknown}${suffix}`].filter(Boolean);
 }
 function replyBadge(replies) {
-  // Reply checks on the list row: nothing open is no chip; partial is a lower bound; not built yet is pending, never 0.
+  // Reply checks on the list row: nothing open is no chip; partial is a lower bound.
   if (!replies) return [];
   const missing = replies.not_found || 0, unknown = replies.unknown || 0, open = missing + unknown;
   let badges;
@@ -196,11 +196,9 @@ function replyBadge(replies) {
     badges = replyBreakdown(replies, true).map((text, index) => chip(text, index === 0 && missing ? "warn" : "muted"));
     if (!badges.length) badges = [chip(`${followupKindLabel("request")} ${acquisitionLabel("pending")}`, "muted")];
   }
-  else if (replies.state === "not_computed") badges = [chip(`${followupKindLabel("request")} ${acquisitionLabel("pending")}`, "muted")];
   else badges = [chip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted")];
-  const title = replies.state === "not_computed" ? "依頼の返信確認はまだ集計していません。患者を開くと集計します。"
-    : replies.requests == null ? "依頼の返信確認を取得できません"
-      : `依頼 ${replies.requests} 件のうち、返信の記録なし ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析が終わっていない投稿があります）" : ""}`;
+  const title = replies.requests == null ? "依頼の返信確認を取得できません"
+    : `依頼 ${replies.requests} 件のうち、返信の記録なし ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析が終わっていない投稿があります）" : ""}`;
   for (const badge of badges) badge.title = title;
   return badges;
 }

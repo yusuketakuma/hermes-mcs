@@ -59,6 +59,10 @@ def _migrate(db, *, schema_version: int, fts: bool, fts_created: bool = False):
 def _migrate_body(db, cols, old_version: int):
     db.execute(PATIENT_LIST_STATS_SCHEMA)
     db.execute(PATIENT_SIGNAL_STATS_SCHEMA)
+    followup_index = db.execute(
+        "SELECT sql FROM sqlite_schema WHERE type='index' AND name='idx_followup_items_open'").fetchone()
+    if followup_index is not None and followup_index[0] and "first_seen_at" not in followup_index[0]:
+        db.execute("DROP INDEX idx_followup_items_open")
     _script(db, FOLLOWUP_ITEMS_SCHEMA)
     if old_version < 11 and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' "
