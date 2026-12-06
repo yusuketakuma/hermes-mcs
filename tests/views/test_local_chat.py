@@ -84,6 +84,15 @@ def test_patients_scope_and_fold(snapshot):
         view.close()
 
 
+def test_patients_large_scope_is_readable(snapshot):
+    view = mcs_view.View(snapshot)
+    try:
+        scope = set(range(1000, 2200)) | {1}
+        assert [item["project_id"] for item in local_chat_view.patients(view, scope)["items"]] == [1]
+    finally:
+        view.close()
+
+
 @pytest.mark.parametrize("kind", ["timeline", "search", "thread", "attachments", "evidence", "context"])
 def test_every_detail_route_rejects_foreign_patient(snapshot, kind):
     with pytest.raises(ValueError, match="project_not_allowed"):

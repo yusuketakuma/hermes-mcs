@@ -125,6 +125,29 @@ def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snap
         chat.response(inbox_snapshot, {1, 2}, "patients", "kinds=task")
 
 
+def test_open_page_index_is_rebuilt_on_existing_ledgers(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    with store.db:
+        store.db.execute("DROP INDEX idx_followup_items_open")
+        store.db.execute("CREATE INDEX idx_followup_items_open ON followup_items(closed_at,priority,last_seen_at,project_id)")
+    store.close()
+    store = ledger.Ledger(str(path))
+    try:
+        sql = store.db.execute(
+            "SELECT sql FROM sqlite_schema WHERE type='index' AND name='idx_followup_items_open'").fetchone()[0]
+        assert "first_seen_at" in sql and "item_id" in sql
+    finally:
+        store.close()
+
+
+def test_followups_large_scope_is_readable(inbox_snapshot):
+    scope = set(range(1000, 2200)) | {1, 2}
+    page = chat.response(inbox_snapshot, scope, "followups", "kinds=task")
+    assert [item["item_id"] for item in page["items"]] == [f"{200:032x}"]
+    assert [row["project_id"] for row in page["not_counted"]] == [2]
+
+
 def test_mark_routes_use_the_snapshot_and_the_launch_scope(inbox_snapshot, tmp_path):
     """Through the route wiring: the server's snapshot and scope decide which items can carry a mark."""
     from types import SimpleNamespace
