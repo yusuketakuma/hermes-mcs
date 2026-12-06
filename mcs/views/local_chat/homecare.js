@@ -1121,7 +1121,13 @@ async function loadProjectPlaces(items) {
 }
 
 function detailActionCopies(actions) {
-  return actions.map(button => {const copy = el("button", button.textContent, button.className); copy.type = "button"; copy.disabled = button.disabled; copy.onclick = button.onclick; return copy;});
+  return actions.map(button => {
+    const copy = el("button", button.textContent, button.className);
+    copy.type = "button"; copy.disabled = button.disabled;
+    if (button.dataset.followupAction) copy.dataset.followupAction = button.dataset.followupAction;
+    copy.onclick = button.onclick;
+    return copy;
+  });
 }
 
 function openFollowupItemDetail(item, {title, openSource, actions = []} = {}) {
@@ -1192,9 +1198,11 @@ async function showToday() {
           const mark = marksByItem[item.item_id]?.[action];
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
+          button.dataset.followupAction = `${item.item_id}:${action}`;
           button.onclick = async event => {
             event.stopPropagation();
-            try {await hcPost("followup.mark", {item: item.item_id, action}); await showToday();}
+            for (const node of document.querySelectorAll(`[data-followup-action="${button.dataset.followupAction}"]`)) node.disabled = true;
+            try {await hcPost("followup.mark", {item: item.item_id, action}); closeDetail(); await showToday();}
             catch (error) {fail(error);}
           };
           actions.push(button);
