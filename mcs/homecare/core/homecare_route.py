@@ -20,6 +20,7 @@ import urllib.request
 from mcs_util import NoRedirect, no_proxy_opener
 from homecare_records import require_actor
 from homecare_store import audit, transaction
+from homecare_facilities import RESIDENT_ON
 import homecare_visits as visits
 
 GEOCODE_URL = "https://msearch.gsi.go.jp/address-search/AddressSearch"
@@ -130,6 +131,43 @@ def _located_facility(db, facility_id, address, *, fetch):
     return point
 
 
+def _round(db, round_id):
+    return dict(db.execute("SELECT r.round_id,r.start_time,r.facility_id,f.name AS facility_name,f.address "
+                           "FROM visit_rounds r JOIN facilities f USING(facility_id) WHERE r.round_id=?",
+                           (round_id,)).fetchone())
+
+
+def _homes(db, day, patient_ids):
+    """The facility each of ``patient_ids`` lives in on ``day``, for visits made one resident at a time."""
+    ids = list(dict.fromkeys(patient_ids))
+    if not ids:
+        return {}
+    rows = db.execute("SELECT r.patient_id,r.facility_id,f.address FROM patient_residencies r "
+                      f"JOIN facilities f USING(facility_id) WHERE {RESIDENT_ON} AND r.patient_id IN "
+                      f"({','.join('?' * len(ids))})", (day, day, *ids))
+    return {row["patient_id"]: dict(row) for row in rows}
+
+
+def _stop_place(db, rows, facility, cache, *, fetch):
+    """A stop's place: its facility when that has an address, else the first of its patients that has one.
+
+    Each facility and each patient address is looked up at most once per plan.
+    """
+    address = (facility["address"] or "").strip() if facility is not None else ""
+    if address:
+        key = ("facility", facility["facility_id"])
+        if key not in cache:
+            cache[key] = _located_facility(db, facility["facility_id"], address, fetch=fetch)
+        return cache[key]
+    patient = next((row for row in rows if (row["address"] or "").strip()), None)
+    if patient is None:
+        return None
+    key = ("address", patient["address"].strip())
+    if key not in cache:
+        cache[key] = _located(db, patient, fetch=fetch)
+    return cache[key]
+
+
 def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
     """The day's planned visits in driving order from the starting address and back, with arrival estimates.
 
@@ -143,7 +181,11 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
         raise ValueError("bad_request")
     day = [row for row in visits.for_day(db, visit_date)
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)]
-    if len(day) > MAX_STOPS:
+    # A round is one stop however many residents it visits, so the cap counts stops, not visits.
+    grouped = {}
+    for row in day:
+        grouped.setdefault(("round", row["round_id"]) if row.get("round_id") else ("visit", row["visit_id"]), []).append(row)
+    if len(grouped) > MAX_STOPS:
         raise ValueError("too_many_stops")
     # The request is recorded before the first address leaves this Mac: who asked, for which day and how
     # many visits.  No address, name or patient ID.
@@ -152,30 +194,17 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
     origin = geocode(settings.origin, fetch=fetch)
     if origin is None:
         raise ValueError("route_failed")
-    jobs, unlocated, placed = [], [], []
-    grouped = {}
-    for row in day:
-        grouped.setdefault(("round", row["round_id"]) if row.get("round_id") else ("visit", row["visit_id"]), []).append(row)
-    round_info = {}
-    geo_cache = {}
-    for (_kind, _key), rows in grouped.items():
+    homes = _homes(db, visit_date, [row["patient_id"] for row in day if not row.get("round_id")])
+    jobs, unlocated, placed, cache = [], [], [], {}
+    for rows in grouped.values():
         first = rows[0]
-        round_row = None
-        if first.get("round_id") is not None:
-            if first["round_id"] not in round_info:
-                round_info[first["round_id"]] = db.execute(
-                    "SELECT r.round_id,r.start_time,r.facility_id,f.name AS facility_name,f.address FROM visit_rounds r "
-                    "JOIN facilities f USING(facility_id) WHERE r.round_id=?", (first["round_id"],)).fetchone()
-            round_row = round_info[first["round_id"]]
-        address = (round_row["address"] if round_row is not None and round_row["address"] else first["address"] or "").strip()
-        if address not in geo_cache:
-            geo_cache[address] = _located_facility(db, round_row["facility_id"], address, fetch=fetch)                 if round_row is not None and round_row["address"]                 else _located(db, {"patient_id": first["patient_id"], "address": address}, fetch=fetch)
-        point = geo_cache[address]
+        round_row = _round(db, first["round_id"]) if first.get("round_id") else None
+        point = _stop_place(db, rows, round_row or homes.get(first["patient_id"]), cache, fetch=fetch)
         if point is None:
             unlocated.extend(row["visit_id"] for row in rows)
             continue
-        item = {"rows": rows, "round": dict(round_row) if round_row is not None else None, "service": SERVICE_SECONDS * len(rows),
-                "start_time": (round_row["start_time"] if round_row is not None else first["start_time"])}
+        item = {"rows": rows, "round": round_row, "service": SERVICE_SECONDS * len(rows),
+                "start_time": round_row["start_time"] if round_row is not None else first["start_time"]}
         placed.append(item)
         job = {"id": len(placed), "location": list(point), "service": item["service"]}
         if item["start_time"]:

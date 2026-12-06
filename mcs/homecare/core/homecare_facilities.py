@@ -57,19 +57,38 @@ def create_facility(db, values, *, actor):
         return create_facility_tx(db, values, actor=actor)
 
 
+def _active(values, current):
+    """``values["active"]`` as 0 or 1, the current state when it is not given."""
+    active = values.pop("active", current)
+    if active not in (0, 1, True, False):
+        raise records.InvalidFields(["active"])
+    return int(active)
+
+
+def _lives_there(db, column, value):
+    """Someone's residency there has not ended by today: an open one, or one ending today or later."""
+    today = visits.site_today()
+    return db.execute(f"SELECT 1 FROM patient_residencies WHERE {column}=? AND (ended_on IS NULL OR ended_on>=?)",
+                      (value, today)).fetchone() is not None
+
+
 def update_facility(db, facility_id, values, *, expected_version, actor):
-    """Edit a facility's register fields with a version check; active state stays unchanged here."""
+    """Edit a facility's register fields with a version check, or end it (``active`` 0) once nobody lives there."""
     if not isinstance(values, dict) or type(expected_version) is not int:
         raise records.InvalidFields(["values"])
+    values = dict(values)
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         before = require_facility(db, facility_id)
         if before["version"] != expected_version:
             raise homecare_store.Conflict("version_conflict")
+        active = _active(values, before["active"])
         row = _clean_facility({field: before[field] for field in FACILITY_FIELDS} | values)
-        db.execute("UPDATE facilities SET name=?,kind=?,postal_code=?,address=?,visit_cycle=?,note=?,"
+        if before["active"] and not active and _lives_there(db, "facility_id", facility_id):
+            raise homecare_store.Conflict("facility_in_use")
+        db.execute("UPDATE facilities SET name=?,kind=?,postal_code=?,address=?,visit_cycle=?,note=?,active=?,"
                    "version=version+1,updated_at=? WHERE facility_id=? AND version=?",
-                   (*row.values(), time.time(), facility_id, expected_version))
+                   (*row.values(), active, time.time(), facility_id, expected_version))
         after = require_facility(db, facility_id)
         homecare_store.audit(db, actor, "facility.update", facility_id, before, after)
     return after
@@ -114,6 +133,38 @@ def create_unit(db, values, *, actor):
         return create_unit_tx(db, values, actor=actor)
 
 
+def update_unit(db, unit_id, values, *, actor):
+    """Rename, reorder, end (``active`` 0) or reopen a unit; a unit is not ended while someone lives there.
+
+    Units carry no version column, so the last write wins; the audit keeps every change.
+    """
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    values = dict(values)
+    with homecare_store.transaction(db):
+        records.require_actor(db, actor)
+        before = db.execute("SELECT unit_id,facility_id,name,sort_order,active FROM facility_units WHERE unit_id=?",
+                            (unit_id,)).fetchone()
+        if before is None:
+            raise ValueError("not_found")
+        before = dict(before)
+        active = _active(values, before["active"])
+        row = _clean_unit({"facility_id": before["facility_id"], "name": before["name"],
+                           "sort_order": before["sort_order"]} | values)
+        if row["facility_id"] != before["facility_id"]:
+            raise records.InvalidFields(["facility_id"])
+        if row["name"] != before["name"] and db.execute(
+                "SELECT 1 FROM facility_units WHERE facility_id=? AND name=?", (row["facility_id"], row["name"])).fetchone():
+            raise records.InvalidFields(["name"])
+        if before["active"] and not active and _lives_there(db, "unit_id", unit_id):
+            raise homecare_store.Conflict("unit_in_use")
+        db.execute("UPDATE facility_units SET name=?,sort_order=?,active=?,updated_at=? WHERE unit_id=?",
+                   (row["name"], row["sort_order"], active, time.time(), unit_id))
+        after = {**before, "name": row["name"], "sort_order": row["sort_order"], "active": active}
+        homecare_store.audit(db, actor, "facility_unit.update", unit_id, before, after)
+    return after
+
+
 def _order(value, bad, field):
     if value in (None, ""):
         return None
@@ -152,9 +203,10 @@ def start_residency_tx(db, values, *, actor):
     records.require_actor(db, actor)
     row = _clean_residency(values)
     records.get(db, "patient", row["patient_id"])
-    require_facility(db, row["facility_id"])
+    if not require_facility(db, row["facility_id"])["active"]:
+        raise records.InvalidFields(["facility_id"])
     if row["unit_id"] is not None and db.execute(
-            "SELECT 1 FROM facility_units WHERE unit_id=? AND facility_id=?",
+            "SELECT 1 FROM facility_units WHERE unit_id=? AND facility_id=? AND active=1",
             (row["unit_id"], row["facility_id"])).fetchone() is None:
         raise records.InvalidFields(["unit_id"])
     # An open residency, or a closed one still running on the new first day, must be ended first.
@@ -308,8 +360,8 @@ def update_residency(db, residency_id, values, *, expected_version, actor):
         if bad:
             raise records.InvalidFields(bad)
         if unit_id is not None and db.execute(
-                "SELECT 1 FROM facility_units WHERE unit_id=? AND facility_id=?",
-                (unit_id, before["facility_id"])).fetchone() is None:
+                "SELECT 1 FROM facility_units WHERE unit_id=? AND facility_id=? AND (active=1 OR unit_id=?)",
+                (unit_id, before["facility_id"], before["unit_id"])).fetchone() is None:
             raise records.InvalidFields(["unit_id"])
         if merged["started_on"] != before["started_on"] and db.execute(
                 "SELECT 1 FROM patient_residencies WHERE patient_id=? AND residency_id!=? "
@@ -326,22 +378,28 @@ def update_residency(db, residency_id, values, *, expected_version, actor):
     return after
 
 
-def end_residency(db, residency_id, ended_on, *, actor):
-    """Close an open residency on its last day of residence, never before it started."""
+def end_residency(db, residency_id, ended_on, *, expected_version, actor):
+    """Close an open residency on its last day of residence, never before it started, with a version check."""
     if not records.calendar_date(ended_on):
         raise records.InvalidFields(["ended_on"])
+    if type(expected_version) is not int:
+        raise records.InvalidFields(["expected_version"])
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         before = db.execute("SELECT residency_id,patient_id,facility_id,unit_id,started_on,ended_on,room_label,"
-                            "round_order,note FROM patient_residencies WHERE residency_id=? AND ended_on IS NULL",
+                            "round_order,note,version FROM patient_residencies WHERE residency_id=?",
                             (residency_id,)).fetchone()
         if before is None:
             raise ValueError("not_found")
         before = dict(before)
+        if before["version"] != expected_version:
+            raise homecare_store.Conflict("version_conflict")
+        if before["ended_on"] is not None:
+            raise ValueError("not_found")
         if ended_on < before["started_on"]:
             raise records.InvalidFields(["ended_on"])
         db.execute("UPDATE patient_residencies SET ended_on=?,version=version+1 WHERE residency_id=?", (ended_on, residency_id))
-        after = {**before, "ended_on": ended_on}
+        after = {**before, "ended_on": ended_on, "version": before["version"] + 1}
         homecare_store.audit(db, actor, "residency.end", before["patient_id"], before, after)
     return after
 
@@ -358,7 +416,7 @@ def residents(db, *, today, facility_id=None, unit_id=None):
 
 def resident_rows(db, *, today, facility_id=None, unit_id=None):
     """Residents on ``today`` in round order, with the room and unit placement used during facility work."""
-    sql, args = ("SELECT r.*, p.name,p.kana FROM patient_residencies r JOIN patients p USING(patient_id) WHERE "
+    sql, args = ("SELECT r.*, p.name,p.kana,p.birth_date FROM patient_residencies r JOIN patients p USING(patient_id) WHERE "
                  + RESIDENT_ON), [today, today]
     for column, value in (("facility_id", facility_id), ("unit_id", unit_id)):
         if value is not None:
@@ -428,18 +486,22 @@ def update_contact(db, contact_id, values, *, expected_version, actor):
 
 
 def list_facilities(db, *, today=None):
-    """Every facility with units, contacts, the count resident on ``today`` and residencies not yet ended."""
+    """Every facility with units, contacts, the counts resident and absent on ``today`` and residencies not yet ended."""
     today = today or visits.site_today()
+    absent_on = ("EXISTS (SELECT 1 FROM patient_absences a WHERE a.patient_id=r.patient_id AND a.started_on<=? "
+                 "AND (a.ended_on IS NULL OR a.ended_on>=?))")
     facilities = [dict(row) for row in db.execute(
         "SELECT f.*,"
-        f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON}) AS residents "
-        "FROM facilities f ORDER BY f.name,f.facility_id", (today, today))]
+        f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON}) AS residents,"
+        f"(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND {RESIDENT_ON} "
+        f"AND {absent_on}) AS absent "
+        "FROM facilities f ORDER BY f.active DESC,f.name,f.facility_id", (today, today, today, today, today, today))]
     units, stays, contacts = {}, {}, {}
     for row in db.execute("SELECT unit_id,facility_id,name,sort_order,active FROM facility_units "
                           "ORDER BY sort_order IS NULL,sort_order,name,unit_id"):
         units.setdefault(row["facility_id"], []).append(dict(row))
     for row in db.execute(
-            "SELECT r.residency_id,r.version,r.facility_id,r.unit_id,r.patient_id,p.name,r.started_on,r.ended_on,"
+            "SELECT r.residency_id,r.version,r.facility_id,r.unit_id,r.patient_id,p.name,p.birth_date,r.started_on,r.ended_on,"
             "r.room_label,r.round_order,r.note,a.kind AS absence_kind "
             "FROM patient_residencies r JOIN patients p USING(patient_id) "
             "LEFT JOIN patient_absences a ON a.patient_id=r.patient_id AND a.started_on<=? "

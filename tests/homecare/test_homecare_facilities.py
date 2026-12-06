@@ -95,11 +95,16 @@ def test_residency_write_path_validates_audits_and_keeps_one_residency_at_a_time
     with pytest.raises(homecare_store.Conflict, match="already_resident"):
         _start(db, actor, patient, elsewhere, TODAY)
     with pytest.raises(records.InvalidFields):
-        _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-05-31", "actor": actor})
-    ended = _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-06-10", "actor": actor})["record"]
+        _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-05-31", "expected_version": 2, "actor": actor})
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-06-10", "expected_version": 1,
+                                     "actor": actor})
+    ended = _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-06-10", "expected_version": 2,
+                                          "actor": actor})["record"]
     assert ended["ended_on"] == "2026-06-10"
     with pytest.raises(ValueError, match="not_found"):
-        _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-06-11", "actor": actor})
+        _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-06-11", "expected_version": 3,
+                                     "actor": actor})
     with pytest.raises(homecare_store.Conflict, match="already_resident"):
         _start(db, actor, patient, elsewhere, "2026-06-10")  # still there on its last day
     moved = _start(db, actor, patient, elsewhere, "2026-06-11")
@@ -132,10 +137,12 @@ def test_scopes_and_counts_read_residency_on_the_day(db):
     home = _patient(db, actor, "合成 個人宅")
     _start(db, actor, current, facility, "2026-01-01", unit=unit)
     stay = _start(db, actor, leaving, facility, "2026-01-01")
-    _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-06-30", "actor": actor})
+    _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2026-06-30", "expected_version": 1,
+                                 "actor": actor})
     _start(db, actor, arriving, facility, "2026-07-01")
     old = _start(db, actor, left, facility, "2026-01-01")
-    _write(db, "residency.end", {"id": old["residency_id"], "ended_on": "2026-05-31", "actor": actor})
+    _write(db, "residency.end", {"id": old["residency_id"], "ended_on": "2026-05-31", "expected_version": 1,
+                                 "actor": actor})
     resolve = lambda scope: homecare_scope.scope_patients(db, scope, today=TODAY)  # noqa: E731
     assert resolve(f"facility:{facility}") == {current, leaving}
     assert resolve(f"unit:{unit}") == {current}
@@ -229,7 +236,7 @@ def test_a_unit_round_writes_checked_visits_for_multiple_residents_in_one_transa
         _write(db, "round.create", {"values": {"facility_id": facility, "unit_id": unit, "round_date": TODAY,
                                                "kind": "pharmacy.home_visit", "patient_ids": [outside]},
                                     "actor": actor})
-    assert raised.value.fields == ["patient_ids"]
+    assert raised.value.fields == [f"patient:{outside}", "patient_ids"]
     rounds = homecare_api.read(db, "rounds", {"date": TODAY, "facility": str(facility)},
                                registry=REGISTRY, mcs_patients=list)["items"]
     assert len(rounds) == 1 and [row["room_label"] for row in rounds[0]["visits"]] == ["201", "202"]
@@ -268,13 +275,13 @@ def test_a_round_is_completed_or_cancelled_with_its_child_visits_in_one_transact
     values = {"facility_id": facility, "unit_id": unit, "staff_id": actor, "round_date": TODAY,
               "kind": "pharmacy.home_visit"}
     round_id = _write(db, "round.create", {"values": values, "actor": actor})["record"]["round_id"]
-    done = _write(db, "round.complete", {"id": round_id, "actor": actor})["record"]
+    done = _write(db, "round.complete", {"id": round_id, "expected_version": 1, "actor": actor})["record"]
     assert done["status"] == "done" and done["version"] == 2
     assert db.execute("SELECT count(*) FROM visits WHERE round_id=? AND status='done'", (round_id,)).fetchone()[0] == 1
     with pytest.raises(ValueError, match="round_not_planned"):
-        _write(db, "round.cancel", {"id": round_id, "actor": actor})
-    other = _write(db, "round.create", {"values": values, "actor": actor})["record"]
-    cancelled = _write(db, "round.cancel", {"id": other["round_id"], "actor": actor})["record"]
+        _write(db, "round.cancel", {"id": round_id, "expected_version": 2, "actor": actor})
+    other = _write(db, "round.create", {"values": {**values, "start_time": "14:00"}, "actor": actor})["record"]
+    cancelled = _write(db, "round.cancel", {"id": other["round_id"], "expected_version": 1, "actor": actor})["record"]
     assert cancelled["status"] == "cancelled"
     assert db.execute("SELECT count(*) FROM visits WHERE round_id=? AND status='cancelled'",
                       (other["round_id"],)).fetchone()[0] == 1

@@ -26,6 +26,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found",
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
+                    "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert"})
 
@@ -70,6 +71,10 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         facility = params.get("facility")
         return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
                                                  facility_id=None if facility in (None, "") else _id(facility))}
+    if route == "round-candidates":
+        unit = params.get("unit")
+        return {"items": homecare_rounds.candidates(db, params.get("date"), facility_id=_id(params.get("facility")),
+                                                    unit_id=None if unit in (None, "") else _id(unit))}
     if route == "visit-batches":
         visit, absence = params.get("visit"), params.get("absence")
         return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
@@ -166,6 +171,14 @@ def _visit_warnings(db, registry, event):
             for row in homecare_schedule.event_conflicts(db, registry, event)]
 
 
+def _round_answer(db, registry, record):
+    """A round write's answer: the record and, like visit writes, warnings about the staff and the residents' day."""
+    as_visit = {"status": record["status"], "staff_id": record["staff_id"], "visit_date": record["round_date"],
+                "start_time": record["start_time"]}
+    return {"record": record,
+            "warnings": _event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
+
+
 def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
@@ -192,16 +205,27 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_facilities.import_candidates(db, body.get("values"), actor=actor)}
     if op == "facility-unit.create":
         return {"record": homecare_facilities.create_unit(db, body.get("values"), actor=actor)}
+    if op == "unit.update":
+        return {"record": homecare_facilities.update_unit(db, _id(body.get("id")), body.get("values"), actor=actor)}
     if op == "facility-contact.create":
         return {"record": homecare_facilities.create_contact(db, body.get("values"), actor=actor)}
     if op == "facility-contact.update":
         return {"record": homecare_facilities.update_contact(db, _id(body.get("id")), body.get("values"),
                                                              expected_version=body.get("expected_version"), actor=actor)}
     if op == "round.create":
-        return {"record": homecare_rounds.create(db, registry, body.get("values"), actor=actor)}
+        return _round_answer(db, registry, homecare_rounds.create(db, registry, body.get("values"), actor=actor))
+    if op == "round.update":
+        return _round_answer(db, registry, homecare_rounds.update(
+            db, registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
+            actor=actor))
+    if op == "round.add":
+        return _round_answer(db, registry, homecare_rounds.add(
+            db, registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
+            actor=actor))
     if op in ("round.complete", "round.cancel"):
         return {"record": homecare_rounds.set_status(db, registry, _id(body.get("id")),
-                                                     "done" if op == "round.complete" else "cancelled", actor=actor)}
+                                                     "done" if op == "round.complete" else "cancelled",
+                                                     expected_version=body.get("expected_version"), actor=actor)}
     if op == "absence.start":
         return {"record": homecare_absences.create(db, body.get("values"), actor=actor)}
     if op == "absence.update":
@@ -220,7 +244,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_facilities.update_residency(db, _id(body.get("id")), body.get("values"),
                                                                expected_version=body.get("expected_version"), actor=actor)}
     if op == "residency.end":
-        return {"record": homecare_facilities.end_residency(db, _id(body.get("id")), body.get("ended_on"), actor=actor)}
+        return {"record": homecare_facilities.end_residency(db, _id(body.get("id")), body.get("ended_on"),
+                                                            expected_version=body.get("expected_version"), actor=actor)}
     if op == "followup.mark":
         return {"mark": homecare_followups.mark(db, body.get("item"), body.get("action"), actor=actor,
                                                  known_items=followup_items, note=body.get("note", ""))}

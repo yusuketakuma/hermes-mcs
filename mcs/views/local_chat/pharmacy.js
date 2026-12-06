@@ -7,7 +7,9 @@ function rxLineRow(line = {}) {
   for (const [key, label, type] of RX_LINE) {
     const input = el("input"); input.name = key; input.placeholder = label; input.setAttribute("aria-label", label); input.type = type || "text"; input.autocomplete = "off";
     input.value = line[key] ?? ""; if (type === "number") {input.min = "1"; input.max = "365";}
-    inputs.append(input);
+    // A date field shows no placeholder, so its name stays visible beside it.
+    if (type === "date") {const labelled = el("label", null, "rx-date"); labelled.append(el("span", label), input); inputs.append(labelled);}
+    else inputs.append(input);
   }
   const name = inputs.querySelector('[name="drug_name"]');
   // The master code stays with the line it was chosen for; typing a different name drops it.
@@ -80,7 +82,8 @@ function rxForm(patientId, record, onSaved) {
   return form;
 }
 function rxTable(lines) {
-  const labels = RX_LINE.map(([, label]) => label.replace("（必須）", ""));
+  // One 配薬期間 column holds both dates, so the headings match the cells.
+  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "配薬期間"];
   const {table, body} = rowTable(labels);
   for (const line of lines) {
     const row = el("tr");
