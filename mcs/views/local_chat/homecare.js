@@ -1214,9 +1214,13 @@ async function showToday() {
           button.dataset.followupAction = `${item.item_id}:${action}`;
           button.onclick = async event => {
             event.stopPropagation();
-            for (const node of document.querySelectorAll(`[data-followup-action="${button.dataset.followupAction}"]`)) node.disabled = true;
+            const nodes = document.querySelectorAll(`[data-followup-action="${button.dataset.followupAction}"]`);
+            for (const node of nodes) node.disabled = true;
             try {await hcPost("followup.mark", {item: item.item_id, action}); closeDetail(); await showToday();}
-            catch (error) {fail(error);}
+            catch (error) {
+              if (error.code !== "outcome_unknown") for (const node of nodes) node.disabled = false;
+              fail(error);
+            }
           };
           actions.push(button);
         }
