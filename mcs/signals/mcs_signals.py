@@ -46,7 +46,8 @@ from signal_detectors import (
     _request_overdue, _request_aging, _med_followup, _pharmacist_request,
     _rx_request_visibility, _pharmacist_inquiry, _adherence_concern,
     _discharge_notice, _inquiry_replied, _symptom_after_med, _comm_concentration,
-    _rx_period_expiry, _rx_period_lapsed, _transition_reconciliation)
+    _rx_period_expiry, _rx_period_lapsed, _transition_reconciliation, _posting_silence,
+    concentration_threshold)
 from signal_notices import _notify_opened
 from signal_store import (ARTIFACT_KIND, _insert, _signal_tier,
                           latest_signal_states, signal_message_ids)
@@ -66,6 +67,7 @@ DETECTORS = (("request_overdue", _request_overdue),
              ("discharge_notice", _discharge_notice),
              ("symptom_after_med_change", _symptom_after_med),
              ("comm_concentration", _comm_concentration),
+             ("posting_silence", _posting_silence),
              ("rx_period_expiry", _rx_period_expiry),
              ("rx_period_lapsed", _rx_period_lapsed),
              ("transition_reconciliation", _transition_reconciliation))
@@ -180,7 +182,8 @@ def _resolution(db, old, now, th, sig_cfg):
                     "SELECT COUNT(*) FROM messages WHERE project_id=? "
                     "AND posted_at_ts>=? AND posted_at_ts<?",
                     (pid, now - th["conc_window_h"] * 3600, now)).fetchone()[0]
-                if count < th["conc_min_posts"]:
+                threshold, _baseline = concentration_threshold(db, pid, now, th)
+                if count < threshold:
                     causes.append("volume_below_threshold")
     except (sqlite3.Error, KeyError, TypeError, ValueError, OverflowError):
         # Measurement cannot veto the already-made lifecycle decision.
