@@ -137,17 +137,18 @@ def response(snapshot, allowed, route, query):
     role = hc.one_param(params, "role", "")
     since = hc.one_param(params, "since")
     sort = hc.one_param(params, "sort", "activity")
+    kinds = hc.one_param(params, "kinds")
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
     since = None if since is None else int(since)
-    if route != "patients" and sort != "activity":
+    if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
         raise ValueError("bad_arguments")
     if route in ("sections", "drugs"):
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
-    if route == "summaries":
+    if route in ("summaries", "followups"):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
     elif route != "patients":
@@ -163,11 +164,8 @@ def response(snapshot, allowed, route, query):
         if route == "patients":
             return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort)
         if route == "followups":
-            if text or project or message or sort != "activity":
-                raise ValueError("bad_arguments")
-            kinds = hc.one_param(params, "kinds", "")
-            kinds = [part for part in kinds.split(",") if part] if kinds else None
-            return local_chat_view.followups(view, allowed, cursor=cursor, kinds=kinds)
+            return local_chat_view.followups(view, allowed, cursor=cursor,
+                                             kinds=None if kinds is None else kinds.split(","))
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
         if route in ("counts", "registered"):
@@ -202,6 +200,10 @@ def read_subject(route, query, result=None):
         return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
+    if route == "followups":
+        result = result or {}
+        rows = [*result.get("items", ()), *result.get("not_counted", ())]
+        return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
     return project, [] if project is None else [project], searched

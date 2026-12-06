@@ -743,9 +743,9 @@ async function showToday() {
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     for (const item of data.items) {
       const card = el("article", null, "hc-card");
-      const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}`, "linklike");
+      const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`, "linklike");
       title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
-      card.append(title, el("p", `${item.reason} — 最終確認 ${postTime(item.last_seen_at)}`, "hc-quiet"));
+      card.append(title, el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
       if (hc.enabled && item.item_id) {
         const actions = el("div", null, "hc-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
@@ -771,7 +771,7 @@ async function showToday() {
     if (cursor) params.cursor = cursor;
     const data = await api("followups", params);
     await appendItems(data);
-    if (!cursor && !data.items.length) list.append(el("p", "今日の対応待ちはありません。", "empty"));
+    if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
       const more = el("button", "さらに表示", "small");
       more.onclick = async () => {
@@ -781,7 +781,26 @@ async function showToday() {
       };
       list.append(more);
     }
+    if (!cursor) showUncounted(data.not_counted || []);
   }
+
+  // Patients whose fetch is not complete: their follow-ups may be missing, so they are listed apart, never as none.
+  const uncounted = el("section", null, "hc-card-list");
+  function showUncounted(rows) {
+    uncounted.replaceChildren();
+    if (!rows.length) return;
+    uncounted.append(el("h3", `流入を数えられていない患者 ${rows.length}人`));
+    for (const row of rows) {
+      const card = el("article", null, "hc-card");
+      const title = el("button", row.patient_name || `患者ID ${row.project_id}`, "linklike");
+      title.onclick = () => openLinkedPatient(row.project_id);
+      const chips = el("div", null, "chips");
+      chips.append(...fetchChips(row));
+      card.append(title, chips);
+      uncounted.append(card);
+    }
+  }
+  host.append(uncounted);
 
   try {await load();}
   catch (error) {host.append(el("p", error.message || "対応待ちを読めませんでした。", "empty"));}
