@@ -40,6 +40,7 @@ def _notice_spec(event_id, parts, cfg, scope, rev, transport) -> dict:
         "presentation_generation": 0, "ui_revision": 0,
         "delivery": {**scope, "intent_event_ids": [event_id],
                      "route_epoch": notify_scope.route_epoch(cfg),
+                     "route_id": "default",
                      "correlation": correlation},
         "parts": body}
     payload = canonical({k: body[k] for k in
@@ -73,15 +74,15 @@ def _persist_notice_render(db, spec, event_id, now) -> bool:
              route_epoch,profile,application_id,guild_id,
              channel_id,transport,team_id,spec_json,payload_hash,
              correlation,state,parts_state,intent_event_id,
-             created_at,updated_at)
+             created_at,updated_at,route_id)
            VALUES(?,NULL,'notice',?,NULL,?,?,?,?,?,?,?,?,?,?,
-                  'queued','pending',?,?,?)""",
+                  'queued','pending',?,?,?,?)""",
         (spec["delivery_id"], spec["render_rev"], delivery["route_epoch"],
          delivery.get("profile"), delivery.get("application_id"),
          delivery.get("guild_id"), delivery.get("channel_id"),
          delivery.get("transport", "discord"), delivery.get("team_id"),
          canonical(spec).decode(), payload_hash(spec), delivery["correlation"],
-         event_id, now, now))
+         event_id, now, now, delivery.get("route_id", "default")))
     notify_parts.seed_parts(db, spec, now)
     if any(not chunk.strip() for chunk in spec["parts"].get("thread_body_parts", [])):
         reason = "blank_part_unrepresentable"

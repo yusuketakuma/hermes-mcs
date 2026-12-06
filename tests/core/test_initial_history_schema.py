@@ -44,10 +44,17 @@ def test_card_migration_preserves_all_children_ids_unknown_receipts_and_connecti
         *part_columns, 'remote_file_id', 'prior_remote_id')
     # Every historical column and row stays intact; an old receipt proves no file ID.
     expected = {**before, 'notification_render_parts': [
-        (*row, None, None) for row in before['notification_render_parts']]}
+        (*row, None, None) for row in before['notification_render_parts']],
+        'notification_cards': [(*row, 'default') for row in before['notification_cards']],
+        'notification_renders': [(*row, 'default') for row in before['notification_renders']]}
     assert _rows(db) == expected
     assert [tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_schema WHERE type IN ('index','trigger') AND tbl_name='notification_cards' ORDER BY name")] == objects
-    assert [tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_schema WHERE type='table' AND sql LIKE '%REFERENCES notification_cards%'")] == children
+    expected_children = [
+        (name, sql.replace(' intent_event_id INTEGER,\n  UNIQUE',
+                           " intent_event_id INTEGER, route_id TEXT NOT NULL DEFAULT 'default',\n  UNIQUE")
+         if name == 'notification_renders' else sql)
+        for name, sql in children]
+    assert [tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_schema WHERE type='table' AND sql LIKE '%REFERENCES notification_cards%'")] == expected_children
     assert db.execute('PRAGMA foreign_key_check').fetchall() == []
     assert db.execute('PRAGMA foreign_keys').fetchone()[0] == 1
     assert db.execute('PRAGMA legacy_alter_table').fetchone()[0] == 1

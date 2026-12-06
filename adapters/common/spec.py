@@ -76,7 +76,7 @@ SPEC_KEYS = frozenset({
 DELIVERY_KEYS = frozenset({
     "profile", "application_id", "guild_id", "channel_id", "message_id",
     "thread_id", "route_epoch", "correlation", "intent_event_ids",
-    "transport", "team_id"})
+    "transport", "team_id", "route_id"})
 PARTS_KEYS = frozenset({
     "containers", "footer", "action_rows", "context", "manifest_id",
     "page", "pages", "thread_name", "thread_body_parts", "manifest",
@@ -193,6 +193,8 @@ def _validate_delivery(spec) -> dict:
     if type(delivery.get("route_epoch")) is not int \
             or delivery["route_epoch"] < 1:
         _err("bad_route_epoch")
+    if "route_id" in delivery and not _text(delivery.get("route_id"), 100):
+        _err("bad_delivery_route_id")
     if not _HEX32.fullmatch(str(delivery.get("correlation") or "")):
         _err("bad_correlation")
     ids = delivery.get("intent_event_ids")

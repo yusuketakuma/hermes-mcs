@@ -1,6 +1,11 @@
 """Canonical notification routes keep the legacy default exact while carrying extra destinations."""
+import json
+
 import mcs_config
 import notify_scope
+from notify_testkit import CFG, NOW, _dispatch, _intent, _latest_render, _seed_thread, led
+
+__all__ = ["led"]
 
 
 def cfg():
@@ -54,3 +59,14 @@ def test_validate_notify_routes_reports_non_string_transport_without_crashing():
     for transport in (["slack"], {"transport": "slack"}):
         errors = mcs_config.validate_notify({"routes": [{"route_id": "x", "transport": transport}]})
         assert any("routes[0].transport" in error for error in errors)
+
+
+def test_new_card_render_and_spec_carry_the_default_route_id(led):
+    _seed_thread(led)
+    outcome = _dispatch(led, _intent(led), cfg=CFG, now=NOW)
+    assert outcome["dispatched"] is True
+    card = led.db.execute("SELECT * FROM notification_cards WHERE card_id=1").fetchone()
+    render = _latest_render(led)
+    assert card["route_id"] == "default"
+    assert render["route_id"] == "default"
+    assert json.loads(render["spec_json"])["delivery"]["route_id"] == "default"

@@ -478,6 +478,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
         "ui_revision": card["ui_revision"],
         "delivery": {**scope, "intent_event_ids": event_ids,
                      "route_epoch": notify_scope.route_epoch(cfg),
+                     "route_id": card["route_id"],
                      "correlation": correlation},
     }
     # update/revoke target the bound Discord message — self-contained so
@@ -690,8 +691,8 @@ def _persist_render(db, card, spec, op, rev, now):
              profile,application_id,guild_id,channel_id,
              transport,team_id,
              spec_json,payload_hash,correlation,state,parts_state,
-             created_at,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued','pending',?,?)""",
+             created_at,updated_at,route_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued','pending',?,?,?)""",
         (spec["delivery_id"], card["card_id"], op, rev,
          spec["parts"]["manifest_id"],
          spec["delivery"]["route_epoch"],
@@ -701,7 +702,8 @@ def _persist_render(db, card, spec, op, rev, now):
          spec["delivery"].get("channel_id"),
          card["transport"], spec["delivery"].get("team_id"),
          canonical(spec).decode(),
-         payload_hash(spec), spec["delivery"]["correlation"], now, now))
+         payload_hash(spec), spec["delivery"]["correlation"], now, now,
+         card["route_id"]))
     notify_parts.seed_parts(db, spec, now)
     db.executemany(
         """UPDATE notification_intent_cards
