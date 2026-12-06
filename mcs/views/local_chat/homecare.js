@@ -1114,13 +1114,13 @@ hcScreens.register("today", {label: "今日", order: 10, show: options => showTo
 function projectPlace(context) {
   if (!context) return "";
   const residents = context.residents || [];
-  const paths = residents.map(row => [row.facility_name, row.unit_name, row.room_label].filter(Boolean));
+  const keys = ["facility_name", "unit_name", "room_label"];
   const parts = [];
-  if (paths.length) {
-    for (let index = 0; index < paths[0].length; index += 1) {
-      if (!paths.every(path => path[index] === paths[0][index])) break;
-      parts.push(paths[0][index]);
-    }
+  if (residents.length === 1) parts.push(...keys.map(key => residents[0][key]).filter(Boolean));
+  else for (const key of keys) {
+    const values = new Set(residents.map(row => row[key] || ""));
+    if (values.size !== 1 || !values.values().next().value) break;
+    parts.push(values.values().next().value);
   }
   const place = parts.join(" / ");
   if (!place) return context.kind === "facility_group" ? "施設の場所は未登録" : "個人宅";
