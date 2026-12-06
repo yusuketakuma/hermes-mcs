@@ -76,6 +76,17 @@ def test_validate_notify_routes_rejects_duplicate_destinations():
     assert not mcs_config.validate_notify(value)
 
 
+
+
+def test_validate_notify_routes_ignores_the_legacy_discord_fallback_while_cards_are_off():
+    scope = {"profile": "bot", "application_id": "app", "guild_id": "guild", "channel_id": "cards"}
+    value = {"interactive": "off", "discord": scope,
+             "routes": [{"route_id": "text-copy", "transport": "discord", **scope}]}
+    assert not mcs_config.validate_notify(value)
+    value["interactive"] = "discord"
+    assert any("同じ宛先" in error for error in mcs_config.validate_notify(value))
+
+
 def test_validate_notify_routes_reports_non_string_transport_without_crashing():
     for transport in (["slack"], {"transport": "slack"}):
         errors = mcs_config.validate_notify({"routes": [{"route_id": "x", "transport": transport}]})
