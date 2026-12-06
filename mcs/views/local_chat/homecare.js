@@ -994,8 +994,10 @@ function eventCard(event, date) {
   return box;
 }
 function roundInScope(round) {
-  return !hc.enabled || hc.scope === "all" || !hc.scopeResolved
-    || (round.visits || []).some(visit => scopeAllowsPatient(visit.patient_id));
+  if (!hc.enabled || hc.scope === "all" || !hc.scopeResolved) return true;
+  if (hc.scope.startsWith("facility:")) return Number(round.facility_id) === Number(hc.scope.slice(9));
+  if (hc.scope.startsWith("unit:")) return Number(round.unit_id) === Number(hc.scope.slice(5));
+  return (round.visits || []).some(visit => scopeAllowsPatient(visit.patient_id));
 }
 function dayBoard(date, data, roundsData) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
