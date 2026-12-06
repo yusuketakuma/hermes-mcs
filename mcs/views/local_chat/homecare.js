@@ -28,7 +28,7 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
-  visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格（薬局なら薬剤師）を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
+  visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
@@ -281,7 +281,7 @@ async function loadStaff() {
 }
 function showStaff() {
   const current = hcScreen(); closeDetail(); markPatient(null);
-  shell.heading("職員", "操作者と担当薬剤師の名簿");
+  shell.heading("職員", "操作者と担当職員の名簿");
   const refresh = async () => {await loadStaff(); if (current()) showStaff();};
   const firstRun = !hc.staff.length;
   const add = adder("＋ 職員を追加", () => recordForm("staff", STAFF_FORM, null, async saved => {

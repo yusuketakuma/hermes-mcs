@@ -175,6 +175,8 @@ def create_tx(db, kind, values, *, actor, registry):
     """The checked patient or staff creation inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
+    if not isinstance(values, dict):
+        raise InvalidFields(["values"])
     first = kind == "staff" and db.execute("SELECT 1 FROM staff").fetchone() is None
     if not first:
         # Only the very first staff member is registered without an actor, and becomes the administrator.
@@ -193,8 +195,6 @@ def create_tx(db, kind, values, *, actor, registry):
 
 
 def create(db, kind, values, *, actor, registry):
-    if not isinstance(values, dict):
-        raise InvalidFields(["values"])
     with transaction(db):
         return create_tx(db, kind, values, actor=actor, registry=registry)
 
@@ -203,6 +203,8 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
     """The checked patient or staff update inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
+    if not isinstance(values, dict) or type(expected_version) is not int:
+        raise InvalidFields(["values"])
     require_actor(db, actor, admin=kind == "staff")
     before = get(db, kind, record_id)
     if before["version"] != expected_version:
@@ -240,8 +242,6 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
 
 
 def update(db, kind, record_id, values, *, expected_version, actor, registry):
-    if not isinstance(values, dict) or type(expected_version) is not int:
-        raise InvalidFields(["values"])
     with transaction(db):
         return update_tx(db, kind, record_id, values, expected_version=expected_version, actor=actor,
                          registry=registry)

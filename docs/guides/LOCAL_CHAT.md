@@ -91,7 +91,7 @@
 ## MCS 訪問薬剤管理
 
 `--homecare-db` を付けて起動すると、MCS とは別に事業所の患者台帳と職員の名簿を同じ画面で扱えます。
-MCS 訪問薬剤管理は現時点では利用を推奨していません。利用する場合は、薬局モジュール `--homecare-module pharmacy`（既定）を使います。`--homecare-db` を付けずに起動すれば閲覧専用です。
+MCS 訪問薬剤管理は現時点では利用を推奨していません。有効にする職種モジュールは `config.json` の `homecare.modules`（例: `{"homecare": {"modules": ["pharmacy"]}}`）で決まり、未設定なら薬局モジュール `pharmacy` だけです。常駐画面・職員の登録リンク・手動起動は同じ一覧を読みます。この版にない名前や空の一覧は設定の検査で誤りになり、起動と登録リンクの発行もその名前を示して止まります。手動起動の `--homecare-module pharmacy`（繰り返し可）はその起動に限って一覧を上書きします。`--homecare-db` を付けずに起動すれば閲覧専用です。
 
 ```sh
 "$PY" mcs/ops/mcs_local_chat.py \

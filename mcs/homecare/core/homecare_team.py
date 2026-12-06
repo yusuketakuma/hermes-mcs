@@ -18,6 +18,9 @@ def assign_tx(db, registry, patient_id, staff_id, role, *, expected_assignments,
     """The checked care-team assignment inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("care team write outside transaction")
+    if not isinstance(role, str) or not isinstance(expected_assignments, list) \
+            or any(type(item) is not int for item in expected_assignments):
+        raise ValueError("bad_request")
     spec = registry.roles.get(role)
     if spec is None:
         raise ValueError("role_not_allowed")

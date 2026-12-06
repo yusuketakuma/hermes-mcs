@@ -161,15 +161,11 @@ def remote_access_problem(v):
 
 
 def _homecare_config(v):
-    """The enabled home-care module list; available names are checked where the module catalog is known."""
+    """The enabled home-care module list, checked by the module catalog that also refuses it at start."""
     if not isinstance(v, dict) or set(v) - {"modules"}:
         return "modulesだけを持つJSONオブジェクトを指定してください"
-    names = v.get("modules", ["pharmacy"])
-    if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
-        return "modules: 有効にするモジュール名の文字列の並びを指定してください"
-    if len(set(names)) != len(names):
-        return "modules: 同じモジュールを重ねて指定しないでください"
-    return None
+    import homecare_catalog
+    return homecare_catalog.problem(homecare_catalog.listed({"homecare": v}))
 
 
 def _urgency_escalation(v):

@@ -85,6 +85,8 @@ def create_tx(db, values, *, actor):
     """The checked prescription creation inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
+    if not isinstance(values, dict):
+        raise InvalidFields(["values"])
     require_actor(db, actor)
     row, lines = _clean(db, values)
     now = time.time()
@@ -98,8 +100,6 @@ def create_tx(db, values, *, actor):
 
 
 def create(db, values, *, actor):
-    if not isinstance(values, dict):
-        raise InvalidFields(["values"])
     with transaction(db):
         return create_tx(db, values, actor=actor)
 
@@ -108,6 +108,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
     """The checked prescription replacement inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
+    # A prescription stays with the patient it was recorded for.
+    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values:
+        raise InvalidFields(["values"])
     require_actor(db, actor)
     before = prescription(db, prescription_id)
     if before["version"] != expected_version:
@@ -124,8 +127,6 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
 
 def update(db, prescription_id, values, *, expected_version, actor):
     """Replace a prescription's fields and lines; it stays with the patient it was recorded for."""
-    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values:
-        raise InvalidFields(["values"])
     with transaction(db):
         return update_tx(db, prescription_id, values, expected_version=expected_version, actor=actor)
 

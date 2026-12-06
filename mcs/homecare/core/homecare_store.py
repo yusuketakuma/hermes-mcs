@@ -128,6 +128,9 @@ def _statements(sql):
 
 
 def audit(db, actor, kind, entity_id, before, after):
+    """Audit a write by a staff member; a row names exactly one staff actor, so a system code is never one."""
+    if type(actor) is not int:
+        raise ValueError("actor_required")
     db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?)",
                (time.time(), actor, kind, entity_id,
                 None if before is None else json.dumps(before, ensure_ascii=False, sort_keys=True),
@@ -135,8 +138,10 @@ def audit(db, actor, kind, entity_id, before, after):
 
 
 def system_audit(db, registry, system, kind, entity_id, before, after, source=None):
-    """Audit a write by a declared non-human actor, never by a synthetic staff member."""
-    registry.system_actor(system)
+    """Audit a write by a declared non-human actor allowed to write ``kind``, never by a synthetic staff member.
+
+    No production code writes through it yet: it is the groundwork the imports and suggestion jobs will use."""
+    registry.system_actor(system, kind)
     db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json,system_code,source_json) "
                "VALUES(?,NULL,?,?,?,?,?,?)",
                (time.time(), kind, entity_id,

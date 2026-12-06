@@ -73,12 +73,12 @@ def test_module_contract_carries_feature_declaration_slots_without_core_changes(
         drafters={"nursing.report": "報告の下書き"},
         outputs={"nursing.daily": "日の一覧"},
         event_kinds={"nursing.office_work": "所内業務"},
-        system_actors={"nursing.import": "取込"})
+        system_actors={"nursing.import": homecare_modules.SystemActor("取込", ("visit.",))})
     registry = homecare_modules.Registry([nursing])
     described = registry.describe()
     assert described["notices"] == {"nursing.order_expiry": "指示書の期限"}
     assert described["event_kinds"] == {"nursing.office_work": "所内業務", **{code: label for code, label in homecare_modules.CORE.event_kinds.items()}}
-    assert registry.system_actor("nursing.import") == "取込"
+    assert registry.system_actor("nursing.import", "visit.create") == "取込"
     with pytest.raises(ValueError, match="namespace"):
         homecare_modules.Module("nursing", "訪問看護", notices={"core.notice": "coreの符号"})
 
@@ -111,12 +111,10 @@ def test_enabled_modules_have_one_configured_source():
     assert chat.resident_argv(plain, "/合成/root").count("--homecare-module") == 1
     for modules in ([], ["pharmacy", "pharmacy"], ["unknown"], "pharmacy"):
         bad = {**cfg, "homecare": {"modules": modules}}
+        assert any(error.startswith("homecare") for error in mcs_config.validate_config(bad)[0])
         if modules == ["unknown"]:
-            assert mcs_config.validate_config(bad)[0] == []
             with pytest.raises(ValueError, match="unknown_module"):
                 homecare_catalog.configured(bad)
-        else:
-            assert any(error.startswith("homecare") for error in mcs_config.validate_config(bad)[0])
 
 
 def test_modules_import_only_the_core():

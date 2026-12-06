@@ -241,7 +241,7 @@ class ChatServer(ThreadingHTTPServer):
     ``tailscale serve`` (``tailnet_host``), where each request is a registered staff member's Tailscale login
     and every MCS read is first written to the access log under ``access_log_dir`` (the site's data directory)."""
 
-    def __init__(self, snapshot, allowed, port=0, homecare=None, modules=("pharmacy",), route_settings=None,
+    def __init__(self, snapshot, allowed, port=0, homecare=None, modules=None, route_settings=None,
                  tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None,
                  command_inbox=None, live_ledger=None):
         resident = tailnet_host is not None
@@ -262,7 +262,8 @@ class ChatServer(ThreadingHTTPServer):
         self.csrf = secrets.token_urlsafe(32)
         self.denials = DenialRecords()
         self.homecare = None if homecare is None else Path(homecare)
-        self.homecare_registry = homecare_catalog.registry(modules)
+        # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
+        self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
         self.route_settings = route_settings
         self.cmd_int = None if cmd_int is None else Path(cmd_int)
         self.command_inbox = None if command_inbox is None else Path(command_inbox)
@@ -575,6 +576,18 @@ def resident_argv(cfg, root):
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
 
 
+def configured_modules():
+    """The modules ``config.json`` enables, for a start without ``--homecare-module``; exits when it cannot be used."""
+    import mcs_util
+    cfg = mcs_util.load_config_checked(missing_ok=True)
+    if cfg is None:
+        sys.exit("config.json を読めないため、有効にするモジュールが分かりません。サーバーは起動していません。")
+    try:
+        return homecare_catalog.configured(cfg)
+    except ValueError:
+        sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv == ["--resident"]:
@@ -583,8 +596,10 @@ def main(argv=None):
         cfg = mcs_util.load_config_checked()
         try:
             argv = resident_argv(cfg or {}, mcs_util.HOME)
-        except ValueError:
-            sys.exit("remote_access is not configured; run `mcs setup remote` first. No server started.")
+        except ValueError as exc:
+            if str(exc) == "remote_access_not_configured":
+                sys.exit("remote_access is not configured; run `mcs setup remote` first. No server started.")
+            sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
     parser = argparse.ArgumentParser(description=__doc__ + "現時点では利用を推奨していません。",
                                      epilog="--resident は `mcs setup remote` に保存した設定で常駐起動します。")
     parser.add_argument("--snapshot", type=Path, required=True,
@@ -596,7 +611,8 @@ def main(argv=None):
     parser.add_argument("--homecare-db", type=Path,
                         help="訪問記録を読み書きする専用の台帳（初回利用時に作成）")
     parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
-                        help="Occupation module to enable with --homecare-db; repeatable (default: pharmacy)")
+                        help="Occupation module to enable with --homecare-db; repeatable. Overrides "
+                             "homecare.modules in config.json (default: that list)")
     parser.add_argument("--route-settings", type=Path,
                         help="Private JSON (chmod 600) enabling visit routes; sends addresses only, when asked")
     parser.add_argument("--socket", type=Path,
@@ -641,9 +657,10 @@ def main(argv=None):
         routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"Route settings unavailable ({type(exc).__name__}); no server started.\n")
+    modules = args.homecare_module or configured_modules()
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
-                            modules=args.homecare_module or ("pharmacy",), route_settings=routes,
+                            modules=modules, route_settings=routes,
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
                             socket_path=args.socket, cmd_int=args.cmd_int,
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger)
