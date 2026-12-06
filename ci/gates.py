@@ -367,8 +367,8 @@ _SPLIT_LEDGER_WRITERS = {
     "ops/update/update_execution.py": {"_postcheck"},
     "ops/update/update_lifecycle_context.py": {"_enqueue_notice", "_NOTICE_CHILD"},
     "ops/update/update_restore.py": {"_reconcile_restored"},
-    # run_check's consent-only and commands-only modes open the writer Ledger.
-    "ingest/run_command_modes.py": {"_consent_store", "_commands_only"},
+    # run_check's consent-only, commands-only and snapshot-only modes open the writer Ledger.
+    "ingest/run_command_modes.py": {"_consent_store", "_commands_only", "_snapshot_only"},
 }
 _SPLIT_SQLITE_WRITERS = {
     # The home-care records database is separate from the ledger and its snapshots; only its opener writes.

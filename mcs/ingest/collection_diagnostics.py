@@ -130,7 +130,7 @@ _CODES = {
     **dict.fromkeys(("extract", "extract_llm", "drug_map", "rollup", "signals",
                      "semantic_init", "stall_check_failed"), "postprocess"),
     **dict.fromkeys(("run_lock_lost", "run_record_failed", "crash", "crash_site",
-                     "snapshot_publish_failed", "code_changed"), "runtime"),
+                     "snapshot_publish_failed", "snapshot_publish_spawn_failed", "code_changed"), "runtime"),
 }
 # Where a failed run stopped: run_check stage names and with_relogin steps, in plain words.
 STAGES = {
