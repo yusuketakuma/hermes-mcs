@@ -159,9 +159,9 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
             + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
         for row in page["items"]:
             row["message_count"] = counts.get(row["project_id"], 0)
-    signals, settings, budget = _signal_counts(view), _settings(), [LIST_REPLY_BUILDS]
+    signals, settings = _signal_counts(view), _settings()
     _preload_reply_rows(view, ids, settings[0])
-    page["items"] = [_patient(view, row, signals, settings, budget) for row in page["items"]]
+    page["items"] = [_patient(view, row, signals, settings) for row in page["items"]]
     return {"snapshot": view.meta, **page}
 
 
@@ -174,12 +174,7 @@ def followups(view, allowed):
     return {"snapshot": view.meta, "items": rows}
 
 
-# Reply checks built per patient-list request; rows past it read "not_computed" until built (by a later
-# list request or the patient's own heading counts), so a page never waits on sixty rollups at once.
-LIST_REPLY_BUILDS = 12
-
-
-def _patient(view, row, signals, settings, budget):
+def _patient(view, row, signals, settings):
     import initial_import_state
 
     db, pid = view.db, row["project_id"]
@@ -202,7 +197,7 @@ def _patient(view, row, signals, settings, budget):
         if code == "other" else notify_views.fetch_reason_ja(code),
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
-        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, budget))
+        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings))
     return result
 
 
@@ -651,20 +646,14 @@ def _stored_reply_row(view, project, cfg):
     return row if row is not None and time.time() < row["valid_until"] else None
 
 
-def _replies(view, project, settings, budget=None):
-    """One patient's request-reply counts, built once per snapshot generation and reading of the settings
-    (they decide whether the analysis is complete); with a ``budget`` (a one-item list of builds left) an
-    unbuilt patient past it reads "not_computed" instead of building now."""
+def _replies(view, project, settings):
+    """One patient's request-reply counts, read from the derived row when current and otherwise
+    built once per snapshot generation and reading of the settings."""
     store = _generation_store(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
     if key in store and time.time() < store[key][1]:
         return store[key][0]
-    stored = _stored_reply_row(view, project, settings[0])
-    if budget is not None and stored is None:
-        if budget[0] <= 0:
-            return {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
-        budget[0] -= 1
     replies, kept, valid_until = _build_replies(view, project, settings[0])
     if kept:
         store[key] = (replies, valid_until)

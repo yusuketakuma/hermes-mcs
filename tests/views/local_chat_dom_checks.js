@@ -456,16 +456,15 @@ async function checkMcsData() {
   sandbox.api = async () => {throw new Error("x");};
   await run("loadCounts()");
   assert.equal(texts(box.children), "未解消シグナル 取得失敗|依頼 取得失敗");
-  // Reply checks on the list row: not_computed is pending, never 0; partial is 判定中.
+  // Reply checks on the list row: partial is pending, never 0.
   const reply = replies => (run("replyBadge")(replies) || []).map(node => node.textContent).join("|") || null;
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 0}), null);
   assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1|確認できない 1");
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "確認できない 1");
   assert.equal(reply({state: "partial", requests: 1, not_found: 0, unknown: 0}), "依頼 判定中");
   assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返信の記録なし 1+");
-  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 判定中");
   assert.equal(reply({state: "failed", requests: null}), "依頼 取得失敗"); assert.equal(reply({state: "synthetic_new", requests: 0}), "依頼 取得失敗");
-  run("state.patients = [{project_id: 3, heading: '合成 三', message_count: 1, replies: {state: 'not_computed', requests: null}, open_signals: {state: 'confirmed', count: 0}}]; state.openPatient = null; patientList()");
+  run("state.patients = [{project_id: 3, heading: '合成 三', message_count: 1, replies: {state: 'partial', requests: 0}, open_signals: {state: 'confirmed', count: 0}}]; state.openPatient = null; patientList()");
   assert.match(content(byId("patients")), /依頼 判定中/);
   // Summary states: attention and unknown are warnings next to pending/failed, on the row and in the detail.
   const summary = (value, label, detailed) => {const node = find(run("post")({message_id: 20, body_state: "full", body_complete: true, body_text: "合成", summary_state: value, summary_state_label: label}, detailed), node => node.textContent === label); return node && node.className;};
@@ -807,16 +806,16 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["患者", "訪問", "訪問記録", "事業所"] : ["患者", "訪問", "事業所"]'));
+  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["今日", "患者", "訪問", "訪問記録", "事業所"] : ["今日", "患者", "訪問", "事業所"]'));
   assert.deepEqual(byId("hc-modes").children.map(node => node.textContent), expectedModes);
   assert.equal(byId("hc-patient-view").hidden, true);
 
   sandbox.location.hash = "#screen=missing";
   await run("restoreScreenFromHash()");
-  assert.equal(run("hc.mode"), "patients");
-  assert.equal(params().get("screen"), "patients");
-  assert.equal(params().get("view"), "mcs");
-  assert.deepEqual(byId("hc-patient-view").children.map(node => node.textContent), ["MCS", "患者台帳"]);
+  assert.equal(run("hc.mode"), "today");
+  assert.equal(params().get("screen"), "today");
+  assert.equal(params().get("view"), null);
+  assert.deepEqual(byId("hc-patient-view").children.map(node => node.textContent), []);
 
   sandbox.location.hash = "#screen=visits&date=2026-12-02";
   await run("restoreScreenFromHash()");

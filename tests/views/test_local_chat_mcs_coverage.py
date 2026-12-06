@@ -243,23 +243,18 @@ def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch,
     assert builds[-2:] == ["y", "y"]
 
 
-def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monkeypatch, tmp_path):
+def test_patient_list_reads_reply_checks_for_the_whole_page(snapshot, monkeypatch, tmp_path):
     import patient_context_view
     snapshot = _live_read_snapshot(snapshot, tmp_path)
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
-    monkeypatch.setattr(local_chat_view, "LIST_REPLY_BUILDS", 2)
     items = chat.response(snapshot, None, "patients", "")["items"]
     by = {item["project_id"]: item["replies"] for item in items}
-    assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == [2, 1]
+    assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == [2, 1, 4, 3]
     assert by[1] == chat.response(snapshot, None, "counts", "project=1")["replies"]     # the same reading
     assert by[1]["state"] == "partial" and by[1]["requests"] == 0
-    unbuilt = {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
-    assert by[4] == by[3] == unbuilt
-    chat.response(snapshot, None, "counts", "project=3")       # a selected patient's heading fills its row
-    again = {item["project_id"]: item["replies"] for item in chat.response(snapshot, None, "patients", "")["items"]}
-    assert builds == [2, 1, 3, 4] and again[3]["state"] != "not_computed" and again[4]["state"] != "not_computed"
+    assert all(row["state"] != "not_computed" for row in by.values())
 
 
 def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):
