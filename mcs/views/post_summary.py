@@ -467,6 +467,14 @@ def _canonical_rows(llm, context):
     return rows
 
 
+def hearsay_source(row):
+    """``(hearsay, relative)``: whether the row's quote words a report from someone else, and the relative it names."""
+    quote = row.evidence_refs[0].quote if row.evidence_refs else ''
+    hearsay = bool(re.search(r'そうです|とのこと|という話|聞いた話|伝聞', quote))
+    source = re.search(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族', quote)
+    return hearsay, source.group() if source else None
+
+
 def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None, default_subject='patient',
                                 legacy_lines=(), selected_facts=None, sender=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
@@ -481,11 +489,9 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None
         sender = sender.strip()
         attributed = []
         for row in rows:
-            quote = row.evidence_refs[0].quote if row.evidence_refs else ''
-            hearsay = bool(re.search(r'そうです|とのこと|という話|聞いた話|伝聞', quote))
+            hearsay, source = hearsay_source(row)
             attribution = dict(row.attribution)
-            source = re.search(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族', quote)
-            attribution['observer'] = attribution.get('observer') or (source.group() if hearsay and source else sender)
+            attribution['observer'] = attribution.get('observer') or (source if hearsay and source else sender)
             if row.domain == 'request_instruction_progress' and row.kind in ('request', 'question', 'self_plan'):
                 attribution['instructor'] = attribution.get('instructor') or sender
             attribution['directness'] = 'hearsay' if hearsay else 'direct'

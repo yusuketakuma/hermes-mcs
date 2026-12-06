@@ -365,7 +365,7 @@ def test_layout7_lineworks_stamp_only_change_waits_for_the_next_repost(led, chan
     repost then carries the current stamp rows."""
     _seed_thread(led, mids=(100, 101))
     _dispatch(led, _intent(led), LINEWORKS)
-    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT == 7
+    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT == 9
     _lw_deliver(led, _latest_render(led))
     observed = {"reactions": {"value": [{"type": "viewed", "count": 2,
                                          "self_reacted": False}], "observed_at": NOW}}
@@ -420,3 +420,66 @@ def test_layout6_heading_icon_follows_the_card_state(led, monkeypatch, layout, s
     content = notify_render.card_content(led.db, _card(led), cfg=CFG)
     assert content["containers"][0]["text"] == head
     assert content["card_state"] == state
+
+
+def _summary_texts(led, layout, cfg=CFG):
+    content = notify_render.card_content(led.db, dict(_card(led)) | {"layout": layout}, cfg=cfg)
+    return [block.get("text") or "" for block in content["containers"]]
+
+
+def test_tiered_summary_belongs_to_new_layouts_and_earlier_cards_keep_their_wording(led):
+    """A card posted before layouts 8 and 9 never changes its summary wording, so
+    the sweep neither edits it nor re-posts it on LINE WORKS for this change."""
+    _seed_thread(led, mids=(100,))
+    body = "体温は37.1℃、血圧は120/70でした。合成薬エーを開始。"
+    with led.db:
+        led.db.execute("UPDATE messages SET body_text=? WHERE message_id=100", (body,))
+    from notify_testkit import _extract
+    _extract(led, 100, {"summary": "合成の概要", "points": ["合成の要点"],
+                        "vitals": {"bt": 37.1, "sbp": 120, "dbp": 70},
+                        "meds": [{"name": "合成薬エー", "action": "start", "status": "current",
+                                  "evidence": "合成薬エーを開始"}]}, kind="extract_llm")
+    _dispatch(led, _intent(led, payload={"message_ids": [100]}))
+    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT
+    tiered = ("合成の概要\n💊 薬: ＋ 合成薬エー[開始]\n🌡 測定: 体温 37.1℃ ・ 血圧 120/70mmHg")
+    grouped = ("・バイタル・測定:\n　・体温 37.1℃\n　・収縮期血圧 120mmHg\n　・拡張期血圧 70mmHg\n"
+               "・薬剤: 合成薬エー[開始]\n・合成の概要\n・要点: 合成の要点")
+    for layout, summary in ((9, tiered), (8, tiered), (7, grouped), (6, grouped)):
+        texts = _summary_texts(led, layout)
+        assert any(text.endswith(summary) for text in texts), (layout, texts)
+    assert notify_render.content_fingerprint(notify_render.card_content(led.db, dict(_card(led)) | {"layout": 7})) \
+        != notify_render.content_fingerprint(notify_render.card_content(led.db, _card(led)))
+
+
+def test_new_layout_card_stores_each_posts_measurement_series_once(led, monkeypatch):
+    """The series of earlier readings is read when the card is issued, stored with the post,
+    and only compared afterwards: a sweep neither reads the patient again nor redraws the card."""
+    import measurement_trend
+    from notify_testkit import _extract
+
+    _seed_thread(led, mids=(100, 101))
+    with led.db:
+        led.db.execute("UPDATE messages SET body_text='体温は37.1℃でした。'")
+    for mid in (100, 101):
+        _extract(led, mid, {"summary": "合成の概要", "vitals": {"bt": 37.1}}, kind="extract_llm")
+    hashes = dict(led.db.execute("SELECT message_id,content_hash FROM messages"))
+    series = {"kind": "lab", "key": "creatinine", "name": "合成検査", "unit": "mg/dL", "condition": "空腹時",
+              "points": [{"day": "2026-09-10", "value": "1.0", "message_id": 100, "content_hash": hashes[100]},
+                         {"day": "2026-09-24", "value": "1.4", "message_id": 101, "content_hash": hashes[101]}]}
+    reads = []
+    monkeypatch.setattr(measurement_trend, "read",
+                        lambda db, project_id, **_: reads.append(project_id) or {101: [series]})
+    _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}))
+    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT and reads == [1]
+    line = "推移 合成検査（空腹時）▁█ 9/10 1.0 → 9/24 1.4 mg/dL"
+    assert [text for text in _summary_texts(led, 9) if "推移" in text] == [
+        "合成の概要\n🌡 測定:\n　・体温 37.1℃\n　・" + line]
+    assert not any("推移" in text for text in _summary_texts(led, 7))
+    before = _latest_render(led)["delivery_id"]
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
+    assert reads == [1] and _latest_render(led)["delivery_id"] == before
+    # an edited earlier post takes its value off the card; nothing is read again
+    with led.db:
+        led.db.execute("UPDATE messages SET content_hash=? WHERE message_id=100", ("e" * 64,))
+    assert not any("推移" in text for text in _summary_texts(led, 9))
+    assert reads == [1]

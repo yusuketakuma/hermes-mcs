@@ -12,7 +12,7 @@ from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict
 from notify_render import card_content, content_fingerprint, thread_notification_rows, presenter, quiet_thread_card
 from notify_preview import masked_name, preview_privacy
-from notify_card_identity import ACTION_FIRST_LAYOUT, anchor_keys, UNKNOWN_DATE, mmdd, project_display_name, own_post, reply_source
+from notify_card_identity import ACTION_FIRST_LAYOUT, TIERED_LAYOUT, anchor_keys, UNKNOWN_DATE, mmdd, project_display_name, own_post, reply_source
 import notify_parts
 import notify_part_order
 import notify_attachment_identity
@@ -867,6 +867,15 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     if card["kind"] == "thread":
         import processing_route
         content_options["visible_providers"] = processing_route.visible_providers()
+    if card["kind"] == "thread" and op != "revoke" and card["layout"] >= TIERED_LAYOUT \
+            and positive(card["project_id"]):
+        import measurement_trend
+        # Earlier readings are read here, once per analysis result of each post, and never while
+        # rendering: a sweep compares stored values, and later posts alone do not redraw a card.
+        measurement_trend.freeze(db, card["project_id"], [row[0] for row in db.execute(
+            "SELECT message_id FROM messages WHERE project_id=? AND (message_id=? OR parent_id=?) "
+            "AND body_state<>'deleted'",
+            (card["project_id"], card["root_message_id"], card["root_message_id"]))], cfg=cfg, now=now)
     content = card_content(db, card, cfg=cfg, **content_options)
     if (card["transport"] == "lineworks" and card["kind"] == "thread"
             and not content.get("urgent")):
