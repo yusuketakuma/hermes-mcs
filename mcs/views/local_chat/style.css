@@ -269,3 +269,6 @@ main:focus { outline: none; }
   .detail.open { position: fixed; inset: 0; z-index: 50; width: auto; }
   .button, .text-button, .load-more { min-height: 40px; }
 }
+
+.patient-sort{display:flex;align-items:center;gap:.4rem;margin:.35rem .75rem 0;font-size:.82rem;color:var(--muted)}
+.patient-sort select{min-width:0;flex:1;padding:.3rem .45rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);color:inherit}

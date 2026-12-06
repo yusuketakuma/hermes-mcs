@@ -177,7 +177,7 @@ async function rememberedPatient() {
 }
 async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!more) {
-    state.patientPage = {q: $("patient-search").value.trim(), cursor: null};
+    state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", cursor: null};
     $("more-patients").hidden = true;
   } else if (!state.patientPage.cursor) return;
   const request = ++state.patientRequest;

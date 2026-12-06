@@ -421,3 +421,36 @@ def test_reply_counts_of_a_snapshot_without_expiry_are_not_used(tmp_path, monkey
             store.db, 1, rollup_builder._build_request_rollup(store.db, 1, cfg={}))["items"]) != 9
     finally:
         store.close()
+
+
+def test_patient_list_sorts_waiting_and_name_before_paging(tmp_path):
+    import ledger
+    import local_chat_view
+    import mcs_view
+
+    (tmp_path / "source").mkdir()
+    store = _seeded(tmp_path / "source")
+    try:
+        _patient(store, 2)
+        rollup.rebuild(store, 1, cfg={})
+        rollup.rebuild(store, 2, cfg={})
+        with store.db:
+            store.db.execute("UPDATE patients SET patient_name='zzz' WHERE project_id=1")
+            store.db.execute("UPDATE patients SET patient_name='aaa' WHERE project_id=2")
+            store.db.execute("UPDATE patient_list_stats SET not_found=5 WHERE project_id=2")
+        snapshot = ledger.publish_snapshot(store.db.execute("PRAGMA database_list").fetchone()[2],
+                                           str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    view = mcs_view.View(snapshot)
+    try:
+        waiting = local_chat_view.patients(view, None, sort="waiting")
+        assert [row["project_id"] for row in waiting["items"]][:2] == [2, 1]
+        named = local_chat_view.patients(view, None, sort="name")
+        assert [row["project_id"] for row in named["items"]][:2] == [2, 1]
+        if named["next_cursor"]:
+            following = local_chat_view.patients(view, None, sort="name", cursor=named["next_cursor"])
+            assert all(row["project_id"] not in {item["project_id"] for item in named["items"]}
+                       for row in following["items"])
+    finally:
+        view.close()

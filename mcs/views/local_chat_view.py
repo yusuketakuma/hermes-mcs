@@ -69,10 +69,12 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None):
-    """The launch scope's patients, the most recently active first (newest stored post, then ID)."""
+def patients(view, allowed, *, query="", cursor=None, sort="activity"):
+    """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
+    if sort not in ("activity", "waiting", "name"):
+        raise ValueError("bad_arguments")
     settings = _settings()
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
@@ -88,31 +90,48 @@ def patients(view, allowed, *, query="", cursor=None):
     store = _generation_store(view)
     if "reply-stats-table" not in store:
         store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
+    stats_joins = ""
+    reply_waiting = "0"
     if settings[0] is not None and store["reply-stats-table"]:
         import patient_list_stats
         import inference_version as inference
-        params = [patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0])]
+        params.extend([patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0])])
         proof = inference.current_meta_pred("proof.meta")
         count_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.message_count END,"
                      + count_sql + ")")
         latest_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.latest_at END,"
                       + latest_sql + ")")
-        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
-        p.history_floor,p.is_archived,{optional},
-        {count_sql} AS message_count,
-        {latest_sql} AS latest_at
-        FROM patients p{message_join}
+        stats_joins += f"""
         LEFT JOIN patient_list_stats ls ON ls.project_id=p.project_id
           AND ls.schema_version=? AND ls.settings_digest=?
         LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
-          AND proof.project_id=p.project_id AND proof.kind='patient_rollup' AND {proof}
-        WHERE 1=1"""
-    else:
-        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
+          AND proof.project_id=p.project_id AND proof.kind='patient_rollup' AND {proof}"""
+        reply_waiting = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL "
+                         "THEN ls.not_found+ls.unknown END,0)")
+    signal_count = "0"
+    if sort == "waiting" and settings[0] is not None and table_exists(view.db, "patient_signal_stats"):
+        import signal_list_stats
+        import mcs_signals
+        try:
+            complete_eval_at = mcs_signals.complete_eval_at(view.db)
+            signal_digest = signal_list_stats.settings_digest(view.db, settings[0])
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            complete_eval_at = None
+        if complete_eval_at is not None:
+            params.extend([signal_list_stats.SCHEMA_VERSION, complete_eval_at, signal_digest])
+            stats_joins += """
+        LEFT JOIN patient_signal_stats ss ON ss.project_id=p.project_id
+          AND ss.schema_version=? AND ss.complete_eval_at=? AND ss.settings_digest=?"""
+            signal_count = "COALESCE(ss.open_count,0)"
+    waiting_sql = f"({reply_waiting}+{signal_count})"
+    sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
         p.history_floor,p.is_archived,{optional},
         {count_sql} AS message_count,
-        {latest_sql} AS latest_at
-        FROM patients p{message_join} WHERE 1=1"""
+        {latest_sql} AS latest_at,
+        {waiting_sql} AS _waiting,
+        COALESCE(mcs_fold(p.patient_name),'') AS _name_key
+        FROM patients p{message_join}{stats_joins}
+        WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
         sql += " AND p.project_id IN (" + ",".join("?" for _ in allowed) + ")"
@@ -124,8 +143,15 @@ def patients(view, allowed, *, query="", cursor=None):
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
-    page = view._page(sql, params, ["_activity", "_key"], ["local-chat-patients-by-activity", scope, query],
-                      60, cursor, key_fields=("_activity", "_key"))
+    if sort == "name":
+        columns, key_fields, ascending = ["_name_key", "_key"], ("_name_key", "_key"), True
+    elif sort == "waiting":
+        columns = ["_waiting", "_activity", "_key"]
+        key_fields, ascending = ("_waiting", "_activity", "_key"), False
+    else:
+        columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
+    page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query],
+                      60, cursor, key_fields=key_fields, ascending=ascending)
     ids = [row["project_id"] for row in page["items"]]
     if not has_message_stats:
         counts = dict(view.db.execute(
