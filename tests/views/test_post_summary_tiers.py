@@ -214,3 +214,16 @@ def test_a_post_without_rows_or_over_the_line_budget_keeps_its_legacy_lines(tmp_
     frame = _frame({'symptoms': [{'text': '咳', 'evidence': '咳がある'}]}, '咳がある。')
     assert post_summary_tiers.render_tiered(frame, ['合成の概要' * 3], max_chars=10) == ['legacy']
     assert post_summary_tiers.render_tiered(frame, max_chars=10) == ['🩺 状態: 咳']
+
+
+def test_a_relayed_request_medication_change_and_reading_keep_their_zone():
+    body = ('主治医より残薬を確認してほしいとのことです。合成薬ビーは中止になったとのことです。'
+            '体温は37.2℃。咳が出ているとのこと。')
+    assert _tiered({
+        'requests': [{'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認',
+                      'evidence': '主治医より残薬を確認してほしいとのことです'}],
+        'meds': [{'name': '合成薬ビー', 'action': 'stop', 'status': 'current',
+                  'evidence': '合成薬ビーは中止になったとのことです'}],
+        'vitals': {'bt': 37.2},
+        'symptoms': [{'text': '咳', 'evidence': '咳が出ているとのこと'}]}, body) == [
+        '📌 薬剤師へ残薬を確認', '💊 薬: － 合成薬ビー[中止]（伝聞）', '🌡 測定: 体温 37.2℃', '🗣 伝聞: 咳']

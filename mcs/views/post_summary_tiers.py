@@ -35,9 +35,12 @@ _CHANGE_ZONES = (
     ('services', '📅 予定・出来事', ('care_service_plan', 'appointment_schedule_transition')),
     ('life', '🏠 生活・意向', ('life_family_intention_contact_document',)),
 )
+_CHANGE_KEYS = tuple(key for key, _, _ in _CHANGE_ZONES)
 _ASIDE_ZONES = (('hearsay', '🗣 伝聞'), ('others', '👪 ご家族・ほかの方'), ('unverified', '❔ 原文で確かめる'))
 ASIDE_CAP = 3            # asides list their first rows and count the rest; the original keeps all of them
 _MED_SIGN = {'start': '＋', 'stop': '－', 'increase': '↑', 'decrease': '↓', 'change': '→'}
+_HEARSAY_KINDS = ('patient_context', 'symptom', 'event', 'event_record')
+_HEARSAY_MARK = '（伝聞）'
 _INLINE_KINDS = ('measurement', 'lab', 'symptom', 'event', 'event_record', 'appointment')
 _INLINE_MAX = 24
 _NUMBER = re.compile(r'[0-9０-９]')
@@ -54,9 +57,12 @@ def _zone_labels():
 def _aside(row):
     if row.state.get('verification') == 'candidate':
         return 'unverified'
+    if row.domain == 'request_instruction_progress':
+        return None          # a relayed request is still something to do
     if row.subject in ('family', 'other'):
         return 'others'
-    return 'hearsay' if hearsay_source(row)[0] else None
+    # only a described state or event moves aside; a relayed medication change or reading keeps its zone
+    return 'hearsay' if row.kind in _HEARSAY_KINDS and hearsay_source(row)[0] else None
 
 
 def _change_zone(row):
@@ -93,6 +99,8 @@ def _text(row, zone):
             text += _OTHER_SUBJECT[row.subject]
     if row.state.get('condition') and row.domain != 'request_instruction_progress':
         text += f"(条件:{row.state['condition']})"
+    if zone in _CHANGE_KEYS and hearsay_source(row)[0]:
+        text += _HEARSAY_MARK
     return text
 
 

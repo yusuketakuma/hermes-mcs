@@ -184,7 +184,7 @@ def test_card_thread_shows_structured_lines(led, tmp_path):
     c = notify_render.card_content(led.db, card)
     texts = [b.get("text") or "" for b in c["containers"]]
     # layout 2: the post line heads the summary, no 📋 label on the face
-    struct = [t for t in texts if t.startswith("状態変化")]
+    struct = [t for t in texts if t.startswith("🩺 状態")]
     assert struct and "疼痛" in struct[0]
     # cards before the tiered layouts keep their bulleted lines
     legacy = notify_render.card_content(led.db, dict(card) | {"layout": 7})
