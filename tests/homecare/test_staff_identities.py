@@ -49,6 +49,14 @@ def test_external_id_is_unique_only_while_active(db):
     assert again["staff_id"] == second["staff_id"]
 
 
+def test_workspace_less_chat_ids_are_invalid(db):
+    admin = _admin(db)
+    person = _staff(db, admin)
+    for kind in ("slack_user", "lineworks_user"):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            homecare_identities.create(db, person["staff_id"], kind, "U456", actor=admin["staff_id"])
+
+
 def test_only_admin_registers_or_ends_identities(db):
     admin = _admin(db)
     person = _staff(db, admin)

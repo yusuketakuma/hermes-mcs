@@ -16,18 +16,22 @@ def _external(kind, external_id):
     external = external_id.strip()
     if not 1 <= len(external) <= 200 or any(ord(char) < 32 for char in external):
         raise ValueError("invalid_fields")
+    if kind in ("slack_user", "lineworks_user"):
+        parts = external.split(":")
+        if len(parts) != 2 or not all(parts):
+            raise ValueError("invalid_fields")
     return external
 
 
 def create(db, staff_id, kind, external_id, *, actor):
     """Register one verified external identity for active staff, as an administrator."""
-    records.require_actor(db, actor, admin=True)
     external = _external(kind, external_id)
-    staff = db.execute("SELECT staff_id FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
-    if staff is None:
-        raise ValueError("not_found")
     now = time.time()
     with homecare_store.transaction(db):
+        records.require_actor(db, actor, admin=True)
+        staff = db.execute("SELECT staff_id FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
+        if staff is None:
+            raise ValueError("not_found")
         try:
             cur = db.execute(
                 "INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
@@ -42,8 +46,8 @@ def create(db, staff_id, kind, external_id, *, actor):
 
 def end(db, identity_id, *, actor):
     """End one active identity as an administrator; ended rows never resolve again."""
-    records.require_actor(db, actor, admin=True)
     with homecare_store.transaction(db):
+        records.require_actor(db, actor, admin=True)
         before = db.execute("SELECT * FROM staff_identities WHERE identity_id=? AND ended_at IS NULL",
                             (identity_id,)).fetchone()
         if before is None:
