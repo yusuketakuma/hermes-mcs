@@ -249,7 +249,7 @@ def _reprocess_next_day(now):
 
 def _reprocess_cap_state(progress, now):
     """Mutable per-day adoption counts stored in scheduler progress."""
-    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    day = datetime.fromtimestamp(now).date().isoformat()
     patients = progress.get("cap_patients")
     valid_patients = isinstance(patients, dict) and all(
         type(key) in (int, str) and str(key).isdigit() and type(value) is int and value >= 0
