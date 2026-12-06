@@ -364,8 +364,10 @@ def validate_notify(ntf: dict) -> list[str]:
             for route_id, epoch in epochs.items():
                 valid_name = isinstance(route_id, str) and bool(route_id.strip()) \
                     and len(route_id.strip()) <= 100 and not any(ord(char) < 32 for char in route_id)
-                if not valid_name:
-                    errors.append("notify.route_epochs: 経路名は100字以内の空でない文字列を指定してください")
+                if not valid_name or route_id != route_id.strip():
+                    errors.append("notify.route_epochs: 経路名は前後に空白のない100字以内の空でない文字列を指定してください")
+                elif route_id == "default":
+                    errors.append("notify.route_epochs.default: defaultの世代はnotify.route_epochで指定してください")
                 elif route_id.strip() not in known:
                     errors.append(f"notify.route_epochs.{route_id}: 設定にある経路名を指定してください")
                 if type(epoch) is not int or not 1 <= epoch <= 10 ** 9:
@@ -431,8 +433,8 @@ def validate_notify(ntf: dict) -> list[str]:
                     continue
                 route_id = entry.get("route_id")
                 if not isinstance(route_id, str) or not route_id.strip() or len(route_id.strip()) > 100 \
-                        or any(ord(char) < 32 for char in route_id):
-                    errors.append(f"{prefix}.route_id: 100字以内の空でない文字列を指定してください")
+                        or route_id != route_id.strip() or any(ord(char) < 32 for char in route_id):
+                    errors.append(f"{prefix}.route_id: 前後に空白のない100字以内の空でない文字列を指定してください")
                 else:
                     normalized = route_id.strip()
                     if normalized == "default" or normalized in seen:

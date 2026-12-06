@@ -144,15 +144,15 @@ def active_transport(cfg) -> str:
 
 
 def route_epoch(cfg: dict, route_id: str = "default") -> int:
+    if route_id == "default":
+        v = notify_cfg(cfg).get("route_epoch", 1)
+        return v if type(v) is int and v > 0 else 1
     epochs = notify_cfg(cfg).get("route_epochs")
     if isinstance(epochs, dict):
         v = epochs.get(route_id)
         if type(v) is int and v > 0:
             return v
-    if route_id != "default":
-        return 1
-    v = notify_cfg(cfg).get("route_epoch", 1)
-    return v if type(v) is int and v > 0 else 1
+    return 1
 
 
 def valid_route_id(route_id) -> bool:
