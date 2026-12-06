@@ -90,10 +90,6 @@ _CONTEXT_DOMAIN = {
     'orders_documents': 'life_family_intention_contact_document',
     'followup': 'request_instruction_progress',
 }
-# An observation without a measured value is a described state, not a measurement:
-# it reads under 状態変化 like the canonical other_observation kind.
-_UNMEASURED_OBSERVATION_DOMAIN = 'symptom_condition_pain'
-_NUMBER = re.compile(r'[0-9０-９]')
 _FACT_ATTRIBUTE_LABELS = (('quantity', '量'), ('polarity', '極性'), ('epistemic', '確度'),
                           ('workflow_status', '状態'), ('action', '行為'), ('valid_time', '有効時点'),
                           ('actor', '記録者'))
@@ -378,18 +374,9 @@ def _event_rows(llm, v1, context, selected_facts=False):
     return rows
 
 
-def _measured(item, text):
-    """Whether an observation carries a measured value: a value detail or a number in its quote."""
-    details = item.get('details') if isinstance(item.get('details'), list) else []
-    return any(isinstance(detail, dict) and detail.get('key') == 'value'
-               and isinstance(detail.get('value'), str) and detail['value'].strip()
-               for detail in details) or _NUMBER.search(text) is not None
-
-
 def _patient_context_rows(llm, context):
     body = context[0]
     rows = []
-    shown = set()
     for index, item in enumerate(_items(llm, 'patient_context')):
         if not isinstance(item, dict) or item.get('category') not in _CONTEXT_DOMAIN:
             continue
@@ -420,16 +407,9 @@ def _patient_context_rows(llm, context):
             if inner is not None:
                 polarity = source_polarity(body, span[0], span[1], target_end=span[0] + inner[1])
                 negated = polarity is True
-        # one quoted statement filed under two categories is one row, under the first category
-        if (text, subject) in shown:
-            continue
-        shown.add((text, subject))
         fields = {'statement': text, 'category': item['category']}
         verification = 'candidate' if item_unverified(item) or span is None else 'confirmed'
-        domain = _CONTEXT_DOMAIN[item['category']]
-        if domain == 'vitals_measurement_labs' and not _measured(item, text):
-            domain = _UNMEASURED_OBSERVATION_DOMAIN
-        rows.append(_row(2000 + index, domain, 'patient_context', fields, body,
+        rows.append(_row(2000 + index, _CONTEXT_DOMAIN[item['category']], 'patient_context', fields, body,
                          (evidence,), subject=subject,
                          state=_state(status, negated, None, verification), priority=42))
     return rows
@@ -487,6 +467,14 @@ def _canonical_rows(llm, context):
     return rows
 
 
+def hearsay_source(row):
+    """``(hearsay, relative)``: whether the row's quote words a report from someone else, and the relative it names."""
+    quote = row.evidence_refs[0].quote if row.evidence_refs else ''
+    hearsay = bool(re.search(r'そうです|とのこと|という話|聞いた話|伝聞', quote))
+    source = re.search(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族', quote)
+    return hearsay, source.group() if source else None
+
+
 def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None, default_subject='patient',
                                 legacy_lines=(), selected_facts=None, sender=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
@@ -501,11 +489,9 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None
         sender = sender.strip()
         attributed = []
         for row in rows:
-            quote = row.evidence_refs[0].quote if row.evidence_refs else ''
-            hearsay = bool(re.search(r'そうです|とのこと|という話|聞いた話|伝聞', quote))
+            hearsay, source = hearsay_source(row)
             attribution = dict(row.attribution)
-            source = re.search(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族', quote)
-            attribution['observer'] = attribution.get('observer') or (source.group() if hearsay and source else sender)
+            attribution['observer'] = attribution.get('observer') or (source if hearsay and source else sender)
             if row.domain == 'request_instruction_progress' and row.kind in ('request', 'question', 'self_plan'):
                 attribution['instructor'] = attribution.get('instructor') or sender
             attribution['directness'] = 'hearsay' if hearsay else 'direct'
@@ -644,21 +630,18 @@ def render_post_summary(frame, *, max_chars=None, max_bytes=None):
         return list(frame.legacy_lines)
     lines = []
     for group in frame.groups:
-        # Rows that read the same are one line; a confirmed reading outranks its candidates.
-        shown = {}
+        rows = []
         for row in group.rows:
             text = _field_text(row)
             if not text:
                 continue
-            tail = ''
+            if row.state.get('verification') == 'candidate':
+                text += '（未確認）'
             if row.subject in ('family', 'other', 'unknown'):
-                tail += {'family': '(対象:家族)', 'other': '(対象:本人以外)', 'unknown': '(対象:未確認)'}[row.subject]
+                text += {'family': '(対象:家族)', 'other': '(対象:本人以外)', 'unknown': '(対象:未確認)'}[row.subject]
             if row.state.get('condition') and row.domain != 'request_instruction_progress':
-                tail += f"(条件:{row.state['condition']})"
-            candidate = row.state.get('verification') == 'candidate'
-            shown[(text, tail)] = shown.get((text, tail), True) and candidate
-        rows = [text + ('（未確認）' if candidate else '') + tail
-                for (text, tail), candidate in shown.items()]
+                text += f"(条件:{row.state['condition']})"
+            rows.append(text)
         if len(rows) == 1:
             lines.append(f'{group.label}: {rows[0]}')
         elif rows:

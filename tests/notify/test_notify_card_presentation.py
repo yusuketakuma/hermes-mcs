@@ -184,8 +184,11 @@ def test_card_thread_shows_structured_lines(led, tmp_path):
     c = notify_render.card_content(led.db, card)
     texts = [b.get("text") or "" for b in c["containers"]]
     # layout 2: the post line heads the summary, no 📋 label on the face
-    struct = [t for t in texts if t.startswith("・")]
-    assert struct and "状態変化" in struct[0] and "疼痛" in struct[0]
+    struct = [t for t in texts if t.startswith("状態変化")]
+    assert struct and "疼痛" in struct[0]
+    # cards before the tiered layouts keep their bulleted lines
+    legacy = notify_render.card_content(led.db, dict(card) | {"layout": 7})
+    assert any((b.get("text") or "").startswith("・状態変化") for b in legacy["containers"])
     # the header line remains alongside the structured block; the raw
     # body itself stays off the card (📄本文表示 serves it)
     assert any("職員" in t for t in texts) and not any(
@@ -359,7 +362,7 @@ def test_card_signal_structured_evidence(led, tmp_path):
     assert "📋 要約" not in joined and "退院後フォローの記録" not in joined
     _, body = notify_render.card_body_text(
         led.db, card, {"shown": json.dumps(c["shown"])})
-    assert "職員\n・状態安定\n・要点: 経過観察\n" in body
+    assert "職員\n状態安定\n要点: 経過観察\n" in body
     assert "退院後フォローの記録" in body        # raw body still there
 
 

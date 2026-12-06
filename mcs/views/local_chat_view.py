@@ -435,7 +435,7 @@ def _message(view, row, reads):
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
     result["body_text"] = None if deleted else row.get("body_text")
     summary_lines, urgency = structured_summary(db, mid, drug_candidates=False,
-                                                plain=True, request_first=True, grouped=True)
+                                                plain=True, request_first=True, tiered=True)
     result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
     sender = reads.senders[mid]
     result.update(profession=sender[0], organization=sender[1],

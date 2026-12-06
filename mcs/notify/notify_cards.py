@@ -142,11 +142,13 @@ DISPATCH_GROUP_LIMIT = 10  # the ordinary flush window, without a new configurat
 # Layout 7 brings the layout-6 face to every card that is not a reply-card
 # thread (they were layout 3) and quiets LINE WORKS stamp-only reposts;
 # notify_card_identity.reply_layout tells the two families apart.
+# Layouts 8 and 9 retain the faces of 6 and 7 and word each post's summary
+# in tiers (notify_card_identity.TIERED_LAYOUT).
 # CARD_LAYOUT is the newest layout this code can write; rollback checks the
 # stored layout on the DB selected by the updater's schema/backup contract.
-CARD_LAYOUT = 7
-REPLY_LAYOUT = 6              # reply-card threads and patient history
-FACE_LAYOUT = 7               # every card that is not a reply-card thread
+CARD_LAYOUT = 9
+REPLY_LAYOUT = 8              # reply-card threads and patient history
+FACE_LAYOUT = 9               # every card that is not a reply-card thread
 
 
 # ---------- cards / renders ----------
@@ -302,7 +304,7 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
                      WHERE patient.project_id=m.project_id AND patient.is_archived=1)
                  AND c.kind='thread'
                  -- reply-card layouts: notify_card_identity.REPLY_LAYOUTS
-                 AND NOT (c.layout IN (4,5,6) AND m.message_id<>c.root_message_id
+                 AND NOT (c.layout IN (4,5,6,8) AND m.message_id<>c.root_message_id
                           AND (NOT json_valid(c.anchor_key)
                                OR json_extract(c.anchor_key,'$.source') IS NULL))
                  AND c.delivery_state IN ('delivered','update_failed')

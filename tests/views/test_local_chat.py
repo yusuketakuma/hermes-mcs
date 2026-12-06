@@ -152,12 +152,12 @@ def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
 
 
 
-def test_local_chat_read_route_uses_grouped_summary_and_legacy_fallback(snapshot):
-    grouped = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
-    assert grouped == ["依頼・指示: 看護師へ連絡", "自由文概要", "バイタル・測定: 体温 37.1℃"]
-    fallback = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
-    assert any(line.startswith("閾値超過の測定値") for line in fallback)
-    assert not any(line.startswith("バイタル・測定:") for line in fallback)
+def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(snapshot):
+    tiered = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
+    assert tiered == ["自由文概要", "📌 看護師へ連絡", "🌡 測定: 体温 37.1℃"]
+    carried = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
+    assert any("閾値超過の測定値" in line for line in carried)
+    assert not any(line.startswith("バイタル・測定:") for line in carried)
 
 
 def test_cursor_binds_query_patient_and_generation(snapshot):
