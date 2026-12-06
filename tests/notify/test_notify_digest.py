@@ -46,6 +46,8 @@ def _text(led, ev=None):
     ("患者", "患者の指定が不正です（患者IDは数字で指定してください）:"),
     ("days", "絞込みを解釈できません:"),
     ("日数", "絞込みを解釈できません:"),
+    ("facility", "絞込みを解釈できません:"),
+    ("unit", "絞込みを解釈できません:"),
 ])
 def test_scope_integer_decoder_failure_is_usage_error_before_io(
         monkeypatch, capsys, key, error_prefix):

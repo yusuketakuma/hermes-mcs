@@ -88,7 +88,8 @@ def parse_scope(text) -> dict | str:
             out["stations"].append(val[:60])
         elif key in ("home", "個人宅") and not val:
             out["homecare"].append("home")
-        elif key in ("facility", "unit") and num.isascii() and num.isdigit() and int(num) > 0:
+        elif (key in ("facility", "unit") and num.isascii() and num.isdigit()
+                and len(num) <= 15 and int(num) > 0):
             out["homecare"].append(f"{key}:{int(num)}")
         elif key in ("project", "患者") and val:
             try:
@@ -147,12 +148,13 @@ def _open_homecare():
     if not path.exists():
         return None, "missing"
     try:
+        import sqlite3
         return homecare_store.connect_readonly(path), "ok"
-    except Exception:
+    except (sqlite3.Error, RuntimeError, OSError):
         return None, "unreadable"
 
 
-def scope_projects(db, flt, name=None, allowed=None, *, homecare=None, scope_meta=None) -> set | None:
+def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None) -> set | None:
     """Live project ids the filter keeps (None = unrestricted). ``allowed``
     is the caller's project scope and always applies."""
     keep = None if allowed is None else set(allowed)
@@ -173,8 +175,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, homecare=None, scope_met
     if flt["projects"]:
         narrow(flt["projects"])
     if flt.get("homecare"):
-        own_connection = homecare is None
-        hc, state = _open_homecare() if own_connection else (homecare, "ok")
+        hc, state = _open_homecare()
         if hc is None:
             narrow([])
             if scope_meta is not None:
@@ -188,11 +189,9 @@ def scope_projects(db, flt, name=None, allowed=None, *, homecare=None, scope_met
                     hc, flt["homecare"][0], mcs_projects=candidates)
                 narrow(resolved["projects"])
                 if scope_meta is not None:
-                    scope_meta.update(unlinked=resolved["unlinked"], unlinked_mcs=resolved["unlinked_mcs"],
-                                      as_of=resolved["as_of"], homecare_state="ok")
+                    scope_meta.update(unlinked=resolved["unlinked"], homecare_state="ok")
             finally:
-                if own_connection:
-                    hc.close()
+                hc.close()
     return keep
 
 
