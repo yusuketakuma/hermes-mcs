@@ -20,6 +20,7 @@ import homecare_links as links
 import homecare_rounds as rounds
 import homecare_schedule as schedule
 import homecare_modules
+import homecare_outputs
 import homecare_records as records
 import homecare_route as route
 import homecare_store
@@ -1762,7 +1763,7 @@ def test_core_event_kinds_work_without_an_occupation_module(tmp_path):
     connection.close()
 
 
-def test_daily_visit_output_is_audited_csv_safe_and_print_html_uses_the_static_stylesheet(db):
+def test_daily_visit_output_is_audited_csv_safe_and_print_returns_rows_for_the_page(db):
     me = first_staff(db)
     actor = me["staff_id"]
     row = patient(db, actor, name="=合成 花子", address="東京都合成区1-2-3")
@@ -1789,9 +1790,8 @@ def test_daily_visit_output_is_audited_csv_safe_and_print_html_uses_the_static_s
     printed = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "print",
                                                 "fieldset": "standard", "scope": {"date": "2026-06-15"}},
                                  registry=REGISTRY, allowed=None, mcs_patients=list)
-    page = printed.data.decode()
-    assert printed.mime == "text/html; charset=utf-8" and "homecare.css" in page
-    assert "<script" not in page and "style=" not in page and "=合成 花子" in page
+    assert printed == {"title": "その日の訪問の一覧", "date": "2026-06-15", "columns": list(homecare_outputs.FIELDSETS["standard"]),
+                       "rows": [["10:00", "=合成 花子", "訪問薬剤管理", "予定", "合成 薬剤師", "合成施設 / 北棟 / 101"]], "count": 1}
     assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 3
 
 

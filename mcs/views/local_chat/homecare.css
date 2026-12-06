@@ -298,13 +298,19 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 .output-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .output-box h4 { margin: 0 0 8px; font-size: var(--fs); }
 .output-form { margin-bottom: 4px; }
-.output-page { margin: 24px; color: #17202a; font-family: system-ui, sans-serif; }
 .output-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .output-table th, .output-table td { padding: 5px 6px; border: 1px solid #999; text-align: left; vertical-align: top; }
 .output-table th { background: #eee; }
+/* The print list opens over the app as an in-page sheet; printing shows only that sheet. */
+.print-sheet { position: fixed; inset: 0; z-index: 50; overflow: auto; padding: 24px; background: var(--bg); color: #17202a; }
+.print-sheet h1 { margin: 8px 0 4px; font-size: var(--fs-lg); }
+.print-tools { justify-content: flex-end; }
+.hc-notice { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
 @media print {
-  .output-page { margin: 0; }
-  .print-help { display: none; }
+  body:has(> .print-sheet) { display: block; height: auto; overflow: visible; }
+  body:has(> .print-sheet) > :not(.print-sheet) { display: none !important; }
+  .print-sheet { position: static; overflow: visible; padding: 0; }
+  .print-tools { display: none; }
   .output-table { font-size: 10px; }
   .output-table th, .output-table td { padding: 3px 4px; }
 }

@@ -135,12 +135,20 @@ def _link_kind(project, allowed, scope):
 
 
 def _event_warnings(db, registry, visit):
+    """Blocking staff events that a saved planned visit overlaps, as warnings that never refuse the write."""
     if visit["status"] != "planned":
         return []
     return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
              "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
             for row in homecare_schedule.visit_conflicts(db, registry, visit["staff_id"],
                                                          visit["visit_date"], visit["start_time"])]
+
+
+def _visit_warnings(db, registry, event):
+    """Planned visits of the same staff member that a saved blocking event overlaps, as warnings."""
+    return [{"code": "visit_overlap", "visit_id": row["visit_id"], "start_time": row["start_time"],
+             "label": registry.visit_kinds.get(row["kind"], row["kind"]), "title": row["patient_name"]}
+            for row in homecare_schedule.event_conflicts(db, registry, event)]
 
 
 def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items):
@@ -207,10 +215,15 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "output":
         return homecare_outputs.output(db, registry, body, actor=actor)
     if op == "staff-event.create":
-        return {"record": homecare_schedule.create(db, registry, body.get("values"), actor=actor)}
+        created = homecare_schedule.create(db, registry, body.get("values"), actor=actor)
+        return {"record": created, "warnings": _visit_warnings(db, registry, created)}
     if op == "staff-event.update":
-        return {"record": homecare_schedule.update(db, registry, _id(body.get("id")), body.get("values"),
-                                                   expected_version=body.get("expected_version"), actor=actor)}
+        updated = homecare_schedule.update(db, registry, _id(body.get("id")), body.get("values"),
+                                           expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated, "warnings": _visit_warnings(db, registry, updated)}
+    if op == "staff-event.delete":
+        return {"deleted": homecare_schedule.delete(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                                    actor=actor)}
     if op in ("staff.create", "patient.create"):
         return {"record": records.create(db, op.split(".")[0], body.get("values"), actor=actor, registry=registry)}
     if op in ("staff.update", "patient.update"):

@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0,
+const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -46,7 +46,27 @@ async function hcPost(op, body) {
   const {ok, unknown, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
   if (unknown) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
   if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
+  if (data.warnings?.length) showNotice(warningText(data.record, data.warnings));
   return data;
+}
+// A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
+// saved closes or redraws, so the note lives on the page (and is re-attached when the screen is rebuilt) until closed.
+function warningText(record, warnings) {
+  const day = record?.visit_date || record?.event_date || record?.round_date, parts = warnings.map(row => row.code === "visit_overlap"
+    ? `${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`
+    : `担当職員に「${row.title}」（${row.label}）が入っています`);
+  return `${day ? dayLabel(day) + "の予定を" : ""}保存しました。${parts.join("。")}。時間を確かめてください。`;
+}
+function noticeBar() {
+  const box = el("div", null, "hc-notice state-note"), close = el("button", "閉じる", "text-button"); close.type = "button";
+  box.setAttribute("role", "status"); close.onclick = () => {hc.notice = null; box.remove();};
+  box.append(el("span", hc.notice), close);
+  return box;
+}
+function showNotice(text) {
+  hc.notice = text;
+  hc.page?.querySelector(".hc-notice")?.remove();
+  if (text) hc.page?.prepend(noticeBar());
 }
 
 // ---------- Labels and dates ----------
@@ -151,9 +171,6 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     }
     current = data.record;
     await afterSave(save, message, () => onSaved(data.record));
-    if (data.warnings?.length && message.isConnected) {
-      message.textContent = `保存しました。担当には${data.warnings.map(row => `「${row.title}」（${row.label}）`).join("・")}があるため、時間を確かめてください。`;
-    }
   };
   return form;
 }
@@ -261,7 +278,7 @@ function historyPages(list, first, render, fetchPage, label, current) {
 // Each screen takes a turn when it starts; a screen whose answer comes back after another one started draws nothing,
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
 function hcScreen() {const turn = ++hc.view; return () => turn === hc.view;}
-function hcMain(...nodes) {const page = el("div", null, "hc-page"); page.append(...nodes); shell.main(page);}
+function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
 function markPatient(patientId) {
   for (const button of $("patients").querySelectorAll(".patient")) {
     const picked = button.dataset.patient === String(patientId);
@@ -637,9 +654,9 @@ async function showDay(date) {
   shell.heading("訪問予定", longDay(date), date === siteToday() ? [chip("今日", "info")] : []);
   hcMain(dayNav(date), el("p", "読込中…", "empty"));
   const [scheduleData, week, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null), api("hc/days", {from: date}).catch(() => null), api("hc/rounds", {date}).catch(() => null)]);
-  const data = scheduleData?.visits ? {items: scheduleData.visits} : null;
+  const data = scheduleData?.visits ? {items: scheduleData.visits, events: scheduleData.events} : null;
   if (!current()) return;
-  hcMain(dayNav(date), weekStrip(date, week), dayBoard(date, data, rounds, scheduleData?.events || []));
+  hcMain(dayNav(date), weekStrip(date, week), dayBoard(date, data, rounds));
 }
 function dayNav(date) {
   const bar = el("div", null, "day-nav"), step = (label, target, cls) => {const button = el("button", label, `button ${cls}`); button.type = "button"; button.onclick = () => showDay(target); return button;};
@@ -686,6 +703,7 @@ function visitCard(visit) {
   box.onclick = () => openPatient(visit.patient_id);
   return box;
 }
+// CSV comes back as bytes to download; the print list comes back as rows the page lays out itself (no server-built page).
 async function hcOutput(body) {
   const {ok, unknown, reply} = await csrfPostRaw("api/hc/output", {...body, actor: hc.actor}, hc.csrf);
   if (unknown) throw new Error("サーバーの応答を確かめられず、出力を確認できませんでした。");
@@ -696,14 +714,31 @@ async function hcOutput(body) {
   }
   return {blob: await reply.blob(), disposition: reply.headers.get("Content-Disposition") || ""};
 }
-
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob), link = el("a");
   link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+// The print list sits on the page itself; while it is open, printing shows only it (homecare.css @media print).
+function printSheet(result, staffName) {
+  hc.printSheet?.remove();
+  const sheet = el("section", null, "print-sheet"), tools = el("div", null, "hc-inline print-tools"), {table, body} = rowTable(result.columns);
+  sheet.setAttribute("aria-label", "印刷用の一覧");
+  const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "text-button");
+  again.type = close.type = "button"; again.onclick = () => window.print(); close.onclick = () => {sheet.remove(); hc.printSheet = null;};
+  tools.append(again, close);
+  table.className = "output-table";
+  for (const values of result.rows) {const row = el("tr"); row.append(...values.map(value => el("td", value))); body.append(row);}
+  if (!result.rows.length) body.append(emptyRow("この日の訪問は登録されていません。", result.columns.length));
+  sheet.append(tools, el("h1", result.title), el("p", `${longDay(result.date)}・${staffName}・${result.count}件`, "hc-quiet"), table,
+               el("p", "個人情報を含みます。印刷した紙は置き忘れず、使い終えたら回収・廃棄してください。", "hc-quiet"));
+  hc.printSheet = sheet; document.body.append(sheet);
+  return sheet;
+}
+// The output follows the day screen's staff filter (pick), so the list on paper is the list on the screen.
 function dayOutputForm(date) {
-  const form = el("form", null, "hc-inline output-form");
+  const form = el("form", null, "hc-inline output-form"), target = el("p", null, "hc-quiet");
+  let staff = {key: "all", name: "全員"};
   const fieldset = el("select"); fieldset.setAttribute("aria-label", "出力する項目");
   for (const [value, label] of [["standard", "基本"], ["address", "住所あり"], ["contact", "連絡先あり"]]) {
     const option = el("option", label); option.value = value; fieldset.append(option);
@@ -715,26 +750,24 @@ function dayOutputForm(date) {
   const message = el("p", null, "state-note");
   const run = async format => {
     message.textContent = "";
+    if (staff.key === "none") {message.textContent = "担当未定の訪問だけを出力することはできません。「全員」か職員を選んでください。"; return;}
+    const body = {report: "daily-visits", format, fieldset: fieldset.value, scope: {date, staff_id: staff.key === "all" ? null : staff.key}};
     try {
-      const result = await hcOutput({report: "daily-visits", format, fieldset: fieldset.value,
-                                     encoding: encoding.value, scope: {date}});
-      if (format === "print") {
-        const url = URL.createObjectURL(result.blob), opened = window.open(url, "_blank");
-        if (!opened) throw new Error("印刷用の表示を開けませんでした。ブラウザのポップアウト設定を確かめてください。");
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } else {
-        const found = /filename="([^"]+)"/.exec(result.disposition);
-        downloadBlob(result.blob, found?.[1] || `daily-visits-${date}.csv`);
-      }
+      if (format === "print") {printSheet(await hcPost("output", body), staff.name); window.print(); return;}
+      const result = await hcOutput({...body, encoding: encoding.value}), found = /filename="([^"]+)"/.exec(result.disposition);
+      downloadBlob(result.blob, found?.[1] || `daily-visits-${date}.csv`);
     } catch (error) {message.textContent = error.message;}
   };
-  const print = el("button", "印刷用の表示", "button"); print.type = "button"; print.onclick = () => run("print");
+  const print = el("button", "印刷する", "button"); print.type = "button"; print.onclick = () => run("print");
   const csv = el("button", "CSVを出力", "button"); csv.type = "button"; csv.onclick = () => run("csv");
   form.append(fieldset, encoding, print, csv);
   const box = el("div", null, "output-box");
-  box.append(el("h4", "その日の訪問の一覧"), form,
-             el("p", "出力した人・形式・項目の組と件数は台帳に記録されます。基本の組に住所と電話番号は含まれません。", "hc-quiet"), message);
-  return box;
+  const pick = (key, name) => {staff = {key, name}; target.textContent = `対象: ${name}（訪問の一覧で選んだ職員）`;};
+  pick("all", "全員");
+  box.append(el("h4", "その日の訪問の一覧"), target, form,
+             el("p", "出力した人・形式・項目の組と件数は台帳に記録されます。基本の組に住所と電話番号は含まれません。", "hc-quiet"),
+             el("p", "印刷・出力した一覧は個人情報です。置き忘れず、使い終えたら回収・廃棄してください。", "hc-quiet"), message);
+  return {box, pick};
 }
 
 function roundCard(round) {
@@ -763,10 +796,20 @@ function roundCard(round) {
 
 function staffEventForm(date, record, saved) {
   const kinds = hc.meta.event_kinds || {};
-  const spec = [["staff_id", "職員", "staff"], ["kind", "種類", "select", kinds],
+  const spec = [["staff_id", "職員", "staff"], ["kind", "種類", "select", kinds], ["event_date", "日付", "date"],
                 ["all_day", "終日", "checkbox"], ["start_time", "開始", "time"], ["end_time", "終了", "time"],
                 ["title", "題", "text"], ["note", "メモ", "textarea"]];
-  const form = recordForm("staff-event", spec, record, saved, {fixed: {event_date: date}, idField: "event_id"});
+  const form = recordForm("staff-event", spec, record, saved, {idField: "event_id"});
+  if (!record) form.querySelector('[name="event_date"]').value = date;
+  // A kind whose module is switched off stays on its row, shown and kept, so the rest of the row can still be saved.
+  if (record && !(record.kind in kinds)) {
+    const select = form.querySelector('[name="kind"]'), held = el("option", `${record.kind}（今は使えない種類）`);
+    held.value = record.kind; held.disabled = true; select.append(held); select.value = record.kind;
+  }
+  // 終日 has no times: the time inputs are cleared and locked while it is checked.
+  const allDay = form.querySelector('[name="all_day"]'), times = ["start_time", "end_time"].map(name => form.querySelector(`[name="${name}"]`));
+  const sync = () => {for (const input of times) {input.disabled = allDay.checked; if (allDay.checked) input.value = "";}};
+  allDay.onchange = sync; sync();
   form.append(el("p", "患者に結ばない予定です。題とメモには患者の名前や個人情報を書かないでください。", "hc-quiet"));
   return form;
 }
@@ -776,24 +819,37 @@ function eventCard(event, date) {
   top.append(el("b", event.title, "visit-name"), el("span", (hc.meta.event_kinds || {})[event.kind] || event.kind, "visit-kind"));
   body.append(top, el("span", `${event.staff_name}${event.all_day ? "・終日" : `・${event.start_time}〜${event.end_time}`}`, "visit-line"));
   if (event.note) body.append(el("span", event.note.split("\n")[0], "visit-note"));
-  const edit = el("button", "予定を編集", "text-button"); edit.type = "button";
+  const edit = el("button", "予定を編集", "text-button"), remove = el("button", "予定を削除", "text-button");
+  edit.type = remove.type = "button";
   const holder = el("div"); holder.hidden = true;
   edit.onclick = () => {holder.hidden = !holder.hidden;};
+  // Removing a wrongly entered event names the version it saw; a changed row is refused, not removed.
+  remove.onclick = async () => {
+    if (!window.confirm(`「${event.title}」を削除します。`)) return;
+    remove.disabled = true;
+    try {await hcPost("staff-event.delete", {id: event.event_id, expected_version: event.version});}
+    catch (error) {fail(error); remove.disabled = false; return;}
+    await refreshAfterWrite(() => showDay(date));
+  };
   holder.append(staffEventForm(date, event, async () => showDay(date)));
-  box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, edit, holder);
+  box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, edit, remove, holder);
   return box;
 }
-function dayBoard(date, data, roundsData, events = []) {
-  const board = el("div", null, "day-board"), list = el("section", null, "day-visits"), route = routeCard(date);
-  route.card.append(dayOutputForm(date));
+function dayBoard(date, data, roundsData) {
+  const board = el("div", null, "day-board"), list = el("section", null, "day-visits"), route = routeCard(date), output = dayOutputForm(date);
+  route.card.append(output.box);
   list.setAttribute("aria-label", "この日の訪問と職員の予定");
   const addEvent = el("details", null, "card event-add"), summary = el("summary", "＋ 会議・研修・休みなどを登録");
   addEvent.append(summary, staffEventForm(date, null, async () => showDay(date)));
   board.append(list, route.card);
   if (!data) {list.append(el("p", "この日の訪問を読み込めませんでした。", "state-note")); return board;}
+  // Without the rounds, a round's visits are listed on their own rather than hidden inside a round that cannot be shown.
+  const events = data.events || [], roundsFailed = !roundsData, roundNote = roundsFailed ? [el("p", "巡回を読み込めませんでした。巡回の訪問は1件ずつ表示しています。", "state-note")] : [];
   // Filtering by staff only narrows what is shown; the counts follow the filter.
   let who = "all";
-  const staff = new Map(data.items.map(visit => [visit.staff_id ?? "none", visit.staff_name || "未定"]));
+  const staff = new Map([...data.items.map(visit => [visit.staff_id ?? "none", visit.staff_name || "未定"]),
+    ...(roundsData?.items || []).map(round => [round.staff_id ?? "none", round.staff_name || "未定"]),
+    ...events.map(event => [event.staff_id, event.staff_name])]);
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
     const bar = el("div", null, "day-filters"), counts = el("span", null, "chips"), people = el("span", null, "chips day-staff");
@@ -804,19 +860,20 @@ function dayBoard(date, data, roundsData, events = []) {
     }
     if (staff.size > 1) for (const [key, name] of [["all", "全員"], ...staff]) {
       const pick = el("button", name, "chip chip-filter"); pick.type = "button"; pick.setAttribute("aria-pressed", String(key === who));
-      pick.onclick = () => {who = key; route.pick(key); draw();};
+      pick.onclick = () => {who = key; route.pick(key); output.pick(key, name); draw();};
       people.append(pick);
     }
-    if (data.items.length) bar.append(counts, people);
+    if (data.items.length || events.length) bar.append(counts, people);
     const rounds = roundsData?.items?.filter(round => who === "all" || (round.staff_id ?? "none") === who) || [];
     const shownEvents = events.filter(event => who === "all" || event.staff_id === who);
+    // One order with the server's events: all-day first (""), then by time, untimed last.
     const entries = [
       ...rounds.map(round => ({time: round.start_time, card: roundCard(round)})),
-      ...shown.filter(visit => !visit.round_id).map(visit => ({time: visit.start_time, card: visitCard(visit)})),
+      ...shown.filter(visit => roundsFailed || !visit.round_id).map(visit => ({time: visit.start_time, card: visitCard(visit)})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)}))];
-    entries.sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99"));
+    entries.sort((a, b) => (a.time ?? "99:99").localeCompare(b.time ?? "99:99"));
     const cards = entries.map(entry => entry.card);
-    list.replaceChildren(bar, addEvent, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
+    list.replaceChildren(bar, ...roundNote, addEvent, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
   };
   draw();
   return board;

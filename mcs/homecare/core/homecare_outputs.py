@@ -1,11 +1,11 @@
-"""Registered home-care reports, their output audit, print HTML and CSV rendering."""
+"""Registered home-care reports, their output audit, the rows the screen prints and CSV rendering."""
 from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-import html
 import io
 import json
+import re
 import time
 
 import homecare_records as records
@@ -15,8 +15,11 @@ import homecare_visits
 FIELDSETS = {
     "standard": ("時刻", "患者", "種類", "状態", "担当", "施設・部屋"),
     "address": ("時刻", "患者", "種類", "状態", "担当", "施設・部屋", "住所"),
-    "contact": ("時刻", "患者", "種類", "状態", "担当", "施設・部屋", "電話", "キーパーソン"),
+    "contact": ("時刻", "患者", "種類", "状態", "担当", "施設・部屋", "電話", "優先連絡先", "優先連絡先の電話", "キーパーソン"),
 }
+CONTACTS = {"patient": "本人", "keyperson": "キーパーソン", "facility": "施設", "other": "その他"}
+# A phone number may start with + (+81-3-…); only this exact shape skips the spreadsheet-formula guard.
+_PHONE = re.compile(r"\+[0-9][0-9 ()\-]*")
 REPORTS = {"daily-visits": {"label": "その日の訪問の一覧", "formats": ("print", "csv"), "fieldsets": tuple(FIELDSETS)}}
 STATUSES = {"planned": "予定", "done": "実施", "cancelled": "中止"}
 
@@ -76,7 +79,7 @@ def _daily_rows(db, registry, scope):
         params.append(scope["staff_id"])
     rows = []
     for row in db.execute(
-            "SELECT v.*, p.name AS patient_name, p.address, p.residence, p.phone, p.keyperson_name, p.keyperson_phone, "
+            "SELECT v.*, p.name AS patient_name, p.address, p.residence, p.phone, p.preferred_contact, p.contact_phone, p.keyperson_name, p.keyperson_phone, "
             "s.name AS staff_name, f.name AS facility_name, u.name AS unit_name, r.room_label "
             "FROM visits v JOIN patients p USING(patient_id) "
             "LEFT JOIN staff s ON v.staff_id=s.staff_id "
@@ -89,12 +92,16 @@ def _daily_rows(db, registry, scope):
         base = [row["start_time"] or "時刻未定", row["patient_name"], registry.visit_kinds.get(row["kind"], row["kind"]),
                 STATUSES[row["status"]], row["staff_name"] or "未定", place]
         rows.append({"standard": base, "address": [*base, row["address"]],
-                     "contact": [*base, row["phone"], " ".join(part for part in (row["keyperson_name"], row["keyperson_phone"]) if part)]})
+                     "contact": [*base, row["phone"], CONTACTS.get(row["preferred_contact"], row["preferred_contact"]),
+                                 row["contact_phone"], " ".join(part for part in (row["keyperson_name"], row["keyperson_phone"]) if part)]})
     return rows
 
 
 def _safe(value):
+    """A CSV cell that a spreadsheet will not run as a formula; a plain +-prefixed phone number stays as entered."""
     text = "" if value is None else str(value)
+    if _PHONE.fullmatch(text):
+        return text
     return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
@@ -111,20 +118,8 @@ def _csv(rows, columns, fieldset, encoding):
         raise ValueError("output_unencodable") from exc
 
 
-def _print_html(rows, columns, fieldset, title, scope):
-    body = "".join("<tr>" + "".join(f"<td>{html.escape(str(value))}</td>" for value in row[fieldset]) + "</tr>"
-                   for row in rows)
-    head = "".join(f"<th>{html.escape(column)}</th>" for column in columns)
-    page = f"""<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>{html.escape(title)}</title>
-<link rel="stylesheet" href="/homecare.css"></head><body class="output-page">
-<main><h1>{html.escape(title)}</h1><p class="hc-quiet">{html.escape(scope['date'])}・{len(rows)}件</p>
-<table class="output-table"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>
-<p class="hc-quiet print-help">ブラウザの印刷機能から印刷してください。</p></main></body></html>"""
-    return page.encode()
-
-
 def output(db, registry, body, *, actor):
-    """Render one registered report after writing its output audit; unknown reports and field sets are refused."""
+    """One registered report after writing its output record: CSV bytes, or the rows the screen prints."""
     report, fmt, fieldset, scope, encoding = _clean(body)
     columns = FIELDSETS[fieldset]
     title = REPORTS[report]["label"]
@@ -134,11 +129,13 @@ def output(db, registry, body, *, actor):
         if fmt == "csv":
             data = _csv(rows, columns, fieldset, encoding)
             mime = "text/csv; charset=" + ("utf-8" if encoding == "utf-8-sig" else "shift_jis")
-            headers = (("Content-Disposition", f"attachment; filename=\"{report}-{scope['date']}.csv\""),)
+            answer = OutputPayload(data, mime, (("Content-Disposition", f"attachment; filename=\"{report}-{scope['date']}.csv\""),))
         else:
-            data, mime, headers = _print_html(rows, columns, fieldset, title, scope), "text/html; charset=utf-8", ()
+            answer = {"title": title, "date": scope["date"], "columns": list(columns),
+                      "rows": [["" if value is None else str(value) for value in row[fieldset]] for row in rows],
+                      "count": len(rows)}
         db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
                    "VALUES(?,?,?,?,?,?,?)",
                    (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
                     fmt, fieldset, len(rows)))
-    return OutputPayload(data, mime, headers)
+    return answer

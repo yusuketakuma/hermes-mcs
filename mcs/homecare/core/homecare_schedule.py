@@ -101,34 +101,50 @@ def update(db, registry, event_id, values, *, expected_version, actor):
         return update_tx(db, registry, event_id, values, expected_version=expected_version, actor=actor)
 
 
+def delete(db, event_id, *, expected_version, actor):
+    """Remove a wrongly entered staff event at the version the caller saw; the audit keeps what it held."""
+    if type(expected_version) is not int:
+        raise records.InvalidFields(["values"])
+    with homecare_store.transaction(db):
+        records.require_actor(db, actor)
+        before = event(db, event_id)
+        if before["version"] != expected_version:
+            raise homecare_store.Conflict("version_conflict")
+        db.execute("DELETE FROM staff_events WHERE event_id=? AND version=?", (event_id, expected_version))
+        homecare_store.audit(db, actor, "staff_event.delete", event_id, before, None)
+    return before
+
+
 def events_for_day(db, day):
+    """One day's staff events: all-day ones first, then by start time (the day screen sorts the same way)."""
     return [dict(row) for row in db.execute(
         "SELECT e.*, s.name AS staff_name FROM staff_events e JOIN staff s USING(staff_id) "
         "WHERE event_date=? ORDER BY all_day DESC,start_time,event_id", (day,))]
 
 
 def for_day(db, registry, day):
-    """Visits and staff events together, sorted as a person reads the day."""
-    visit_rows = homecare_visits.for_day(db, day)
-    event_rows = events_for_day(db, day)
-    items = [{"type": "visit", "sort_time": row["start_time"], "all_day": False, "visit": row} for row in visit_rows]
-    items += [{"type": "event", "sort_time": row["start_time"], "all_day": bool(row["all_day"]), "event": row}
-              for row in event_rows]
-    items.sort(key=lambda row: (not row["all_day"] and row["sort_time"] is None, row["sort_time"] or "",
-                                0 if row["type"] == "event" else 1,
-                                row[row["type"]].get("event_id") or row[row["type"]].get("visit_id")))
-    return {"visits": visit_rows, "events": event_rows, "items": items}
+    """Visits and staff events of one day; the screen merges them with the day's rounds by time."""
+    return {"visits": homecare_visits.for_day(db, day), "events": events_for_day(db, day)}
+
+
+def _blocks(registry, event_row, start_time):
+    """Whether a blocking staff event covers a visit starting at ``start_time`` (end exclusive; untimed visits always)."""
+    return event_row["kind"] in registry.unavailable_events and (
+        event_row["all_day"] or start_time is None or event_row["start_time"] <= start_time < event_row["end_time"])
 
 
 def visit_conflicts(db, registry, staff_id, day, start_time):
     """Blocking staff events that overlap a planned visit; untimed visits conflict with any blocking event that day."""
     if staff_id is None:
         return []
-    rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?", (staff_id, day))
-    answer = []
-    for row in rows:
-        if row["kind"] not in registry.unavailable_events:
-            continue
-        if row["all_day"] or start_time is None or row["start_time"] <= start_time < row["end_time"]:
-            answer.append(dict(row))
-    return answer
+    rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=? ORDER BY all_day DESC,start_time,event_id",
+                      (staff_id, day))
+    return [dict(row) for row in rows if _blocks(registry, row, start_time)]
+
+
+def event_conflicts(db, registry, event_row):
+    """The staff member's planned visits that a blocking event overlaps: the same rule as visit_conflicts, reversed."""
+    rows = db.execute("SELECT v.visit_id,v.kind,v.start_time,p.name AS patient_name FROM visits v JOIN patients p USING(patient_id) "
+                      "WHERE v.staff_id=? AND v.visit_date=? AND v.status='planned' "
+                      "ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (event_row["staff_id"], event_row["event_date"]))
+    return [dict(row) for row in rows if _blocks(registry, event_row, row["start_time"])]
