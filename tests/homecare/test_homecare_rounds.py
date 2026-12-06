@@ -97,11 +97,11 @@ def test_an_unqualified_completion_is_refused_for_the_whole_round_and_names_the_
     facility, (unit,) = _facility(db, actor)
     first, second = _residents(db, actor, facility, unit, 2)
     made = _round(db, actor, facility, unit, staff_id=actor)["record"]
-    child = next(row for row in made["visits"] if row["patient_id"] == second)
-    _write(db, "visit.update", {"id": child["visit_id"], "expected_version": 1, "values": {"staff_id": clerk}}, actor)
+    _write(db, "round.update", {"id": made["round_id"], "expected_version": 1, "values": {"staff_id": clerk}}, actor)
     with pytest.raises(ValueError, match="visit_not_qualified") as raised:
-        _write(db, "round.complete", {"id": made["round_id"], "expected_version": 1}, actor)
-    assert homecare_api.error_body(raised.value) == {"error": "visit_not_qualified", "fields": [f"patient:{second}"]}
+        _write(db, "round.complete", {"id": made["round_id"], "expected_version": 2}, actor)
+    assert homecare_api.error_body(raised.value) == {"error": "visit_not_qualified",
+                                                     "fields": [f"patient:{first}", f"patient:{second}"]}
     assert db.execute("SELECT count(*) FROM visits WHERE status='done'").fetchone()[0] == 0  # nothing half done
     assert db.execute("SELECT status FROM visit_rounds").fetchone()[0] == "planned"
     assert first != second
@@ -178,6 +178,26 @@ def test_a_moved_child_leaves_the_round_and_an_all_cancelled_round_cannot_be_com
     cancelled = _write(db, "round.cancel", {"id": made["round_id"], "expected_version": 2}, actor)["record"]
     assert cancelled["status"] == "cancelled"
     assert db.execute("SELECT status FROM visits WHERE visit_id=?", (other["visit_id"],)).fetchone()[0] == "cancelled"
+
+
+def test_a_child_whose_staff_or_time_no_longer_matches_leaves_the_round(db):
+    actor = _staff(db)
+    clerk = _staff(db, "合成 事務", ("core.clerk",), actor=actor)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 1)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="10:00")["record"]
+    child = made["visits"][0]
+    changed = _write(db, "visit.update", {"id": child["visit_id"], "expected_version": 1,
+                                          "values": {"staff_id": clerk}}, actor)["record"]
+    assert changed["round_id"] is None
+    assert db.execute("SELECT version FROM visit_rounds WHERE round_id=?", (made["round_id"],)).fetchone()[0] == 2
+
+    again = _round(db, actor, facility, unit, staff_id=actor, start_time="11:00")["record"]
+    child = again["visits"][0]
+    changed = _write(db, "visit.update", {"id": child["visit_id"], "expected_version": 1,
+                                          "values": {"start_time": "11:30"}}, actor)["record"]
+    assert changed["round_id"] is None
+    assert db.execute("SELECT version FROM visit_rounds WHERE round_id=?", (again["round_id"],)).fetchone()[0] == 2
 
 
 def test_a_late_resident_joins_a_planned_round(db):
