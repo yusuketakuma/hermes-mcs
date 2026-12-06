@@ -254,6 +254,18 @@ def test_cross_patient_scope_filters_answered_rows(monkeypatch):
     assert json.loads(result[0][1])["items"] == [{"project_id": 1}]
     assert json.loads(result[0][1])["not_counted"] == []
 
+    summary_data = {"items": [{"id": 1, "total": 2, "sections": [
+        {"key": "pharmacy", "entries": [{"project_id": 1}, {"project_id": 2}]},
+        {"key": "admission", "entries": [{"project_id": 2}]}]}], "next_cursor": None}
+    monkeypatch.setattr(chat, "response", lambda *args: summary_data)
+    obj, result = handler("/synthetic-capability/api/summaries?scope=home")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    item = json.loads(result[0][1])["items"][0]
+    assert item["total"] == 1 and [section["key"] for section in item["sections"]] == ["pharmacy"]
+    assert item["sections"][0]["entries"] == [{"project_id": 1}]
+
 
 def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
     data = chat.response(snapshot, {1}, "generation", "")

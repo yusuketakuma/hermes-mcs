@@ -523,6 +523,20 @@ class ChatHandler(BaseHTTPRequestHandler):
             db.close()
         projects = set(resolved["projects"])
         scoped = dict(result)
+        if route == "summaries":
+            items = []
+            for item in result.get("items", []):
+                narrowed = dict(item)
+                sections = []
+                for section in item.get("sections", []):
+                    entries = [entry for entry in section.get("entries", []) if entry.get("project_id") in projects]
+                    if entries:
+                        sections.append({**section, "entries": entries})
+                narrowed["sections"] = sections
+                narrowed["total"] = sum(len(section["entries"]) for section in sections)
+                items.append(narrowed)
+            scoped["items"] = items
+            return scoped
         for key in ("items", "not_counted"):
             if isinstance(result.get(key), list):
                 scoped[key] = [row for row in result[key] if row.get("project_id") in projects]
