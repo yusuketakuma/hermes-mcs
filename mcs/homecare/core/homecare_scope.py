@@ -38,15 +38,18 @@ def scope_patients(db, scope, *, actor=None):
             "SELECT patient_id FROM care_team WHERE staff_id=? AND ended_at IS NULL", (actor,))}
     if kind == "all":
         return _ids(db, "patients")
+    today = time.strftime("%Y-%m-%d")
+    current = "started_on<=? AND (ended_on IS NULL OR ended_on>=?)"
     if kind == "home":
         return {r[0] for r in db.execute(
             "SELECT patient_id FROM patients WHERE patient_id NOT IN "
-            "(SELECT patient_id FROM patient_residencies WHERE ended_on IS NULL)")}
+            f"(SELECT patient_id FROM patient_residencies WHERE {current})", (today, today))}
     if kind == "person":
         return {value} if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (value,)).fetchone() else set()
     column = "facility_id" if kind == "facility" else "unit_id"
     return {r[0] for r in db.execute(
-        f"SELECT patient_id FROM patient_residencies WHERE {column}=? AND ended_on IS NULL", (value,))}
+        f"SELECT patient_id FROM patient_residencies WHERE {column}=? AND {current}",
+        (value, today, today))}
 
 
 def scope_projects(db, scope, *, actor=None, mcs_projects=None):
