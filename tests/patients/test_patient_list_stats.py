@@ -359,7 +359,6 @@ def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, mo
 
     import local_chat_view
     import rollup_builder
-    import snapshot_read_model
 
     store = _seeded(tmp_path)
     try:
@@ -368,7 +367,21 @@ def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, mo
         _future_reply_case(store, base, future)
         monkeypatch.setattr(time, "time", lambda: base)
         monkeypatch.setattr("mcs_util.load_config", lambda: {})
-        snapshot_read_model.materialize_read_model(store.db, None)
+        request = rollup_builder.build_request_rollup(store.db, 1, cfg={})
+        replies_obj = patient_context_view._replies_view(store.db, 1, request)
+        waiting = patient_context_view._open_requests(replies_obj)
+        with store.db:
+            store.db.execute("CREATE TABLE patient_request_rollup(project_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
+            store.db.execute("CREATE TABLE patient_replies(project_id INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
+            store.db.execute("CREATE TABLE patient_reply_counts(project_id INTEGER PRIMARY KEY,requests INTEGER NOT NULL,"
+                             "not_found INTEGER NOT NULL,unknown INTEGER NOT NULL,valid_until REAL NOT NULL)")
+            store.db.execute("INSERT INTO patient_request_rollup VALUES(?,?)",
+                             (1, json.dumps(request, ensure_ascii=False, sort_keys=True)))
+            store.db.execute("INSERT INTO patient_replies VALUES(?,?)",
+                             (1, json.dumps(replies_obj, ensure_ascii=False, sort_keys=True)))
+            store.db.execute("INSERT INTO patient_reply_counts VALUES(?,?,?,?,?)",
+                             (1, len(replies_obj["items"]), len(waiting["unanswered"]),
+                              len(waiting["reply_unknown"]), replies_obj["valid_until"]))
         payload = json.loads(store.db.execute(
             "SELECT payload FROM patient_request_rollup WHERE project_id=1").fetchone()[0])
         assert payload["valid_until"] == future

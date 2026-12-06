@@ -9,6 +9,7 @@ import random
 import time
 
 import ledger
+import patient_list_stats
 
 
 BASE_TS = 1_780_000_000
@@ -31,6 +32,7 @@ def build_cross_patient_snapshot(root, *, patients, seed=20261202, facilities=4,
                  for pid in range(1, patients + 1)])
 
             message_rows, attachment_rows, request_rows, signal_rows = [], [], [], []
+            message_stats = {}
             mid = 1
             for pid in range(1, patients + 1):
                 count = rng.randint(min_posts, max_posts)
@@ -44,6 +46,9 @@ def build_cross_patient_snapshot(root, *, patients, seed=20261202, facilities=4,
                          "看護師" if seq % 3 else "薬剤師", "合成事業所", None, ts, 0,
                          body, body, "full", f"{mid:064x}", max(0, count // 10) if parent is None else 0,
                          float(ts), float(ts)))
+                    stats = message_stats.setdefault(pid, {"message_count": 0, "latest_at": 0})
+                    stats["message_count"] += 1
+                    stats["latest_at"] = ts
                     if seq % 20 == 4:
                         request_rows.append(
                             (pid, mid, f"{mid:064x}", f"合成依頼{mid}", None, None, "open", 1,
@@ -75,6 +80,25 @@ def build_cross_patient_snapshot(root, *, patients, seed=20261202, facilities=4,
             store.db.executemany(
                 "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
                 "VALUES(?,?,?,?,?,?,?)", signal_rows)
+            # The publish step copies only already-derived list stats. Give the
+            # synthetic case the same proof-bearing rollup rows a real derive pass writes.
+            valid_until = time.time() + 3600
+            request_counts = {}
+            for pid, *_ in request_rows:
+                request_counts[pid] = request_counts.get(pid, 0) + 1
+            for pid in range(1, patients + 1):
+                meta = {"inference_engine_version": "1.0", "valid_until": valid_until}
+                cursor = store.db.execute(
+                    "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                    "VALUES('patient_rollup',?,NULL,?,?,?,?)",
+                    (pid, "{}", "synthetic", json.dumps(meta, sort_keys=True), float(BASE_TS)))
+                patient_list_stats.write_reply_stats_tx(
+                    store.db, pid, rollup_artifact_id=cursor.lastrowid, cfg={},
+                    counts={"message_count": message_stats[pid]["message_count"],
+                            "latest_at": message_stats[pid]["latest_at"],
+                            "requests": request_counts.get(pid, 0),
+                            "not_found": 0,
+                            "unknown": 0})
         return ledger.publish_snapshot(str(path), str(root / "snapshots"))
     finally:
         store.close()
