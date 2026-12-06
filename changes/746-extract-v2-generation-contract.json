@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "抽出promptの整形で将来の解析が失効する残りの経路を修正",
+  "summary": "意味を変えない抽出promptの整形やcache向けの配置変更で、新しく保存する抽出chunkのgenerationまで変わらないようにしました。generationは意味契約だけから決め、prompt実装の差分はimplementation_identityにだけ記録します。",
+  "upgrade": "追加操作は不要です。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます（更新処理が再起動します）。既存の抽出chunkと意味解析jobはそのまま再利用し、再処理は増えません。",
+  "details": [
+    "extraction v2のchunk generationを、現在のprompt文字列ではなく意味世代から作ります。generation 1は既存ledgerとの互換のため従来の表記を保ちます。",
+    "prompt本文、chunk plan、chunk sizeの実装識別はimplementation_identityに記録し、再試行枠や保存済み結果の現行判定には使いません。",
+    "依頼抽出候補のrepairが返すgenerationも同じ意味契約から作り、prompt整形で候補の再試行世代が変わらないようにしました。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_extraction.py",
+    "tests/semantic/test_request_following_generation.py"
+  ]
+}
