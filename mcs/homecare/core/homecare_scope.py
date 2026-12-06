@@ -49,8 +49,8 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
 
     ``unlinked`` counts selected ledger patients with no current MCS link;
     ``unlinked_mcs`` counts supplied MCS projects with no ledger patient. The
-    latter are included only for ``all`` and ``home``, where no assignment,
-    facility, or unit can exclude them.
+    latter are included only for ``all``; for ``home`` they are unknown rather
+    than confirmed individual-home patients.
     """
     patients = scope_patients(db, scope, actor=actor, today=today)
     links = homecare_links.current(db)
@@ -62,7 +62,7 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
     kind, _value = _parse(scope)
     if available is not None:
         projects &= available
-        if kind in ("all", "home"):
+        if kind == "all":
             projects |= unlinked_mcs
     return {"projects": frozenset(projects), "patients": frozenset(patients),
             "unlinked": sum(patient not in links for patient in patients),
