@@ -269,6 +269,15 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     assert result[0][0] == 200 and seen[-1] == ("followups", {-1})
 
 
+def test_generation_etag_matches_weak_and_listed_validators():
+    etag = '"generation"'
+    assert chat.etag_matches('W/"generation"', etag)
+    assert chat.etag_matches('"other", "generation"', etag)
+    assert chat.etag_matches("*", etag)
+    assert not chat.etag_matches('"other"', etag)
+    assert not chat.etag_matches(None, etag)
+
+
 def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
     data = chat.response(snapshot, {1}, "generation", "")
     assert sorted(data) == ["generated_at", "generation_id"]

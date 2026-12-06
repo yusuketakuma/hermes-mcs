@@ -330,6 +330,13 @@ class ChatServer(ThreadingHTTPServer):
         pass
 
 
+def etag_matches(header, etag):
+    """Whether one If-None-Match header matches this strong tag under GET semantics."""
+    if not header:
+        return False
+    return any(part.strip() in ("*", etag, "W/" + etag) for part in header.split(","))
+
+
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
@@ -564,7 +571,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             if route in ("sections", "drugs", "generation") or self._recorded(route, query, result):
                 if route == "generation":
                     etag = '"' + result["generation_id"] + '"'
-                    if self.headers.get("If-None-Match") == etag:
+                    if etag_matches(self.headers.get("If-None-Match"), etag):
                         self._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
                     else:
                         self._json(200, result, headers=(("ETag", etag),))

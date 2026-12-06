@@ -103,8 +103,15 @@ function dirtyInput(input) {
   if (input.tagName === "select") return [...input.options].some(option => option.selected !== option.defaultSelected);
   return input.value !== input.defaultValue;
 }
+function markSnapshotInput(event) {
+  const input = event.target;
+  if (input?.matches?.("input, textarea, select")) input.dataset.snapshotDirty = "1";
+}
+document.addEventListener?.("input", markSnapshotInput, true);
+document.addEventListener?.("change", markSnapshotInput, true);
 function snapshotEditing() {
-  return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")].some(dirtyInput);
+  return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
+    .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
 }
 async function reloadMcsSnapshotData() {
   await loadPatients();
