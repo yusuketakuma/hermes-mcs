@@ -1,5 +1,6 @@
 """Synthetic-only home-care core: modules, migrations, validation, versions, care team, links, audit and writes."""
 import ast
+from datetime import date, timedelta
 from email.message import Message
 from io import BytesIO
 import json
@@ -1499,12 +1500,21 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     mine = patient(db, clerk["staff_id"], name="合成 受持")
     home = patient(db, clerk["staff_id"], name="合成 個人宅")
     resident = patient(db, clerk["staff_id"], name="合成 入居")
+    ending = patient(db, clerk["staff_id"], name="合成 入居終了予定")
+    future = patient(db, clerk["staff_id"], name="合成 入居予定")
+    today = date.today()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    tomorrow = (today + timedelta(days=1)).isoformat()
     now = time.time()
     with db:
         db.execute("INSERT INTO facilities(facility_id,name,created_at,updated_at) VALUES(1,'合成施設',?,?)", (now, now))
         db.execute("INSERT INTO facility_units(unit_id,facility_id,name,created_at,updated_at) VALUES(2,1,'合成ユニット',?,?)", (now, now))
         db.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on) VALUES(?,1,2,'2026-01-01')",
                    (resident["patient_id"],))
+        db.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,ended_on) VALUES(?,1,2,?,?)",
+                   (ending["patient_id"], yesterday, tomorrow))
+        db.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on) VALUES(?,1,2,?)",
+                   (future["patient_id"], tomorrow))
         db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
                    (mine["patient_id"], clerk["staff_id"], "core.clerk", now, clerk["staff_id"]))
         db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
@@ -1514,13 +1524,15 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     mine_scope = homecare_scope.scope_projects(db, "mine", actor=clerk["staff_id"], mcs_projects={101, 102, 103})
     assert mine_scope["projects"] == frozenset({101}) and mine_scope["patients"] == frozenset({mine["patient_id"]})
     unit = homecare_scope.scope_projects(db, "unit:2", mcs_projects={101, 103})
-    assert unit["projects"] == frozenset({103}) and unit["unlinked"] == 0
+    assert unit["projects"] == frozenset({103}) and unit["unlinked"] == 1
     facility = homecare_scope.scope_projects(db, "facility:1", mcs_projects={103})
-    assert facility["patients"] == frozenset({resident["patient_id"]})
+    assert facility["patients"] == frozenset({resident["patient_id"], ending["patient_id"]})
+    import homecare_facilities
+    assert homecare_facilities.list_facilities(db)[0]["residents"] == 2
     home_scope = homecare_scope.scope_projects(db, "home", mcs_projects={101, 102, 103})
-    assert home_scope["patients"] == frozenset({mine["patient_id"], home["patient_id"]})
+    assert home_scope["patients"] == frozenset({mine["patient_id"], home["patient_id"], future["patient_id"]})
     assert home_scope["projects"] == frozenset({101, 102})
-    assert home_scope["unlinked"] == 1 and home_scope["unlinked_mcs"] == 1
+    assert home_scope["unlinked"] == 2 and home_scope["unlinked_mcs"] == 1
     with pytest.raises(ValueError, match="actor_required"):
         homecare_scope.scope_projects(db, "mine")
     with pytest.raises(ValueError, match="bad_scope"):

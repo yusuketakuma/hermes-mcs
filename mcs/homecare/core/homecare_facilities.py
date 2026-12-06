@@ -44,10 +44,12 @@ def create_unit(db, values, *, actor):
 
 def list_facilities(db):
     """Active facilities with their active units and current resident counts."""
+    today = time.strftime("%Y-%m-%d")
     facilities = [dict(row) for row in db.execute(
         "SELECT f.facility_id,f.name,f.active,"
-        "(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id AND r.ended_on IS NULL) AS residents "
-        "FROM facilities f ORDER BY f.name,f.facility_id")]
+        "(SELECT count(*) FROM patient_residencies r WHERE r.facility_id=f.facility_id "
+        "AND r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)) AS residents "
+        "FROM facilities f ORDER BY f.name,f.facility_id", (today, today))]
     units = {}
     for row in db.execute("SELECT unit_id,facility_id,name,active FROM facility_units ORDER BY name,unit_id"):
         units.setdefault(row["facility_id"], []).append(dict(row))
