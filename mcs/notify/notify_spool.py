@@ -143,11 +143,15 @@ def publish_file(directory: str, name: str, raw: bytes) -> str:
 def _notify_flags(cfg: dict, root: str) -> dict:
     """The effective interactive/kill-switch state flags/notify.json states (no time)."""
     n = notify_scope.notify_cfg(cfg)
+    route_list = notify_scope.routes(cfg)
     return {
         "interactive": notify_scope.interactive_enabled(cfg),
         "kill_switch": not notify_scope.interactive_enabled(cfg),
         "transport": notify_scope.active_transport(cfg),
         "route_epoch": notify_scope.route_epoch(cfg),
+        "routes": [dict(route) for route in route_list],
+        "route_epochs": {route["route_id"]: notify_scope.route_epoch(cfg, route["route_id"])
+                         for route in route_list},
         "card_thread": n.get("card_thread") is True,
         "restore_pending": restore_pending(root) is not None,
         # the Hermes plugin stands down when MCS runs its own connector

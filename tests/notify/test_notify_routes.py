@@ -3,6 +3,7 @@ import json
 
 import mcs_config
 import notify_scope
+import notify_spool
 from notify_testkit import CFG, NOW, _dispatch, _intent, _latest_render, _seed_thread, led
 
 __all__ = ["led"]
@@ -95,3 +96,19 @@ def test_validate_notify_route_epochs_rejects_bad_shapes():
     assert any("routes[0].route_id" in error for error in mcs_config.validate_notify(
         {"routes": [{"route_id": " team", "transport": "slack", "profile": "p",
                      "application_id": "a", "team_id": "t", "channel_id": "c"}]}))
+
+
+def test_notify_flags_publish_canonical_routes_and_per_route_epochs(tmp_path):
+    value = cfg()
+    value["notify"]["routes"] = value["notify"]["routes"][:1]
+    value["notify"]["route_epoch"] = 7
+    value["notify"]["route_epochs"] = {"team": 3}
+    root = str(tmp_path / "data")
+    notify_spool.ensure_dirs(root)
+    assert notify_spool.publish_flags(value, root)
+    import json as _json
+    flags = _json.loads((tmp_path / "data" / "flags" / "notify.json").read_text())
+    assert flags["route_epoch"] == 7
+    assert [route["route_id"] for route in flags["routes"]] == ["default", "team"]
+    assert flags["routes"][1]["channel_id"] == "shared"
+    assert flags["route_epochs"] == {"default": 7, "team": 3}
