@@ -368,19 +368,9 @@ def live_post_state(db, req):
     patient = db.execute("SELECT is_archived FROM patients WHERE project_id=?", (req["project_id"],)).fetchone()
     if patient is None or patient["is_archived"]:
         return None, "stamp_target_invalid"
-    from message_observations import get_message_metadata
-    meta = get_message_metadata(db, req["message_id"])
-    try:
-        rows = normalize_reactions(meta["reactions"]) if meta.get("reactions") is not None else None
-    except (ValueError, TypeError, KeyError):
-        rows = None
-    if rows is None or meta.get("reactions_observed_at") is None:
-        return {"type": None, "state": "unknown", "observed_at": None}, None
-    own = [r["type"] for r in rows if r["self_reacted"]]
-    if len(own) > 1 or any(k not in REACTION_LABELS for k in own):
-        return {"type": None, "state": "unknown", "observed_at": None}, None
-    return {"type": own[0] if own else None, "state": "observed",
-            "observed_at": meta["reactions_observed_at"]}, None
+    # Same observation rule as the chat card: a failed latest fetch leaves the
+    # older reactions in place, so it must read as unknown here too.
+    return _own(get_message_metadata(db, req["message_id"])), None
 
 
 def _check_live_intent_local(db, req, cfg, root, now, value):
