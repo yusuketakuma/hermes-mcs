@@ -449,3 +449,37 @@ def test_tiered_summary_belongs_to_new_layouts_and_earlier_cards_keep_their_word
         assert any(text.endswith(summary) for text in texts), (layout, texts)
     assert notify_render.content_fingerprint(notify_render.card_content(led.db, dict(_card(led)) | {"layout": 7})) \
         != notify_render.content_fingerprint(notify_render.card_content(led.db, _card(led)))
+
+
+def test_new_layout_card_stores_each_posts_measurement_series_once(led, monkeypatch):
+    """The series of earlier readings is read when the card is issued, stored with the post,
+    and only compared afterwards: a sweep neither reads the patient again nor redraws the card."""
+    import measurement_trend
+    from notify_testkit import _extract
+
+    _seed_thread(led, mids=(100, 101))
+    with led.db:
+        led.db.execute("UPDATE messages SET body_text='体温は37.1℃でした。'")
+    for mid in (100, 101):
+        _extract(led, mid, {"summary": "合成の概要", "vitals": {"bt": 37.1}}, kind="extract_llm")
+    hashes = dict(led.db.execute("SELECT message_id,content_hash FROM messages"))
+    series = {"kind": "lab", "key": "creatinine", "name": "合成検査", "unit": "mg/dL", "condition": "空腹時",
+              "points": [{"day": "2026-09-10", "value": "1.0", "message_id": 100, "content_hash": hashes[100]},
+                         {"day": "2026-09-24", "value": "1.4", "message_id": 101, "content_hash": hashes[101]}]}
+    reads = []
+    monkeypatch.setattr(measurement_trend, "read",
+                        lambda db, project_id, **_: reads.append(project_id) or {101: [series]})
+    _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}))
+    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT and reads == [1]
+    line = "推移 合成検査（空腹時）▁█ 9/10 1.0 → 9/24 1.4 mg/dL"
+    assert [text for text in _summary_texts(led, 9) if "推移" in text] == [
+        "合成の概要\n🌡 測定:\n　・体温 37.1℃\n　・" + line]
+    assert not any("推移" in text for text in _summary_texts(led, 7))
+    before = _latest_render(led)["delivery_id"]
+    notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
+    assert reads == [1] and _latest_render(led)["delivery_id"] == before
+    # an edited earlier post takes its value off the card; nothing is read again
+    with led.db:
+        led.db.execute("UPDATE messages SET content_hash=? WHERE message_id=100", ("e" * 64,))
+    assert not any("推移" in text for text in _summary_texts(led, 9))
+    assert reads == [1]

@@ -770,6 +770,10 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered)
             # detail lines the frame cannot represent join the zone they belong to
             carried = {zone: [line for line in lines if line.startswith(prefix)]
                        for zone, prefix in (('medication', '服薬管理（'), ('measurements', '閾値超過の測定値'))}
+            if db is not None:
+                import measurement_trend
+                # readings of earlier posts, stored when this post's card was made (never read here)
+                carried['measurements'] += post_summary_tiers.trend_lines(measurement_trend.frozen(db, mid))
             headline = free_text[:1] if has_summary else free_text
             tiered_lines, zones = post_summary_tiers.render_tiered(frame, headline, carried=carried, max_chars=1000)
             if not zones:

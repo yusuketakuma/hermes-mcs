@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import re
 
-from post_summary import _field_text, _within_budget, hearsay_source
+from post_summary import _VITAL_LABEL, _field_text, _within_budget, hearsay_source
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,7 @@ _HEARSAY_MARK = '（伝聞）'
 _DOSE_TIMES = (('朝', '朝'), ('昼', '昼'), ('夕', '夕'), ('寝', '眠前|就寝前|就寝時|寝る前'))
 _DOSE_FILLER = re.compile(r'食(?:直?[前後間])?|[1１一2２二3３三4４四]日?回|1日|１日|分[1-4１-４]|[・、,／/\s　とに]|服用|内服')
 _WEEKDAYS = '月火水木金土日'
+_BARS = '▁▂▃▄▅▆▇█'
 _WRITTEN_WEEKDAY = re.compile(r'[（(]([月火水木金土日])(?:曜日?)?[）)]')
 _INLINE_KINDS = ('measurement', 'lab', 'symptom', 'event', 'event_record', 'appointment')
 _INLINE_MAX = 24
@@ -115,6 +116,43 @@ def _week_mark(row):
         return ''
     days = set(_WRITTEN_WEEKDAY.findall(str(row.fields.get('date_text') or row.fields.get('date') or '')))
     return ''.join(day if day in days else '・' for day in _WEEKDAYS) if len(days) == 1 else ''
+
+
+def _day(text, year):
+    """A written measurement day as ``M/D``, with its year when the series spans more than one."""
+    y, m, d = (int(part) for part in text.split('-'))
+    return f'{y}/{m}/{d}' if year else f'{m}/{d}'
+
+
+def trend_lines(found):
+    """``推移 血糖値（空腹時）▇▄▁ 11/6 132 → 12/4 118 mg/dL`` for each series of a post's readings.
+
+    A systolic and diastolic series over the same days read as one 血圧 line."""
+    by_key = {(series['key'], series['condition']): series for series in found if series['kind'] == 'vital'}
+    lines = []
+    for series in found:
+        points = series['points']
+        values = [point['value'] for point in points]
+        name = series['name'] if series['kind'] == 'lab' else _VITAL_LABEL.get(series['key'])
+        if series['kind'] == 'vital' and series['key'] in ('sbp', 'dbp'):
+            other = by_key.get(('dbp' if series['key'] == 'sbp' else 'sbp', series['condition']))
+            paired = (other is not None and other['unit'] == series['unit']
+                      and [point['day'] for point in other['points']] == [point['day'] for point in points])
+            if paired and series['key'] == 'dbp':
+                continue            # drawn with its systolic series
+            if paired:
+                name = '血圧'
+                values = [f"{high}/{low['value']}" for high, low in zip(values, other['points'])]
+        if not name:
+            continue
+        numbers = [float(point['value']) for point in points]
+        low, span = min(numbers), max(numbers) - min(numbers)
+        bars = ''.join(_BARS[round((number - low) / span * (len(_BARS) - 1))] if span else _BARS[3]
+                       for number in numbers)
+        years = points[0]['day'][:4] != points[-1]['day'][:4]
+        course = ' → '.join(f"{_day(point['day'], years)} {value}" for point, value in zip(points, values))
+        lines.append(f"推移 {name}（{series['condition']}）{bars} {course} {series['unit']}")
+    return lines
 
 
 def _text(row, zone):
