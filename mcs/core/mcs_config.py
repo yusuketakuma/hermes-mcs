@@ -428,7 +428,8 @@ def validate_notify(ntf: dict) -> list[str]:
             seen = set()
             destinations = {}
             active = ntf.get("interactive")
-            active_tenant = {"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(active)
+            active_tenant = ({"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(active)
+                             if isinstance(active, str) else None)
             active_scope = ntf.get(active) if active_tenant else None
             if isinstance(active_scope, dict):
                 values = tuple(active_scope.get(key).strip()

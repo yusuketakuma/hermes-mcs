@@ -87,6 +87,14 @@ def test_validate_notify_routes_ignores_the_legacy_discord_fallback_while_cards_
     assert any("同じ宛先" in error for error in mcs_config.validate_notify(value))
 
 
+
+
+def test_validate_notify_routes_reports_non_string_interactive_without_crashing():
+    for interactive in (["discord"], {"transport": "discord"}):
+        errors = mcs_config.validate_notify({"interactive": interactive, "routes": []})
+        assert any("interactive" in error for error in errors)
+
+
 def test_validate_notify_routes_reports_non_string_transport_without_crashing():
     for transport in (["slack"], {"transport": "slack"}):
         errors = mcs_config.validate_notify({"routes": [{"route_id": "x", "transport": transport}]})
