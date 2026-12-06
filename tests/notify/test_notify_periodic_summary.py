@@ -667,6 +667,16 @@ def test_a_file_that_is_not_a_ledger_does_not_stop_the_summary(led, tmp_path, mo
     assert path.read_bytes() == b"synthetic, not a database" * 100
 
 
+def test_minimal_privacy_shows_no_place_so_an_unreadable_ledger_adds_no_note(led, tmp_path, monkeypatch):
+    path = _site(tmp_path, monkeypatch) / "data" / "homecare.db"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"synthetic, not a database" * 100)
+    _patient(led, 11, name="合成 花子")
+    _post(led, 100, T - 600, pid=11, facts={"summary": "残薬の確認"})
+    assert summary.maybe_issue(led, {**ON, "notify": {"preview_privacy": "minimal"}}, now=T) == 1
+    assert UNREAD not in _text(led) and _records(led)[-1]["homecare_unread"] is True
+
+
 def test_a_read_error_does_not_stop_the_summary(led, tmp_path, monkeypatch):
     import homecare_mcs_context
     _homecare_ledger(_site(tmp_path, monkeypatch) / "data").close()

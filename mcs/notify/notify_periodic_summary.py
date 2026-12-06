@@ -255,7 +255,7 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         notes.append(f"添付のみ {record['attachment_only']}件（中身は未読）")
     if record.get("unfetched"):
         notes.append(f"本文未取得 {record['unfetched']}件（内容は未確認）")
-    if record.get("homecare_unread"):
+    if record.get("homecare_unread") and privacy != "minimal":  # minimal shows no place, so nothing is missing
         notes.append("施設・居室の情報は読めませんでした")
     if record.get("skipped"):
         notes.append(f"24時間より前の{record['skipped']}件は対象外")

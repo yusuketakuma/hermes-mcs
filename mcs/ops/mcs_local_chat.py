@@ -657,7 +657,8 @@ def main(argv=None):
         routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"Route settings unavailable ({type(exc).__name__}); no server started.\n")
-    modules = args.homecare_module or configured_modules()
+    # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
+    modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
                             modules=modules, route_settings=routes,

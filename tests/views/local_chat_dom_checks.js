@@ -1149,6 +1149,12 @@ async function checkFacilityRounds() {
   await tick();
   assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version, sent.at(-1).body.values.start_time], ["api/hc/round.update", 3, "10:00"]);
   assert.match(content(roundBox), /保存しました。担当には「合成会議」（会議）があるため/);
+  // A round write shows its warnings on the card only, not a second time as the screen's note.
+  assert.equal(run("hc.notice"), null);
+  // Every warning the server can return has its own wording; an unknown code adds nothing.
+  assert.equal(run('warningText({round_date: "2026-12-07"}, [{code: "patient_has_visit", patient_name: "合成 花子"}, {code: "unknown"}])'),
+    `${run('dayLabel("2026-12-07")')}の予定を保存しました。合成 花子には、この日にほかの訪問も登録されています。時間を確かめてください。`);
+  assert.equal(run('warningText({}, [{code: "unknown"}])'), null);
   sandbox.confirm = () => false;
   // The round form lists the chosen unit's residents on the chosen day and re-reads them when the unit changes.
   sandbox.facility = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 3, absent: 1, units: [

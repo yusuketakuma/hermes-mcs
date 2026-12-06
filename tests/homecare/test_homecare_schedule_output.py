@@ -61,7 +61,7 @@ def test_for_day_lists_visits_and_events_and_events_sort_all_day_first(db):
     timed = _event(db, actor, kind="core.other", start="13:00", end="14:00", title="合成の打合せ")["record"]
     leave = _event(db, actor, kind="core.other", all_day=True, title="合成の終日")["record"]
     morning = _event(db, actor, kind="core.other", start="08:00", end="08:30", title="合成の朝礼")["record"]
-    day = schedule.for_day(db, REGISTRY, DAY)
+    day = schedule.for_day(db, DAY)
     # One order: the screen merges these with rounds and sorts all-day first, by time, untimed last.
     assert set(day) == {"visits", "events"}
     assert [row["event_id"] for row in day["events"]] == [leave["event_id"], morning["event_id"], timed["event_id"]]
@@ -115,7 +115,7 @@ def test_all_day_with_times_is_refused_and_the_date_can_be_corrected(db):
     made = _event(db, actor, kind="core.leave", all_day=True, title="合成の休み")["record"]
     moved = _write(db, "staff-event.update", {"actor": actor, "id": made["event_id"], "expected_version": made["version"],
                                               "values": {"event_date": "2026-06-17"}})["record"]
-    assert moved["event_date"] == "2026-06-17" and schedule.for_day(db, REGISTRY, DAY)["events"] == []
+    assert moved["event_date"] == "2026-06-17" and schedule.for_day(db, DAY)["events"] == []
 
 
 def test_an_event_of_a_switched_off_module_kind_can_still_be_saved(db):
@@ -143,7 +143,7 @@ def test_a_wrong_event_is_deleted_at_the_version_seen_and_audited(db):
     with pytest.raises(ValueError, match="actor_required"):
         _write(db, "staff-event.delete", {"actor": None, "id": made["event_id"], "expected_version": changed["version"]})
     gone = _write(db, "staff-event.delete", {"actor": actor, "id": made["event_id"], "expected_version": changed["version"]})
-    assert gone["deleted"]["event_id"] == made["event_id"] and schedule.for_day(db, REGISTRY, DAY)["events"] == []
+    assert gone["deleted"]["event_id"] == made["event_id"] and schedule.for_day(db, DAY)["events"] == []
     audit = db.execute("SELECT actor_staff_id,before_json,after_json FROM audit_events WHERE kind='staff_event.delete'").fetchone()
     assert audit["actor_staff_id"] == actor and json.loads(audit["before_json"])["title"] == "合成会議（変更）"
     assert audit["after_json"] is None

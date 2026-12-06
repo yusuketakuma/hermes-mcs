@@ -104,7 +104,7 @@ def update(db, registry, event_id, values, *, expected_version, actor):
 def delete(db, event_id, *, expected_version, actor):
     """Remove a wrongly entered staff event at the version the caller saw; the audit keeps what it held."""
     if type(expected_version) is not int:
-        raise records.InvalidFields(["values"])
+        raise records.InvalidFields(["expected_version"])
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         before = event(db, event_id)
@@ -122,7 +122,7 @@ def events_for_day(db, day):
         "WHERE event_date=? ORDER BY all_day DESC,start_time,event_id", (day,))]
 
 
-def for_day(db, registry, day):
+def for_day(db, day):
     """Visits and staff events of one day; the screen merges them with the day's rounds by time."""
     return {"visits": homecare_visits.for_day(db, day), "events": events_for_day(db, day)}
 

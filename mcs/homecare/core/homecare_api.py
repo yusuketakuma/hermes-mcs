@@ -66,7 +66,7 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
     if route == "facility-candidates":
         return {"items": homecare_facilities.candidates(db)}
     if route == "schedule":
-        return homecare_schedule.for_day(db, registry, params.get("date") or visits.site_today())
+        return homecare_schedule.for_day(db, params.get("date") or visits.site_today())
     if route == "rounds":
         facility = params.get("facility")
         return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),

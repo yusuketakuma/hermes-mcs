@@ -24,13 +24,14 @@ const STAFF_FORM = [
   ["name", "氏名（必須）"], ["kana", "フリガナ"], ["qualifications", "資格（1つ以上）", "qualifications"],
   ["tailscale_login", "Tailscale のログイン名"], ["admin", "管理者（職員の登録・変更ができる）", "checkbox", false],
   ["active", "在籍", "checkbox", true]];
-const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。入力は残しています。最新を読み直してから、もう一度保存してください。",
+const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
+  bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
   already_absent: "この期間に重なる入院・外泊・休止が、すでに登録されています。",
   round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
@@ -47,20 +48,24 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
-async function hcPost(op, body) {
+async function hcPost(op, body, {quiet = false} = {}) {
   const {ok, unknown, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
   if (unknown) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
   if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
-  if (data.warnings?.length) showNotice(warningText(data.record, data.warnings));
+  // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.
+  if (!quiet) showNotice(warningText(data.record, data.warnings || []));
   return data;
 }
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
 // saved closes or redraws, so the note lives on the page (and is re-attached when the screen is rebuilt) until closed.
+const WARNING_TEXT = {
+  visit_overlap: row => `${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`,
+  staff_unavailable: row => `担当職員に「${row.title}」（${row.label}）が入っています`,
+  patient_has_visit: row => `${row.patient_name}には、この日にほかの訪問も登録されています`};
 function warningText(record, warnings) {
-  const day = record?.visit_date || record?.event_date || record?.round_date, parts = warnings.map(row => row.code === "visit_overlap"
-    ? `${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`
-    : `担当職員に「${row.title}」（${row.label}）が入っています`);
-  return `${day ? dayLabel(day) + "の予定を" : ""}保存しました。${parts.join("。")}。時間を確かめてください。`;
+  const day = record?.visit_date || record?.event_date || record?.round_date;
+  const parts = warnings.filter(row => WARNING_TEXT[row.code]).map(row => WARNING_TEXT[row.code](row));
+  return parts.length ? `${day ? dayLabel(day) + "の予定を" : ""}保存しました。${parts.join("。")}。時間を確かめてください。` : null;
 }
 function noticeBar() {
   const box = el("div", null, "hc-notice state-note"), close = el("button", "閉じる", "text-button"); close.type = "button";
@@ -510,7 +515,7 @@ function absenceEdit(absence, reload) {
   form.append(...ABSENCE_FIELDS.map(spec => field(spec, absence[spec[0]], `absence-${absence.absence_id}`)), save);
   form.onsubmit = async event => {
     event.preventDefault();
-    try {await hcPost("absence.update", {id: absence.absence_id, expected_version: absence.version, values: absenceValues(form)}); await reload();}
+    try {await hcPost("absence.update", {id: absence.absence_id, expected_version: absence.version, values: absenceValues(form)}); await refreshAfterWrite(reload);}
     catch (error) {fail(error);}
   };
   return form;
@@ -535,7 +540,7 @@ function absenceBatch(batch, box, reload) {
           run.disabled = true;
           try {
             const {record} = await hcPost("visit-batch.revert", {id: batch.batch_id});
-            await reload();
+            await refreshAfterWrite(reload);
             box.prepend(el("p", `${record.reverted.length}件を元に戻しました。${record.skipped.length ? `${record.skipped.length}件は戻していません。` : ""}`, "hc-note"));
           } catch (error) {run.disabled = error.code === "outcome_unknown"; fail(error);}
         };
@@ -573,7 +578,7 @@ async function patientAbsences(box, patientId, reload, current) {
       if (!confirm(`${span}${open}よろしいですか？`)) return;
       try {
         const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id});
-        await reload();
+        await refreshAfterWrite(reload);
         box.prepend(el("p", `${record.count}件取り消しました。`, "hc-note"));
       } catch (error) {fail(error);}
     };
@@ -585,7 +590,7 @@ async function patientAbsences(box, patientId, reload, current) {
       row.append(end, button);
       row.onsubmit = async event => {
         event.preventDefault();
-        try {await hcPost("absence.end", {id: absence.absence_id, ended_on: end.value, expected_version: absence.version}); await reload();}
+        try {await hcPost("absence.end", {id: absence.absence_id, ended_on: end.value, expected_version: absence.version}); await refreshAfterWrite(reload);}
         catch (error) {fail(error);}
       };
     }
@@ -617,9 +622,11 @@ function registerView(patientId, data, current) {
   careTeam(teamBody, patientId, data.team, refreshTeam, current); mcsLink(linkBody, patientId, data, refreshLink, current);
   // A saved visit can change the patient's next visit, so the list's 「次 …」 chip is re-read too (it redraws only the list).
   const withList = reload => async () => {await reload(); if (current()) await loadHcPatients();};
-  const absences = registerSection("入院・休止", (box, reload) => patientAbsences(box, patientId, reload, current),
+  // An absence write can cancel or restore visits, so it re-reads the visit section (and through it the list) as well.
+  let reloadVisits = null;
+  const absences = registerSection("入院・休止", (box, reload) => patientAbsences(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
     {label: "＋ 入院・休止を登録する", form: added => absenceForm(patientId, added)});
-  const visits = registerSection("訪問", (box, reload) => patientVisits(box, patientId, withList(reload), current),
+  const visits = registerSection("訪問", (box, reload) => {reloadVisits = withList(reload); return patientVisits(box, patientId, reloadVisits, current);},
     {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});
   const enabled = name => hc.meta.modules.some(module => module.name === name);
   const parts = Object.entries(hc.modules).filter(([name, view]) => view.patient && enabled(name)).map(([, view]) => view.patient(patientId, current));
@@ -801,14 +808,16 @@ function printSheet(result, staffName) {
   const sheet = el("section", null, "print-sheet"), tools = el("div", null, "hc-inline print-tools"), {table, body} = rowTable(result.columns);
   sheet.setAttribute("aria-label", "印刷用の一覧");
   const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "text-button");
-  again.type = close.type = "button"; again.onclick = () => window.print(); close.onclick = () => {sheet.remove(); hc.printSheet = null;};
+  again.type = close.type = "button"; again.onclick = () => window.print();
+  // The body class, not :has(), tells the print rules to hide the app, so an older browser never prints the screens behind.
+  close.onclick = () => {sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");};
   tools.append(again, close);
   table.className = "output-table";
   for (const values of result.rows) {const row = el("tr"); row.append(...values.map(value => el("td", value))); body.append(row);}
   if (!result.rows.length) body.append(emptyRow("この日の訪問は登録されていません。", result.columns.length));
   sheet.append(tools, el("h1", result.title), el("p", `${longDay(result.date)}・${staffName}・${result.count}件`, "hc-quiet"), table,
                el("p", "個人情報を含みます。印刷した紙は置き忘れず、使い終えたら回収・廃棄してください。", "hc-quiet"));
-  hc.printSheet = sheet; document.body.append(sheet);
+  hc.printSheet = sheet; document.body.append(sheet); document.body.classList.add("printing");
   return sheet;
 }
 // The output follows the day screen's staff filter (pick), so the list on paper is the list on the screen.
@@ -894,11 +903,11 @@ function roundCard(round) {
   const send = async (op, extra = {}) => {
     message.replaceChildren();
     let data;
-    try {data = await hcPost(op, {id: round.round_id, expected_version: round.version, ...extra});}
-    catch (error) {message.textContent = roundFailure(error, names); return;}
+    const again = el("button", "画面を読み直す", "text-button"); again.type = "button"; again.onclick = () => refreshAfterWrite(reload);
+    try {data = await hcPost(op, {id: round.round_id, expected_version: round.version, ...extra}, {quiet: true});}
+    catch (error) {message.append(el("span", roundFailure(error, names)), ...(error.code === "version_conflict" ? [again] : [])); return;}
     const notes = roundNotes(data);
     if (!notes) return refreshAfterWrite(reload);
-    const again = el("button", "画面を読み直す", "text-button"); again.type = "button"; again.onclick = () => refreshAfterWrite(reload);
     message.append(el("span", `保存しました。${notes}`), again);
   };
   const complete = el("button", "巡回を実施済みにする", "button"); complete.type = "button";
@@ -1434,7 +1443,7 @@ function roundForm(facility) {
                     start_time: time.value || null, staff_id: staff.value ? Number(staff.value) : null,
                     kind: kind.value, note: note.value, patient_ids: patientIds};
     let data;
-    try {data = await hcPost("round.create", {values});}
+    try {data = await hcPost("round.create", {values}, {quiet: true});}
     catch (error) {
       if (error.code === "outcome_unknown") saveFailed(error, submit, message, true);
       else message.textContent = roundFailure(error, names);
@@ -1678,6 +1687,7 @@ function setScreen(key, options = {}) {
   const resolved = screenRequest(key, options);
   key = resolved.screen; options = resolved.options;
   const definition = resolved.definition || hcScreens.definition(key);
+  if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   hc.mode = key;
   if (key === "patients") {
     hc.patientView = options.view === "register" ? "register" : options.view === "mcs" ? "mcs" : hc.patientView;

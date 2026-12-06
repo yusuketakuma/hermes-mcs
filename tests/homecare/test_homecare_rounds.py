@@ -148,6 +148,12 @@ def test_a_repeated_round_is_refused_and_overlapping_days_are_warned(db):
     assert db.execute("SELECT count(*) FROM visit_rounds").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM visits WHERE round_id IS NOT NULL").fetchone()[0] == 2
     assert homecare_api.error_body(homecare_store.Conflict("round_already_planned")) == {"error": "round_already_planned"}
+    # An edit cannot move a round onto the start time of another planned round of the same place and day.
+    later = _round(db, actor, facility, unit, staff_id=actor, start_time="14:00")["record"]
+    with pytest.raises(homecare_store.Conflict, match="round_already_planned"):
+        _write(db, "round.update", {"id": later["round_id"], "expected_version": later["version"],
+                                    "values": {"start_time": "10:00"}}, actor)
+    assert db.execute("SELECT start_time FROM visit_rounds WHERE round_id=?", (later["round_id"],)).fetchone()[0] == "14:00"
 
 
 def test_a_moved_child_leaves_the_round_and_an_all_cancelled_round_cannot_be_completed(db):
@@ -159,11 +165,17 @@ def test_a_moved_child_leaves_the_round_and_an_all_cancelled_round_cannot_be_com
     after = _write(db, "visit.update", {"id": moved["visit_id"], "expected_version": 1,
                                         "values": {"visit_date": "2026-11-30"}}, actor)["record"]
     assert after["round_id"] is None
+    # The round lost a visit, so a card still showing the old version is refused.
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.complete", {"id": made["round_id"], "expected_version": 1}, actor)
     _write(db, "visit.update", {"id": other["visit_id"], "expected_version": 1, "values": {"status": "cancelled"}}, actor)
     with pytest.raises(ValueError, match="round_has_no_visits"):
-        _write(db, "round.complete", {"id": made["round_id"], "expected_version": 1}, actor)
+        _write(db, "round.complete", {"id": made["round_id"], "expected_version": 2}, actor)
     assert db.execute("SELECT status FROM visits WHERE visit_id=?", (moved["visit_id"],)).fetchone()[0] == "planned"
-    cancelled = _write(db, "round.cancel", {"id": made["round_id"], "expected_version": 1}, actor)["record"]
+    # A planned round with no live visit does not block a new round for the same place, day and time.
+    again = _round(db, actor, facility, unit, staff_id=actor)["record"]
+    assert again["round_id"] != made["round_id"]
+    cancelled = _write(db, "round.cancel", {"id": made["round_id"], "expected_version": 2}, actor)["record"]
     assert cancelled["status"] == "cancelled"
     assert db.execute("SELECT status FROM visits WHERE visit_id=?", (other["visit_id"],)).fetchone()[0] == "cancelled"
 

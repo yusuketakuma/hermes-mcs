@@ -131,10 +131,7 @@ def create(db, registry, values, *, actor):
         row, patient_ids = _clean(db, registry, values)
         records.require_actor(db, actor)
         patient_ids, skipped, absent = _choose(db, row, patient_ids)
-        if db.execute("SELECT 1 FROM visit_rounds WHERE facility_id=? AND unit_id IS ? AND round_date=? "
-                      "AND start_time IS ? AND status='planned'",
-                      (row["facility_id"], row["unit_id"], row["round_date"], row["start_time"])).fetchone():
-            raise homecare_store.Conflict("round_already_planned")
+        _refuse_duplicate(db, row, row["start_time"])
         now = time.time()
         round_id = db.execute(
             "INSERT INTO visit_rounds(facility_id,unit_id,staff_id,round_date,start_time,note,created_at,updated_at) "
@@ -172,6 +169,15 @@ def _bump(db, round_id, version, sets="", args=()):
                (*args, time.time(), round_id, version))
 
 
+def _refuse_duplicate(db, place, start_time, *, own=None):
+    """Refuse a second planned round for one place, day and start time; a round with no live visit does not count."""
+    if db.execute("SELECT 1 FROM visit_rounds r WHERE facility_id=? AND unit_id IS ? AND round_date=? AND start_time IS ? "
+                  "AND status='planned' AND round_id IS NOT ? "
+                  "AND EXISTS(SELECT 1 FROM visits v WHERE v.round_id=r.round_id AND v.status!='cancelled')",
+                  (place["facility_id"], place["unit_id"], place["round_date"], start_time, own)).fetchone():
+        raise homecare_store.Conflict("round_already_planned")
+
+
 def update(db, registry, round_id, values, *, expected_version, actor):
     """Change a planned round's staff, start time or note; its planned visits follow the new staff and time."""
     if not isinstance(values, dict):
@@ -186,6 +192,8 @@ def update(db, registry, round_id, values, *, expected_version, actor):
         if bad:
             raise records.InvalidFields(bad)
         _require_staff(db, row["staff_id"], held=before["staff_id"])
+        if row["start_time"] != before["start_time"]:
+            _refuse_duplicate(db, before, row["start_time"], own=round_id)
         _bump(db, round_id, expected_version, "staff_id=?,start_time=?,note=?,", tuple(row.values()))
         for child in _children(db, round_id):
             if child["status"] == "planned" and (child["staff_id"], child["start_time"]) != (row["staff_id"], row["start_time"]):

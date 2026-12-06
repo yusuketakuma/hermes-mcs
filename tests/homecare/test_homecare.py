@@ -1730,7 +1730,7 @@ def test_staff_events_share_the_day_and_block_visit_times_as_warnings(db):
                                            "all_day": True, "title": "合成の休み"}, actor=actor)
     meeting = schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.meeting", "event_date": "2026-06-16",
                                              "start_time": "10:00", "end_time": "11:00", "title": "合成会議"}, actor=actor)
-    day = schedule.for_day(db, REGISTRY, "2026-06-16")
+    day = schedule.for_day(db, "2026-06-16")
     assert [row["title"] for row in day["events"]] == [meeting["title"]]
     target = patient(db, actor)
     answer = homecare_api.write(db, "visit.create", {"actor": actor, "values": {

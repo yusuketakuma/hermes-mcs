@@ -307,8 +307,8 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 .print-tools { justify-content: flex-end; }
 .hc-notice { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
 @media print {
-  body:has(> .print-sheet) { display: block; height: auto; overflow: visible; }
-  body:has(> .print-sheet) > :not(.print-sheet) { display: none !important; }
+  body.printing { display: block; height: auto; overflow: visible; }
+  body.printing > :not(.print-sheet) { display: none !important; }
   .print-sheet { position: static; overflow: visible; padding: 0; }
   .print-tools { display: none; }
   .output-table { font-size: 10px; }

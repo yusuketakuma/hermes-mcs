@@ -91,7 +91,8 @@ def test_a_manual_start_uses_the_configured_list_and_the_flag_only_overrides_it(
     monkeypatch.setattr(chat, "View", lambda path: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(chat, "ChatServer", Server)
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: {"homecare": {"modules": ["nursing"]}})
-    argv = ["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients"]
+    plain = ["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients"]
+    argv = plain + ["--homecare-db", str(tmp_path / "homecare.db")]
     for extra in ([], ["--homecare-module", "pharmacy"]):
         with pytest.raises(SystemExit):
             chat.main(argv + extra)
@@ -103,6 +104,10 @@ def test_a_manual_start_uses_the_configured_list_and_the_flag_only_overrides_it(
     with pytest.raises(SystemExit, match="config.json を読めない"):
         chat.main(argv)
     assert len(started) == 2
+    # Without a home-care ledger no module is used, so the same unusable config does not stop the chat viewer.
+    with pytest.raises(SystemExit):
+        chat.main(plain)
+    assert started[2:] == [None]
 
 
 def _enroll_ledger(tmp_path, monkeypatch, cfg):
