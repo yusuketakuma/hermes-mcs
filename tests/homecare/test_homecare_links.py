@@ -56,6 +56,9 @@ def test_mcs_context_route_reads_places_for_display_without_storing_them(db):
     links.link(db, one, 11, actor=me)
     answer = _read(db, "mcs-context", projects="11,13,bad")
     assert answer["projects"][11]["kind"] == "patient_room"
+    scoped = homecare_api.read(db, "mcs-context", {"projects": "11,12"}, registry=REGISTRY,
+                               mcs_patients=lambda: [{"project_id": 12}], followup_items=lambda ids: ())
+    assert scoped["projects"] == {}
     assert answer["projects"][11]["residents"] == [
         {"patient_id": one, "name": "合成 花子", "facility_name": None, "unit_name": None,
          "room_label": "", "absence_kind": None}]

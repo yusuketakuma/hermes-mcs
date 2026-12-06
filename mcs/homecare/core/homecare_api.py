@@ -98,9 +98,10 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
                 "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
     if route == "mcs-context":
         raw = params.get("projects", "")
+        visible = {row["project_id"] for row in mcs_patients() if row.get("project_id") is not None}
         ids = []
         for value in raw.split(",")[:200]:
-            if value.isascii() and value.isdigit():
+            if value.isascii() and value.isdigit() and int(value) in visible:
                 ids.append(int(value))
         return {"projects": homecare_mcs_context.projects(db, ids, on_date=visits.site_today())}
     if route == "followup-marks":

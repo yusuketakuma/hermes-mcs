@@ -481,6 +481,12 @@ def test_bulk_link_audit_subject_reads_the_ui_project_key():
     assert hc.mcs_subject("POST", "link.bulk", None, body, None) == (None, [11, 12])
 
 
+def test_mcs_context_audit_subject_reads_the_returned_project_keys():
+    import local_chat_homecare as hc
+    result = {"projects": {"11": {"kind": "patient_room"}, 12: {"kind": "facility_group"}, "bad": {}}}
+    assert hc.mcs_subject("GET", "mcs-context", None, None, result) == (None, [11, 12])
+
+
 def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server, tmp_path, monkeypatch):
     import access_log
 
