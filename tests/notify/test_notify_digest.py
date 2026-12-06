@@ -590,7 +590,14 @@ def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkey
     homecare_identities.create(hc, admin["staff_id"], "slack_user", "T:U", actor=admin["staff_id"])
     hc.close()
     _patient(led, pid=2)
+    led.db.execute(
+        "INSERT INTO requests(project_id,source_message_id,source_hash,title,assignee,due_date,status,revision,created_at,updated_at) "
+        "VALUES(2,1,?,'t','別職員','2026-10-01','open',1,0,0)", ("0" * 64,))
+    led.db.commit()
     monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     flt = notify_digest.parse_scope("mine")
     assert notify_digest.scope_projects(led.db, flt, name="別名", actor="slack:T:U") == {2}
-    assert "error" not in notify_digest.view(led.db, {}, "mine", name="", actor="slack:T:U")
+    got = notify_digest.view(led.db, {}, "mine", name="", actor="slack:T:U", now=T)
+    assert "error" not in got
+    assert "未完了タスク 1件" not in json.dumps(got["parts"], ensure_ascii=False)
+    assert "本日期限 1" not in json.dumps(got["parts"], ensure_ascii=False)

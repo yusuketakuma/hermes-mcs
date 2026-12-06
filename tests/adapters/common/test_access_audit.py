@@ -88,10 +88,15 @@ def test_summary_text_records_shown_patients_and_its_failures(tmp_path, monkeypa
     monkeypatch.setattr(command_dispatch, "authorize_system", lambda *a: None)
     answers = iter([{"text": "合成サマリー", "parts": {}, "project_ids": [2, 5]},
                     {"error": "合成の未作成メッセージ"}])
-    monkeypatch.setattr(summary, "answer", lambda *a, **k: next(answers))
+    calls = []
+    def fake_answer(*a, **k):
+        calls.append(k)
+        return next(answers)
+    monkeypatch.setattr(summary, "answer", fake_answer)
     settings = {**_settings(tmp_path), "snapshot": str(tmp_path / "s.db")}
     assert command_dispatch.dispatch({"op": "summary"}, settings, IDENTITY) == "合成サマリー"
     assert command_dispatch.dispatch({"op": "summary"}, settings, IDENTITY) == "合成の未作成メッセージ"
+    assert calls[0]["actor"] == "slack:T1:U1"
     shown, failed = access_log.read(tmp_path)
     assert (shown["outcome"], shown["patients"]) == ("ok", [2, 5])
     assert (failed["outcome"], failed["patients"]) == ("summary_unavailable", [])

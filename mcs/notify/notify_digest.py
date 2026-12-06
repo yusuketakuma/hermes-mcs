@@ -154,8 +154,8 @@ def _open_homecare():
         return None, "unreadable"
 
 
-def _staff_for_actor(actor):
-    """The verified home-care staff id for a chat actor, or None when unavailable."""
+def _staff_details_for_actor(actor):
+    """Verified active home-care staff ``(id, name)`` for a chat actor, or None."""
     if not actor:
         return None
     hc, _state = _open_homecare()
@@ -163,11 +163,21 @@ def _staff_for_actor(actor):
         return None
     try:
         import homecare_identities
-        return homecare_identities.staff_for_actor(hc, actor)
+        staff_id = homecare_identities.staff_for_actor(hc, actor)
+        if staff_id is None:
+            return None
+        row = hc.execute("SELECT name FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
+        return None if row is None else (staff_id, row["name"])
     except (sqlite3.Error, RuntimeError, OSError):
         return None
     finally:
         hc.close()
+
+
+def _staff_for_actor(actor):
+    """The verified home-care staff id for a chat actor, or None when unavailable."""
+    details = _staff_details_for_actor(actor)
+    return None if details is None else details[0]
 
 
 def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=None) -> set | None:
@@ -545,7 +555,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     text_container(["■ 取得状況", *cov])
     footer = []
     if flt["mine"]:
-        footer.append("※ 担当: 担当者欄が表示名と一致する未完了タスク")
+        footer.append("※ 担当: 担当者欄が入力名または登録職員名と一致する未完了タスク")
     retained = {}
     model = fit_parts({"containers": containers,
                        "footer": [{"type": "text", "text": t} for t in footer]},
@@ -626,12 +636,14 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     flt = parse_scope(scope_text)
     if isinstance(flt, str):
         return {"error": flt}
-    if flt["mine"] and not " ".join(str(name or "").split()) and _staff_for_actor(actor) is None:
+    staff = _staff_details_for_actor(actor) if flt["mine"] else None
+    effective_name = " ".join(str(name or "").split()) or (staff[1] if staff else "")
+    if flt["mine"] and not effective_name:
         return {"error": "担当で絞るには名前が必要です。名前欄に入力してください。"}
     now = time.time() if now is None else now
     shown: set = set()
     parts = build(db, cfg, now - flt["days"] * DAY_S, now, flt, names=names,
-                  name=name, allowed=allowed, private=True, shown=shown, actor=actor)
+                  name=effective_name, allowed=allowed, private=True, shown=shown, actor=actor)
     return {"parts": parts, "project_ids": sorted(shown)}
 
 
